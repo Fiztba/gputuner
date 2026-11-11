@@ -31,4 +31,8 @@ public sealed record CompatibilityReport(
     MachineInfo Machine,
     CpuInfo Cpu,
     IReadOnlyList<BackendDescription> Backends,
-    IReadOnlyList<GpuReport> Gpus);
+    IReadOnlyList<GpuReport> Gpus)
+{
+    /// <summary>System-scoped capabilities; empty when the report carries none.</summary>
+    public IReadOnlyList<Capability> SystemCapabilities { get; init; } = [];
+}

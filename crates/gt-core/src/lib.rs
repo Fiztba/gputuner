@@ -17,6 +17,7 @@
 
 pub mod backend;
 pub mod baseline;
+pub mod battery;
 pub mod capability;
 pub mod curve;
 pub mod decode;
@@ -27,6 +28,7 @@ pub mod limits;
 pub mod power_policy;
 pub mod report;
 pub mod ring;
+pub mod settings;
 pub mod telemetry;
 pub mod thermal_rule;
 
@@ -35,7 +37,8 @@ pub use baseline::{
     Baseline, BaselineKey, BaselineStore, BaselineValue, BaselineValueId, ExternalModification,
     ModificationKind, Provenance, RecordOutcome, ResetValue,
 };
-pub use capability::{Capability, CapabilityId, CapabilitySet, CapabilityState};
+pub use battery::{battery_assist, BatteryAssistStats, SystemSample};
+pub use capability::{Capability, CapabilityId, CapabilityScope, CapabilitySet, CapabilityState};
 pub use curve::{VfCurve, VfPoint};
 pub use error::GpuError;
 pub use identity::{
@@ -49,5 +52,9 @@ pub use limits::{
 pub use power_policy::{PowerPolicyEntry, PowerPolicyRole, PowerPolicyUnit};
 pub use report::{CompatibilityReport, GpuReport, REPORT_FORMAT_VERSION};
 pub use ring::RingBuffer;
+pub use settings::{
+    validate_adapter_rating_mw, MachineSettings, SettingsError, ADAPTER_RATING_MAX_MW,
+    ADAPTER_RATING_MIN_MW,
+};
 pub use telemetry::{FanReading, PlatformPowerBudget, TelemetrySample};
 pub use thermal_rule::{reduce_only_temp_limit, ReduceOnlyDecision, ReduceOnlyUnavailable};

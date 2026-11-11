@@ -31,6 +31,78 @@
                 <ComboBox ItemsSource="{Binding Gpus}" SelectedItem="{Binding SelectedGpu}"
                           DisplayMemberPath="Name" MinWidth="320" Foreground="Black" />
             </StackPanel>
+            <!-- Power: battery, battery assist and the adapter rating. Detects and reports only. -->
+            <Border Style="{StaticResource Card}" DataContext="{Binding PowerCard}">
+                <StackPanel>
+                    <TextBlock Text="Power" Style="{StaticResource Heading}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Battery" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Column="1" Text="{Binding BatteryLine}" TextWrapping="Wrap" />
+                    </Grid>
+                    <TextBlock Text="{Binding StaleNote}" TextWrapping="Wrap" Margin="0,2,0,0"
+                               Foreground="{StaticResource CautionBrush}"
+                               Visibility="{Binding HasStaleNote, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding UnavailableNote}" TextWrapping="Wrap" Margin="0,2,0,0"
+                               Foreground="{StaticResource MutedTextBrush}"
+                               Visibility="{Binding HasUnavailableNote, Converter={StaticResource BoolToVisibility}}" />
+                    <!-- Battery assist: quiet while false or unknown, an amber banner while true -->
+                    <TextBlock Text="{Binding AssistState}" Margin="0,4,0,0"
+                               Foreground="{StaticResource MutedTextBrush}"
+                               Visibility="{Binding IsNotBatteryAssist, Converter={StaticResource BoolToVisibility}}" />
+                    <Border Background="{StaticResource CautionBrush}" CornerRadius="4" Padding="12,10"
+                            Margin="0,8,0,2"
+                            Visibility="{Binding IsBatteryAssist, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <TextBlock Text="The battery is draining while plugged in" FontSize="18"
+                                       FontWeight="SemiBold" Foreground="#1A1206" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding AssistDetail}" Foreground="#1A1206"
+                                       TextWrapping="Wrap" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="{Binding AssistShare}" TextWrapping="Wrap" Margin="0,4,0,0"
+                               Foreground="{StaticResource MutedTextBrush}" />
+                    <!-- Adapter rating -->
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <TextBlock Text="Adapter rating" VerticalAlignment="Center" Margin="0,0,10,0"
+                                   Foreground="{StaticResource MutedTextBrush}" />
+                        <TextBox Text="{Binding RatingText, UpdateSourceTrigger=PropertyChanged}"
+                                 IsEnabled="{Binding CanEditRating}" Width="90" MaxLength="8"
+                                 Padding="6,5" VerticalContentAlignment="Center"
+                                 Background="{StaticResource RaisedBrush}"
+                                 Foreground="{StaticResource TextBrush}"
+                                 CaretBrush="{StaticResource TextBrush}"
+                                 BorderBrush="{StaticResource BorderBrush}" />
+                        <TextBlock Text="W" VerticalAlignment="Center" Margin="6,0,12,0" />
+                        <Button Content="Save" Click="OnSaveRating" IsDefault="False"
+                                IsEnabled="{Binding CanEditRating}" Margin="0,0,8,0" />
+                        <Button Content="Clear" Click="OnClearRating"
+                                IsEnabled="{Binding CanClearRating}" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding RatingMessage}" TextWrapping="Wrap" Margin="0,6,0,0"
+                               Visibility="{Binding HasRatingMessage, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding RatingMessageIsError}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Text="{Binding RatingSummary}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                    <TextBlock Text="{Binding GpuShare}" TextWrapping="Wrap" Margin="0,2,0,0"
+                               Visibility="{Binding HasRating, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding NothingLimitedNote}" TextWrapping="Wrap" Margin="0,10,0,0"
+                               Foreground="{StaticResource MutedTextBrush}" />
+                </StackPanel>
+            </Border>
             <StackPanel x:Name="GpuPanel" DataContext="{Binding SelectedGpu}">
                 <!-- Identity header -->
                 <Border Style="{StaticResource Card}">

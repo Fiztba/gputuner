@@ -3,8 +3,22 @@
 //! Nothing in the UI or CLI assumes a feature exists. Each GPU reports a
 //! [`CapabilitySet`]; a capability that is missing from the set is treated as
 //! unavailable, never as present.
+//!
+//! Most capabilities belong to one GPU. A few belong to the machine as a whole
+//! (battery and adapter); those are system-scoped, are reported in their own
+//! set and never appear in a GPU's list. See [`CapabilityScope`].
 
 use serde::{Deserialize, Serialize};
+
+/// What a capability belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityScope {
+    /// One GPU. Listed in that GPU's capability list.
+    Gpu,
+    /// The machine as a whole. Never listed under a GPU.
+    System,
+}
 
 /// Identifier of one capability. Serialised as a plain `snake_case` string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -42,11 +56,39 @@ pub enum CapabilityId {
     VfCurve,
     /// Detection of settings changed by other software.
     ExternalModifications,
+    /// Battery readings in every system sample (system-scoped).
+    BatteryTelemetry,
+    /// Adapter power budget (system-scoped).
+    AdapterBudget,
 }
 
 impl CapabilityId {
-    /// Every milestone-1 capability, in display order.
-    pub const ALL: [CapabilityId; 16] = [
+    /// Every capability of either scope, in display order: the GPU-scoped
+    /// ids first, then the system-scoped ones. Do not use this to build a
+    /// GPU's capability list; use [`CapabilityId::GPU`] for that.
+    pub const ALL: [CapabilityId; 18] = [
+        CapabilityId::Identity,
+        CapabilityId::PowerDraw,
+        CapabilityId::PowerLimit,
+        CapabilityId::ThermalLimit,
+        CapabilityId::TempCore,
+        CapabilityId::TempHotspot,
+        CapabilityId::TempMemory,
+        CapabilityId::Clocks,
+        CapabilityId::Voltage,
+        CapabilityId::Utilisation,
+        CapabilityId::MemoryUse,
+        CapabilityId::Fans,
+        CapabilityId::LimiterReasons,
+        CapabilityId::PlatformPowerBudget,
+        CapabilityId::VfCurve,
+        CapabilityId::ExternalModifications,
+        CapabilityId::BatteryTelemetry,
+        CapabilityId::AdapterBudget,
+    ];
+
+    /// Every GPU-scoped capability, in display order.
+    pub const GPU: [CapabilityId; 16] = [
         CapabilityId::Identity,
         CapabilityId::PowerDraw,
         CapabilityId::PowerLimit,
@@ -64,6 +106,53 @@ impl CapabilityId {
         CapabilityId::VfCurve,
         CapabilityId::ExternalModifications,
     ];
+
+    /// Every system-scoped capability, in display order.
+    pub const SYSTEM: [CapabilityId; 2] =
+        [CapabilityId::BatteryTelemetry, CapabilityId::AdapterBudget];
+
+    /// What this capability belongs to.
+    pub const fn scope(self) -> CapabilityScope {
+        match self {
+            CapabilityId::BatteryTelemetry | CapabilityId::AdapterBudget => {
+                CapabilityScope::System
+            }
+            CapabilityId::Identity
+            | CapabilityId::PowerDraw
+            | CapabilityId::PowerLimit
+            | CapabilityId::ThermalLimit
+            | CapabilityId::TempCore
+            | CapabilityId::TempHotspot
+            | CapabilityId::TempMemory
+            | CapabilityId::Clocks
+            | CapabilityId::Voltage
+            | CapabilityId::Utilisation
+            | CapabilityId::MemoryUse
+            | CapabilityId::Fans
+            | CapabilityId::LimiterReasons
+            | CapabilityId::PlatformPowerBudget
+            | CapabilityId::VfCurve
+            | CapabilityId::ExternalModifications => CapabilityScope::Gpu,
+        }
+    }
+
+    /// The ids that may appear in a GPU's capability list.
+    pub const fn gpu_scoped() -> &'static [CapabilityId] {
+        &Self::GPU
+    }
+
+    /// The ids that describe the machine as a whole.
+    pub const fn system_scoped() -> &'static [CapabilityId] {
+        &Self::SYSTEM
+    }
+
+    /// Every id of one scope, in display order.
+    pub const fn in_scope(scope: CapabilityScope) -> &'static [CapabilityId] {
+        match scope {
+            CapabilityScope::Gpu => Self::gpu_scoped(),
+            CapabilityScope::System => Self::system_scoped(),
+        }
+    }
 
     /// The wire name, identical to the JSON string.
     pub fn as_str(self) -> &'static str {
@@ -84,6 +173,8 @@ impl CapabilityId {
             CapabilityId::PlatformPowerBudget => "platform_power_budget",
             CapabilityId::VfCurve => "vf_curve",
             CapabilityId::ExternalModifications => "external_modifications",
+            CapabilityId::BatteryTelemetry => "battery_telemetry",
+            CapabilityId::AdapterBudget => "adapter_budget",
         }
     }
 }
@@ -154,8 +245,12 @@ impl Capability {
     }
 }
 
-/// The capabilities of one GPU. Serialised as a JSON array; at most one entry
-/// per [`CapabilityId`], kept in [`CapabilityId::ALL`] order.
+/// The capabilities of one GPU, or of the machine as a whole. Serialised as a
+/// JSON array; at most one entry per [`CapabilityId`], kept in
+/// [`CapabilityId::ALL`] order. A set holds ids of one scope only: GPU sets
+/// are built from [`CapabilityId::gpu_scoped`] ids and the system set from
+/// [`CapabilityId::system_scoped`] ids; [`CapabilitySet::is_scoped_to`] checks
+/// it and [`CapabilitySet::retain_scope`] enforces it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "Vec<Capability>", into = "Vec<Capability>")]
 pub struct CapabilitySet {
@@ -212,14 +307,36 @@ impl CapabilitySet {
         self.state(id).is_some_and(CapabilityState::is_writable)
     }
 
-    /// Fills every capability that has no entry with an unavailable state
-    /// carrying `reason`, so a report always lists all of them.
+    /// Fills every GPU-scoped capability that has no entry with an
+    /// unavailable state carrying `reason`, so a GPU's list always names all
+    /// of them. System-scoped ids are never added.
     pub fn fill_missing(&mut self, reason: &str) {
-        for id in CapabilityId::ALL {
+        self.fill_missing_in(CapabilityScope::Gpu, reason);
+    }
+
+    /// Fills every system-scoped capability that has no entry with an
+    /// unavailable state carrying `reason`. GPU-scoped ids are never added.
+    pub fn fill_missing_system(&mut self, reason: &str) {
+        self.fill_missing_in(CapabilityScope::System, reason);
+    }
+
+    fn fill_missing_in(&mut self, scope: CapabilityScope, reason: &str) {
+        for &id in CapabilityId::in_scope(scope) {
             if self.get(id).is_none() {
                 self.set(id, CapabilityState::unavailable(reason));
             }
         }
+    }
+
+    /// True when every entry belongs to `scope` (also true for an empty set).
+    pub fn is_scoped_to(&self, scope: CapabilityScope) -> bool {
+        self.items.iter().all(|c| c.id.scope() == scope)
+    }
+
+    /// Removes every entry that does not belong to `scope`, so a set cannot
+    /// carry ids of the other scope whatever a backend reported.
+    pub fn retain_scope(&mut self, scope: CapabilityScope) {
+        self.items.retain(|c| c.id.scope() == scope);
     }
 
     /// Entries in display order.
@@ -276,6 +393,60 @@ mod tests {
         let json = serde_json::to_string(&set).unwrap();
         assert_eq!(serde_json::from_str::<CapabilitySet>(&json).unwrap(), set);
         set.fill_missing("not reported");
-        assert_eq!(set.len(), CapabilityId::ALL.len());
+        assert_eq!(set.len(), CapabilityId::GPU.len());
+    }
+
+    #[test]
+    fn scopes_partition_the_ids_and_new_ids_come_last() {
+        assert_eq!(CapabilityId::ALL.len(), CapabilityId::GPU.len() + CapabilityId::SYSTEM.len());
+        let joined: Vec<CapabilityId> =
+            CapabilityId::GPU.iter().chain(CapabilityId::SYSTEM.iter()).copied().collect();
+        assert_eq!(joined, CapabilityId::ALL);
+        for id in CapabilityId::ALL {
+            let in_gpu = CapabilityId::gpu_scoped().contains(&id);
+            let in_system = CapabilityId::system_scoped().contains(&id);
+            assert_ne!(in_gpu, in_system, "{id} must be in exactly one scope");
+            let expected = if in_gpu { CapabilityScope::Gpu } else { CapabilityScope::System };
+            assert_eq!(id.scope(), expected);
+            assert!(CapabilityId::in_scope(expected).contains(&id));
+        }
+        assert_eq!(
+            CapabilityId::system_scoped(),
+            [CapabilityId::BatteryTelemetry, CapabilityId::AdapterBudget]
+        );
+        assert_eq!(CapabilityId::ALL[16].as_str(), "battery_telemetry");
+        assert_eq!(CapabilityId::ALL[17].as_str(), "adapter_budget");
+        assert_eq!(serde_json::to_string(&CapabilityScope::System).unwrap(), r#""system""#);
+        assert_eq!(serde_json::to_string(&CapabilityScope::Gpu).unwrap(), r#""gpu""#);
+    }
+
+    #[test]
+    fn filling_a_gpu_list_never_adds_system_ids() {
+        let mut gpu = CapabilitySet::new();
+        gpu.fill_missing("not reported");
+        assert!(gpu.is_scoped_to(CapabilityScope::Gpu));
+        assert!(gpu.get(CapabilityId::BatteryTelemetry).is_none());
+        assert!(gpu.get(CapabilityId::AdapterBudget).is_none());
+
+        let mut system = CapabilitySet::new();
+        system.set(CapabilityId::BatteryTelemetry, CapabilityState::ReadOnly);
+        system.fill_missing_system("no battery");
+        assert_eq!(system.len(), CapabilityId::SYSTEM.len());
+        assert!(system.is_scoped_to(CapabilityScope::System));
+        assert!(system.is_readable(CapabilityId::BatteryTelemetry));
+        assert_eq!(system.state(CapabilityId::AdapterBudget).unwrap().reason(), Some("no battery"));
+    }
+
+    #[test]
+    fn retain_scope_drops_ids_of_the_other_scope() {
+        let mut set = CapabilitySet::new();
+        set.set(CapabilityId::Fans, CapabilityState::Available);
+        set.set(CapabilityId::AdapterBudget, CapabilityState::ReadOnly);
+        assert!(!set.is_scoped_to(CapabilityScope::Gpu));
+        let mut gpu = set.clone();
+        gpu.retain_scope(CapabilityScope::Gpu);
+        assert_eq!(gpu.iter().map(|c| c.id).collect::<Vec<_>>(), [CapabilityId::Fans]);
+        set.retain_scope(CapabilityScope::System);
+        assert_eq!(set.iter().map(|c| c.id).collect::<Vec<_>>(), [CapabilityId::AdapterBudget]);
     }
 }

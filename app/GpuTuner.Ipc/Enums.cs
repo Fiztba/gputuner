@@ -11,6 +11,9 @@ public enum CapabilityId
     Identity, PowerDraw, PowerLimit, ThermalLimit, TempCore, TempHotspot, TempMemory, Clocks,
     Voltage, Utilisation, MemoryUse, Fans, LimiterReasons, PlatformPowerBudget, VfCurve,
     ExternalModifications,
+
+    // System-scoped: these appear only in system_capabilities, never in a GPU's list.
+    BatteryTelemetry, AdapterBudget,
 }
 
 public enum CapabilityState { Available, ReadOnly, Unavailable, Unverified }

@@ -72,6 +72,16 @@
           "platform_power_budget": null
         }
       }
-    ]
+    ],
+    "system": {
+      "timestamp_ms": 1762790400000,
+      "on_ac": true,
+      "battery_present": true,
+      "charging": false,
+      "discharging": true,
+      "battery_rate_mw": -18250,
+      "battery_percent": 74,
+      "battery_assist": true
+    }
   }
 }

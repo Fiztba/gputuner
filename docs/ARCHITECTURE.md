@@ -77,9 +77,18 @@ are labelled as unverified.
 | What | Where |
 |---|---|
 | Machine state (baseline, logs, later profiles) | `%ProgramData%\GPUTuner2\` (admin-write, users-read) |
+| Machine settings (adapter rating) | `%ProgramData%\GPUTuner2\settings.json`, written only by the service, with no per-user fallback |
 | Per-user settings (warning acknowledged, window layout) | `%LocalAppData%\GPUTuner2\` |
 
 The folder name is one constant in `gt-platform` and one in `GpuTuner.Ipc`.
+
+`%ProgramData%` lets any user create folders, so the machine folder is created in one
+step with a protected DACL (SYSTEM and Administrators full control, Users read) and is
+never created any other way. Machine settings are read and written only when the folder
+is a real directory (not a junction or link), owned by SYSTEM or Administrators, that no
+other account can write to, and `settings.json` is a plain file with such an owner, at
+most 64 KiB. Anything else is refused and left untouched: settings then start empty, the
+reason is logged, and `set_adapter_rating` fails instead of storing the rating elsewhere.
 
 ## Capability model
 
@@ -128,13 +137,39 @@ Named pipe `\\.\pipe\GPUTuner2.Service`, message mode not required: each message
 - Event (after `subscribe`): `{ "event": "<name>", "data": { ... } }`
 
 Milestone 1 methods, all read-only: `hello` (protocol and build versions),
-`get_system` (machine, CPU, power source, GPUs with capabilities), `get_baseline`,
+`get_system` (machine, CPU, power source as of the latest system sample, GPUs with
+capabilities), `get_baseline`,
 `get_telemetry` (latest sample per GPU), `get_history` (ring buffer),
 `subscribe`/`unsubscribe` (telemetry events), `get_report` (compatibility report as JSON).
 
-Pipe security: local connections only. Authenticated local users may call read-only
-methods. Mutating methods (later milestones) require the caller to be an elevated
-administrator; the service checks the client's token itself and never trusts the client.
+System-level additions (battery and adapter telemetry), also read-only toward hardware:
+
+- `get_system` also returns `system_capabilities` (`battery_telemetry`, `adapter_budget`).
+  These two ids are system-scoped and never appear in a GPU's capability list; the
+  engine drops them from whatever a backend reports. With a battery both are
+  `read_only`; otherwise `unavailable` with the reason "no battery", "battery presence
+  unknown" (Windows did not say) or the read error.
+- `get_telemetry` also returns `system`, the latest system sample (or `null`).
+- `get_system_history` returns system samples from the ring buffer plus how many of them
+  had `battery_assist` set.
+- After `subscribe`, a `system_telemetry` event carries one system sample per sampling
+  pass, alongside the per-GPU `telemetry` events.
+- `get_settings` returns the machine settings; `set_adapter_rating` stores or clears the
+  adapter rating (`rating_mw`, `null` to clear). It changes only the service's own
+  settings file. Accepted range 20 W to 1000 W: input sanity bounds, not hardware values.
+
+Access levels. The service decides from the client's token and never trusts the client:
+
+| Level | Who | Methods |
+|---|---|---|
+| `read` | Any authenticated local user | Everything that only reads |
+| `configure` | SYSTEM, the account the service runs as, or a member of the local Administrators group (elevated or not) | Changes to the app's own stored settings that cannot raise a hardware limit: `set_adapter_rating` |
+| `tune` | An elevated administrator: the Administrators group enabled in the token (not deny-only) and the token elevated | Anything that changes hardware (later milestones) |
+
+A token the client offers below the impersonation level (identification or anonymous)
+is treated as unreadable and holds `read` only.
+
+Pipe security: local connections only.
 
 JSON field names are `snake_case`. Units are in the field name (`power_mw`,
 `temp_mc` for milli-degrees C, `clock_khz`, `voltage_uv`). `schemas/` holds one example
@@ -153,6 +188,13 @@ whether or not a window is open, into a ring buffer of the last 30 minutes. Samp
 must stay cheap: no allocation in the steady state where practical, no call that is
 known to wake a sleeping discrete GPU on a hybrid laptop unless a client is subscribed.
 A sample that takes too long is recorded as late rather than blocking the next one.
+
+Each sampling pass also takes one system sample: `timestamp_ms`, `on_ac`,
+`battery_present`, `charging`, `discharging`, `battery_rate_mw` (signed, negative while
+discharging), `battery_percent` and `battery_assist`. `battery_assist` is `true` only
+when the machine is on AC and the battery is discharging, `false` when both are known
+and that is not the case, and `null` when either is unknown. System samples have their
+own 30-minute ring buffer.
 
 Limiter reasons are decoded into a vendor-neutral set (`none`, `power`, `thermal`,
 `thermal_hardware`, `power_brake`, `voltage_reliability`, `locked_clocks`, `sync`,

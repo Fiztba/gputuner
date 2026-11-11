@@ -21,12 +21,18 @@ public static class Protocol
     /// <summary>Name of the telemetry push event.</summary>
     public const string TelemetryEvent = "telemetry";
 
+    /// <summary>Name of the system (battery and adapter) telemetry push event.</summary>
+    public const string SystemTelemetryEvent = "system_telemetry";
+
     /// <summary>The only folder the window may write to.</summary>
     public static string UserDataFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolderName);
 }
 
-/// <summary>Method names accepted by the service. All are read-only.</summary>
+/// <summary>
+/// Method names accepted by the service. All only read, except <see cref="SetAdapterRating"/>,
+/// which changes the service's own settings file and needs the <c>configure</c> access level.
+/// </summary>
 public static class Methods
 {
     public const string Hello = "hello";
@@ -37,4 +43,7 @@ public static class Methods
     public const string Subscribe = "subscribe";
     public const string Unsubscribe = "unsubscribe";
     public const string GetReport = "get_report";
+    public const string GetSystemHistory = "get_system_history";
+    public const string GetSettings = "get_settings";
+    public const string SetAdapterRating = "set_adapter_rating";
 }

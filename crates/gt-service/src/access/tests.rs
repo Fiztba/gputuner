@@ -1,0 +1,176 @@
+use super::*;
+use gt_ipc::Method;
+
+const READ: Access = Access::Read;
+const CONFIGURE: Access = Access::Configure;
+const TUNE: Access = Access::Tune;
+
+/// Every combination of the five facts with the level it must give, written
+/// out by hand: (SYSTEM, service's own account, Administrators member,
+/// Administrators enabled and not deny-only, elevated) -> level held.
+type Facts = (bool, bool, bool, bool, bool);
+
+const TABLE: [(Facts, Access); 32] = [
+    ((false, false, false, false, false), READ),
+    // Elevated without the Administrators group is not an administrator.
+    ((false, false, false, false, true), READ),
+    // Enabled without the group being listed cannot come from a token; it
+    // still grants nothing.
+    ((false, false, false, true, false), READ),
+    ((false, false, false, true, true), READ),
+    ((false, false, true, false, false), CONFIGURE),
+    // A restricted token: the group listed but deny-only or disabled, with an
+    // elevating privilege kept. Configure, never tune.
+    ((false, false, true, false, true), CONFIGURE),
+    // The group enabled but the token not elevated: not tune either.
+    ((false, false, true, true, false), CONFIGURE),
+    ((false, false, true, true, true), TUNE),
+    ((false, true, false, false, false), CONFIGURE),
+    ((false, true, false, false, true), CONFIGURE),
+    ((false, true, false, true, false), CONFIGURE),
+    ((false, true, false, true, true), CONFIGURE),
+    ((false, true, true, false, false), CONFIGURE),
+    ((false, true, true, false, true), CONFIGURE),
+    ((false, true, true, true, false), CONFIGURE),
+    ((false, true, true, true, true), TUNE),
+    ((true, false, false, false, false), CONFIGURE),
+    ((true, false, false, false, true), CONFIGURE),
+    ((true, false, false, true, false), CONFIGURE),
+    ((true, false, false, true, true), CONFIGURE),
+    ((true, false, true, false, false), CONFIGURE),
+    ((true, false, true, false, true), CONFIGURE),
+    ((true, false, true, true, false), CONFIGURE),
+    ((true, false, true, true, true), TUNE),
+    ((true, true, false, false, false), CONFIGURE),
+    ((true, true, false, false, true), CONFIGURE),
+    ((true, true, false, true, false), CONFIGURE),
+    ((true, true, false, true, true), CONFIGURE),
+    ((true, true, true, false, false), CONFIGURE),
+    ((true, true, true, false, true), CONFIGURE),
+    ((true, true, true, true, false), CONFIGURE),
+    ((true, true, true, true, true), TUNE),
+];
+
+fn caller(facts: Facts) -> Caller {
+    let (is_system, is_service_user, in_administrators_group, administrators_enabled, is_elevated) =
+        facts;
+    Caller { is_system, is_service_user, in_administrators_group, administrators_enabled, is_elevated }
+}
+
+#[test]
+fn the_table_covers_every_combination_once() {
+    let mut seen = std::collections::HashSet::new();
+    for (facts, _) in TABLE {
+        assert!(seen.insert(facts), "{facts:?} listed twice");
+    }
+    assert_eq!(seen.len(), 32);
+}
+
+#[test]
+fn tune_needs_the_group_enabled_and_the_token_elevated() {
+    for (facts, level) in TABLE {
+        let (_, _, member, enabled, elevated) = facts;
+        assert_eq!(level == TUNE, member && enabled && elevated, "{facts:?}");
+    }
+    // The restricted token of the review: deny-only Administrators, elevated.
+    assert_eq!(level_of(Some(caller((false, false, true, false, true)))), CONFIGURE);
+}
+
+#[test]
+fn level_for_every_combination_of_facts() {
+    for (facts, expected) in TABLE {
+        assert_eq!(level_of(Some(caller(facts))), expected, "{facts:?}");
+    }
+    assert_eq!(level_of(None), READ, "an unreadable token holds the lowest level");
+}
+
+#[test]
+fn decision_for_every_combination_of_facts_and_required_level() {
+    let callers = TABLE.iter().map(|&(facts, held)| (Some(caller(facts)), held));
+    for (who, held) in callers.chain([(None, READ)]) {
+        // Reading is open to every client that got through the pipe's DACL.
+        assert_eq!(decide(who, READ), Ok(()), "{who:?}");
+        // Configure: exactly the clients holding configure or more.
+        let configure = decide(who, CONFIGURE);
+        if held == READ {
+            let refusal = Refusal::NeedsLevel { required: CONFIGURE, held: READ };
+            assert_eq!(configure, Err(refusal), "{who:?}");
+        } else {
+            assert_eq!(configure, Ok(()), "{who:?}");
+        }
+        // Tune: nobody for now, an elevated administrator and SYSTEM included.
+        assert_eq!(decide(who, TUNE), Err(Refusal::TuneNotServed), "{who:?}");
+    }
+}
+
+#[test]
+fn configure_is_granted_for_exactly_the_three_reasons_in_the_contract() {
+    let allowed = |facts| decide(Some(caller(facts)), CONFIGURE).is_ok();
+    assert!(allowed((true, false, false, false, false)), "SYSTEM");
+    assert!(allowed((false, true, false, false, false)), "the account the service runs as");
+    assert!(allowed((false, false, true, false, false)), "an administrator who has not elevated");
+    assert!(!allowed((false, false, false, false, false)), "a standard user");
+    assert!(!allowed((false, false, false, false, true)), "elevation alone");
+}
+
+#[test]
+fn every_method_is_decided_by_its_own_level() {
+    let user = Some(caller((false, false, false, false, false)));
+    let admin = Some(caller((false, false, true, false, false)));
+    for method in Method::ALL {
+        let needs_more = method.access() != READ;
+        assert_eq!(decide(user, method.access()).is_err(), needs_more, "{method:?}");
+        assert_eq!(decide(None, method.access()).is_err(), needs_more, "{method:?}");
+        assert!(decide(admin, method.access()).is_ok(), "{method:?}");
+    }
+    assert_eq!(Method::SetAdapterRating.access(), CONFIGURE);
+}
+
+#[test]
+fn refusals_say_not_permitted_and_name_the_level() {
+    let needs = Refusal::NeedsLevel { required: CONFIGURE, held: READ }.to_string();
+    assert!(needs.starts_with("not permitted: "), "{needs}");
+    assert!(needs.contains("`configure`") && needs.contains("`read`"), "{needs}");
+    assert!(Refusal::TuneNotServed.to_string().starts_with("not permitted: "));
+}
+
+fn facts(user_sid: &str, admin: bool, elevated: bool) -> TokenFacts {
+    TokenFacts {
+        is_system: user_sid == token::LOCAL_SYSTEM_SID,
+        user_sid: user_sid.to_owned(),
+        in_administrators_group: admin,
+        administrators_enabled: admin && elevated,
+        is_elevated: elevated,
+    }
+}
+
+#[test]
+fn the_service_account_is_matched_by_exact_sid_only() {
+    const USER: &str = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+    let same = Caller::from_facts(&facts(USER, false, false), Some(USER));
+    assert_eq!(same, caller((false, true, false, false, false)));
+    for other in ["S-1-5-21-1111111111-2222222222-3333333333-1002", "S-1-5-18", "", "s-1-5-21"] {
+        let c = Caller::from_facts(&facts(USER, false, false), Some(other));
+        assert!(!c.is_service_user, "{other:?}");
+        assert_eq!(level_of(Some(c)), READ);
+    }
+    // The service's own account could not be read: nobody matches it.
+    assert!(!Caller::from_facts(&facts(USER, false, false), None).is_service_user);
+    let system = Caller::from_facts(&facts("S-1-5-18", true, true), None);
+    assert_eq!(system, caller((true, false, true, true, true)));
+    let admin = Caller::from_facts(&facts(USER, true, false), None);
+    assert_eq!(level_of(Some(admin)), CONFIGURE);
+}
+
+#[test]
+fn a_handle_that_is_not_a_connected_pipe_identifies_nobody() {
+    let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+    let handle = HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&file));
+    for handle in [HANDLE::default(), handle] {
+        match identify_pipe_client(handle, None) {
+            Identification::Unknown(why) => assert!(why.contains("ImpersonateNamedPipeClient")),
+            other => panic!("expected no identification, got {other:?}"),
+        }
+    }
+    assert!(service_user_sid().is_some_and(|sid| sid.starts_with("S-1-")));
+}

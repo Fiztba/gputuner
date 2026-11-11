@@ -8,9 +8,10 @@ pub mod baseline_store;
 pub mod discovery;
 pub mod engine;
 pub mod sampler;
+pub mod settings_store;
 
-pub use engine::Engine;
-pub use sampler::{SampleEvent, Sampler, SamplerConfig};
+pub use engine::{power_source_from, Engine, SetAdapterRatingError, SystemHistory};
+pub use sampler::{PlatformSystemSource, SampleEvent, Sampler, SamplerConfig, SystemSource};
 
 #[cfg(test)]
 pub(crate) mod testing;

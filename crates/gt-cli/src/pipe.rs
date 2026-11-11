@@ -4,10 +4,12 @@ use std::fs::{File, OpenOptions};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use gt_ipc::{Method, Request, ServerMessage, PIPE_NAME, TELEMETRY_EVENT};
+use gt_ipc::{
+    Method, Request, ServerMessage, PIPE_NAME, SYSTEM_TELEMETRY_EVENT, TELEMETRY_EVENT,
+};
 use serde_json::{json, Value};
 
-use crate::source::{CliError, OnSample, Source};
+use crate::source::{CliError, OnSample, Sampled, Source};
 
 /// Win32 `ERROR_PIPE_BUSY`: every pipe instance is serving another client.
 const ERROR_PIPE_BUSY: i32 = 231;
@@ -100,7 +102,10 @@ impl Source for Service {
             match rx.recv_timeout(left) {
                 Ok(Ok(ServerMessage::Event(event))) if event.event == TELEMETRY_EVENT => {
                     let gpu = event.data.get("gpu").and_then(Value::as_str).unwrap_or("unknown");
-                    on_sample(gpu, &event.data["sample"]);
+                    on_sample(Sampled::Gpu(gpu, &event.data["sample"]));
+                }
+                Ok(Ok(ServerMessage::Event(event))) if event.event == SYSTEM_TELEMETRY_EVENT => {
+                    on_sample(Sampled::System(&event.data["sample"]));
                 }
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => return Err(pipe_error(e)),

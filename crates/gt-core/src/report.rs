@@ -91,6 +91,10 @@ pub struct CompatibilityReport {
     pub backends: Vec<BackendDescription>,
     /// One entry per GPU found.
     pub gpus: Vec<GpuReport>,
+    /// What the machine as a whole can do (battery and adapter). Holds
+    /// system-scoped ids only; empty in reports written before these existed.
+    #[serde(default)]
+    pub system_capabilities: CapabilitySet,
 }
 
 impl CompatibilityReport {
@@ -109,6 +113,7 @@ impl CompatibilityReport {
             cpu,
             backends: Vec::new(),
             gpus: Vec::new(),
+            system_capabilities: CapabilitySet::new(),
         }
     }
 
@@ -185,5 +190,31 @@ mod tests {
         assert_eq!(json["gpus"][0]["modifications"][0]["kind"], "rom_override_present");
         let back: CompatibilityReport = serde_json::from_value(json).unwrap();
         assert_eq!(back, report);
+    }
+
+    #[test]
+    fn system_capabilities_are_reported_apart_from_gpus() {
+        use crate::capability::{CapabilityId, CapabilityScope, CapabilityState};
+        let cpu: CpuInfo = serde_json::from_value(serde_json::json!({
+            "vendor": null, "name": null, "physical_cores": null, "logical_processors": null
+        }))
+        .unwrap();
+        let mut report = CompatibilityReport::new("0.1.0", 10, MachineInfo::default(), cpu);
+        assert!(report.system_capabilities.is_empty());
+        report.system_capabilities.set(CapabilityId::BatteryTelemetry, CapabilityState::ReadOnly);
+        report.system_capabilities.fill_missing_system("no adapter rating entered");
+        let mut gpu = GpuReport::new(identity());
+        gpu.capabilities.fill_missing("not reported");
+        report.gpus.push(gpu);
+        assert!(report.system_capabilities.is_scoped_to(CapabilityScope::System));
+        assert!(report.gpus[0].capabilities.is_scoped_to(CapabilityScope::Gpu));
+        let mut json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["system_capabilities"][0]["id"], "battery_telemetry");
+        assert_eq!(json["system_capabilities"][1]["state"], "unavailable");
+        assert_eq!(serde_json::from_value::<CompatibilityReport>(json.clone()).unwrap(), report);
+        // A report written before the field existed still reads.
+        json.as_object_mut().unwrap().remove("system_capabilities");
+        let old: CompatibilityReport = serde_json::from_value(json).unwrap();
+        assert!(old.system_capabilities.is_empty());
     }
 }

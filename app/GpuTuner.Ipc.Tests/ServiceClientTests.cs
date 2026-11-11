@@ -137,6 +137,120 @@ public sealed class ServiceClientTests
     }
 
     [Fact]
+    public async Task SystemTelemetryEventIsRaisedApartFromGpuTelemetry()
+    {
+        var (client, server) = await ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var gpuEvents = 0;
+        var seen = new TaskCompletionSource<SystemTelemetryEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.TelemetryReceived += (_, _) => Interlocked.Increment(ref gpuEvents);
+        client.SystemTelemetryReceived += (_, e) => seen.TrySetResult(e);
+        await Send(server, JsonNode.Parse(Schema("system_telemetry.event.json"))!);
+
+        var sample = (await seen.Task.WaitAsync(TimeSpan.FromSeconds(5))).Sample;
+        Assert.Equal(1762790401000, sample.TimestampMs);
+        Assert.True(sample.OnAc);
+        Assert.True(sample.Discharging);
+        Assert.Equal(-18250, sample.BatteryRateMw);
+        Assert.True(sample.BatteryAssist);
+        Assert.Equal(0, gpuEvents);
+        Assert.Equal(0, client.SkippedEvents);
+    }
+
+    [Fact]
+    public async Task NotPermittedIsADistinctExceptionType()
+    {
+        var (client, server) = await ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var call = client.SetAdapterRatingAsync(330000);
+        var request = await Receive(server);
+        Assert.Equal("set_adapter_rating", request["method"]!.GetValue<string>());
+        Assert.Equal(330000, request["params"]!["rating_mw"]!.GetValue<int>());
+        var error = JsonNode.Parse(Schema("error.response.json"))!;
+        error["id"] = request["id"]!.GetValue<int>();
+        error["error"]!["code"] = "access_denied";
+        error["error"]!["message"] = "changing machine settings needs an administrator";
+        await Send(server, error);
+
+        var ex = await Assert.ThrowsAsync<NotPermittedException>(() => call);
+        Assert.Equal(ErrorCode.AccessDenied, ex.Code);
+        Assert.Equal("set_adapter_rating", ex.Method);
+        Assert.Contains("administrator", ex.Message);
+
+        // Any other refusal stays the plain error type, so the two can be told apart.
+        var refused = client.SetAdapterRatingAsync(1);
+        request = await Receive(server);
+        error["id"] = request["id"]!.GetValue<int>();
+        error["error"]!["code"] = "invalid_params";
+        await Send(server, error);
+        var plain = await Assert.ThrowsAsync<ServiceErrorException>(() => refused);
+        Assert.IsNotType<NotPermittedException>(plain);
+        Assert.Equal(ErrorCode.InvalidParams, plain.Code);
+    }
+
+    [Fact]
+    public async Task ClearingTheAdapterRatingSendsAnExplicitNull()
+    {
+        var (client, server) = await ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var clear = client.SetAdapterRatingAsync(null);
+        var request = await Receive(server);
+        // The service refuses a request that leaves rating_mw out, so null must be written.
+        Assert.Equal("{\"rating_mw\":null}", request["params"]!.ToJsonString());
+        var reply = JsonNode.Parse(Schema("get_settings.response.json"))!;
+        reply["id"] = request["id"]!.GetValue<int>();
+        await Send(server, reply);
+        Assert.Null((await clear).Settings.AdapterRatingMw);
+
+        var history = client.GetSystemHistoryAsync(sinceMs: 5, maxSamples: 10);
+        request = await Receive(server);
+        Assert.Equal("get_system_history", request["method"]!.GetValue<string>());
+        Assert.Equal("{\"since_ms\":5,\"max_samples\":10}", request["params"]!.ToJsonString());
+        reply = JsonNode.Parse(Schema("get_system_history.response.json"))!;
+        reply["id"] = request["id"]!.GetValue<int>();
+        await Send(server, reply);
+        var result = await history;
+        Assert.Equal(3, result.Samples.Count);
+        Assert.Null(result.Samples[2].BatteryAssist);
+        Assert.Null(result.Samples[2].BatteryRateMw);
+        Assert.Equal(0.5, result.BatteryAssist.AssistShare);
+        Assert.Null(new BatteryAssistStats(0, 0).AssistShare);
+    }
+
+    [Fact]
+    public void SystemFieldsAreReadAndDefaultWhenAnOlderServiceOmitsThem()
+    {
+        var system = JsonNode.Parse(Schema("get_system.response.json"))!["result"]!;
+        var info = system.Deserialize<SystemInfo>(JsonOptions.Wire)!;
+        Assert.Equal(
+            [CapabilityId.BatteryTelemetry, CapabilityId.AdapterBudget],
+            info.SystemCapabilities.Select(c => c.Id));
+        // The states the service really emits for a machine with a battery: both read-only.
+        Assert.All(info.SystemCapabilities, c => Assert.Equal(CapabilityState.ReadOnly, c.State));
+
+        var report = JsonNode.Parse(Schema("get_report.response.json"))!["result"]!["report"]!;
+        var listed = report["system_capabilities"].Deserialize<List<Capability>>(JsonOptions.Wire)!;
+        Assert.Equal(
+            [CapabilityId.BatteryTelemetry, CapabilityId.AdapterBudget],
+            listed.Select(c => c.Id));
+        Assert.All(listed, c => Assert.Equal(CapabilityState.ReadOnly, c.State));
+
+        system.AsObject().Remove("system_capabilities");
+        Assert.Empty(system.Deserialize<SystemInfo>(JsonOptions.Wire)!.SystemCapabilities);
+
+        var telemetry = JsonNode.Parse(Schema("get_telemetry.response.json"))!["result"]!;
+        Assert.True(telemetry.Deserialize<GetTelemetryResult>(JsonOptions.Wire)!.System!.BatteryAssist);
+        telemetry.AsObject().Remove("system");
+        Assert.Null(telemetry.Deserialize<GetTelemetryResult>(JsonOptions.Wire)!.System);
+    }
+
+    [Fact]
     public void UnknownEnumStringsReadAsTheCatchAllMember()
     {
         Assert.Equal(LimiterReason.Other,

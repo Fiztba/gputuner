@@ -199,6 +199,16 @@
           "modifications": [],
           "errors": []
         }
+      ],
+      "system_capabilities": [
+        {
+          "id": "battery_telemetry",
+          "state": "read_only"
+        },
+        {
+          "id": "adapter_budget",
+          "state": "read_only"
+        }
       ]
     }
   }

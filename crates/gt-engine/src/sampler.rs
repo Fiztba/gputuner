@@ -4,13 +4,17 @@
 //! buffer holding the last 30 minutes. A pass that overruns its interval does
 //! not delay the schedule further: the next pass starts at once and its
 //! samples are marked late. Sampling only reads from the backends.
+//!
+//! Each pass also takes one system sample (mains and battery) into its own
+//! ring buffer of the same length, and publishes it after the pass's GPU
+//! samples.
 
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gt_core::{GpuBackend, GpuId, RingBuffer, TelemetrySample};
+use gt_core::{GpuBackend, GpuId, RingBuffer, SystemSample, TelemetrySample};
 
 /// Default time between samples.
 pub const DEFAULT_INTERVAL_MS: u64 = 1_000;
@@ -18,7 +22,7 @@ pub const DEFAULT_INTERVAL_MS: u64 = 1_000;
 pub const MIN_INTERVAL_MS: u64 = 250;
 /// Longest interval accepted.
 pub const MAX_INTERVAL_MS: u64 = 5_000;
-/// How much history each GPU keeps.
+/// How much history each GPU, and the system, keeps.
 pub const HISTORY_WINDOW_MS: u64 = 30 * 60 * 1_000;
 
 /// Samples queued for one subscriber before new ones are dropped for it.
@@ -61,11 +65,38 @@ pub struct GpuSource {
     pub backend: Arc<dyn GpuBackend>,
 }
 
+/// Where system samples (mains and battery) come from. A trait so tests can
+/// supply readings; the real one is [`PlatformSystemSource`].
+pub trait SystemSource: Send + Sync {
+    /// Reads the machine's power state for a sample stamped `timestamp_ms`.
+    /// `Err` carries a short human-readable reason when the machine would
+    /// not answer at all; a reading that is merely missing is `None` inside
+    /// an `Ok` sample.
+    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String>;
+}
+
+/// Reads the battery state from Windows through `gt-platform`. Read-only.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlatformSystemSource;
+
+impl SystemSource for PlatformSystemSource {
+    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String> {
+        gt_platform::battery::read_battery_state()
+            .map(|raw| gt_platform::battery::decode_battery_state(timestamp_ms, &raw))
+            .ok_or_else(|| "Windows did not return the battery state".to_string())
+    }
+}
+
 /// A new sample, as delivered to subscribers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SampleEvent {
-    pub gpu: GpuId,
-    pub sample: TelemetrySample,
+pub enum SampleEvent {
+    /// One GPU's sample.
+    Gpu {
+        gpu: GpuId,
+        sample: TelemetrySample,
+    },
+    /// The machine's sample for the same pass, sent after the GPU samples.
+    System { sample: SystemSample },
 }
 
 struct Slot {
@@ -75,6 +106,9 @@ struct Slot {
 
 struct Shared {
     slots: Vec<Slot>,
+    system: Arc<dyn SystemSource>,
+    /// `None` only if the history capacity could not be allocated as a ring.
+    system_history: Option<Mutex<RingBuffer<SystemSample>>>,
     subscribers: Mutex<Vec<SyncSender<SampleEvent>>>,
     stop: Mutex<bool>,
     wake: Condvar,
@@ -91,12 +125,34 @@ fn unix_ms() -> u64 {
 }
 
 impl Shared {
-    /// Samples every GPU once, stores the results and tells subscribers.
+    /// Sends `event` to every subscriber. A subscriber that went away is
+    /// dropped from the list. One whose queue is full misses this sample: a
+    /// stalled reader costs a bounded amount of memory and never blocks the
+    /// sampler.
+    fn publish(&self, event: &SampleEvent) {
+        lock(&self.subscribers)
+            .retain(|tx| !matches!(tx.try_send(event.clone()), Err(TrySendError::Disconnected(_))));
+    }
+
+    /// Samples every GPU and the system once, stores the results and tells
+    /// subscribers.
     ///
-    /// A pass that took longer than `interval` marks its own samples late,
-    /// and returns true. Samples are published once the whole pass is read.
+    /// A pass that took longer than `interval` marks its own GPU samples
+    /// late, and returns true. Samples are published once the whole pass is
+    /// read. A system read that fails is stored as a sample with every
+    /// reading absent, so history shows the gap instead of hiding it.
     fn pass(&self, interval: Duration) -> bool {
         let started = Instant::now();
+        let system_at_ms = unix_ms();
+        let system = self
+            .system
+            .read(system_at_ms)
+            .map_or_else(|_| SystemSample::empty(system_at_ms), |mut sample| {
+                // The pass owns the timestamp and the derived flag, so neither
+                // can disagree with the readings whatever the source returned.
+                sample.timestamp_ms = system_at_ms;
+                sample.with_derived_battery_assist()
+            });
         let mut samples: Vec<TelemetrySample> = self
             .slots
             .iter()
@@ -106,15 +162,12 @@ impl Shared {
         for (slot, mut sample) in self.slots.iter().zip(samples.drain(..)) {
             sample.late = late;
             lock(&slot.history).push(sample.clone());
-            let mut subscribers = lock(&self.subscribers);
-            // A subscriber that went away is dropped from the list. One whose
-            // queue is full misses this sample: a stalled reader costs a
-            // bounded amount of memory and never blocks the sampler.
-            subscribers.retain(|tx| {
-                let event = SampleEvent { gpu: slot.source.id.clone(), sample: sample.clone() };
-                !matches!(tx.try_send(event), Err(TrySendError::Disconnected(_)))
-            });
+            self.publish(&SampleEvent::Gpu { gpu: slot.source.id.clone(), sample });
         }
+        if let Some(history) = &self.system_history {
+            lock(history).push(system);
+        }
+        self.publish(&SampleEvent::System { sample: system });
         late
     }
 
@@ -161,8 +214,12 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    /// Starts sampling `sources` on a background thread.
-    pub fn start(sources: Vec<GpuSource>, config: SamplerConfig) -> std::io::Result<Self> {
+    /// Starts sampling `sources` and `system` on a background thread.
+    pub fn start(
+        sources: Vec<GpuSource>,
+        system: Arc<dyn SystemSource>,
+        config: SamplerConfig,
+    ) -> std::io::Result<Self> {
         let capacity = config.history_capacity();
         let slots = sources
             .into_iter()
@@ -173,6 +230,8 @@ impl Sampler {
             .collect();
         let shared = Arc::new(Shared {
             slots,
+            system,
+            system_history: RingBuffer::with_capacity(capacity).map(Mutex::new),
             subscribers: Mutex::new(Vec::new()),
             stop: Mutex::new(false),
             wake: Condvar::new(),
@@ -212,6 +271,29 @@ impl Sampler {
             .take_while(|s| since_ms.is_none_or(|since| s.timestamp_ms > since))
             .take(max)
             .cloned()
+            .collect();
+        out.reverse();
+        out
+    }
+
+    /// The newest system sample, if one has been taken.
+    pub fn latest_system(&self) -> Option<SystemSample> {
+        lock(self.shared.system_history.as_ref()?).latest().copied()
+    }
+
+    /// System samples newer than `since_ms` (all when `None`), oldest first.
+    /// When more than `max` match, the newest `max` are returned.
+    pub fn system_history(&self, since_ms: Option<u64>, max: usize) -> Vec<SystemSample> {
+        let Some(history) = &self.shared.system_history else {
+            return Vec::new();
+        };
+        let history = lock(history);
+        let mut out: Vec<SystemSample> = history
+            .iter()
+            .rev()
+            .take_while(|s| since_ms.is_none_or(|since| s.timestamp_ms > since))
+            .take(max)
+            .copied()
             .collect();
         out.reverse();
         out
@@ -260,7 +342,7 @@ impl SamplerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Fake;
+    use crate::testing::{Fake, FakeSystem};
     use gt_core::{BackendDescription, CapabilitySet, ExternalModification, GpuLimits, Partial};
     use gt_core::{PowerPolicyEntry, VfCurve};
 
@@ -300,8 +382,30 @@ mod tests {
         GpuSource { id: GpuId::new(id), backend: Arc::new(backend) }
     }
 
+    fn start(sources: Vec<GpuSource>, config: SamplerConfig) -> Sampler {
+        Sampler::start(sources, Arc::new(FakeSystem::default()), config).unwrap()
+    }
+
     fn recv(rx: &Receiver<SampleEvent>) -> SampleEvent {
         rx.recv_timeout(Duration::from_secs(5)).expect("a sample within 5 s")
+    }
+
+    /// The next GPU sample, skipping system samples.
+    fn recv_gpu(rx: &Receiver<SampleEvent>) -> (GpuId, TelemetrySample) {
+        loop {
+            if let SampleEvent::Gpu { gpu, sample } = recv(rx) {
+                return (gpu, sample);
+            }
+        }
+    }
+
+    /// The next system sample, skipping GPU samples.
+    fn recv_system(rx: &Receiver<SampleEvent>) -> SystemSample {
+        loop {
+            if let SampleEvent::System { sample } = recv(rx) {
+                return sample;
+            }
+        }
     }
 
     #[test]
@@ -316,26 +420,25 @@ mod tests {
 
     #[test]
     fn samples_every_gpu_and_delivers_to_subscribers() {
-        let sampler =
-            Sampler::start(vec![source("a", 0), source("b", 0)], SamplerConfig::fast(10)).unwrap();
+        let sampler = start(vec![source("a", 0), source("b", 0)], SamplerConfig::fast(10));
         let rx = sampler.subscribe();
-        let events: Vec<SampleEvent> = (0..6).map(|_| recv(&rx)).collect();
+        let events: Vec<(GpuId, TelemetrySample)> = (0..6).map(|_| recv_gpu(&rx)).collect();
         for id in ["a", "b"] {
             let gpu = GpuId::new(id);
-            assert!(events.iter().any(|e| e.gpu == gpu), "no event for {id}");
+            assert!(events.iter().any(|e| e.0 == gpu), "no event for {id}");
             assert!(sampler.latest(&gpu).is_some());
         }
-        assert!(!events[0].sample.late);
+        assert!(!events[0].1.late);
         assert!(sampler.latest(&GpuId::new("missing")).is_none());
         assert!(sampler.history(&GpuId::new("missing"), None, 10).is_empty());
     }
 
     #[test]
     fn history_filters_by_time_and_keeps_the_newest() {
-        let sampler = Sampler::start(vec![source("a", 0)], SamplerConfig::fast(5)).unwrap();
+        let sampler = start(vec![source("a", 0)], SamplerConfig::fast(5));
         let rx = sampler.subscribe();
         for _ in 0..5 {
-            recv(&rx);
+            recv_gpu(&rx);
         }
         let gpu = GpuId::new("a");
         let all = sampler.history(&gpu, None, usize::MAX);
@@ -351,20 +454,20 @@ mod tests {
 
     #[test]
     fn an_overrun_marks_its_own_sample_late_and_waits_a_full_interval() {
-        let sampler = Sampler::start(vec![source("a", 60)], SamplerConfig::fast(20)).unwrap();
+        let sampler = start(vec![source("a", 60)], SamplerConfig::fast(20));
         let rx = sampler.subscribe();
-        let events: Vec<SampleEvent> = (0..3).map(|_| recv(&rx)).collect();
-        assert!(events.iter().all(|e| e.sample.late));
+        let events: Vec<TelemetrySample> = (0..3).map(|_| recv_gpu(&rx).1).collect();
+        assert!(events.iter().all(|e| e.late));
         // 60 ms to read plus the 20 ms interval: never back-to-back.
         for pair in events.windows(2) {
-            let gap = pair[1].sample.timestamp_ms - pair[0].sample.timestamp_ms;
+            let gap = pair[1].timestamp_ms - pair[0].timestamp_ms;
             assert!(gap >= 75, "gap was {gap} ms");
         }
     }
 
     #[test]
     fn a_stalled_subscriber_holds_a_bounded_queue() {
-        let sampler = Sampler::start(vec![source("a", 0)], SamplerConfig::fast(1)).unwrap();
+        let sampler = start(vec![source("a", 0)], SamplerConfig::fast(1));
         let rx = sampler.subscribe();
         let gpu = GpuId::new("a");
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -379,15 +482,15 @@ mod tests {
 
     #[test]
     fn a_fast_backend_is_not_late() {
-        let sampler = Sampler::start(vec![source("a", 0)], SamplerConfig::fast(200)).unwrap();
+        let sampler = start(vec![source("a", 0)], SamplerConfig::fast(200));
         let rx = sampler.subscribe();
-        assert!(!recv(&rx).sample.late);
-        assert!(!recv(&rx).sample.late);
+        assert!(!recv_gpu(&rx).1.late);
+        assert!(!recv_gpu(&rx).1.late);
     }
 
     #[test]
     fn shutdown_stops_the_thread_promptly_and_closes_subscriptions() {
-        let mut sampler = Sampler::start(vec![source("a", 0)], SamplerConfig::fast(5_000)).unwrap();
+        let mut sampler = start(vec![source("a", 0)], SamplerConfig::fast(5_000));
         let rx = sampler.subscribe();
         // The first pass runs at once; the next is 5 s away.
         let began = Instant::now();
@@ -408,11 +511,56 @@ mod tests {
 
     #[test]
     fn a_dropped_subscriber_is_forgotten() {
-        let sampler = Sampler::start(vec![source("a", 0)], SamplerConfig::fast(5)).unwrap();
+        let sampler = start(vec![source("a", 0)], SamplerConfig::fast(5));
         drop(sampler.subscribe());
         let rx = sampler.subscribe();
         recv(&rx);
         recv(&rx);
         assert_eq!(lock(&sampler.shared.subscribers).len(), 1);
+    }
+
+    #[test]
+    fn one_system_sample_per_pass_follows_the_gpu_samples() {
+        let system = Arc::new(FakeSystem::on_ac_discharging());
+        let sampler =
+            Sampler::start(vec![source("a", 0), source("b", 0)], system, SamplerConfig::fast(10))
+                .unwrap();
+        let rx = sampler.subscribe();
+        // Start from a pass boundary, then read two whole passes.
+        recv_system(&rx);
+        for _ in 0..2 {
+            assert!(matches!(recv(&rx), SampleEvent::Gpu { gpu, .. } if gpu == GpuId::new("a")));
+            assert!(matches!(recv(&rx), SampleEvent::Gpu { gpu, .. } if gpu == GpuId::new("b")));
+            let SampleEvent::System { sample } = recv(&rx) else {
+                panic!("expected the system sample")
+            };
+            assert_eq!(sample.battery_rate_mw, Some(-18_250));
+            // Derived by the pass, not taken from the source.
+            assert_eq!(sample.battery_assist, Some(true));
+        }
+        let latest = sampler.latest_system().unwrap();
+        let all = sampler.system_history(None, usize::MAX);
+        assert!(all.len() >= 3);
+        assert!(all.windows(2).all(|w| w[0].timestamp_ms <= w[1].timestamp_ms));
+        assert!(latest.timestamp_ms >= all[0].timestamp_ms);
+        assert_eq!(sampler.system_history(None, 2).len(), 2);
+        assert!(sampler.system_history(Some(latest.timestamp_ms + 60_000), 10).is_empty());
+    }
+
+    #[test]
+    fn system_is_sampled_without_any_gpu_and_a_failed_read_is_all_null() {
+        let system = Arc::new(FakeSystem::failing("battery state unreadable"));
+        let sampler = Sampler::start(Vec::new(), system.clone(), SamplerConfig::fast(5)).unwrap();
+        let rx = sampler.subscribe();
+        let failed = recv_system(&rx);
+        assert_eq!(failed, SystemSample::empty(failed.timestamp_ms));
+        assert!(failed.timestamp_ms > 0);
+        // The source recovers: later samples carry readings again.
+        system.set(Ok(FakeSystem::on_ac_discharging().sample()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while recv_system(&rx).on_ac.is_none() {
+            assert!(Instant::now() < deadline, "source never recovered");
+        }
+        assert!(sampler.system_history(None, usize::MAX).iter().any(|s| s.on_ac.is_none()));
     }
 }

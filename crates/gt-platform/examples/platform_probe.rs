@@ -22,8 +22,42 @@ fn adapters() -> Value {
     }
 }
 
+/// The battery state as Windows returned it and the system sample decoded
+/// from it. The timestamp is 0: the probe has no sampler clock.
+fn battery() -> Value {
+    let raw = gt_platform::battery::read_battery_state();
+    json!({
+        "raw": raw.map(|r| {
+            json!({
+                "ac_online": r.ac_online,
+                "battery_present": r.battery_present,
+                "charging": r.charging,
+                "discharging": r.discharging,
+                "max_capacity": r.max_capacity,
+                "remaining_capacity": r.remaining_capacity,
+                "rate": r.rate,
+            })
+        }),
+        "system_sample": gt_platform::battery::system_sample(0),
+    })
+}
+
+fn current_process_token() -> Value {
+    match gt_platform::token::current_process_token_facts() {
+        Ok(facts) => json!({
+            "is_system": facts.is_system,
+            "user_sid": facts.user_sid,
+            "in_administrators_group": facts.in_administrators_group,
+            "is_elevated": facts.is_elevated,
+        }),
+        Err(error) => json!({ "error": error.to_string() }),
+    }
+}
+
 fn main() {
     let report = json!({
+        "battery": battery(),
+        "current_process_token": current_process_token(),
         "machine": gt_platform::machine::machine_info(),
         "cpu": gt_platform::machine::cpu_info(),
         "power_source": gt_platform::power::power_source(),

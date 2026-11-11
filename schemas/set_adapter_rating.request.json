@@ -1,0 +1,7 @@
+{
+  "id": 12,
+  "method": "set_adapter_rating",
+  "params": {
+    "rating_mw": 330000
+  }
+}

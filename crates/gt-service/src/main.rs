@@ -4,6 +4,7 @@
 //! `--console` runs in the foreground until Ctrl+C. Without arguments the
 //! process expects to have been started by the Windows service control manager.
 
+mod access;
 mod pipe_server;
 mod scm;
 
@@ -59,6 +60,11 @@ impl std::fmt::Display for ServeError {
 pub fn serve(on_ready: impl FnOnce()) -> Result<(), ServeError> {
     let engine = Engine::start(SamplerConfig::default())
         .map_err(|e| ServeError::Engine(format!("could not start the engine: {e}")))?;
+    // Settings start empty when the file or its directory could not be
+    // used; say why, or an unset rating after a restart has no explanation.
+    for failure in engine.settings_failures() {
+        eprintln!("gputuner-service: machine settings: {failure}");
+    }
     let engine = Arc::new(engine);
     on_ready();
     let result = pipe_server::run(Arc::clone(&engine), stop_flag())

@@ -18,8 +18,14 @@ public sealed record Response<TResult>(
 public sealed record EventMessage<TData>(string Event, TData Data);
 
 /// <summary>The service answered a request with <c>ok: false</c>.</summary>
-public sealed class ServiceErrorException : Exception
+public class ServiceErrorException : Exception
 {
+    /// <summary>Builds the most specific exception type for <paramref name="code"/>.</summary>
+    public static ServiceErrorException Create(string method, ErrorCode code, string message) =>
+        code == ErrorCode.AccessDenied
+            ? new NotPermittedException(method, message)
+            : new ServiceErrorException(method, code, message);
+
     public ServiceErrorException(string method, ErrorCode code, string message)
         : base(message)
     {
@@ -31,6 +37,17 @@ public sealed class ServiceErrorException : Exception
     public string Method { get; }
 
     public ErrorCode Code { get; }
+}
+
+/// <summary>
+/// The service refused a request because the access level of this Windows user does not allow
+/// it (wire code <c>access_denied</c>). The service decides from the caller's token; the window
+/// can only explain and offer to run as an administrator.
+/// </summary>
+public sealed class NotPermittedException : ServiceErrorException
+{
+    public NotPermittedException(string method, string message)
+        : base(method, ErrorCode.AccessDenied, message) { }
 }
 
 /// <summary>The connection to the service ended or the service sent something unreadable.</summary>

@@ -5,8 +5,10 @@ using GpuTuner.Ipc;
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// Owns the pipe connection. Everything here is read-only: the only calls made are hello,
-/// get_system, get_baseline, get_telemetry, subscribe and get_report.
+/// Owns the pipe connection. Everything here only reads (hello, get_system, get_baseline,
+/// get_telemetry, get_settings, get_system_history, subscribe, get_report). The one call that
+/// stores anything is set_adapter_rating, made by <see cref="PowerCard"/>; it changes only the
+/// service's own settings file.
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
@@ -72,7 +74,17 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         "Shown read-only. Temperature limits can only ever be lowered from the machine's own " +
         "value, never raised.";
 
-    public GpuViewModel? SelectedGpu { get => _selectedGpu; set => Set(ref _selectedGpu, value); }
+    /// <summary>Battery, battery assist and the adapter rating. Detects and reports only.</summary>
+    public PowerViewModel PowerCard { get; } = new();
+
+    public GpuViewModel? SelectedGpu
+    {
+        get => _selectedGpu;
+        set
+        {
+            if (Set(ref _selectedGpu, value)) PowerCard.SetGpuPower(value?.PowerMw);
+        }
+    }
 
     /// <summary>Starts the connect/retry loop. Call once, on the UI thread.</summary>
     public void Start() => _loop ??= RunAsync(_cts.Token);

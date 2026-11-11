@@ -128,6 +128,9 @@ public sealed partial class GpuViewModel : ObservableObject
         SampleNote = "No readings are arriving from the service. The values shown are stale.";
     }
 
+    /// <summary>Power draw in the latest sample; null when the GPU reports none.</summary>
+    public long? PowerMw { get; private set; }
+
     public string GpuTempLimit { get => _gpuTempLimit; private set => Set(ref _gpuTempLimit, value); }
 
     public string SampleNote { get => _sampleNote; private set => Set(ref _sampleNote, value); }

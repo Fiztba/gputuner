@@ -4,8 +4,72 @@ use gt_core::identity::DriverInfo;
 use gt_core::limits::PowerLimits;
 use gt_core::{
     BackendDescription, CapabilitySet, ExternalModification, GpuBackend, GpuError, GpuId,
-    GpuIdentity, GpuLimits, GpuVendor, Partial, PciIds, PowerPolicyEntry, TelemetrySample, VfCurve,
+    GpuIdentity, GpuLimits, GpuVendor, Partial, PciIds, PowerPolicyEntry, SystemSample,
+    TelemetrySample, VfCurve,
 };
+
+use crate::sampler::SystemSource;
+
+/// A system source whose answer the test chooses and can change while the
+/// sampler runs. The default is a machine with no battery, on mains power.
+pub struct FakeSystem {
+    answer: std::sync::Mutex<Result<SystemSample, String>>,
+}
+
+impl Default for FakeSystem {
+    fn default() -> Self {
+        let sample = SystemSample {
+            on_ac: Some(true),
+            battery_present: Some(false),
+            ..SystemSample::empty(0)
+        };
+        Self::answering(Ok(sample))
+    }
+}
+
+impl FakeSystem {
+    pub fn answering(answer: Result<SystemSample, String>) -> Self {
+        Self { answer: std::sync::Mutex::new(answer) }
+    }
+
+    /// A laptop on mains power whose battery is discharging anyway.
+    pub fn on_ac_discharging() -> Self {
+        Self::answering(Ok(SystemSample {
+            timestamp_ms: 0,
+            on_ac: Some(true),
+            battery_present: Some(true),
+            charging: Some(false),
+            discharging: Some(true),
+            battery_rate_mw: Some(-18_250),
+            battery_percent: Some(74),
+            // Deliberately stale: the sampler derives the flag itself.
+            battery_assist: None,
+        }))
+    }
+
+    /// A machine that will not answer at all.
+    pub fn failing(reason: &str) -> Self {
+        Self::answering(Err(reason.to_string()))
+    }
+
+    /// Changes what later reads return.
+    pub fn set(&self, answer: Result<SystemSample, String>) {
+        *self.answer.lock().unwrap() = answer;
+    }
+
+    /// The sample this source currently returns; panics when it is failing.
+    pub fn sample(&self) -> SystemSample {
+        self.answer.lock().unwrap().clone().expect("the fake is answering")
+    }
+}
+
+impl SystemSource for FakeSystem {
+    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String> {
+        let mut answer = self.answer.lock().unwrap().clone()?;
+        answer.timestamp_ms = timestamp_ms;
+        Ok(answer)
+    }
+}
 
 #[derive(Default)]
 pub struct Fake {
@@ -14,6 +78,8 @@ pub struct Fake {
     pub panics: bool,
     pub modifications: Vec<ExternalModification>,
     pub modification_error: Option<GpuError>,
+    /// What the backend claims it can do; tests use it to claim too much.
+    pub capabilities: CapabilitySet,
     /// The driver version a re-read of the identity reports, when set.
     pub driver_now: Option<std::sync::Arc<std::sync::Mutex<String>>>,
 }
@@ -55,7 +121,7 @@ impl GpuBackend for Fake {
     }
     fn capabilities(&self, _: &GpuId) -> Partial<CapabilitySet> {
         self.trip();
-        Partial::complete(CapabilitySet::default())
+        Partial::complete(self.capabilities.clone())
     }
     fn sample(&self, _: &GpuId, timestamp_ms: u64) -> Partial<TelemetrySample> {
         self.trip();

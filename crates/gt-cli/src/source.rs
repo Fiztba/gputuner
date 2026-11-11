@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use gt_engine::{baseline_store, discovery, Engine, SamplerConfig};
+use gt_engine::{baseline_store, discovery, settings_store, Engine, SamplerConfig};
 use gt_ipc::Method;
 use serde_json::{json, Value};
 
@@ -19,20 +19,42 @@ pub enum CliError {
     Pipe(String),
     #[error("the service refused '{method}': {message} ({code})")]
     Service { method: String, code: String, message: String },
+    #[error(
+        "'{0}' needs the running GPUTuner service: the settings file is written only by the \
+         service, and --direct (or running without the service) only reads"
+    )]
+    NeedsService(String),
+    #[error(
+        "changing the adapter rating was not permitted for this Windows account.\n\
+         It may be changed by a member of this computer's Administrators group (no elevated \
+         prompt is needed), by SYSTEM, or by the account the service runs as.\n\
+         Any local user may read it: gputuner adapter\n\
+         (the service said: {0})"
+    )]
+    NotPermitted(String),
     #[error("could not start the in-process engine: {0}")]
     Engine(String),
     #[error("unexpected data: {0}")]
     Data(String),
 }
 
-/// One telemetry sample for one GPU, as JSON.
-pub type OnSample<'a> = &'a mut dyn FnMut(&str, &Value);
+/// One sample from a telemetry stream, as JSON.
+pub enum Sampled<'a> {
+    /// A sample of the GPU with this id.
+    Gpu(&'a str, &'a Value),
+    /// The system sample (mains and battery) of one sampling pass.
+    System(&'a Value),
+}
 
-/// A provider of read-only answers.
+/// Receives every sample of a stream.
+pub type OnSample<'a> = &'a mut dyn FnMut(Sampled<'_>);
+
+/// A provider of answers. Only the service can change anything, and only its
+/// own settings file.
 pub trait Source {
     /// Short name shown to the user: `service` or `direct`.
     fn name(&self) -> &'static str;
-    /// Calls one read-only method and returns its `result` object.
+    /// Calls one method and returns its `result` object.
     fn call(&mut self, method: Method, params: Value) -> Result<Value, CliError>;
     /// Feeds telemetry to `on_sample` for `duration`; returns the interval in ms.
     fn stream(&mut self, duration: Duration, on_sample: OnSample<'_>) -> Result<u64, CliError>;
@@ -69,12 +91,17 @@ impl Direct {
         Ok(Self { engine })
     }
 
-    /// Waits until every GPU has a first sample, or two intervals have passed.
+    /// Waits until every GPU and the system have a first sample, or two
+    /// intervals have passed.
     fn wait_for_first_samples(&self) {
         let limit = Duration::from_millis(self.engine.sampler_config().interval_ms() * 2 + 500);
         let start = Instant::now();
         let gpus = &self.engine.system().gpus;
-        while start.elapsed() < limit && gpus.iter().any(|g| self.engine.latest(&g.id).is_none()) {
+        let missing = || {
+            self.engine.latest_system().is_none()
+                || gpus.iter().any(|g| self.engine.latest(&g.id).is_none())
+        };
+        while start.elapsed() < limit && missing() {
             std::thread::sleep(Duration::from_millis(25));
         }
     }
@@ -112,8 +139,9 @@ impl Source for Direct {
                 json!({
                     "machine": system.machine,
                     "cpu": system.cpu,
-                    "power_source": system.power_source,
+                    "power_source": engine.power_source_now(),
                     "gpus": gpus,
+                    "system_capabilities": report["system_capabilities"],
                 })
             }
             Method::GetBaseline => {
@@ -128,9 +156,26 @@ impl Source for Direct {
                     .iter()
                     .map(|g| json!({ "gpu": g.id, "sample": engine.latest(&g.id) }))
                     .collect();
-                json!({ "gpus": gpus })
+                json!({ "gpus": gpus, "system": engine.latest_system() })
             }
             Method::GetReport => json!({ "report": engine.report(env!("CARGO_PKG_VERSION")) }),
+            // Read straight from the machine settings file the service keeps,
+            // without the engine's loader: that one moves an unusable file
+            // aside, and this mode changes nothing. Only the machine
+            // directory is read: the per-user one holds the window's own
+            // `settings.json`, which is a different file. A directory or
+            // file the service would not trust is an error here too.
+            Method::GetSettings => {
+                let dir = gt_platform::dirs::machine_data_dir();
+                let trust = settings_store::Trust::machine();
+                let stored = settings_store::read(&dir, &trust)
+                    .map_err(|e| CliError::Data(e.to_string()))?
+                    .unwrap_or_default();
+                json!({ "settings": stored })
+            }
+            Method::SetAdapterRating => {
+                return Err(CliError::NeedsService("adapter set / adapter clear".into()))
+            }
             other => {
                 return Err(CliError::Data(format!("'{}' is not used in direct mode", other.name())))
             }
@@ -142,7 +187,12 @@ impl Source for Direct {
         let end = Instant::now() + duration;
         while let Some(left) = end.checked_duration_since(Instant::now()) {
             match events.recv_timeout(left) {
-                Ok(event) => on_sample(event.gpu.as_str(), &json!(event.sample)),
+                Ok(gt_engine::SampleEvent::Gpu { gpu, sample }) => {
+                    on_sample(Sampled::Gpu(gpu.as_str(), &json!(sample)));
+                }
+                Ok(gt_engine::SampleEvent::System { sample }) => {
+                    on_sample(Sampled::System(&json!(sample)));
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                 Err(_) => return Err(CliError::Engine("the sampler stopped".into())),
             }

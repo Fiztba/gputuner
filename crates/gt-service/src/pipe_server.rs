@@ -3,7 +3,12 @@
 //!
 //! Every pipe instance is opened for overlapped I/O so that one thread can
 //! wait for the next request while another streams telemetry events to the
-//! same client. All methods served here are read-only.
+//! same client.
+//!
+//! Every method is read-only toward hardware. One, `set_adapter_rating`,
+//! changes the service's own settings file. Before a connection's first
+//! request is answered the client's token is read (see [`crate::access`]);
+//! each method is then allowed or refused by the access level it needs.
 
 use std::io::{self, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -13,7 +18,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use gt_engine::Engine;
+use gt_core::BatteryAssistStats;
+use gt_engine::{Engine, SampleEvent, SetAdapterRatingError};
 use gt_ipc::methods as m;
 use gt_ipc::{ErrorCode, Event, FrameError, Method, MethodSpec, Request, Response, ServerMessage};
 use serde_json::Value;
@@ -42,6 +48,8 @@ use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+use crate::access::{self, Caller, Identification};
 
 /// How often blocked waits wake up to look at the stop flag.
 const POLL_MS: u32 = 200;
@@ -432,10 +440,54 @@ impl Read for &Pipe {
     }
 }
 
+/// Says who the client of a pipe is, once a request from it has been read.
+/// A seam so tests can stand in for clients this machine cannot produce
+/// (another user, a failed revert); the service always uses [`live_identify`].
+type Identify = dyn Fn(&Pipe) -> Identification + Send + Sync;
+
+/// Reads each client's token from the pipe. The account the service itself
+/// runs as is read once, here.
+fn live_identify() -> Arc<Identify> {
+    let service_user = access::service_user_sid();
+    Arc::new(move |pipe: &Pipe| {
+        access::identify_pipe_client(pipe.handle.0, service_user.as_deref())
+    })
+}
+
 /// Runs the accept loop until `stop` is set. Each client gets its own thread;
 /// a failing client never affects the others or the loop.
 pub fn run(engine: Arc<Engine>, stop: Arc<AtomicBool>) -> Result<(), ServerError> {
-    run_on(gt_ipc::PIPE_NAME, engine, stop)
+    run_on(gt_ipc::PIPE_NAME, engine, stop, live_identify())
+}
+
+/// How many clients with an unreadable token pass between two log lines (the
+/// first is always logged), so a client cannot flood the log by reconnecting.
+const UNIDENTIFIED_LOG_EVERY: u32 = 50;
+
+/// Works out who the client is, on the thread that serves this client only.
+/// `Err` means the connection must be dropped at once, with nothing served.
+fn identify_client(pipe: &Pipe, identify: &Identify) -> Result<Option<Caller>, ()> {
+    static UNIDENTIFIED: AtomicU32 = AtomicU32::new(0);
+    match identify(pipe) {
+        Identification::Known(caller) => Ok(Some(caller)),
+        // Fail closed: the client is served, at the lowest level.
+        Identification::Unknown(why) => {
+            if UNIDENTIFIED.fetch_add(1, Ordering::Relaxed) % UNIDENTIFIED_LOG_EVERY == 0 {
+                eprintln!(
+                    "gputuner-service: a client's token could not be read ({why}); \
+                     it gets read access only"
+                );
+            }
+            Ok(None)
+        }
+        Identification::Unsafe(error) => {
+            eprintln!(
+                "gputuner-service: could not stop impersonating a client ({error}); \
+                     dropping the connection"
+            );
+            Err(())
+        }
+    }
 }
 
 /// How many consecutive failed attempts pass between two log lines (the
@@ -445,7 +497,12 @@ const CREATE_LOG_EVERY: u32 = 50;
 /// [`run`] on a pipe of the given name. Only failing to create the first
 /// instance is an error; later failures are logged and retried until they
 /// pass or the server is stopped, so connected clients keep being served.
-fn run_on(pipe_name: &str, engine: Arc<Engine>, stop: Arc<AtomicBool>) -> Result<(), ServerError> {
+fn run_on(
+    pipe_name: &str,
+    engine: Arc<Engine>,
+    stop: Arc<AtomicBool>,
+    identify: Arc<Identify>,
+) -> Result<(), ServerError> {
     let descriptor = Descriptor::for_pipe()?;
     let mut first = true;
     let mut failures = 0u32;
@@ -483,12 +540,13 @@ fn run_on(pipe_name: &str, engine: Arc<Engine>, stop: Arc<AtomicBool>) -> Result
             }
         }
         let engine = Arc::clone(&engine);
+        let identify = Arc::clone(&identify);
         // Counted from here until the session and its pipe handle are gone,
         // also when the thread cannot be started or panics.
         let slot = LiveSlot::take(&live);
         let spawned = thread::Builder::new().name("gt-pipe-client".into()).spawn(move || {
             let _slot = slot;
-            Session::new(Arc::new(pipe), engine).serve();
+            Session::new(Arc::new(pipe), engine, identify).serve();
         });
         if let Err(error) = spawned {
             // The pipe was moved into the closure and is closed with it.
@@ -531,6 +589,13 @@ impl Subscription {
 struct Session {
     pipe: Arc<Pipe>,
     engine: Arc<Engine>,
+    identify: Arc<Identify>,
+    /// Who the client is, read from its token and never taken from what a
+    /// request says. `None` until [`Session::identify`] has run, and after
+    /// it when the token could not be read: read access only either way.
+    caller: Option<Caller>,
+    /// Whether [`Session::identify`] has run.
+    identified: bool,
     subscription: Option<Subscription>,
 }
 
@@ -550,22 +615,89 @@ fn send(
 /// Room left in a frame for the response envelope around a history result.
 const HISTORY_ENVELOPE_BYTES: usize = 4096;
 
+/// A history result that can shed its oldest samples to fit one frame.
+trait Trim {
+    /// Bytes of the result as JSON.
+    fn encoded_len(&self) -> usize;
+    /// Samples it holds.
+    fn sample_count(&self) -> usize;
+    /// Drops the `count` oldest samples and marks the result truncated.
+    /// Anything derived from the samples is derived again.
+    fn drop_oldest(&mut self, count: usize);
+}
+
+impl Trim for m::GetHistoryResult {
+    fn encoded_len(&self) -> usize {
+        serde_json::to_vec(self).map_or(0, |bytes| bytes.len())
+    }
+
+    fn sample_count(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn drop_oldest(&mut self, count: usize) {
+        self.samples.drain(..count);
+        self.truncated = true;
+    }
+}
+
+impl Trim for m::GetSystemHistoryResult {
+    fn encoded_len(&self) -> usize {
+        serde_json::to_vec(self).map_or(0, |bytes| bytes.len())
+    }
+
+    fn sample_count(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn drop_oldest(&mut self, count: usize) {
+        self.samples.drain(..count);
+        self.truncated = true;
+        // The count always covers exactly the samples that are returned.
+        self.battery_assist = BatteryAssistStats::from_samples(&self.samples);
+    }
+}
+
 /// Drops the oldest samples until the result fits one frame, setting
 /// `truncated` when any were dropped. The newest samples are kept.
-fn fit_history(mut result: m::GetHistoryResult) -> m::GetHistoryResult {
+fn fit_history<R: Trim>(mut result: R) -> R {
     let budget = gt_ipc::MAX_FRAME_LEN - HISTORY_ENVELOPE_BYTES;
     loop {
-        let size = serde_json::to_vec(&result).map_or(0, |bytes| bytes.len());
-        let count = result.samples.len();
+        let size = result.encoded_len();
+        let count = result.sample_count();
         if size <= budget || count == 0 {
             return result;
         }
         // Keep a share in proportion to the overshoot, less a margin, and
         // always at least one sample fewer so the loop ends.
         let keep = (count * budget / size * 9 / 10).min(count - 1);
-        result.samples.drain(..count - keep);
-        result.truncated = true;
+        result.drop_oldest(count - keep);
     }
+}
+
+/// How many samples a history call returns at most: what the client asked
+/// for, at least one, and never more than [`MAX_HISTORY_SAMPLES`].
+fn history_cap(max_samples: Option<u32>) -> usize {
+    max_samples.map_or(MAX_HISTORY_SAMPLES, |n| n as usize).clamp(1, MAX_HISTORY_SAMPLES)
+}
+
+/// The event a subscriber is sent for one sample, or `None` when it is a
+/// sample of a GPU the client did not ask for. `filter` only narrows the GPU
+/// events: the system sample of every pass goes to every subscriber.
+fn event_for(sample: SampleEvent, filter: Option<&[gt_core::GpuId]>) -> Option<Event> {
+    let (name, data) = match sample {
+        SampleEvent::Gpu { gpu, sample } => {
+            if filter.is_some_and(|wanted| !wanted.contains(&gpu)) {
+                return None;
+            }
+            (gt_ipc::TELEMETRY_EVENT, serde_json::to_value(m::TelemetryEvent { gpu, sample }))
+        }
+        SampleEvent::System { sample } => (
+            gt_ipc::SYSTEM_TELEMETRY_EVENT,
+            serde_json::to_value(m::SystemTelemetryEvent { sample }),
+        ),
+    };
+    Some(Event::new(name, data.ok()?))
 }
 
 /// Decodes the params of method `S`; a missing `params` means no arguments.
@@ -580,8 +712,32 @@ fn reply<S: MethodSpec>(result: S::Result) -> Result<Value, Failure> {
 }
 
 impl Session {
-    fn new(pipe: Arc<Pipe>, engine: Arc<Engine>) -> Self {
-        Self { pipe, engine, subscription: None }
+    fn new(pipe: Arc<Pipe>, engine: Arc<Engine>, identify: Arc<Identify>) -> Self {
+        Self { pipe, engine, identify, caller: None, identified: false, subscription: None }
+    }
+
+    /// Reads who the client is, once per connection; `false` means the
+    /// connection must be dropped.
+    ///
+    /// This runs when the first request has been read and before it is
+    /// answered, not straight after the client connected: Windows refuses to
+    /// impersonate a pipe client until data from it has been read
+    /// (`ERROR_CANNOT_IMPERSONATE`). It runs on this thread, which serves
+    /// this client only, never on the accept loop. If the thread could not
+    /// stop impersonating it answers nothing: the session closes the
+    /// connection and the thread ends, and the borrowed identity with it.
+    fn identify(&mut self) -> bool {
+        match identify_client(&self.pipe, &*self.identify) {
+            Ok(caller) => {
+                self.caller = caller;
+                self.identified = true;
+                true
+            }
+            Err(()) => {
+                self.pipe.dead.store(true, Ordering::Relaxed);
+                false
+            }
+        }
     }
 
     /// Serves requests until the client leaves or the server stops.
@@ -600,6 +756,9 @@ impl Session {
                     break;
                 }
             };
+            if !self.identified && !self.identify() {
+                break;
+            }
             let response = self.answer(&text);
             if !self.respond(response) {
                 break;
@@ -649,6 +808,11 @@ impl Session {
             let message = format!("unknown method `{}`", request.method);
             return Response::error(id, ErrorCode::UnknownMethod, message);
         };
+        // Decided before the params are even looked at. A refusal is an
+        // ordinary response: the connection stays up for what is allowed.
+        if let Err(refusal) = access::decide(self.caller, method.access()) {
+            return Response::error(id, ErrorCode::AccessDenied, refusal.to_string());
+        }
         // A panic while answering must cost this request only.
         let outcome = catch_unwind(AssertUnwindSafe(|| self.dispatch(method, request.params)));
         match outcome {
@@ -709,8 +873,11 @@ impl Session {
                 reply::<m::GetSystem>(m::GetSystemResult {
                     machine: system.machine.clone(),
                     cpu: system.cpu.clone(),
-                    power_source: system.power_source.clone(),
+                    // From the newest system sample: the value read at start
+                    // goes stale when the adapter is unplugged.
+                    power_source: engine.power_source_now(),
                     gpus,
+                    system_capabilities: report.system_capabilities,
                 })
             }
             Method::GetBaseline => {
@@ -732,13 +899,14 @@ impl Session {
                     .into_iter()
                     .map(|gpu| m::GpuTelemetry { sample: engine.latest(&gpu), gpu })
                     .collect();
-                reply::<m::GetTelemetry>(m::GetTelemetryResult { gpus })
+                // `null` before the first sampling pass, never a made-up sample.
+                let system = engine.latest_system();
+                reply::<m::GetTelemetry>(m::GetTelemetryResult { gpus, system })
             }
             Method::GetHistory => {
                 let p = parse::<m::GetHistory>(params)?;
                 self.known_gpu(&p.gpu)?;
-                let wanted = p.max_samples.map_or(MAX_HISTORY_SAMPLES, |n| n as usize);
-                let max = wanted.clamp(1, MAX_HISTORY_SAMPLES);
+                let max = history_cap(p.max_samples);
                 // Ask for one extra sample to learn whether more exist.
                 let mut samples = engine.history(&p.gpu, p.since_ms, max + 1);
                 let truncated = samples.len() > max;
@@ -781,13 +949,54 @@ impl Session {
                 let report = engine.report(env!("CARGO_PKG_VERSION"));
                 reply::<m::GetReport>(m::GetReportResult { report })
             }
+            Method::GetSystemHistory => {
+                let p = parse::<m::GetSystemHistory>(params)?;
+                let max = history_cap(p.max_samples);
+                // Ask for one extra sample to learn whether more exist.
+                let mut samples = engine.system_history(p.since_ms, max + 1).samples;
+                let truncated = samples.len() > max;
+                if truncated {
+                    // Keep the newest `max`; samples arrive oldest first.
+                    samples.drain(..samples.len() - max);
+                }
+                reply::<m::GetSystemHistory>(fit_history(m::GetSystemHistoryResult {
+                    interval_ms: self.interval_ms(),
+                    // Counted over exactly the samples that are returned.
+                    battery_assist: BatteryAssistStats::from_samples(&samples),
+                    samples,
+                    truncated,
+                }))
+            }
+            Method::GetSettings => {
+                parse::<m::GetSettings>(params)?;
+                reply::<m::GetSettings>(m::GetSettingsResult { settings: engine.settings() })
+            }
+            // Reached only by a client `answer` found to hold `configure`.
+            // Writes the service's own settings file and nothing else.
+            Method::SetAdapterRating => {
+                let p = parse::<m::SetAdapterRating>(params)?;
+                match engine.set_adapter_rating(p.rating_mw) {
+                    Ok(settings) => {
+                        reply::<m::SetAdapterRating>(m::SetAdapterRatingResult { settings })
+                    }
+                    // Out of the accepted input range: nothing was changed.
+                    Err(error @ SetAdapterRatingError::Refused(_)) => {
+                        Err((ErrorCode::InvalidParams, error.to_string()))
+                    }
+                    // Not saved, so not taken into use either.
+                    Err(error @ SetAdapterRatingError::NotSaved(_)) => {
+                        Err((ErrorCode::Internal, error.to_string()))
+                    }
+                }
+            }
         }
     }
 }
 
 impl Session {
     /// Starts (or replaces) this client's telemetry stream. `filter` limits
-    /// the stream to the listed GPUs; `None` means all of them.
+    /// the GPU events to the listed GPUs; `None` means all of them. The
+    /// system event of every sampling pass is sent whatever the filter.
     fn start_stream(&mut self, filter: Option<Vec<gt_core::GpuId>>) -> Result<(), Failure> {
         if let Some(previous) = self.subscription.take() {
             previous.end();
@@ -802,17 +1011,15 @@ impl Session {
             if cancelled.load(Ordering::Relaxed) || pipe.gone() {
                 break;
             }
+            // The engine's queue for this subscriber is bounded: a client
+            // that reads too slowly misses samples, GPU and system alike.
             let sample = match samples.recv_timeout(poll) {
                 Ok(sample) => sample,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            if filter.as_ref().is_some_and(|wanted| !wanted.contains(&sample.gpu)) {
-                continue;
-            }
-            let data = m::TelemetryEvent { gpu: sample.gpu, sample: sample.sample };
-            let Ok(data) = serde_json::to_value(data) else { continue };
-            let event = Event::new(gt_ipc::TELEMETRY_EVENT, data);
+            // Per-GPU `telemetry` events, then the pass's `system_telemetry`.
+            let Some(event) = event_for(sample, filter.as_deref()) else { continue };
             // A write the client does not take within the deadline, or one
             // still pending when the stream is cancelled, drops the client;
             // its session thread notices through `Pipe::gone`.
@@ -829,6 +1036,11 @@ impl Session {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod system_tests;
+#[cfg(test)]
+mod wire_tests;
 
 #[cfg(test)]
 mod tests {
@@ -916,7 +1128,7 @@ mod tests {
         }
     }
 
-    fn open_client(name: &str) -> std::fs::File {
+    pub(super) fn open_client(name: &str) -> std::fs::File {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             // Not found or busy until the server has its next instance up.
@@ -952,7 +1164,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let server = {
             let (name, stop) = (name.clone(), Arc::clone(&stop));
-            thread::spawn(move || run_on(&name, engine, stop))
+            thread::spawn(move || run_on(&name, engine, stop, live_identify()))
         };
 
         let mut one = open_client(&name);

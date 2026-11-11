@@ -1,4 +1,8 @@
-//! Typed parameters and results for the milestone-1 methods, all read-only.
+//! Typed parameters and results for every method.
+//!
+//! All of them are read-only toward hardware. One, `set_adapter_rating`,
+//! changes the service's own settings file; [`Method::access`] says what each
+//! method needs.
 //!
 //! The envelopes in [`crate::envelope`] carry `params`, `result` and `data` as
 //! loose JSON. The types here are what that JSON must contain for each method.
@@ -6,16 +10,48 @@
 //! `tests/schemas.rs` parse and re-emit each of them through these types.
 
 use gt_core::{
-    Baseline, CapabilitySet, CompatibilityReport, CpuInfo, GpuId, GpuIdentity, MachineInfo,
-    PowerSource, TelemetrySample,
+    Baseline, BatteryAssistStats, CapabilitySet, CompatibilityReport, CpuInfo, GpuId, GpuIdentity,
+    MachineInfo, MachineSettings, PowerSource, SystemSample, TelemetrySample,
 };
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Name of the event sent to subscribed clients for every new sample.
 pub const TELEMETRY_EVENT: &str = "telemetry";
 
-/// The milestone-1 methods.
+/// Name of the event sent to subscribed clients once per sampling pass with
+/// the system sample.
+pub const SYSTEM_TELEMETRY_EVENT: &str = "system_telemetry";
+
+/// What a client must be allowed to do to call a method. The service decides
+/// a client's level from its token and never trusts the client. Levels are
+/// ordered: a client may call a method when its level is at least the
+/// method's ([`Access::allows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Any authenticated local user: everything that only reads.
+    Read,
+    /// SYSTEM, the service's own account or a local administrator (elevated
+    /// or not): changes to the app's own stored settings that cannot raise a
+    /// hardware limit.
+    Configure,
+    /// An elevated administrator: anything that changes hardware.
+    Tune,
+}
+
+impl Access {
+    /// Every level, lowest first.
+    pub const ALL: [Access; 3] = [Access::Read, Access::Configure, Access::Tune];
+
+    /// True when a client holding this level may call a method that needs
+    /// `required`.
+    pub fn allows(self, required: Access) -> bool {
+        self >= required
+    }
+}
+
+/// The methods the service answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Method {
@@ -35,11 +71,17 @@ pub enum Method {
     Unsubscribe,
     /// Compatibility report as JSON.
     GetReport,
+    /// Ring buffer contents of the system samples.
+    GetSystemHistory,
+    /// The machine settings.
+    GetSettings,
+    /// Store or clear the adapter rating in the service's settings file.
+    SetAdapterRating,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 8] = [
+    pub const ALL: [Method; 11] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -48,6 +90,9 @@ impl Method {
         Method::Subscribe,
         Method::Unsubscribe,
         Method::GetReport,
+        Method::GetSystemHistory,
+        Method::GetSettings,
+        Method::SetAdapterRating,
     ];
 
     /// The name used in the request's `method` field.
@@ -61,6 +106,27 @@ impl Method {
             Method::Subscribe => Subscribe::NAME,
             Method::Unsubscribe => Unsubscribe::NAME,
             Method::GetReport => GetReport::NAME,
+            Method::GetSystemHistory => GetSystemHistory::NAME,
+            Method::GetSettings => GetSettings::NAME,
+            Method::SetAdapterRating => SetAdapterRating::NAME,
+        }
+    }
+
+    /// The access level a client needs to call the method. Every arm is
+    /// spelled out so a new method cannot be given a level by accident.
+    pub const fn access(self) -> Access {
+        match self {
+            Method::Hello
+            | Method::GetSystem
+            | Method::GetBaseline
+            | Method::GetTelemetry
+            | Method::GetHistory
+            | Method::Subscribe
+            | Method::Unsubscribe
+            | Method::GetReport
+            | Method::GetSystemHistory
+            | Method::GetSettings => Access::Read,
+            Method::SetAdapterRating => Access::Configure,
         }
     }
 
@@ -69,9 +135,10 @@ impl Method {
         Method::ALL.into_iter().find(|m| m.name() == name)
     }
 
-    /// Whether the method changes anything. Always `false` in milestone 1.
+    /// Whether the method changes anything at all, the app's own settings
+    /// included: true for every method that needs more than [`Access::Read`].
     pub const fn is_mutating(self) -> bool {
-        false
+        !matches!(self.access(), Access::Read)
     }
 }
 
@@ -115,6 +182,21 @@ method_spec!(/** `get_history`. */ GetHistory, "get_history", GetHistoryParams, 
 method_spec!(/** `subscribe`. */ Subscribe, "subscribe", SubscribeParams, SubscribeResult);
 method_spec!(/** `unsubscribe`. */ Unsubscribe, "unsubscribe", UnsubscribeParams, UnsubscribeResult);
 method_spec!(/** `get_report`. */ GetReport, "get_report", GetReportParams, GetReportResult);
+method_spec!(
+    /** `get_system_history`. */
+    GetSystemHistory,
+    "get_system_history",
+    GetSystemHistoryParams,
+    GetSystemHistoryResult
+);
+method_spec!(/** `get_settings`. */ GetSettings, "get_settings", GetSettingsParams, GetSettingsResult);
+method_spec!(
+    /** `set_adapter_rating`. */
+    SetAdapterRating,
+    "set_adapter_rating",
+    SetAdapterRatingParams,
+    SetAdapterRatingResult
+);
 
 /// Parameters of `hello`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +247,10 @@ pub struct GetSystemResult {
     pub power_source: PowerSource,
     /// Every GPU found, any vendor.
     pub gpus: Vec<SystemGpu>,
+    /// What the machine as a whole can do (`battery_telemetry`,
+    /// `adapter_budget`). These ids never appear in a GPU's list.
+    #[serde(default)]
+    pub system_capabilities: CapabilitySet,
 }
 
 /// Parameters of `get_baseline`.
@@ -207,6 +293,9 @@ pub struct GpuTelemetry {
 pub struct GetTelemetryResult {
     /// One entry per GPU.
     pub gpus: Vec<GpuTelemetry>,
+    /// The latest system sample, or `null` before the first one.
+    #[serde(default)]
+    pub system: Option<SystemSample>,
 }
 
 /// Parameters of `get_history`.
@@ -273,6 +362,78 @@ pub struct GetReportParams {}
 pub struct GetReportResult {
     /// The compatibility report.
     pub report: CompatibilityReport,
+}
+
+/// Parameters of `get_system_history`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetSystemHistoryParams {
+    /// Only samples with `timestamp_ms` greater than this; `null` means all.
+    #[serde(default)]
+    pub since_ms: Option<u64>,
+    /// Keep only the newest this many samples; `null` means no cap.
+    #[serde(default)]
+    pub max_samples: Option<u32>,
+}
+
+/// Result of `get_system_history`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetSystemHistoryResult {
+    /// Sampling interval in force.
+    pub interval_ms: u32,
+    /// System samples, oldest first.
+    pub samples: Vec<SystemSample>,
+    /// How many of the returned `samples` had `battery_assist` known, and how
+    /// many of those had it set.
+    pub battery_assist: BatteryAssistStats,
+    /// True when older matching samples were left out to fit a frame.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Parameters of `get_settings` (none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetSettingsParams {}
+
+/// Result of `get_settings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetSettingsResult {
+    /// The machine settings as stored.
+    pub settings: MachineSettings,
+}
+
+/// Parameters of `set_adapter_rating`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAdapterRatingParams {
+    /// The adapter rating in milliwatts, or `null` to clear it. The field
+    /// must be present: a request that leaves it out is refused rather than
+    /// read as "clear".
+    #[serde(deserialize_with = "required_nullable")]
+    pub rating_mw: Option<u32>,
+}
+
+/// Result of `set_adapter_rating`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAdapterRatingResult {
+    /// The machine settings after the change.
+    pub settings: MachineSettings,
+}
+
+/// Reads a field that may be `null` but may not be left out. (serde treats a
+/// plain `Option` field as optional; naming a deserialiser makes it required.)
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+/// `data` of the [`SYSTEM_TELEMETRY_EVENT`] event: the system sample of one
+/// sampling pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemTelemetryEvent {
+    /// The sample.
+    pub sample: SystemSample,
 }
 
 /// `data` of the [`TELEMETRY_EVENT`] event: one new sample of one GPU.

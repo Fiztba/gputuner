@@ -26,7 +26,14 @@ public sealed class SchemaRoundTripTests
         ["unsubscribe.response.json"] = typeof(Response<UnsubscribeResult>),
         ["get_report.request.json"] = typeof(Request<EmptyParams>),
         ["get_report.response.json"] = typeof(Response<GetReportResult>),
+        ["get_system_history.request.json"] = typeof(Request<GetSystemHistoryParams>),
+        ["get_system_history.response.json"] = typeof(Response<GetSystemHistoryResult>),
+        ["get_settings.request.json"] = typeof(Request<EmptyParams>),
+        ["get_settings.response.json"] = typeof(Response<GetSettingsResult>),
+        ["set_adapter_rating.request.json"] = typeof(Request<SetAdapterRatingParams>),
+        ["set_adapter_rating.response.json"] = typeof(Response<SetAdapterRatingResult>),
         ["telemetry.event.json"] = typeof(EventMessage<TelemetryEvent>),
+        ["system_telemetry.event.json"] = typeof(EventMessage<SystemTelemetryEvent>),
     };
 
     internal static string SchemaDirectory()

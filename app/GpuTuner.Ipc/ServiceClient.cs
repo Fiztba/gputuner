@@ -11,8 +11,9 @@ public sealed record ConnectResult(ServiceClient? Client, string? Reason)
 }
 
 /// <summary>
-/// Pipe client for the GPUTuner service. Read-only by construction: it only exposes the
-/// milestone 1 query methods and never touches hardware itself.
+/// Pipe client for the GPUTuner service. It never touches hardware itself: it exposes the
+/// query methods, plus <see cref="SetAdapterRatingAsync"/>, which changes only the service's own
+/// settings file.
 /// </summary>
 public sealed class ServiceClient : IAsyncDisposable
 {
@@ -39,6 +40,9 @@ public sealed class ServiceClient : IAsyncDisposable
 
     /// <summary>Raised on a thread-pool thread for every "telemetry" event.</summary>
     public event EventHandler<TelemetryEvent>? TelemetryReceived;
+
+    /// <summary>Raised on a thread-pool thread for every "system_telemetry" event.</summary>
+    public event EventHandler<SystemTelemetryEvent>? SystemTelemetryReceived;
 
     /// <summary>Raised once when the connection ends for any reason other than disposal.</summary>
     public event EventHandler<Exception>? Disconnected;
@@ -108,6 +112,24 @@ public sealed class ServiceClient : IAsyncDisposable
 
     public Task<GetReportResult> GetReportAsync(CancellationToken ct = default) =>
         CallAsync<EmptyParams, GetReportResult>(Methods.GetReport, new EmptyParams(), ct);
+
+    /// <summary>System samples from the ring buffer and how many were in battery assist.</summary>
+    public Task<GetSystemHistoryResult> GetSystemHistoryAsync(
+        long? sinceMs = null, long? maxSamples = null, CancellationToken ct = default) =>
+        CallAsync<GetSystemHistoryParams, GetSystemHistoryResult>(
+            Methods.GetSystemHistory, new GetSystemHistoryParams(sinceMs, maxSamples), ct);
+
+    public Task<GetSettingsResult> GetSettingsAsync(CancellationToken ct = default) =>
+        CallAsync<EmptyParams, GetSettingsResult>(Methods.GetSettings, new EmptyParams(), ct);
+
+    /// <summary>
+    /// Stores the adapter rating, or clears it when <paramref name="ratingMw"/> is null. Throws
+    /// <see cref="NotPermittedException"/> when this Windows user may not change machine settings,
+    /// and <see cref="ServiceErrorException"/> (invalid_params) when the rating is out of range.
+    /// </summary>
+    public Task<SetAdapterRatingResult> SetAdapterRatingAsync(long? ratingMw, CancellationToken ct = default) =>
+        CallAsync<SetAdapterRatingParams, SetAdapterRatingResult>(
+            Methods.SetAdapterRating, new SetAdapterRatingParams(ratingMw), ct);
 
     /// <summary>Sends one request and waits for the response carrying the same id.</summary>
     public async Task<TResult> CallAsync<TParams, TResult>(
@@ -222,11 +244,25 @@ public sealed class ServiceClient : IAsyncDisposable
             try
             {
                 if (eventName.ValueKind == JsonValueKind.String
-                    && eventName.GetString() == Protocol.TelemetryEvent
-                    && root.TryGetProperty("data", out var payload)
-                    && payload.Deserialize<TelemetryEvent>(JsonOptions.Wire) is { } data)
+                    && root.TryGetProperty("data", out var payload))
                 {
-                    TelemetryReceived?.Invoke(this, data);
+                    switch (eventName.GetString())
+                    {
+                        case Protocol.TelemetryEvent:
+                            if (payload.Deserialize<TelemetryEvent>(JsonOptions.Wire) is { } gpuData)
+                            {
+                                TelemetryReceived?.Invoke(this, gpuData);
+                            }
+
+                            break;
+                        case Protocol.SystemTelemetryEvent:
+                            if (payload.Deserialize<SystemTelemetryEvent>(JsonOptions.Wire) is { } systemData)
+                            {
+                                SystemTelemetryReceived?.Invoke(this, systemData);
+                            }
+
+                            break;
+                    }
                 }
             }
             catch (Exception)
@@ -254,7 +290,7 @@ public sealed class ServiceClient : IAsyncDisposable
             var error = root.GetProperty("error").Deserialize<ErrorBody>(JsonOptions.Wire)
                 ?? throw new JsonException("Error body is null.");
             call.Completion.TrySetException(
-                new ServiceErrorException(call.Method, error.Code, error.Message));
+                ServiceErrorException.Create(call.Method, error.Code, error.Message));
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException)
         {

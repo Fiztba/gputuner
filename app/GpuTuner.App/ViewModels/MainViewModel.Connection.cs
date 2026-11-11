@@ -69,6 +69,7 @@ public sealed partial class MainViewModel
     private void MarkStale(long intervalMs)
     {
         foreach (var gpu in Gpus) gpu.MarkStale();
+        PowerCard.MarkStale();
         Status = $"Connected to service {ServiceVersion}, but no readings have arrived for " +
                  $"{StaleAfter(intervalMs).TotalSeconds:0} seconds. The values shown are stale.";
     }
@@ -76,6 +77,7 @@ public sealed partial class MainViewModel
     private void ShowDisconnected(string reason)
     {
         _client = null;
+        PowerCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
         IsConnected = false;
@@ -90,14 +92,20 @@ public sealed partial class MainViewModel
             Interlocked.Exchange(ref _lastEventTicks, Environment.TickCount64);
             _postToUi(() => OnTelemetry(e));
         };
+        EventHandler<SystemTelemetryEvent> onSystemTelemetry = (_, e) =>
+            _postToUi(() => PowerCard.ApplyEvent(e.Sample));
         client.Disconnected += onLost;
         client.TelemetryReceived += onTelemetry;
+        client.SystemTelemetryReceived += onSystemTelemetry;
         try
         {
             var hello = await WithTimeoutAsync(
                 t => client.HelloAsync("GPUTuner window", t), "hello", CallTimeout, ct);
             var system = await WithTimeoutAsync(
                 t => client.GetSystemAsync(t), "get_system", CallTimeout, ct);
+
+            PowerCard.Reset();
+            PowerCard.ApplyCapabilities(system.SystemCapabilities);
 
             var previous = SelectedGpu?.Id;
             Gpus.Clear();
@@ -125,11 +133,17 @@ public sealed partial class MainViewModel
                 t => client.GetTelemetryAsync(null, t), "get_telemetry", CallTimeout, ct);
             foreach (var entry in snapshot.Gpus ?? [])
                 Gpus.FirstOrDefault(g => g.Id == entry.Gpu)?.ApplySample(entry.Sample);
+            PowerCard.SetGpuPower(SelectedGpu?.PowerMw);
+            PowerCard.ShowSample(snapshot.System);
+            await LoadPowerCardAsync(client, ct);
 
             var subscription = await WithTimeoutAsync(
                 t => client.SubscribeAsync(null, t), "subscribe", CallTimeout, ct);
 
             _client = client;
+            // A rating call that goes unanswered ends this session like any lost connection;
+            // the next one reads the stored rating again.
+            PowerCard.SetClient(client, ex => lost.TrySetResult(ex));
             ServiceVersion = hello.Build is null
                 ? hello.ServiceVersion
                 : $"{hello.ServiceVersion} ({hello.Build})";
@@ -162,7 +176,37 @@ public sealed partial class MainViewModel
         {
             client.Disconnected -= onLost;
             client.TelemetryReceived -= onTelemetry;
+            client.SystemTelemetryReceived -= onSystemTelemetry;
             _client = null;
+            PowerCard.SetClient(null);
+        }
+    }
+
+    /// <summary>
+    /// Stored rating and battery-assist history. A service that refuses either (an older one, for
+    /// example) leaves that part of the card at "not known" instead of ending the session.
+    /// </summary>
+    private async Task LoadPowerCardAsync(ServiceClient client, CancellationToken ct)
+    {
+        try
+        {
+            PowerCard.ApplySettings((await WithTimeoutAsync(
+                t => client.GetSettingsAsync(t), "get_settings", CallTimeout, ct)).Settings);
+        }
+        catch (ServiceErrorException)
+        {
+            PowerCard.ApplySettings(null);
+        }
+
+        try
+        {
+            PowerCard.SeedHistory((await WithTimeoutAsync(
+                t => client.GetSystemHistoryAsync(null, null, t), "get_system_history", CallTimeout, ct))
+                .BatteryAssist);
+        }
+        catch (ServiceErrorException)
+        {
+            PowerCard.SeedHistory(null);
         }
     }
 
@@ -172,6 +216,7 @@ public sealed partial class MainViewModel
         {
             if (gpu.Id != e.Gpu) continue;
             gpu.ApplySample(e.Sample);
+            if (ReferenceEquals(gpu, SelectedGpu)) PowerCard.SetGpuPower(gpu.PowerMw);
             return;
         }
     }

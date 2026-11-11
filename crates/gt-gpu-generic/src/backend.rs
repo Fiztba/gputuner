@@ -205,7 +205,8 @@ mod tests {
         let b = fake();
         let caps = b.capabilities(b.id());
         assert!(caps.is_complete());
-        assert_eq!(caps.value.len(), CapabilityId::ALL.len());
+        assert_eq!(caps.value.len(), CapabilityId::GPU.len());
+        assert!(caps.value.is_scoped_to(gt_core::CapabilityScope::Gpu));
         for c in caps.value.iter() {
             assert!(!c.state.is_writable(), "{} must not be writable", c.id);
             match c.id {

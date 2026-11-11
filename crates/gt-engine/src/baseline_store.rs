@@ -193,13 +193,27 @@ pub fn load(dir: &Path) -> Result<Vec<Baseline>, StoreError> {
     }
 }
 
+/// Creates a data directory that is missing. The machine data directory is
+/// created protected (SYSTEM and Administrators write, Users read) or not at
+/// all, so a process that may not do that never leaves behind a folder that
+/// any user can write; the caller then falls back to the next directory.
+fn create_dir(dir: &Path) -> std::io::Result<()> {
+    if dir.exists() || dir != gt_platform::dirs::machine_data_dir() {
+        return fs::create_dir_all(dir);
+    }
+    let trust = gt_platform::secure_dir::Trust::machine();
+    gt_platform::secure_dir::create_protected_dir(dir, &trust)
+        .map(|_| ())
+        .map_err(std::io::Error::other)
+}
+
 /// Writes `baselines` to `dir` through a temporary file, so a failed write
 /// cannot damage a file that is already there.
 fn save(dir: &Path, baselines: &[Baseline]) -> Result<PathBuf, StoreError> {
     let path = dir.join(BASELINE_FILE);
     let temp = dir.join(format!("{BASELINE_FILE}.tmp"));
     let io = |at: &Path, source| StoreError::Io { path: at.to_path_buf(), source };
-    fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    create_dir(dir).map_err(|e| io(dir, e))?;
     let json = serde_json::to_vec_pretty(baselines)
         .map_err(|source| StoreError::Corrupt { path: path.clone(), source })?;
     fs::write(&temp, json).map_err(|e| io(&temp, e))?;

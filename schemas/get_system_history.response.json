@@ -1,0 +1,44 @@
+{
+  "id": 10,
+  "ok": true,
+  "result": {
+    "interval_ms": 1000,
+    "samples": [
+      {
+        "timestamp_ms": 1762790399000,
+        "on_ac": true,
+        "battery_present": true,
+        "charging": true,
+        "discharging": false,
+        "battery_rate_mw": 12400,
+        "battery_percent": 74,
+        "battery_assist": false
+      },
+      {
+        "timestamp_ms": 1762790400000,
+        "on_ac": true,
+        "battery_present": true,
+        "charging": false,
+        "discharging": true,
+        "battery_rate_mw": -18250,
+        "battery_percent": 74,
+        "battery_assist": true
+      },
+      {
+        "timestamp_ms": 1762790401000,
+        "on_ac": true,
+        "battery_present": true,
+        "charging": null,
+        "discharging": null,
+        "battery_rate_mw": null,
+        "battery_percent": null,
+        "battery_assist": null
+      }
+    ],
+    "battery_assist": {
+      "samples": 2,
+      "assist_samples": 1
+    },
+    "truncated": false
+  }
+}

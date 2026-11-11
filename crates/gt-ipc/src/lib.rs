@@ -13,4 +13,7 @@ pub use envelope::{
     ErrorBody, ErrorCode, Event, Request, Response, ServerMessage, PIPE_NAME, PROTOCOL_VERSION,
 };
 pub use frame::{read_frame, read_message, write_frame, write_message, FrameError, MAX_FRAME_LEN};
-pub use methods::{Method, MethodSpec, TelemetryEvent, TELEMETRY_EVENT};
+pub use methods::{
+    Access, Method, MethodSpec, SystemTelemetryEvent, TelemetryEvent, SYSTEM_TELEMETRY_EVENT,
+    TELEMETRY_EVENT,
+};
