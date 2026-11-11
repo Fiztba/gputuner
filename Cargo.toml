@@ -25,6 +25,8 @@ description = "GPUTuner: a Windows GPU tuning app (read-only foundation)"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+# Microsoft's official Windows API bindings. Each crate enables only the features it needs.
+windows = "0.62"
 
 # Workspace crates.
 gt-core = { path = "crates/gt-core" }
