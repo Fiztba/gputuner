@@ -17,15 +17,19 @@ use gt_engine::Engine;
 use gt_ipc::methods as m;
 use gt_ipc::{ErrorCode, Event, FrameError, Method, MethodSpec, Request, Response, ServerMessage};
 use serde_json::Value;
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
+    CloseHandle, LocalFree, ERROR_INVALID_SID, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Security::{
+    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, TokenUser,
+    WinBuiltinAdministratorsSid, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER,
+};
 use windows::Win32::Storage::FileSystem::{
     FlushFileBuffers, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES,
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
@@ -34,7 +38,9 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject,
+};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// How often blocked waits wake up to look at the stop flag.
@@ -43,13 +49,42 @@ const POLL_MS: u32 = 200;
 const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
 /// Default and upper bound for `get_history` when the client names no limit.
 const MAX_HISTORY_SAMPLES: usize = 4096;
+/// SDDL name of LocalSystem, which the fixed part of the DACL already covers.
+const SYSTEM_SID: &str = "S-1-5-18";
+
 /// DACL of the pipe: full control for LocalSystem and administrators, read and
 /// write (connect and talk) for authenticated users. Their mask is spelled
 /// out because generic write includes bit 0x4, FILE_CREATE_PIPE_INSTANCE,
 /// which would let any user serve this pipe name. Remote clients are
 /// rejected separately by `PIPE_REJECT_REMOTE_CLIENTS`, and the network logon
 /// group is denied outright.
-const PIPE_SDDL: PCWSTR = w!("D:(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)");
+///
+/// `owner` is the string SID of the account the server runs as when the fixed
+/// entries do not already give it full control (a console run without
+/// elevation holds the administrators group as deny-only). Without its own
+/// entry the server could create the first instance of its pipe but no
+/// further one. Anything that is not a plain `S-1-...` SID is ignored, so the
+/// string can never smuggle extra entries into the descriptor.
+fn pipe_sddl(owner: Option<&str>) -> String {
+    let mut sddl = String::from("D:(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)");
+    if let Some(sid) = owner.map(str::trim).filter(|sid| is_plain_sid(sid)) {
+        if !sid.eq_ignore_ascii_case(SYSTEM_SID) {
+            sddl.push_str("(A;;GA;;;");
+            sddl.push_str(sid);
+            sddl.push(')');
+        }
+    }
+    sddl.push_str("(A;;0x12019b;;;AU)");
+    sddl
+}
+
+/// True for `S-1-` followed by dash-separated decimal numbers and nothing else.
+fn is_plain_sid(sid: &str) -> bool {
+    let Some(rest) = sid.strip_prefix("S-1-").or_else(|| sid.strip_prefix("s-1-")) else {
+        return false;
+    };
+    rest.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
 
 /// Why the server could not start or keep accepting clients.
 #[derive(Debug, thiserror::Error)]
@@ -61,7 +96,7 @@ pub enum ServerError {
     #[error("could not create pipe {name}: {source}")]
     CreatePipe {
         /// The pipe name.
-        name: &'static str,
+        name: String,
         /// The OS error.
         #[source]
         source: windows::core::Error,
@@ -95,12 +130,15 @@ struct Descriptor(PSECURITY_DESCRIPTOR);
 
 impl Descriptor {
     fn for_pipe() -> Result<Self, ServerError> {
+        let owner = process_owner_sid().map_err(ServerError::Security)?;
+        let sddl = HSTRING::from(pipe_sddl(owner.as_deref()));
         let mut raw = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: the SDDL string is a NUL-terminated literal and `raw` is a
-        // valid out pointer; on success the OS hands us a LocalAlloc block.
+        // SAFETY: `sddl` is a NUL-terminated string that outlives the call and
+        // `raw` is a valid out pointer; on success the OS hands us a
+        // LocalAlloc block.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PIPE_SDDL,
+                &sddl,
                 SDDL_REVISION_1,
                 &mut raw,
                 None,
@@ -109,6 +147,61 @@ impl Descriptor {
         .map_err(ServerError::Security)?;
         Ok(Self(raw))
     }
+}
+
+/// The string SID of the account this process runs as, or `None` when the
+/// process holds the administrators group enabled (elevated, or LocalSystem)
+/// and so is already covered by the fixed part of the DACL. Read-only.
+fn process_owner_sid() -> windows::core::Result<Option<String>> {
+    // 68 bytes is the largest possible SID; u64 storage keeps it aligned.
+    let mut admins = [0u64; 16];
+    let mut admins_len = size_of_val(&admins) as u32;
+    let admins_sid = PSID(admins.as_mut_ptr().cast());
+    let mut is_admin = BOOL::default();
+    // SAFETY: `admins` is writable, aligned and `admins_len` bytes long; the
+    // SID written into it stays alive for the membership check, and
+    // `is_admin` is a valid out pointer.
+    unsafe {
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, None, Some(admins_sid), &mut admins_len)?;
+        CheckTokenMembership(None, admins_sid, &mut is_admin)?;
+    }
+    if is_admin.as_bool() {
+        return Ok(None);
+    }
+    let mut token = HANDLE::default();
+    // SAFETY: the pseudo handle of the current process is always valid and
+    // `token` is a valid out pointer.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }?;
+    let token = Owned(token);
+    // TOKEN_USER is a pointer pair followed by the SID it points to.
+    let mut user = [0u64; 32];
+    let mut used = 0u32;
+    // SAFETY: `user` is writable, aligned for TOKEN_USER and as long as the
+    // length passed; `used` is a valid out pointer.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            Some(user.as_mut_ptr().cast()),
+            size_of_val(&user) as u32,
+            &mut used,
+        )
+    }?;
+    // SAFETY: the call succeeded, so the buffer starts with a TOKEN_USER
+    // whose SID pointer refers into the same, still live, buffer.
+    let sid = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let mut text = PWSTR::null();
+    // SAFETY: `sid` is the valid SID read above and `text` a valid out
+    // pointer; on success the OS hands us a NUL-terminated LocalAlloc string.
+    unsafe { ConvertSidToStringSidW(sid, &mut text) }?;
+    // SAFETY: `text` is the NUL-terminated string from the call above; it is
+    // read once and then freed exactly once.
+    let owner = unsafe {
+        let owner = text.to_string();
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        owner
+    };
+    owner.map(Some).map_err(|_| windows::core::Error::from(ERROR_INVALID_SID))
 }
 
 impl Drop for Descriptor {
@@ -155,8 +248,13 @@ enum Limit<'a> {
 }
 
 impl Pipe {
-    fn create(first: bool, sd: &Descriptor, stop: Arc<AtomicBool>) -> Result<Self, ServerError> {
-        let create_error = |source| ServerError::CreatePipe { name: gt_ipc::PIPE_NAME, source };
+    fn create(
+        pipe_name: &str,
+        first: bool,
+        sd: &Descriptor,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, ServerError> {
+        let create_error = |source| ServerError::CreatePipe { name: pipe_name.to_owned(), source };
         let attributes = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd.0 .0,
@@ -167,7 +265,7 @@ impl Pipe {
             // Fail instead of joining a pipe somebody else already created.
             open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
-        let name = HSTRING::from(gt_ipc::PIPE_NAME);
+        let name = HSTRING::from(pipe_name);
         // SAFETY: `name` and `attributes` (with the descriptor it points to)
         // outlive the call; the remaining arguments are plain values.
         let handle = unsafe {
@@ -337,6 +435,17 @@ impl Read for &Pipe {
 /// Runs the accept loop until `stop` is set. Each client gets its own thread;
 /// a failing client never affects the others or the loop.
 pub fn run(engine: Arc<Engine>, stop: Arc<AtomicBool>) -> Result<(), ServerError> {
+    run_on(gt_ipc::PIPE_NAME, engine, stop)
+}
+
+/// How many consecutive failed attempts pass between two log lines (the
+/// first failure of a streak is always logged).
+const CREATE_LOG_EVERY: u32 = 50;
+
+/// [`run`] on a pipe of the given name. Only failing to create the first
+/// instance is an error; later failures are logged and retried until they
+/// pass or the server is stopped, so connected clients keep being served.
+fn run_on(pipe_name: &str, engine: Arc<Engine>, stop: Arc<AtomicBool>) -> Result<(), ServerError> {
     let descriptor = Descriptor::for_pipe()?;
     let mut first = true;
     let mut failures = 0u32;
@@ -348,13 +457,16 @@ pub fn run(engine: Arc<Engine>, stop: Arc<AtomicBool>) -> Result<(), ServerError
             thread::sleep(Duration::from_millis(u64::from(POLL_MS)));
             continue;
         }
-        let pipe = match Pipe::create(first, &descriptor, Arc::clone(&stop)) {
+        let pipe = match Pipe::create(pipe_name, first, &descriptor, Arc::clone(&stop)) {
             Ok(pipe) => pipe,
-            // Later instances can fail transiently (for example when memory is
-            // short); retry a few times before giving up.
-            Err(error) if first || failures >= 20 => return Err(error),
-            Err(_) => {
-                failures += 1;
+            // Nobody is being served yet and the name may belong to another
+            // process: report it instead of spinning.
+            Err(error) if first => return Err(error),
+            Err(error) => {
+                if failures % CREATE_LOG_EVERY == 0 {
+                    eprintln!("gputuner-service: {error}; retrying");
+                }
+                failures = failures.saturating_add(1);
                 thread::sleep(Duration::from_millis(u64::from(POLL_MS)));
                 continue;
             }
@@ -774,13 +886,86 @@ mod tests {
 
     #[test]
     fn users_cannot_create_pipe_instances() {
-        // SAFETY: PIPE_SDDL is a valid NUL-terminated wide string constant.
-        let sddl = unsafe { PIPE_SDDL.to_string() }.unwrap();
+        let sddl = pipe_sddl(Some("S-1-5-21-1-2-3-1001"));
         let ace = sddl.split('(').find(|a| a.ends_with(";AU)")).unwrap();
         let mask = ace.split(';').nth(2).unwrap().trim_start_matches("0x");
         let mask = u32::from_str_radix(mask, 16).unwrap();
         assert_eq!(mask & 0x4, 0, "FILE_CREATE_PIPE_INSTANCE must not be granted");
         assert_eq!(mask & 0x3, 0x3, "read and write data are needed to talk");
         assert!(Descriptor::for_pipe().is_ok());
+    }
+
+    #[test]
+    fn sddl_adds_the_owner_between_the_fixed_entries() {
+        const FIXED: &str = "D:(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)";
+        assert_eq!(pipe_sddl(None), FIXED);
+        assert_eq!(pipe_sddl(Some("S-1-5-18")), FIXED, "LocalSystem is already covered");
+        assert_eq!(
+            pipe_sddl(Some("S-1-5-21-10-20-30-1001")),
+            FIXED.replace("(A;;0x", "(A;;GA;;;S-1-5-21-10-20-30-1001)(A;;0x")
+        );
+        for bad in ["", "WD", "S-1-5-", "S-1-1-0)(A;;GA;;;WD", "S-1-5-21-x"] {
+            assert_eq!(pipe_sddl(Some(bad)), FIXED, "{bad:?} must be ignored");
+        }
+    }
+
+    #[test]
+    fn owner_sid_is_readable() {
+        if let Some(sid) = process_owner_sid().unwrap() {
+            assert!(is_plain_sid(&sid), "{sid}");
+        }
+    }
+
+    fn open_client(name: &str) -> std::fs::File {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            // Not found or busy until the server has its next instance up.
+            match std::fs::OpenOptions::new().read(true).write(true).open(name) {
+                Ok(file) => return file,
+                Err(error) if Instant::now() >= deadline => panic!("cannot connect: {error}"),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
+    fn hello(client: &mut std::fs::File, id: u64) {
+        let params = serde_json::json!({ "protocol_version": gt_ipc::PROTOCOL_VERSION });
+        let request = Request::new(id, m::Hello::NAME, params);
+        gt_ipc::write_frame(client, &serde_json::to_string(&request).unwrap()).unwrap();
+        let text = gt_ipc::read_frame(client).unwrap();
+        let response: Response = serde_json::from_str(&text).unwrap();
+        assert_eq!(response.id, id);
+        assert!(response.is_ok(), "{text}");
+    }
+
+    /// Regression: an unelevated server could not create a second instance of
+    /// its own pipe, so it died after the first client.
+    #[test]
+    fn serves_clients_one_after_another_and_side_by_side() {
+        let name = format!(r"\\.\pipe\GPUTuner2.Test.{}.accept", std::process::id());
+        // No GPUs: nothing is sampled and no baseline is written.
+        let mut discovery = gt_engine::discovery::discover();
+        discovery.gpus.clear();
+        discovery.system.gpus.clear();
+        let config = gt_engine::SamplerConfig::default();
+        let engine = Arc::new(Engine::from_parts(discovery, Vec::new(), config).unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let (name, stop) = (name.clone(), Arc::clone(&stop));
+            thread::spawn(move || run_on(&name, engine, stop))
+        };
+
+        let mut one = open_client(&name);
+        hello(&mut one, 1);
+        drop(one);
+        let mut two = open_client(&name);
+        hello(&mut two, 2);
+        let mut three = open_client(&name);
+        hello(&mut three, 3);
+        hello(&mut two, 4);
+        drop((two, three));
+
+        stop.store(true, Ordering::Relaxed);
+        server.join().unwrap().unwrap();
     }
 }

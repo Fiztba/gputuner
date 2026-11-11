@@ -29,7 +29,7 @@
                 <TextBlock Text="GPU" VerticalAlignment="Center" Margin="0,0,10,0"
                            Foreground="{StaticResource MutedTextBrush}" />
                 <ComboBox ItemsSource="{Binding Gpus}" SelectedItem="{Binding SelectedGpu}"
-                          DisplayMemberPath="Name" MinWidth="320" />
+                          DisplayMemberPath="Name" MinWidth="320" Foreground="Black" />
             </StackPanel>
             <StackPanel x:Name="GpuPanel" DataContext="{Binding SelectedGpu}">
                 <!-- Identity header -->
