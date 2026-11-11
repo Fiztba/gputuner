@@ -4,3 +4,7 @@
 //! read-only and only detects an existing power-ceiling override.
 
 pub use gt_core as core;
+
+pub mod nvapi;
+pub mod nvml;
+pub mod vf_curve;

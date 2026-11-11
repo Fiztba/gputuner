@@ -11,3 +11,10 @@ workspace = true
 
 [dependencies]
 gt-core = { workspace = true }
+gt-platform = { workspace = true }
+thiserror = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+] }

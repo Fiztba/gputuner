@@ -1,0 +1,271 @@
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.Text.Json;
+
+namespace GpuTuner.Ipc;
+
+/// <summary>Outcome of a connection attempt: a client, or a plain "service not running".</summary>
+public sealed record ConnectResult(ServiceClient? Client, string? Reason)
+{
+    public bool ServiceRunning => Client is not null;
+}
+
+/// <summary>
+/// Pipe client for the GPUTuner service. Read-only by construction: it only exposes the
+/// milestone 1 query methods and never touches hardware itself.
+/// </summary>
+public sealed class ServiceClient : IAsyncDisposable
+{
+    public static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(2);
+
+    private readonly Stream _stream;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly ConcurrentDictionary<ulong, PendingCall> _pending = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly Task _readLoop;
+    private long _nextId;
+    private volatile Exception? _failure;
+    private int _disposed;
+
+    private sealed record PendingCall(string Method, TaskCompletionSource<JsonElement> Completion);
+
+    /// <summary>Wraps an already connected duplex stream (a pipe, or a test double).</summary>
+    public ServiceClient(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        _stream = stream;
+        _readLoop = Task.Run(ReadLoopAsync);
+    }
+
+    /// <summary>Raised on a thread-pool thread for every "telemetry" event.</summary>
+    public event EventHandler<TelemetryEvent>? TelemetryReceived;
+
+    /// <summary>Raised once when the connection ends for any reason other than disposal.</summary>
+    public event EventHandler<Exception>? Disconnected;
+
+    public bool IsConnected => _failure is null && Volatile.Read(ref _disposed) == 0;
+
+    /// <summary>
+    /// Connects to the service pipe. A missing or unreachable service is reported through
+    /// <see cref="ConnectResult.Reason"/>, not thrown; only caller cancellation throws.
+    /// </summary>
+    public static async Task<ConnectResult> ConnectAsync(
+        TimeSpan? timeout = null,
+        string pipeName = Protocol.PipeName,
+        CancellationToken cancellationToken = default)
+    {
+        var pipe = new NamedPipeClientStream(
+            Protocol.PipeServer, pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        try
+        {
+            await pipe.ConnectAsync(timeout ?? DefaultConnectTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            return new ConnectResult(new ServiceClient(pipe), null);
+        }
+        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
+        {
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            var reason = ex is UnauthorizedAccessException
+                ? "The GPUTuner service refused the connection."
+                : "The GPUTuner service is not running.";
+            return new ConnectResult(null, reason);
+        }
+        catch
+        {
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public Task<HelloResult> HelloAsync(string? client = null, CancellationToken ct = default) =>
+        CallAsync<HelloParams, HelloResult>(
+            Methods.Hello, new HelloParams(Protocol.Version, client), ct);
+
+    public Task<SystemInfo> GetSystemAsync(CancellationToken ct = default) =>
+        CallAsync<EmptyParams, SystemInfo>(Methods.GetSystem, new EmptyParams(), ct);
+
+    public Task<GetBaselineResult> GetBaselineAsync(string gpu, CancellationToken ct = default) =>
+        CallAsync<GetBaselineParams, GetBaselineResult>(
+            Methods.GetBaseline, new GetBaselineParams(gpu), ct);
+
+    /// <summary>Latest sample for one GPU, or for every GPU when <paramref name="gpu"/> is null.</summary>
+    public Task<GetTelemetryResult> GetTelemetryAsync(string? gpu = null, CancellationToken ct = default) =>
+        CallAsync<GetTelemetryParams, GetTelemetryResult>(
+            Methods.GetTelemetry, new GetTelemetryParams(gpu), ct);
+
+    public Task<GetHistoryResult> GetHistoryAsync(
+        string gpu, long? sinceMs = null, long? maxSamples = null, CancellationToken ct = default) =>
+        CallAsync<GetHistoryParams, GetHistoryResult>(
+            Methods.GetHistory, new GetHistoryParams(gpu, sinceMs, maxSamples), ct);
+
+    /// <summary>Starts telemetry events for the given GPUs, or all of them when null.</summary>
+    public Task<SubscribeResult> SubscribeAsync(
+        IReadOnlyList<string>? gpus = null, CancellationToken ct = default) =>
+        CallAsync<SubscribeParams, SubscribeResult>(Methods.Subscribe, new SubscribeParams(gpus), ct);
+
+    public Task<UnsubscribeResult> UnsubscribeAsync(CancellationToken ct = default) =>
+        CallAsync<EmptyParams, UnsubscribeResult>(Methods.Unsubscribe, new EmptyParams(), ct);
+
+    public Task<GetReportResult> GetReportAsync(CancellationToken ct = default) =>
+        CallAsync<EmptyParams, GetReportResult>(Methods.GetReport, new EmptyParams(), ct);
+
+    /// <summary>Sends one request and waits for the response carrying the same id.</summary>
+    public async Task<TResult> CallAsync<TParams, TResult>(
+        string method, TParams parameters, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (_failure is { } failure)
+        {
+            throw new ServiceDisconnectedException("The connection to the service has ended.", failure);
+        }
+
+        var id = (ulong)Interlocked.Increment(ref _nextId);
+        var completion = new TaskCompletionSource<JsonElement>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = new PendingCall(method, completion);
+        try
+        {
+            // Closes the gap where the read loop failed between the check above and the add.
+            if (_failure is { } late)
+            {
+                throw new ServiceDisconnectedException("The connection to the service has ended.", late);
+            }
+
+            var payload = JsonSerializer.SerializeToUtf8Bytes(
+                new Request<TParams>(id, method, parameters), JsonOptions.Wire);
+            await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await Framing.WriteFrameAsync(_stream, payload, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+                throw new ServiceDisconnectedException("Could not send to the service.", ex);
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
+
+            var result = await completion.Task.WaitAsync(ct).ConfigureAwait(false);
+            return result.Deserialize<TResult>(JsonOptions.Wire)
+                ?? throw new ServiceDisconnectedException($"The service sent an empty result for '{method}'.");
+        }
+        catch (JsonException ex)
+        {
+            throw new ServiceDisconnectedException(
+                $"The service sent a result for '{method}' that this version cannot read.", ex);
+        }
+        finally
+        {
+            _pending.TryRemove(id, out _);
+        }
+    }
+
+    private async Task ReadLoopAsync()
+    {
+        Exception failure;
+        try
+        {
+            while (true)
+            {
+                var frame = await Framing.ReadFrameAsync(_stream, _shutdown.Token).ConfigureAwait(false);
+                if (frame is null)
+                {
+                    failure = new EndOfStreamException("The service closed the connection.");
+                    break;
+                }
+
+                Dispatch(frame);
+            }
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+
+        _failure = failure;
+        foreach (var id in _pending.Keys)
+        {
+            if (_pending.TryRemove(id, out var call))
+            {
+                call.Completion.TrySetException(
+                    new ServiceDisconnectedException("The connection to the service has ended.", failure));
+            }
+        }
+
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            Disconnected?.Invoke(this, failure);
+        }
+    }
+
+    private void Dispatch(byte[] frame)
+    {
+        using var document = JsonDocument.Parse(frame);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException("Message is not a JSON object.");
+        }
+
+        if (root.TryGetProperty("event", out var eventName))
+        {
+            // Unknown events are skipped so a newer service can add them.
+            if (eventName.GetString() == Protocol.TelemetryEvent
+                && root.GetProperty("data").Deserialize<TelemetryEvent>(JsonOptions.Wire) is { } data)
+            {
+                TelemetryReceived?.Invoke(this, data);
+            }
+
+            return;
+        }
+
+        var id = root.GetProperty("id").GetUInt64();
+        if (!_pending.TryRemove(id, out var call))
+        {
+            return; // The caller gave up waiting; nothing to deliver to.
+        }
+
+        if (root.GetProperty("ok").GetBoolean())
+        {
+            call.Completion.TrySetResult(root.GetProperty("result").Clone());
+            return;
+        }
+
+        try
+        {
+            var error = root.GetProperty("error").Deserialize<ErrorBody>(JsonOptions.Wire)
+                ?? throw new JsonException("Error body is null.");
+            call.Completion.TrySetException(
+                new ServiceErrorException(call.Method, error.Code, error.Message));
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException)
+        {
+            call.Completion.TrySetException(new ServiceDisconnectedException(
+                $"The service refused '{call.Method}' with an error this version cannot read.", ex));
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _shutdown.Cancel();
+        await _stream.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await _readLoop.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The loop records its own failure; nothing more to report during disposal.
+        }
+
+        _shutdown.Dispose();
+        _writeLock.Dispose();
+    }
+}

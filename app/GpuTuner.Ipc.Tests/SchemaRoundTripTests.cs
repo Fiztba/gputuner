@@ -1,0 +1,83 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace GpuTuner.Ipc.Tests;
+
+public sealed class SchemaRoundTripTests
+{
+    /// <summary>Every schema file name mapped to the DTO it must round-trip through.</summary>
+    private static readonly Dictionary<string, Type> Map = new()
+    {
+        ["error.response.json"] = typeof(Response<EmptyParams>),
+        ["hello.request.json"] = typeof(Request<HelloParams>),
+        ["hello.response.json"] = typeof(Response<HelloResult>),
+        ["get_system.request.json"] = typeof(Request<EmptyParams>),
+        ["get_system.response.json"] = typeof(Response<SystemInfo>),
+        ["get_baseline.request.json"] = typeof(Request<GetBaselineParams>),
+        ["get_baseline.response.json"] = typeof(Response<GetBaselineResult>),
+        ["get_telemetry.request.json"] = typeof(Request<GetTelemetryParams>),
+        ["get_telemetry.response.json"] = typeof(Response<GetTelemetryResult>),
+        ["get_history.request.json"] = typeof(Request<GetHistoryParams>),
+        ["get_history.response.json"] = typeof(Response<GetHistoryResult>),
+        ["subscribe.request.json"] = typeof(Request<SubscribeParams>),
+        ["subscribe.response.json"] = typeof(Response<SubscribeResult>),
+        ["unsubscribe.request.json"] = typeof(Request<EmptyParams>),
+        ["unsubscribe.response.json"] = typeof(Response<UnsubscribeResult>),
+        ["get_report.request.json"] = typeof(Request<EmptyParams>),
+        ["get_report.response.json"] = typeof(Response<GetReportResult>),
+        ["telemetry.event.json"] = typeof(EventMessage<TelemetryEvent>),
+    };
+
+    internal static string SchemaDirectory()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "schemas");
+            if (File.Exists(Path.Combine(candidate, "hello.request.json")))
+            {
+                return candidate;
+            }
+        }
+
+        throw new DirectoryNotFoundException("Could not find the schemas folder above the test binaries.");
+    }
+
+    public static TheoryData<string> SchemaFiles()
+    {
+        var data = new TheoryData<string>();
+        foreach (var path in Directory.GetFiles(SchemaDirectory(), "*.json").Order(StringComparer.Ordinal))
+        {
+            data.Add(Path.GetFileName(path));
+        }
+
+        return data;
+    }
+
+    [Fact]
+    public void EverySchemaFileHasADto()
+    {
+        var onDisk = Directory.GetFiles(SchemaDirectory(), "*.json").Select(Path.GetFileName).ToHashSet();
+        Assert.NotEmpty(onDisk);
+        Assert.Empty(onDisk.Except(Map.Keys));
+        Assert.Empty(Map.Keys.Except(onDisk));
+    }
+
+    [Theory]
+    [MemberData(nameof(SchemaFiles))]
+    public void RoundTripsToSemanticallyEqualJson(string fileName)
+    {
+        Assert.True(Map.TryGetValue(fileName, out var type), $"No DTO mapped for {fileName}.");
+        var original = File.ReadAllText(Path.Combine(SchemaDirectory(), fileName));
+
+        var dto = JsonSerializer.Deserialize(original, type!, JsonOptions.Wire);
+        Assert.NotNull(dto);
+        var written = JsonSerializer.Serialize(dto, type!, JsonOptions.Wire);
+
+        var expected = JsonNode.Parse(original);
+        var actual = JsonNode.Parse(written);
+        Assert.True(
+            JsonNode.DeepEquals(expected, actual),
+            $"{fileName} changed in the round trip.\nExpected: {expected?.ToJsonString()}\nActual:   {written}");
+    }
+}

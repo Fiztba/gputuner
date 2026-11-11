@@ -1,0 +1,60 @@
+<Window x:Class="GpuTuner.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:GpuTuner.App"
+        Title="GPU Tuner" Style="{StaticResource WindowStyle}"
+        Width="1100" Height="720" MinWidth="720" MinHeight="480"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+    </Window.Resources>
+    <DockPanel>
+        <Menu DockPanel.Dock="Top" Padding="4,2">
+            <MenuItem Header="_File" Foreground="{StaticResource TextBrush}">
+                <MenuItem Header="_Export compatibility report..." Click="OnExportReport"
+                          IsEnabled="{Binding IsConnected}"
+                          Foreground="{x:Static SystemColors.MenuTextBrush}" />
+                <Separator />
+                <MenuItem Header="E_xit" Click="OnExit"
+                          Foreground="{x:Static SystemColors.MenuTextBrush}" />
+            </MenuItem>
+            <MenuItem Header="_Help" Foreground="{StaticResource TextBrush}">
+                <MenuItem Header="_Safety information" Click="OnSafetyInformation"
+                          Foreground="{x:Static SystemColors.MenuTextBrush}" />
+            </MenuItem>
+        </Menu>
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource SurfaceBrush}"
+                BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="12,5">
+            <TextBlock Text="{Binding Status}" Foreground="{StaticResource MutedTextBrush}"
+                       TextTrimming="CharacterEllipsis" />
+        </Border>
+        <Grid x:Name="ContentArea">
+            <!-- Service not running -->
+            <Border Visibility="{Binding IsNotConnected, Converter={StaticResource BoolToVisibility}}"
+                    Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CautionBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="28" MaxWidth="620"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                <StackPanel>
+                    <TextBlock Text="The service is not running" FontSize="22" FontWeight="SemiBold"
+                               Foreground="{StaticResource CautionBrush}" />
+                    <TextBlock Text="{Binding NotRunningReason}" Margin="0,10,0,0" TextWrapping="Wrap" />
+                    <TextBlock Margin="0,14,0,6" TextWrapping="Wrap"
+                               Text="Start it from an administrator terminal with:" />
+                    <TextBox Text="{Binding StartCommandText, Mode=OneWay}" IsReadOnly="True"
+                             FontFamily="Consolas" FontSize="15" Padding="10,8"
+                             Background="{StaticResource RaisedBrush}"
+                             Foreground="{StaticResource TextBrush}"
+                             BorderBrush="{StaticResource BorderBrush}" />
+                    <TextBlock Text="{Binding RetryNote}" Margin="0,14,0,0" TextWrapping="Wrap"
+                               Foreground="{StaticResource MutedTextBrush}" />
+                </StackPanel>
+            </Border>
+            <!-- Connected but nothing to show -->
+            <TextBlock Visibility="{Binding HasNoGpus, Converter={StaticResource BoolToVisibility}}"
+                       Text="The service is running but reported no GPUs."
+                       HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" />
+            <local:DashboardView
+                Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}" />
+        </Grid>
+    </DockPanel>
+</Window>

@@ -1,0 +1,54 @@
+using System.IO;
+using System.Windows;
+using GpuTuner.App.ViewModels;
+using GpuTuner.Ipc;
+using Microsoft.Win32;
+
+namespace GpuTuner.App;
+
+public partial class MainWindow : Window
+{
+    private readonly MainViewModel _viewModel;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        // Telemetry arrives on a pipe reader thread; every update is marshalled to the UI thread.
+        _viewModel = new MainViewModel(action => Dispatcher.BeginInvoke(action));
+        DataContext = _viewModel;
+        Loaded += (_, _) => _viewModel.Start();
+        Closed += async (_, _) => await _viewModel.DisposeAsync();
+    }
+
+    private void OnSafetyInformation(object sender, RoutedEventArgs e) =>
+        ((App)Application.Current).ShowSafetyWarning(owner: this);
+
+    private void OnExit(object sender, RoutedEventArgs e) => Close();
+
+    private async void OnExportReport(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var json = await _viewModel.GetReportJsonAsync();
+            var dialog = new SaveFileDialog
+            {
+                Title = "Export compatibility report",
+                Filter = "JSON report (*.json)|*.json|All files (*.*)|*.*",
+                DefaultExt = ".json",
+                AddExtension = true,
+                OverwritePrompt = true,
+                FileName = $"gputuner-report-{DateTime.Now:yyyyMMdd-HHmmss}.json",
+            };
+            // The user picks the destination; the app itself never chooses a path outside its data folder.
+            if (dialog.ShowDialog(this) != true) return;
+            await File.WriteAllTextAsync(dialog.FileName, json);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                       or ServiceErrorException or InvalidOperationException
+                                       or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            MessageBox.Show(this, "The compatibility report could not be exported.\n\n" + ex.Message,
+                "Export compatibility report", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+}

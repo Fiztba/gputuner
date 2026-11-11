@@ -61,6 +61,9 @@ name = "gt-gpu-nvidia"
 version = "0.1.0"
 dependencies = [
  "gt-core",
+ "gt-platform",
+ "thiserror",
+ "windows",
 ]
 
 [[package]]

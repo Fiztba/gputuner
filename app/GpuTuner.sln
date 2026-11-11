@@ -1,0 +1,34 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GpuTuner.Ipc", "GpuTuner.Ipc\GpuTuner.Ipc.csproj", "{48D85EAA-7F1D-4F07-94DB-9AF1C75DCD3D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GpuTuner.Ipc.Tests", "GpuTuner.Ipc.Tests\GpuTuner.Ipc.Tests.csproj", "{4935D0D8-729F-4B26-9877-72485AEF4EC5}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GpuTuner.App", "GpuTuner.App\GpuTuner.App.csproj", "{DCCEF744-48E0-4045-BF1F-FF155060DCAC}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{48D85EAA-7F1D-4F07-94DB-9AF1C75DCD3D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{48D85EAA-7F1D-4F07-94DB-9AF1C75DCD3D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{48D85EAA-7F1D-4F07-94DB-9AF1C75DCD3D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{48D85EAA-7F1D-4F07-94DB-9AF1C75DCD3D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4935D0D8-729F-4B26-9877-72485AEF4EC5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4935D0D8-729F-4B26-9877-72485AEF4EC5}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4935D0D8-729F-4B26-9877-72485AEF4EC5}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4935D0D8-729F-4B26-9877-72485AEF4EC5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{DCCEF744-48E0-4045-BF1F-FF155060DCAC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{DCCEF744-48E0-4045-BF1F-FF155060DCAC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{DCCEF744-48E0-4045-BF1F-FF155060DCAC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{DCCEF744-48E0-4045-BF1F-FF155060DCAC}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

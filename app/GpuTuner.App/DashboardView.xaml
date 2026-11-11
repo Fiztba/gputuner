@@ -1,0 +1,69 @@
+<UserControl x:Class="GpuTuner.App.DashboardView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="14" />
+            <Setter Property="Margin" Value="0,0,0,12" />
+        </Style>
+        <Style x:Key="Label" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+            <Setter Property="Margin" Value="0,0,10,4" />
+        </Style>
+        <Style x:Key="Heading" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="16">
+            <!-- GPU selector -->
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                <TextBlock Text="GPU" VerticalAlignment="Center" Margin="0,0,10,0"
+                           Foreground="{StaticResource MutedTextBrush}" />
+                <ComboBox ItemsSource="{Binding Gpus}" SelectedItem="{Binding SelectedGpu}"
+                          DisplayMemberPath="Name" MinWidth="320" />
+            </StackPanel>
+            <StackPanel x:Name="GpuPanel" DataContext="{Binding SelectedGpu}">
+                <!-- Identity header -->
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding Name}" FontSize="22" FontWeight="SemiBold"
+                                   TextWrapping="Wrap" Margin="0,0,0,8" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition /><RowDefinition /><RowDefinition />
+                                <RowDefinition /><RowDefinition />
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Text="Vendor" Style="{StaticResource Label}" />
+                            <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Vendor}" />
+                            <TextBlock Grid.Row="1" Text="VBIOS" Style="{StaticResource Label}" />
+                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Vbios}" />
+                            <TextBlock Grid.Row="2" Text="Driver" Style="{StaticResource Label}" />
+                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Driver}" />
+                            <TextBlock Grid.Row="3" Text="PCI IDs" Style="{StaticResource Label}" />
+                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Pci}" />
+                            <TextBlock Grid.Row="4" Text="Backend" Style="{StaticResource Label}" />
+                            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Backend}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <!-- BANNERS -->
+                <!-- TILES -->
+                <!-- LIMITS -->
+                <!-- CAPABILITIES -->
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
