@@ -30,6 +30,8 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
    the window. The service, CLI and boot-apply never block on them.
 8. **Milestone 1 writes nothing to hardware, the registry (outside its own keys),
    or the old app's files.** It only reads.
+9. **Budgets only lower.** The adapter power budget is a ceiling. It can lower the
+   effective CPU and GPU limits a profile asks for, and never raises any limit.
 
 ## Processes
 
@@ -164,6 +166,66 @@ that can exceed factory limits. The hardware is re-checked each time the window 
 to the service, not only at launch. Always readable from Help. Text is in the handoff.
 The service, CLI and boot-apply never depend on it.
 
+## Adapter power budget
+
+Keeps the whole system's draw within what the power adapter can supply, so the battery
+does not drain while the laptop is plugged in. Laptop-only: unavailable on a machine
+with no battery.
+
+**Inputs**
+
+- *Adapter rating* in watts, typed by the user from the label on the adapter. Never
+  guessed and never defaulted (rule 1): the feature is off until it is entered.
+- *System reserve*: the power used by everything that is not the CPU package or the GPU
+  (screen, fans and pumps, drives, memory, USB devices, conversion losses). Measured per
+  machine by a short guided calibration on battery, where the battery's discharge rate
+  is the whole system's draw. The user can also enter or adjust it. With no reserve
+  known, layer 1 is off and only the drain guard acts.
+
+**Layer 1: the clamp.** `allowance = adapter rating - system reserve`. One function in
+the engine's apply path computes the effective limits from what the active profile asks
+for:
+
+- split policy `gpu_first` (default): the GPU keeps its requested limit and the CPU's
+  sustained limit is lowered to what is left; `cpu_first` is the reverse; `manual` is a
+  fixed split chosen by the user;
+- each result is clamped to that component's own allowed range;
+- if the allowance cannot be met even at the minimums, or a lever is missing on this
+  machine, nothing is silently exceeded: the app reports that the budget cannot be met
+  and by how much.
+
+The profile still owns each control (rule 5). The clamp is the only place the budget is
+applied, and the UI shows when it is holding a value down.
+
+**Layer 2: the drain guard.** The service reads the battery with every sample: on AC or
+not, charging, discharging, and the rate in mW. "On AC and discharging" for longer than
+a short window means the adapter is being exceeded whatever the arithmetic says (a wrong
+rating typed in, an ageing adapter, USB devices, a charging circuit that starts using
+the battery below the label rating). The guard then lowers the CPU's sustained limit in
+steps until the discharge stops, holds, and restores it slowly with hysteresis. It never
+goes above the layer-1 result. A battery that is only charging more slowly is not a
+trigger. Window, step size and hysteresis are tunable settings, chosen by testing in
+milestone 4.
+
+**Bursts.** By default only sustained limits are capped, and the battery may cover brief
+CPU bursts. A strict option caps the short-term limit too.
+
+**What it needs.** Lowering the CPU share needs the privileged CPU component
+(milestone 4). Lowering the GPU share needs a settable GPU power limit: the public
+vendor interface where the driver allows it, otherwise the laptop power-budget module.
+Where a lever is missing the feature degrades to what remains, down to detect-and-report
+only, and says which.
+
+**Read-only part (no hardware writes).** Battery readings in every sample (`on_ac`,
+`charging`, `discharging`, `battery_rate_mw`, `battery_percent`), a `battery_assist`
+flag (on AC and discharging), the share of a session spent in battery assist, and the
+stored adapter rating. Capabilities: `battery_telemetry` and `adapter_budget`.
+
+**Ties to other features.** The thermal soak reports battery assist as a failure. Before
+a raised GPU power ceiling is applied, the app warns if that ceiling plus the CPU minimum
+plus the reserve exceeds the adapter rating. The budget applies at boot-apply and from
+the CLI like any other limit (rule 7).
+
 ## Milestone 1: read-only foundation
 
 Delivers something safe to run on any machine:
@@ -184,6 +246,34 @@ Not in milestone 1: any write to hardware; service auto-install (a documented ma
 command instead); AMD and Intel vendor backends (they follow immediately after, on top
 of the generic backend); CPU power limits and CPU temperature limit control (milestone 4,
 needs a privileged kernel component, which is a separate decision).
+
+## Build order
+
+Each milestone leaves something that can be run and judged.
+
+1. **Read-only foundation.** Built and running on the laptop (2026-11-11). Follow-ups
+   that still write nothing: battery and adapter telemetry (the read-only part of the
+   adapter budget), AMD and Intel vendor backends, service install, and the move to the
+   .NET 10 and MSVC toolchains.
+2. **Core tuning with crash-safe apply.** Power limit, GPU temperature limit
+   (reduce-only), V/F curve editor, memory clock offset, fan control, profiles and the
+   boot guard.
+3. **Validation.** Scored run, stability run, thermal soak (which flags battery assist),
+   frame-time measurement, and results stored on the profile.
+4. **Laptop features.** Platform power budget, CPU power limits and CPU temperature
+   limit (reduce-only; both need the privileged component), adapter budget enforcement
+   (clamp and drain guard), and switching profiles on AC versus battery.
+5. **Overlay.** Layouts, then drawing inside the game, then the window fallback.
+6. **Beyond factory limits.** The power-ceiling override and raised amperage limits
+   (with the adapter-budget warning), the auto-tuner, and XBAR if testing shows a gain.
+
+Open questions that block later milestones:
+
+- Which privileged kernel component reads and sets CPU limits (milestone 4). Bundling
+  someone else's signed driver is the owner's decision.
+- How the laptop power-budget module and the power-ceiling override get built. The
+  assistant's safety filter refused to process the old-app spec pages that describe
+  them (pages 9 to 16), so their design from requirements is not yet started.
 
 ## Provenance rules
 
