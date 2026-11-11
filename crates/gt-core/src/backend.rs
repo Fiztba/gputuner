@@ -136,6 +136,14 @@ pub trait GpuBackend: Send + Sync {
 
     /// Looks for signs that the machine is not at factory state.
     fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>>;
+
+    /// Re-reads the identity of `gpu` (driver and VBIOS version included) as
+    /// it is now. `None` when the backend cannot re-read it; the engine then
+    /// keeps the identity it read at start.
+    fn current_identity(&self, gpu: &GpuId) -> Option<crate::GpuIdentity> {
+        let _ = gpu;
+        None
+    }
 }
 
 #[cfg(test)]

@@ -27,6 +27,26 @@ public partial class App : Application
     }
 
     /// <summary>
+    /// Called each time the service identifies the hardware. The startup check cannot tell
+    /// which hardware this is when the service is absent, so the warning is re-evaluated here
+    /// and shown if it was never acknowledged for this hardware.
+    /// </summary>
+    public void OnHardwareIdentified(string hardwareKey, Window? owner)
+    {
+        var changed = !string.Equals(CurrentHardwareKey, hardwareKey, StringComparison.Ordinal);
+        var seenWhileUnknown = CurrentHardwareKey is null && _shownThisRun;
+        CurrentHardwareKey = hardwareKey;
+        // Same key as last time, or the warning was already read this run before the hardware
+        // was known: do not show it twice.
+        if (!changed || seenWhileUnknown || _showingWarning) return;
+        if (Settings.IsWarningAcknowledged(UserSettings.CurrentWarningVersion, hardwareKey)) return;
+        ShowSafetyWarning(owner);
+    }
+
+    private bool _showingWarning;
+    private bool _shownThisRun;
+
+    /// <summary>
     /// Shows the warning. Ticking "Don't show this again" records the acknowledgement for this
     /// warning version and hardware; closing it any other way changes nothing.
     /// </summary>
@@ -37,7 +57,12 @@ public partial class App : Application
         var dialog = new SafetyWarningWindow(dontShowAgain: acknowledged);
         if (owner is not null) dialog.Owner = owner;
 
-        if (dialog.ShowDialog() != true) return;
+        bool? result;
+        _showingWarning = true;
+        _shownThisRun = true;
+        try { result = dialog.ShowDialog(); }
+        finally { _showingWarning = false; }
+        if (result != true) return;
 
         if (dialog.DontShowAgain)
         {

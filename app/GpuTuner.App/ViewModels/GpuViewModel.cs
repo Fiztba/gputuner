@@ -6,6 +6,8 @@ namespace GpuTuner.App.ViewModels;
 public sealed partial class GpuViewModel : ObservableObject
 {
     private bool _baselineUntrusted;
+    private bool _baselineUnreadable;
+    private bool _isStale;
     private string _baselineSummary = "Baseline: not loaded yet.";
     private IReadOnlyList<string> _modifications = [];
     private string _gpuTempLimit = Format.NotAvailable;
@@ -24,7 +26,7 @@ public sealed partial class GpuViewModel : ObservableObject
                 .Where(s => !string.IsNullOrWhiteSpace(s))));
         Pci = Format.Pci(id.Pci);
         Backend = Format.Text(gpu.Backend);
-        Capabilities = gpu.Capabilities
+        Capabilities = (gpu.Capabilities ?? [])
             .Select(c => new CapabilityRow(
                 Format.Words(c.Id.ToString()),
                 Format.State(c.State),
@@ -69,11 +71,62 @@ public sealed partial class GpuViewModel : ObservableObject
     public TileViewModel Limiters { get; } = new("Limiter reasons");
 
     /// <summary>True when the service says the baseline cannot be trusted as factory state.</summary>
-    public bool BaselineUntrusted { get => _baselineUntrusted; private set => Set(ref _baselineUntrusted, value); }
+    public bool BaselineUntrusted
+    {
+        get => _baselineUntrusted;
+        private set
+        {
+            if (!Set(ref _baselineUntrusted, value)) return;
+            Raise(nameof(ShowBaselineNotice));
+            Raise(nameof(BaselineHeading));
+        }
+    }
 
     public string BaselineSummary { get => _baselineSummary; private set => Set(ref _baselineSummary, value); }
 
-    public IReadOnlyList<string> Modifications { get => _modifications; private set => Set(ref _modifications, value); }
+    public IReadOnlyList<string> Modifications
+    {
+        get => _modifications;
+        private set
+        {
+            if (!Set(ref _modifications, value)) return;
+            Raise(nameof(HasModifications));
+            Raise(nameof(ShowBaselineNotice));
+            Raise(nameof(BaselineHeading));
+        }
+    }
+
+    /// <summary>True when the baseline could not be loaded at all (distinct from untrusted).</summary>
+    public bool BaselineUnreadable
+    {
+        get => _baselineUnreadable;
+        private set
+        {
+            if (!Set(ref _baselineUnreadable, value)) return;
+            Raise(nameof(ShowBaselineNotice));
+            Raise(nameof(BaselineHeading));
+        }
+    }
+
+    public bool HasModifications => _modifications.Count > 0;
+
+    /// <summary>The caution card shows for an untrusted or unreadable baseline, or any modification.</summary>
+    public bool ShowBaselineNotice => _baselineUntrusted || _baselineUnreadable || HasModifications;
+
+    public string BaselineHeading =>
+        _baselineUnreadable ? "The baseline could not be read"
+        : _baselineUntrusted ? "This machine is not at factory state"
+        : "Modifications were recorded with the baseline";
+
+    /// <summary>True when telemetry events have stopped arriving while the pipe stays open.</summary>
+    public bool IsStale { get => _isStale; private set => Set(ref _isStale, value); }
+
+    /// <summary>Must be called on the UI thread. Flags the tiles' readings as stale.</summary>
+    public void MarkStale()
+    {
+        IsStale = true;
+        SampleNote = "No readings are arriving from the service. The values shown are stale.";
+    }
 
     public string GpuTempLimit { get => _gpuTempLimit; private set => Set(ref _gpuTempLimit, value); }
 

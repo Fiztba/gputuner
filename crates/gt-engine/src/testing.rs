@@ -14,6 +14,8 @@ pub struct Fake {
     pub panics: bool,
     pub modifications: Vec<ExternalModification>,
     pub modification_error: Option<GpuError>,
+    /// The driver version a re-read of the identity reports, when set.
+    pub driver_now: Option<std::sync::Arc<std::sync::Mutex<String>>>,
 }
 
 impl Fake {
@@ -84,5 +86,9 @@ impl GpuBackend for Fake {
             found.push_error("modifications", error.clone());
         }
         found
+    }
+    fn current_identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {
+        let driver = self.driver_now.as_ref()?.lock().ok()?.clone();
+        Some(identity(gpu.as_str(), 0x10de, &driver))
     }
 }

@@ -13,6 +13,16 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public const string StartCommand = "gputuner-service.exe --console";
     public static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(3);
 
+    /// <summary>Longest wait for any one answer before the connection is treated as lost.</summary>
+    public static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Raised on the UI thread after each successful get_system, with the hardware key the
+    /// service reported, so the safety warning can be re-evaluated for this hardware.
+    /// </summary>
+    public event EventHandler<string>? HardwareIdentified;
+
+    private long _lastEventTicks;
     private readonly Action<Action> _postToUi;
     private readonly CancellationTokenSource _cts = new();
     private ServiceClient? _client;

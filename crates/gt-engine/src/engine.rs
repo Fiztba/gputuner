@@ -4,13 +4,14 @@
 //! background sampler. Everything here reads; nothing writes to hardware.
 
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gt_core::identity::SystemInfo;
 use gt_core::{
-    BackendDescription, Baseline, BaselineKey, CompatibilityReport, GpuBackend, GpuError, GpuId,
-    GpuIdentity, GpuReport, ItemError, TelemetrySample,
+    BackendDescription, Baseline, BaselineKey, CompatibilityReport, ExternalModification,
+    GpuBackend, GpuError, GpuId, GpuIdentity, GpuReport, ItemError, TelemetrySample,
 };
 
 use crate::baseline_store::{self, StoreError};
@@ -28,10 +29,29 @@ struct EngineGpu {
 pub struct Engine {
     system: SystemInfo,
     gpus: Vec<EngineGpu>,
-    baselines: Vec<Baseline>,
+    live: Mutex<Live>,
+    /// Where a baseline taken after start is stored; empty keeps it in memory.
+    store_dirs: Vec<PathBuf>,
+    hint: Option<ExternalModification>,
     errors: Vec<ItemError>,
     store_failures: Vec<StoreError>,
     sampler: Sampler,
+}
+
+/// How often driver and VBIOS versions are re-read at most.
+const IDENTITY_RECHECK: Duration = Duration::from_secs(2);
+
+/// What can change while the engine runs.
+struct Live {
+    /// Current identities, in the order of `Engine::gpus`.
+    identities: Vec<GpuIdentity>,
+    baselines: Vec<Baseline>,
+    checked: Option<Instant>,
+    refresh_failures: Vec<StoreError>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 impl Engine {
@@ -42,6 +62,8 @@ impl Engine {
         let mut engine = Self::from_parts(discovery, record.persisted.baselines, config)?;
         engine.errors.extend(record.errors);
         engine.store_failures = record.persisted.failures;
+        engine.store_dirs = baseline_store::data_dirs();
+        engine.hint = baseline_store::legacy_journal_hint(&gt_platform::dirs::legacy_data_dirs());
         Ok(engine)
     }
 
@@ -68,10 +90,18 @@ impl Engine {
                 GpuSource { id: gpu.identity.id.clone(), backend }
             })
             .collect();
+        let live = Live {
+            identities: gpus.iter().map(|g| g.identity.clone()).collect(),
+            baselines,
+            checked: None,
+            refresh_failures: Vec::new(),
+        };
         Ok(Self {
             system: discovery.system,
             gpus,
-            baselines,
+            live: Mutex::new(live),
+            store_dirs: Vec::new(),
+            hint: None,
             errors: discovery.errors,
             store_failures: Vec::new(),
             sampler: Sampler::start(sources, config)?,
@@ -93,14 +123,69 @@ impl Engine {
         &self.store_failures
     }
 
-    fn gpu(&self, gpu: &GpuId) -> Option<&EngineGpu> {
-        self.gpus.iter().find(|g| &g.identity.id == gpu)
+    fn live(&self) -> MutexGuard<'_, Live> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The baseline recorded for a GPU's hardware, VBIOS and driver.
-    pub fn baseline(&self, gpu: &GpuId) -> Option<&Baseline> {
-        let key = BaselineKey::from_identity(&self.gpu(gpu)?.identity);
-        self.baselines.iter().find(|b| b.key == key)
+    /// Re-reads driver and VBIOS versions, at most once per
+    /// [`IDENTITY_RECHECK`]. When a GPU's baseline key has changed (a driver
+    /// update while running), the cached identity is updated and a baseline
+    /// for the new key is built and stored. A field the re-read could not
+    /// provide keeps its old value, so a transient failure changes nothing.
+    fn refresh(&self, live: &mut Live) {
+        if live.checked.is_some_and(|t| t.elapsed() < IDENTITY_RECHECK) {
+            return;
+        }
+        live.checked = Some(Instant::now());
+        let mut fresh = Vec::new();
+        for (gpu, identity) in self.gpus.iter().zip(live.identities.iter_mut()) {
+            let Some(now) = gpu.backend.current_identity(&identity.id) else { continue };
+            let old_key = BaselineKey::from_identity(identity);
+            if now.vbios_version.is_some() {
+                identity.vbios_version = now.vbios_version;
+            }
+            if now.driver.version.is_some() {
+                identity.driver = now.driver;
+            }
+            let key = BaselineKey::from_identity(identity);
+            if key != old_key && !live.baselines.iter().any(|b| b.key == key) {
+                let hint = self.hint.as_ref();
+                let backend: &dyn GpuBackend = gpu.backend.as_ref();
+                fresh.push(baseline_store::build_baseline(backend, identity, hint, unix_now()).value);
+            }
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        if self.store_dirs.is_empty() {
+            let added = baseline_store::merge_new(&live.baselines, fresh);
+            live.baselines.extend(added);
+        } else {
+            let persisted = baseline_store::persist(&self.store_dirs, fresh);
+            live.baselines = persisted.baselines;
+            live.refresh_failures = persisted.failures;
+        }
+    }
+
+    /// The identity of a GPU as last re-read.
+    pub fn identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {
+        let mut live = self.live();
+        self.refresh(&mut live);
+        live.identities.iter().find(|i| &i.id == gpu).cloned()
+    }
+
+    /// The baseline recorded for a GPU's hardware, VBIOS and current driver.
+    pub fn baseline(&self, gpu: &GpuId) -> Option<Baseline> {
+        let mut live = self.live();
+        self.refresh(&mut live);
+        let identity = live.identities.iter().find(|i| &i.id == gpu)?;
+        let key = BaselineKey::from_identity(identity);
+        live.baselines.iter().find(|b| b.key == key).cloned()
+    }
+
+    /// Store failures met while recording a baseline after start.
+    pub fn refresh_failures(&self) -> Vec<String> {
+        self.live().refresh_failures.iter().map(|e| format!("{e:?}")).collect()
     }
 
     /// The newest sample for a GPU.
@@ -149,7 +234,8 @@ impl Engine {
 
     fn gpu_report(&self, gpu: &EngineGpu, description: &BackendDescription) -> GpuReport {
         let id = &gpu.identity.id;
-        let mut out = GpuReport::new(gpu.identity.clone());
+        let current = self.identity(id).unwrap_or_else(|| gpu.identity.clone());
+        let mut out = GpuReport::new(current);
         out.backend = Some(description.name.clone());
         out.errors.extend(gpu.identity_errors.iter().cloned());
         if let Some(reason) = &gpu.fallback_reason {
@@ -162,7 +248,7 @@ impl Engine {
         out.limits = limits.value;
         out.errors.extend(limits.errors);
         if let Some(baseline) = self.baseline(id) {
-            out.apply_baseline(baseline);
+            out.apply_baseline(&baseline);
         }
         let found = gpu.backend.detect_modifications(id);
         out.errors.extend(found.errors);
@@ -219,6 +305,26 @@ mod tests {
     }
 
     #[test]
+    fn driver_update_while_running_gets_a_new_baseline() {
+        let driver = Arc::new(Mutex::new(String::from("1.0")));
+        let fake = Fake { name: "fake", driver_now: Some(driver.clone()), ..Fake::default() };
+        let engine = engine(vec![gpu("g0", fake)], true);
+        let id = GpuId::new("g0");
+        let old = engine.baseline(&id).unwrap();
+        *driver.lock().unwrap() = "2.0".into();
+        engine.live().checked = None; // skip the re-check interval
+        let new = engine.baseline(&id).unwrap();
+        assert_ne!(new.key, old.key);
+        assert_eq!(engine.identity(&id).unwrap().driver.version.as_deref(), Some("2.0"));
+        assert_eq!(engine.report("t").gpus[0].identity.driver.version.as_deref(), Some("2.0"));
+        // Going back finds the first baseline again instead of taking a third.
+        *driver.lock().unwrap() = "1.0".into();
+        engine.live().checked = None;
+        assert_eq!(engine.baseline(&id).unwrap().key, old.key);
+        assert_eq!(engine.live().baselines.len(), 2);
+    }
+
+    #[test]
     fn serves_system_latest_history_and_subscriptions() {
         let mut engine = engine(vec![gpu("g0", Fake { name: "fake", ..Fake::default() })], true);
         let id = GpuId::new("g0");
@@ -243,7 +349,7 @@ mod tests {
     #[test]
     fn report_describes_a_clean_gpu() {
         let engine = engine(vec![gpu("g0", Fake { name: "fake", ..Fake::default() })], true);
-        assert!(engine.baseline(&GpuId::new("g0")).is_some_and(Baseline::is_trusted));
+        assert!(engine.baseline(&GpuId::new("g0")).is_some_and(|b| b.is_trusted()));
         let report = engine.report("0.1.0");
         assert!(report.is_supported_format());
         assert_eq!(report.app_version, "0.1.0");

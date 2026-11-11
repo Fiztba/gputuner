@@ -118,6 +118,15 @@ fn via<H, T, E: Into<GpuError>>(
     }
 }
 
+/// Position of the one GPU on PCI bus `bus`. NVAPI exposes the bus number
+/// only, so a bus that is unreadable for every GPU, or shared by two, gives
+/// no answer rather than a guess.
+fn pick_by_bus(buses: impl Iterator<Item = Option<u32>>, bus: u32) -> Option<usize> {
+    let mut hits = buses.enumerate().filter(|(_, b)| *b == Some(bus)).map(|(i, _)| i);
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
+}
+
 /// Keeps a successful read, or records the failure under `item`.
 fn keep<T>(errors: &mut Vec<ItemError>, item: CapabilityId, r: Result<T, GpuError>) -> Option<T> {
     match r {
@@ -201,12 +210,13 @@ impl NvidiaBackend {
     fn nvapi_gpu<'a>(&self, libs: &'a Libs) -> Result<PhysicalGpu<'a>, GpuError> {
         let api = libs.nvapi.as_ref().map_err(|e| GpuError::from(e.clone()))?;
         let gpus = api.physical_gpus()?;
-        if let Some(bus) = self.bus() {
-            if let Some(g) = gpus.iter().find(|g| g.bus_id() == Ok(u32::from(bus.bus))) {
-                return Ok(*g);
-            }
-        }
-        gpus.get(self.index as usize).copied().ok_or(GpuError::DeviceNotFound)
+        // With a known bus location the index is never used: enumeration
+        // order of Windows and NVAPI need not agree on a multi-GPU machine.
+        let pick = match self.bus() {
+            Some(bus) => pick_by_bus(gpus.iter().map(|g| g.bus_id().ok()), u32::from(bus.bus)),
+            None => Some(self.index as usize),
+        };
+        pick.and_then(|i| gpus.get(i)).copied().ok_or(GpuError::DeviceNotFound)
     }
 
     /// Identity of this GPU. NVAPI is asked first; NVML and then the Windows
@@ -362,8 +372,10 @@ impl NvidiaBackend {
             thermal: (thermal != ThermalLimits::default()).then_some(thermal),
             ..GpuLimits::default()
         };
-        let fan_count = via(&dev, |d| d.fan_count()).unwrap_or(0);
-        if fan_count > 0 {
+        // Only Ok(0) means "no fans". A failed count is recorded under Fans,
+        // so an empty list with a Fans error reads as unknown, not as none.
+        let fan_count: Option<u32> = keep(e, C::Fans, via(&dev, |d| d.fan_count()));
+        if let Some(fan_count) = fan_count.filter(|n| *n > 0) {
             let range = keep(e, C::Fans, via(&dev, |d| d.fan_speed_range_percent()));
             limits.fans.extend((0..fan_count.min(16)).map(|index| FanRange {
                 index,
@@ -467,6 +479,11 @@ impl NvidiaBackend {
 }
 
 impl GpuBackend for NvidiaBackend {
+    fn current_identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {
+        self.check(gpu).ok()?;
+        Some(self.identity().value)
+    }
+
     fn describe(&self) -> BackendDescription {
         let libs = self.lock();
         let version = libs.nvapi.as_ref().ok().and_then(|api| api.driver_version().ok());
@@ -548,6 +565,26 @@ mod tests {
         let unknown = decode_limiter_mask(1 << 40);
         assert_eq!(unknown.reasons(), &[LimiterReason::Other]);
         assert_eq!(unknown.raw_mask(), 1 << 40);
+    }
+
+    #[test]
+    fn bus_match_never_guesses() {
+        let buses = |v: &[Option<u32>]| v.to_vec().into_iter();
+        assert_eq!(pick_by_bus(buses(&[Some(1), Some(2)]), 2), Some(1));
+        assert_eq!(pick_by_bus(buses(&[Some(1), Some(2)]), 3), None);
+        assert_eq!(pick_by_bus(buses(&[None, None]), 0), None);
+        assert_eq!(pick_by_bus(buses(&[Some(1), Some(1)]), 1), None);
+        assert_eq!(pick_by_bus(buses(&[]), 1), None);
+    }
+
+    #[test]
+    fn failed_fan_count_is_recorded_not_zero() {
+        let mut errors = Vec::new();
+        let dev: Result<(), GpuError> = Err(GpuError::DeviceNotFound);
+        let n: Option<u32> =
+            keep(&mut errors, CapabilityId::Fans, via(&dev, |_| Ok::<u32, GpuError>(0)));
+        assert_eq!(n, None);
+        assert_eq!(errors.len(), 1);
     }
 
     #[test]

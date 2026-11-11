@@ -5,7 +5,7 @@
 //! not delay the schedule further: the next pass starts at once and its
 //! samples are marked late. Sampling only reads from the backends.
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -20,6 +20,9 @@ pub const MIN_INTERVAL_MS: u64 = 250;
 pub const MAX_INTERVAL_MS: u64 = 5_000;
 /// How much history each GPU keeps.
 pub const HISTORY_WINDOW_MS: u64 = 30 * 60 * 1_000;
+
+/// Samples queued for one subscriber before new ones are dropped for it.
+pub const SUBSCRIBER_QUEUE: usize = 64;
 
 /// Sampler settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +75,7 @@ struct Slot {
 
 struct Shared {
     slots: Vec<Slot>,
-    subscribers: Mutex<Vec<Sender<SampleEvent>>>,
+    subscribers: Mutex<Vec<SyncSender<SampleEvent>>>,
     stop: Mutex<bool>,
     wake: Condvar,
 }
@@ -89,20 +92,30 @@ fn unix_ms() -> u64 {
 
 impl Shared {
     /// Samples every GPU once, stores the results and tells subscribers.
-    fn pass(&self, late: bool) {
-        for slot in &self.slots {
-            let mut sample = slot.source.backend.sample(&slot.source.id, unix_ms()).value;
+    ///
+    /// A pass that took longer than `interval` marks its own samples late,
+    /// and returns true. Samples are published once the whole pass is read.
+    fn pass(&self, interval: Duration) -> bool {
+        let started = Instant::now();
+        let mut samples: Vec<TelemetrySample> = self
+            .slots
+            .iter()
+            .map(|slot| slot.source.backend.sample(&slot.source.id, unix_ms()).value)
+            .collect();
+        let late = started.elapsed() > interval;
+        for (slot, mut sample) in self.slots.iter().zip(samples.drain(..)) {
             sample.late = late;
             lock(&slot.history).push(sample.clone());
             let mut subscribers = lock(&self.subscribers);
-            if subscribers.is_empty() {
-                continue;
-            }
-            // A subscriber that went away is dropped from the list.
+            // A subscriber that went away is dropped from the list. One whose
+            // queue is full misses this sample: a stalled reader costs a
+            // bounded amount of memory and never blocks the sampler.
             subscribers.retain(|tx| {
-                tx.send(SampleEvent { gpu: slot.source.id.clone(), sample: sample.clone() }).is_ok()
+                let event = SampleEvent { gpu: slot.source.id.clone(), sample: sample.clone() };
+                !matches!(tx.try_send(event), Err(TrySendError::Disconnected(_)))
             });
         }
+        late
     }
 
     /// Waits until `deadline`; returns true when asked to stop.
@@ -125,17 +138,16 @@ impl Shared {
     }
 
     fn run(&self, interval: Duration) {
-        let mut late = false;
         let mut deadline = Instant::now();
         while !self.wait_until(deadline) {
-            self.pass(late);
+            self.pass(interval);
             deadline += interval;
             let now = Instant::now();
-            // An overrun restarts the schedule from now instead of trying to
-            // catch up, and flags the next pass.
-            late = now > deadline;
-            if late {
-                deadline = now;
+            // An overrun restarts the schedule one full interval from now
+            // instead of catching up, so a slow backend is never polled
+            // back-to-back.
+            if now > deadline {
+                deadline = now + interval;
             }
         }
     }
@@ -206,9 +218,10 @@ impl Sampler {
     }
 
     /// Registers a subscriber; every later sample is sent to it. Dropping
-    /// the receiver unsubscribes.
+    /// the receiver unsubscribes. At most [`SUBSCRIBER_QUEUE`] samples wait
+    /// for a subscriber; one that falls further behind misses samples.
     pub fn subscribe(&self) -> Receiver<SampleEvent> {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE);
         lock(&self.shared.subscribers).push(tx);
         rx
     }
@@ -337,11 +350,31 @@ mod tests {
     }
 
     #[test]
-    fn an_overrun_marks_the_next_sample_late() {
-        let sampler = Sampler::start(vec![source("a", 60)], SamplerConfig::fast(10)).unwrap();
+    fn an_overrun_marks_its_own_sample_late_and_waits_a_full_interval() {
+        let sampler = Sampler::start(vec![source("a", 60)], SamplerConfig::fast(20)).unwrap();
         let rx = sampler.subscribe();
         let events: Vec<SampleEvent> = (0..3).map(|_| recv(&rx)).collect();
-        assert!(events[1].sample.late && events[2].sample.late);
+        assert!(events.iter().all(|e| e.sample.late));
+        // 60 ms to read plus the 20 ms interval: never back-to-back.
+        for pair in events.windows(2) {
+            let gap = pair[1].sample.timestamp_ms - pair[0].sample.timestamp_ms;
+            assert!(gap >= 75, "gap was {gap} ms");
+        }
+    }
+
+    #[test]
+    fn a_stalled_subscriber_holds_a_bounded_queue() {
+        let sampler = Sampler::start(vec![source("a", 0)], SamplerConfig::fast(1)).unwrap();
+        let rx = sampler.subscribe();
+        let gpu = GpuId::new("a");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while sampler.history(&gpu, None, usize::MAX).len() < SUBSCRIBER_QUEUE + 20 {
+            assert!(Instant::now() < deadline, "sampler too slow");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(rx.try_iter().count(), SUBSCRIBER_QUEUE);
+        // The subscriber is still registered and receives again once it reads.
+        recv(&rx);
     }
 
     #[test]

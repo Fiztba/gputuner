@@ -14,7 +14,7 @@ public static class HardwareKey
 
     public static string From(SystemInfo system)
     {
-        var gpus = system.Gpus
+        var gpus = (system.Gpus ?? [])
             .Select(g => g.Identity)
             .Select(i => i.Pci is { } p
                 ? string.Create(CultureInfo.InvariantCulture,
@@ -22,7 +22,7 @@ public static class HardwareKey
                 : i.Name)
             .OrderBy(s => s, StringComparer.Ordinal);
         return string.Join('|',
-            new[] { system.Machine.Manufacturer ?? "", system.Machine.Model ?? "" }.Concat(gpus));
+            new[] { system.Machine?.Manufacturer ?? "", system.Machine?.Model ?? "" }.Concat(gpus));
     }
 
     /// <summary>Asks the service; null when it is not running or does not answer in time.</summary>

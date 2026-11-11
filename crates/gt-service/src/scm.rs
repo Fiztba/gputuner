@@ -2,8 +2,13 @@
 //! dispatcher, register the control handler and report state changes.
 
 use std::ffi::c_void;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -49,12 +54,61 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE, service_exit_code: u32) {
             ERROR_SERVICE_SPECIFIC_ERROR.0
         },
         dwServiceSpecificExitCode: service_exit_code,
-        dwCheckPoint: u32::from(pending),
-        dwWaitHint: if pending { 10_000 } else { 0 },
+        // A pending state must show a checkpoint that keeps rising.
+        dwCheckPoint: if pending { CHECKPOINT.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 },
+        dwWaitHint: if pending { 30_000 } else { 0 },
     };
     // SAFETY: the handle came from RegisterServiceCtrlHandlerExW and stays
     // valid for the life of the process; `status` outlives the call.
-    let _ = unsafe { SetServiceStatus(SERVICE_STATUS_HANDLE(handle), &status) };
+    if let Err(error) = unsafe { SetServiceStatus(SERVICE_STATUS_HANDLE(handle), &status) } {
+        log_line(&format!("reporting state {} to the service manager failed: {error}", state.0));
+    }
+}
+
+/// Counts the pending reports made so far.
+static CHECKPOINT: AtomicU32 = AtomicU32::new(0);
+/// Orders the start ticker against the switch to "running".
+static START_LOCK: Mutex<()> = Mutex::new(());
+/// Log file in the machine data directory (the new one, never the old app's).
+const LOG_FILE_NAME: &str = "service.log";
+/// The log is started afresh once it grows past this.
+const LOG_MAX_BYTES: u64 = 256 * 1024;
+
+fn log_line(text: &str) {
+    // Nothing more can be done when the log itself cannot be written.
+    let _ = append_log(&gt_platform::dirs::machine_data_dir(), text);
+}
+
+/// Appends one timestamped line to the service log in `dir`.
+fn append_log(dir: &Path, text: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(LOG_FILE_NAME);
+    let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES);
+    let mut file = OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(path)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    writeln!(file, "{now} gputuner-service {}", text.replace(['\r', '\n'], " "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failures_are_logged_one_line_each_with_distinct_codes() {
+        let dir = std::env::temp_dir().join(format!("gt-scm-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        append_log(&dir, "first\nstill first").unwrap();
+        append_log(&dir, &crate::ServeError::Pipe("pipe broke".into()).to_string()).unwrap();
+        let text = std::fs::read_to_string(dir.join(LOG_FILE_NAME)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("first still first") && lines[1].ends_with("pipe broke"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = crate::ServeError::Engine(String::new()).service_code();
+        let pipe = crate::ServeError::Pipe(String::new()).service_code();
+        assert!(engine != 0 && pipe != 0 && engine != pipe);
+        assert!(![engine, pipe].contains(&crate::PANIC_EXIT_CODE));
+    }
 }
 
 /// Called by the SCM on its dispatcher thread for every control request.
@@ -90,12 +144,47 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     };
     STATUS_HANDLE.store(handle.0, Ordering::Release);
     report(SERVICE_START_PENDING, 0);
+    // Probing the hardware can take a while: keep the checkpoint moving so
+    // the SCM sees progress until the engine is up.
+    let starting = Arc::new(AtomicBool::new(true));
+    let ticking = Arc::clone(&starting);
+    let ticker = std::thread::Builder::new().name("gt-scm-start".into()).spawn(move || {
+        while ticking.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(500));
+            // Checked again under the lock so a tick never follows RUNNING.
+            let _guard = START_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            if ticking.load(Ordering::Relaxed) {
+                report(SERVICE_START_PENDING, 0);
+            }
+        }
+    });
+    let started = || {
+        let _guard = START_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        starting.store(false, Ordering::Relaxed);
+    };
     // A panic must still end in a "stopped" report, or the SCM waits forever.
-    let outcome = std::panic::catch_unwind(|| crate::serve(|| report(SERVICE_RUNNING, 0)));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::serve(|| {
+            started();
+            report(SERVICE_RUNNING, 0);
+        })
+    }));
+    started();
+    if let Ok(ticker) = ticker {
+        let _ = ticker.join();
+    }
+    // Under the SCM stderr goes nowhere, so the reason is written to the log
+    // in the data directory before the stop is reported.
     let exit_code = match outcome {
         Ok(Ok(())) => 0,
-        Ok(Err(_)) => 1,
-        Err(_) => 2,
+        Ok(Err(error)) => {
+            log_line(&format!("stopped with an error: {error}"));
+            error.service_code()
+        }
+        Err(_) => {
+            log_line("stopped after a panic");
+            crate::PANIC_EXIT_CODE
+        }
     };
     report(SERVICE_STOPPED, exit_code);
 }

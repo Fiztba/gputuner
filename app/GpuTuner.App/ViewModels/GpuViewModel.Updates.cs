@@ -9,23 +9,30 @@ public sealed partial class GpuViewModel
         if (baseline is null)
         {
             BaselineUntrusted = false;
+            BaselineUnreadable = false;
             Modifications = [];
             BaselineSummary =
                 "Baseline: none recorded for this GPU yet. No value is treated as a factory value.";
             return;
         }
 
-        Modifications = baseline.Modifications.Select(Format.Modification).ToList();
+        BaselineUnreadable = false;
+        Modifications = (baseline.Modifications ?? []).Select(Format.Modification).ToList();
         BaselineUntrusted = !baseline.Trusted;
-        BaselineSummary = baseline.Trusted
-            ? "Baseline trusted: no external modifications were detected when it was recorded."
-            : "Baseline NOT trusted. This machine does not appear to be at factory state, so the " +
-              "defaults it reports are not treated as factory values.";
+        BaselineSummary = !baseline.Trusted
+            ? "Baseline NOT trusted. This machine does not appear to be at factory state, so the " +
+              "defaults it reports are not treated as factory values." +
+              (HasModifications ? string.Empty : " The service did not itemise what it found.")
+            : HasModifications
+                ? "Baseline marked trusted by the service, but it lists the modifications below."
+                : "Baseline trusted: no external modifications were detected when it was recorded.";
     }
 
+    /// <summary>The baseline failed to load: unknown, which is not the same as "not factory state".</summary>
     public void ApplyBaselineError(string message)
     {
-        BaselineUntrusted = true;
+        BaselineUntrusted = false;
+        BaselineUnreadable = true;
         Modifications = [];
         BaselineSummary =
             "Baseline could not be read (" + message + "). Until it can, reported defaults are " +
@@ -35,6 +42,7 @@ public sealed partial class GpuViewModel
     /// <summary>Must be called on the UI thread. A null sample clears every tile to "n/a".</summary>
     public void ApplySample(TelemetrySample? s)
     {
+        IsStale = false;
         Power.Value = Format.Watts(s?.PowerMw);
         Power.Detail = "limit " + Format.Watts(s?.PowerLimitMw);
         CoreTemp.Value = Format.Celsius(s?.CoreTempMc);
@@ -73,9 +81,9 @@ public sealed partial class GpuViewModel
         }
         else
         {
-            Limiters.Value = s.Limiter.Reasons.Count == 0
+            Limiters.Value = s.Limiter.Reasons is not { Count: > 0 } reasons
                 ? "No reasons reported"
-                : string.Join(", ", s.Limiter.Reasons.Select(r => Format.Words(r.ToString())));
+                : string.Join(", ", reasons.Select(r => Format.Words(r.ToString())));
             Limiters.Detail = s.Limiter.RawMask is null
                 ? string.Empty
                 : "raw mask 0x" + s.Limiter.RawMask.Value.ToString("X", System.Globalization.CultureInfo.InvariantCulture);

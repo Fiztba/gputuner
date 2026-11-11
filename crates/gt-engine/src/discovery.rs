@@ -86,6 +86,10 @@ impl GpuBackend for Guarded {
     fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>> {
         self.partial("modifications", || self.inner.detect_modifications(gpu))
     }
+
+    fn current_identity(&self, gpu: &GpuId) -> Option<gt_core::GpuIdentity> {
+        guard("identity", || self.inner.current_identity(gpu)).ok().flatten()
+    }
 }
 
 /// One backend offered for one adapter, before a choice is made.

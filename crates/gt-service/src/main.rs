@@ -24,14 +24,45 @@ pub fn stop_flag() -> Arc<AtomicBool> {
     Arc::clone(STOP.get_or_init(|| Arc::new(AtomicBool::new(false))))
 }
 
+/// Why [`serve`] ended early.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServeError {
+    /// The engine (sampler thread) could not be started.
+    Engine(String),
+    /// The named pipe could not be created or kept open.
+    Pipe(String),
+}
+
+impl ServeError {
+    /// The service-specific exit code reported to the SCM for this failure.
+    /// 1 and 2 are stable; [`PANIC_EXIT_CODE`] is used for a panic.
+    pub fn service_code(&self) -> u32 {
+        match self {
+            Self::Engine(_) => 1,
+            Self::Pipe(_) => 2,
+        }
+    }
+}
+
+/// Service-specific exit code for a panic in [`serve`].
+pub const PANIC_EXIT_CODE: u32 = 3;
+
+impl std::fmt::Display for ServeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Engine(text) | Self::Pipe(text)) = self;
+        f.write_str(text)
+    }
+}
+
 /// Starts the engine and serves clients until the stop flag is set.
 /// `on_ready` runs once the engine is up, just before clients are accepted.
-pub fn serve(on_ready: impl FnOnce()) -> Result<(), String> {
+pub fn serve(on_ready: impl FnOnce()) -> Result<(), ServeError> {
     let engine = Engine::start(SamplerConfig::default())
-        .map_err(|e| format!("could not start the engine: {e}"))?;
+        .map_err(|e| ServeError::Engine(format!("could not start the engine: {e}")))?;
     let engine = Arc::new(engine);
     on_ready();
-    let result = pipe_server::run(Arc::clone(&engine), stop_flag()).map_err(|e| e.to_string());
+    let result = pipe_server::run(Arc::clone(&engine), stop_flag())
+        .map_err(|e| ServeError::Pipe(e.to_string()));
     // Client threads may still hold the engine for a moment; make them leave.
     stop_flag().store(true, Ordering::Relaxed);
     result

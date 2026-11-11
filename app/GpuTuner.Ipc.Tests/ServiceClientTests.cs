@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -106,5 +107,48 @@ public sealed class ServiceClientTests
 
         await Assert.ThrowsAsync<ServiceDisconnectedException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.False(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task BadEventOrThrowingHandlerIsSkippedWithoutDroppingTheConnection()
+    {
+        var (client, server) = await ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var calls = 0;
+        var seen = new TaskCompletionSource<TelemetryEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.TelemetryReceived += (_, e) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1) throw new InvalidOperationException("handler bug");
+            seen.TrySetResult(e);
+        };
+
+        var unreadable = JsonNode.Parse(Schema("telemetry.event.json"))!;
+        unreadable["data"] = "not an object";
+        await Send(server, unreadable);                                    // skipped: unreadable
+        await Send(server, JsonNode.Parse(Schema("telemetry.event.json"))!); // skipped: handler throws
+        await Send(server, JsonNode.Parse(Schema("telemetry.event.json"))!);
+
+        var received = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("pci-10de-2860-0100", received.Gpu);
+        Assert.True(client.IsConnected);
+        Assert.Equal(2, client.SkippedEvents);
+    }
+
+    [Fact]
+    public void UnknownEnumStringsReadAsTheCatchAllMember()
+    {
+        Assert.Equal(LimiterReason.Other,
+            JsonSerializer.Deserialize<LimiterReason>("\"some_future_reason\"", JsonOptions.Wire));
+        Assert.Equal(LimiterReason.ThermalHardware,
+            JsonSerializer.Deserialize<LimiterReason>("\"thermal_hardware\"", JsonOptions.Wire));
+        Assert.Equal(Provenance.Unknown,
+            JsonSerializer.Deserialize<Provenance>("\"brand_new\"", JsonOptions.Wire));
+        Assert.Equal("\"power_brake\"", JsonSerializer.Serialize(LimiterReason.PowerBrake, JsonOptions.Wire));
+        // No catch-all member: stays strict rather than guessing a state.
+        Assert.Throws<JsonException>(
+            () => JsonSerializer.Deserialize<CapabilityState>("\"brand_new\"", JsonOptions.Wire));
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<LimiterReason>("3", JsonOptions.Wire));
     }
 }

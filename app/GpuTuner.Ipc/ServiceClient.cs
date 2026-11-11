@@ -200,6 +200,11 @@ public sealed class ServiceClient : IAsyncDisposable
         }
     }
 
+    private long _skippedEvents;
+
+    /// <summary>Events dropped because they could not be read or their handler threw.</summary>
+    public long SkippedEvents => Interlocked.Read(ref _skippedEvents);
+
     private void Dispatch(byte[] frame)
     {
         using var document = JsonDocument.Parse(frame);
@@ -212,10 +217,21 @@ public sealed class ServiceClient : IAsyncDisposable
         if (root.TryGetProperty("event", out var eventName))
         {
             // Unknown events are skipped so a newer service can add them.
-            if (eventName.GetString() == Protocol.TelemetryEvent
-                && root.GetProperty("data").Deserialize<TelemetryEvent>(JsonOptions.Wire) is { } data)
+            // One unreadable event, or a throwing handler, costs that event only: ending the
+            // read loop here would drop the connection on every tick, indefinitely.
+            try
             {
-                TelemetryReceived?.Invoke(this, data);
+                if (eventName.ValueKind == JsonValueKind.String
+                    && eventName.GetString() == Protocol.TelemetryEvent
+                    && root.TryGetProperty("data", out var payload)
+                    && payload.Deserialize<TelemetryEvent>(JsonOptions.Wire) is { } data)
+                {
+                    TelemetryReceived?.Invoke(this, data);
+                }
+            }
+            catch (Exception)
+            {
+                Interlocked.Increment(ref _skippedEvents);
             }
 
             return;

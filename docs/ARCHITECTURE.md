@@ -138,6 +138,12 @@ JSON field names are `snake_case`. Units are in the field name (`power_mw`,
 `temp_mc` for milli-degrees C, `clock_khz`, `voltage_uv`). `schemas/` holds one example
 of every message; Rust and C# tests both parse and re-emit them.
 
+Forward compatibility in the window: an enum string it does not know reads as that enum's
+`other` (or `unknown`) member; enums with neither stay strict. An event it cannot read is
+skipped without dropping the connection. Any call unanswered for 5 s counts as a lost
+connection, and readings are marked stale when no event arrives for three intervals
+(at least 3 s).
+
 ## Sampling
 
 The service samples each GPU once a second by default (configurable 250 ms to 5 s)
@@ -154,7 +160,8 @@ Limiter reasons are decoded into a vendor-neutral set (`none`, `power`, `thermal
 
 Shown at launch until acknowledged with "Don't show this again", remembered per
 Windows user, shown again when the hardware changes or a release adds a new setting
-that can exceed factory limits. Always readable from Help. Text is in the handoff.
+that can exceed factory limits. The hardware is re-checked each time the window connects
+to the service, not only at launch. Always readable from Help. Text is in the handoff.
 The service, CLI and boot-apply never depend on it.
 
 ## Milestone 1: read-only foundation

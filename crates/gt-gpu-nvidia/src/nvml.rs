@@ -231,15 +231,14 @@ pub struct Device<'a> {
 }
 
 impl Nvml {
-    /// Finds a device by PCI bus location, falling back to `fallback_index`
-    /// when the bus-id lookup is unavailable or finds nothing.
+    /// Finds a device by PCI bus location. `fallback_index` is used only when
+    /// no bus location is known: with a known location a failed lookup is an
+    /// error, never a guess at another GPU.
     pub fn device(&self, bus: Option<&BusLocation>, fallback_index: u32) -> NvmlResult<Device<'_>> {
-        if let Some(loc) = bus {
-            if let Ok(dev) = self.device_by_bus_id(&format_pci_bus_id(loc)) {
-                return Ok(dev);
-            }
+        match bus {
+            Some(loc) => self.device_by_bus_id(&format_pci_bus_id(loc)),
+            None => self.device_by_index(fallback_index),
         }
-        self.device_by_index(fallback_index)
     }
 
     /// Finds a device by its NVML PCI bus id string (`dddddddd:bb:dd.f`).

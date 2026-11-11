@@ -19,7 +19,7 @@ public static class JsonOptions
             PropertyNameCaseInsensitive = false,
             WriteIndented = false,
         };
-        options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false));
+        options.Converters.Add(new TolerantEnumConverterFactory());
         options.MakeReadOnly(populateMissingResolver: true);
         return options;
     }

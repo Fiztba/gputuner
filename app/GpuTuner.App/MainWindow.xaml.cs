@@ -16,6 +16,9 @@ public partial class MainWindow : Window
         // Telemetry arrives on a pipe reader thread; every update is marshalled to the UI thread.
         _viewModel = new MainViewModel(action => Dispatcher.BeginInvoke(action));
         DataContext = _viewModel;
+        // Posted, not called inline: the warning is modal and must not hold up the session.
+        _viewModel.HardwareIdentified += (_, key) => Dispatcher.BeginInvoke(
+            () => ((App)Application.Current).OnHardwareIdentified(key, owner: this));
         Loaded += (_, _) => _viewModel.Start();
         Closed += async (_, _) => await _viewModel.DisposeAsync();
     }

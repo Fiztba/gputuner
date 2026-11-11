@@ -62,12 +62,13 @@
                 <!-- Untrusted baseline banner -->
                 <Border Style="{StaticResource Card}" BorderBrush="{StaticResource CautionBrush}"
                         BorderThickness="2"
-                        Visibility="{Binding BaselineUntrusted, Converter={StaticResource BoolToVisibility}}">
+                        Visibility="{Binding ShowBaselineNotice, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel>
-                        <TextBlock Text="This machine is not at factory state" FontSize="18"
+                        <TextBlock Text="{Binding BaselineHeading}" FontSize="18"
                                    FontWeight="SemiBold" Foreground="{StaticResource CautionBrush}" />
                         <TextBlock Text="{Binding BaselineSummary}" TextWrapping="Wrap" Margin="0,6,0,0" />
                         <TextBlock Text="What was found:" Margin="0,10,0,2"
+                                   Visibility="{Binding HasModifications, Converter={StaticResource BoolToVisibility}}"
                                    Foreground="{StaticResource MutedTextBrush}" />
                         <ItemsControl ItemsSource="{Binding Modifications}">
                             <ItemsControl.ItemTemplate>
