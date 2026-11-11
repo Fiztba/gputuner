@@ -1,10 +1,14 @@
 //! NVIDIA backend (NVML and NVAPI, loaded at runtime).
 //!
-//! Stub for now. It will implement [`gt_core::GpuBackend`]; milestone 1 is
-//! read-only and only detects an existing power-ceiling override.
+//! [`NvidiaBackend`] implements [`gt_core::GpuBackend`]. Milestone 1 is
+//! read-only: it only makes get and query calls, and detects an existing
+//! power-ceiling override without touching it.
 
 pub use gt_core as core;
 
+pub mod backend;
 pub mod nvapi;
 pub mod nvml;
 pub mod vf_curve;
+
+pub use backend::NvidiaBackend;

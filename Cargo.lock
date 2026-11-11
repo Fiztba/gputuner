@@ -9,6 +9,9 @@ dependencies = [
  "gt-core",
  "gt-engine",
  "gt-ipc",
+ "gt-platform",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -30,6 +33,9 @@ dependencies = [
  "gt-gpu-intel",
  "gt-gpu-nvidia",
  "gt-platform",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -62,6 +68,7 @@ version = "0.1.0"
 dependencies = [
  "gt-core",
  "gt-platform",
+ "serde_json",
  "thiserror",
  "windows",
 ]
@@ -94,6 +101,10 @@ dependencies = [
  "gt-core",
  "gt-engine",
  "gt-ipc",
+ "gt-platform",
+ "serde_json",
+ "thiserror",
+ "windows",
 ]
 
 [[package]]

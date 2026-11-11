@@ -91,6 +91,7 @@ type FnU32Pair = unsafe extern "C" fn(RawDevice, *mut u32, *mut u32) -> u32;
 type FnArgU32 = unsafe extern "C" fn(RawDevice, u32, *mut u32) -> u32;
 type FnU64 = unsafe extern "C" fn(RawDevice, *mut u64) -> u32;
 type FnBuf = unsafe extern "C" fn(RawDevice, *mut c_void) -> u32;
+type FnString = unsafe extern "C" fn(RawDevice, *mut c_char, u32) -> u32;
 
 /// Zeroed, 8-byte-aligned scratch space for NVML output structures.
 #[repr(C, align(8))]
@@ -325,6 +326,30 @@ impl Device<'_> {
         // structure the named function writes.
         map_return_code(unsafe { f(self.raw, (&raw mut out).cast()) })?;
         Ok(out)
+    }
+
+    /// Calls a (device, char*, length) query and returns the trimmed text.
+    fn q_string(&self, name: &'static str) -> NvmlResult<String> {
+        let f = self.nvml.symbol(name)?;
+        let mut buf = [0u8; 96];
+        // SAFETY: callers name functions documented as (device, char*, unsigned int).
+        let f: FnString = unsafe { std::mem::transmute::<RawFn, FnString>(f) };
+        // SAFETY: live handle; the pointer is valid for `buf.len()` bytes,
+        // which is the length passed.
+        map_return_code(unsafe { f(self.raw, buf.as_mut_ptr().cast(), buf.len() as u32) })?;
+        let end = buf.iter().position(|b| *b == 0).ok_or(NvmlError::MalformedData)?;
+        let text = std::str::from_utf8(&buf[..end]).map_err(|_| NvmlError::MalformedData)?;
+        Ok(text.trim().to_owned())
+    }
+
+    /// Product name of the device.
+    pub fn name(&self) -> NvmlResult<String> {
+        self.q_string("nvmlDeviceGetName")
+    }
+
+    /// VBIOS version string.
+    pub fn vbios_version(&self) -> NvmlResult<String> {
+        self.q_string("nvmlDeviceGetVbiosVersion")
     }
 
     /// Current board power draw in milliwatts.

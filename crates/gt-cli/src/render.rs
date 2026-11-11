@@ -1,0 +1,112 @@
+//! Plain-text rendering of the JSON the service and engine produce. Field
+//! names carry their unit (`power_mw`, `temp_mc`, ...), so one generic walker
+//! prints every structure and nothing here knows a hardware value.
+
+use std::fmt::Write as _;
+
+use serde_json::Value;
+
+/// Shown wherever a value is unknown.
+pub const NA: &str = "n/a";
+
+/// Formats a number according to the unit suffix of its field name.
+pub fn scalar(key: &str, value: &Value) -> String {
+    let number = value.as_f64();
+    let unit = |suffix: &str, divisor: f64, digits: usize, label: &str| {
+        number
+            .filter(|_| key.ends_with(suffix))
+            .map(|n| format!("{:.*} {label}", digits, n / divisor))
+    };
+    match value {
+        Value::Null => NA.to_owned(),
+        Value::Bool(b) => if *b { "yes" } else { "no" }.to_owned(),
+        Value::String(s) if s.is_empty() => NA.to_owned(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => unit("_mw", 1000.0, 1, "W")
+            .or_else(|| unit("_mc", 1000.0, 1, "C"))
+            .or_else(|| unit("_khz", 1000.0, 0, "MHz"))
+            .or_else(|| unit("_uv", 1000.0, 0, "mV"))
+            .or_else(|| unit("_bytes", 1_048_576.0, 0, "MiB"))
+            .or_else(|| unit("_percent", 1.0, 0, "%"))
+            .or_else(|| unit("_rpm", 1.0, 0, "rpm"))
+            .unwrap_or_else(|| n.to_string()),
+        other => other.to_string(),
+    }
+}
+
+fn is_leaf(value: &Value) -> bool {
+    match value {
+        Value::Object(_) => false,
+        Value::Array(items) => items.iter().all(|i| !i.is_object() && !i.is_array()),
+        _ => true,
+    }
+}
+
+fn leaf(key: &str, value: &Value) -> String {
+    match value {
+        Value::Array(items) if items.is_empty() => "none".to_owned(),
+        Value::Array(items) => {
+            items.iter().map(|i| scalar(key, i)).collect::<Vec<_>>().join(", ")
+        }
+        other => scalar(key, other),
+    }
+}
+
+/// Appends `value` as an indented `name: value` tree.
+pub fn tree(out: &mut String, indent: usize, key: &str, value: &Value) {
+    let pad = "  ".repeat(indent);
+    // The unit moves from the name to the value, so drop it from the label.
+    let units = ["_mw", "_mc", "_khz", "_uv", "_bytes", "_percent", "_rpm"];
+    let name = units.iter().find_map(|u| key.strip_suffix(u)).unwrap_or(key);
+    let label = name.replace('_', " ");
+    if is_leaf(value) {
+        let _ = writeln!(out, "{pad}{label}: {}", leaf(key, value));
+        return;
+    }
+    let _ = writeln!(out, "{pad}{label}:");
+    match value {
+        Value::Object(map) => {
+            for (child_key, child) in map {
+                tree(out, indent + 1, child_key, child);
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                tree(out, indent + 1, &format!("{key} {}", index + 1), item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Appends every field of an object at `indent`, without a heading.
+pub fn fields(out: &mut String, indent: usize, value: &Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                tree(out, indent, key, child);
+            }
+        }
+        Value::Null => {
+            let _ = writeln!(out, "{}{NA}", "  ".repeat(indent));
+        }
+        other => tree(out, indent, "value", other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn units_come_from_the_field_name_and_null_is_na() {
+        assert_eq!(scalar("power_mw", &json!(81500)), "81.5 W");
+        assert_eq!(scalar("core_temp_mc", &json!(64300)), "64.3 C");
+        assert_eq!(scalar("core_clock_khz", &json!(2_100_000)), "2100 MHz");
+        assert_eq!(scalar("power_mw", &Value::Null), NA);
+        let mut out = String::new();
+        tree(&mut out, 0, "sample", &json!({ "fans": [], "late": false, "x": { "y_mw": null } }));
+        assert_eq!(out, "sample:\n  fans: none\n  late: no\n  x:\n    y: n/a\n");
+    }
+}
