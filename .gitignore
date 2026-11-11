@@ -1,0 +1,14 @@
+# Old-app spec and its renderings stay out of version control
+docs/reference/spec/
+
+# Build output
+target/
+bin/
+obj/
+*.user
+.vs/
+artifacts/
+
+# Local machine data
+*.log
+local/
