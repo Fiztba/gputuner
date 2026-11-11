@@ -1,0 +1,13 @@
+[package]
+name = "gt-gpu-nvidia"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "NVIDIA GPU backend (stub)"
+
+[lints]
+workspace = true
+
+[dependencies]
+gt-core = { workspace = true }

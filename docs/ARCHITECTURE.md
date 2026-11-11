@@ -178,6 +178,21 @@ command instead); AMD and Intel vendor backends (they follow immediately after, 
 of the generic backend); CPU power limits and CPU temperature limit control (milestone 4,
 needs a privileged kernel component, which is a separate decision).
 
+## Provenance rules
+
+This is a rewrite because a small part of the old app derived from another project.
+
+- Write everything fresh. Never copy or adapt source code from other tuning,
+  overclocking or monitoring tools, or from wrappers around vendor APIs, whatever
+  their licence. Do not open such projects' source while implementing.
+- Allowed sources: vendor documentation and vendor-published headers (NVML reference,
+  the NVAPI SDK, Intel IGCL, AMD ADLX, Microsoft Learn), and the old-app spec as a
+  description of behaviour and of vendor interface facts (function ids, buffer sizes).
+- The power-ceiling override is the part that held the derived code. Its design must
+  come from requirements; milestone 1 only *detects* an existing override.
+- Dependencies: MIT, Apache-2.0, BSD or Zlib licences only, from crates.io or NuGet,
+  kept to a short list recorded in `docs/DEPENDENCIES.md` with the reason for each.
+
 ## Testing
 
 - `gt-core`: unit tests for every decoder and every rule above, using recorded byte

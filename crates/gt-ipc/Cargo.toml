@@ -1,0 +1,12 @@
+[package]
+name = "gt-ipc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "IPC protocol for GPUTuner (stub, to be completed)."
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gt-core",
+    "crates/gt-ipc",
+    "crates/gt-platform",
+    "crates/gt-gpu-generic",
+    "crates/gt-gpu-nvidia",
+    "crates/gt-gpu-intel",
+    "crates/gt-gpu-amd",
+    "crates/gt-engine",
+    "crates/gt-service",
+    "crates/gt-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "LicenseRef-Proprietary"
+description = "GPUTuner: a Windows GPU tuning app (read-only foundation)"
+
+[workspace.dependencies]
+# Third-party. Keep this list short; every entry is recorded in docs/DEPENDENCIES.md.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+# Workspace crates.
+gt-core = { path = "crates/gt-core" }
+gt-ipc = { path = "crates/gt-ipc" }
+gt-platform = { path = "crates/gt-platform" }
+gt-gpu-generic = { path = "crates/gt-gpu-generic" }
+gt-gpu-nvidia = { path = "crates/gt-gpu-nvidia" }
+gt-gpu-intel = { path = "crates/gt-gpu-intel" }
+gt-gpu-amd = { path = "crates/gt-gpu-amd" }
+gt-engine = { path = "crates/gt-engine" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# Unwinding is kept on purpose (panic = "abort" is NOT set): the service must be
+# able to contain a panic in one backend without taking the sampler down.
+[profile.release]
+lto = "thin"

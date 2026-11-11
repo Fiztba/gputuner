@@ -1,0 +1,204 @@
+//! The contract every GPU backend implements.
+//!
+//! A backend never fails a whole call because one reading failed. Each call
+//! returns a [`Partial`]: whatever could be read, plus one [`ItemError`] per
+//! piece that could not.
+
+use serde::{Deserialize, Serialize};
+
+use crate::baseline::ExternalModification;
+use crate::capability::CapabilitySet;
+use crate::curve::VfCurve;
+use crate::error::GpuError;
+use crate::identity::{GpuId, GpuVendor};
+use crate::limits::GpuLimits;
+use crate::power_policy::PowerPolicyEntry;
+use crate::telemetry::TelemetrySample;
+
+/// One piece of a call that could not be read, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemError {
+    /// Stable snake_case name of the piece, for example `fan_speed`.
+    pub item: String,
+    /// Why it could not be read.
+    pub error: GpuError,
+}
+
+impl ItemError {
+    /// Builds an item error.
+    pub fn new(item: impl Into<String>, error: GpuError) -> Self {
+        Self { item: item.into(), error }
+    }
+}
+
+impl std::fmt::Display for ItemError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.item, self.error)
+    }
+}
+
+/// A value together with the errors for the pieces of it that failed.
+///
+/// Pieces that failed are left as `None` (or absent) inside `value`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Partial<T> {
+    /// Everything that could be read.
+    pub value: T,
+    /// One entry per piece that could not be read. Empty on full success.
+    #[serde(default = "Vec::new")]
+    pub errors: Vec<ItemError>,
+}
+
+impl<T> Partial<T> {
+    /// A value with no errors.
+    pub fn complete(value: T) -> Self {
+        Self { value, errors: Vec::new() }
+    }
+
+    /// A value with the given errors.
+    pub fn with_errors(value: T, errors: Vec<ItemError>) -> Self {
+        Self { value, errors }
+    }
+
+    /// Records that `item` could not be read.
+    pub fn push_error(&mut self, item: impl Into<String>, error: GpuError) {
+        self.errors.push(ItemError::new(item, error));
+    }
+
+    /// True when nothing failed.
+    pub fn is_complete(&self) -> bool {
+        self.errors.is_empty()
+    }
+
+    /// The error recorded for `item`, if any.
+    pub fn error_for(&self, item: &str) -> Option<&GpuError> {
+        self.errors.iter().find(|e| e.item == item).map(|e| &e.error)
+    }
+
+    /// Transforms the value and keeps the errors.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Partial<U> {
+        Partial { value: f(self.value), errors: self.errors }
+    }
+}
+
+impl<T: Default> Partial<T> {
+    /// Nothing could be read: a default value and a single error for `item`.
+    pub fn failed(item: impl Into<String>, error: GpuError) -> Self {
+        Self { value: T::default(), errors: vec![ItemError::new(item, error)] }
+    }
+}
+
+/// What a backend is and whether it can be used on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendDescription {
+    /// Short stable name, for example `nvml`.
+    pub name: String,
+    /// Vendor whose GPUs this backend serves.
+    pub vendor: GpuVendor,
+    /// Version of the vendor library in use, when it reports one.
+    pub library_version: Option<String>,
+    /// Why the backend cannot be used; `None` when it is usable.
+    pub unavailable: Option<GpuError>,
+}
+
+impl BackendDescription {
+    /// True when the backend loaded and can be asked for data.
+    pub fn is_available(&self) -> bool {
+        self.unavailable.is_none()
+    }
+}
+
+/// Read-only access to the GPUs of one vendor.
+///
+/// Every method returns partial data instead of failing wholesale: a piece
+/// that cannot be read is left empty and explained in [`Partial::errors`].
+/// Implementations must not panic and must not write to the hardware.
+/// The trait is object-safe so the engine can hold `Box<dyn GpuBackend>`.
+pub trait GpuBackend: Send + Sync {
+    /// Describes the backend and whether it is usable.
+    fn describe(&self) -> BackendDescription;
+
+    /// Detects what `gpu` can do on this machine.
+    fn capabilities(&self, gpu: &GpuId) -> Partial<CapabilitySet>;
+
+    /// Reads one telemetry sample, stamped with `timestamp_ms`.
+    /// Sensors that fail or do not exist stay `None`.
+    fn sample(&self, gpu: &GpuId, timestamp_ms: u64) -> Partial<TelemetrySample>;
+
+    /// Reads the limits and ranges the hardware reports.
+    fn read_limits(&self, gpu: &GpuId) -> Partial<GpuLimits>;
+
+    /// Reads the voltage/frequency curve; `None` when there is none to read.
+    fn read_curve(&self, gpu: &GpuId) -> Partial<Option<VfCurve>>;
+
+    /// Reads the power policy table; empty when there is none to read.
+    fn read_power_policies(&self, gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>>;
+
+    /// Looks for signs that the machine is not at factory state.
+    fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Missing;
+
+    impl GpuBackend for Missing {
+        fn describe(&self) -> BackendDescription {
+            BackendDescription {
+                name: "missing".into(),
+                vendor: GpuVendor::Other,
+                library_version: None,
+                unavailable: Some(GpuError::DeviceNotFound),
+            }
+        }
+        fn capabilities(&self, _: &GpuId) -> Partial<CapabilitySet> {
+            Partial::failed("capabilities", GpuError::DeviceNotFound)
+        }
+        fn sample(&self, _: &GpuId, timestamp_ms: u64) -> Partial<TelemetrySample> {
+            let mut p = Partial::complete(TelemetrySample::empty(timestamp_ms));
+            p.push_error("sample", GpuError::DeviceNotFound);
+            p
+        }
+        fn read_limits(&self, _: &GpuId) -> Partial<GpuLimits> {
+            Partial::failed("limits", GpuError::DeviceNotFound)
+        }
+        fn read_curve(&self, _: &GpuId) -> Partial<Option<VfCurve>> {
+            Partial::failed("curve", GpuError::not_supported("vf curve"))
+        }
+        fn read_power_policies(&self, _: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
+            Partial::complete(Vec::new())
+        }
+        fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {
+            Partial::complete(Vec::new())
+        }
+    }
+
+    #[test]
+    fn trait_is_object_safe_and_returns_partial_data() {
+        let b: Box<dyn GpuBackend> = Box::new(Missing);
+        let id = GpuId::new("gpu0");
+        assert!(!b.describe().is_available());
+        let limits = b.read_limits(&id);
+        assert_eq!(limits.value, GpuLimits::default());
+        assert_eq!(limits.error_for("limits"), Some(&GpuError::DeviceNotFound));
+        assert!(b.read_curve(&id).value.is_none());
+        assert!(b.read_power_policies(&id).is_complete());
+        assert!(!b.sample(&id, 5).is_complete());
+    }
+
+    #[test]
+    fn partial_json_shape() {
+        let p = Partial::with_errors(3u32, vec![ItemError::new("fan_speed", GpuError::DeviceNotFound)]);
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"value": 3, "errors": [{"item": "fan_speed", "error": {"kind": "device_not_found"}}]})
+        );
+        assert_eq!(serde_json::from_value::<Partial<u32>>(json).unwrap(), p);
+        let bare: Partial<u32> = serde_json::from_str(r#"{"value": 1}"#).unwrap();
+        assert!(bare.is_complete());
+        assert_eq!(p.map(|v| v + 1).value, 4);
+    }
+}

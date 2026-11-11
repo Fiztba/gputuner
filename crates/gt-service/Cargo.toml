@@ -1,0 +1,19 @@
+[package]
+name = "gt-service"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "gputuner-service.exe: owns all hardware access (stub)"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "gputuner-service"
+path = "src/main.rs"
+
+[dependencies]
+gt-core = { workspace = true }
+gt-ipc = { workspace = true }
+gt-engine = { workspace = true }

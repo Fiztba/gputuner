@@ -1,0 +1,53 @@
+//! Vendor-neutral model and pure logic for GPUTuner.
+//!
+//! This crate makes no OS calls and contains no `unsafe`. Everything in it is
+//! plain data plus rules, so it can be tested without hardware.
+//!
+//! Conventions (see `docs/ARCHITECTURE.md`):
+//!
+//! - JSON field names are `snake_case` and carry their unit (`power_mw`,
+//!   `temp_mc` for milli-degrees C, `clock_khz`, `voltage_uv`).
+//! - Every sensor value is an `Option`: a missing sensor is `null` on the wire
+//!   and is shown as "n/a", never as zero.
+//! - No hardware value is hardcoded. Limits, ranges and defaults come from the
+//!   machine, and each carries a [`Provenance`].
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod backend;
+pub mod baseline;
+pub mod capability;
+pub mod curve;
+pub mod decode;
+pub mod error;
+pub mod identity;
+pub mod limiter;
+pub mod limits;
+pub mod power_policy;
+pub mod report;
+pub mod ring;
+pub mod telemetry;
+pub mod thermal_rule;
+
+pub use backend::{BackendDescription, GpuBackend, ItemError, Partial};
+pub use baseline::{
+    Baseline, BaselineKey, BaselineStore, BaselineValue, BaselineValueId, ExternalModification,
+    ModificationKind, Provenance, RecordOutcome, ResetValue,
+};
+pub use capability::{Capability, CapabilityId, CapabilitySet, CapabilityState};
+pub use curve::{VfCurve, VfPoint};
+pub use error::GpuError;
+pub use identity::{
+    BusLocation, CpuInfo, CpuVendor, DriverInfo, GpuId, GpuIdentity, GpuVendor, MachineInfo,
+    PciIds, PowerSource, SystemInfo,
+};
+pub use limiter::{LimiterReason, LimiterReasons};
+pub use limits::{
+    ClockDomain, ClockOffsetRange, FanRange, GpuLimits, PowerLimits, ThermalLimits, VoltageRailInfo,
+};
+pub use power_policy::{PowerPolicyEntry, PowerPolicyRole, PowerPolicyUnit};
+pub use report::{CompatibilityReport, GpuReport, REPORT_FORMAT_VERSION};
+pub use ring::RingBuffer;
+pub use telemetry::{FanReading, PlatformPowerBudget, TelemetrySample};
+pub use thermal_rule::{reduce_only_temp_limit, ReduceOnlyDecision, ReduceOnlyUnavailable};

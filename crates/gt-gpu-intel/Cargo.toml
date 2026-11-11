@@ -1,0 +1,13 @@
+[package]
+name = "gt-gpu-intel"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Intel GPU backend (stub)"
+
+[lints]
+workspace = true
+
+[dependencies]
+gt-core = { workspace = true }

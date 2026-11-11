@@ -1,0 +1,19 @@
+[package]
+name = "gt-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "gputuner.exe: command line client (stub)"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "gputuner"
+path = "src/main.rs"
+
+[dependencies]
+gt-core = { workspace = true }
+gt-ipc = { workspace = true }
+gt-engine = { workspace = true }

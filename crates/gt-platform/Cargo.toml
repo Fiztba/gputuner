@@ -1,0 +1,13 @@
+[package]
+name = "gt-platform"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Windows plumbing for GPUTuner (stub)"
+
+[lints]
+workspace = true
+
+[dependencies]
+gt-core = { workspace = true }

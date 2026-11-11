@@ -1,0 +1,18 @@
+[package]
+name = "gt-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Ties GPU backends together (stub)"
+
+[lints]
+workspace = true
+
+[dependencies]
+gt-core = { workspace = true }
+gt-platform = { workspace = true }
+gt-gpu-generic = { workspace = true }
+gt-gpu-nvidia = { workspace = true }
+gt-gpu-intel = { workspace = true }
+gt-gpu-amd = { workspace = true }
