@@ -1,0 +1,8 @@
+{
+  "id": 1,
+  "method": "hello",
+  "params": {
+    "protocol_version": 1,
+    "client": "gputuner-cli 0.1.0"
+  }
+}

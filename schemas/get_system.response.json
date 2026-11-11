@@ -1,0 +1,128 @@
+{
+  "id": 2,
+  "ok": true,
+  "result": {
+    "machine": {
+      "manufacturer": "Example Computer Inc.",
+      "model": "Example 16",
+      "sku": null,
+      "bios_version": "1.12.0",
+      "os_version": "10.0.26100"
+    },
+    "cpu": {
+      "vendor": "intel",
+      "name": "Intel(R) Core(TM) i9-14900HX",
+      "physical_cores": 24,
+      "logical_processors": 32
+    },
+    "power_source": {
+      "kind": "ac",
+      "adapter_power_mw": null
+    },
+    "gpus": [
+      {
+        "identity": {
+          "id": "pci-10de-2860-0100",
+          "vendor": "nvidia",
+          "name": "NVIDIA GeForce RTX 4070 Laptop GPU",
+          "pci": {
+            "vendor_id": 4318,
+            "device_id": 10336,
+            "subsystem_vendor_id": 4163,
+            "subsystem_device_id": 7123,
+            "revision_id": 161
+          },
+          "bus": {
+            "domain": 0,
+            "bus": 1,
+            "device": 0,
+            "function": 0
+          },
+          "vbios_version": "95.06.25.00.4A",
+          "driver": {
+            "version": "566.14",
+            "branch": "r565_00",
+            "date": "2026-10-21"
+          },
+          "memory_total_bytes": 8585740288,
+          "is_mobile": true
+        },
+        "backend": "nvidia",
+        "capabilities": [
+          {
+            "id": "identity",
+            "state": "available"
+          },
+          {
+            "id": "power_draw",
+            "state": "available"
+          },
+          {
+            "id": "power_limit",
+            "state": "read_only"
+          },
+          {
+            "id": "thermal_limit",
+            "state": "read_only"
+          },
+          {
+            "id": "temp_core",
+            "state": "available"
+          },
+          {
+            "id": "temp_hotspot",
+            "state": "unavailable",
+            "reason": "the driver does not report this sensor"
+          },
+          {
+            "id": "clocks",
+            "state": "available"
+          },
+          {
+            "id": "vf_curve",
+            "state": "unverified"
+          }
+        ]
+      },
+      {
+        "identity": {
+          "id": "pci-8086-a788-0002",
+          "vendor": "intel",
+          "name": "Intel(R) UHD Graphics",
+          "pci": {
+            "vendor_id": 32902,
+            "device_id": 42888,
+            "subsystem_vendor_id": null,
+            "subsystem_device_id": null,
+            "revision_id": null
+          },
+          "bus": null,
+          "vbios_version": null,
+          "driver": {
+            "version": "32.0.101.6078",
+            "branch": null,
+            "date": null
+          },
+          "memory_total_bytes": null,
+          "is_mobile": null
+        },
+        "backend": "generic",
+        "capabilities": [
+          {
+            "id": "identity",
+            "state": "available"
+          },
+          {
+            "id": "power_draw",
+            "state": "unavailable",
+            "reason": "no vendor backend for this GPU yet"
+          },
+          {
+            "id": "utilisation",
+            "state": "available"
+          }
+        ]
+      }
+    ]
+  }
+}

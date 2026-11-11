@@ -1,0 +1,43 @@
+{
+  "id": 3,
+  "ok": true,
+  "result": {
+    "gpu": "pci-10de-2860-0100",
+    "baseline": {
+      "key": {
+        "pci": {
+          "vendor_id": 4318,
+          "device_id": 10336,
+          "subsystem_vendor_id": 4163,
+          "subsystem_device_id": 7123,
+          "revision_id": 161
+        },
+        "vbios_version": "95.06.25.00.4A",
+        "driver_version": "566.14"
+      },
+      "values": {
+        "power_limit_mw": {
+          "value": 115000,
+          "provenance": "hardware_default"
+        },
+        "temp_limit_mc": {
+          "value": 87000,
+          "provenance": "observed_current"
+        },
+        "core_clock_offset_khz": {
+          "value": null,
+          "provenance": "unknown"
+        }
+      },
+      "modifications": [
+        {
+          "kind": "rom_override_present",
+          "description": "A driver override value is present for this adapter.",
+          "evidence": "romOverride (REG_BINARY, 48 bytes)"
+        }
+      ],
+      "trusted": false,
+      "recorded_at_unix_s": 1762790000
+    }
+  }
+}

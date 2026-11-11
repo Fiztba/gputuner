@@ -1,0 +1,8 @@
+{
+  "id": 9,
+  "ok": false,
+  "error": {
+    "code": "unknown_method",
+    "message": "unknown method 'set_power_limit'"
+  }
+}

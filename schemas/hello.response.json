@@ -1,0 +1,9 @@
+{
+  "id": 1,
+  "ok": true,
+  "result": {
+    "protocol_version": 1,
+    "service_version": "0.1.0",
+    "build": null
+  }
+}

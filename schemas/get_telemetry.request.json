@@ -1,0 +1,7 @@
+{
+  "id": 4,
+  "method": "get_telemetry",
+  "params": {
+    "gpu": null
+  }
+}

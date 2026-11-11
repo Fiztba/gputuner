@@ -1,0 +1,237 @@
+//! `GpuBackend` for one adapter, using only what Windows itself exposes.
+
+use std::sync::Mutex;
+
+use gt_core::{
+    BackendDescription, CapabilityId, CapabilitySet, CapabilityState, DriverInfo,
+    ExternalModification, GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, Partial, PciIds,
+    PowerPolicyEntry, TelemetrySample, VfCurve,
+};
+
+use crate::dxgi::{enumerate_adapters, AdapterInfo};
+use crate::kmt::adapter_temperature_mc;
+use crate::pdh::GpuCounters;
+use crate::GenericError;
+
+/// Reason given for everything Windows alone cannot provide.
+pub const NEEDS_VENDOR: &str = "needs a vendor backend";
+
+/// Read-only backend for a single DXGI adapter.
+pub struct GenericBackend {
+    adapter: AdapterInfo,
+    id: GpuId,
+    /// Opened lazily; `None` until the first sample or after a failed open.
+    counters: Mutex<Option<GpuCounters>>,
+}
+
+impl GenericBackend {
+    /// Wraps one adapter. `index` is its position in DXGI enumeration order
+    /// and becomes part of the stable id (the LUID changes every boot).
+    pub fn new(index: usize, adapter: AdapterInfo) -> Self {
+        let id = GpuId::new(format!(
+            "generic:{:04x}:{:04x}:{index}",
+            adapter.vendor_id, adapter.device_id
+        ));
+        Self { adapter, id, counters: Mutex::new(None) }
+    }
+
+    /// One backend per hardware adapter present.
+    pub fn open_all() -> Result<Vec<Self>, GenericError> {
+        let adapters = enumerate_adapters()?;
+        Ok(adapters.into_iter().enumerate().map(|(i, a)| Self::new(i, a)).collect())
+    }
+
+    pub fn id(&self) -> &GpuId {
+        &self.id
+    }
+
+    pub fn adapter(&self) -> &AdapterInfo {
+        &self.adapter
+    }
+
+    /// Identity as DXGI describes it. Bus location, VBIOS and driver
+    /// versions are not available from DXGI and stay `None`.
+    pub fn identity(&self) -> GpuIdentity {
+        let a = &self.adapter;
+        GpuIdentity {
+            id: self.id.clone(),
+            vendor: a.vendor(),
+            name: Some(a.description.clone()),
+            pci: Some(PciIds {
+                vendor_id: a.vendor_id,
+                device_id: a.device_id,
+                subsystem_vendor_id: Some(a.subsystem_vendor_id),
+                subsystem_device_id: Some(a.subsystem_device_id),
+                revision_id: Some(a.revision),
+            }),
+            bus: None,
+            vbios_version: None,
+            driver: DriverInfo { version: None, branch: None, date: None },
+            memory_total_bytes: Some(a.dedicated_video_memory_bytes),
+            is_mobile: None,
+        }
+    }
+
+    fn owns(&self, gpu: &GpuId) -> bool {
+        *gpu == self.id
+    }
+}
+
+impl GpuBackend for GenericBackend {
+    fn describe(&self) -> BackendDescription {
+        BackendDescription {
+            name: "generic".into(),
+            vendor: self.adapter.vendor(),
+            library_version: None,
+            unavailable: None,
+        }
+    }
+
+    fn capabilities(&self, gpu: &GpuId) -> Partial<CapabilitySet> {
+        if !self.owns(gpu) {
+            return Partial::failed("capabilities", GpuError::DeviceNotFound);
+        }
+        let mut set = CapabilitySet::new();
+        for id in [CapabilityId::Identity, CapabilityId::Utilisation, CapabilityId::MemoryUse] {
+            set.set(id, CapabilityState::ReadOnly);
+        }
+        // Core temperature is real only where the driver fills it in.
+        let temp = match adapter_temperature_mc(self.adapter.luid) {
+            Ok(Some(_)) => CapabilityState::ReadOnly,
+            Ok(None) => CapabilityState::unavailable(
+                "the display driver reports no temperature to Windows; needs a vendor backend",
+            ),
+            Err(e) => CapabilityState::unavailable(format!("{e}; {NEEDS_VENDOR}")),
+        };
+        set.set(CapabilityId::TempCore, temp);
+        set.fill_missing(NEEDS_VENDOR);
+        Partial::complete(set)
+    }
+
+    fn sample(&self, gpu: &GpuId, timestamp_ms: u64) -> Partial<TelemetrySample> {
+        let mut out = Partial::complete(TelemetrySample::empty(timestamp_ms));
+        if !self.owns(gpu) {
+            out.push_error("sample", GpuError::DeviceNotFound);
+            return out;
+        }
+        out.value.memory_total_bytes = Some(self.adapter.dedicated_video_memory_bytes);
+
+        let mut guard = self.counters.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_none() {
+            match GpuCounters::open() {
+                Ok(c) => *guard = Some(c),
+                Err(e) => out.push_error("counters", e.into()),
+            }
+        }
+        if let Some(counters) = guard.as_mut() {
+            match counters.sample(&[self.adapter.luid]) {
+                Ok(usage) => {
+                    if let Some(u) = usage.first() {
+                        let pct = u.utilization_percent.round().clamp(0.0, 100.0);
+                        out.value.gpu_util_percent = Some(pct as u32);
+                        out.value.memory_used_bytes = Some(u.dedicated_memory_used_bytes);
+                    }
+                }
+                Err(e) => out.push_error("counters", e.into()),
+            }
+        }
+        drop(guard);
+
+        match adapter_temperature_mc(self.adapter.luid) {
+            Ok(t) => out.value.core_temp_mc = t,
+            Err(e) => out.push_error("core_temp", e.into()),
+        }
+        out
+    }
+
+    fn read_limits(&self, gpu: &GpuId) -> Partial<GpuLimits> {
+        if !self.owns(gpu) {
+            return Partial::failed("limits", GpuError::DeviceNotFound);
+        }
+        Partial::complete(GpuLimits::default())
+    }
+
+    fn read_curve(&self, gpu: &GpuId) -> Partial<Option<VfCurve>> {
+        if !self.owns(gpu) {
+            return Partial::failed("curve", GpuError::DeviceNotFound);
+        }
+        Partial::complete(None)
+    }
+
+    fn read_power_policies(&self, _gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
+        Partial::complete(Vec::new())
+    }
+
+    fn detect_modifications(&self, _gpu: &GpuId) -> Partial<Vec<ExternalModification>> {
+        Partial::complete(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dxgi::Luid;
+
+    fn fake() -> GenericBackend {
+        GenericBackend::new(
+            1,
+            AdapterInfo {
+                description: "Test Adapter".into(),
+                vendor_id: 0x10DE,
+                device_id: 0x2860,
+                subsystem_vendor_id: 0x1043,
+                subsystem_device_id: 0x1234,
+                revision: 0xA1,
+                // A LUID no real adapter has, so nothing live is touched.
+                luid: Luid { high: 0x7FFF_FFFF, low: 0xFFFF_FFFE },
+                dedicated_video_memory_bytes: 8 << 30,
+            },
+        )
+    }
+
+    #[test]
+    fn identity_comes_from_the_adapter() {
+        let b = fake();
+        let id = b.identity();
+        assert_eq!(b.id().as_str(), "generic:10de:2860:1");
+        assert_eq!(id.vendor, gt_core::GpuVendor::Nvidia);
+        assert_eq!(id.memory_total_bytes, Some(8 << 30));
+        assert_eq!(id.pci.unwrap().subsystem_vendor_id, Some(0x1043));
+        assert!(id.vbios_version.is_none() && id.bus.is_none());
+    }
+
+    #[test]
+    fn capabilities_are_read_only_or_need_a_vendor_backend() {
+        let b = fake();
+        let caps = b.capabilities(b.id());
+        assert!(caps.is_complete());
+        assert_eq!(caps.value.len(), CapabilityId::ALL.len());
+        for c in caps.value.iter() {
+            assert!(!c.state.is_writable(), "{} must not be writable", c.id);
+            match c.id {
+                CapabilityId::Identity | CapabilityId::Utilisation | CapabilityId::MemoryUse => {
+                    assert_eq!(c.state, CapabilityState::ReadOnly)
+                }
+                _ => assert!(c.state.reason().unwrap().contains(NEEDS_VENDOR)),
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_gpu_id_is_rejected_and_static_reads_are_empty() {
+        let b = fake();
+        let other = GpuId::new("someone-else");
+        assert_eq!(b.capabilities(&other).error_for("capabilities"), Some(&GpuError::DeviceNotFound));
+        assert_eq!(b.sample(&other, 7).error_for("sample"), Some(&GpuError::DeviceNotFound));
+        assert_eq!(b.read_limits(b.id()).value, GpuLimits::default());
+        assert!(b.read_curve(b.id()).value.is_none());
+        assert!(b.read_power_policies(b.id()).value.is_empty());
+        assert!(b.detect_modifications(b.id()).value.is_empty());
+    }
+
+    #[test]
+    fn backend_is_object_safe_send_sync() {
+        let b: Box<dyn GpuBackend> = Box::new(fake());
+        assert!(b.describe().is_available());
+    }
+}

@@ -12,4 +12,11 @@ pub use gt_core as core;
 pub const DATA_DIR_NAME: &str = "GPUTuner2";
 
 /// Named pipe the service listens on.
-pub const PIPE_NAME: &str = r"\.\pipe\GPUTuner2.Service";
+pub const PIPE_NAME: &str = r"\\.\pipe\GPUTuner2.Service";
+
+pub mod adapter_registry;
+pub mod devices;
+pub mod dirs;
+pub mod elevation;
+pub mod machine;
+pub mod power;

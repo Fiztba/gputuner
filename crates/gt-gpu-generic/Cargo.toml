@@ -4,10 +4,21 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Any-vendor GPU backend built on Windows itself (stub)"
+description = "Any-vendor GPU backend built on Windows itself"
 
 [lints]
 workspace = true
 
 [dependencies]
 gt-core = { workspace = true }
+thiserror = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Performance",
+    "Wdk_Graphics_Direct3D",
+] }
+
+[dev-dependencies]
+serde_json = { workspace = true }

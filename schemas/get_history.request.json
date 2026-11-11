@@ -1,0 +1,9 @@
+{
+  "id": 5,
+  "method": "get_history",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "since_ms": 1762790398000,
+    "max_samples": 600
+  }
+}

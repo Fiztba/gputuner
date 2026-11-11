@@ -1,0 +1,77 @@
+{
+  "id": 4,
+  "ok": true,
+  "result": {
+    "gpus": [
+      {
+        "gpu": "pci-10de-2860-0100",
+        "sample": {
+          "timestamp_ms": 1762790400000,
+          "late": false,
+          "power_mw": 112400,
+          "power_limit_mw": 115000,
+          "temp_limit_mc": 87000,
+          "core_temp_mc": 71500,
+          "hotspot_temp_mc": null,
+          "memory_temp_mc": null,
+          "core_clock_khz": 2235000,
+          "memory_clock_khz": 8000000,
+          "core_voltage_uv": 925000,
+          "gpu_util_percent": 97,
+          "memory_util_percent": 41,
+          "encoder_util_percent": 0,
+          "decoder_util_percent": 0,
+          "memory_used_bytes": 5368709120,
+          "memory_total_bytes": 8585740288,
+          "fans": [
+            {
+              "index": 0,
+              "speed_rpm": 4200,
+              "duty_percent": 68
+            },
+            {
+              "index": 1,
+              "speed_rpm": null,
+              "duty_percent": null
+            }
+          ],
+          "limiter": {
+            "reasons": [
+              "power"
+            ],
+            "raw_mask": 1
+          },
+          "platform_power_budget": {
+            "envelope_mw": 140000,
+            "target_mw": null
+          }
+        }
+      },
+      {
+        "gpu": "pci-8086-a788-0002",
+        "sample": {
+          "timestamp_ms": 1762790400000,
+          "late": true,
+          "power_mw": null,
+          "power_limit_mw": null,
+          "temp_limit_mc": null,
+          "core_temp_mc": null,
+          "hotspot_temp_mc": null,
+          "memory_temp_mc": null,
+          "core_clock_khz": null,
+          "memory_clock_khz": null,
+          "core_voltage_uv": null,
+          "gpu_util_percent": 3,
+          "memory_util_percent": null,
+          "encoder_util_percent": null,
+          "decoder_util_percent": null,
+          "memory_used_bytes": 412090368,
+          "memory_total_bytes": null,
+          "fans": [],
+          "limiter": null,
+          "platform_power_budget": null
+        }
+      }
+    ]
+  }
+}

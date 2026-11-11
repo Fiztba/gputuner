@@ -1,0 +1,9 @@
+{
+  "id": 6,
+  "method": "subscribe",
+  "params": {
+    "gpus": [
+      "pci-10de-2860-0100"
+    ]
+  }
+}
