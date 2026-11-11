@@ -10,7 +10,7 @@ use gt_ipc::methods::{
     Hello, SetAdapterRating, SetAdapterRatingParams, Subscribe, Unsubscribe,
 };
 use gt_ipc::{
-    Access, Event, Method, MethodSpec, Request, Response, SystemTelemetryEvent, TelemetryEvent,
+    Access, ErrorCode, Event, Method, MethodSpec, Request, Response, SystemTelemetryEvent, TelemetryEvent,
     SYSTEM_TELEMETRY_EVENT, TELEMETRY_EVENT,
 };
 use serde::de::DeserializeOwned;
@@ -97,6 +97,12 @@ fn every_schema_file_round_trips_through_its_type() {
     let name = "error.response.json";
     let response: Response = round_trip(name, &load(name));
     assert!(!response.is_ok());
+    seen.insert(name.to_owned());
+
+    let name = "error.service_not_elevated.response.json";
+    let response: Response = round_trip(name, &load(name));
+    let error = response.outcome.expect_err("the example is a refusal");
+    assert_eq!(error.code, ErrorCode::ServiceNotElevated);
     seen.insert(name.to_owned());
 
     let name = "telemetry.event.json";

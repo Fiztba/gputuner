@@ -193,6 +193,30 @@ public sealed class ServiceClientTests
     }
 
     [Fact]
+    public async Task AServiceWithoutAdministratorRightsIsADistinctExceptionType()
+    {
+        var (client, server) = await ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var call = client.SetAdapterRatingAsync(330000);
+        var request = await Receive(server);
+        var error = JsonNode.Parse(Schema("error.service_not_elevated.response.json"))!;
+        Assert.Equal("service_not_elevated", error["error"]!["code"]!.GetValue<string>());
+        error["id"] = request["id"]!.GetValue<int>();
+        await Send(server, error);
+
+        var ex = await Assert.ThrowsAsync<ServiceNotElevatedException>(() => call);
+        Assert.Equal(ErrorCode.ServiceNotElevated, ex.Code);
+        Assert.Equal("set_adapter_rating", ex.Method);
+        Assert.Contains("administrator rights", ex.Message);
+        Assert.IsNotType<NotPermittedException>(ServiceErrorException.Create("x", ex.Code, "y"));
+        Assert.Equal(
+            "\"service_not_elevated\"",
+            JsonSerializer.Serialize(ErrorCode.ServiceNotElevated, JsonOptions.Wire));
+    }
+
+    [Fact]
     public async Task ClearingTheAdapterRatingSendsAnExplicitNull()
     {
         var (client, server) = await ConnectPair();
@@ -260,6 +284,15 @@ public sealed class ServiceClientTests
         Assert.Equal(Provenance.Unknown,
             JsonSerializer.Deserialize<Provenance>("\"brand_new\"", JsonOptions.Wire));
         Assert.Equal("\"power_brake\"", JsonSerializer.Serialize(LimiterReason.PowerBrake, JsonOptions.Wire));
+        Assert.Equal(LimiterReason.BoardLimit,
+            JsonSerializer.Deserialize<LimiterReason>("\"board_limit\"", JsonOptions.Wire));
+        Assert.Equal(LimiterReason.VoltageReliability,
+            JsonSerializer.Deserialize<LimiterReason>("\"voltage_reliability\"", JsonOptions.Wire));
+        Assert.Equal("\"board_limit\"", JsonSerializer.Serialize(LimiterReason.BoardLimit, JsonOptions.Wire));
+        var history = JsonNode.Parse(Schema("get_history.response.json"))!["result"]!
+            .Deserialize<GetHistoryResult>(JsonOptions.Wire)!;
+        Assert.Contains(history.Samples, s => s.Limiter is { RawMask: 0x600 } limiter
+            && limiter.Reasons.SequenceEqual([LimiterReason.VoltageReliability, LimiterReason.BoardLimit]));
         // No catch-all member: stays strict rather than guessing a state.
         Assert.Throws<JsonException>(
             () => JsonSerializer.Deserialize<CapabilityState>("\"brand_new\"", JsonOptions.Wire));

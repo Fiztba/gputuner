@@ -34,6 +34,25 @@ pub fn scalar(key: &str, value: &Value) -> String {
     }
 }
 
+/// A limiter reason as shown to people; the wire name with spaces unless it
+/// needs more words to be understood.
+pub fn limiter_label(reason: &str) -> String {
+    match reason {
+        "voltage_reliability" => "voltage reliability limit (full boost)".to_owned(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// The label of a field: its name without the unit, in words. A name that
+/// would be misread on its own gets a fuller label.
+fn field_label(name: &str) -> String {
+    match name {
+        // Not the rating the user entered (`adapter rating`).
+        "adapter_power" => "adapter power reported by the machine".to_owned(),
+        other => other.replace('_', " "),
+    }
+}
+
 fn is_leaf(value: &Value) -> bool {
     match value {
         Value::Object(_) => false,
@@ -45,6 +64,12 @@ fn is_leaf(value: &Value) -> bool {
 fn leaf(key: &str, value: &Value) -> String {
     match value {
         Value::Array(items) if items.is_empty() => "none".to_owned(),
+        // The limiter's `reasons`: a list of reason names.
+        Value::Array(items) if key == "reasons" => items
+            .iter()
+            .map(|i| i.as_str().map_or_else(|| scalar(key, i), limiter_label))
+            .collect::<Vec<_>>()
+            .join(", "),
         Value::Array(items) => {
             items.iter().map(|i| scalar(key, i)).collect::<Vec<_>>().join(", ")
         }
@@ -58,7 +83,7 @@ pub fn tree(out: &mut String, indent: usize, key: &str, value: &Value) {
     // The unit moves from the name to the value, so drop it from the label.
     let units = ["_mw", "_mc", "_khz", "_uv", "_bytes", "_percent", "_rpm"];
     let name = units.iter().find_map(|u| key.strip_suffix(u)).unwrap_or(key);
-    let label = name.replace('_', " ");
+    let label = field_label(name);
     if is_leaf(value) {
         let _ = writeln!(out, "{pad}{label}: {}", leaf(key, value));
         return;
@@ -108,5 +133,29 @@ mod tests {
         let mut out = String::new();
         tree(&mut out, 0, "sample", &json!({ "fans": [], "late": false, "x": { "y_mw": null } }));
         assert_eq!(out, "sample:\n  fans: none\n  late: no\n  x:\n    y: n/a\n");
+    }
+
+    #[test]
+    fn limiter_reasons_and_the_machines_adapter_power_get_their_labels() {
+        assert_eq!(limiter_label("voltage_reliability"), "voltage reliability limit (full boost)");
+        assert_eq!(limiter_label("board_limit"), "board limit");
+        assert_eq!(limiter_label("thermal_hardware"), "thermal hardware");
+        assert_eq!(limiter_label("other"), "other");
+        let mut out = String::new();
+        let limiter = json!({ "reasons": ["voltage_reliability", "board_limit"], "raw_mask": 1536 });
+        tree(&mut out, 0, "limiter", &limiter);
+        assert!(out.starts_with("limiter:\n"), "{out}");
+        assert!(out.contains("  raw mask: 1536\n"), "{out}");
+        assert!(
+            out.contains("  reasons: voltage reliability limit (full boost), board limit\n"),
+            "{out}"
+        );
+        let mut out = String::new();
+        tree(&mut out, 0, "power_source", &json!({ "kind": "ac", "adapter_power_mw": null }));
+        assert!(out.contains("  adapter power reported by the machine: n/a\n"), "{out}");
+        assert!(out.contains("  kind: ac\n") && !out.contains("adapter power:"), "{out}");
+        let mut out = String::new();
+        tree(&mut out, 0, "power_source", &json!({ "adapter_power_mw": 330_000 }));
+        assert!(out.contains("  adapter power reported by the machine: 330.0 W\n"), "{out}");
     }
 }

@@ -66,25 +66,45 @@ impl From<NvapiError> for GpuError {
 /// Decodes the NVML clocks-event-reasons mask, using the bit meanings NVIDIA
 /// publishes in the NVML API reference. Bits without a published meaning are
 /// reported as [`LimiterReason::Other`]; the raw mask is always kept.
+///
+/// The values are the `nvmlClocksEventReason*` definitions in NVIDIA's
+/// published `nvml.h` (as shipped in NVIDIA's go-nvml repository), which
+/// includes the two newer reasons: `nvmlClocksEventReasonBoardLimit` = 0x200
+/// ("board limit policy is limiting clocks") and
+/// `nvmlClocksEventReasonReliability` = 0x400 ("reliability policy is
+/// limiting clocks"). 0x400 was also checked on an RTX 4090 Laptop GPU
+/// (driver 621.14): `nvidia-smi` reported `clocks_event_reasons.reliability`
+/// active, and nothing else, for an active mask of exactly 0x400.
+///
+/// Hardware slowdown (0x008) is an umbrella: `nvidia-smi` lists hardware
+/// thermal slowdown (0x040) and hardware power-brake slowdown (0x080) beneath
+/// it. When one of those names the cause, the umbrella adds nothing; on its
+/// own it has no more specific neutral meaning and is reported as `Other`.
 pub fn decode_limiter_mask(mask: u64) -> LimiterReasons {
-    const PUBLISHED: [(u64, LimiterReason); 9] = [
+    const HW_SLOWDOWN: u64 = 0x008;
+    const HW_SLOWDOWN_CAUSES: u64 = 0x040 | 0x080;
+    const PUBLISHED: [(u64, LimiterReason); 10] = [
         (0x001, LimiterReason::Idle),             // GPU idle
         (0x002, LimiterReason::LockedClocks),     // applications clocks setting
         (0x004, LimiterReason::Power),            // software power cap
-        (0x008, LimiterReason::Other),            // hardware slowdown, cause in 0x40 / 0x80
         (0x010, LimiterReason::Sync),             // sync boost
         (0x020, LimiterReason::Thermal),          // software thermal slowdown
         (0x040, LimiterReason::ThermalHardware),  // hardware thermal slowdown
         (0x080, LimiterReason::PowerBrake),       // hardware power-brake slowdown
         (0x100, LimiterReason::DisplayClock),     // display clock setting
+        (0x200, LimiterReason::BoardLimit),       // board limit policy
+        (0x400, LimiterReason::VoltageReliability), // reliability policy
     ];
     let mut reasons = Vec::new();
-    let mut known = 0u64;
+    let mut known = HW_SLOWDOWN;
     for (bit, reason) in PUBLISHED {
         known |= bit;
         if mask & bit != 0 {
             reasons.push(reason);
         }
+    }
+    if mask & HW_SLOWDOWN != 0 && mask & HW_SLOWDOWN_CAUSES == 0 {
+        reasons.push(LimiterReason::Other);
     }
     if mask & !known != 0 {
         reasons.push(LimiterReason::Other);
@@ -565,6 +585,55 @@ mod tests {
         let unknown = decode_limiter_mask(1 << 40);
         assert_eq!(unknown.reasons(), &[LimiterReason::Other]);
         assert_eq!(unknown.raw_mask(), 1 << 40);
+    }
+
+    #[test]
+    fn limiter_mask_decodes_reliability_and_board_limit() {
+        // What this machine reports while boosting at full voltage.
+        let reliability = decode_limiter_mask(0x400);
+        assert_eq!(reliability.reasons(), &[LimiterReason::VoltageReliability]);
+        assert_eq!(reliability.raw_mask(), 0x400);
+        assert!(reliability.is_limiting());
+
+        let board = decode_limiter_mask(0x200);
+        assert_eq!(board.reasons(), &[LimiterReason::BoardLimit]);
+        assert_eq!(board.raw_mask(), 0x200);
+
+        let both = decode_limiter_mask(0x200 | 0x400 | 0x4);
+        assert_eq!(
+            both.reasons(),
+            &[LimiterReason::Power, LimiterReason::VoltageReliability, LimiterReason::BoardLimit]
+        );
+        assert_eq!(both.raw_mask(), 0x604);
+        assert!(!both.contains(LimiterReason::Other));
+    }
+
+    #[test]
+    fn limiter_mask_reports_unknown_higher_bits_as_other() {
+        // The first bit above everything this build has a name for.
+        let next = decode_limiter_mask(0x800);
+        assert_eq!(next.reasons(), &[LimiterReason::Other]);
+        assert_eq!(next.raw_mask(), 0x800);
+        // An unknown bit beside known ones keeps both, and the raw mask.
+        let mixed = decode_limiter_mask(0x800 | 0x400);
+        assert_eq!(mixed.reasons(), &[LimiterReason::VoltageReliability, LimiterReason::Other]);
+        assert_eq!(mixed.raw_mask(), 0xC00);
+    }
+
+    #[test]
+    fn hardware_slowdown_umbrella_defers_to_its_named_cause() {
+        // Umbrella plus hardware thermal slowdown: only the cause is reported.
+        let thermal = decode_limiter_mask(0x008 | 0x040);
+        assert_eq!(thermal.reasons(), &[LimiterReason::ThermalHardware]);
+        assert_eq!(thermal.raw_mask(), 0x048);
+        // Umbrella plus power brake.
+        let brake = decode_limiter_mask(0x008 | 0x080);
+        assert_eq!(brake.reasons(), &[LimiterReason::PowerBrake]);
+        // The umbrella alone names no cause, so it is still reported, as Other.
+        let alone = decode_limiter_mask(0x008);
+        assert_eq!(alone.reasons(), &[LimiterReason::Other]);
+        assert!(alone.is_limiting());
+        assert_eq!(alone.raw_mask(), 0x008);
     }
 
     #[test]

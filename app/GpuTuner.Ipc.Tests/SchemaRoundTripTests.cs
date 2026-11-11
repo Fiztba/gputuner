@@ -10,6 +10,7 @@ public sealed class SchemaRoundTripTests
     private static readonly Dictionary<string, Type> Map = new()
     {
         ["error.response.json"] = typeof(Response<EmptyParams>),
+        ["error.service_not_elevated.response.json"] = typeof(Response<EmptyParams>),
         ["hello.request.json"] = typeof(Request<HelloParams>),
         ["hello.response.json"] = typeof(Response<HelloResult>),
         ["get_system.request.json"] = typeof(Request<EmptyParams>),

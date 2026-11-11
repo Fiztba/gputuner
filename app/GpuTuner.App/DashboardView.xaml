@@ -29,7 +29,17 @@
                 <TextBlock Text="GPU" VerticalAlignment="Center" Margin="0,0,10,0"
                            Foreground="{StaticResource MutedTextBrush}" />
                 <ComboBox ItemsSource="{Binding Gpus}" SelectedItem="{Binding SelectedGpu}"
-                          DisplayMemberPath="Name" MinWidth="320" Foreground="Black" />
+                          MinWidth="320">
+                    <!-- The stock ComboBox is light, and the theme's app-wide TextBlock colour
+                         is light too. A local value on the item's own TextBlock is the only
+                         thing that wins inside the ComboBox's template, so the text is set
+                         dark here. -->
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Name}" Foreground="#101418" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
             </StackPanel>
             <!-- Power: battery, battery assist and the adapter rating. Detects and reports only. -->
             <Border Style="{StaticResource Card}" DataContext="{Binding PowerCard}">

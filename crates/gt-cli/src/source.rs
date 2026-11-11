@@ -32,6 +32,12 @@ pub enum CliError {
          (the service said: {0})"
     )]
     NotPermitted(String),
+    #[error(
+        "The adapter rating is stored for the whole machine. To save it, the GPUTuner service \
+         must run with administrator rights: the installed Windows service, or \
+         gputuner-service --console started from an administrator terminal."
+    )]
+    ServiceNotElevated,
     #[error("could not start the in-process engine: {0}")]
     Engine(String),
     #[error("unexpected data: {0}")]

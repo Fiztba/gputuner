@@ -21,6 +21,9 @@ pub enum LimiterReason {
     PowerBrake,
     /// Voltage is being held for reliability reasons.
     VoltageReliability,
+    /// A board-level operating limit (for example a board voltage limit) is
+    /// being enforced.
+    BoardLimit,
     /// Clocks are locked by a user or application setting.
     LockedClocks,
     /// Clocks are held to match another GPU.
@@ -124,6 +127,18 @@ mod tests {
         );
         let back: LimiterReasons = serde_json::from_value(json).unwrap();
         assert_eq!(back, l);
+    }
+
+    #[test]
+    fn board_limit_is_its_own_reason_on_the_wire() {
+        let l = LimiterReasons::new([R::BoardLimit, R::VoltageReliability], 0x600);
+        let json = serde_json::to_value(&l).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"reasons": ["voltage_reliability", "board_limit"], "raw_mask": 0x600})
+        );
+        assert_eq!(serde_json::from_value::<LimiterReasons>(json).unwrap(), l);
+        assert!(l.is_limiting());
     }
 
     #[test]

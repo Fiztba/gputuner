@@ -42,7 +42,9 @@
 use std::fmt;
 use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
 
+use gt_engine::settings_store::SettingsStoreError;
 use gt_ipc::Access;
+use gt_platform::secure_dir::SecureDirError;
 use gt_platform::token::{self, ImpersonationLevel, TokenFacts};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{RevertToSelf, TOKEN_QUERY};
@@ -226,6 +228,73 @@ pub fn identify_pipe_client(pipe: HANDLE, service_user_sid: Option<&str>) -> Ide
         Ok(facts) => Identification::Known(Caller::from_facts(&facts, service_user_sid)),
         Err(error) => Identification::Unknown(error.to_string()),
     }
+}
+
+/// The service process itself lacks the rights to keep machine settings. The
+/// machine data directory must be owned by SYSTEM or Administrators, and
+/// only a process running as SYSTEM or elevated can create it or write in it.
+/// Sent to clients as [`gt_ipc::ErrorCode::ServiceNotElevated`]; the
+/// technical cause goes to the service log only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the service is not running with administrator rights, so machine settings cannot be stored"
+)]
+pub struct ServiceNotElevated;
+
+/// Whether a process with these token facts can create and write the
+/// protected machine data directory: it runs as SYSTEM or elevated.
+pub fn has_administrator_rights(facts: &TokenFacts) -> bool {
+    facts.is_system || facts.is_elevated
+}
+
+/// Decides whether a failed settings save is explained by the service's own
+/// lack of administrator rights. Pure.
+///
+/// It is when the protected directory could not be created, could not be
+/// trusted, or refused the write, and the service's token (`service`) is
+/// neither SYSTEM nor elevated. With administrator rights, or when the
+/// service's own token could not be read (`None`), the failure has some
+/// other cause and stays what it was.
+/// Whether a failed creation of the protected folder is one that administrator rights
+/// would cure. The codes are HRESULTs of `ERROR_ACCESS_DENIED`, `ERROR_INVALID_OWNER`
+/// and `ERROR_PRIVILEGE_NOT_HELD`.
+fn creation_needs_rights(source: &SecureDirError) -> bool {
+    const ACCESS_DENIED: u32 = 0x8007_0005;
+    const INVALID_OWNER: u32 = 0x8007_051b;
+    const PRIVILEGE_NOT_HELD: u32 = 0x8007_0522;
+    matches!(
+        source,
+        SecureDirError::Api { code, .. }
+            if matches!(*code, ACCESS_DENIED | INVALID_OWNER | PRIVILEGE_NOT_HELD)
+    )
+}
+
+pub fn save_blocked_by_rights(
+    error: &SettingsStoreError,
+    service: Option<&TokenFacts>,
+) -> Option<ServiceNotElevated> {
+    let about_protection = match error {
+        // Creating the protected folder fails for want of rights when Windows refuses to
+        // make Administrators its owner, denies access, or reports a missing privilege.
+        // Any other cause (a missing parent, a full disk) is not cured by elevation.
+        SettingsStoreError::NotCreated { source, .. } => creation_needs_rights(source),
+        // A folder that already exists and is not trusted stays untrusted for an elevated
+        // service too: an administrator has to remove or repair it, so the user is not
+        // told to elevate.
+        SettingsStoreError::Untrusted { .. } => false,
+        SettingsStoreError::Io { source, .. } => {
+            source.kind() == std::io::ErrorKind::PermissionDenied
+        }
+        SettingsStoreError::Corrupt { .. } | SettingsStoreError::LegacyDirectory { .. } => false,
+    };
+    let unprivileged = service.is_some_and(|facts| !has_administrator_rights(facts));
+    (about_protection && unprivileged).then_some(ServiceNotElevated)
+}
+
+/// The token facts of this service process, or `None` when Windows would
+/// not give them.
+pub fn service_token_facts() -> Option<TokenFacts> {
+    token::current_process_token_facts().ok()
 }
 
 /// The string SID of the account this process runs as, or `None` (with the

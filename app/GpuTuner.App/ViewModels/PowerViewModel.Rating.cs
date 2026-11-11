@@ -17,6 +17,12 @@ public sealed partial class PowerViewModel
         "The GPUTuner service did not answer in time, so it is not known whether the adapter " +
         "rating was changed. Reconnecting to read what the service has stored.";
 
+    /// <summary>Shown when the service itself lacks the rights to store machine settings.</summary>
+    internal const string ServiceNeedsAdministrator =
+        "The adapter rating is stored for the whole machine. To save it, the GPUTuner service " +
+        "must run with administrator rights: the installed Windows service, or " +
+        "gputuner-service --console started from an administrator terminal.";
+
     private ServiceClient? _client;
     private Action<Exception>? _dropConnection;
     private bool _budgetSupported;
@@ -137,6 +143,11 @@ public sealed partial class PowerViewModel
                 "machine settings. Only a member of this PC's Administrators group can set the " +
                 "adapter rating. Nothing was changed.",
                 isError: true);
+        }
+        catch (ServiceNotElevatedException)
+        {
+            // The service's technical reason stays in its own log.
+            Report(ServiceNeedsAdministrator, isError: true);
         }
         catch (ServiceErrorException ex)
         {

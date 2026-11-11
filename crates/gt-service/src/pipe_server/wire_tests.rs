@@ -36,6 +36,11 @@ impl gt_engine::SystemSource for OnAcDischarging {
 /// samples [`OnAcDischarging`] every 250 ms. Settings stay in memory unless a
 /// directory is given.
 pub(super) fn engine(settings_dir: Option<&Path>) -> Arc<Engine> {
+    engine_trusting(settings_dir.map(|dir| (dir, test_trust())))
+}
+
+/// [`engine`] with the rule for who may own and write the settings directory.
+fn engine_trusting(settings: Option<(&Path, settings_store::Trust)>) -> Arc<Engine> {
     let cpu = gt_core::CpuInfo { vendor: None, name: None, physical_cores: None, logical_processors: None };
     let system = gt_core::SystemInfo {
         machine: gt_core::MachineInfo::default(),
@@ -47,8 +52,8 @@ pub(super) fn engine(settings_dir: Option<&Path>) -> Arc<Engine> {
     let config = gt_engine::SamplerConfig::new(250);
     let source = Arc::new(OnAcDischarging);
     let mut engine = Engine::from_parts_with_system(discovery, Vec::new(), config, source).unwrap();
-    if let Some(dir) = settings_dir {
-        engine.use_settings_dir(dir.to_path_buf(), test_trust());
+    if let Some((dir, trust)) = settings {
+        engine.use_settings_dir(dir.to_path_buf(), trust);
     }
     Arc::new(engine)
 }
@@ -329,6 +334,42 @@ fn the_same_user_sets_reads_back_and_clears_the_rating() {
     drop((client, other));
     server.stop();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The service's real rule ([`settings_store::Trust::machine`]) on a
+/// directory that does not exist yet: exactly what `gputuner-service
+/// --console` meets on a machine where the data directory was never made.
+#[test]
+fn an_unelevated_service_says_it_needs_administrator_rights() {
+    let dir = temp_dir("needs-admin");
+    let machine = settings_store::Trust::machine();
+    let server =
+        Server::start("needs-admin", engine_trusting(Some((&dir, machine))), same_user_only());
+    let mut client = server.connect();
+    let own = gt_platform::token::current_process_token_facts().unwrap();
+    let response = client.call(m::SetAdapterRating::NAME, json!({ "rating_mw": 330_000 }));
+    if access::has_administrator_rights(&own) {
+        // Run from an administrator terminal the directory can be made.
+        assert!(response.is_ok(), "{response:?}");
+        assert_eq!(client.rating(), Some(330_000));
+    } else {
+        let error = response.outcome.expect_err("an unelevated service cannot store the rating");
+        assert_eq!(error.code, ErrorCode::ServiceNotElevated);
+        assert_eq!(serde_json::to_value(error.code).unwrap(), "service_not_elevated");
+        assert_eq!(error.message, access::ServiceNotElevated.to_string());
+        // The technical cause stays in the service log.
+        for detail in ["CreateDirectoryW", "0x", "gt-service-"] {
+            assert!(!error.message.contains(detail), "{}", error.message);
+        }
+        // Nothing was stored, taken into use or left behind.
+        assert_eq!(client.rating(), None);
+        assert!(!dir.exists());
+        // The connection goes on serving.
+        client.ok::<m::Hello>(json!({ "protocol_version": gt_ipc::PROTOCOL_VERSION }));
+    }
+    drop(client);
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

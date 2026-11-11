@@ -253,6 +253,10 @@ fn adapter(source: &mut dyn Source, action: AdapterAction, json: bool) -> Result
         CliError::Service { code, message, .. } if code == "access_denied" => {
             CliError::NotPermitted(message)
         }
+        // The service's own technical detail is in its log, not shown here.
+        CliError::Service { code, .. } if code == "service_not_elevated" => {
+            CliError::ServiceNotElevated
+        }
         other => other,
     })?;
     // The reply is the truth: print what the service now holds, not the request.
@@ -446,6 +450,19 @@ mod tests {
         assert!(!text.contains("  "), "{text}");
         let needs = CliError::NeedsService("adapter set".into()).to_string();
         assert!(needs.contains("written only by the service") && !needs.contains("  "), "{needs}");
+        // A service without administrator rights: said in plain words, on one
+        // line, without the service's technical message or the error code.
+        fake.refuse_with = Some("service_not_elevated");
+        let error = run(&mut fake, &Command::Adapter(AdapterAction::Set(330_000)), false).unwrap_err();
+        assert!(matches!(error, CliError::ServiceNotElevated), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "The adapter rating is stored for the whole machine. To save it, the GPUTuner \
+             service must run with administrator rights: the installed Windows service, or \
+             gputuner-service --console started from an administrator terminal."
+        );
+        let error = run(&mut fake, &Command::Adapter(AdapterAction::Clear), true).unwrap_err();
+        assert!(matches!(error, CliError::ServiceNotElevated), "{error:?}");
         // Any other refusal is passed on as it is.
         fake.refuse_with = Some("invalid_params");
         let error = run(&mut fake, &Command::Adapter(AdapterAction::Clear), true).unwrap_err();

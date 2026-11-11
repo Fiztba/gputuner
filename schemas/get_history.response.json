@@ -78,9 +78,10 @@
         ],
         "limiter": {
           "reasons": [
-            "power"
+            "voltage_reliability",
+            "board_limit"
           ],
-          "raw_mask": 1
+          "raw_mask": 1536
         },
         "platform_power_budget": {
           "envelope_mw": 140000,

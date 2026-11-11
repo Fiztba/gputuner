@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use serde_json::{json, Value};
 
-use crate::render::{scalar, NA};
+use crate::render::{limiter_label, scalar, NA};
 
 /// Minimum, mean and maximum of one optional reading.
 #[derive(Default)]
@@ -180,7 +180,8 @@ pub fn text(summary: &Value) -> String {
         for (reason, count) in g["limiter_histogram"].as_object().into_iter().flatten() {
             let count = count.as_u64().unwrap_or(0);
             let bar = "#".repeat(usize::try_from(count * 30 / total).unwrap_or(0));
-            let _ = writeln!(out, "    {reason:<16} {count:>5} {:>3}% {bar}", count * 100 / total);
+            let reason = limiter_label(reason);
+            let _ = writeln!(out, "    {reason:<38} {count:>5} {:>3}% {bar}", count * 100 / total);
         }
     }
     system_text(&mut out, &summary["system"]);
@@ -234,6 +235,18 @@ mod tests {
         assert_eq!(g["avg_power_mw"], json!(60000.0));
         assert_eq!(g["peak_core_temp_mc"], Value::Null);
         assert_eq!(g["limiter_histogram"], json!({ "none": 1, "power": 1 }));
+        let mut boosting = Monitor::default();
+        let limiter = json!({ "reasons": ["voltage_reliability", "board_limit"], "raw_mask": 1536 });
+        boosting.add("a", &json!({ "limiter": limiter }));
+        let boosting = boosting.to_json(1, 1000, "direct");
+        // Wire names in the JSON, labels for people.
+        assert_eq!(
+            boosting["gpus"][0]["limiter_histogram"],
+            json!({ "board_limit": 1, "voltage_reliability": 1 })
+        );
+        let shown = text(&boosting);
+        assert!(shown.contains("    voltage reliability limit (full boost)     1 100% "), "{shown}");
+        assert!(shown.contains("    board limit                                1 100% "), "{shown}");
         assert_eq!((g["samples"].as_u64(), g["late_samples"].as_u64()), (Some(3), Some(1)));
         let shown = text(&v);
         assert!(shown.contains("power: min 50.0 W / avg 60.0 W / peak 70.0 W"), "{shown}");

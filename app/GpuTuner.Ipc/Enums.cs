@@ -20,8 +20,8 @@ public enum CapabilityState { Available, ReadOnly, Unavailable, Unverified }
 
 public enum LimiterReason
 {
-    None, Power, Thermal, ThermalHardware, PowerBrake, VoltageReliability, LockedClocks, Sync,
-    DisplayClock, Idle, Other,
+    None, Power, Thermal, ThermalHardware, PowerBrake, VoltageReliability, BoardLimit,
+    LockedClocks, Sync, DisplayClock, Idle, Other,
 }
 
 public enum ClockDomain { Core, Memory, Processor, Other }
@@ -34,5 +34,12 @@ public enum ModificationKind { RomOverridePresent, OtherToolState, ValueDiffersF
 public enum ErrorCode
 {
     InvalidRequest, UnknownMethod, InvalidParams, UnsupportedProtocol, NotFound, NotSupported,
-    AccessDenied, Unavailable, Timeout, TooLarge, Internal,
+    AccessDenied, Unavailable, Timeout, TooLarge,
+
+    /// <summary>
+    /// The service itself runs without administrator rights, so it cannot store machine
+    /// settings (wire code <c>service_not_elevated</c>).
+    /// </summary>
+    ServiceNotElevated,
+    Internal,
 }

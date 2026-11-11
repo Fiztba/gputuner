@@ -1,0 +1,8 @@
+{
+  "id": 12,
+  "ok": false,
+  "error": {
+    "code": "service_not_elevated",
+    "message": "the service is not running with administrator rights, so machine settings cannot be stored"
+  }
+}

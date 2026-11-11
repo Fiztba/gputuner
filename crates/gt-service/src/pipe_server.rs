@@ -983,9 +983,22 @@ impl Session {
                     Err(error @ SetAdapterRatingError::Refused(_)) => {
                         Err((ErrorCode::InvalidParams, error.to_string()))
                     }
-                    // Not saved, so not taken into use either.
-                    Err(error @ SetAdapterRatingError::NotSaved(_)) => {
-                        Err((ErrorCode::Internal, error.to_string()))
+                    // Not saved, so not taken into use either. The technical
+                    // cause goes to the service log; a service that merely
+                    // lacks administrator rights says that and nothing more.
+                    Err(SetAdapterRatingError::NotSaved(cause)) => {
+                        eprintln!("gputuner-service: set_adapter_rating: not saved: {cause}");
+                        let service = access::service_token_facts();
+                        match access::save_blocked_by_rights(&cause, service.as_ref()) {
+                            Some(blocked) => {
+                                eprintln!("gputuner-service: set_adapter_rating: {blocked}");
+                                Err((ErrorCode::ServiceNotElevated, blocked.to_string()))
+                            }
+                            None => Err((
+                                ErrorCode::Internal,
+                                SetAdapterRatingError::NotSaved(cause).to_string(),
+                            )),
+                        }
                     }
                 }
             }

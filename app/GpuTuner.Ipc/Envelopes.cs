@@ -22,9 +22,12 @@ public class ServiceErrorException : Exception
 {
     /// <summary>Builds the most specific exception type for <paramref name="code"/>.</summary>
     public static ServiceErrorException Create(string method, ErrorCode code, string message) =>
-        code == ErrorCode.AccessDenied
-            ? new NotPermittedException(method, message)
-            : new ServiceErrorException(method, code, message);
+        code switch
+        {
+            ErrorCode.AccessDenied => new NotPermittedException(method, message),
+            ErrorCode.ServiceNotElevated => new ServiceNotElevatedException(method, message),
+            _ => new ServiceErrorException(method, code, message),
+        };
 
     public ServiceErrorException(string method, ErrorCode code, string message)
         : base(message)
@@ -48,6 +51,18 @@ public sealed class NotPermittedException : ServiceErrorException
 {
     public NotPermittedException(string method, string message)
         : base(method, ErrorCode.AccessDenied, message) { }
+}
+
+/// <summary>
+/// The service could not store machine settings because the service itself is not running with
+/// administrator rights (wire code <c>service_not_elevated</c>). Nothing the caller's own
+/// account does changes that: the service has to be the installed Windows service, or be
+/// started from an administrator terminal. The technical cause is in the service's log.
+/// </summary>
+public sealed class ServiceNotElevatedException : ServiceErrorException
+{
+    public ServiceNotElevatedException(string method, string message)
+        : base(method, ErrorCode.ServiceNotElevated, message) { }
 }
 
 /// <summary>The connection to the service ended or the service sent something unreadable.</summary>

@@ -74,6 +74,14 @@ public static class Format
         return sb.ToString();
     }
 
+    /// <summary>A limiter reason as shown to people.</summary>
+    public static string Limiter(LimiterReason reason) => reason switch
+    {
+        LimiterReason.VoltageReliability => "Voltage reliability limit (full boost)",
+        LimiterReason.BoardLimit => "Board limit",
+        _ => Words(reason.ToString()),
+    };
+
     public static string Modification(ExternalModification m)
     {
         var kind = m.Kind switch

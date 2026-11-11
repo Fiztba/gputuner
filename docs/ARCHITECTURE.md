@@ -90,6 +90,17 @@ other account can write to, and `settings.json` is a plain file with such an own
 most 64 KiB. Anything else is refused and left untouched: settings then start empty, the
 reason is logged, and `set_adapter_rating` fails instead of storing the rating elsewhere.
 
+Only a process running as SYSTEM or elevated can create or write that folder. When a save
+fails for want of those rights (Windows refuses to create the protected folder, or denies
+the write) and the service's own token is neither, the service answers
+`service_not_elevated` ("the service is not running with administrator rights, so machine
+settings cannot be stored") and keeps the technical cause in its own log. The CLI and the
+window then say that the service must run with administrator rights: the installed Windows
+service, or `gputuner-service --console` started from an administrator terminal.
+
+A folder that already exists and is not trusted is a different failure: elevation does not
+cure it, so the answer says that an administrator has to remove or repair that folder.
+
 ## Capability model
 
 Nothing in the UI or CLI assumes a feature exists. Each GPU reports a list of
@@ -157,6 +168,9 @@ System-level additions (battery and adapter telemetry), also read-only toward ha
 - `get_settings` returns the machine settings; `set_adapter_rating` stores or clears the
   adapter rating (`rating_mw`, `null` to clear). It changes only the service's own
   settings file. Accepted range 20 W to 1000 W: input sanity bounds, not hardware values.
+  Error codes of its own: `invalid_params` (out of range), `access_denied` (the client lacks
+  `configure`), `service_not_elevated` (the service itself lacks administrator rights; see
+  Data locations).
 
 Access levels. The service decides from the client's token and never trusts the client:
 
@@ -197,8 +211,9 @@ and that is not the case, and `null` when either is unknown. System samples have
 own 30-minute ring buffer.
 
 Limiter reasons are decoded into a vendor-neutral set (`none`, `power`, `thermal`,
-`thermal_hardware`, `power_brake`, `voltage_reliability`, `locked_clocks`, `sync`,
-`display_clock`, `idle`, `other`) plus the raw vendor mask.
+`thermal_hardware`, `power_brake`, `voltage_reliability`, `board_limit`, `locked_clocks`,
+`sync`, `display_clock`, `idle`, `other`) plus the raw vendor mask. A vendor bit with no
+known meaning becomes `other`.
 
 ## Safety warning (window)
 

@@ -174,3 +174,70 @@ fn a_handle_that_is_not_a_connected_pipe_identifies_nobody() {
     }
     assert!(service_user_sid().is_some_and(|sid| sid.starts_with("S-1-")));
 }
+
+#[test]
+fn a_save_blocked_by_the_services_own_rights_is_told_apart() {
+    use gt_engine::settings_store::SettingsStoreError as E;
+    use gt_platform::secure_dir::SecureDirError;
+    use std::io::{Error, ErrorKind};
+    const USER: &str = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+    let path = || std::path::PathBuf::from(r"C:\ProgramData\GPUTuner2");
+    // What an unelevated service gets from Windows: ERROR_INVALID_OWNER.
+    let not_created = || E::NotCreated {
+        path: path(),
+        source: SecureDirError::Api { call: "CreateDirectoryW", code: 0x8007_051b },
+    };
+    let untrusted =
+        || E::Untrusted { path: path(), source: SecureDirError::Owner { sid: USER.into() } };
+    let denied = || E::Io { path: path(), source: Error::from(ErrorKind::PermissionDenied) };
+    let plain_user = facts(USER, false, false);
+    let unelevated_admin = facts(USER, true, false);
+    let elevated = facts(USER, true, true);
+    let system = facts(token::LOCAL_SYSTEM_SID, true, true);
+    assert!(!has_administrator_rights(&plain_user) && !has_administrator_rights(&unelevated_admin));
+    assert!(has_administrator_rights(&elevated) && has_administrator_rights(&system));
+    // SYSTEM counts whatever its elevation flag says.
+    assert!(has_administrator_rights(&TokenFacts { is_elevated: false, ..system.clone() }));
+
+    // An existing folder that is not trusted is not cured by elevation, and neither is a
+    // creation that failed for a reason other than rights (here: path not found).
+    let not_created_other_cause = E::NotCreated {
+        path: path(),
+        source: SecureDirError::Api { call: "CreateDirectoryW", code: 0x8007_0003 },
+    };
+    for error in [untrusted(), not_created_other_cause] {
+        for service in [&plain_user, &unelevated_admin, &elevated, &system] {
+            assert_eq!(save_blocked_by_rights(&error, Some(service)), None, "{error}");
+        }
+    }
+    assert!(untrusted().to_string().contains("An administrator has to remove or repair it"));
+
+    for error in [not_created(), denied()] {
+        for service in [&plain_user, &unelevated_admin] {
+            assert_eq!(
+                save_blocked_by_rights(&error, Some(service)),
+                Some(ServiceNotElevated),
+                "{error}"
+            );
+        }
+        // With administrator rights the cause is something else.
+        for service in [&elevated, &system] {
+            assert_eq!(save_blocked_by_rights(&error, Some(service)), None, "{error}");
+        }
+        // The service's own token could not be read: nothing is assumed.
+        assert_eq!(save_blocked_by_rights(&error, None), None, "{error}");
+    }
+    // Failures that administrator rights would not cure stay what they are.
+    for error in [
+        E::Io { path: path(), source: Error::from(ErrorKind::NotFound) },
+        E::Corrupt { path: path(), reason: "not JSON".into() },
+        E::LegacyDirectory { path: path() },
+    ] {
+        assert_eq!(save_blocked_by_rights(&error, Some(&plain_user)), None, "{error}");
+    }
+    assert_eq!(
+        ServiceNotElevated.to_string(),
+        "the service is not running with administrator rights, so machine settings cannot be stored"
+    );
+    assert!(service_token_facts().is_some());
+}

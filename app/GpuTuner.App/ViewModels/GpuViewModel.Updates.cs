@@ -84,7 +84,7 @@ public sealed partial class GpuViewModel
         {
             Limiters.Value = s.Limiter.Reasons is not { Count: > 0 } reasons
                 ? "No reasons reported"
-                : string.Join(", ", reasons.Select(r => Format.Words(r.ToString())));
+                : string.Join(", ", reasons.Select(Format.Limiter));
             Limiters.Detail = s.Limiter.RawMask is null
                 ? string.Empty
                 : "raw mask 0x" + s.Limiter.RawMask.Value.ToString("X", System.Globalization.CultureInfo.InvariantCulture);

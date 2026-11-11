@@ -46,7 +46,9 @@ pub enum SettingsStoreError {
     Io { path: PathBuf, source: std::io::Error },
     #[error("{path} is not a usable settings file ({reason}); it is treated as empty")]
     Corrupt { path: PathBuf, reason: String },
-    #[error("{path} is not trusted and is not used: it {source}")]
+    #[error(
+        "{path} is not trusted and is not used: it {source}. An administrator has to remove or repair it"
+    )]
     Untrusted { path: PathBuf, source: SecureDirError },
     #[error("{path} could not be created as a protected directory: {source}")]
     NotCreated { path: PathBuf, source: SecureDirError },

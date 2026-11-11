@@ -53,6 +53,9 @@ pub enum ErrorCode {
     Timeout,
     /// The reply would not fit in one frame.
     TooLarge,
+    /// The service itself is not running with administrator rights, so it
+    /// cannot store machine settings.
+    ServiceNotElevated,
     /// Anything else; the message says more.
     Internal,
 }
@@ -241,6 +244,11 @@ mod tests {
         assert_eq!(s(ErrorCode::UnsupportedProtocol), "\"unsupported_protocol\"");
         assert_eq!(s(ErrorCode::AccessDenied), "\"access_denied\"");
         assert_eq!(s(ErrorCode::TooLarge), "\"too_large\"");
+        assert_eq!(s(ErrorCode::ServiceNotElevated), "\"service_not_elevated\"");
+        assert_eq!(
+            serde_json::from_str::<ErrorCode>("\"service_not_elevated\"").unwrap(),
+            ErrorCode::ServiceNotElevated
+        );
         assert_eq!(ErrorCode::from(&GpuError::DeviceNotFound), ErrorCode::NotFound);
         assert_eq!(
             ErrorCode::from(&GpuError::Timeout { what: "x".into() }),
