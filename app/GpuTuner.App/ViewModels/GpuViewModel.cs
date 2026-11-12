@@ -10,7 +10,6 @@ public sealed partial class GpuViewModel : ObservableObject
     private bool _isStale;
     private string _baselineSummary = "Baseline: not loaded yet.";
     private IReadOnlyList<string> _modifications = [];
-    private string _gpuTempLimit = Format.NotAvailable;
     private string _sampleNote = "Waiting for the first sample.";
 
     public GpuViewModel(SystemGpu gpu)
@@ -131,7 +130,11 @@ public sealed partial class GpuViewModel : ObservableObject
     /// <summary>Power draw in the latest sample; null when the GPU reports none.</summary>
     public long? PowerMw { get; private set; }
 
-    public string GpuTempLimit { get => _gpuTempLimit; private set => Set(ref _gpuTempLimit, value); }
+    /// <summary>
+    /// Temperature limit in the latest sample; null when the GPU reports none. The Tuning card
+    /// watches it, and shows it where the service gives no value for the control itself.
+    /// </summary>
+    public long? TempLimitMc { get; private set; }
 
     public string SampleNote { get => _sampleNote; private set => Set(ref _sampleNote, value); }
 

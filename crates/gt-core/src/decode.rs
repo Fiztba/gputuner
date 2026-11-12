@@ -40,6 +40,21 @@ pub fn q8_8_to_mc(raw: i32) -> i32 {
     i32::try_from(rounded).unwrap_or(if rounded < 0 { i32::MIN } else { i32::MAX })
 }
 
+/// Converts milli-degrees C to the signed Q8.8 fixed-point value that
+/// [`q8_8_to_mc`] reads back as exactly `mc`, or `None` when there is none.
+///
+/// It is the inverse of [`q8_8_to_mc`]: every whole degree has a Q8.8 form,
+/// and so has every value that function can return (so a limit that was read
+/// can always be written back unchanged). A value in between, such as
+/// 80.001 C, has no form that reads back the same and is refused rather than
+/// rounded: what is written must be what is read back.
+pub fn mc_to_q8_8(mc: i32) -> Option<i32> {
+    let scaled = i64::from(mc) * 256;
+    let nearest = if scaled >= 0 { scaled + 500 } else { scaled - 500 } / 1000;
+    let raw = i32::try_from(nearest).ok()?;
+    (q8_8_to_mc(raw) == mc).then_some(raw)
+}
+
 /// Iterator over the indices of the set bits of a mask, lowest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetBits {
@@ -108,6 +123,37 @@ mod tests {
         assert_eq!(q8_8_to_mc(-1), -4);
         assert_eq!(q8_8_to_mc(i32::MAX), i32::MAX);
         assert_eq!(q8_8_to_mc(i32::MIN), i32::MIN);
+    }
+
+    #[test]
+    fn mc_to_q8_8_is_the_exact_inverse_of_q8_8_to_mc() {
+        // Whole degrees, the only values the app offers for a limit.
+        for degrees in -60..=200 {
+            let raw = mc_to_q8_8(degrees * 1000).expect("every whole degree has a Q8.8 form");
+            assert_eq!(raw, degrees * 256);
+            assert_eq!(q8_8_to_mc(raw), degrees * 1000);
+        }
+        assert_eq!(mc_to_q8_8(87_000), Some(0x5700));
+        assert_eq!(mc_to_q8_8(75_500), Some(0x4B80));
+        assert_eq!(mc_to_q8_8(-500), Some(-128));
+        assert_eq!(mc_to_q8_8(0), Some(0));
+        // Whatever the driver can hold reads as a value that writes back to
+        // the same raw word, fractions included.
+        for raw in -70_000..=70_000 {
+            assert_eq!(mc_to_q8_8(q8_8_to_mc(raw)), Some(raw), "raw {raw}");
+        }
+        // A value no raw word reads back as is refused, never rounded.
+        assert_eq!(q8_8_to_mc(22_349), 87_301);
+        assert_eq!(mc_to_q8_8(87_301), Some(22_349));
+        for no_exact_form in [87_300, 87_302, 80_001, 79_999, 1, -1, 1_000_001] {
+            assert_eq!(mc_to_q8_8(no_exact_form), None, "{no_exact_form}");
+        }
+        // The ends of the range do not overflow, and an answer is still exact.
+        for extreme in [i32::MAX, i32::MAX - 1, i32::MIN, i32::MIN + 1] {
+            if let Some(raw) = mc_to_q8_8(extreme) {
+                assert_eq!(q8_8_to_mc(raw), extreme);
+            }
+        }
     }
 
     #[test]

@@ -99,6 +99,9 @@ fn rom_override_evidence_is_names_and_count_only() {
 fn errors_map_to_core_errors() {
     assert_eq!(GpuError::from(NvmlError::GpuLost), GpuError::DeviceNotFound);
     assert_eq!(GpuError::from(NvapiError::Other(-9)), GpuError::vendor_call("NVAPI", -9));
+    // A temperature that cannot be encoded is the caller's mistake.
+    let unencodable = GpuError::from(NvapiError::UnencodableTemperature(80_001));
+    assert!(matches!(&unencodable, GpuError::InvalidArgument { what } if what.contains("80001")));
     let r: Result<u32, GpuError> = via(&Err::<u8, _>(GpuError::DeviceNotFound), |_| Ok::<u32, NvmlError>(1));
     assert_eq!(r, Err(GpuError::DeviceNotFound));
     assert!(plausible::<u32>(Ok(None), "x").is_err());

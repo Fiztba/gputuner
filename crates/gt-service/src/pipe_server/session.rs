@@ -1,4 +1,5 @@
-//! One connected client: who it is, its requests and its telemetry stream.
+//! One connected client: who it is, its requests and its event stream
+//! (telemetry, and changes of a GPU's tuning state).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,9 +12,9 @@ use gt_engine::Engine;
 use gt_ipc::{ErrorCode, FrameError, Method, Request, Response, ServerMessage};
 use serde_json::Value;
 
-use super::history::event_for;
+use super::history::message_for;
 use super::pipe::Pipe;
-use super::{Context, POLL_MS};
+use super::{tuning, Context, POLL_MS};
 use crate::access::{self, Caller, Identification};
 use crate::exit::ServiceExit;
 use crate::log::Throttle;
@@ -32,29 +33,43 @@ pub fn live_identify() -> Arc<Identify> {
     })
 }
 
+/// Who a connected client is, as far as it could be found out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Client {
+    /// What the access decision uses; `None` when the token was withheld or
+    /// could not be read: read access only.
+    pub caller: Option<Caller>,
+    /// The string SID of the client's account, for the log; `None` when it
+    /// is not known. A token offered below the impersonation level names an
+    /// account without proving it, so no account is taken from it.
+    pub user_sid: Option<String>,
+}
+
 /// Works out who the client is, on the thread that serves this client only.
 /// `Err` means the thread is still acting as the client: it must do nothing
 /// more for anybody, and the process has to end.
-pub fn identify_client(pipe: &Pipe, identify: &Identify) -> Result<Option<Caller>, String> {
+pub fn identify_client(pipe: &Pipe, identify: &Identify) -> Result<Client, String> {
     // A client can connect as often as it likes with a token that cannot be
     // read: that must not fill the log.
     static UNREADABLE: Throttle = Throttle::new();
     match identify(pipe) {
-        Identification::Known(caller) => Ok(Some(caller)),
+        Identification::Known { caller, user_sid } => {
+            Ok(Client { caller: Some(caller), user_sid: Some(user_sid) })
+        }
         // The client chose to be served at the lowest level; nothing to log.
-        Identification::Withheld => Ok(None),
+        Identification::Withheld => Ok(Client::default()),
         // Fail closed: the client is served, at the lowest level.
         Identification::Unknown(why) => {
             UNREADABLE.line(|| {
                 format!("a client's token could not be read ({why}); it gets read access only")
             });
-            Ok(None)
+            Ok(Client::default())
         }
         Identification::Unsafe(error) => Err(error.to_string()),
     }
 }
 
-/// A running telemetry stream for one client.
+/// A running event stream for one client.
 struct Subscription {
     cancel: Arc<AtomicBool>,
     thread: JoinHandle<()>,
@@ -72,9 +87,9 @@ pub struct Session {
     pub(super) pipe: Arc<Pipe>,
     pub(super) ctx: Arc<Context>,
     /// Who the client is, read from its token and never taken from what a
-    /// request says. `None` until [`Session::identify`] has run, and after
+    /// request says. Nobody until [`Session::identify`] has run, and after
     /// it when the token could not be read: read access only either way.
-    caller: Option<Caller>,
+    client: Client,
     /// Whether [`Session::identify`] has run.
     identified: bool,
     subscription: Option<Subscription>,
@@ -106,7 +121,13 @@ pub fn request_id(text: &str) -> u64 {
 impl Session {
     /// A session for the client connected to `pipe`.
     pub fn new(pipe: Arc<Pipe>, ctx: Arc<Context>) -> Self {
-        Self { pipe, ctx, caller: None, identified: false, subscription: None }
+        Self { pipe, ctx, client: Client::default(), identified: false, subscription: None }
+    }
+
+    /// The client as the log names it: its account's SID, or that the
+    /// account is not known.
+    pub(super) fn who(&self) -> &str {
+        self.client.user_sid.as_deref().unwrap_or("a client whose account is not known")
     }
 
     /// Reads who the client is, once per connection; `false` means the
@@ -125,8 +146,8 @@ impl Session {
     /// code 6.
     fn identify(&mut self) -> bool {
         match identify_client(&self.pipe, &*self.ctx.identify) {
-            Ok(caller) => {
-                self.caller = caller;
+            Ok(client) => {
+                self.client = client;
                 self.identified = true;
                 true
             }
@@ -216,7 +237,12 @@ impl Session {
         };
         // Decided before the params are even looked at. A refusal is an
         // ordinary response: the connection stays up for what is allowed.
-        if let Err(refusal) = access::decide(self.caller, method.access()) {
+        if let Err(refusal) = access::decide(self.client.caller, method.access()) {
+            // An attempt to change hardware leaves a trace, also when it is
+            // refused. Any client can make one, so the trace is sparing.
+            if matches!(method, Method::Apply | Method::Revert) {
+                tuning::note_refused(self.who(), method, &request.params, &refusal);
+            }
             return Response::error(id, ErrorCode::AccessDenied, refusal.to_string());
         }
         // A panic while answering must cost this request only.
@@ -228,8 +254,8 @@ impl Session {
         }
     }
 
-    /// Ends this client's telemetry stream, if it has one. Returns whether
-    /// it had one.
+    /// Ends this client's event stream, if it has one. Returns whether it
+    /// had one.
     pub(super) fn end_stream(&mut self) -> bool {
         let Some(subscription) = self.subscription.take() else { return false };
         subscription.end();
@@ -237,10 +263,11 @@ impl Session {
         true
     }
 
-    /// Starts (or replaces) this client's telemetry stream from `engine`.
-    /// `filter` limits the GPU events to the listed GPUs; `None` means all
-    /// of them. The system event of every sampling pass is sent whatever
-    /// the filter.
+    /// Starts (or replaces) this client's event stream from `engine`: the
+    /// samples, and every change of a GPU's tuning state as a `tuning`
+    /// event. `filter` limits the GPU events (samples and tuning changes)
+    /// to the listed GPUs; `None` means all of them. The system event of
+    /// every sampling pass is sent whatever the filter.
     pub(super) fn start_stream(
         &mut self,
         engine: &Engine,
@@ -248,7 +275,7 @@ impl Session {
     ) -> Result<(), Failure> {
         self.end_stream();
         let cancel = Arc::new(AtomicBool::new(false));
-        let samples = engine.subscribe();
+        let events = engine.subscribe_events();
         let pipe = Arc::clone(&self.pipe);
         let cancelled = Arc::clone(&cancel);
         let poll = Duration::from_millis(u64::from(POLL_MS));
@@ -257,14 +284,16 @@ impl Session {
                 break;
             }
             // The engine's queue for this subscriber is bounded: a client
-            // that reads too slowly misses samples, GPU and system alike.
-            let sample = match samples.recv_timeout(poll) {
-                Ok(sample) => sample,
+            // that reads too slowly misses events, samples and tuning
+            // changes alike, and asks for the tuning state to catch up.
+            let published = match events.recv_timeout(poll) {
+                Ok(published) => published,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            // Per-GPU `telemetry` events, then the pass's `system_telemetry`.
-            let Some(event) = event_for(sample, filter.as_deref()) else { continue };
+            // Per-GPU `telemetry` events, then the pass's `system_telemetry`;
+            // a `tuning` event wherever the change happened between them.
+            let Some(event) = message_for(published, filter.as_deref()) else { continue };
             // A write the client does not take within the deadline, or one
             // still pending when the stream is cancelled, drops the client;
             // its session thread notices through `Pipe::gone`.

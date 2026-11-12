@@ -16,7 +16,9 @@ public sealed record ConnectResult(ServiceClient? Client, string? Reason)
 /// <summary>
 /// Pipe client for the GPUTuner service. It never touches hardware itself: it exposes the
 /// query methods, plus <see cref="SetAdapterRatingAsync"/>, which changes only the service's own
-/// settings file.
+/// settings file, and <see cref="ApplyAsync"/> and <see cref="RevertAsync"/>, which ask the
+/// service to change a hardware value. The service validates, journals, writes and reads back;
+/// this client only carries the request and the answer.
 /// </summary>
 public sealed class ServiceClient : IAsyncDisposable
 {
@@ -46,6 +48,12 @@ public sealed class ServiceClient : IAsyncDisposable
 
     /// <summary>Raised on a thread-pool thread for every "system_telemetry" event.</summary>
     public event EventHandler<SystemTelemetryEvent>? SystemTelemetryReceived;
+
+    /// <summary>
+    /// Raised on a thread-pool thread for every "tuning" event: what is applied on one GPU has
+    /// changed, through this client or any other. Sent only after <see cref="SubscribeAsync"/>.
+    /// </summary>
+    public event EventHandler<TuningEvent>? TuningChanged;
 
     /// <summary>Raised once when the connection ends for any reason other than disposal.</summary>
     public event EventHandler<Exception>? Disconnected;
@@ -186,6 +194,43 @@ public sealed class ServiceClient : IAsyncDisposable
         CallAsync<SetAdapterRatingParams, SetAdapterRatingResult>(
             Methods.SetAdapterRating, new SetAdapterRatingParams(ratingMw), ct);
 
+    /// <summary>
+    /// The controls of one GPU: state, range as read from the machine now, current value and
+    /// the value this app applied. Only reads. Like the three methods below it throws
+    /// <see cref="OlderServiceException"/> when the installed service is older than this client
+    /// and does not know the method; the connection stays usable.
+    /// </summary>
+    public Task<GetControlsResult> GetControlsAsync(string gpu, CancellationToken ct = default) =>
+        CallAsync<GetControlsParams, GetControlsResult>(
+            Methods.GetControls, new GetControlsParams(gpu), ct);
+
+    /// <summary>What this app has applied on one GPU, and the last incident. Only reads.</summary>
+    public Task<GetTuningStateResult> GetTuningStateAsync(string gpu, CancellationToken ct = default) =>
+        CallAsync<GetTuningStateParams, GetTuningStateResult>(
+            Methods.GetTuningState, new GetTuningStateParams(gpu), ct);
+
+    /// <summary>
+    /// Asks the service to apply <paramref name="values"/> on one GPU. The service validates
+    /// them against the ranges it reads now, writes its journal, writes the hardware and reads
+    /// it back. Throws <see cref="NotPermittedException"/> when this Windows user may not tune,
+    /// and <see cref="ServiceErrorException"/> with <c>out_of_range</c>, <c>not_available</c>,
+    /// <c>readback_mismatch</c> or <c>gpu_mismatch</c> when the service refuses or the write
+    /// does not hold; in each of those cases nothing stays applied by this call.
+    /// </summary>
+    public Task<ApplyResult> ApplyAsync(string gpu, TuningValues values, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        return CallAsync<ApplyParams, ApplyResult>(Methods.Apply, new ApplyParams(gpu, values), ct);
+    }
+
+    /// <summary>
+    /// Asks the service to put back what was there before this app's first change on one GPU.
+    /// With nothing applied it succeeds and restores nothing. Throws as
+    /// <see cref="ApplyAsync"/> does.
+    /// </summary>
+    public Task<RevertResult> RevertAsync(string gpu, CancellationToken ct = default) =>
+        CallAsync<RevertParams, RevertResult>(Methods.Revert, new RevertParams(gpu), ct);
+
     /// <summary>Sends one request and waits for the response carrying the same id.</summary>
     public async Task<TResult> CallAsync<TParams, TResult>(
         string method, TParams parameters, CancellationToken ct = default)
@@ -316,6 +361,15 @@ public sealed class ServiceClient : IAsyncDisposable
                                 SystemTelemetryReceived?.Invoke(this, systemData);
                             }
 
+                            break;
+                        case Protocol.TuningEvent:
+                            // A state without a GPU cannot be routed: counted as unreadable.
+                            if (payload.Deserialize<TuningEvent>(JsonOptions.Wire) is not { State.Gpu: not null } tuning)
+                            {
+                                throw new JsonException("The tuning event names no GPU state.");
+                            }
+
+                            TuningChanged?.Invoke(this, tuning);
                             break;
                     }
                 }

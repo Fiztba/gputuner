@@ -1,7 +1,8 @@
-//! Fitting history results into one frame, and turning samples into events.
+//! Fitting history results into one frame, and turning what the engine
+//! publishes (samples, and changes of a GPU's tuning state) into events.
 
-use gt_core::BatteryAssistStats;
-use gt_engine::SampleEvent;
+use gt_core::{BatteryAssistStats, TuningState};
+use gt_engine::{EngineEvent, SampleEvent};
 use gt_ipc::methods as m;
 use gt_ipc::Event;
 
@@ -93,4 +94,26 @@ pub fn event_for(sample: SampleEvent, filter: Option<&[gt_core::GpuId]>) -> Opti
         ),
     };
     Some(Event::new(name, data.ok()?))
+}
+
+/// The `tuning` event a subscriber is sent when the tuning state of a GPU
+/// has changed (see `schemas/tuning.event.json`), or `None` when it is the
+/// state of a GPU the client did not ask for: like the GPU's samples, it is
+/// an event of that GPU, and `filter` narrows it the same way.
+pub fn tuning_event(state: TuningState, filter: Option<&[gt_core::GpuId]>) -> Option<Event> {
+    if filter.is_some_and(|wanted| !wanted.contains(&state.gpu)) {
+        return None;
+    }
+    let data = serde_json::to_value(m::TuningEvent { state }).ok()?;
+    Some(Event::new(gt_ipc::TUNING_EVENT, data))
+}
+
+/// The event a subscriber is sent for something the engine published, in
+/// the order the engine published it; `None` when the client did not ask
+/// for it.
+pub fn message_for(event: EngineEvent, filter: Option<&[gt_core::GpuId]>) -> Option<Event> {
+    match event {
+        EngineEvent::Sample(sample) => event_for(sample, filter),
+        EngineEvent::Tuning { state } => tuning_event(state, filter),
+    }
 }

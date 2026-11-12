@@ -1,13 +1,15 @@
 //! The contract every GPU backend implements.
 //!
-//! A backend never fails a whole call because one reading failed. Each call
+//! A backend never fails a whole read because one reading failed. Each read
 //! returns a [`Partial`]: whatever could be read, plus one [`ItemError`] per
-//! piece that could not.
+//! piece that could not. The one call that changes hardware,
+//! [`GpuBackend::write_control`], succeeds or fails as a whole.
 
 use serde::{Deserialize, Serialize};
 
 use crate::baseline::ExternalModification;
 use crate::capability::CapabilitySet;
+use crate::control::{ControlReading, TuningValues};
 use crate::curve::VfCurve;
 use crate::error::GpuError;
 use crate::identity::{GpuId, GpuVendor};
@@ -137,11 +139,13 @@ impl BackendHealth {
     }
 }
 
-/// Read-only access to the GPUs of one vendor.
+/// Access to the GPUs of one vendor.
 ///
-/// Every method returns partial data instead of failing wholesale: a piece
-/// that cannot be read is left empty and explained in [`Partial::errors`].
-/// Implementations must not panic and must not write to the hardware.
+/// Every reading method returns partial data instead of failing wholesale: a
+/// piece that cannot be read is left empty and explained in
+/// [`Partial::errors`]. Implementations must not panic. Only
+/// [`GpuBackend::write_control`] may write to the hardware; every other
+/// method only reads.
 /// The trait is object-safe so the engine can hold `Box<dyn GpuBackend>`.
 pub trait GpuBackend: Send + Sync {
     /// Describes the backend and whether it is usable.
@@ -180,6 +184,30 @@ pub trait GpuBackend: Send + Sync {
     /// to load or start, so that discovery can be repeated later.
     fn health(&self) -> BackendHealth {
         BackendHealth::Ready
+    }
+
+    /// Reads the controls of `gpu` as they are now: range, default and
+    /// current value of each. Read-only. A control that could not be read
+    /// is explained in the errors under its wire name (for example
+    /// `gpu_temp_limit`). The default is an empty list: a backend with no
+    /// controls.
+    fn read_controls(&self, gpu: &GpuId) -> Partial<Vec<ControlReading>> {
+        let _ = gpu;
+        Partial::complete(Vec::new())
+    }
+
+    /// Writes every control `values` names to the hardware, in the fixed
+    /// order of [`crate::control::ControlId::ALL`], and stops at the first
+    /// that fails. The only method that changes hardware.
+    ///
+    /// It checks nothing beyond what encoding the value needs: the caller
+    /// (the engine's apply) validates the values against ranges read just
+    /// before, writes its journal first and reads the controls back
+    /// afterwards. Nothing else may call it. The default refuses: a backend
+    /// with no write path.
+    fn write_control(&self, gpu: &GpuId, values: &TuningValues) -> Result<(), GpuError> {
+        let _ = (gpu, values);
+        Err(GpuError::not_supported("writing controls"))
     }
 }
 
@@ -231,6 +259,17 @@ mod tests {
         assert!(b.read_curve(&id).value.is_none());
         assert!(b.read_power_policies(&id).is_complete());
         assert!(!b.sample(&id, 5).is_complete());
+    }
+
+    #[test]
+    fn a_backend_has_no_controls_and_no_write_path_unless_it_says_so() {
+        let b: Box<dyn GpuBackend> = Box::new(Missing);
+        let id = GpuId::new("gpu0");
+        let controls = b.read_controls(&id);
+        assert!(controls.is_complete() && controls.value.is_empty());
+        let values = TuningValues { gpu_temp_limit_mc: Some(80_000) };
+        assert_eq!(b.write_control(&id, &values), Err(GpuError::not_supported("writing controls")));
+        assert!(b.write_control(&id, &TuningValues::default()).is_err());
     }
 
     #[test]

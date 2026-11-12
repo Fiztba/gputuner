@@ -1,6 +1,7 @@
 //! Helpers shared by the unit tests: engines that touch no hardware, a fake
-//! backend (which can be made to hang), private pipe names and temporary
-//! folders.
+//! backend (which can be made to hang), engines over the engine crate's fake
+//! temperature limit (which lives in memory), private pipe names and
+//! temporary folders.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -13,11 +14,15 @@ use gt_core::identity::DriverInfo;
 use gt_core::{
     BackendDescription, CapabilitySet, ExternalModification, GpuBackend, GpuError, GpuId,
     GpuIdentity, GpuLimits, GpuVendor, Partial, PowerPolicyEntry, SystemSample, TelemetrySample,
-    VfCurve,
+    TuningValues, VfCurve,
 };
 use gt_engine::discovery::{DiscoveredGpu, Discovery, Guarded};
 use gt_engine::settings_store::Trust;
-use gt_engine::{Engine, SamplerConfig, SystemSource};
+use gt_engine::testing::{identity, Fake as LimitFake, FakeLimit};
+use gt_engine::{BaselineStore, Engine, JournalFinding, SamplerConfig, SystemSource};
+
+use crate::access::{Caller, Identification};
+use crate::pipe_server::{live_identify, Identify, Pipe};
 
 /// A laptop on mains power whose battery is discharging anyway.
 pub struct OnAcDischarging;
@@ -204,6 +209,12 @@ pub fn engine_with_system(
     gpus: Vec<DiscoveredGpu>,
     system_source: Arc<dyn SystemSource>,
 ) -> Engine {
+    let config = SamplerConfig::new(250);
+    Engine::from_parts_with_system(discovery_of(gpus), Vec::new(), config, system_source).unwrap()
+}
+
+/// A discovery that found `gpus` and met no problem.
+fn discovery_of(gpus: Vec<DiscoveredGpu>) -> Discovery {
     let cpu = gt_core::CpuInfo {
         vendor: None,
         name: None,
@@ -216,9 +227,55 @@ pub fn engine_with_system(
         power_source: gt_core::PowerSource::Unknown,
         gpus: gpus.iter().map(|gpu| gpu.identity.clone()).collect(),
     };
-    let discovery = Discovery { system, gpus, errors: Vec::new() };
-    let config = SamplerConfig::new(250);
-    Engine::from_parts_with_system(discovery, Vec::new(), config, system_source).unwrap()
+    Discovery { system, gpus, errors: Vec::new() }
+}
+
+/// A GPU on the engine crate's fake backend whose one control, the GPU
+/// temperature limit, is `limit`. The limit lives in memory: reading and
+/// writing it touches no hardware. The GPU has PCI ids and a driver branch,
+/// so a first write that reads back is reported as confirmed.
+pub fn limit_gpu(id: &str, limit: &FakeLimit) -> DiscoveredGpu {
+    let backend = LimitFake { name: "fake", limit: Some(limit.clone()), ..LimitFake::default() };
+    DiscoveredGpu {
+        identity: identity(id, 0x10de, "1.0"),
+        backend: Guarded::new(Box::new(backend)),
+        fallback_reason: None,
+        identity_errors: Vec::new(),
+    }
+}
+
+/// An engine started the way the service starts one, over `gpus`, that
+/// keeps its baselines, settings and tuning journal in `dir`, judged by
+/// [`test_trust`]. Only such an engine can apply anything: it has a folder
+/// for the journal that is written first.
+pub fn engine_in(dir: &Path, gpus: Vec<DiscoveredGpu>) -> Engine {
+    engine_in_judged_by(dir, test_trust(), gpus)
+}
+
+/// As [`engine_in`], with the folder judged by `trust`: with the machine
+/// rule, what the service itself meets in a folder of that name.
+pub fn engine_in_judged_by(dir: &Path, trust: Trust, gpus: Vec<DiscoveredGpu>) -> Engine {
+    let store = BaselineStore::Dir { dir: dir.to_path_buf(), trust };
+    let (journal, config) = (JournalFinding::default(), SamplerConfig::new(250));
+    Engine::start_with(discovery_of(gpus), store, journal, config, Arc::new(OnAcDischarging))
+        .unwrap()
+}
+
+/// An engine in `dir` over one GPU, `id`, with the temperature limit
+/// `limit` as its one control.
+pub fn tuning_engine(dir: &Path, id: &str, limit: &FakeLimit) -> Engine {
+    engine_in(dir, vec![limit_gpu(id, limit)])
+}
+
+/// A GPU id of its own for one test, so that the test finds its own lines
+/// in the log the tests share.
+pub fn unique_gpu(tag: &str) -> String {
+    format!("{tag}-{}", gt_platform::secure_dir::random_suffix())
+}
+
+/// A set of values that names the GPU temperature limit only.
+pub fn limit_mc(mc: i32) -> TuningValues {
+    TuningValues { gpu_temp_limit_mc: Some(mc) }
 }
 
 /// An engine with no GPUs. Its discovery counts as degraded: no GPU was
@@ -277,4 +334,58 @@ pub fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// A client whose token reads as `caller`, with the string SID `user_sid`:
+/// one this machine cannot produce for a test (another account).
+fn client_of_account(caller: Caller, user_sid: &str) -> Arc<Identify> {
+    let user_sid = user_sid.to_owned();
+    Arc::new(move |_: &Pipe| Identification::Known { caller, user_sid: user_sid.clone() })
+}
+
+/// A client of some other account that holds nothing but `read`: a standard
+/// user, with the string SID `user_sid`.
+pub fn standard_user(user_sid: &str) -> Arc<Identify> {
+    let caller = Caller {
+        is_system: false,
+        is_service_user: false,
+        in_administrators_group: false,
+        administrators_enabled: false,
+        is_elevated: false,
+    };
+    client_of_account(caller, user_sid)
+}
+
+/// A client of some other account that is a member of the Administrators
+/// group and has not elevated, with the string SID `user_sid`: it holds
+/// `tune` and not `override`.
+pub fn administrator(user_sid: &str) -> Arc<Identify> {
+    let caller = Caller {
+        is_system: false,
+        is_service_user: false,
+        in_administrators_group: true,
+        administrators_enabled: false,
+        is_elevated: false,
+    };
+    client_of_account(caller, user_sid)
+}
+
+/// The live identification with everything but "same account as the service"
+/// taken away, so that a test passes for that reason alone on any machine,
+/// whether or not the account running the tests is an administrator.
+pub fn same_user_only() -> Arc<Identify> {
+    let live = live_identify();
+    Arc::new(move |pipe: &Pipe| match live(pipe) {
+        Identification::Known { caller, user_sid } => Identification::Known {
+            caller: Caller {
+                is_system: false,
+                in_administrators_group: false,
+                administrators_enabled: false,
+                is_elevated: false,
+                ..caller
+            },
+            user_sid,
+        },
+        other => other,
+    })
 }

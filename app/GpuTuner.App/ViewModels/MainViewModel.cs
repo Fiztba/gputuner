@@ -6,9 +6,11 @@ namespace GpuTuner.App.ViewModels;
 
 /// <summary>
 /// Owns the pipe connection. Everything here only reads (hello, get_system, get_baseline,
-/// get_telemetry, get_settings, get_system_history, subscribe, get_report). The one call that
-/// stores anything is set_adapter_rating, made by <see cref="PowerCard"/>; it changes only the
-/// service's own settings file.
+/// get_telemetry, get_settings, get_system_history, subscribe, get_controls, get_tuning_state,
+/// get_report). Two cards make the calls that change something: <see cref="PowerCard"/> stores
+/// the adapter rating (set_adapter_rating, the service's own settings file only), and
+/// <see cref="TuningCard"/> asks the service to apply or put back a hardware value (apply,
+/// revert). The window itself never touches hardware.
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
@@ -132,12 +134,17 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Battery, battery assist and the adapter rating. Detects and reports only.</summary>
     public PowerViewModel PowerCard { get; } = new();
 
+    /// <summary>The temperature limit of the selected GPU: a slider, Apply and Put back.</summary>
+    public TuningViewModel TuningCard { get; } = new();
+
     public GpuViewModel? SelectedGpu
     {
         get => _selectedGpu;
         set
         {
-            if (Set(ref _selectedGpu, value)) PowerCard.SetGpuPower(value?.PowerMw);
+            if (!Set(ref _selectedGpu, value)) return;
+            PowerCard.SetGpuPower(value?.PowerMw);
+            TuningCard.SetGpu(value?.Id);
         }
     }
 

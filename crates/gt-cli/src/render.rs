@@ -77,13 +77,18 @@ fn leaf(key: &str, value: &Value) -> String {
     }
 }
 
+/// A field name without its unit suffix: `gpu_temp_limit_mc` is
+/// `gpu_temp_limit`. A name that carries no unit comes back as it is.
+pub fn without_unit(key: &str) -> &str {
+    let units = ["_mw", "_mc", "_khz", "_uv", "_bytes", "_percent", "_rpm"];
+    units.iter().find_map(|u| key.strip_suffix(u)).unwrap_or(key)
+}
+
 /// Appends `value` as an indented `name: value` tree.
 pub fn tree(out: &mut String, indent: usize, key: &str, value: &Value) {
     let pad = "  ".repeat(indent);
     // The unit moves from the name to the value, so drop it from the label.
-    let units = ["_mw", "_mc", "_khz", "_uv", "_bytes", "_percent", "_rpm"];
-    let name = units.iter().find_map(|u| key.strip_suffix(u)).unwrap_or(key);
-    let label = field_label(name);
+    let label = field_label(without_unit(key));
     if is_leaf(value) {
         let _ = writeln!(out, "{pad}{label}: {}", leaf(key, value));
         return;

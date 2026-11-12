@@ -6,9 +6,9 @@
 //!
 //! - The pipe is opened at the identification level: the server can see who
 //!   the client is and cannot act as it. Only a command that changes the
-//!   service's settings (`adapter set`, `adapter clear`) opens it at the
-//!   impersonation level, which the service needs to decide whether the
-//!   caller may configure.
+//!   service's settings (`adapter set`, `adapter clear`) or a GPU's settings
+//!   (`tune set`, `tune revert`) opens it at the impersonation level, which
+//!   the service needs to decide whether the caller may configure or tune.
 //! - Before the first write the pipe's owner is read on the connected
 //!   handle. It must be SYSTEM, Administrators or this user's own account;
 //!   otherwise the pipe is closed and nothing is sent.
@@ -54,7 +54,7 @@ pub enum Level {
     /// only reads.
     Identification,
     /// The server can act as the client on this computer, which the service
-    /// needs for a method of the `configure` level.
+    /// needs for a method of the `configure` or the `tune` level.
     Impersonation,
 }
 

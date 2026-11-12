@@ -10,6 +10,13 @@
 //! replaces another reads the file again when the two disagree: without
 //! that, a rating stored through the old engine while the new one was
 //! starting would be missing from the new engine until the service restarts.
+//!
+//! The slot also holds the gate for changes to hardware. Everything that
+//! writes to hardware on behalf of a client or at start (an apply, a revert,
+//! the recovery after discovery) passes through [`EngineSlot::tune`], one at
+//! a time. A stop closes the gate ([`EngineSlot::end_tuning`]) before it
+//! puts back what was applied, so that nothing is applied behind its back
+//! and left on the GPU with nobody watching.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,6 +37,10 @@ pub struct EngineSlot {
     /// How a replacing engine reads the settings again; `None` when the
     /// engines keep their settings in memory only.
     reload: Option<Box<ReloadSettings>>,
+    /// Held while hardware is changed for a client or at start. It holds
+    /// `true` once the service has begun to stop: no change is made after
+    /// that.
+    tuning_gate: Mutex<bool>,
 }
 
 /// Reads the machine settings again into an engine of the service. Such an
@@ -106,6 +117,30 @@ impl EngineSlot {
     pub fn change_settings<R>(&self, change: impl FnOnce(&Engine) -> R) -> Option<R> {
         let _gate = self.settings_gate.lock().unwrap_or_else(PoisonError::into_inner);
         self.get().map(|engine| change(&engine))
+    }
+
+    /// Runs `change`, which may write to hardware: an apply or a revert for
+    /// a client, or the recovery after discovery. One such change runs at a
+    /// time. `None` means the service has begun to stop
+    /// ([`EngineSlot::end_tuning`]) and `change` was not run: from then on
+    /// only the stop itself decides what the hardware holds.
+    ///
+    /// `change` can take as long as a driver call, so this is never called
+    /// from the accept loop.
+    pub fn tune<R>(&self, change: impl FnOnce() -> R) -> Option<R> {
+        let ended = self.tuning_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if *ended {
+            return None;
+        }
+        Some(change())
+    }
+
+    /// Ends tuning for the rest of this run: waits for the change that is
+    /// in flight, if there is one, and lets no further one begin. The stop
+    /// calls it before it puts back what was applied, on a thread that may
+    /// wait as long as a driver call.
+    pub fn end_tuning(&self) {
+        *self.tuning_gate.lock().unwrap_or_else(PoisonError::into_inner) = true;
     }
 }
 
@@ -214,6 +249,46 @@ mod tests {
         assert!(engine.shutdown_within(Duration::from_secs(5)));
         // The test leaves no thread behind.
         gate.open();
+    }
+
+    #[test]
+    fn hardware_is_changed_one_change_at_a_time_and_not_at_all_once_the_service_stops() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let slot = Arc::new(EngineSlot::new());
+        assert_eq!(slot.tune(|| 7), Some(7));
+
+        // A change is in flight (an apply inside a slow driver call): the
+        // stop waits for it before it closes the gate.
+        let gate = testing::Gate::new();
+        let (held, changing) = (gate.clone(), Arc::clone(&slot));
+        let change = std::thread::spawn(move || changing.tune(|| held.wait()));
+        testing::wait_for("the change to be in flight", || gate.reached());
+        let ended = Arc::new(AtomicBool::new(false));
+        let (stopping, done) = (Arc::clone(&slot), Arc::clone(&ended));
+        let ending = std::thread::spawn(move || {
+            stopping.end_tuning();
+            done.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!ended.load(Ordering::SeqCst), "the stop did not wait for the change in flight");
+        gate.open();
+        assert_eq!(change.join().unwrap(), Some(()));
+        ending.join().unwrap();
+        assert!(ended.load(Ordering::SeqCst));
+
+        // From then on nothing is changed, however often it is asked.
+        let mut ran = false;
+        assert_eq!(slot.tune(|| ran = true), None);
+        assert!(!ran, "a change ran after the service had begun to stop");
+        slot.end_tuning();
+        assert_eq!(slot.tune(|| 7), None);
+
+        // A change that panics neither closes the gate nor jams it.
+        let slot = EngineSlot::new();
+        let panicking = || slot.tune::<()>(|| panic!("a change that panics (a test)"));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(panicking)).is_err());
+        assert_eq!(slot.tune(|| 1), Some(1));
     }
 
     #[test]

@@ -1,15 +1,19 @@
 //! The engine facade used by the service and by the CLI's direct mode.
 //!
 //! It owns the discovered GPUs, the baselines and the background sampler.
-//! Everything here reads; nothing writes to hardware. The only files it
-//! writes are the app's own baseline and settings files in the data folder,
-//! through the trust gate in `gt-platform`.
+//! Everything here reads, except tuning: `apply`, `revert` and recovery at
+//! start write to hardware, journal first (see [`crate::tuning`]). The only
+//! files it writes are the app's own baseline, settings, journal and
+//! confirmed-writes files in the data folder, through the trust gate in
+//! `gt-platform`.
 //!
 //! - `start` builds an engine: for the service, for the command line's
 //!   direct mode, and from parts for tests.
 //! - `health` says whether discovery should be repeated and gives the lines
 //!   for the service log.
 //! - `settings` keeps the machine settings.
+//! - `tuning` holds the controls, apply, revert and the watch on what is
+//!   applied.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -26,12 +30,15 @@ use gt_core::{
 
 use crate::baseline_store::{self, Book, Built, JournalFinding, Kept, StoreError};
 use crate::discovery::{DiscoveredGpu, Guarded};
+use crate::events::Subscribers;
 use crate::sampler::{PassPanics, SampleEvent, Sampler, SamplerConfig, SystemSource};
 use crate::settings_store::{SettingsStoreError, Trust};
+use crate::tuning::Tuning;
 
 mod health;
 mod settings;
 mod start;
+mod tuning;
 
 /// The reason both system capabilities carry on a machine with no battery.
 pub const NO_BATTERY_REASON: &str = "no battery";
@@ -132,6 +139,13 @@ pub struct Engine {
     settings: Mutex<MachineSettings>,
     settings_home: SettingsHome,
     settings_failures: Vec<SettingsStoreError>,
+    /// Everyone who listens to this engine: the sampler's listeners, who
+    /// are also told about tuning changes.
+    events: Arc<Subscribers>,
+    /// What is applied, with the journal and the confirmed writes behind
+    /// it. Shared with every other engine of this process that uses the same
+    /// data folder.
+    tuning: Arc<Tuning>,
     sampler: Sampler,
 }
 
@@ -381,7 +395,8 @@ impl Engine {
         set
     }
 
-    /// Receives every sample taken from now on.
+    /// Receives every sample taken from now on. Tuning changes are not
+    /// among them; see [`Engine::subscribe_events`] for both.
     pub fn subscribe(&self) -> Receiver<SampleEvent> {
         self.sampler.subscribe()
     }
@@ -477,3 +492,9 @@ mod tests;
 mod tests_health;
 #[cfg(test)]
 mod tests_store;
+#[cfg(test)]
+mod tests_tuning;
+#[cfg(test)]
+mod tests_tuning_faults;
+#[cfg(test)]
+mod tests_tuning_recovery;

@@ -37,6 +37,19 @@ public sealed class SchemaRoundTripTests
         ["set_adapter_rating.response.json"] = typeof(Response<SetAdapterRatingResult>),
         ["telemetry.event.json"] = typeof(EventMessage<TelemetryEvent>),
         ["system_telemetry.event.json"] = typeof(EventMessage<SystemTelemetryEvent>),
+        ["error.out_of_range.response.json"] = typeof(Response<EmptyParams>),
+        ["error.not_available.response.json"] = typeof(Response<EmptyParams>),
+        ["error.readback_mismatch.response.json"] = typeof(Response<EmptyParams>),
+        ["error.gpu_mismatch.response.json"] = typeof(Response<EmptyParams>),
+        ["get_controls.request.json"] = typeof(Request<GetControlsParams>),
+        ["get_controls.response.json"] = typeof(Response<GetControlsResult>),
+        ["get_tuning_state.request.json"] = typeof(Request<GetTuningStateParams>),
+        ["get_tuning_state.response.json"] = typeof(Response<GetTuningStateResult>),
+        ["apply.request.json"] = typeof(Request<ApplyParams>),
+        ["apply.response.json"] = typeof(Response<ApplyResult>),
+        ["revert.request.json"] = typeof(Request<RevertParams>),
+        ["revert.response.json"] = typeof(Response<RevertResult>),
+        ["tuning.event.json"] = typeof(EventMessage<TuningEvent>),
     };
 
     internal static string SchemaDirectory()
@@ -78,6 +91,10 @@ public sealed class SchemaRoundTripTests
     [InlineData("error.busy.response.json", ErrorCode.Busy, "busy")]
     [InlineData("error.service_not_elevated.response.json", ErrorCode.ServiceNotElevated, "service_not_elevated")]
     [InlineData("error.response.json", ErrorCode.UnknownMethod, "unknown_method")]
+    [InlineData("error.out_of_range.response.json", ErrorCode.OutOfRange, "out_of_range")]
+    [InlineData("error.not_available.response.json", ErrorCode.NotAvailable, "not_available")]
+    [InlineData("error.readback_mismatch.response.json", ErrorCode.ReadbackMismatch, "readback_mismatch")]
+    [InlineData("error.gpu_mismatch.response.json", ErrorCode.GpuMismatch, "gpu_mismatch")]
     public void ErrorExamplesReadAsTheirOwnCode(string fileName, ErrorCode code, string wire)
     {
         var original = File.ReadAllText(Path.Combine(SchemaDirectory(), fileName));

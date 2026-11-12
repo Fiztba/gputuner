@@ -1,8 +1,9 @@
 //! Typed parameters and results for every method.
 //!
-//! All of them are read-only toward hardware. One, `set_adapter_rating`,
-//! changes the service's own settings file; [`Method::access`] says what each
-//! method needs.
+//! Most of them only read. `set_adapter_rating` changes the service's own
+//! settings file, and `apply` and `revert` change hardware within the
+//! machine's own limits; [`Method::access`] says what each method needs.
+//! The tuning methods and the `tuning` event are in the `tuning` submodule.
 //!
 //! The envelopes in [`crate::envelope`] carry `params`, `result` and `data` as
 //! loose JSON. The types here are what that JSON must contain for each method.
@@ -36,13 +37,18 @@ pub enum Access {
     /// or not): changes to the app's own stored settings that cannot raise a
     /// hardware limit.
     Configure,
-    /// An elevated administrator: anything that changes hardware.
+    /// The same accounts as [`Access::Configure`]: changes to hardware that
+    /// stay within the machine's own limits.
     Tune,
+    /// An elevated administrator: changes beyond factory limits. No method
+    /// needs it yet.
+    Override,
 }
 
 impl Access {
     /// Every level, lowest first.
-    pub const ALL: [Access; 3] = [Access::Read, Access::Configure, Access::Tune];
+    pub const ALL: [Access; 4] =
+        [Access::Read, Access::Configure, Access::Tune, Access::Override];
 
     /// True when a client holding this level may call a method that needs
     /// `required`.
@@ -77,11 +83,19 @@ pub enum Method {
     GetSettings,
     /// Store or clear the adapter rating in the service's settings file.
     SetAdapterRating,
+    /// The controls of one GPU: range, current, applied, state.
+    GetControls,
+    /// Apply a set of values to one GPU, journal first, read back after.
+    Apply,
+    /// Put back what was there before this app's first change.
+    Revert,
+    /// What is applied to one GPU, and its newest incident.
+    GetTuningState,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 11] = [
+    pub const ALL: [Method; 15] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -93,6 +107,10 @@ impl Method {
         Method::GetSystemHistory,
         Method::GetSettings,
         Method::SetAdapterRating,
+        Method::GetControls,
+        Method::Apply,
+        Method::Revert,
+        Method::GetTuningState,
     ];
 
     /// The name used in the request's `method` field.
@@ -109,6 +127,10 @@ impl Method {
             Method::GetSystemHistory => GetSystemHistory::NAME,
             Method::GetSettings => GetSettings::NAME,
             Method::SetAdapterRating => SetAdapterRating::NAME,
+            Method::GetControls => GetControls::NAME,
+            Method::Apply => Apply::NAME,
+            Method::Revert => Revert::NAME,
+            Method::GetTuningState => GetTuningState::NAME,
         }
     }
 
@@ -125,8 +147,11 @@ impl Method {
             | Method::Unsubscribe
             | Method::GetReport
             | Method::GetSystemHistory
-            | Method::GetSettings => Access::Read,
+            | Method::GetSettings
+            | Method::GetControls
+            | Method::GetTuningState => Access::Read,
             Method::SetAdapterRating => Access::Configure,
+            Method::Apply | Method::Revert => Access::Tune,
         }
     }
 
@@ -136,7 +161,8 @@ impl Method {
     }
 
     /// Whether the method changes anything at all, the app's own settings
-    /// included: true for every method that needs more than [`Access::Read`].
+    /// and hardware included: true for every method that needs more than
+    /// [`Access::Read`].
     pub const fn is_mutating(self) -> bool {
         !matches!(self.access(), Access::Read)
     }
@@ -173,6 +199,14 @@ macro_rules! method_spec {
         }
     };
 }
+
+mod tuning;
+
+pub use tuning::{
+    Apply, ApplyParams, ApplyResult, GetControls, GetControlsParams, GetControlsResult,
+    GetTuningState, GetTuningStateParams, GetTuningStateResult, Revert, RevertParams,
+    RevertResult, TuningEvent, TUNING_EVENT,
+};
 
 method_spec!(/** `hello`. */ Hello, "hello", HelloParams, HelloResult);
 method_spec!(/** `get_system`. */ GetSystem, "get_system", GetSystemParams, GetSystemResult);

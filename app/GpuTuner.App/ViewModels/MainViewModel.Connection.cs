@@ -25,7 +25,7 @@ public sealed partial class MainViewModel
     /// True for the two answers that are about the whole connection and never about one call, so
     /// that no single call swallows them as "this part is unavailable".
     /// </summary>
-    private static bool IsComeBackLater(ServiceErrorException ex) => RetryAfter(ex.Code) is not null;
+    internal static bool IsComeBackLater(ServiceErrorException ex) => RetryAfter(ex.Code) is not null;
 
     // Awaits here deliberately keep the captured (UI) context so state changes land on the UI thread.
     private async Task RunAsync(CancellationToken ct)
@@ -107,6 +107,7 @@ public sealed partial class MainViewModel
     {
         _client = null;
         PowerCard.SetClient(null);
+        TuningCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
         IsConnected = false;
@@ -121,6 +122,7 @@ public sealed partial class MainViewModel
     {
         _client = null;
         PowerCard.SetClient(null);
+        TuningCard.SetClient(null);
         Status = reason;
         IsConnected = false;
         WaitingReason = reason;
@@ -137,9 +139,14 @@ public sealed partial class MainViewModel
         };
         EventHandler<SystemTelemetryEvent> onSystemTelemetry = (_, e) =>
             _postToUi(() => PowerCard.ApplyEvent(e.Sample));
+        // Attached before the session is read, so that a change made while it is being read
+        // is not missed: the card notes it and reads that GPU again once it has the connection.
+        EventHandler<TuningEvent> onTuning = (_, e) =>
+            _postToUi(() => TuningCard.OnTuningEvent(e.State));
         client.Disconnected += onLost;
         client.TelemetryReceived += onTelemetry;
         client.SystemTelemetryReceived += onSystemTelemetry;
+        client.TuningChanged += onTuning;
         try
         {
             // Everything is read before any of it is shown: see SessionData.
@@ -151,6 +158,9 @@ public sealed partial class MainViewModel
             // A rating call that goes unanswered ends this session like any lost connection;
             // the next one reads the stored rating again.
             PowerCard.SetClient(client, ex => lost.TrySetResult(ex));
+            // The same holds for an apply or a put back that goes unanswered: the next session
+            // reads what is really applied.
+            TuningCard.SetClient(client, ex => lost.TrySetResult(ex));
             ServiceVersion = data.Hello.Build is null
                 ? data.Hello.ServiceVersion
                 : $"{data.Hello.ServiceVersion} ({data.Hello.Build})";
@@ -185,8 +195,10 @@ public sealed partial class MainViewModel
             client.Disconnected -= onLost;
             client.TelemetryReceived -= onTelemetry;
             client.SystemTelemetryReceived -= onSystemTelemetry;
+            client.TuningChanged -= onTuning;
             _client = null;
             PowerCard.SetClient(null);
+            TuningCard.SetClient(null);
         }
     }
 
@@ -197,6 +209,7 @@ public sealed partial class MainViewModel
             if (gpu.Id != e.Gpu) continue;
             gpu.ApplySample(e.Sample);
             if (ReferenceEquals(gpu, SelectedGpu)) PowerCard.SetGpuPower(gpu.PowerMw);
+            TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
             return;
         }
     }

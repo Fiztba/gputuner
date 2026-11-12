@@ -61,6 +61,20 @@ pub enum ErrorCode {
     Starting,
     /// Every client slot of the service is taken; try again shortly.
     Busy,
+    /// A value to apply is outside the range the machine allows now, above
+    /// the factory value of a reduce-only control, or not on the control's
+    /// step. Nothing was written.
+    OutOfRange,
+    /// The control cannot be written here: it is unavailable or read-only
+    /// on this GPU, or the service has no data folder to keep its journal
+    /// in. Nothing was written.
+    NotAvailable,
+    /// A value did not read back as it was written. It was put back and
+    /// nothing stays applied.
+    ReadbackMismatch,
+    /// The values were made for a different GPU model and were not applied
+    /// to this one.
+    GpuMismatch,
     /// Anything else; the message says more.
     Internal,
 }
@@ -257,6 +271,15 @@ mod tests {
         assert_eq!(s(ErrorCode::Starting), "\"starting\"");
         assert_eq!(s(ErrorCode::Busy), "\"busy\"");
         for (text, code) in [("\"starting\"", ErrorCode::Starting), ("\"busy\"", ErrorCode::Busy)] {
+            assert_eq!(serde_json::from_str::<ErrorCode>(text).unwrap(), code);
+        }
+        for (text, code) in [
+            ("\"out_of_range\"", ErrorCode::OutOfRange),
+            ("\"not_available\"", ErrorCode::NotAvailable),
+            ("\"readback_mismatch\"", ErrorCode::ReadbackMismatch),
+            ("\"gpu_mismatch\"", ErrorCode::GpuMismatch),
+        ] {
+            assert_eq!(s(code), text);
             assert_eq!(serde_json::from_str::<ErrorCode>(text).unwrap(), code);
         }
         assert_eq!(ErrorCode::from(&GpuError::DeviceNotFound), ErrorCode::NotFound);

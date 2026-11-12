@@ -1,13 +1,16 @@
 //! [`GpuBackend`] for NVIDIA GPUs, built on the NVML and NVAPI wrappers.
 //!
-//! Milestone 1: every call made here is a get or query call. Nothing is
-//! written to the driver, the hardware or the registry.
+//! Every call made here is a get or query call, with one exception:
+//! [`GpuBackend::write_control`] sets the GPU temperature limit (see the
+//! `controls` submodule and [`crate::nvapi::tuning`]). Nothing else is written to
+//! the driver or the hardware, and nothing at all to the registry.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gt_core::backend::{BackendDescription, BackendHealth, GpuBackend, ItemError, Partial};
 use gt_core::baseline::{ExternalModification, ModificationKind};
 use gt_core::capability::{CapabilityId, CapabilitySet, CapabilityState};
+use gt_core::control::{ControlReading, TuningValues};
 use gt_core::curve::VfCurve;
 use gt_core::error::GpuError;
 use gt_core::identity::{BusLocation, DriverInfo, GpuId, GpuIdentity, GpuVendor, PciIds};
@@ -20,6 +23,8 @@ use gt_platform::devices::{enumerate_display_adapters, DisplayAdapter};
 
 use crate::nvapi::{format_driver_version, Nvapi, NvapiError, PhysicalGpu};
 use crate::nvml::{Device, Nvml, NvmlError};
+
+mod controls;
 
 /// PCI vendor id of NVIDIA.
 const NVIDIA_VENDOR_ID: u16 = 0x10DE;
@@ -58,6 +63,9 @@ impl From<NvapiError> for GpuError {
             NvapiError::NoPermission => GpuError::AccessDenied { what: "NVAPI query".into() },
             NvapiError::DeviceNotFound => GpuError::DeviceNotFound,
             NvapiError::MalformedData => GpuError::other("NVAPI returned malformed data"),
+            e @ NvapiError::UnencodableTemperature(_) => {
+                GpuError::InvalidArgument { what: e.to_string() }
+            }
             NvapiError::Other(status) => GpuError::vendor_call("NVAPI", i64::from(status)),
         }
     }
@@ -175,7 +183,8 @@ fn keep<T>(errors: &mut Vec<ItemError>, item: CapabilityId, r: Result<T, GpuErro
     }
 }
 
-/// Read-only backend for one NVIDIA GPU.
+/// Backend for one NVIDIA GPU. It reads, and has one write: the GPU
+/// temperature limit, through [`GpuBackend::write_control`].
 pub struct NvidiaBackend {
     libs: Arc<Mutex<Libs>>,
     id: GpuId,
@@ -589,6 +598,24 @@ impl GpuBackend for NvidiaBackend {
     fn health(&self) -> BackendHealth {
         let libs = self.lock();
         library_health(libs.nvml.as_ref().err(), libs.nvapi.as_ref().err())
+    }
+
+    /// One reading, for the GPU temperature limit: its range and default
+    /// from the thermal policy info, its current value from the thermal
+    /// policy limit. Read-only.
+    fn read_controls(&self, gpu: &GpuId) -> Partial<Vec<ControlReading>> {
+        match self.check(gpu) {
+            Ok(()) => self.read_control_readings(),
+            Err(e) => Partial::failed("controls", e),
+        }
+    }
+
+    /// Sets the GPU temperature limit when `values` names it. **Writes to
+    /// the driver.** Only the engine's apply calls this, after it has
+    /// validated the value and written its journal.
+    fn write_control(&self, gpu: &GpuId, values: &TuningValues) -> Result<(), GpuError> {
+        self.check(gpu)?;
+        self.write_controls(values)
     }
 }
 

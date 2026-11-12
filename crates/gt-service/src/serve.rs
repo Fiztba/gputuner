@@ -6,12 +6,16 @@
 //! thread. "Running" therefore means "owns the pipe" and is reached without
 //! touching a driver.
 //!
-//! Order of a stop: sessions get their limit to leave, the thread that
-//! finds the hardware and a discovery it may have running get the engine's
-//! limit to end, and then the engine gets its limit to stop its sampler
-//! and close its backends. When a limit passes, or a thread is stuck in a
-//! call that cannot be cancelled, the caller is told to report "stopped"
-//! and end the process ([`Outcome::abandon`]).
+//! Order of a stop: first of all, what the service applied to the hardware
+//! begins to be put back, on a thread of its own (not at a Windows shutdown,
+//! which writes nothing: see [`crate::applied`]). Meanwhile sessions get
+//! their limit to leave, and the thread that finds the hardware and a
+//! discovery it may have running get the engine's limit to end. The
+//! put-back has the engine's limit, counted from the moment the stop began;
+//! once it has ended, or that limit has passed, the engine gets its limit to
+//! stop its sampler and close its backends. When a limit passes, or a thread
+//! is stuck in a call that cannot be cancelled, the caller is told to report
+//! "stopped" and end the process ([`Outcome::abandon`]).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +28,7 @@ use gt_platform::secure_dir::{self, Trust};
 use gt_platform::token::TokenFacts;
 
 use crate::access;
+use crate::applied::{self, Watch};
 use crate::exit::{self, ServiceExit};
 use crate::log;
 use crate::pipe_server::{self, ClaimError, Context, Identify, Limits, Listener, Sessions};
@@ -233,16 +238,27 @@ fn stop_engine(engine: Arc<Engine>, limit: Duration) -> Result<(), EngineStuck> 
     }
 }
 
-/// Lets everything end within its limit: the sessions, the supervisor, a
-/// discovery that is still running, and the engine. Returns true when
-/// something did not end in time and is left behind.
-fn wind_down(
-    ctx: &Context,
+/// The threads a run starts besides the sessions and the discoveries.
+#[derive(Default)]
+struct Threads {
+    /// The thread that finds the hardware.
     supervisor: Option<JoinHandle<()>>,
-    discovering: &AtomicBool,
-    timing: Timing,
-) -> bool {
+    /// The thread that watches what is applied.
+    watch: Option<JoinHandle<()>>,
+}
+
+/// Lets everything end within its limit: what is applied is put back, the
+/// sessions leave, the supervisor and a discovery that is still running
+/// end, and the engine stops. Returns true when something did not end in
+/// time and is left behind.
+fn wind_down(ctx: &Context, threads: Threads, discovering: &AtomicBool, timing: Timing) -> bool {
     let mut left_behind = false;
+    // First of all, and before anything else is waited for: what the service
+    // applied is put back, so that the GPU is not left tuned with nobody
+    // watching. At a Windows shutdown the same thread only closes the gate
+    // and writes nothing.
+    let begun = Instant::now();
+    let settling = applied::spawn_settle(Arc::clone(&ctx.slot), ctx.stop.is_shutdown());
     if !ctx.sessions.wait_until_empty(ctx.limits.sessions_leave) {
         log::line(&format!(
             "{} client session(s) did not leave within {} s",
@@ -252,7 +268,7 @@ fn wind_down(
         left_behind = true;
     }
     let supervisor_limit = timing.engine_stop + SUPERVISOR_MARGIN;
-    if supervisor.is_some_and(|thread| !join_within(thread, supervisor_limit)) {
+    if threads.supervisor.is_some_and(|thread| !join_within(thread, supervisor_limit)) {
         log::line(&format!(
             "the thread that finds the hardware did not end within {} s",
             supervisor_limit.as_secs_f64()
@@ -265,6 +281,34 @@ fn wind_down(
             timing.engine_stop.as_secs_f64()
         ));
         left_behind = true;
+    }
+    // The watch and the put-back both ask the driver. They have the engine's
+    // limit, counted from the moment the stop began, so they add nothing to
+    // the time a stop may take.
+    let left = || timing.engine_stop.saturating_sub(begun.elapsed());
+    if threads.watch.is_some_and(|thread| !join_within(thread, left())) {
+        log::line(&format!(
+            "the thread that watches what is applied did not end within {} s",
+            timing.engine_stop.as_secs_f64()
+        ));
+        left_behind = true;
+    }
+    match settling.map(|thread| join_within(thread, left())) {
+        Ok(true) => {}
+        Ok(false) => {
+            log::line(&format!(
+                "what was applied could not be put back within {} s: a driver call does not \
+                 return; it is looked at again when the service starts next",
+                timing.engine_stop.as_secs_f64()
+            ));
+            left_behind = true;
+        }
+        // Not done on this thread instead: a driver call that hangs would
+        // then hold up the stop without limit.
+        Err(error) => log::line(&format!(
+            "what was applied is not put back, because the thread for it could not be started \
+             ({error}); it is looked at again when the service starts next"
+        )),
     }
     if let Some(engine) = ctx.slot.take() {
         if let Err(stuck) = stop_engine(engine, timing.engine_stop) {
@@ -284,18 +328,14 @@ fn wind_down(
 
 /// Ends a run: logs why, winds everything down within its limits, and says
 /// how the caller must finish.
-fn finish(
-    ctx: &Context,
-    supervisor: Option<JoinHandle<()>>,
-    discovering: &AtomicBool,
-    timing: Timing,
-) -> Outcome {
+fn finish(ctx: &Context, threads: Threads, discovering: &AtomicBool, timing: Timing) -> Outcome {
     let stop = &ctx.stop;
     let requested = stop.was_requested();
     let at_first = stop.failures();
     let failure = at_first.first().map(|failure| failure.exit);
     match (requested, at_first.first()) {
         // A stop that was asked for is not an error, whatever else failed.
+        (true, _) if stop.is_shutdown() => log::line("stopping: Windows is shutting down"),
         (true, _) => log::line("stopping: a stop was requested"),
         // The reason the service stops with an error also goes to the
         // Windows event log.
@@ -313,11 +353,15 @@ fn finish(
     // A thread that is stuck or unsafe leaves nothing to wait for.
     let mut abandon = at_first.iter().any(|failure| failure.abandon);
     if abandon {
+        // Nothing is put back either: that asks the driver a stuck thread
+        // may be inside. The journal keeps what is applied for the next
+        // start of the service.
+        applied::note_left_applied(&ctx.slot);
         // Not even for the sampler of the engine in use, which may be stuck
         // in the same driver: letting go of the engine must not wait for it.
         ctx.slot.abandon();
     } else {
-        abandon = wind_down(ctx, supervisor, discovering, timing);
+        abandon = wind_down(ctx, threads, discovering, timing);
     }
     let later = stop.failures();
     for other in later.iter().skip(at_first.len()) {
@@ -377,7 +421,7 @@ fn serve_claimed(
 ) -> Outcome {
     let stop = &ctx.stop;
     let discovering = Arc::new(AtomicBool::new(false));
-    let mut supervisor = None;
+    let mut threads = Threads::default();
     match claimed {
         Ok(listener) => {
             log::line(&format!("owns the pipe {pipe_name}; clients are accepted from now on"));
@@ -391,12 +435,31 @@ fn serve_claimed(
                 discovering: Arc::clone(&discovering),
             };
             match background.spawn() {
-                Ok(thread) => supervisor = Some(thread),
+                Ok(thread) => threads.supervisor = Some(thread),
                 Err(error) => stop.fail(
                     ServiceExit::EngineNotStarted,
                     format!("the thread that finds the hardware could not be started: {error}"),
                 ),
             }
+            // What is applied is read back at a fixed pace for as long as
+            // the service runs, on a thread that may wait for a driver.
+            let watch = Watch {
+                slot: Arc::clone(&ctx.slot),
+                stop: Arc::clone(stop),
+                every: timing.applied_check_every,
+                poll: timing.poll,
+            };
+            match watch.spawn() {
+                Ok(thread) => threads.watch = Some(thread),
+                // Without the watch, applied values would go unwatched.
+                Err(error) => stop.fail(
+                    ServiceExit::EngineNotStarted,
+                    format!(
+                        "the thread that watches what is applied could not be started: {error}"
+                    ),
+                ),
+            }
+            let supervisor = threads.supervisor.as_ref();
             let mut watchdog = Watchdog::new(timing.stall_floor);
             let mut tick = || {
                 watchdog.check(&ctx.slot, stop);
@@ -404,7 +467,7 @@ fn serve_claimed(
                 // ended by itself has panicked; nothing would find the
                 // hardware or look after the baselines from then on, and
                 // clients could be told `starting` for ever.
-                if supervisor.as_ref().is_some_and(JoinHandle::is_finished) && !stop.is_set() {
+                if supervisor.is_some_and(JoinHandle::is_finished) && !stop.is_set() {
                     stop.fail(ServiceExit::Panic, SUPERVISOR_GONE);
                 }
             };
@@ -425,8 +488,10 @@ fn serve_claimed(
             stop.fail(ServiceExit::PipeInstanceNotCreated, error.to_string());
         }
     }
-    finish(ctx, supervisor, &discovering, timing)
+    finish(ctx, threads, &discovering, timing)
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tuning_tests;

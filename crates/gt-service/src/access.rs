@@ -7,22 +7,27 @@
 //! |---|---|
 //! | `read` | any authenticated local user (the pipe's DACL admits nobody else) |
 //! | `configure` | SYSTEM, the account the service runs as, or a member of the local Administrators group, elevated or not |
-//! | `tune` | an elevated administrator |
+//! | `tune` | the same accounts as `configure` (no elevation prompt for ordinary tuning) |
+//! | `override` | an elevated administrator: the Administrators group enabled in the token and the token elevated |
 //!
 //! The decision ([`level_of`], [`decide`]) is a pure function of five facts
 //! about the token. Reading those facts ([`identify_pipe_client`]) is the only
 //! part that touches Windows. Whatever cannot be confirmed gets the lowest
 //! level (fail closed).
 //!
-//! `configure` counts Administrators membership with any attributes, because
-//! an administrator who has not elevated carries the group as deny-only.
-//! `tune` needs more: the group enabled and not deny-only, and the token
-//! elevated. A restricted token that merely lists the group is not `tune`.
+//! `configure` and `tune` count Administrators membership with any
+//! attributes, because an administrator who has not elevated carries the
+//! group as deny-only. `override` needs more: the group enabled and not
+//! deny-only, and the token elevated. A restricted token that merely lists
+//! the group is not `override`. No method needs `override` yet, and until
+//! one is built [`decide`] grants it to nobody.
 //!
 //! A token the client only offered for identification (or anonymously) says
 //! who the client claims to act for but gives the server no right to act as
 //! them, and such a token can be obtained for another account without that
-//! account's credentials. It is treated as unreadable: `read` only.
+//! account's credentials. It is treated as unreadable: `read` only. That is
+//! what "at the impersonation level" means for `configure`, `tune` and
+//! `override`.
 //!
 //! References (Microsoft Learn):
 //! - `ImpersonateNamedPipeClient`: the server end of a pipe takes on the
@@ -81,16 +86,19 @@ impl Caller {
     }
 }
 
-/// The access level a client holds. `None` is a client whose token could not
-/// be read: it holds `read` and nothing more.
+/// The highest access level a client holds. `None` is a client whose token
+/// could not be read, or was offered below the impersonation level: it
+/// holds `read` and nothing more.
+///
+/// `tune` is held by exactly the accounts that hold `configure`, so no
+/// client's highest level is `configure`: it is `read`, `tune` or
+/// `override`.
 pub fn level_of(caller: Option<Caller>) -> Access {
     match caller {
         Some(c) if c.in_administrators_group && c.administrators_enabled && c.is_elevated => {
-            Access::Tune
+            Access::Override
         }
-        Some(c) if c.is_system || c.is_service_user || c.in_administrators_group => {
-            Access::Configure
-        }
+        Some(c) if c.is_system || c.is_service_user || c.in_administrators_group => Access::Tune,
         _ => Access::Read,
     }
 }
@@ -105,15 +113,31 @@ pub enum Refusal {
         /// What the client holds.
         held: Access,
     },
-    /// The method changes hardware, which this build does for nobody.
-    TuneNotServed,
+    /// The method goes beyond the machine's factory limits, which this build
+    /// does for nobody.
+    OverrideNotServed,
 }
 
-fn level_name(level: Access) -> &'static str {
+/// The name of a level, as the contract and the refusals spell it.
+pub fn level_name(level: Access) -> &'static str {
     match level {
         Access::Read => "read",
         Access::Configure => "configure",
         Access::Tune => "tune",
+        Access::Override => "override",
+    }
+}
+
+/// Who holds `level`, for the sentence that tells a refused client who may
+/// call the method.
+fn open_to(level: Access) -> &'static str {
+    match level {
+        Access::Read => "every local user",
+        Access::Configure | Access::Tune => {
+            "members of this computer's Administrators group (elevated or not), to SYSTEM and \
+             to the account the service runs as, when they connect at the impersonation level"
+        }
+        Access::Override => "an elevated administrator",
     }
 }
 
@@ -123,25 +147,27 @@ impl fmt::Display for Refusal {
             Self::NeedsLevel { required, held } => write!(
                 f,
                 "not permitted: this method needs the `{}` access level and this client holds \
-                 `{}`; it is open to administrators, to SYSTEM and to the account the service \
-                 runs as",
+                 `{}`; it is open to {}",
                 level_name(*required),
-                level_name(*held)
+                level_name(*held),
+                open_to(*required)
             ),
-            Self::TuneNotServed => {
-                f.write_str("not permitted: this build does not change hardware for any client")
-            }
+            Self::OverrideNotServed => f.write_str(
+                "not permitted: this build does not change anything beyond the machine's own \
+                 limits for any client",
+            ),
         }
     }
 }
 
 /// Decides whether a client may call a method that needs `required`.
 ///
-/// Methods that need `tune` are refused for everybody for now: nothing in
-/// this build writes to hardware (hard rule 8), whoever asks.
+/// Methods that need `override` are refused for everybody for now: nothing
+/// in this build goes beyond the machine's own limits, whoever asks, and no
+/// method asks for that level yet.
 pub fn decide(caller: Option<Caller>, required: Access) -> Result<(), Refusal> {
-    if required == Access::Tune {
-        return Err(Refusal::TuneNotServed);
+    if required == Access::Override {
+        return Err(Refusal::OverrideNotServed);
     }
     let held = level_of(caller);
     if held.allows(required) {
@@ -155,7 +181,12 @@ pub fn decide(caller: Option<Caller>, required: Access) -> Result<(), Refusal> {
 #[derive(Debug)]
 pub enum Identification {
     /// The client's token was read.
-    Known(Caller),
+    Known {
+        /// What the access decision uses.
+        caller: Caller,
+        /// The string SID of the client's account, for the log.
+        user_sid: String,
+    },
     /// The client offered its token below the impersonation level: for
     /// identification only, as the command line does for everything that
     /// only reads, or anonymously. The token is not classified and the
@@ -255,7 +286,10 @@ pub fn identify_pipe_client(pipe: HANDLE, service_user_sid: Option<&str>) -> Ide
         Err(error) => return Identification::Unknown(error.to_string()),
     }
     match token::token_facts(token.as_handle()) {
-        Ok(facts) => Identification::Known(Caller::from_facts(&facts, service_user_sid)),
+        Ok(facts) => Identification::Known {
+            caller: Caller::from_facts(&facts, service_user_sid),
+            user_sid: facts.user_sid,
+        },
         Err(error) => Identification::Unknown(error.to_string()),
     }
 }
@@ -296,8 +330,17 @@ pub fn save_blocked_by_rights(
     error: &SettingsStoreError,
     service: Option<&TokenFacts>,
 ) -> Option<ServiceNotElevated> {
-    let unprivileged = service.is_some_and(|facts| !has_administrator_rights(facts));
-    (error.needs_administrator_rights() && unprivileged).then_some(ServiceNotElevated)
+    lacks_rights_for(error.needs_administrator_rights(), service).then_some(ServiceNotElevated)
+}
+
+/// Whether a failure in the data folder is explained by the service's own
+/// lack of administrator rights: it is one that those rights cure
+/// (`cured_by_rights`, as the store that failed says), and the service's
+/// token (`service`) has none ([`has_administrator_rights`]). With those
+/// rights, or when the service's own token could not be read (`None`), the
+/// failure has some other cause. Pure.
+pub fn lacks_rights_for(cured_by_rights: bool, service: Option<&TokenFacts>) -> bool {
+    cured_by_rights && service.is_some_and(|facts| !has_administrator_rights(facts))
 }
 
 /// The token facts of this service process, or `None` when Windows would

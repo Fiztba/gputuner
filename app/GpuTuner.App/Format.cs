@@ -20,6 +20,12 @@ public static class Format
 
     public static string Celsius(long? millidegrees) => Scaled(millidegrees, 1000.0, "0.0", "°C");
 
+    /// <summary>
+    /// A temperature that is set rather than measured: whole degrees without a decimal
+    /// ("87 °C"), anything else with one ("87.5 °C").
+    /// </summary>
+    public static string Degrees(long? millidegrees) => Scaled(millidegrees, 1000.0, "0.#", "°C");
+
     public static string Megahertz(long? kilohertz) => Scaled(kilohertz, 1000.0, "0", "MHz");
 
     public static string Volts(long? microvolts) => Scaled(microvolts, 1_000_000.0, "0.000", "V");
@@ -34,6 +40,44 @@ public static class Format
     public static string Hex4(long? id) => id is null ? NotAvailable : id.Value.ToString("X4", Inv);
 
     public static string Text(string? value) => string.IsNullOrWhiteSpace(value) ? NotAvailable : value;
+
+    /// <summary>
+    /// A moment the service gives in Unix seconds, as this PC's local date and time. "n/a" when
+    /// it is null or not a date the calendar can hold.
+    /// </summary>
+    public static string LocalTime(long? unixSeconds)
+    {
+        if (unixSeconds is not { } seconds) return NotAvailable;
+        try
+        {
+            return DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime().ToString("yyyy-MM-dd HH:mm", Inv);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return NotAvailable;
+        }
+    }
+
+    /// <summary>
+    /// A message of the service as a sentence of its own: the service writes them without a
+    /// capital or a full stop, so that they can follow a colon.
+    /// </summary>
+    public static string Sentence(string? message)
+    {
+        var text = WithStop(message);
+        return char.IsLower(text[0]) ? char.ToUpperInvariant(text[0]) + text[1..] : text;
+    }
+
+    /// <summary>
+    /// A message of the service with a full stop at its end and its first letter left as it
+    /// is, to follow a colon. A message that is missing says so; the result is never empty.
+    /// </summary>
+    public static string WithStop(string? message)
+    {
+        var text = (message ?? string.Empty).Trim();
+        if (text.Length == 0) return "the service gave no reason.";
+        return text[^1] is '.' or '!' or '?' ? text : text + ".";
+    }
 
     public static string Pci(PciIds? pci)
     {

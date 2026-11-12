@@ -24,6 +24,9 @@ public static class Protocol
     /// <summary>Name of the system (battery and adapter) telemetry push event.</summary>
     public const string SystemTelemetryEvent = "system_telemetry";
 
+    /// <summary>Name of the event pushed whenever what is applied on a GPU changes.</summary>
+    public const string TuningEvent = "tuning";
+
     /// <summary>The only folder the window may write to.</summary>
     public static string UserDataFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolderName);
@@ -31,7 +34,9 @@ public static class Protocol
 
 /// <summary>
 /// Method names accepted by the service. All only read, except <see cref="SetAdapterRating"/>,
-/// which changes the service's own settings file and needs the <c>configure</c> access level.
+/// which changes the service's own settings file and needs the <c>configure</c> access level,
+/// and <see cref="Apply"/> and <see cref="Revert"/>, which make the service change a hardware
+/// value within the machine's own limits and need the <c>tune</c> access level.
 /// </summary>
 public static class Methods
 {
@@ -46,4 +51,8 @@ public static class Methods
     public const string GetSystemHistory = "get_system_history";
     public const string GetSettings = "get_settings";
     public const string SetAdapterRating = "set_adapter_rating";
+    public const string GetControls = "get_controls";
+    public const string GetTuningState = "get_tuning_state";
+    public const string Apply = "apply";
+    public const string Revert = "revert";
 }

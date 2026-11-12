@@ -1,0 +1,165 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using GpuTuner.App.ViewModels;
+
+namespace GpuTuner.App.Tests;
+
+/// <summary>
+/// The one WPF application of the test process, on a UI thread of its own, with the window's
+/// theme loaded. WPF allows a single application per process, so every test that builds real
+/// controls shares this thread. Nothing is ever shown: controls are laid out in memory.
+/// </summary>
+internal static class WpfHost
+{
+    private static readonly Lazy<UiThread> Shared = new(Start, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    public static UiThread Ui => Shared.Value;
+
+    private static UiThread Start()
+    {
+        var ui = new UiThread();
+        ui.Run(() =>
+        {
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("pack://application:,,,/GPUTuner;component/Themes/Dark.xaml"),
+            });
+        }).GetAwaiter().GetResult();
+        return ui;
+    }
+}
+
+/// <summary>
+/// The window's real dashboard, bound to a view model and laid out in memory at the size a
+/// window would give it. Use it on <see cref="WpfHost.Ui"/> only.
+/// </summary>
+internal sealed class LaidOutDashboard
+{
+    private readonly Border _root;
+
+    public LaidOutDashboard(MainViewModel window, double width, double height = 1500)
+    {
+        View = new DashboardView { DataContext = window };
+        // What MainWindow's style gives the dashboard: background, font and layout rounding.
+        _root = new Border
+        {
+            Child = View,
+            Width = width,
+            Height = height,
+            Background = (Brush)Application.Current.FindResource("WindowBrush"),
+            UseLayoutRounding = true,
+        };
+        TextElement.SetFontFamily(_root, new FontFamily("Segoe UI"));
+        TextElement.SetFontSize(_root, 13);
+        TextElement.SetForeground(_root, (Brush)Application.Current.FindResource("TextBrush"));
+        Card = (FrameworkElement)View.FindName("TuningPanel");
+        Slider = (Slider)View.FindName("TempLimitSlider");
+    }
+
+    public DashboardView View { get; }
+
+    /// <summary>The Tuning card's outer border.</summary>
+    public FrameworkElement Card { get; }
+
+    public Slider Slider { get; }
+
+    public Button Button(string content) =>
+        Declared(Card).OfType<Button>().Single(b => (string)b.Content == content);
+
+    /// <summary>Measures and arranges everything at <paramref name="width"/>, as a window would.</summary>
+    public void Layout(double? width = null)
+    {
+        if (width is { } value) _root.Width = value;
+        _root.Measure(new Size(_root.Width, _root.Height));
+        _root.Arrange(new Rect(0, 0, _root.Width, _root.Height));
+        _root.UpdateLayout();
+    }
+
+    /// <summary>
+    /// Everything on the Tuning card that a user could not see whole: a part that layout had
+    /// to clip, or that lies outside the card. Empty when the card is laid out as meant.
+    /// </summary>
+    public List<string> Problems()
+    {
+        var problems = new List<string>();
+        var card = new Rect(Card.RenderSize);
+        if (card.Width <= 0 || card.Height <= 0) problems.Add("the card has no size");
+        foreach (var element in Declared(Card))
+        {
+            if (!IsShown(element)) continue;
+            var name = Describe(element);
+            if (element.ActualWidth <= 0 || element.ActualHeight <= 0)
+            {
+                if (element is TextBlock { Text.Length: > 0 }) problems.Add(name + " has no size");
+                continue;
+            }
+
+            if (LayoutInformation.GetLayoutClip(element) is not null) problems.Add(name + " is clipped");
+            var box = element.TransformToAncestor(Card).TransformBounds(new Rect(element.RenderSize));
+            if (box.Left < -0.5 || box.Top < -0.5 || box.Right > card.Right + 0.5 || box.Bottom > card.Bottom + 0.5)
+            {
+                problems.Add(name + " lies outside the card");
+            }
+        }
+
+        return problems;
+    }
+
+    /// <summary>The texts the card shows, top to bottom, as a user would read them.</summary>
+    public List<string> ShownTexts() =>
+        Declared(Card).OfType<TextBlock>()
+            .Where(t => IsShown(t) && t.Text.Length > 0)
+            .Select(t => t.Text)
+            .ToList();
+
+    /// <summary>Saves a picture of the dashboard from its top down to the end of the Tuning card.</summary>
+    public void Save(string folder, string name)
+    {
+        Directory.CreateDirectory(folder);
+        var bottom = Card.TransformToAncestor(_root).TransformBounds(new Rect(Card.RenderSize)).Bottom + 16;
+        var bitmap = new RenderTargetBitmap(
+            (int)_root.Width, (int)_root.Height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(_root);
+        var cropped = new CroppedBitmap(
+            bitmap, new Int32Rect(0, 0, (int)_root.Width, (int)Math.Min(bottom, _root.Height)));
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(cropped));
+        using var file = File.Create(Path.Combine(folder, name + ".png"));
+        encoder.Save(file);
+    }
+
+    /// <summary>The elements written in the dashboard's XAML under <paramref name="root"/>, in order.</summary>
+    private static IEnumerable<FrameworkElement> Declared(FrameworkElement root)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<FrameworkElement>())
+        {
+            yield return child;
+            foreach (var below in Declared(child)) yield return below;
+        }
+    }
+
+    private bool IsShown(FrameworkElement element)
+    {
+        for (DependencyObject? at = element; at is not null && !ReferenceEquals(at, Card);
+             at = LogicalTreeHelper.GetParent(at))
+        {
+            if (at is UIElement { Visibility: not Visibility.Visible }) return false;
+        }
+
+        return true;
+    }
+
+    private static string Describe(FrameworkElement element) => element switch
+    {
+        TextBlock text => $"the text \"{text.Text}\"",
+        Button button => $"the {button.Content} button",
+        System.Windows.Controls.Slider => "the slider",
+        _ => "a " + element.GetType().Name,
+    };
+}

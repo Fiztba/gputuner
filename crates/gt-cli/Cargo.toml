@@ -33,3 +33,6 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 # The pipe client's tests serve a private pipe of their own.
 windows = { workspace = true, features = ["Win32_System_Pipes"] }
+# The engine's fake backends, for the tests of direct mode's `tune`: a GPU
+# temperature limit that lives in memory. They touch no hardware.
+gt-engine = { workspace = true, features = ["testing"] }

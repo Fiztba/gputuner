@@ -8,18 +8,18 @@ namespace GpuTuner.Ipc.Tests;
 
 public sealed class ServiceClientTests
 {
-    private static string UniquePipe() => "GPUTuner2.Test." + Guid.NewGuid().ToString("N");
+    internal static string UniquePipe() => "GPUTuner2.Test." + Guid.NewGuid().ToString("N");
 
-    private static string Schema(string name) =>
+    internal static string Schema(string name) =>
         File.ReadAllText(Path.Combine(SchemaRoundTripTests.SchemaDirectory(), name));
 
-    private static Task Send(Stream stream, JsonNode node) =>
+    internal static Task Send(Stream stream, JsonNode node) =>
         Framing.WriteFrameAsync(stream, Encoding.UTF8.GetBytes(node.ToJsonString()));
 
-    private static async Task<JsonNode> Receive(Stream stream) =>
+    internal static async Task<JsonNode> Receive(Stream stream) =>
         JsonNode.Parse((await Framing.ReadFrameAsync(stream))!)!;
 
-    private static async Task<(ServiceClient Client, NamedPipeServerStream Server)> ConnectPair()
+    internal static async Task<(ServiceClient Client, NamedPipeServerStream Server)> ConnectPair()
     {
         var name = UniquePipe();
         var server = new NamedPipeServerStream(
@@ -82,10 +82,12 @@ public sealed class ServiceClientTests
         error["id"] = request["id"]!.GetValue<int>();
         await Send(server, error);
 
-        var ex = await Assert.ThrowsAsync<ServiceErrorException>(() => call);
+        var ex = await Assert.ThrowsAnyAsync<ServiceErrorException>(() => call);
         Assert.Equal(ErrorCode.UnknownMethod, ex.Code);
         Assert.Equal("get_baseline", ex.Method);
         Assert.Contains("unknown method", ex.Message);
+        // unknown_method has its own type: the service is older than this client.
+        Assert.IsType<OlderServiceException>(ex);
     }
 
     [Fact]

@@ -1,0 +1,66 @@
+//! Revert: putting back what was there before this app's first change.
+//!
+//! The inverse of an apply, with the same discipline: the value the journal
+//! recorded as "before" is written, read back, and only then is the journal
+//! entry cleared. A revert is offered whatever state the control is in, and
+//! an entry whose values could not be put back stays, so that it can be
+//! tried again.
+
+use gt_core::{IncidentKind, Reverted, TuningValues};
+
+use super::apply::{named, put_back, show, Failure, PutBack};
+use super::{Home, Target, Tuning, TuningError};
+
+impl Tuning {
+    /// Puts back what was there before this app's first change to `target`,
+    /// with the same read-back, and clears the journal entry. With nothing
+    /// applied it succeeds and restores nothing.
+    pub(crate) fn revert(
+        &self,
+        home: &Home<'_>,
+        target: &Target<'_>,
+    ) -> Result<Reverted, TuningError> {
+        let _op = self.begin();
+        self.reload_if_unknown(home).map_err(TuningError::Store)?;
+        let entry = self.journal().and_then(|journal| journal.entry(target.id).cloned());
+        let Some(entry) = entry else {
+            let state = self.state(target.id);
+            return Ok(Reverted { state, restored: TuningValues::default() });
+        };
+        // An engine that cannot keep the journal never writes to hardware.
+        home.folder().map_err(TuningError::NotAvailable)?;
+        if entry.pci.zip(target.pci).is_some_and(|(then, now)| then != now) {
+            return Err(TuningError::GpuMismatch(
+                "the values in the journal were applied to a different GPU model and are not put \
+                 back on this one"
+                    .to_owned(),
+            ));
+        }
+        let failure = match put_back(target, &entry.before) {
+            PutBack::NotNeeded | PutBack::Done => {
+                self.record(home, |journal| {
+                    journal.close_entry(target.id);
+                });
+                let state = self.publish(home, target.id);
+                return Ok(Reverted { state, restored: entry.before });
+            }
+            PutBack::Failed(failure) => failure,
+        };
+        // The entry stays: what was applied may still be in place, and a
+        // revert can be tried again.
+        let before = named(&entry.before).into_iter().map(|(id, value)| {
+            format!("{} could not be put back to {}", id.label(), show(id, value))
+        });
+        let detail = format!(
+            "{}: {failure}; what was applied may still be in place",
+            before.collect::<Vec<_>>().join(", ")
+        );
+        self.mark_failed(target.id, failure.control(), &detail);
+        self.incident(home, target.id, IncidentKind::PutBackFailed, detail.clone(), |_| {});
+        Err(match failure {
+            Failure::Call { error, .. } => TuningError::Backend(error),
+            Failure::Mismatch { .. } => TuningError::ReadbackMismatch(detail),
+            Failure::OutsideRange { .. } => TuningError::OutOfRange(detail),
+        })
+    }
+}

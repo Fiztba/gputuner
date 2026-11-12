@@ -26,6 +26,7 @@ public class ServiceErrorException : Exception
         {
             ErrorCode.AccessDenied => new NotPermittedException(method, message),
             ErrorCode.ServiceNotElevated => new ServiceNotElevatedException(method, message),
+            ErrorCode.UnknownMethod => new OlderServiceException(method, message),
             _ => new ServiceErrorException(method, code, message),
         };
 
@@ -64,6 +65,19 @@ public sealed class ServiceNotElevatedException : ServiceErrorException
 {
     public ServiceNotElevatedException(string method, string message)
         : base(method, ErrorCode.ServiceNotElevated, message) { }
+}
+
+/// <summary>
+/// The service does not know a method this client asked for (wire code <c>unknown_method</c>):
+/// the installed service is older than this client. Nothing is wrong with the connection, and
+/// every method the service does know keeps working; only what needs the newer method is
+/// missing until the service is installed again with <c>gputuner service install</c> from an
+/// administrator terminal.
+/// </summary>
+public sealed class OlderServiceException : ServiceErrorException
+{
+    public OlderServiceException(string method, string message)
+        : base(method, ErrorCode.UnknownMethod, message) { }
 }
 
 /// <summary>The connection to the service ended or the service sent something unreadable.</summary>

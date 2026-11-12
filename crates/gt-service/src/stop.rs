@@ -5,6 +5,11 @@
 //! service failed. A stop that was asked for always ends with exit code 0,
 //! whatever else went wrong on the way down, so that Windows does not treat
 //! it as a failure and restart the service.
+//!
+//! A stop that was asked for because Windows is shutting down is
+//! remembered as such ([`Stop::request_shutdown`]): the service then writes
+//! nothing to the hardware on its way down, where every other stop first
+//! puts back what the service applied.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,6 +35,8 @@ pub struct Stop {
     flag: Arc<AtomicBool>,
     /// A stop was asked for from outside.
     requested: AtomicBool,
+    /// Windows is shutting down: that is why a stop was asked for.
+    shutdown: AtomicBool,
     /// What failed inside, oldest first.
     failures: Mutex<Vec<Failure>>,
 }
@@ -45,6 +52,20 @@ impl Stop {
     pub fn request(&self) {
         self.requested.store(true, Ordering::SeqCst);
         self.flag.store(true, Ordering::SeqCst);
+    }
+
+    /// Asks the service to stop because Windows is shutting down. As
+    /// [`Stop::request`], and the stop remembers why: whoever sees the flag
+    /// also sees that it is a shutdown. Only touches atomics.
+    pub fn request_shutdown(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        self.request();
+    }
+
+    /// Whether Windows is shutting down. The service then writes nothing to
+    /// the hardware: what it applied goes with the driver.
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown.load(Ordering::SeqCst)
     }
 
     fn record(&self, exit: ServiceExit, reason: String, abandon: bool) {
@@ -145,6 +166,32 @@ mod tests {
         let outcome = Outcome { requested: stop.was_requested(), failure, abandon: true };
         assert_eq!(outcome.exit_code(), 0);
         assert_eq!(outcome.reported(), None);
+    }
+
+    #[test]
+    fn a_stop_remembers_whether_windows_is_shutting_down() {
+        // An ordinary stop, and a stop the service decided on by itself.
+        let asked = Stop::new();
+        asked.request();
+        assert!(asked.is_set() && asked.was_requested() && !asked.is_shutdown());
+        let failed = Stop::new();
+        failed.fail(ServiceExit::SamplerStalled, "the sampler stalled");
+        assert!(failed.is_set() && !failed.was_requested() && !failed.is_shutdown());
+
+        // A shutdown is a stop that was asked for, and says why.
+        let shutdown = Stop::new();
+        assert!(!shutdown.is_shutdown());
+        shutdown.request_shutdown();
+        assert!(shutdown.is_set() && shutdown.was_requested() && shutdown.is_shutdown());
+        let requested = shutdown.was_requested();
+        let outcome = Outcome { requested, failure: None, abandon: false };
+        assert_eq!(outcome.exit_code(), 0);
+        // It stays a shutdown whatever is asked for afterwards.
+        shutdown.request();
+        assert!(shutdown.is_shutdown());
+        // A shutdown that arrives while the service is already stopping.
+        asked.request_shutdown();
+        assert!(asked.is_shutdown());
     }
 
     #[test]

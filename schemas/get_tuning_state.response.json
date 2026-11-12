@@ -1,0 +1,19 @@
+{
+  "id": 23,
+  "ok": true,
+  "result": {
+    "state": {
+      "gpu": "pci-10de-2860-0100",
+      "status": "none",
+      "applied": null,
+      "before": null,
+      "applied_at_unix_s": null,
+      "source": null,
+      "last_incident": {
+        "at_unix_s": 1762790000,
+        "kind": "dropped",
+        "detail": "the GPU temperature limit reads 87.0 C where 80.0 C was applied: the driver was reset or another program changed it"
+      }
+    }
+  }
+}

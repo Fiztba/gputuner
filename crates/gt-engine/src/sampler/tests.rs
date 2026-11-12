@@ -1,3 +1,5 @@
+use std::sync::mpsc;
+
 use super::*;
 use crate::testing::{Fake, FakeSystem};
 use gt_core::{BackendDescription, CapabilitySet, ExternalModification, GpuLimits, Partial};
@@ -173,7 +175,7 @@ fn a_dropped_subscriber_is_forgotten() {
     let rx = sampler.subscribe();
     recv(&rx);
     recv(&rx);
-    assert_eq!(lock(&sampler.shared.subscribers).len(), 1);
+    assert_eq!(sampler.shared.subscribers.sample_listeners(), 1);
 }
 
 #[test]

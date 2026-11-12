@@ -1,10 +1,12 @@
-//! Read-only NVAPI access (identity queries; sensor queries in [`sensors`]).
+//! NVAPI access: identity queries here, sensor queries in [`sensors`], and
+//! the one call that writes in [`tuning`].
 //!
 //! `nvapi64.dll` is loaded at runtime from the System32 directory by full path;
 //! it is never linked. Functions are resolved through the exported
 //! `nvapi_QueryInterface` using ids from the project's verified table. Only
-//! get/query entries are resolved here. Nothing in this module changes device
-//! or driver state.
+//! get/query entries are resolved here and in [`sensors`]: nothing in them
+//! changes device or driver state. The single entry that does (the GPU
+//! temperature limit) is resolved and called in [`tuning`] and nowhere else.
 //!
 //! The library is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: whatever it
 //! imports is then looked for in the system directory only, never in the
@@ -62,6 +64,10 @@ pub enum NvapiError {
     /// NVAPI reported success but returned data that failed validation.
     #[error("NVAPI returned malformed data")]
     MalformedData,
+    /// A temperature to write has no exact form in the driver's fixed-point
+    /// format. Nothing was called.
+    #[error("{0} milli-degrees C cannot be written exactly in the driver's fixed-point format")]
+    UnencodableTemperature(i32),
     /// Any other NVAPI status.
     #[error("NVAPI status {0}")]
     Other(i32),
@@ -320,6 +326,10 @@ impl PhysicalGpu<'_> {
 /// Read-only sensor queries on a [`PhysicalGpu`].
 #[path = "nvapi_sensors.rs"]
 pub mod sensors;
+
+/// The one NVAPI call that writes: the GPU temperature limit.
+#[path = "nvapi_tuning.rs"]
+pub mod tuning;
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,5 @@
-//! Ties backends together: discovery, sampling, baseline and reports.
+//! Ties backends together: discovery, sampling, baseline, reports and
+//! tuning (the controls of a GPU, and applying values to them crash-safe).
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -8,15 +9,22 @@ mod awake;
 pub mod baseline_store;
 pub mod discovery;
 pub mod engine;
+pub mod events;
 pub mod sampler;
 pub mod settings_store;
 mod trusted;
+pub mod tuning;
 
 pub use baseline_store::{BaselineStore, JournalFinding, StoreError};
 pub use engine::{power_source_from, Engine, SetAdapterRatingError, SystemHistory};
+pub use events::EngineEvent;
 pub use sampler::{
     PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig, SystemSource,
 };
+pub use tuning::{TuningError, TuningStoreError};
 
-#[cfg(test)]
-pub(crate) mod testing;
+/// Fake backends for tests: this crate's own, and (with the `testing`
+/// feature) those of the crates that run this engine. They touch no
+/// hardware.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;

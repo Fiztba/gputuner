@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "NVIDIA GPU backend (read-only in milestone 1)"
+description = "NVIDIA GPU backend (reads, and sets the GPU temperature limit)"
 
 [lints]
 workspace = true

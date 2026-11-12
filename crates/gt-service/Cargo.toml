@@ -32,3 +32,8 @@ windows = { workspace = true, features = [
     "Win32_System_Services",
     "Win32_System_Threading",
 ] }
+
+[dev-dependencies]
+# The engine's fake backends (a temperature limit that lives in memory), for
+# the tests only: the service itself is never built with them.
+gt-engine = { workspace = true, features = ["testing"] }

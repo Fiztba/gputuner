@@ -7,6 +7,11 @@
 //! a better result replaces the engine in use. Between discoveries the
 //! supervisor lets the engine complete and store baselines it held back.
 //!
+//! Once per run of the service, on its first engine and before any client
+//! can reach it, the journal a previous run left behind is sorted out
+//! ([`recover_tuning`]): values that were left applied with nobody watching
+//! them are put back, which is the only write to hardware made here.
+//!
 //! A thread stuck in a vendor call cannot be cancelled. So nothing here
 //! waits without a limit, and when a limit passes the service is told to
 //! end its process ([`Stop::fail_and_abandon`]).
@@ -120,8 +125,9 @@ pub fn quality_of(engine: &Engine) -> Quality {
 /// `Engine::start`; tests put their own in its place.
 pub type StartEngine = dyn Fn() -> io::Result<Engine> + Send + Sync;
 
-/// The limits and paces of the supervisor and of the watch over the
-/// sampler. [`Timing::default`] is the contract; tests shorten them.
+/// The limits and paces of the supervisor and of the watches over the
+/// sampler and over what is applied. [`Timing::default`] is the contract;
+/// tests shorten them.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
     /// How long one discovery may take, not counting time the machine was
@@ -138,6 +144,8 @@ pub struct Timing {
     /// The shortest time without a completed sampling pass that counts as
     /// a stalled sampler (see [`crate::watchdog::stall_limit`]).
     pub stall_floor: Duration,
+    /// How often what is applied is read back (see [`crate::applied`]).
+    pub applied_check_every: Duration,
 }
 
 impl Default for Timing {
@@ -149,6 +157,7 @@ impl Default for Timing {
             refresh_every: REFRESH_EVERY,
             poll: Duration::from_millis(200),
             stall_floor: STALL_FLOOR,
+            applied_check_every: crate::applied::CHECK_EVERY,
         }
     }
 }
@@ -157,6 +166,31 @@ impl Default for Timing {
 struct Found {
     engine: Engine,
     quality: Quality,
+    /// What sorting out the journal of a previous run came to, as lines for
+    /// the log. Empty for every engine but the first of this run.
+    recovery: Vec<String>,
+}
+
+/// What the log says when the journal of a previous run is not looked at
+/// because the service is already stopping.
+const RECOVERY_LEFT_FOR_LATER: &str = "tuning recovery: the service is stopping, so what a \
+    previous run left in the journal is looked at when the service starts next";
+
+/// Sorts out what a previous run of the service left in the tuning journal,
+/// on the first engine of this run, and returns the lines for the log.
+/// Decided by the engine from what the hardware holds; values that are
+/// still applied are put back, **which writes to hardware**.
+///
+/// It passes through the gate for changes to hardware, like every other
+/// write. Once the service is stopping nothing is recovered, so that a
+/// Windows shutdown writes nothing; the journal keeps its entries for the
+/// next start.
+pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<String> {
+    if stop.is_set() {
+        return vec![RECOVERY_LEFT_FOR_LATER.to_owned()];
+    }
+    slot.tune(|| engine.recover_tuning_at_start())
+        .unwrap_or_else(|| vec![RECOVERY_LEFT_FOR_LATER.to_owned()])
 }
 
 /// Clears the "a discovery is running" flag when the discovery thread ends,
@@ -261,19 +295,32 @@ impl Supervisor {
         let what =
             if first { "the first hardware discovery" } else { "a repeated hardware discovery" };
         let (sender, receiver) = mpsc::channel();
-        // 0 while the engine starts, 1 while its report is read.
+        // 0 while the engine starts, 1 while its report is read, 2 while
+        // the journal of a previous run is sorted out.
         let phase = Arc::new(AtomicU8::new(0));
         self.discovering.store(true, Ordering::SeqCst);
         let helper = {
             let running = Running(Arc::clone(&self.discovering));
             let (start, phase) = (Arc::clone(&self.start), Arc::clone(&phase));
+            let (slot, stop) = (Arc::clone(&self.slot), Arc::clone(&self.stop));
             let stop_limit = self.timing.engine_stop;
             move || {
                 let _running = running;
                 let found = start().map(|engine| {
                     phase.store(1, Ordering::SeqCst);
                     let quality = quality_of(&engine);
-                    Found { engine, quality }
+                    // Once per run, on the first engine, and here rather
+                    // than after the engine is in use: no client can apply
+                    // anything before the old journal is sorted out, and a
+                    // driver call that hangs is caught by the discovery
+                    // limit.
+                    let recovery = if first {
+                        phase.store(2, Ordering::SeqCst);
+                        recover_tuning(&engine, &slot, &stop)
+                    } else {
+                        Vec::new()
+                    };
+                    Found { engine, quality, recovery }
                 });
                 if let Err(mpsc::SendError(Ok(unwanted))) = sender.send(found) {
                     // Nobody waits for this engine any more.
@@ -314,7 +361,8 @@ impl Supervisor {
             if waited >= self.timing.discovery_limit {
                 let doing = match phase.load(Ordering::SeqCst) {
                     0 => "finding the GPUs and building their baselines",
-                    _ => "reading the capabilities of the GPUs it found",
+                    1 => "reading the capabilities of the GPUs it found",
+                    _ => "sorting out what a previous run left applied",
                 };
                 self.stop.fail_and_abandon(
                     ServiceExit::DiscoveryTimedOut,
@@ -344,12 +392,16 @@ impl Supervisor {
     /// Takes the engine of a finished discovery into use, or drops it when
     /// it is no better than the one in use.
     fn adopt(&self, found: Found, notes: &mut Notes) {
-        let Found { engine, quality } = found;
+        let Found { engine, quality, recovery } = found;
         match notes.current {
             None => {
                 let (engine, _) = self.slot.install(engine);
                 log::line(&format!("hardware discovery finished: {}", quality.summary()));
                 notes.log_changes(&engine);
+                // What the journal of a previous run came to.
+                for line in &recovery {
+                    log::line(line);
+                }
                 notes.current = Some(quality);
             }
             Some(current) if is_better(&current, &quality) => {

@@ -1,0 +1,8 @@
+{
+  "id": 24,
+  "ok": false,
+  "error": {
+    "code": "out_of_range",
+    "message": "90.0 C is outside the 75.0 to 87.0 C this GPU allows for its temperature limit"
+  }
+}

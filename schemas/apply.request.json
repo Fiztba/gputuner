@@ -1,0 +1,10 @@
+{
+  "id": 21,
+  "method": "apply",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "values": {
+      "gpu_temp_limit_mc": 80000
+    }
+  }
+}

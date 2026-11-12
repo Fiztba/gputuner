@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using GpuTuner.Ipc;
@@ -62,8 +63,27 @@ internal sealed class FakeService : IAsyncDisposable
     /// or null for the example. With <paramref name="closeAfter"/> the fake closes the connection
     /// itself once it has answered that method (and the client has read the answer).
     /// </summary>
-    public static async Task<List<string>> ServeAsync(
-        NamedPipeServerStream connection, Func<string, JsonNode?>? answer = null, string? closeAfter = null)
+    public static Task<List<string>> ServeAsync(
+        NamedPipeServerStream connection, Func<string, JsonNode?>? answer = null, string? closeAfter = null) =>
+        ServeRequestsAsync(
+            connection,
+            answer is null
+                ? null
+                : request => Task.FromResult(answer(request["method"]!.GetValue<string>())),
+            closeAfter);
+
+    /// <summary>
+    /// <see cref="ServeAsync"/> for a fake that needs to see the whole request (which GPU, which
+    /// values) or to take its time: <paramref name="answer"/> gets the request and may wait
+    /// before it returns its answer, or null for the example. <paramref name="closeWhen"/> is
+    /// asked after each answer, with the methods asked so far, whether the fake should close
+    /// the connection now.
+    /// </summary>
+    public static async Task<List<string>> ServeRequestsAsync(
+        NamedPipeServerStream connection,
+        Func<JsonNode, Task<JsonNode?>>? answer,
+        string? closeAfter = null,
+        Func<IReadOnlyList<string>, bool>? closeWhen = null)
     {
         var asked = new List<string>();
         try
@@ -75,9 +95,9 @@ internal sealed class FakeService : IAsyncDisposable
                 {
                     frame = await Framing.ReadFrameAsync(connection).WaitAsync(Patience);
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
                 {
-                    break; // The client closed its end.
+                    break; // The client closed its end, or a test closed this one.
                 }
 
                 if (frame is null) break;
@@ -85,10 +105,18 @@ internal sealed class FakeService : IAsyncDisposable
                 var method = request["method"]!.GetValue<string>();
                 asked.Add(method);
 
-                var reply = answer?.Invoke(method) ?? Example(method);
+                var reply = (answer is null ? null : await answer(request)) ?? Example(method);
                 reply["id"] = request["id"]!.GetValue<ulong>();
-                await Framing.WriteFrameAsync(connection, Encoding.UTF8.GetBytes(reply.ToJsonString()));
-                if (method == closeAfter)
+                try
+                {
+                    await WriteAsync(connection, reply);
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                {
+                    break; // The connection was closed before the answer was written.
+                }
+
+                if (method == closeAfter || closeWhen?.Invoke(asked) == true)
                 {
                     await Task.Run(connection.WaitForPipeDrain).WaitAsync(Patience);
                     break;
@@ -101,6 +129,33 @@ internal sealed class FakeService : IAsyncDisposable
         }
 
         return asked;
+    }
+
+    /// <summary>The example of the pushed event <paramref name="name"/> from the schemas folder.</summary>
+    public static JsonNode EventExample(string name) => JsonNode.Parse(
+        File.ReadAllText(Path.Combine(RepositoryFolder("schemas"), name + ".event.json")))!;
+
+    /// <summary>
+    /// Pushes an event on a connection that <see cref="ServeAsync"/> is answering. An answer and
+    /// an event never interleave on the pipe: each is written whole.
+    /// </summary>
+    public static Task PushAsync(NamedPipeServerStream connection, JsonNode message) =>
+        WriteAsync(connection, message);
+
+    private static readonly ConditionalWeakTable<Stream, SemaphoreSlim> WriteLocks = new();
+
+    private static async Task WriteAsync(Stream connection, JsonNode message)
+    {
+        var gate = WriteLocks.GetValue(connection, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync().WaitAsync(Patience);
+        try
+        {
+            await Framing.WriteFrameAsync(connection, Encoding.UTF8.GetBytes(message.ToJsonString()));
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>Finds <paramref name="name"/> (a folder of the repository) above the test binaries.</summary>

@@ -20,7 +20,7 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,6 +29,7 @@ use gt_core::{GpuBackend, GpuId, RingBuffer, SystemSample, TelemetrySample};
 
 use crate::awake::AwakeInstant;
 use crate::discovery::panic_message;
+use crate::events::Subscribers;
 
 /// Default time between samples.
 pub const DEFAULT_INTERVAL_MS: u64 = 1_000;
@@ -178,7 +179,8 @@ struct Shared {
     system: Arc<dyn SystemSource>,
     /// `None` only if the history capacity could not be allocated as a ring.
     system_history: Option<Mutex<RingBuffer<SystemSample>>>,
-    subscribers: Mutex<Vec<SyncSender<SampleEvent>>>,
+    /// Everyone who listens to this sampler, and to the engine that owns it.
+    subscribers: Arc<Subscribers>,
     clock: Clock,
     progress: Mutex<Progress>,
     stop: Mutex<bool>,
@@ -201,8 +203,7 @@ impl Shared {
     /// stalled reader costs a bounded amount of memory and never blocks the
     /// sampler.
     fn publish(&self, event: &SampleEvent) {
-        lock(&self.subscribers)
-            .retain(|tx| !matches!(tx.try_send(event.clone()), Err(TrySendError::Disconnected(_))));
+        self.subscribers.publish_sample(event);
     }
 
     /// Samples every GPU and the system once, stores the results and tells
@@ -356,7 +357,7 @@ impl Sampler {
             slots,
             system,
             system_history: RingBuffer::with_capacity(capacity).map(Mutex::new),
-            subscribers: Mutex::new(Vec::new()),
+            subscribers: Arc::new(Subscribers::default()),
             clock,
             progress: Mutex::new(progress),
             stop: Mutex::new(false),
@@ -434,9 +435,14 @@ impl Sampler {
     /// the receiver unsubscribes. At most [`SUBSCRIBER_QUEUE`] samples wait
     /// for a subscriber; one that falls further behind misses samples.
     pub fn subscribe(&self) -> Receiver<SampleEvent> {
-        let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE);
-        lock(&self.shared.subscribers).push(tx);
-        rx
+        self.shared.subscribers.subscribe_samples()
+    }
+
+    /// The listeners of this sampler. The engine that owns the sampler
+    /// publishes its tuning changes to the same listeners, so that one
+    /// subscription carries both in the order they happen.
+    pub(crate) fn subscribers(&self) -> Arc<Subscribers> {
+        Arc::clone(&self.shared.subscribers)
     }
 
     /// How long ago a sampling pass last ran to its end, counting only the
@@ -475,7 +481,7 @@ impl Sampler {
             // A panic in the worker has nothing left to clean up here.
             let _ = thread.join();
         }
-        lock(&self.shared.subscribers).clear();
+        self.shared.subscribers.clear();
     }
 
     /// Tells the thread to stop and waits for it at most `limit`. Returns
@@ -503,7 +509,7 @@ impl Sampler {
         } else {
             self.abandoned.store(true, Ordering::SeqCst);
         }
-        lock(&self.shared.subscribers).clear();
+        self.shared.subscribers.clear();
         finished
     }
 

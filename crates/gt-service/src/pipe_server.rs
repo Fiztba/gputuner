@@ -6,14 +6,19 @@
 //! - `pipe`: one instance of the pipe, with every wait bounded.
 //! - `accept`: claiming the name, and the loop that hands clients to
 //!   sessions without ever being without an instance of the pipe.
-//! - `session`: one client: who it is, its requests, its telemetry stream.
+//! - `session`: one client: who it is, its requests, its event stream.
 //! - `dispatch`: what each method answers.
-//! - `history`: fitting history results into one frame.
+//! - `tuning`: the four tuning methods, and the log line of every apply and
+//!   revert.
+//! - `history`: fitting history results into one frame, and turning what
+//!   the engine publishes into events.
 //!
-//! Every method is read-only toward hardware. One, `set_adapter_rating`,
-//! changes the service's own settings file. Before a connection's first
-//! request is answered the client's token is read (see [`crate::access`]);
-//! each method is then allowed or refused by the access level it needs.
+//! Two methods change hardware, `apply` and `revert`, and only through the
+//! engine in use, which validates, journals first and reads back. One,
+//! `set_adapter_rating`, changes the service's own settings file. Every
+//! other method only reads. Before a connection's first request is answered
+//! the client's token is read (see [`crate::access`]); each method is then
+//! allowed or refused by the access level it needs.
 //!
 //! While it runs the server always holds one listening instance of the
 //! pipe, so the name never becomes free for another process to take: the
@@ -37,6 +42,7 @@ mod history;
 mod pipe;
 mod security;
 mod session;
+mod tuning;
 
 #[cfg(test)]
 pub use accept::claim_with;
@@ -228,5 +234,9 @@ mod limit_tests;
 mod system_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tuning_fault_tests;
+#[cfg(test)]
+mod tuning_tests;
 #[cfg(test)]
 pub(crate) mod wire_tests;

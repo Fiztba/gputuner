@@ -1,8 +1,14 @@
 use std::sync::atomic::AtomicU32;
 use std::sync::Mutex;
 
+use gt_core::{GpuId, IncidentKind, TuningStatus};
+use gt_engine::testing::FakeLimit;
+
 use super::*;
-use crate::testing::{engine_with_gpus, engine_without_gpus, fake_gpu, wait_for};
+use crate::testing::{
+    engine_in, engine_with_gpus, engine_without_gpus, fake_gpu, limit_gpu, limit_mc, temp_dir,
+    tuning_engine, unique_gpu, wait_for, Gate,
+};
 
 #[test]
 fn discovery_is_repeated_after_5_15_and_60_seconds_and_then_every_5_minutes() {
@@ -293,4 +299,121 @@ fn the_supervisor_ends_promptly_when_the_service_stops() {
     wait_for("the supervisor to end", || rig.thread.is_finished());
     assert!(begun.elapsed() < Duration::from_secs(2));
     rig.end();
+}
+
+/// Leaves the journal in `dir` as a run of the service does that ended
+/// without putting back what it had applied: 80 C over the 87 C of `limit`.
+fn left_applied(dir: &std::path::Path, gpu: &str, limit: &FakeLimit) {
+    let engine = tuning_engine(dir, gpu, limit);
+    engine.apply(&GpuId::new(gpu), &limit_mc(80_000)).unwrap();
+    stop_engine(&engine);
+    drop(engine);
+    assert_eq!(limit.current(), Some(80_000));
+}
+
+#[test]
+fn what_a_previous_run_left_applied_is_put_back_once_on_the_first_engine_of_a_run() {
+    let dir = temp_dir("supervisor-recovery");
+    let (gpu, limit) = (unique_gpu("recovered"), FakeLimit::laptop());
+    let id = GpuId::new(gpu.as_str());
+    left_applied(&dir, &gpu, &limit);
+
+    // A second GPU fell back, so the result stays degraded: discovery is
+    // repeated, and every repeat builds another engine over the same folder.
+    let calls = Arc::new(AtomicU32::new(0));
+    let rig = {
+        let (dir, gpu, limit, counted) = (dir.clone(), gpu.clone(), limit.clone(), calls.clone());
+        Rig::start(fast(), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(engine_in(&dir, vec![limit_gpu(&gpu, &limit), fake_gpu("fell-back", true)]))
+        })
+    };
+    wait_for("the first engine", || rig.slot.get().is_some());
+    // By the time a client can reach the engine, the values are back.
+    assert_eq!(limit.current(), Some(87_000));
+    assert_eq!(limit.writes(), [80_000, 87_000]);
+    let state = rig.slot.get().unwrap().tuning_state(&id);
+    assert_eq!(state.status, TuningStatus::None);
+    assert_eq!(state.last_incident.map(|i| i.kind), Some(IncidentKind::RevertedAtStart));
+
+    // Once per run of the service, however many discoveries follow.
+    wait_for("several repeated discoveries", || calls.load(Ordering::SeqCst) >= 4);
+    let recovered = log::capture::containing(&format!("tuning recovery for {gpu}"));
+    assert_eq!(recovered.len(), 1, "{recovered:?}");
+    assert!(recovered[0].contains("was still applied when the service started"), "{recovered:?}");
+    assert!(recovered[0].contains("it was put back to 87.0 C"), "{recovered:?}");
+    assert_eq!(limit.writes(), [80_000, 87_000], "the repeats wrote nothing");
+    assert!(!rig.stop.is_set(), "{:?}", rig.stop.failures());
+    rig.end();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nothing_is_recovered_once_the_service_is_stopping() {
+    let dir = temp_dir("supervisor-recovery-stopping");
+    let (gpu, limit) = (unique_gpu("not-recovered"), FakeLimit::laptop());
+    let id = GpuId::new(gpu.as_str());
+    left_applied(&dir, &gpu, &limit);
+    let engine = tuning_engine(&dir, &gpu, &limit);
+    let reads = limit.reads();
+
+    // Windows began to shut down before discovery had finished: nothing is
+    // written to the hardware, not even to put a value back.
+    let stopping = Stop::new();
+    stopping.request_shutdown();
+    let lines = recover_tuning(&engine, &EngineSlot::new(), &stopping);
+    assert_eq!(lines, [RECOVERY_LEFT_FOR_LATER]);
+    // The stop has already closed the gate for changes to hardware.
+    let closed = EngineSlot::new();
+    closed.end_tuning();
+    assert_eq!(recover_tuning(&engine, &closed, &Stop::new()), [RECOVERY_LEFT_FOR_LATER]);
+    assert_eq!((limit.reads(), limit.writes()), (reads, vec![80_000]), "the driver was not asked");
+    // The journal keeps the entry for the next start.
+    assert!(engine.tuning_state(&id).is_applied());
+
+    // In a run that goes on, the same entry is sorted out.
+    let lines = recover_tuning(&engine, &EngineSlot::new(), &Stop::new());
+    let [line] = &lines[..] else { panic!("one line: {lines:?}") };
+    assert!(line.starts_with(&format!("tuning recovery for {gpu}: ")), "{line}");
+    assert!(line.contains("it was put back to 87.0 C"), "{line}");
+    assert_eq!(limit.current(), Some(87_000));
+    assert!(!engine.tuning_state(&id).is_applied());
+    stop_engine(&engine);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_recovery_that_hangs_in_the_driver_is_caught_by_the_discovery_limit() {
+    let dir = temp_dir("supervisor-recovery-hangs");
+    let (gpu, limit) = (unique_gpu("recovery-hangs"), FakeLimit::laptop());
+    left_applied(&dir, &gpu, &limit);
+    // The driver call that would put the value back does not return.
+    let gate = Gate::new();
+    let held = gate.clone();
+    limit.on_write(move |_| held.wait());
+
+    // Long enough for the engine to start and be asked what it can do, so
+    // that the limit passes while the journal is being sorted out.
+    let timing = Timing { discovery_limit: Duration::from_secs(1), ..fast() };
+    let rig = {
+        let (dir, gpu, limit) = (dir.clone(), gpu.clone(), limit.clone());
+        Rig::start(timing, move || Ok(tuning_engine(&dir, &gpu, &limit)))
+    };
+    wait_for("the time limit to pass", || rig.stop.is_set());
+    let failures = rig.stop.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].exit, ServiceExit::DiscoveryTimedOut);
+    assert!(failures[0].abandon, "a stuck thread cannot be waited for");
+    // The phase is named.
+    let phase = "sorting out what a previous run left applied";
+    assert!(failures[0].reason.contains(phase), "{}", failures[0].reason);
+    assert!(gate.reached());
+    // No client was ever given an engine whose journal was not sorted out.
+    assert!(rig.slot.get().is_none());
+    rig.thread.join().unwrap();
+    // Let the "driver call" return so the test leaves no thread behind.
+    gate.open();
+    wait_for("the discovery thread to end", || !rig.discovering.load(Ordering::SeqCst));
+    let _ = std::fs::remove_dir_all(&dir);
 }

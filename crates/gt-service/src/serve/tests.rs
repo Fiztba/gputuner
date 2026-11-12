@@ -98,7 +98,7 @@ fn looking_at_the_data_folder_changes_nothing() {
     }
 }
 
-fn fast() -> Timing {
+pub(super) fn fast() -> Timing {
     Timing {
         discovery_limit: Duration::from_secs(10),
         retry: |_| Duration::from_secs(60),
@@ -110,15 +110,15 @@ fn fast() -> Timing {
 }
 
 /// A run of [`serve`] on its own thread.
-struct Run {
-    name: String,
-    stop: Arc<Stop>,
-    ready: Arc<AtomicBool>,
+pub(super) struct Run {
+    pub(super) name: String,
+    pub(super) stop: Arc<Stop>,
+    pub(super) ready: Arc<AtomicBool>,
     thread: thread::JoinHandle<Outcome>,
 }
 
 impl Run {
-    fn start(
+    pub(super) fn start(
         tag: &str,
         limits: Limits,
         timing: Timing,
@@ -127,7 +127,7 @@ impl Run {
         Self::start_identifying(tag, limits, timing, pipe_server::live_identify(), start_engine)
     }
 
-    fn start_identifying(
+    pub(super) fn start_identifying(
         tag: &str,
         limits: Limits,
         timing: Timing,
@@ -153,17 +153,17 @@ impl Run {
         Self { name, stop, ready, thread }
     }
 
-    fn connect(&self) -> Client {
+    pub(super) fn connect(&self) -> Client {
         Client { pipe: open_client(&self.name), next_id: 1 }
     }
 
-    fn outcome(self) -> Outcome {
+    pub(super) fn outcome(self) -> Outcome {
         self.thread.join().unwrap()
     }
 
     /// As [`Run::outcome`], for a run that must end by itself within
     /// `limit`: a run that hangs fails the test instead of hanging it.
-    fn outcome_within(self, limit: Duration) -> Outcome {
+    pub(super) fn outcome_within(self, limit: Duration) -> Outcome {
         let deadline = Instant::now() + limit;
         while !self.thread.is_finished() {
             assert!(Instant::now() < deadline, "the run did not end within {limit:?}");
@@ -385,7 +385,7 @@ fn a_supervisor_that_ends_by_itself_stops_the_service_with_exit_code_3() {
     assert_eq!(outcome.exit_code(), 3);
 }
 
-fn context() -> Context {
+pub(super) fn context() -> Context {
     Context {
         slot: Arc::new(EngineSlot::new()),
         stop: Stop::new(),
@@ -450,7 +450,7 @@ fn a_stop_asked_for_while_the_service_stops_by_itself_reports_no_error() {
         stop.request();
     });
     let timing = Timing { engine_stop: Duration::from_millis(600), ..fast() };
-    let outcome = finish(&ctx, None, &AtomicBool::new(false), timing);
+    let outcome = finish(&ctx, Threads::default(), &AtomicBool::new(false), timing);
     asking.join().unwrap();
     // Windows must not restart a service that was just told to stop.
     assert_eq!(outcome, Outcome {

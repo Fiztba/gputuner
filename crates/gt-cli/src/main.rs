@@ -1,7 +1,9 @@
 //! `gputuner.exe`: command line client. Talks to the service over its pipe, or
 //! with `--direct` (or when no service is running) runs the same engine
-//! in-process. Every such command only reads, except `adapter set` and
-//! `adapter clear`, which ask the service to change its own settings file.
+//! in-process. Every such command only reads, except three kinds that only
+//! the service carries out: `adapter set` and `adapter clear` ask it to
+//! change its own settings file, and `tune set` and `tune revert` ask it to
+//! change a GPU's settings. The in-process engine never changes anything.
 //!
 //! `gputuner service ...` installs and manages the Windows service. Those
 //! actions are dispatched before any connection is made: they never start
@@ -13,6 +15,7 @@ mod pipe;
 mod render;
 mod service;
 mod source;
+mod tune;
 
 use std::process::ExitCode;
 
@@ -31,6 +34,13 @@ Commands:
   adapter set <watts>
                      store the rating printed on the adapter's label (20 to 1000 W)
   adapter clear      forget the stored rating
+  tune               the controls of every GPU (state, range, step, current, applied) and
+                     what is applied to it; --gpu <id> shows one GPU
+  tune set temp-limit <degrees C>
+                     set the GPU temperature limit, in whole degrees C, at or below the
+                     machine's own value (needs the service; with several GPUs, --gpu <id>)
+  tune revert        put back what was there before this app's first change (needs the
+                     service; with several GPUs, --gpu <id>)
 
 The Windows service (install, uninstall, start and stop need an administrator terminal):
   service status     the registration, the state, who serves the pipe, and whether the
@@ -45,6 +55,7 @@ The Windows service (install, uninstall, start and stop need an administrator te
 Options:
   --json     machine-readable output
   --direct   read the hardware in-process instead of asking the service
+  --gpu <id> the GPU a tune command is about; 'gputuner tune' shows the ids
   --help     show this text
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 administrator rights needed";
@@ -57,6 +68,7 @@ pub enum Command {
     Baseline,
     Report,
     Adapter(AdapterAction),
+    Tune(tune::Tune),
 }
 
 /// What `adapter` should do.
@@ -73,9 +85,27 @@ pub enum AdapterAction {
 impl Command {
     /// Whether the command asks the service to change its settings, which
     /// the service allows only to a caller it can identify fully (the
-    /// `configure` level). Everything else only reads.
+    /// `configure` level).
     fn needs_configure(&self) -> bool {
         matches!(self, Self::Adapter(AdapterAction::Set(_) | AdapterAction::Clear))
+    }
+
+    /// For a command that only the running service can carry out, what to
+    /// say when there is none: `tune set` and `tune revert` change hardware
+    /// (the `tune` level), and the `configure` commands change the settings
+    /// file. Such a command is sent at the impersonation level, because the
+    /// service has to see that the caller holds that level. `None` for a
+    /// command that only reads, which the in-process engine can answer too.
+    fn without_service(&self) -> Option<CliError> {
+        match self {
+            Self::Tune(tune) if tune.action.changes_hardware() => {
+                Some(CliError::TuningNeedsService(tune.action.command()))
+            }
+            _ if self.needs_configure() => {
+                Some(CliError::NeedsService(source::SETTINGS_COMMANDS.to_owned()))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -150,18 +180,27 @@ fn parse_service(words: &[&str], json: bool, direct: bool) -> Result<service::Ac
 /// Parses the arguments after the program name.
 fn parse(args: &[String]) -> Result<Invocation, CliError> {
     let (mut json, mut direct) = (false, false);
+    let mut gpu: Option<&str> = None;
     let mut words: Vec<&str> = Vec::new();
-    for arg in args {
-        match arg.as_str() {
+    let mut remaining = args.iter().map(String::as_str);
+    while let Some(arg) = remaining.next() {
+        match arg {
             "--json" => json = true,
             "--direct" => direct = true,
             "--help" | "-h" | "help" => return Ok(Invocation::Help),
+            // The only option that takes a value: `--gpu <id>` or `--gpu=<id>`.
+            "--gpu" => tune::gpu_option(remaining.next(), &mut gpu)?,
+            flag if flag.starts_with("--gpu=") => {
+                tune::gpu_option(flag.strip_prefix("--gpu="), &mut gpu)?;
+            }
             flag if flag.starts_with('-') => return Err(usage(format!("unknown option '{flag}'"))),
             word => words.push(word),
         }
     }
     let command = match words.as_slice() {
         [] => return Err(usage("no command given")),
+        ["tune", rest @ ..] => Command::Tune(tune::parse(rest, gpu)?),
+        _ if gpu.is_some() => return Err(usage("--gpu applies only to the 'tune' commands")),
         ["service", rest @ ..] => {
             return parse_service(rest, json, direct).map(Invocation::Service)
         }
@@ -199,33 +238,55 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     Ok(Invocation::Client(Args { command, json, direct }))
 }
 
+/// What looking for a source of answers came to.
+type Opened = Result<Box<dyn Source>, CliError>;
+
 /// Picks the service unless `--direct` was given; with no service running,
 /// commands fall back to the in-process engine, which only reads. A command
-/// that changes the service's settings (`adapter set`, `adapter clear`) is
-/// refused without the service before any hardware is read in-process. The
-/// pipe is opened at the identification level, and at the impersonation
-/// level only for a command that needs `configure`.
-fn open(direct: bool, needs_configure: bool) -> Result<Box<dyn Source>, CliError> {
-    let needs_service = || CliError::NeedsService(source::SETTINGS_COMMANDS.to_owned());
+/// that only the service can carry out (`adapter set`, `adapter clear`,
+/// `tune set`, `tune revert`) never falls back: without the service it is
+/// refused before any hardware is read in-process. The pipe is opened at
+/// the identification level, and at the impersonation level only for such a
+/// command, which needs `configure` or `tune`.
+fn open(direct: bool, command: &Command) -> Opened {
+    open_with(
+        direct,
+        command,
+        |level| Ok(Box::new(pipe::Service::connect(level)?)),
+        || Ok(Box::new(Direct::start()?)),
+    )
+}
+
+/// [`open`] with the two ways to a source given by the caller: `connect`
+/// reaches the service at a level, and `start_engine` starts the in-process
+/// engine.
+fn open_with(
+    direct: bool,
+    command: &Command,
+    connect: impl FnOnce(pipe::Level) -> Opened,
+    start_engine: impl FnOnce() -> Opened,
+) -> Opened {
+    let service_only = command.without_service();
     if direct {
-        if needs_configure {
-            return Err(needs_service());
-        }
-        return Ok(Box::new(Direct::start()?));
+        return match service_only {
+            Some(needs_service) => Err(needs_service),
+            None => start_engine(),
+        };
     }
-    let level =
-        if needs_configure { pipe::Level::Impersonation } else { pipe::Level::Identification };
-    match pipe::Service::connect(level) {
-        Ok(service) => Ok(Box::new(service)),
-        Err(CliError::ServiceNotRunning) if needs_configure => Err(needs_service()),
-        Err(CliError::ServiceNotRunning) => {
+    let level = match service_only {
+        Some(_) => pipe::Level::Impersonation,
+        None => pipe::Level::Identification,
+    };
+    match (connect(level), service_only) {
+        (Err(CliError::ServiceNotRunning), Some(needs_service)) => Err(needs_service),
+        (Err(CliError::ServiceNotRunning), None) => {
             eprintln!(
                 "gputuner: the service is not running, reading the hardware in-process. \
                  To install the service: gputuner service install (administrator terminal)."
             );
-            Ok(Box::new(Direct::start()?))
+            start_engine()
         }
-        Err(other) => Err(other),
+        (opened, _) => opened,
     }
 }
 
@@ -240,23 +301,33 @@ fn run(args: &[String]) -> Result<u8, CliError> {
         Invocation::Service(action) => return Ok(service::run(&action)),
         Invocation::Client(args) => args,
     };
-    let mut source = open(args.direct, args.command.needs_configure())?;
+    let mut source = open(args.direct, &args.command)?;
     let output = commands::run(source.as_mut(), &args.command, args.json)?;
     print!("{output}");
     Ok(0)
+}
+
+/// The exit code of a command that failed: 2 for wrong usage, 1 otherwise.
+fn failure_code(error: &CliError) -> u8 {
+    match error {
+        CliError::Usage(_) | CliError::WhichGpu(_) => 2,
+        _ => 1,
+    }
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(code) => ExitCode::from(code),
-        Err(CliError::Usage(message)) => {
-            eprintln!("gputuner: {message}\n\n{USAGE}");
-            ExitCode::from(2)
-        }
         Err(error) => {
-            eprintln!("gputuner: {error}");
-            ExitCode::FAILURE
+            match &error {
+                // A command line that could not be read gets the usage text.
+                // A GPU that was not named, or is not there, is wrong usage
+                // too, but its message lists the ids and needs nothing more.
+                CliError::Usage(message) => eprintln!("gputuner: {message}\n\n{USAGE}"),
+                other => eprintln!("gputuner: {other}"),
+            }
+            ExitCode::from(failure_code(&error))
         }
     }
 }
@@ -336,16 +407,25 @@ mod tests {
         assert!(parsed(&[]).unwrap_err().contains("no command given"));
         assert!(parsed(&["monitor", "0"]).unwrap_err().contains("not a duration"));
         assert!(parsed(&["status", "x"]).unwrap_err().contains("too many arguments"));
-        assert!(parsed(&["tune"]).unwrap_err().contains("unknown command 'tune'"));
+        assert!(parsed(&["overclock"]).unwrap_err().contains("unknown command 'overclock'"));
     }
 
     #[test]
     fn only_changing_the_adapter_rating_needs_the_configure_level() {
         assert!(command(&["adapter", "set", "330"]).needs_configure());
         assert!(command(&["adapter", "clear"]).needs_configure());
-        let reading: [&[&str]; 5] =
-            [&["adapter"], &["status"], &["baseline"], &["report"], &["monitor", "5"]];
-        for words in reading {
+        // The `tune` commands are in `tune/parse_tests.rs`: they need `tune`.
+        let others: [&[&str]; 8] = [
+            &["adapter"],
+            &["status"],
+            &["baseline"],
+            &["report"],
+            &["monitor", "5"],
+            &["tune"],
+            &["tune", "set", "temp-limit", "80"],
+            &["tune", "revert"],
+        ];
+        for words in others {
             assert!(!command(words).needs_configure(), "{words:?}");
         }
     }

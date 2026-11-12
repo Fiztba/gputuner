@@ -1,0 +1,7 @@
+{
+  "id": 20,
+  "method": "get_controls",
+  "params": {
+    "gpu": "pci-10de-2860-0100"
+  }
+}

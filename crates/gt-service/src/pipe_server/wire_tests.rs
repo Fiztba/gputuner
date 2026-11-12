@@ -23,11 +23,13 @@ use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 use super::history::event_for;
 use super::pipe::{Owned, Pipe};
 use super::security::Descriptor;
-use super::session::identify_client;
+use super::session::{identify_client, Client as Identified};
 use super::*;
 use crate::access::{self, Caller, Identification};
 use crate::exit::ServiceExit;
-use crate::testing::{self, open_client, temp_dir, test_pipe_name, test_trust};
+use crate::testing::{
+    self, open_client, same_user_only, standard_user, temp_dir, test_pipe_name, test_trust,
+};
 
 /// An engine with no GPUs (no backend is opened, no baseline written).
 /// Settings stay in memory unless a directory is given.
@@ -205,7 +207,11 @@ fn a_same_user_client_is_identified_and_the_thread_reverts() {
         is_elevated: own.is_elevated,
     };
     let known = |identification| match identification {
-        Identification::Known(caller) => caller,
+        // The account is read with the facts, for the log.
+        Identification::Known { caller, user_sid } => {
+            assert_eq!(user_sid, own.user_sid);
+            caller
+        }
         other => panic!("the client was not identified: {other:?}"),
     };
     let identified = access::identify_pipe_client(pipe.raw_handle(), Some(&own.user_sid));
@@ -214,10 +220,13 @@ fn a_same_user_client_is_identified_and_the_thread_reverts() {
     assert_eq!(known(live_identify()(&pipe)), expected);
     assert_not_impersonating();
     assert_eq!(access::decide(Some(expected), Access::Configure), Ok(()));
+    // The same account as the service: it may tune as well.
+    assert_eq!(access::decide(Some(expected), Access::Tune), Ok(()));
     // With the service's own account unknown the same client is not taken for it.
     let stranger = known(access::identify_pipe_client(pipe.raw_handle(), None));
     assert_eq!(stranger, Caller { is_service_user: false, ..expected });
-    assert_eq!(identify_client(&pipe, &*live_identify()), Ok(Some(expected)));
+    let client = Identified { caller: Some(expected), user_sid: Some(own.user_sid.clone()) };
+    assert_eq!(identify_client(&pipe, &*live_identify()), Ok(client));
 }
 
 /// `SECURITY_IDENTIFICATION` for `CreateFileW`: the server may learn who the
@@ -261,7 +270,9 @@ fn a_token_offered_for_identification_only_identifies_nobody() {
         other => panic!("an identification-level token was classified: {other:?}"),
     }
     assert_not_impersonating();
-    assert_eq!(identify_client(&pipe, &*live_identify()), Ok(None));
+    // Neither a level nor an account is taken from such a token.
+    assert_eq!(identify_client(&pipe, &*live_identify()), Ok(Identified::default()));
+    assert_eq!(Identified::default(), Identified { caller: None, user_sid: None });
     assert_eq!(access::level_of(None), Access::Read);
 }
 
@@ -273,7 +284,7 @@ fn only_a_token_that_cannot_be_read_is_logged_and_then_sparingly() {
     // the lowest level, however often it comes; that is not a failure.
     let withheld: Arc<Identify> = Arc::new(|_: &Pipe| Identification::Withheld);
     for _ in 0..3 {
-        assert_eq!(identify_client(&pipe, &*withheld), Ok(None));
+        assert_eq!(identify_client(&pipe, &*withheld), Ok(Identified::default()));
     }
     // A token that could not be read is served the same way and logged,
     // but a client that keeps coming cannot fill the log with it.
@@ -282,7 +293,7 @@ fn only_a_token_that_cannot_be_read_is_logged_and_then_sparingly() {
         move |_: &Pipe| Identification::Unknown(marker.clone())
     });
     for _ in 0..200 {
-        assert_eq!(identify_client(&pipe, &*unreadable), Ok(None));
+        assert_eq!(identify_client(&pipe, &*unreadable), Ok(Identified::default()));
     }
     let logged = crate::log::capture::containing(&marker);
     assert!(logged.len() <= 1, "{logged:?}");
@@ -312,23 +323,6 @@ fn an_identification_level_client_reads_but_cannot_configure() {
     drop((limited, full));
     server.stop();
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// The live identification with everything but "same account as the service"
-/// taken away, so the test below passes for that reason alone on any machine,
-/// whether or not the account running the tests is an administrator.
-fn same_user_only() -> Arc<Identify> {
-    let live = live_identify();
-    Arc::new(move |pipe: &Pipe| match live(pipe) {
-        Identification::Known(caller) => Identification::Known(Caller {
-            is_system: false,
-            in_administrators_group: false,
-            administrators_enabled: false,
-            is_elevated: false,
-            ..caller
-        }),
-        other => other,
-    })
 }
 
 #[test]
@@ -417,15 +411,8 @@ fn an_unelevated_service_says_it_needs_administrator_rights() {
 
 #[test]
 fn a_client_without_configure_is_refused_and_stays_connected() {
-    let user = Caller {
-        is_system: false,
-        is_service_user: false,
-        in_administrators_group: false,
-        administrators_enabled: false,
-        is_elevated: false,
-    };
     let cases: [(&str, Arc<Identify>); 2] = [
-        ("refused-user", Arc::new(move |_: &Pipe| Identification::Known(user))),
+        ("refused-user", standard_user("S-1-5-21-10-20-30-1001")),
         ("refused-unknown", Arc::new(|_: &Pipe| Identification::Unknown("test".into()))),
     ];
     for (tag, identify) in cases {

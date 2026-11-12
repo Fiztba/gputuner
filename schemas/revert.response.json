@@ -1,0 +1,18 @@
+{
+  "id": 22,
+  "ok": true,
+  "result": {
+    "state": {
+      "gpu": "pci-10de-2860-0100",
+      "status": "none",
+      "applied": null,
+      "before": null,
+      "applied_at_unix_s": null,
+      "source": null,
+      "last_incident": null
+    },
+    "restored": {
+      "gpu_temp_limit_mc": 87000
+    }
+  }
+}

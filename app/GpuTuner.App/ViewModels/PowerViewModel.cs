@@ -26,9 +26,13 @@ public sealed partial class PowerViewModel : ObservableObject
 
     public PowerViewModel() => Reset();
 
+    /// <summary>
+    /// Scoped to the adapter rating: the Tuning card below does change a GPU limit, so this
+    /// line must not read as if nothing in the window did.
+    /// </summary>
     public string NothingLimitedNote =>
-        "Nothing is limited yet: this version only detects and reports. The adapter rating is " +
-        "stored by the service, and no CPU or GPU limit is changed.";
+        "Nothing is limited by the adapter rating yet: this card only detects and reports. " +
+        "The rating is stored by the service, and it changes no CPU or GPU limit.";
 
     /// <summary>Percent, mains or battery, and the charge or discharge rate; "n/a" where unknown.</summary>
     public string BatteryLine { get => _batteryLine; private set => Set(ref _batteryLine, value); }

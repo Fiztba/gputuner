@@ -1,0 +1,8 @@
+{
+  "id": 27,
+  "ok": false,
+  "error": {
+    "code": "gpu_mismatch",
+    "message": "these values were made for a different GPU model and are not applied to this one"
+  }
+}

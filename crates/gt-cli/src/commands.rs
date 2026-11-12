@@ -14,14 +14,16 @@ use crate::{AdapterAction, Command};
 /// How to store the adapter rating, shown wherever it is not set.
 const SET_RATING_HINT: &str = "gputuner adapter set <watts>";
 
-fn pretty(value: &Value) -> String {
+/// `value` as indented JSON with a line feed at its end: what `--json` prints.
+pub fn pretty(value: &Value) -> String {
     // Serialising a `Value` cannot fail; the fallback keeps this panic-free.
     let mut text = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
     text.push('\n');
     text
 }
 
-fn list(value: &Value) -> &[Value] {
+/// The items of a JSON array; none for anything that is not an array.
+pub fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
@@ -35,6 +37,7 @@ pub fn run(source: &mut dyn Source, command: &Command, json: bool) -> Result<Str
             Ok(pretty(&result["report"]))
         }
         Command::Adapter(action) => adapter(source, *action, json),
+        Command::Tune(tune) => crate::tune::run(source, tune, json),
     }
 }
 

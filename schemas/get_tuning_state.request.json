@@ -1,0 +1,7 @@
+{
+  "id": 23,
+  "method": "get_tuning_state",
+  "params": {
+    "gpu": "pci-10de-2860-0100"
+  }
+}

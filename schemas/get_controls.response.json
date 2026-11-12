@@ -1,0 +1,34 @@
+{
+  "id": 20,
+  "ok": true,
+  "result": {
+    "gpu": "pci-10de-2860-0100",
+    "controls": [
+      {
+        "id": "gpu_temp_limit",
+        "state": "unverified",
+        "unit": "millidegrees_c",
+        "min": 75000,
+        "max": 87000,
+        "step": 1000,
+        "current": 87000,
+        "applied": null,
+        "reduce_only": true,
+        "note": "not yet confirmed on this GPU model and driver: the first change is a test that is read back and can be put back"
+      },
+      {
+        "id": "power_limit",
+        "state": "unavailable",
+        "reason": "the driver does not let the power limit be set on this machine",
+        "unit": "milliwatts",
+        "min": null,
+        "max": null,
+        "step": null,
+        "current": null,
+        "applied": null,
+        "reduce_only": false,
+        "note": null
+      }
+    ]
+  }
+}

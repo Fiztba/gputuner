@@ -1,0 +1,8 @@
+{
+  "id": 25,
+  "ok": false,
+  "error": {
+    "code": "not_available",
+    "message": "the GPU temperature limit cannot be changed here: the driver does not report its range"
+  }
+}

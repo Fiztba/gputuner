@@ -16,7 +16,8 @@ public sealed partial class MainViewModel
         GetTelemetryResult Snapshot,
         MachineSettings? Settings,
         BatteryAssistStats? AssistHistory,
-        SubscribeResult Subscription);
+        SubscribeResult Subscription,
+        IReadOnlyDictionary<string, TuningLoad> Tuning);
 
     /// <summary>One GPU's baseline, or the service's reason for refusing it.</summary>
     private sealed record BaselineOutcome(Baseline? Baseline, string? Error);
@@ -25,7 +26,8 @@ public sealed partial class MainViewModel
     /// Makes every call a new session needs and changes nothing in the view. <c>starting</c> and
     /// <c>busy</c> from any of them end the attempt (the caller waits and connects again). Any
     /// other refusal of a baseline, the settings or the history only leaves that part unknown:
-    /// an older service, for example, does not have the last two.
+    /// an older service, for example, does not have the last two. The same goes for tuning: a
+    /// service that does not know it, or refuses it, costs the Tuning card and nothing else.
     /// </summary>
     private static async Task<SessionData> ReadSessionAsync(ServiceClient client, CancellationToken ct)
     {
@@ -78,7 +80,23 @@ public sealed partial class MainViewModel
         var subscription = await WithTimeoutAsync(
             t => client.SubscribeAsync(null, t), "subscribe", CallTimeout, ct);
 
-        return new SessionData(hello, system, baselines, snapshot, settings, assistHistory, subscription);
+        // Read after subscribing: from here on a change to what is applied arrives as an event,
+        // so nothing can change unseen between this read and the first event.
+        var tuning = new Dictionary<string, TuningLoad>(StringComparer.Ordinal);
+        var older = false;
+        foreach (var gpu in system.Gpus ?? [])
+        {
+            var id = gpu.Identity.Id;
+            // A service that does not know the methods for one GPU does not know them for any.
+            var load = older
+                ? TuningLoad.OlderService
+                : await TuningViewModel.ReadAsync(client, id, CallTimeout, ct);
+            older = load.Kind == TuningLoadKind.OlderService;
+            tuning[id] = load;
+        }
+
+        return new SessionData(
+            hello, system, baselines, snapshot, settings, assistHistory, subscription, tuning);
     }
 
     /// <summary>Replaces what the view shows with one complete answer. Makes no call.</summary>
@@ -86,6 +104,7 @@ public sealed partial class MainViewModel
     {
         PowerCard.Reset();
         PowerCard.ApplyCapabilities(data.System.SystemCapabilities);
+        TuningCard.ShowSession(data.Tuning);
 
         var previous = SelectedGpu?.Id;
         Gpus.Clear();
@@ -104,6 +123,7 @@ public sealed partial class MainViewModel
 
         foreach (var entry in data.Snapshot.Gpus ?? [])
             Gpus.FirstOrDefault(g => g.Id == entry.Gpu)?.ApplySample(entry.Sample);
+        foreach (var gpu in Gpus) TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
         PowerCard.SetGpuPower(SelectedGpu?.PowerMw);
         PowerCard.ShowSample(data.Snapshot.System);
         PowerCard.ApplySettings(data.Settings);

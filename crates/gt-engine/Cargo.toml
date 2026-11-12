@@ -9,6 +9,11 @@ description = "Ties GPU backends together: discovery, sampling, baselines and re
 [lints]
 workspace = true
 
+[features]
+# Makes the fake backends of `testing` public, for the tests of the crates
+# that run this engine. Enable it under `[dev-dependencies]` only.
+testing = []
+
 [dependencies]
 gt-core = { workspace = true }
 gt-platform = { workspace = true }

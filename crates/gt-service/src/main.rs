@@ -1,5 +1,6 @@
 //! `gputuner-service.exe`: owns all hardware access, samples telemetry in the
-//! background, keeps the baseline and serves clients over a named pipe.
+//! background, keeps the baseline, applies tuning values for clients that
+//! may ask for it, and serves clients over a named pipe.
 //!
 //! Without arguments the process expects to have been started by the Windows
 //! service control manager, as the service `gputuner service install`
@@ -8,15 +9,24 @@
 //!
 //! - `scm`: the service control manager side: states and control requests.
 //! - `serve`: one run, from claiming the pipe to the bounded stop.
-//! - `supervisor`: hardware discovery in the background; `slot`: where
-//!   sessions find the engine in use; `watchdog`: the watch over the
-//!   sampler.
+//! - `supervisor`: hardware discovery in the background, and the recovery
+//!   of what a previous run left applied; `slot`: where sessions find the
+//!   engine in use, and the gate for changes to hardware; `watchdog`: the
+//!   watch over the sampler.
+//! - `applied`: the watch over what is applied, and putting it back when
+//!   the service stops.
 //! - `pipe_server`: the pipe, its clients and what each method answers;
 //!   `access`: which client may call what.
 //! - `stop`: why and when the service stops; `exit`: its exit codes.
 //! - `log`: the one log.
+//!
+//! Every write to hardware goes through the engine, on three occasions and
+//! no other: a client that holds `tune` asks for it (`apply`, `revert`);
+//! at start, what a previous run left applied is put back; and when the
+//! service stops, what is applied is put back (not at a Windows shutdown).
 
 mod access;
+mod applied;
 mod exit;
 mod log;
 mod pipe_server;
@@ -32,8 +42,11 @@ mod watchdog;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
+use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_SHUTDOWN_EVENT};
 use windows::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
@@ -115,9 +128,65 @@ fn print_help() {
     println!("terminal. This program never installs itself.");
 }
 
-/// Console control handler: Ctrl+C, Ctrl+Break and window close all stop us.
-unsafe extern "system" fn on_console_control(_kind: u32) -> windows::core::BOOL {
-    process_stop().request();
+/// Set once a console run of the service has ended, for a console control
+/// handler that waits for it.
+static CONSOLE_RUN_ENDED: AtomicBool = AtomicBool::new(false);
+
+/// The longest a console control handler waits for the service to wind
+/// down. Only a safety net: Windows gives such a handler a limited time
+/// (about five seconds for a closed console, unless configured otherwise)
+/// and then ends the process whatever the handler is doing.
+const CONSOLE_WIND_DOWN_WAIT: Duration = Duration::from_secs(30);
+
+/// What a console control signal means for the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConsoleSignal {
+    /// Windows is shutting down: the service writes nothing to hardware on
+    /// its way down.
+    shutdown: bool,
+    /// Windows ends the process as soon as the handler returns, so the
+    /// handler has to wait for the service to wind down first.
+    ends_process: bool,
+}
+
+/// Reads a console control signal. Pure.
+///
+/// Ctrl+C and Ctrl+Break only ask the program to stop, and it goes on
+/// running after the handler has returned. A closed console window, a
+/// logoff and a shutdown are different: Windows ends the process when the
+/// handler returns. A logoff is treated as an ordinary stop, which puts
+/// back what was applied; only the shutdown signal says that Windows itself
+/// is going down. A signal this program does not know is treated like a
+/// closed console.
+///
+/// Microsoft Learn, `HandlerRoutine`:
+/// <https://learn.microsoft.com/en-us/windows/console/handlerroutine>
+fn console_signal(kind: u32) -> ConsoleSignal {
+    match kind {
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => ConsoleSignal { shutdown: false, ends_process: false },
+        CTRL_SHUTDOWN_EVENT => ConsoleSignal { shutdown: true, ends_process: true },
+        _ => ConsoleSignal { shutdown: false, ends_process: true },
+    }
+}
+
+/// Console control handler: every signal stops the service. For a signal
+/// after which Windows ends the process, the handler returns only once the
+/// service has wound down (or the wait is over), so that the stop is not
+/// cut short: what was applied is put back first.
+unsafe extern "system" fn on_console_control(kind: u32) -> windows::core::BOOL {
+    let signal = console_signal(kind);
+    let stop = process_stop();
+    if signal.shutdown {
+        stop.request_shutdown();
+    } else {
+        stop.request();
+    }
+    if signal.ends_process {
+        let deadline = Instant::now() + CONSOLE_WIND_DOWN_WAIT;
+        while !CONSOLE_RUN_ENDED.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     true.into()
 }
 
@@ -135,7 +204,8 @@ fn say(text: &str) {
 
 fn run_console() -> ExitCode {
     // SAFETY: the handler is a plain function that lives for the whole
-    // process and only touches atomic flags.
+    // process; it only touches atomic flags and sleeps while it waits for
+    // one of them.
     let hooked = unsafe {
         windows::Win32::System::Console::SetConsoleCtrlHandler(Some(on_console_control), true)
     };
@@ -151,6 +221,8 @@ fn run_console() -> ExitCode {
     if outcome.reported() == Some(ServiceExit::PipeNameHeld) {
         let _ = writeln!(std::io::stderr().lock(), "{PIPE_HELD_HELP}");
     }
+    // A console control handler that waited for the stop may return now.
+    CONSOLE_RUN_ENDED.store(true, Ordering::SeqCst);
     let exit_code = outcome.exit_code();
     if outcome.abandon {
         // Threads may be stuck in calls that cannot be cancelled.
@@ -183,5 +255,43 @@ fn main() -> ExitCode {
             eprintln!("gputuner-service: unrecognised arguments; try --help");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::System::Console::{CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT};
+
+    use super::*;
+
+    #[test]
+    fn a_console_signal_says_whether_windows_shuts_down_and_whether_the_process_ends() {
+        // Ctrl+C and Ctrl+Break: a stop, and the program goes on running
+        // until it has wound down by itself.
+        let asks = ConsoleSignal { shutdown: false, ends_process: false };
+        assert_eq!(console_signal(CTRL_C_EVENT), asks);
+        assert_eq!(console_signal(CTRL_BREAK_EVENT), asks);
+        // A closed console and a logoff: a stop like any other, which puts
+        // back what was applied, and the handler has to wait for it.
+        let ends = ConsoleSignal { shutdown: false, ends_process: true };
+        assert_eq!(console_signal(CTRL_CLOSE_EVENT), ends);
+        assert_eq!(console_signal(CTRL_LOGOFF_EVENT), ends);
+        // Only this one says that Windows itself is going down.
+        let shutdown = ConsoleSignal { shutdown: true, ends_process: true };
+        assert_eq!(console_signal(CTRL_SHUTDOWN_EVENT), shutdown);
+        // A signal this program does not know is treated like a closed
+        // console: the safe reading.
+        for unknown in [3, 4, 7, u32::MAX] {
+            assert_eq!(console_signal(unknown), ends, "{unknown}");
+        }
+        // The numbers Windows sends (Microsoft Learn, HandlerRoutine).
+        let sent = [
+            CTRL_C_EVENT,
+            CTRL_BREAK_EVENT,
+            CTRL_CLOSE_EVENT,
+            CTRL_LOGOFF_EVENT,
+            CTRL_SHUTDOWN_EVENT,
+        ];
+        assert_eq!(sent, [0, 1, 2, 5, 6]);
     }
 }

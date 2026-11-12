@@ -286,7 +286,10 @@ notifications is a follow-up.
 engine 5 s to stop its sampler. If that is exceeded the service logs it, reports
 "stopped" and ends its own process. A stop that was requested always reports exit code 0,
 so that Windows does not treat it as a failure. Nothing is reported after "stopped", and
-an interrogate request is answered without reporting again.
+an interrogate request is answered without reporting again. A stop that is not a Windows
+shutdown first puts back what the service applied (see milestone 2), inside the engine's
+5 s; from the moment a stop begins, `apply` and `revert` from clients are answered
+`unavailable`.
 
 **Watchdog.** A sampling pass that panics is caught, logged once per streak and tried
 again. If no pass completes for 30 s (or ten intervals, whichever is longer) the service
@@ -312,7 +315,8 @@ call, with a UTC date and time. At 256 KiB the file is renamed to `service.log.1
 new one is started. Logged: start (version, process id, account, the data folder's
 state), each discovery (per GPU: id, backend, fallback reason, errors; what happened to
 the baseline), settings and baseline failures, who holds a pipe name the service wanted,
-panics (thread, message, location), and stop (reason, exit code). With `--console` the
+panics (thread, message, location), every apply and revert (the client's account, the
+GPU, the values, the outcome), and stop (reason, exit code). With `--console` the
 same lines also go to standard error. Under the service control manager, the reason the
 service stops with an error is also written to the Windows Application event log, so
 that a trace exists when the data folder cannot be used; a `--console` run does not
@@ -430,7 +434,7 @@ Both clients check who serves the pipe before they write anything to it: on the
 connected handle, the pipe's owner must be SYSTEM, Administrators or the client's own
 account. Otherwise the client closes the pipe and reports who owns it. The CLI connects
 at the identification level, which is enough for everything that only reads, and at the
-impersonation level only for a method that needs `configure`. The window needs the
+impersonation level only for a method that needs `configure` or `tune`. The window needs the
 impersonation level for its Save button and relies on the owner check. Limits per
 account, and slots kept for administrators, are a follow-up: until then one local user
 can occupy every client slot.
@@ -612,17 +616,26 @@ and start-up alike:
 
 **Revert** writes back what the journal recorded as "before", with the same read-back,
 and clears the journal. It needs no profile and is always available while something is
-applied.
+applied. When the service is asked to stop, it first puts back what it applied, so the
+GPU is never left tuned with nobody watching; an upgrade of the service therefore ends
+with nothing applied. At a Windows shutdown it writes nothing: the values go with the
+driver.
 
 **After a crash.** The settings these controls change live in the driver and are lost
 when Windows or the driver restarts, so the hardware reverts by itself. What the journal
-prevents is the same values being applied again. At start the service looks at it:
+prevents is the same values being applied again. At start the service reads the controls
+a journal entry names, and decides from what the hardware holds, not from clocks:
 
-- An entry from an earlier boot session: nothing is applied in hardware any more. If the
-  entry was still on trial, its profile is marked `failed`.
-- An entry from this boot session (the service itself was restarted): the values are
-  still in hardware and nobody was watching them. They are put back and the profile is
-  marked `suspect`.
+- The applied values are gone (Windows or the driver restarted): the entry is closed as
+  lost. If it was still on trial, its profile is marked `failed`.
+- The applied values are still there (only the service was restarted, so nobody was
+  watching them): they are put back and the profile is marked `suspect`.
+- Something else is there: nothing is written, the entry is closed and the incident is
+  recorded.
+
+Without a data folder it can use, the service cannot write the journal first, so it
+refuses to apply anything (`not_available`). Tuning therefore needs the installed service
+or a foreground run with administrator rights.
 
 **Profiles.** A named set of values for one GPU model (matched by PCI ids, so a profile
 is never applied to a different card). A control a profile does not mention is left as
@@ -661,6 +674,17 @@ here), `readback_mismatch`, `gpu_mismatch`.
    guard.
 3. The V/F curve (write path and the editor in the window) and the memory clock offset.
 4. Power limit and fan control, when there is hardware to test them on.
+
+Slice 1 is built (2026-11-12). Left open by it, to be settled before slice 3 lets clocks
+or voltage be applied:
+
+- Recovery runs once, on the first engine. If the GPU was missing or on the generic
+  backend at that first discovery, a journal entry for it is closed unresolved and is not
+  looked at again when a better engine arrives, so values that are still in the hardware
+  would stay there unwatched. Harmless for a limit that can only be lowered.
+- A control whose write failed stays `read_only` until the service restarts.
+- A journal file this build cannot read blocks applying until an administrator removes
+  it, and `get_tuning_state` cannot yet say that what is applied is unknown.
 
 **Live tests on the development laptop** (owner's rule, 2026-11-12): tests that cannot
 make the GPU unstable (lowering the temperature limit and putting it back, writes that

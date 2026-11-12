@@ -1,0 +1,200 @@
+//! What is applied to a GPU, and what happened to it: the state clients see.
+//!
+//! Plain data. The engine keeps it, the journal in the data folder backs it,
+//! and the `tuning` event carries it on every change.
+
+use serde::{Deserialize, Serialize};
+
+use crate::control::{ControlId, TuningValues};
+use crate::identity::GpuId;
+
+/// Whether this app has values applied to a GPU. Serialised as a plain
+/// `snake_case` string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TuningStatus {
+    /// Nothing is applied.
+    None,
+    /// Values are applied, read back, and watched.
+    Applied,
+}
+
+/// Who asked for what is applied. Serialised as a plain `snake_case` string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TuningSource {
+    /// A client asked for these values directly.
+    Manual,
+}
+
+/// What kind of thing happened to applied values, or to an attempt to apply
+/// them. Serialised as a plain `snake_case` string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncidentKind {
+    /// The applied values were found gone while the service was watching
+    /// them: the driver was reset, or another program changed them. Nothing
+    /// was written, and they are not applied again by themselves.
+    Dropped,
+    /// At start, the values a journal entry names were gone: Windows or the
+    /// driver had restarted. The entry was closed and nothing was written.
+    Lost,
+    /// At start, the applied values were still there with nobody watching
+    /// them (only the service had restarted). They were put back.
+    RevertedAtStart,
+    /// At start, what the hardware held was neither the applied values nor
+    /// what was there before, or could not be read. Nothing was written and
+    /// the entry was closed.
+    UnresolvedAtStart,
+    /// An apply failed: a write was refused or did not read back. What had
+    /// been written was put back and nothing stays applied.
+    ApplyFailed,
+    /// Values could not be put back: the write was refused or did not read
+    /// back. The detail says what the hardware holds.
+    PutBackFailed,
+}
+
+/// The newest incident of one GPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuningIncident {
+    /// When it was noticed, in seconds since the Unix epoch.
+    pub at_unix_s: u64,
+    /// What kind of incident it is.
+    pub kind: IncidentKind,
+    /// What was found, as a plain sentence.
+    pub detail: String,
+}
+
+/// What is applied to one GPU. Every field that has nothing to say is
+/// `null` on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuningState {
+    /// The GPU this is about.
+    pub gpu: GpuId,
+    /// Whether values are applied.
+    pub status: TuningStatus,
+    /// The values this app applied; `None` when nothing is applied.
+    pub applied: Option<TuningValues>,
+    /// What was there before this app's first change, which a revert puts
+    /// back; `None` when nothing is applied.
+    pub before: Option<TuningValues>,
+    /// When the values were applied, in seconds since the Unix epoch.
+    pub applied_at_unix_s: Option<u64>,
+    /// Who asked for them.
+    pub source: Option<TuningSource>,
+    /// The newest incident, kept until the next one.
+    pub last_incident: Option<TuningIncident>,
+}
+
+impl TuningState {
+    /// The state of a GPU with nothing applied and no incident.
+    pub fn none(gpu: GpuId) -> Self {
+        Self {
+            gpu,
+            status: TuningStatus::None,
+            applied: None,
+            before: None,
+            applied_at_unix_s: None,
+            source: None,
+            last_incident: None,
+        }
+    }
+
+    /// True when values are applied.
+    pub fn is_applied(&self) -> bool {
+        self.status == TuningStatus::Applied
+    }
+}
+
+/// The outcome of an apply that succeeded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Applied {
+    /// The state after the apply.
+    pub state: TuningState,
+    /// The controls this apply confirmed for the first time on this GPU
+    /// model and driver branch: its write was their test.
+    pub first_confirmed: Vec<ControlId>,
+}
+
+/// The outcome of a revert that succeeded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reverted {
+    /// The state after the revert.
+    pub state: TuningState,
+    /// The values that were put back. Empty when nothing was applied, and
+    /// nothing was then written.
+    pub restored: TuningValues,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_state_with_nothing_applied_is_all_nulls() {
+        let state = TuningState::none(GpuId::new("g0"));
+        assert!(!state.is_applied());
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "gpu": "g0", "status": "none", "applied": null, "before": null,
+                "applied_at_unix_s": null, "source": null, "last_incident": null
+            })
+        );
+        assert_eq!(serde_json::from_value::<TuningState>(json).unwrap(), state);
+    }
+
+    #[test]
+    fn an_applied_state_and_its_incident_round_trip() {
+        let state = TuningState {
+            gpu: GpuId::new("g0"),
+            status: TuningStatus::Applied,
+            applied: Some(TuningValues { gpu_temp_limit_mc: Some(80_000) }),
+            before: Some(TuningValues { gpu_temp_limit_mc: Some(87_000) }),
+            applied_at_unix_s: Some(1_762_790_401),
+            source: Some(TuningSource::Manual),
+            last_incident: Some(TuningIncident {
+                at_unix_s: 1_762_790_000,
+                kind: IncidentKind::Dropped,
+                detail: "it was gone".into(),
+            }),
+        };
+        assert!(state.is_applied());
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["status"], "applied");
+        assert_eq!(json["applied"], serde_json::json!({"gpu_temp_limit_mc": 80000}));
+        assert_eq!(json["source"], "manual");
+        assert_eq!(json["last_incident"]["kind"], "dropped");
+        assert_eq!(serde_json::from_value::<TuningState>(json).unwrap(), state);
+    }
+
+    #[test]
+    fn incident_kinds_are_snake_case_strings() {
+        let name = |kind: IncidentKind| serde_json::to_value(kind).unwrap();
+        assert_eq!(name(IncidentKind::Dropped), "dropped");
+        assert_eq!(name(IncidentKind::Lost), "lost");
+        assert_eq!(name(IncidentKind::RevertedAtStart), "reverted_at_start");
+        assert_eq!(name(IncidentKind::UnresolvedAtStart), "unresolved_at_start");
+        assert_eq!(name(IncidentKind::ApplyFailed), "apply_failed");
+        assert_eq!(name(IncidentKind::PutBackFailed), "put_back_failed");
+    }
+
+    #[test]
+    fn outcomes_have_the_wire_shape() {
+        let applied = Applied {
+            state: TuningState::none(GpuId::new("g0")),
+            first_confirmed: vec![ControlId::GpuTempLimit],
+        };
+        let json = serde_json::to_value(&applied).unwrap();
+        assert_eq!(json["first_confirmed"], serde_json::json!(["gpu_temp_limit"]));
+        assert_eq!(serde_json::from_value::<Applied>(json).unwrap(), applied);
+        let reverted = Reverted {
+            state: TuningState::none(GpuId::new("g0")),
+            restored: TuningValues::default(),
+        };
+        let json = serde_json::to_value(&reverted).unwrap();
+        assert_eq!(json["restored"], serde_json::json!({}));
+        assert_eq!(serde_json::from_value::<Reverted>(json).unwrap(), reverted);
+    }
+}

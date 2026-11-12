@@ -4,6 +4,8 @@
 //! in the slot, and with `starting` while there is none yet. The engine is
 //! looked up for each request: after a better discovery replaced it, every
 //! session is told to leave, so no session keeps talking to a retired one.
+//!
+//! The four tuning methods are answered in `tuning`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -18,7 +20,7 @@ use crate::access;
 use crate::log::Throttle;
 
 /// Decodes the params of method `S`; a missing `params` means no arguments.
-fn parse<S: MethodSpec>(params: Value) -> Result<S::Params, Failure> {
+pub(super) fn parse<S: MethodSpec>(params: Value) -> Result<S::Params, Failure> {
     let params = if params.is_null() { Value::Object(Default::default()) } else { params };
     serde_json::from_value(params).map_err(|e| (ErrorCode::InvalidParams, e.to_string()))
 }
@@ -29,7 +31,7 @@ pub fn reply<S: MethodSpec>(result: S::Result) -> Result<Value, Failure> {
 }
 
 /// The answer while hardware discovery has not finished.
-fn starting() -> Failure {
+pub(super) fn starting() -> Failure {
     (ErrorCode::Starting, STARTING_MESSAGE.to_owned())
 }
 
@@ -115,6 +117,9 @@ impl Session {
                 let outcome = slot.change_settings(|engine| engine.set_adapter_rating(p.rating_mw));
                 rating_answer(outcome.ok_or_else(starting)?)
             }
+            // Reached only by a client found to hold `tune`. These two write
+            // to hardware, through the engine in use and nowhere else.
+            Method::Apply | Method::Revert => self.tuning_write(method, params),
             _ => {
                 let engine = self.ctx.slot.get().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -234,8 +239,11 @@ impl Session {
                 parse::<m::GetSettings>(params)?;
                 reply::<m::GetSettings>(m::GetSettingsResult { settings: engine.settings() })
             }
+            Method::GetControls | Method::GetTuningState => {
+                self.tuning_read(engine, method, params)
+            }
             // Answered by `dispatch` before an engine is looked up.
-            Method::Hello | Method::SetAdapterRating => {
+            Method::Hello | Method::SetAdapterRating | Method::Apply | Method::Revert => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

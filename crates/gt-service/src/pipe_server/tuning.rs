@@ -1,0 +1,327 @@
+//! The tuning methods: `get_controls` and `get_tuning_state`, which only
+//! read, and `apply` and `revert`, which write to hardware through the
+//! engine in use and nowhere else ("Milestone 2" in `docs/ARCHITECTURE.md`).
+//!
+//! The service adds no rule of its own to the engine's. It decides who may
+//! ask (`tune`, see [`crate::access`]), hands the request to the engine,
+//! turns the engine's answer into the wire's ([`failure_for`]), and writes
+//! one log line for every apply and revert: the client's account, the GPU,
+//! the values, and what came of it. A request that was refused for want of
+//! access is logged too, sparingly, because any client can send one.
+//!
+//! An apply or a revert passes through the gate for changes to hardware
+//! ([`crate::slot::EngineSlot::tune`]): once the service has begun to stop,
+//! no client changes anything any more.
+
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+use gt_core::{ControlId, TuningState, TuningValues};
+use gt_engine::{Engine, TuningError};
+use gt_ipc::methods as m;
+use gt_ipc::{ErrorCode, Method};
+use gt_platform::token::TokenFacts;
+use serde_json::Value;
+
+use super::dispatch::{parse, reply, starting};
+use super::session::{Failure, Session};
+use super::STARTING_MESSAGE;
+use crate::access::{self, Refusal};
+use crate::applied::values_text;
+use crate::log::{self, Throttle};
+
+/// What a client is told when the service cannot read its tuning journal
+/// because the service process itself lacks administrator rights (sent with
+/// [`ErrorCode::ServiceNotElevated`]). The technical cause goes to the
+/// service log only.
+pub const JOURNAL_NEEDS_RIGHTS: &str = "the service is not running with administrator rights, so \
+    it cannot read its tuning journal and does not know what is applied";
+
+/// What an apply or a revert is answered once the service has begun to stop.
+pub const STOPPING_MESSAGE: &str = "the service is stopping, so nothing was changed";
+
+/// How much of a GPU id a client sent is shown in a log line.
+const SHOWN_ID_CHARS: usize = 64;
+/// How much of any other text that can hold what a client sent is shown.
+const SHOWN_TEXT_CHARS: usize = 400;
+
+/// Text that can hold what a client sent, made fit for one log line: every
+/// control character becomes a space, and what goes beyond `most`
+/// characters is cut off and marked. Without this a client could write
+/// anything, of any length, into the service's log. Pure.
+pub fn shown(text: &str, most: usize) -> String {
+    let clean = |c: char| if c.is_control() { ' ' } else { c };
+    let mut out: String = text.chars().take(most).map(clean).collect();
+    if text.chars().nth(most).is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
+/// The wire name of an error code, for the log.
+fn code_name(code: ErrorCode) -> String {
+    let name = serde_json::to_value(code).ok().and_then(|v| v.as_str().map(str::to_owned));
+    name.unwrap_or_else(|| format!("{code:?}"))
+}
+
+/// The answer on the wire for a tuning error: its error code and the plain
+/// sentence the client is shown. Pure; `service` is what is known about the
+/// service's own token.
+///
+/// - The first four kinds have a code of their own, with the engine's
+///   sentence.
+/// - A GPU the engine does not know, and values that name no control, are
+///   mistakes in the request: `invalid_params`.
+/// - A write the driver refused carries the code of the driver's error, with
+///   one exception. `access_denied` on the wire means that the *client*
+///   lacks the access level, and clients then tell the user who may tune; a
+///   driver that denied the *service* access is sent as `internal`, with the
+///   sentence that says so.
+/// - A journal that cannot be read is `service_not_elevated` when the cause
+///   is one that administrator rights cure and the service has none (the
+///   client then says that the service has to be installed), and `internal`
+///   otherwise.
+pub fn failure_for(error: &TuningError, service: Option<&TokenFacts>) -> Failure {
+    let code = match error {
+        TuningError::OutOfRange(_) => ErrorCode::OutOfRange,
+        TuningError::NotAvailable(_) => ErrorCode::NotAvailable,
+        TuningError::ReadbackMismatch(_) => ErrorCode::ReadbackMismatch,
+        TuningError::GpuMismatch(_) => ErrorCode::GpuMismatch,
+        TuningError::UnknownGpu(_) | TuningError::NothingToApply => ErrorCode::InvalidParams,
+        TuningError::Backend(cause) => match ErrorCode::from(cause) {
+            ErrorCode::AccessDenied => ErrorCode::Internal,
+            code => code,
+        },
+        TuningError::Store(cause) => {
+            if access::lacks_rights_for(cause.needs_administrator_rights(), service) {
+                return (ErrorCode::ServiceNotElevated, JOURNAL_NEEDS_RIGHTS.to_owned());
+            }
+            ErrorCode::Internal
+        }
+    };
+    (code, error.to_string())
+}
+
+/// As [`failure_for`], reading the service's own token when the answer
+/// depends on it.
+fn failure(error: &TuningError) -> Failure {
+    let service = match error {
+        TuningError::Store(_) => access::service_token_facts(),
+        _ => None,
+    };
+    failure_for(error, service.as_ref())
+}
+
+/// What an apply or revert that was refused for want of access asked for,
+/// as far as the request can be read. The request itself was refused
+/// without being read; this is for the log only. Pure.
+fn asked_for(method: Method, params: &Value) -> String {
+    let gpu = match params.get("gpu").and_then(Value::as_str) {
+        Some(gpu) => format!("GPU {}", shown(gpu, SHOWN_ID_CHARS)),
+        None => "a GPU it did not name".to_owned(),
+    };
+    if method != Method::Apply {
+        return gpu;
+    }
+    let values = params.get("values").cloned();
+    match values.and_then(|v| serde_json::from_value::<TuningValues>(v).ok()) {
+        Some(values) => format!("{gpu} ({})", values_text(&values)),
+        None => format!("{gpu} (with values that cannot be read)"),
+    }
+}
+
+/// The log line for an apply or revert that was refused for want of access:
+/// who asked, for which GPU, with which values, and why it was refused.
+/// Pure.
+pub fn refused_line(who: &str, method: Method, params: &Value, refusal: &Refusal) -> String {
+    let asked = asked_for(method, params);
+    format!("tuning: {} by {who} on {asked}: refused: {refusal}", method.name())
+}
+
+/// Logs an apply or revert that was refused for want of access, through
+/// `throttle`: any client can send such a request as often as it likes, and
+/// that must not fill the log.
+pub fn log_refused(
+    throttle: &Throttle,
+    who: &str,
+    method: Method,
+    params: &Value,
+    refusal: &Refusal,
+) {
+    throttle.line(|| refused_line(who, method, params, refusal));
+}
+
+/// Logs an apply or revert that was refused for want of access, at most
+/// once a minute for the whole service.
+pub fn note_refused(who: &str, method: Method, params: &Value, refusal: &Refusal) {
+    static REFUSED: Throttle = Throttle::new();
+    log_refused(&REFUSED, who, method, params, refusal);
+}
+
+/// What was there before, for the log line of an apply that succeeded.
+fn before_text(state: &TuningState) -> String {
+    state.before.as_ref().map_or_else(|| "not recorded".to_owned(), values_text)
+}
+
+/// The end of the log line of an apply whose write was the first on this
+/// GPU model and driver to read back correctly.
+fn first_confirmed_text(controls: &[ControlId]) -> String {
+    if controls.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = controls.iter().map(|id| id.as_str()).collect();
+    format!("; first confirmed write of {} on this GPU model and driver", names.join(", "))
+}
+
+impl Session {
+    /// Answers `get_controls` or `get_tuning_state` from `engine`. Neither
+    /// changes anything; `get_controls` reads the controls from the hardware
+    /// afresh. A GPU the engine does not know is a mistake in the request.
+    pub(super) fn tuning_read(
+        &self,
+        engine: &Engine,
+        method: Method,
+        params: Value,
+    ) -> Result<Value, Failure> {
+        if method == Method::GetControls {
+            let p = parse::<m::GetControls>(params)?;
+            let controls = engine.controls(&p.gpu).map_err(|error| failure(&error))?;
+            return reply::<m::GetControls>(m::GetControlsResult { gpu: p.gpu, controls });
+        }
+        let p = parse::<m::GetTuningState>(params)?;
+        // The engine answers "nothing applied" for a GPU it does not know;
+        // the client is told that it asked about a GPU that is not there.
+        if engine.system().gpu(&p.gpu).is_none() {
+            return Err(failure(&TuningError::UnknownGpu(p.gpu)));
+        }
+        let state = engine.tuning_state(&p.gpu);
+        reply::<m::GetTuningState>(m::GetTuningStateResult { state })
+    }
+
+    /// Answers `apply` or `revert`: the two methods that change hardware.
+    /// Reached only by a client found to hold `tune`. Every request leaves
+    /// one line in the log, whatever comes of it.
+    pub(super) fn tuning_write(&self, method: Method, params: Value) -> Result<Value, Failure> {
+        let call = format!("{} by {}", method.name(), self.who());
+        // While no engine exists there is nothing to ask, like for every
+        // other method; the params are not looked at.
+        let Some(engine) = self.ctx.slot.get() else {
+            log::line(&format!("tuning: {call}: not attempted: {STARTING_MESSAGE}"));
+            return Err(starting());
+        };
+        let outcome = logged_on_panic(&call, || {
+            if method == Method::Apply {
+                self.apply(&engine, &call, params)
+            } else {
+                self.revert(&engine, &call, params)
+            }
+        });
+        // Logged before the answer is sent: the line does not depend on the
+        // client still being there to read it.
+        match outcome {
+            Ok((line, result)) => {
+                log::line(&format!("tuning: {line}"));
+                Ok(result)
+            }
+            Err((line, failure)) => {
+                log::line(&format!("tuning: {line} ({})", code_name(failure.0)));
+                Err(failure)
+            }
+        }
+    }
+
+    /// Applies the values a client asked for. **Writes to hardware**,
+    /// through [`Engine::apply`]: validated against ranges read now, journal
+    /// first, read back after. Returns the log line and the answer.
+    fn apply(&self, engine: &Engine, call: &str, params: Value) -> Written {
+        let p = parse::<m::Apply>(params).map_err(|failure| unread(call, failure))?;
+        let asked = format!(
+            "{call} to GPU {} ({})",
+            shown(p.gpu.as_str(), SHOWN_ID_CHARS),
+            values_text(&p.values)
+        );
+        let applied = self
+            .ctx
+            .slot
+            .tune(|| engine.apply(&p.gpu, &p.values))
+            .ok_or_else(|| stopping(&asked))?
+            .map_err(|error| failed(&asked, "not applied", &error))?;
+        let line = format!(
+            "{asked}: applied; before: {}{}",
+            before_text(&applied.state),
+            first_confirmed_text(&applied.first_confirmed)
+        );
+        Ok((line, reply::<m::Apply>(applied).map_err(|failure| unsent(&asked, failure))?))
+    }
+
+    /// Puts back what was there before this app's first change to a GPU.
+    /// **Writes to hardware** when something is applied, through
+    /// [`Engine::revert`]. Returns the log line and the answer.
+    fn revert(&self, engine: &Engine, call: &str, params: Value) -> Written {
+        let p = parse::<m::Revert>(params).map_err(|failure| unread(call, failure))?;
+        let asked = format!("{call} on GPU {}", shown(p.gpu.as_str(), SHOWN_ID_CHARS));
+        let reverted = self
+            .ctx
+            .slot
+            .tune(|| engine.revert(&p.gpu))
+            .ok_or_else(|| stopping(&asked))?
+            .map_err(|error| failed(&asked, "not put back", &error))?;
+        let line = if reverted.restored.is_empty() {
+            format!("{asked}: nothing was applied, so nothing was written")
+        } else {
+            format!("{asked}: put back {}", values_text(&reverted.restored))
+        };
+        Ok((line, reply::<m::Revert>(reverted).map_err(|failure| unsent(&asked, failure))?))
+    }
+}
+
+/// What an apply or a revert came to: the log line and the answer, or the
+/// log line (to which the error code is added) and the failure.
+type Written = Result<(String, Value), (String, Failure)>;
+
+/// Runs `work` for the request `call` ("apply by ..."). When `work` panics,
+/// the request still gets its line in the log, and the panic then goes on
+/// its way to whoever answers the client. The panic itself (thread, message
+/// and place) is logged by the panic hook.
+pub fn logged_on_panic<R>(call: &str, work: impl FnOnce() -> R) -> R {
+    // AssertUnwindSafe: nothing is used after the panic; it is passed on.
+    match catch_unwind(AssertUnwindSafe(work)) {
+        Ok(result) => result,
+        Err(panic) => {
+            log::line(&format!(
+                "tuning: {call}: failed: the service panicked while it worked on the request; \
+                 what was changed, if anything, is looked at when the service starts next"
+            ));
+            resume_unwind(panic)
+        }
+    }
+}
+
+/// A request whose params could not be read: nothing was attempted.
+fn unread(call: &str, failure: Failure) -> (String, Failure) {
+    let line = format!(
+        "{call}: not attempted, the request could not be read: {}",
+        shown(&failure.1, SHOWN_TEXT_CHARS)
+    );
+    (line, failure)
+}
+
+/// A request that arrived after the service had begun to stop.
+fn stopping(asked: &str) -> (String, Failure) {
+    let line = format!("{asked}: not attempted: the service is stopping");
+    (line, (ErrorCode::Unavailable, STOPPING_MESSAGE.to_owned()))
+}
+
+/// A request the engine refused or could not carry out; `outcome` says
+/// which of the two operations it was ("not applied", "not put back").
+fn failed(asked: &str, outcome: &str, error: &TuningError) -> (String, Failure) {
+    // The engine's sentence can quote the GPU id the client sent.
+    let line = format!("{asked}: {outcome}: {}", shown(&error.to_string(), SHOWN_TEXT_CHARS));
+    (line, failure(error))
+}
+
+/// A change that was made and whose answer could not be encoded. It is
+/// still logged as made: the hardware holds it.
+fn unsent(asked: &str, failure: Failure) -> (String, Failure) {
+    let line = format!("{asked}: done, but the answer could not be put together: {}", failure.1);
+    (line, failure)
+}

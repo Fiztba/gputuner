@@ -53,7 +53,9 @@ use crate::log;
 const START_HINT_MS: u32 = 15_000;
 /// How long the SCM is told a stop may take, in milliseconds: the limits of
 /// the sessions, the supervisor, a running discovery and the engine, and a
-/// margin.
+/// margin. Putting back what was applied runs alongside the first three and
+/// has the engine's limit from the moment the stop began, so it adds
+/// nothing to the sum.
 const STOP_HINT_MS: u32 = 20_000;
 
 /// What is known about reporting to the SCM. One lock orders every report.
@@ -136,6 +138,35 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE, exit_code: u32) {
     }
 }
 
+/// What a control request asks of the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// To stop: the service puts back what it applied on its way down.
+    Stop,
+    /// To stop because Windows is shutting down: the service writes nothing
+    /// to the hardware, and what it applied goes with the driver.
+    Shutdown,
+    /// To say which state it is in. The SCM knows; nothing is reported.
+    Interrogate,
+    /// Something this service does not do.
+    Unknown,
+}
+
+/// Reads a control code of the SCM. Pure.
+///
+/// Microsoft Learn, `HandlerEx` (linked above): `SERVICE_CONTROL_STOP` tells
+/// a service that it should stop, `SERVICE_CONTROL_SHUTDOWN` that the
+/// system is shutting down. The service accepts both while it runs
+/// (`SERVICE_ACCEPT_STOP`, `SERVICE_ACCEPT_SHUTDOWN`).
+fn asked(control: u32) -> Asked {
+    match control {
+        SERVICE_CONTROL_STOP => Asked::Stop,
+        SERVICE_CONTROL_SHUTDOWN => Asked::Shutdown,
+        SERVICE_CONTROL_INTERROGATE => Asked::Interrogate,
+        _ => Asked::Unknown,
+    }
+}
+
 /// Called by the SCM on its dispatcher thread for every control request.
 unsafe extern "system" fn on_control(
     control: u32,
@@ -143,15 +174,22 @@ unsafe extern "system" fn on_control(
     _event_data: *mut c_void,
     _context: *mut c_void,
 ) -> u32 {
-    match control {
-        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+    match asked(control) {
+        Asked::Stop => {
             report(SERVICE_STOP_PENDING, 0);
             crate::process_stop().request();
             NO_ERROR.0
         }
+        // The stop remembers that it is a shutdown, so that nothing is
+        // written to hardware on the way down.
+        Asked::Shutdown => {
+            report(SERVICE_STOP_PENDING, 0);
+            crate::process_stop().request_shutdown();
+            NO_ERROR.0
+        }
         // The SCM knows the state; nothing is reported again.
-        SERVICE_CONTROL_INTERROGATE => NO_ERROR.0,
-        _ => ERROR_CALL_NOT_IMPLEMENTED.0,
+        Asked::Interrogate => NO_ERROR.0,
+        Asked::Unknown => ERROR_CALL_NOT_IMPLEMENTED.0,
     }
 }
 
@@ -270,6 +308,19 @@ mod tests {
             (0, 0, 0)
         );
         assert_eq!(stopped.dwServiceType, SERVICE_WIN32_OWN_PROCESS);
+    }
+
+    #[test]
+    fn a_shutdown_is_told_apart_from_a_stop() {
+        assert_eq!(asked(SERVICE_CONTROL_STOP), Asked::Stop);
+        assert_eq!(asked(SERVICE_CONTROL_SHUTDOWN), Asked::Shutdown);
+        assert_eq!(asked(SERVICE_CONTROL_INTERROGATE), Asked::Interrogate);
+        // The numbers Windows sends (Microsoft Learn, HandlerEx).
+        assert_eq!((SERVICE_CONTROL_STOP, SERVICE_CONTROL_SHUTDOWN), (1, 5));
+        // Pause, continue, a pre-shutdown notice, a power event: not served.
+        for other in [0, 2, 3, 0xF, 0xD, 0x80, u32::MAX] {
+            assert_eq!(asked(other), Asked::Unknown, "{other:#x}");
+        }
     }
 
     #[test]

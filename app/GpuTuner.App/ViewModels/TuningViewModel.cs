@@ -1,0 +1,298 @@
+using GpuTuner.Ipc;
+
+namespace GpuTuner.App.ViewModels;
+
+/// <summary>
+/// The dashboard's Tuning card: the temperature limit of the selected GPU. The card itself
+/// changes nothing. Apply and Put back ask the service, which validates, journals, writes and
+/// reads back; the card shows what the service answers. Every member must be used on the UI
+/// thread.
+/// </summary>
+/// <remarks>
+/// What is shown comes from one complete answer per GPU (<see cref="TuningLoad"/>), read in
+/// full and then put in place of the one before it. A call that fails, or a connection that
+/// drops, therefore leaves the card exactly as it was. This file holds what is shown; the
+/// calls are in TuningViewModel.Calls.cs and the sentences in TuningViewModel.Text.cs.
+/// </remarks>
+public sealed partial class TuningViewModel : ObservableObject
+{
+    private readonly Dictionary<string, TuningLoad> _loads = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long?> _live = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _lastLive = new(StringComparer.Ordinal);
+    private string? _gpu;
+    private TempLimitRange? _range;
+    private long _sliderMc;
+    private bool _sliderMoved;
+    private bool _canChange;
+    private bool _applied;
+    private string _minimumText = string.Empty;
+    private string _maximumText = string.Empty;
+    private string _currentText = "Now: " + Format.NotAvailable;
+    private string _appliedText = string.Empty;
+    private string _stateNote = string.Empty;
+    private bool _stateNoteIsCaution;
+    private string _appliedLine = string.Empty;
+    private string _incidentLine = string.Empty;
+    private string _message = string.Empty;
+    private bool _messageIsError;
+
+    /// <summary>Lower end of the slider in degrees C; 0 while there is no range to offer.</summary>
+    public double SliderMinimum => _range?.MinDegrees ?? 0;
+
+    /// <summary>Upper end of the slider in degrees C; 1 while there is no range to offer.</summary>
+    public double SliderMaximum => _range?.MaxDegrees ?? 1;
+
+    /// <summary>Distance between two values the slider offers, in degrees C.</summary>
+    public double SliderStep => _range?.StepDegrees ?? 1;
+
+    /// <summary>
+    /// The slider's position in degrees C. Whatever is written is moved to the nearest value
+    /// the control offers and kept inside its range, and is ignored while nothing can be
+    /// changed.
+    /// </summary>
+    public double SliderDegrees
+    {
+        get => _range is null ? 0 : _sliderMc / 1000.0;
+        set
+        {
+            if (_range is not { } range || !CanMoveSlider) return;
+            var snapped = range.SnapDegrees(value);
+            if (snapped == _sliderMc) return;
+            _sliderMc = snapped;
+            _sliderMoved = true;
+            Raise();
+            Raise(nameof(SliderText));
+        }
+    }
+
+    /// <summary>The value Apply would send, shown as the slider moves; "n/a" without a range.</summary>
+    public string SliderText => _range is null ? Format.NotAvailable : Format.Degrees(_sliderMc);
+
+    public string MinimumText { get => _minimumText; private set => Set(ref _minimumText, value); }
+
+    public string MaximumText { get => _maximumText; private set => Set(ref _maximumText, value); }
+
+    /// <summary>The value the hardware holds now, as the service last read it.</summary>
+    public string CurrentText { get => _currentText; private set => Set(ref _currentText, value); }
+
+    /// <summary>What this app applied; shown only when it differs from the current value.</summary>
+    public string AppliedText
+    {
+        get => _appliedText;
+        private set
+        {
+            if (!Set(ref _appliedText, value)) return;
+            Raise(nameof(HasAppliedText));
+        }
+    }
+
+    public bool HasAppliedText => _appliedText.Length > 0;
+
+    public string ReduceOnlyNoteText => ReduceOnlyNote;
+
+    /// <summary>
+    /// Why the control is as it is: the note that the first change is a test, the reason it is
+    /// read-only or unavailable, or that the installed service is older than this window.
+    /// </summary>
+    public string StateNote
+    {
+        get => _stateNote;
+        private set
+        {
+            if (!Set(ref _stateNote, value)) return;
+            Raise(nameof(HasStateNote));
+        }
+    }
+
+    public bool HasStateNote => _stateNote.Length > 0;
+
+    /// <summary>True when the note says the card cannot work, not merely how the control is.</summary>
+    public bool StateNoteIsCaution { get => _stateNoteIsCaution; private set => Set(ref _stateNoteIsCaution, value); }
+
+    /// <summary>What this app has applied and since when, or that nothing is.</summary>
+    public string AppliedLine
+    {
+        get => _appliedLine;
+        private set
+        {
+            if (!Set(ref _appliedLine, value)) return;
+            Raise(nameof(HasAppliedLine));
+        }
+    }
+
+    public bool HasAppliedLine => _appliedLine.Length > 0;
+
+    /// <summary>The last time applied values went away by themselves; empty when there is none.</summary>
+    public string IncidentLine
+    {
+        get => _incidentLine;
+        private set
+        {
+            if (!Set(ref _incidentLine, value)) return;
+            Raise(nameof(HasIncidentLine));
+        }
+    }
+
+    public bool HasIncidentLine => _incidentLine.Length > 0;
+
+    /// <summary>What the last Apply or Put back came to; empty when there is nothing to say.</summary>
+    public string Message
+    {
+        get => _message;
+        private set
+        {
+            if (!Set(ref _message, value)) return;
+            Raise(nameof(HasMessage));
+        }
+    }
+
+    public bool HasMessage => _message.Length > 0;
+
+    public bool MessageIsError { get => _messageIsError; private set => Set(ref _messageIsError, value); }
+
+    /// <summary>True while the slider may be moved: the control can be changed and no call is running.</summary>
+    public bool CanMoveSlider => _client is not null && _canChange && !_calling;
+
+    /// <summary>True while Apply may be pressed. False during any call, the card's own reads included.</summary>
+    public bool CanApply => CanMoveSlider && !_reading;
+
+    /// <summary>
+    /// True while Put back may be pressed: the service says something of this app is applied
+    /// and no call is running. It does not depend on the control's state, because putting back
+    /// must stay possible for as long as anything is applied.
+    /// </summary>
+    public bool CanPutBack => _client is not null && _gpu is not null && _applied && !_calling && !_reading;
+
+    /// <summary>
+    /// Puts a new session's answers, one per GPU id, in place of everything the card knew.
+    /// Makes no call. Events that arrived while the session was being read stay noted and are
+    /// followed up once <see cref="SetClient"/> hands over the connection.
+    /// </summary>
+    internal void ShowSession(IReadOnlyDictionary<string, TuningLoad> loads)
+    {
+        _loads.Clear();
+        foreach (var (gpu, load) in loads) _loads[gpu] = load;
+        _live.Clear();
+        _lastLive.Clear();
+        _sliderMoved = false;
+        Report(string.Empty, isError: false);
+        Render();
+    }
+
+    /// <summary>The GPU the card is about; null when none is selected.</summary>
+    internal void SetGpu(string? gpu)
+    {
+        if (string.Equals(_gpu, gpu, StringComparison.Ordinal)) return;
+        _gpu = gpu;
+        _sliderMoved = false;
+        // The result line was about the GPU that was selected before.
+        Report(string.Empty, isError: false);
+        Render();
+    }
+
+    /// <summary>
+    /// The temperature limit in a GPU's latest live reading; null when the reading has none.
+    /// It is shown only where the service gave no current value for the control. When it
+    /// changes to something other than what the card last read, the card reads that GPU again,
+    /// so a change made by another program does not leave a stale value on the card.
+    /// </summary>
+    internal void ObserveLimit(string gpu, long? tempLimitMc)
+    {
+        _live[gpu] = tempLimitMc;
+        if (tempLimitMc is { } now)
+        {
+            var changed = _lastLive.TryGetValue(gpu, out var before) && before != now;
+            _lastLive[gpu] = now;
+            if (changed && _loads.TryGetValue(gpu, out var load)
+                && load.Kind == TuningLoadKind.Loaded && load.TempLimit?.Current != now)
+            {
+                _stale.Add(gpu);
+                Pump();
+            }
+        }
+
+        if (string.Equals(gpu, _gpu, StringComparison.Ordinal)) RenderCurrent(Selected());
+    }
+
+    /// <summary>A pushed <c>tuning</c> event: what is applied on a GPU changed, so read it again.</summary>
+    internal void OnTuningEvent(TuningState state)
+    {
+        if (state?.Gpu is not { } gpu) return;
+        _stale.Add(gpu);
+        Pump();
+    }
+
+    private TuningLoad? Selected() =>
+        _gpu is { } gpu && _loads.TryGetValue(gpu, out var load) ? load : null;
+
+    private void Report(string message, bool isError)
+    {
+        MessageIsError = isError;
+        Message = message;
+    }
+
+    private void RaiseEnabled()
+    {
+        Raise(nameof(CanMoveSlider));
+        Raise(nameof(CanApply));
+        Raise(nameof(CanPutBack));
+    }
+
+    /// <summary>Shows the selected GPU's answer, whole. Makes no call.</summary>
+    private void Render()
+    {
+        var load = Selected();
+        var control = load?.Kind == TuningLoadKind.Loaded ? load.TempLimit : null;
+        var range = TempLimitRange.From(control);
+        // Offered only when the service says it can be written, gives a range the slider can
+        // show, and marks the limit as one that only goes down (hard rule 6).
+        _canChange = range is not null
+            && control is { State: CapabilityState.Available or CapabilityState.Unverified, ReduceOnly: true };
+        _applied = load?.IsApplied == true;
+
+        if (range is { } offered)
+        {
+            // A value the user chose and has not applied stays, inside the range as it is now.
+            // Otherwise the slider sits on what this app applied, else on the current value,
+            // else at the top of the range, which is the end that changes least.
+            var resting = control?.Applied ?? control?.Current;
+            _sliderMc = _sliderMoved && _canChange ? offered.Snap(_sliderMc)
+                : resting is { } value ? offered.Snap(value)
+                : offered.MaxMc;
+        }
+
+        if (!_canChange) _sliderMoved = false;
+        _range = range;
+
+        // Ends before the position: the slider keeps a position inside the ends it has.
+        Raise(nameof(SliderMinimum));
+        Raise(nameof(SliderMaximum));
+        Raise(nameof(SliderStep));
+        Raise(nameof(SliderDegrees));
+        Raise(nameof(SliderText));
+        MinimumText = range is { } r ? Format.Degrees(r.MinMc) : string.Empty;
+        MaximumText = range is { } s ? Format.Degrees(s.MaxMc) : string.Empty;
+        RenderCurrent(load);
+
+        var (note, caution) = DescribeState(load, control, range is not null);
+        StateNoteIsCaution = caution;
+        StateNote = note;
+        AppliedLine = DescribeApplied(load);
+        IncidentLine = DescribeIncident(load?.State?.LastIncident);
+        RaiseEnabled();
+    }
+
+    /// <summary>
+    /// The current value and, when it differs, what this app applied. The service's reading of
+    /// the control comes first; where it gave none, the latest live reading stands in.
+    /// </summary>
+    private void RenderCurrent(TuningLoad? load)
+    {
+        var control = load?.Kind == TuningLoadKind.Loaded ? load.TempLimit : null;
+        var current = control?.Current ?? (_gpu is { } gpu && _live.TryGetValue(gpu, out var live) ? live : null);
+        CurrentText = "Now: " + Format.Degrees(current);
+        AppliedText = control?.Applied is { } applied && applied != current
+            ? "Applied by this app: " + Format.Degrees(applied)
+            : string.Empty;
+    }
+}

@@ -90,7 +90,7 @@ public sealed partial class GpuViewModel
                 : "raw mask 0x" + s.Limiter.RawMask.Value.ToString("X", System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        GpuTempLimit = Format.Celsius(s?.TempLimitMc);
+        TempLimitMc = s?.TempLimitMc;
         SampleNote = s is null
             ? "No sample available."
             : s.Late ? "Latest sample arrived late; readings may be stale." : string.Empty;

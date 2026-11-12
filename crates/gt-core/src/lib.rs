@@ -19,6 +19,7 @@ pub mod backend;
 pub mod baseline;
 pub mod battery;
 pub mod capability;
+pub mod control;
 pub mod curve;
 pub mod decode;
 pub mod error;
@@ -31,6 +32,7 @@ pub mod ring;
 pub mod settings;
 pub mod telemetry;
 pub mod thermal_rule;
+pub mod tuning;
 
 pub use backend::{BackendDescription, BackendHealth, GpuBackend, ItemError, Partial};
 pub use baseline::{
@@ -39,6 +41,10 @@ pub use baseline::{
 };
 pub use battery::{battery_assist, BatteryAssistStats, SystemSample};
 pub use capability::{Capability, CapabilityId, CapabilityScope, CapabilitySet, CapabilityState};
+pub use control::{
+    format_temp_mc, reduce_only_upper_bound, validate_gpu_temp_limit, ControlId, ControlInfo,
+    ControlReading, ControlUnit, TempLimitError, TuningValues, GPU_TEMP_LIMIT_STEP_MC,
+};
 pub use curve::{VfCurve, VfPoint};
 pub use error::GpuError;
 pub use identity::{
@@ -58,3 +64,6 @@ pub use settings::{
 };
 pub use telemetry::{FanReading, PlatformPowerBudget, TelemetrySample};
 pub use thermal_rule::{reduce_only_temp_limit, ReduceOnlyDecision, ReduceOnlyUnavailable};
+pub use tuning::{
+    Applied, IncidentKind, Reverted, TuningIncident, TuningSource, TuningState, TuningStatus,
+};

@@ -8,9 +8,9 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gt_core::{
-    BackendDescription, BackendHealth, CapabilitySet, ExternalModification, GpuBackend, GpuError,
-    GpuId, GpuIdentity, GpuLimits, GpuVendor, ItemError, Partial, PowerPolicyEntry, SystemInfo,
-    TelemetrySample, VfCurve,
+    BackendDescription, BackendHealth, CapabilitySet, ControlReading, ExternalModification,
+    GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor, ItemError, Partial,
+    PowerPolicyEntry, SystemInfo, TelemetrySample, TuningValues, VfCurve,
 };
 use gt_gpu_generic::GenericBackend;
 use gt_gpu_nvidia::NvidiaBackend;
@@ -95,6 +95,16 @@ impl GpuBackend for Guarded {
     fn health(&self) -> BackendHealth {
         guard("health", || self.inner.health())
             .unwrap_or_else(|error| BackendHealth::Degraded(error.to_string()))
+    }
+
+    fn read_controls(&self, gpu: &GpuId) -> Partial<Vec<ControlReading>> {
+        self.partial("controls", || self.inner.read_controls(gpu))
+    }
+
+    /// A panic inside the write comes back as a failed write: the engine
+    /// then reads the control back and puts back what was there.
+    fn write_control(&self, gpu: &GpuId, values: &TuningValues) -> Result<(), GpuError> {
+        guard("write_control", || self.inner.write_control(gpu, values)).and_then(|result| result)
     }
 }
 

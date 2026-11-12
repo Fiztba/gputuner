@@ -1,0 +1,301 @@
+//! The control model: the hardware values the app can set.
+//!
+//! A control is one hardware value, or one table, with one owner. Its range
+//! is read from the machine at the time of use and is never built in. A
+//! backend reports what it reads as a [`ControlReading`]; the engine turns
+//! that into the [`ControlInfo`] clients see, and applies [`TuningValues`].
+//!
+//! The rules here are pure: the reduce-only upper bound
+//! ([`reduce_only_upper_bound`]) and the check of a requested temperature
+//! limit ([`validate_gpu_temp_limit`]).
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::capability::CapabilityState;
+
+/// The step of the GPU temperature limit, in milli-degrees C: whole degrees.
+/// A property of the driver's fixed-point format, not of any machine: a
+/// whole degree is written and read back exactly.
+pub const GPU_TEMP_LIMIT_STEP_MC: i64 = 1_000;
+
+/// Identifier of one control. Serialised as a plain `snake_case` string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlId {
+    /// The GPU's maximum-temperature limit (reduce-only).
+    GpuTempLimit,
+    /// The voltage/frequency curve, which owns the core frequency.
+    VfCurve,
+    /// The memory clock offset.
+    MemClockOffset,
+    /// The board power limit.
+    PowerLimit,
+    /// Fan control.
+    Fans,
+}
+
+impl ControlId {
+    /// Every control, in the fixed order they are written in.
+    pub const ALL: [ControlId; 5] = [
+        ControlId::GpuTempLimit,
+        ControlId::VfCurve,
+        ControlId::MemClockOffset,
+        ControlId::PowerLimit,
+        ControlId::Fans,
+    ];
+
+    /// The wire name, identical to the JSON string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ControlId::GpuTempLimit => "gpu_temp_limit",
+            ControlId::VfCurve => "vf_curve",
+            ControlId::MemClockOffset => "mem_clock_offset",
+            ControlId::PowerLimit => "power_limit",
+            ControlId::Fans => "fans",
+        }
+    }
+
+    /// What the control is called in a sentence, for messages.
+    pub const fn label(self) -> &'static str {
+        match self {
+            ControlId::GpuTempLimit => "the GPU temperature limit",
+            ControlId::VfCurve => "the voltage/frequency curve",
+            ControlId::MemClockOffset => "the memory clock offset",
+            ControlId::PowerLimit => "the power limit",
+            ControlId::Fans => "fan control",
+        }
+    }
+
+    /// The unit its values are in.
+    pub const fn unit(self) -> ControlUnit {
+        match self {
+            ControlId::GpuTempLimit => ControlUnit::MillidegreesC,
+            ControlId::VfCurve | ControlId::MemClockOffset => ControlUnit::Kilohertz,
+            ControlId::PowerLimit => ControlUnit::Milliwatts,
+            ControlId::Fans => ControlUnit::Percent,
+        }
+    }
+
+    /// Whether the control may only be lowered from the machine's own
+    /// factory value (hard rule 6).
+    pub const fn reduce_only(self) -> bool {
+        matches!(self, ControlId::GpuTempLimit)
+    }
+}
+
+impl std::fmt::Display for ControlId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The unit of a control's values. Serialised as a plain `snake_case` string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlUnit {
+    /// Milli-degrees C.
+    MillidegreesC,
+    /// Milliwatts.
+    Milliwatts,
+    /// Kilohertz.
+    Kilohertz,
+    /// Percent.
+    Percent,
+}
+
+/// A set of values to apply, or the values that were there. A control that
+/// is `None` is not touched. On the wire an absent field is `None`, and a
+/// `None` field is left out. A field this build does not know is refused
+/// rather than ignored, so that no part of a request is dropped silently.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuningValues {
+    /// The GPU temperature limit, in milli-degrees C.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_temp_limit_mc: Option<i32>,
+}
+
+impl TuningValues {
+    /// True when no control is named.
+    pub fn is_empty(&self) -> bool {
+        self.controls().is_empty()
+    }
+
+    /// The controls that are named, in the order they are written in.
+    pub fn controls(&self) -> Vec<ControlId> {
+        ControlId::ALL.into_iter().filter(|id| self.value(*id).is_some()).collect()
+    }
+
+    /// The value named for a control that holds one number; `None` when the
+    /// control is not named.
+    pub fn value(&self, id: ControlId) -> Option<i64> {
+        match id {
+            ControlId::GpuTempLimit => self.gpu_temp_limit_mc.map(i64::from),
+            ControlId::VfCurve
+            | ControlId::MemClockOffset
+            | ControlId::PowerLimit
+            | ControlId::Fans => None,
+        }
+    }
+
+    /// These values with every control `newer` names replaced by its value.
+    pub fn overlaid_with(&self, newer: &TuningValues) -> TuningValues {
+        TuningValues { gpu_temp_limit_mc: newer.gpu_temp_limit_mc.or(self.gpu_temp_limit_mc) }
+    }
+
+    /// Only the value of `id`: what one write of that control carries.
+    /// Empty when these values do not name it.
+    pub fn only(&self, id: ControlId) -> TuningValues {
+        match id {
+            ControlId::GpuTempLimit => TuningValues { gpu_temp_limit_mc: self.gpu_temp_limit_mc },
+            ControlId::VfCurve
+            | ControlId::MemClockOffset
+            | ControlId::PowerLimit
+            | ControlId::Fans => TuningValues::default(),
+        }
+    }
+}
+
+/// What a backend reads for one control, in the control's unit. Every value
+/// the hardware does not report stays `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlReading {
+    /// Which control this is.
+    pub id: ControlId,
+    /// The lowest value the hardware reports as allowed.
+    pub min: Option<i64>,
+    /// The default the hardware reports. Not a factory value on a machine
+    /// another tool has modified (hard rule 2).
+    pub default: Option<i64>,
+    /// The highest value the hardware reports as allowed.
+    pub max: Option<i64>,
+    /// The value in force right now.
+    pub current: Option<i64>,
+    /// Whether the backend has a way to write the control at all.
+    pub writable: bool,
+}
+
+/// One control as clients see it. On the wire the state is flattened:
+/// `{"id":"gpu_temp_limit","state":"unverified","unit":"millidegrees_c",...}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlInfo {
+    /// Which control this is.
+    pub id: ControlId,
+    /// Whether it can be changed here: `available`, `unverified` (the first
+    /// change is a test), `read_only` (see `note`) or `unavailable` (with
+    /// its reason).
+    #[serde(flatten)]
+    pub state: CapabilityState,
+    /// The unit of the values below.
+    pub unit: ControlUnit,
+    /// The lowest value that may be applied.
+    pub min: Option<i64>,
+    /// The highest value that may be applied. For a reduce-only control this
+    /// is the machine's own factory value, never the reported maximum.
+    pub max: Option<i64>,
+    /// The step between values that may be applied.
+    pub step: Option<i64>,
+    /// The value in force right now.
+    pub current: Option<i64>,
+    /// The value this app applied, when something is applied.
+    pub applied: Option<i64>,
+    /// Whether the control may only be lowered from the factory value.
+    pub reduce_only: bool,
+    /// A plain sentence about the state: what an unverified control's first
+    /// change means, or why a read-only control cannot be changed.
+    pub note: Option<String>,
+}
+
+/// The upper bound of a reduce-only control: the machine's own factory
+/// value, as well as it is known. `None` when nothing is known, and the
+/// control then cannot be changed.
+///
+/// With a trusted baseline it is the lower of the factory default the
+/// baseline recorded and the maximum reported now. Otherwise a reported
+/// default is not a factory value (hard rule 2), and the bound is the lowest
+/// of the default reported now, the maximum reported now and the value
+/// observed when the baseline was taken; whichever of them is missing is
+/// left out. A trusted baseline that holds no factory default is treated
+/// like an untrusted one.
+pub fn reduce_only_upper_bound(
+    reading_default: Option<i64>,
+    reading_max: Option<i64>,
+    baseline_trusted: bool,
+    baseline_default: Option<i64>,
+    baseline_observed_current: Option<i64>,
+) -> Option<i64> {
+    let lowest = |values: [Option<i64>; 3]| values.into_iter().flatten().min();
+    match (baseline_trusted, baseline_default) {
+        (true, Some(factory)) => lowest([Some(factory), reading_max, None]),
+        _ => lowest([reading_default, reading_max, baseline_observed_current]),
+    }
+}
+
+/// Why a requested GPU temperature limit is refused. The texts are what the
+/// client is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum TempLimitError {
+    /// The value is below the minimum or above the upper bound.
+    #[error(
+        "{} is outside the {} to {} this GPU allows for its temperature limit",
+        format_temp_mc(*.value_mc), format_temp_number(*.min_mc), format_temp_mc(*.max_mc)
+    )]
+    OutOfRange {
+        /// The value that was asked for.
+        value_mc: i64,
+        /// The lowest value allowed.
+        min_mc: i64,
+        /// The highest value allowed.
+        max_mc: i64,
+    },
+    /// The value is not a whole multiple of the step.
+    #[error(
+        "{} is not a whole multiple of {}, the step of the GPU temperature limit",
+        format_temp_mc(*.value_mc), format_temp_mc(*.step_mc)
+    )]
+    NotOnStep {
+        /// The value that was asked for.
+        value_mc: i64,
+        /// The step.
+        step_mc: i64,
+    },
+}
+
+/// Checks a requested GPU temperature limit: inside `min_mc..=upper_mc` and
+/// a whole multiple of `step_mc` (whole degrees, so that the value is read
+/// back exactly as it was written). `upper_mc` is the reduce-only bound, not
+/// the maximum the hardware reports. An empty range, or a step that is not
+/// positive, accepts nothing.
+pub fn validate_gpu_temp_limit(
+    value_mc: i64,
+    min_mc: i64,
+    upper_mc: i64,
+    step_mc: i64,
+) -> Result<(), TempLimitError> {
+    if value_mc < min_mc || value_mc > upper_mc {
+        return Err(TempLimitError::OutOfRange { value_mc, min_mc, max_mc: upper_mc });
+    }
+    if step_mc <= 0 || value_mc % step_mc != 0 {
+        return Err(TempLimitError::NotOnStep { value_mc, step_mc });
+    }
+    Ok(())
+}
+
+/// Milli-degrees C as degrees with at least one decimal and no more than
+/// are needed: `87.0`, `80.5`, `87.301`.
+fn format_temp_number(mc: i64) -> String {
+    let sign = if mc < 0 { "-" } else { "" };
+    let (whole, fraction) = (mc.unsigned_abs() / 1000, mc.unsigned_abs() % 1000);
+    let digits = format!("{fraction:03}");
+    let digits = digits.trim_end_matches('0');
+    format!("{sign}{whole}.{}", if digits.is_empty() { "0" } else { digits })
+}
+
+/// Milli-degrees C as text for a message: `87.0 C`, `80.5 C`.
+pub fn format_temp_mc(mc: i64) -> String {
+    format!("{} C", format_temp_number(mc))
+}
+
+#[cfg(test)]
+mod tests;

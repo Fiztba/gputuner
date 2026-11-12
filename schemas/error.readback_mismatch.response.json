@@ -1,0 +1,8 @@
+{
+  "id": 26,
+  "ok": false,
+  "error": {
+    "code": "readback_mismatch",
+    "message": "the GPU temperature limit was written as 80.0 C but reads back as 87.0 C; it was put back and nothing stays applied"
+  }
+}

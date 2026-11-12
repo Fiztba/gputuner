@@ -23,6 +23,7 @@ use crate::baseline_store::{self, BaselineStore, Book, JournalFinding, StoreErro
 use crate::discovery::{self, Discovery};
 use crate::sampler::{GpuSource, PlatformSystemSource, Sampler, SamplerConfig, SystemSource};
 use crate::settings_store::Trust;
+use crate::tuning::Tuning;
 
 /// Why an engine that was built from parts, or started with
 /// [`BaselineStore::Memory`], stores nothing.
@@ -157,6 +158,13 @@ fn assemble(
             GpuSource { id: gpu.identity.id.clone(), backend }
         })
         .collect();
+    // What a previous run left in the journal is read now, through the
+    // trust gate, and nothing is created: the engine knows what is applied
+    // from its first moment. Sorting it out is the service's call
+    // (`Engine::recover_tuning_at_start`). An engine that takes the place of
+    // one still running shares that engine's tuning state.
+    let tuning = Tuning::for_store(store.as_ref());
+    let sampler = Sampler::start(sources, system.clone(), config)?;
     let live = Live {
         identities: gpus.iter().map(|g| g.identity.clone()).collect(),
         book,
@@ -177,11 +185,13 @@ fn assemble(
         errors,
         store_failures,
         degraded,
-        system_source: Arc::clone(&system),
+        system_source: system,
         settings: Mutex::new(MachineSettings::default()),
         settings_home: SettingsHome::Memory,
         settings_failures: Vec::new(),
-        sampler: Sampler::start(sources, system, config)?,
+        events: sampler.subscribers(),
+        tuning,
+        sampler,
     })
 }
 

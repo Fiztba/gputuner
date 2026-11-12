@@ -3,7 +3,8 @@
 //!
 //! Every call here is a get/query entry of the project's verified table. Each
 //! takes a zeroed, versioned byte buffer; results are decoded by the pure
-//! functions below, which bounds-check every read.
+//! functions below, which bounds-check every read. Nothing here writes; the
+//! one call that does is in [`crate::nvapi::tuning`].
 
 use std::ffi::c_void;
 
@@ -38,7 +39,7 @@ pub const POLICY_INFO_LEN: usize = 0x68;
 const POLICY_INFO_VERSION: u32 = 0x0002_0068;
 /// Thermal policy limit buffer size and version.
 pub const POLICY_LIMIT_LEN: usize = 0x38;
-const POLICY_LIMIT_VERSION: u32 = 0x0002_0038;
+pub(crate) const POLICY_LIMIT_VERSION: u32 = 0x0002_0038;
 
 /// Plausible hotspot range in millidegrees C (5..=145 C).
 const HOTSPOT_MIN_MC: i32 = 5_000;
@@ -236,11 +237,18 @@ impl PhysicalGpu<'_> {
         decode_policy_info(&buf)
     }
 
-    /// Current GPU temperature limit in millidegrees C (read only).
-    pub fn thermal_policy_limit_mc(&self) -> NvapiResult<i32> {
+    /// The thermal policy limit buffer exactly as the driver returns it
+    /// (read only). The write path changes one field of this buffer and
+    /// sends the rest back untouched; see [`crate::nvapi::tuning`].
+    pub fn thermal_policy_limit_buffer(&self) -> NvapiResult<[u8; POLICY_LIMIT_LEN]> {
         let mut buf = versioned::<POLICY_LIMIT_LEN>(POLICY_LIMIT_VERSION);
         self.q_buf(ID_THERMAL_POLICIES_GET_LIMIT, "ThermalPoliciesGetLimit", &mut buf)?;
-        decode_policy_limit(&buf)
+        Ok(buf)
+    }
+
+    /// Current GPU temperature limit in millidegrees C (read only).
+    pub fn thermal_policy_limit_mc(&self) -> NvapiResult<i32> {
+        decode_policy_limit(&self.thermal_policy_limit_buffer()?)
     }
 }
 

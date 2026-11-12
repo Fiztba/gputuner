@@ -113,6 +113,99 @@
                                Foreground="{StaticResource MutedTextBrush}" />
                 </StackPanel>
             </Border>
+            <!-- Tuning: the temperature limit of the selected GPU. The window only asks; the
+                 service validates, writes and reads back. -->
+            <Border x:Name="TuningPanel" Style="{StaticResource Card}" DataContext="{Binding TuningCard}">
+                <StackPanel>
+                    <TextBlock Text="Tuning" Style="{StaticResource Heading}" />
+                    <!-- Why the control is as it is: first change is a test, read-only,
+                         unavailable, or the installed service is older than this window -->
+                    <TextBlock Text="{Binding StateNote}" TextWrapping="Wrap" Margin="0,0,0,8"
+                               Visibility="{Binding HasStateNote, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding StateNoteIsCaution}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <!-- Wraps instead of clipping when the window is narrow -->
+                    <WrapPanel>
+                        <TextBlock Text="GPU temperature limit" VerticalAlignment="Center"
+                                   Margin="0,0,12,6" Foreground="{StaticResource MutedTextBrush}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,0,14,6">
+                            <TextBlock Text="{Binding MinimumText}" VerticalAlignment="Center"
+                                       Margin="0,0,8,0" Foreground="{StaticResource MutedTextBrush}" />
+                            <!-- Ends are bound before the position, which must lie between them -->
+                            <Slider x:Name="TempLimitSlider" Width="260" VerticalAlignment="Center"
+                                    Minimum="{Binding SliderMinimum, Mode=OneWay}"
+                                    Maximum="{Binding SliderMaximum, Mode=OneWay}"
+                                    TickFrequency="{Binding SliderStep, Mode=OneWay}"
+                                    SmallChange="{Binding SliderStep, Mode=OneWay}"
+                                    LargeChange="{Binding SliderStep, Mode=OneWay}"
+                                    IsSnapToTickEnabled="True" IsMoveToPointEnabled="True"
+                                    Value="{Binding SliderDegrees, Mode=TwoWay}"
+                                    IsEnabled="{Binding CanMoveSlider}"
+                                    AutomationProperties.Name="GPU temperature limit">
+                                <!-- The stock slider hardly changes when it is off; dim it
+                                     as the theme dims a button that is off. -->
+                                <Slider.Style>
+                                    <Style TargetType="Slider">
+                                        <Style.Triggers>
+                                            <Trigger Property="IsEnabled" Value="False">
+                                                <Setter Property="Opacity" Value="0.45" />
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Slider.Style>
+                            </Slider>
+                            <TextBlock Text="{Binding MaximumText}" VerticalAlignment="Center"
+                                       Margin="8,0,0,0" Foreground="{StaticResource MutedTextBrush}" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding SliderText}" FontSize="18" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" MinWidth="58" Margin="0,0,18,6" />
+                        <TextBlock Text="{Binding CurrentText}" VerticalAlignment="Center"
+                                   Margin="0,0,18,6" />
+                        <TextBlock Text="{Binding AppliedText}" VerticalAlignment="Center"
+                                   Margin="0,0,0,6"
+                                   Visibility="{Binding HasAppliedText, Converter={StaticResource BoolToVisibility}}" />
+                    </WrapPanel>
+                    <TextBlock Text="{Binding ReduceOnlyNoteText}" TextWrapping="Wrap" Margin="0,2,0,0"
+                               Foreground="{StaticResource MutedTextBrush}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <Button Content="Apply" Click="OnApplyTuning" IsDefault="False"
+                                IsEnabled="{Binding CanApply}" Margin="0,0,8,0" />
+                        <Button Content="Put back" Click="OnPutBackTuning"
+                                IsEnabled="{Binding CanPutBack}" />
+                    </StackPanel>
+                    <!-- What the last Apply or Put back came to -->
+                    <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Margin="0,6,0,0"
+                               Visibility="{Binding HasMessage, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding MessageIsError}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <!-- What is applied, and the last time it went away by itself -->
+                    <TextBlock Text="{Binding AppliedLine}" TextWrapping="Wrap" Margin="0,8,0,0"
+                               Visibility="{Binding HasAppliedLine, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding IncidentLine}" TextWrapping="Wrap" Margin="0,2,0,0"
+                               Foreground="{StaticResource MutedTextBrush}"
+                               Visibility="{Binding HasIncidentLine, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+            </Border>
             <StackPanel x:Name="GpuPanel" DataContext="{Binding SelectedGpu}">
                 <!-- Identity header -->
                 <Border Style="{StaticResource Card}">
@@ -195,21 +288,18 @@
                            Foreground="{StaticResource MutedTextBrush}" />
                 <TextBlock Text="{Binding BaselineSummary}" TextWrapping="Wrap" Margin="0,0,0,12"
                            Foreground="{StaticResource MutedTextBrush}" />
-                <!-- Temperature limits, read-only -->
+                <!-- CPU temperature limit, read-only. The GPU's limit is on the Tuning card. -->
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
-                        <TextBlock Text="Temperature limits (read-only)" Style="{StaticResource Heading}" />
+                        <TextBlock Text="CPU temperature limit (read-only)" Style="{StaticResource Heading}" />
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
-                            <TextBlock Text="GPU maximum temperature" Style="{StaticResource Label}" />
-                            <TextBlock Grid.Column="1" Text="{Binding GpuTempLimit}" />
-                            <TextBlock Grid.Row="1" Text="CPU maximum temperature"
+                            <TextBlock Text="CPU maximum temperature"
                                        Style="{StaticResource Label}" />
-                            <TextBlock Grid.Row="1" Grid.Column="1" TextWrapping="Wrap">
+                            <TextBlock Grid.Column="1" TextWrapping="Wrap">
                                 <Run Text="{Binding DataContext.CpuTempLimit, Mode=OneWay, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                                 <Run Text=" (reading it needs the privileged module, which is not part of this release)"
                                      Foreground="{StaticResource MutedTextBrush}" />
