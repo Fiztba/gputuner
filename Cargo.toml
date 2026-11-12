@@ -4,6 +4,7 @@ members = [
     "crates/gt-core",
     "crates/gt-ipc",
     "crates/gt-platform",
+    "crates/gt-svcctl",
     "crates/gt-gpu-generic",
     "crates/gt-gpu-nvidia",
     "crates/gt-gpu-intel",
@@ -32,6 +33,7 @@ windows = "0.62"
 gt-core = { path = "crates/gt-core" }
 gt-ipc = { path = "crates/gt-ipc" }
 gt-platform = { path = "crates/gt-platform" }
+gt-svcctl = { path = "crates/gt-svcctl" }
 gt-gpu-generic = { path = "crates/gt-gpu-generic" }
 gt-gpu-nvidia = { path = "crates/gt-gpu-nvidia" }
 gt-gpu-intel = { path = "crates/gt-gpu-intel" }

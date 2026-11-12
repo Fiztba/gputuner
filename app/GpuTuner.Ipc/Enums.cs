@@ -42,4 +42,16 @@ public enum ErrorCode
     /// </summary>
     ServiceNotElevated,
     Internal,
+
+    /// <summary>
+    /// The service has not finished finding the hardware (wire code <c>starting</c>). Any method
+    /// but <c>hello</c> can answer it; the same call succeeds shortly afterwards.
+    /// </summary>
+    Starting,
+
+    /// <summary>
+    /// Every client slot of the service is taken (wire code <c>busy</c>). The service answers the
+    /// first request of the connection with it and then closes the connection.
+    /// </summary>
+    Busy,
 }

@@ -56,6 +56,11 @@ pub enum ErrorCode {
     /// The service itself is not running with administrator rights, so it
     /// cannot store machine settings.
     ServiceNotElevated,
+    /// Hardware discovery has not finished, so the service cannot answer
+    /// yet. Any method but `hello` can return it; try again shortly.
+    Starting,
+    /// Every client slot of the service is taken; try again shortly.
+    Busy,
     /// Anything else; the message says more.
     Internal,
 }
@@ -249,6 +254,11 @@ mod tests {
             serde_json::from_str::<ErrorCode>("\"service_not_elevated\"").unwrap(),
             ErrorCode::ServiceNotElevated
         );
+        assert_eq!(s(ErrorCode::Starting), "\"starting\"");
+        assert_eq!(s(ErrorCode::Busy), "\"busy\"");
+        for (text, code) in [("\"starting\"", ErrorCode::Starting), ("\"busy\"", ErrorCode::Busy)] {
+            assert_eq!(serde_json::from_str::<ErrorCode>(text).unwrap(), code);
+        }
         assert_eq!(ErrorCode::from(&GpuError::DeviceNotFound), ErrorCode::NotFound);
         assert_eq!(
             ErrorCode::from(&GpuError::Timeout { what: "x".into() }),

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Ties GPU backends together (stub)"
+description = "Ties GPU backends together: discovery, sampling, baselines and reports"
 
 [lints]
 workspace = true
@@ -19,3 +19,5 @@ gt-gpu-amd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Only for the clock that stands still while the machine sleeps (awake.rs).
+windows = { workspace = true, features = ["Win32_System_WindowsProgramming"] }

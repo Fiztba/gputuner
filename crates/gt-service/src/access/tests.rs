@@ -54,7 +54,13 @@ const TABLE: [(Facts, Access); 32] = [
 fn caller(facts: Facts) -> Caller {
     let (is_system, is_service_user, in_administrators_group, administrators_enabled, is_elevated) =
         facts;
-    Caller { is_system, is_service_user, in_administrators_group, administrators_enabled, is_elevated }
+    Caller {
+        is_system,
+        is_service_user,
+        in_administrators_group,
+        administrators_enabled,
+        is_elevated,
+    }
 }
 
 #[test]
@@ -189,15 +195,34 @@ fn a_save_blocked_by_the_services_own_rights_is_told_apart() {
     };
     let untrusted =
         || E::Untrusted { path: path(), source: SecureDirError::Owner { sid: USER.into() } };
-    let denied = || E::Io { path: path(), source: Error::from(ErrorKind::PermissionDenied) };
+    let open_denied = || SecureDirError::Open(Error::from(ErrorKind::PermissionDenied));
+    let denied = || E::Io { path: path(), source: open_denied() };
+    // What an unelevated service gets when the folder is there and trusted:
+    // the new file may not be created in it.
+    let file_denied = || E::Io {
+        path: path(),
+        source: SecureDirError::Api { call: "CreateFileW", code: 0x8007_0005 },
+    };
     let plain_user = facts(USER, false, false);
     let unelevated_admin = facts(USER, true, false);
+    // Elevated through some other privileged group: not an administrator.
+    let elevated_other = facts(USER, false, true);
     let elevated = facts(USER, true, true);
     let system = facts(token::LOCAL_SYSTEM_SID, true, true);
-    assert!(!has_administrator_rights(&plain_user) && !has_administrator_rights(&unelevated_admin));
+    // The contract's definition: SYSTEM, or elevated with the Administrators
+    // group enabled.
+    for without in [&plain_user, &unelevated_admin, &elevated_other] {
+        assert!(!has_administrator_rights(without), "{without:?}");
+    }
     assert!(has_administrator_rights(&elevated) && has_administrator_rights(&system));
-    // SYSTEM counts whatever its elevation flag says.
-    assert!(has_administrator_rights(&TokenFacts { is_elevated: false, ..system.clone() }));
+    // SYSTEM counts whatever its elevation flag and its groups say.
+    let bare_system = TokenFacts {
+        is_elevated: false,
+        in_administrators_group: false,
+        administrators_enabled: false,
+        ..system.clone()
+    };
+    assert!(has_administrator_rights(&bare_system));
 
     // An existing folder that is not trusted is not cured by elevation, and neither is a
     // creation that failed for a reason other than rights (here: path not found).
@@ -206,14 +231,15 @@ fn a_save_blocked_by_the_services_own_rights_is_told_apart() {
         source: SecureDirError::Api { call: "CreateDirectoryW", code: 0x8007_0003 },
     };
     for error in [untrusted(), not_created_other_cause] {
-        for service in [&plain_user, &unelevated_admin, &elevated, &system] {
+        for service in [&plain_user, &unelevated_admin, &elevated_other, &elevated, &system] {
             assert_eq!(save_blocked_by_rights(&error, Some(service)), None, "{error}");
         }
     }
-    assert!(untrusted().to_string().contains("An administrator has to remove or repair it"));
+    assert!(untrusted().to_string().contains("An administrator has to remove it"));
+    assert!(!untrusted().to_string().contains("repair"), "an untrusted folder is never repaired");
 
-    for error in [not_created(), denied()] {
-        for service in [&plain_user, &unelevated_admin] {
+    for error in [not_created(), denied(), file_denied()] {
+        for service in [&plain_user, &unelevated_admin, &elevated_other] {
             assert_eq!(
                 save_blocked_by_rights(&error, Some(service)),
                 Some(ServiceNotElevated),
@@ -229,9 +255,13 @@ fn a_save_blocked_by_the_services_own_rights_is_told_apart() {
     }
     // Failures that administrator rights would not cure stay what they are.
     for error in [
-        E::Io { path: path(), source: Error::from(ErrorKind::NotFound) },
+        E::Io { path: path(), source: SecureDirError::Open(Error::from(ErrorKind::NotFound)) },
         E::Corrupt { path: path(), reason: "not JSON".into() },
         E::LegacyDirectory { path: path() },
+        // A file that is there and not trusted, and a data folder that
+        // cannot be located: neither is cured by elevation.
+        E::UntrustedFile { path: path(), source: SecureDirError::HardLinks { count: 2 } },
+        E::NoDirectory { reason: "the data folder cannot be located".into() },
     ] {
         assert_eq!(save_blocked_by_rights(&error, Some(&plain_user)), None, "{error}");
     }

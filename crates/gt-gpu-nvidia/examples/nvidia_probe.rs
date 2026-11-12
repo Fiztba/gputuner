@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let id = b.id().clone();
         println!("== {id}");
         println!("backend: {}", to_string_pretty(&b.describe())?);
+        println!("health: {:?}", b.health());
         println!("identity: {}", to_string_pretty(&b.identity())?);
         println!("capabilities: {}", to_string_pretty(&b.capabilities(&id))?);
         println!("limits: {}", to_string_pretty(&b.read_limits(&id))?);

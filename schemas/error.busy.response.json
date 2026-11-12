@@ -1,0 +1,8 @@
+{
+  "id": 14,
+  "ok": false,
+  "error": {
+    "code": "busy",
+    "message": "every client slot of the service is taken; try again shortly"
+  }
+}

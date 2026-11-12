@@ -3,6 +3,11 @@
 //! `nvml.dll` is loaded at runtime from the System32 directory by full path; it
 //! is never linked. Only query functions from NVIDIA's published NVML reference
 //! are resolved here. Nothing in this module changes device state.
+//!
+//! The library is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: whatever it
+//! imports is then looked for in the system directory only, never in the
+//! program folder, the current directory or the `PATH`.
+//! <https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw>
 
 use std::ffi::{c_char, c_void, CString};
 
@@ -10,7 +15,9 @@ use gt_core::decode::{read_u32_le, read_u64_le};
 use gt_core::BusLocation;
 use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{FreeLibrary, HMODULE};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_FLAGS};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 /// NVML return codes used by the mapping (values from the NVML reference).
@@ -128,9 +135,12 @@ impl Nvml {
         }
         let path = nvml_path_wide(&dir[..len]);
         // SAFETY: `path` is a NUL-terminated UTF-16 string that outlives the
-        // call. It is an absolute path, so no search-order lookup happens.
+        // call. It is an absolute path, so the library itself is not searched
+        // for; LOAD_LIBRARY_SEARCH_SYSTEM32 makes Windows look for whatever
+        // the library imports in the system directory only (see the module
+        // documentation).
         let module =
-            unsafe { LoadLibraryExW(PCWSTR(path.as_ptr()), None, LOAD_LIBRARY_FLAGS(0)) }
+            unsafe { LoadLibraryExW(PCWSTR(path.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
                 .map_err(|_| NvmlError::LibraryUnavailable)?;
         if module.is_invalid() {
             return Err(NvmlError::LibraryUnavailable);

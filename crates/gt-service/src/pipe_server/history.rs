@@ -1,0 +1,96 @@
+//! Fitting history results into one frame, and turning samples into events.
+
+use gt_core::BatteryAssistStats;
+use gt_engine::SampleEvent;
+use gt_ipc::methods as m;
+use gt_ipc::Event;
+
+/// Default and upper bound for `get_history` when the client names no limit.
+pub const MAX_HISTORY_SAMPLES: usize = 4096;
+/// Room left in a frame for the response envelope around a history result.
+const HISTORY_ENVELOPE_BYTES: usize = 4096;
+
+/// A history result that can shed its oldest samples to fit one frame.
+pub trait Trim {
+    /// Bytes of the result as JSON.
+    fn encoded_len(&self) -> usize;
+    /// Samples it holds.
+    fn sample_count(&self) -> usize;
+    /// Drops the `count` oldest samples and marks the result truncated.
+    /// Anything derived from the samples is derived again.
+    fn drop_oldest(&mut self, count: usize);
+}
+
+impl Trim for m::GetHistoryResult {
+    fn encoded_len(&self) -> usize {
+        serde_json::to_vec(self).map_or(0, |bytes| bytes.len())
+    }
+
+    fn sample_count(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn drop_oldest(&mut self, count: usize) {
+        self.samples.drain(..count);
+        self.truncated = true;
+    }
+}
+
+impl Trim for m::GetSystemHistoryResult {
+    fn encoded_len(&self) -> usize {
+        serde_json::to_vec(self).map_or(0, |bytes| bytes.len())
+    }
+
+    fn sample_count(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn drop_oldest(&mut self, count: usize) {
+        self.samples.drain(..count);
+        self.truncated = true;
+        // The count always covers exactly the samples that are returned.
+        self.battery_assist = BatteryAssistStats::from_samples(&self.samples);
+    }
+}
+
+/// Drops the oldest samples until the result fits one frame, setting
+/// `truncated` when any were dropped. The newest samples are kept.
+pub fn fit_history<R: Trim>(mut result: R) -> R {
+    let budget = gt_ipc::MAX_FRAME_LEN - HISTORY_ENVELOPE_BYTES;
+    loop {
+        let size = result.encoded_len();
+        let count = result.sample_count();
+        if size <= budget || count == 0 {
+            return result;
+        }
+        // Keep a share in proportion to the overshoot, less a margin, and
+        // always at least one sample fewer so the loop ends.
+        let keep = (count * budget / size * 9 / 10).min(count - 1);
+        result.drop_oldest(count - keep);
+    }
+}
+
+/// How many samples a history call returns at most: what the client asked
+/// for, at least one, and never more than [`MAX_HISTORY_SAMPLES`].
+pub fn history_cap(max_samples: Option<u32>) -> usize {
+    max_samples.map_or(MAX_HISTORY_SAMPLES, |n| n as usize).clamp(1, MAX_HISTORY_SAMPLES)
+}
+
+/// The event a subscriber is sent for one sample, or `None` when it is a
+/// sample of a GPU the client did not ask for. `filter` only narrows the GPU
+/// events: the system sample of every pass goes to every subscriber.
+pub fn event_for(sample: SampleEvent, filter: Option<&[gt_core::GpuId]>) -> Option<Event> {
+    let (name, data) = match sample {
+        SampleEvent::Gpu { gpu, sample } => {
+            if filter.is_some_and(|wanted| !wanted.contains(&gpu)) {
+                return None;
+            }
+            (gt_ipc::TELEMETRY_EVENT, serde_json::to_value(m::TelemetryEvent { gpu, sample }))
+        }
+        SampleEvent::System { sample } => (
+            gt_ipc::SYSTEM_TELEMETRY_EVENT,
+            serde_json::to_value(m::SystemTelemetryEvent { sample }),
+        ),
+    };
+    Some(Event::new(name, data.ok()?))
+}

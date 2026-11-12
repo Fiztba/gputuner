@@ -1,56 +1,87 @@
-//! The machine data directory's access control: creating the directory so
-//! that only SYSTEM and Administrators can write in it, and checking that a
-//! directory or file found on disk can be trusted before anything is read
-//! from it or written next to it.
+//! Access control for the app's two folders, and every read and write under
+//! them. The service, the command line client and install all use these
+//! functions and nothing else for the data folder and the program folder.
 //!
-//! `%ProgramData%` lets every user create folders and files. A data
-//! directory that merely inherits that would let a standard user plant the
-//! service's files, or replace the directory with a junction that sends the
-//! service's own renames somewhere else. So the directory is created with a
-//! protected DACL in one step, and one that is already there is used only
-//! when it is a real directory, owned by a trusted account, that nobody else
-//! can write to. Everything else is refused (fail closed).
+//! `\ProgramData` lets every user create folders and files. A data folder
+//! that merely inherits that would let a standard user plant the service's
+//! files, or replace the folder with a junction that sends the service's own
+//! writes somewhere else. So:
+//!
+//! - A folder is created in one step with its owner and a protected DACL
+//!   (nothing inherited): [`ensure_dir`]. One that is already there is used
+//!   only when it is a real directory, owned by a trusted account, that
+//!   nobody else can change: [`check_dir`]. The folder is checked before
+//!   every read and every write, not once at start.
+//! - A file is opened without following a link and at the identification
+//!   security level, then judged on the open handle: a plain disk file with
+//!   exactly one name, a trusted owner and a DACL that lets no other account
+//!   write it ([`check_open_file`]). Its size is capped before a byte is
+//!   read ([`read_file`], [`read_tail`]).
+//! - A file is only ever created new, with its owner and a protected DACL
+//!   set in the creating call ([`create_new_file`]). A change is written to
+//!   a new temporary file, flushed, and moved over the old file
+//!   ([`write_file`]).
+//! - What fails a check is not read, not written, not created and not
+//!   changed in place. Everything is refused (fail closed).
 //!
 //! The checks read through a handle opened without following reparse
 //! points, so what is checked is the thing itself and not what it points at.
 //!
 //! References (Microsoft Learn):
-//! - `CreateDirectoryW` with `SECURITY_ATTRIBUTES`.
+//! - `CreateDirectoryW` and `CreateFileW` with `SECURITY_ATTRIBUTES`; the
+//!   descriptor is applied only when the call creates the object.
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createdirectoryw>
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew>
 //! - `ConvertStringSecurityDescriptorToSecurityDescriptorW` and the SDDL
 //!   format (`D:P` is a protected DACL; `OICI` inherits to files and folders).
 //!   <https://learn.microsoft.com/en-us/windows/win32/secauthz/security-descriptor-string-format>
 //! - `GetSecurityInfo`: the owner and DACL point into the returned security
 //!   descriptor, which is freed with `LocalFree`.
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo>
-//! - `GetAce`, `ACE_HEADER`, `ACCESS_ALLOWED_ACE`.
+//! - `GetAce`, `ACE_HEADER` (type and flags), `ACCESS_ALLOWED_ACE`.
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-ace_header>
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-access_allowed_ace>
 //! - File access rights constants.
 //!   <https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants>
-//! - `FILE_FLAG_OPEN_REPARSE_POINT`, `FILE_FLAG_BACKUP_SEMANTICS`.
+//! - `FILE_FLAG_OPEN_REPARSE_POINT`, `FILE_FLAG_BACKUP_SEMANTICS`,
+//!   `SECURITY_SQOS_PRESENT` and `SECURITY_IDENTIFICATION`.
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew>
+//! - `GetFileType`, `GetFileInformationByHandle`, `MoveFileExW`,
+//!   `FlushFileBuffers`: see the submodules that call them.
 
-use std::path::Path;
-
-use windows::core::{HRESULT, HSTRING};
-use windows::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, HLOCAL};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows::Win32::Storage::FileSystem::CreateDirectoryW;
+use windows::Win32::Foundation::{LocalFree, HLOCAL};
 
 use crate::token::{self, ADMINISTRATORS_GROUP_SID, LOCAL_SYSTEM_SID};
 
 mod check;
+mod create;
+mod file;
+mod store;
 
 pub use check::{
-    check_dir, dir_security, judge_dacl, judge_owner, open_trusted_file, AccessEntry, Security,
-    ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
+    check_dir, check_parent, dir_security, judge_dacl, judge_owner, judge_parent, AccessEntry,
+    Security, ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, INHERIT_ONLY_ACE,
+    PARENT_FORBIDDEN_RIGHTS, TRUSTED_INSTALLER_SID,
+};
+pub use create::{create_new_file, create_protected_dir, ensure_dir};
+pub use file::{
+    check_file, check_open_file, check_source_file, open_source_file, open_trusted_file,
+};
+pub use store::{
+    append_line, random_suffix, read_file, read_tail, rename_entry_aside, write_file,
 };
 
-/// String SID of the local Users group, which may read the directory.
-const USERS_GROUP_SID: &str = "S-1-5-32-545";
+/// String SID of the local Users group.
+pub const USERS_GROUP_SID: &str = "S-1-5-32-545";
+
+/// What Users may do with the data folder itself: read its attributes and
+/// its security (`FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE`), so
+/// that `status` can judge it. Nothing inside the folder inherits this.
+pub const USERS_DATA_DIR_RIGHTS: u32 = 0x0012_0080;
+
+/// What Users may do in the program folder: read and run
+/// (`FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`).
+pub const USERS_PROGRAM_RIGHTS: u32 = 0x0012_00a9;
 
 /// Every right that lets its holder change a directory, its contents or its
 /// security: `FILE_WRITE_DATA`/`FILE_ADD_FILE`, `FILE_APPEND_DATA`/
@@ -68,7 +99,8 @@ pub const WRITE_RIGHTS: u32 = 0x0002
     | 0x1000_0000
     | 0x4000_0000;
 
-/// Why a directory or file was not created or is not trusted.
+/// Why a directory or file was not created, read or written, or is not
+/// trusted. The texts are written to follow the path they are about.
 #[derive(Debug, thiserror::Error)]
 pub enum SecureDirError {
     /// A Windows API call failed.
@@ -82,7 +114,8 @@ pub enum SecureDirError {
     /// The path could not be opened for inspection.
     #[error("cannot be opened for inspection: {0}")]
     Open(std::io::Error),
-    /// A directory was expected and something else is there, or the reverse.
+    /// A directory was expected and something else is there, or the reverse;
+    /// or a file that is not a file on a disk (a pipe, a device).
     #[error("is not a plain {expected}")]
     WrongKind {
         /// `directory` or `file`.
@@ -100,12 +133,29 @@ pub enum SecureDirError {
         /// String SID of the owner found.
         sid: String,
     },
+    /// The folder that holds one of the app's folders has an owner other
+    /// than SYSTEM, Administrators or TrustedInstaller.
+    #[error("is owned by {sid}, not by SYSTEM, Administrators or TrustedInstaller")]
+    ParentOwner {
+        /// String SID of the owner found.
+        sid: String,
+    },
     /// No DACL at all: everyone has full access.
     #[error("has no access control list")]
     NoDacl,
-    /// An account outside the trusted ones can change the directory.
+    /// An account outside the trusted ones can change the directory or file.
     #[error("can be written by {sid} (rights {mask:#010x})")]
     Writable {
+        /// String SID the entry grants rights to.
+        sid: String,
+        /// The entry's access mask.
+        mask: u32,
+    },
+    /// In the folder that holds one of the app's folders, an account other
+    /// than SYSTEM, Administrators or TrustedInstaller may delete or rename
+    /// entries.
+    #[error("lets {sid} delete or rename what is in it (rights {mask:#010x})")]
+    Removable {
         /// String SID the entry grants rights to.
         sid: String,
         /// The entry's access mask.
@@ -116,6 +166,37 @@ pub enum SecureDirError {
     UnknownAce {
         /// The entry's `AceType`.
         ace_type: u8,
+    },
+    /// The file has more than one name, so it can also be reached, and
+    /// changed, through a path outside the checked folder.
+    #[error("has {count} names (hard links) where exactly one is allowed")]
+    HardLinks {
+        /// The number of names Windows reports.
+        count: u32,
+    },
+    /// The file is larger than the caller accepts.
+    #[error("is {size} bytes long, more than the {max} bytes accepted")]
+    TooLarge {
+        /// The size found.
+        size: u64,
+        /// The largest size accepted.
+        max: u64,
+    },
+    /// Something of that name is already there, and a new file or a renamed
+    /// entry never replaces anything.
+    #[error("already exists")]
+    AlreadyExists,
+    /// A name that is not one plain file name (it holds a path separator, a
+    /// colon, a wildcard, or is empty, `.` or `..`).
+    #[error("'{0}' is not a plain file name")]
+    BadName(String),
+    /// Reading, writing or removing a file that passed the checks failed.
+    #[error("could not be {action}: {source}")]
+    Io {
+        /// What was being done, as a participle: `read`, `written`.
+        action: &'static str,
+        /// The failure.
+        source: std::io::Error,
     },
     /// Windows returned security data that cannot be right.
     #[error("returned malformed security information")]
@@ -128,14 +209,34 @@ pub enum SecureDirError {
     BadSid(String),
 }
 
+impl SecureDirError {
+    /// Whether the failure is that the folder or file is simply not there
+    /// (as opposed to being there and failing a check).
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Open(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+}
+
 fn api_err(call: &'static str, e: &windows::core::Error) -> SecureDirError {
     SecureDirError::Api { call, code: e.code().0 as u32 }
 }
 
-/// Which accounts may own and write the data directory.
+/// Which of the app's two folders something belongs to. It decides what the
+/// local Users group may do there; the trusted accounts always get full
+/// control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The data folder: Users may read the folder's own attributes and
+    /// security and nothing inside it.
+    Data,
+    /// The program folder: Users may read and run what is in it.
+    Program,
+}
+
+/// Which accounts may own and write the app's folders and files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trust {
-    /// The owner given to a directory this process creates.
+    /// The owner given to what this process creates.
     owner_sid: String,
     /// Accounts whose ownership and write access are acceptable.
     trusted: Vec<String>,
@@ -149,7 +250,7 @@ fn is_plain_sid(sid: &str) -> bool {
 }
 
 impl Trust {
-    /// The rule for the machine data directory: owned by Administrators (or
+    /// The rule for the machine's folders: owned by Administrators (or
     /// SYSTEM), writable by SYSTEM and Administrators only.
     pub fn machine() -> Self {
         Self {
@@ -179,26 +280,51 @@ impl Trust {
         Self::with_account(&facts.user_sid)
     }
 
-    /// Whether `sid` may own and write the directory.
+    /// Whether `sid` may own and write the folders and files.
     pub fn is_trusted(&self, sid: &str) -> bool {
         self.trusted.iter().any(|trusted| trusted == sid)
     }
 
-    /// The security descriptor of a new directory: the owner, and a
-    /// protected DACL (nothing inherited from the parent) giving the trusted
-    /// accounts full control and Users read-and-execute.
-    pub fn sddl(&self) -> String {
+    /// The owner and the start of a protected DACL (nothing inherited from
+    /// the parent) that gives each trusted account full control, with the
+    /// given inheritance flags.
+    fn sddl_start(&self, inherit: &str) -> String {
         let mut sddl = format!("O:{}D:P", self.owner_sid);
         for sid in &self.trusted {
-            sddl.push_str(&format!("(A;OICI;FA;;;{sid})"));
+            sddl.push_str(&format!("(A;{inherit};FA;;;{sid})"));
         }
-        sddl.push_str(&format!("(A;OICI;0x1200a9;;;{USERS_GROUP_SID})"));
+        sddl
+    }
+
+    /// The security descriptor of a new folder of `kind`, as SDDL: the
+    /// owner and a protected DACL. The trusted accounts get full control,
+    /// inherited by the files and folders inside. In the data folder Users
+    /// get [`USERS_DATA_DIR_RIGHTS`] on the folder itself only; in the
+    /// program folder Users get [`USERS_PROGRAM_RIGHTS`], inherited.
+    pub fn dir_sddl(&self, kind: Kind) -> String {
+        let mut sddl = self.sddl_start("OICI");
+        sddl.push_str(&match kind {
+            Kind::Data => format!("(A;;{USERS_DATA_DIR_RIGHTS:#x};;;{USERS_GROUP_SID})"),
+            Kind::Program => format!("(A;OICI;{USERS_PROGRAM_RIGHTS:#x};;;{USERS_GROUP_SID})"),
+        });
+        sddl
+    }
+
+    /// The security descriptor of a new file in a folder of `kind`, as
+    /// SDDL: the owner and a protected DACL that gives the trusted accounts
+    /// full control and, in the program folder, Users
+    /// [`USERS_PROGRAM_RIGHTS`].
+    pub fn file_sddl(&self, kind: Kind) -> String {
+        let mut sddl = self.sddl_start("");
+        if kind == Kind::Program {
+            sddl.push_str(&format!("(A;;{USERS_PROGRAM_RIGHTS:#x};;;{USERS_GROUP_SID})"));
+        }
         sddl
     }
 }
 
 /// A `LocalAlloc` allocation freed on drop.
-struct LocalMem(*mut core::ffi::c_void);
+pub(crate) struct LocalMem(pub(crate) *mut core::ffi::c_void);
 
 impl Drop for LocalMem {
     fn drop(&mut self) {
@@ -210,41 +336,9 @@ impl Drop for LocalMem {
     }
 }
 
-/// Creates `path` with the protected DACL of `trust` in a single step, so
-/// there is no moment at which it carries inherited permissions. Returns
-/// `true` when it was created and `false` when something of that name was
-/// already there (which [`check_dir`] must then judge). The parent must
-/// exist. Fails for a caller that may not assign the owner, leaving nothing
-/// behind.
-pub fn create_protected_dir(path: &Path, trust: &Trust) -> Result<bool, SecureDirError> {
-    let sddl = HSTRING::from(trust.sddl());
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: `sddl` is a NUL-terminated string that outlives the call and
-    // `descriptor` is a writable pointer that receives the allocation.
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            &sddl,
-            SDDL_REVISION_1,
-            &mut descriptor,
-            None,
-        )
-    }
-    .map_err(|e| api_err("ConvertStringSecurityDescriptorToSecurityDescriptorW", &e))?;
-    let _free = LocalMem(descriptor.0);
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.0,
-        bInheritHandle: false.into(),
-    };
-    let wide = HSTRING::from(path.as_os_str());
-    // SAFETY: `wide` is NUL-terminated and `attributes` points at a security
-    // descriptor that stays allocated until `_free` drops after the call.
-    match unsafe { CreateDirectoryW(&wide, Some(&attributes)) } {
-        Ok(()) => Ok(true),
-        Err(e) if e.code() == HRESULT::from_win32(ERROR_ALREADY_EXISTS.0) => Ok(false),
-        Err(e) => Err(api_err("CreateDirectoryW", &e)),
-    }
-}
-
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_files;
+#[cfg(test)]
+mod tests_log;

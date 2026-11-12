@@ -1,26 +1,44 @@
-//! Records a baseline per GPU at start and keeps it on disk.
+//! Builds a baseline per GPU and keeps the baselines on disk.
 //!
-//! Read-only toward hardware. The only files written are the new app's own
-//! baseline files; the old app's journal is opened for reading only and is
-//! reported as an unverified hint, never as a source of factory values.
+//! Read-only toward hardware. The only file written is the app's own
+//! `baselines.json` in the data folder, and every read and write of it goes
+//! through [`gt_platform::secure_dir`]: the folder must pass the trust check
+//! each time, the file is opened through the file check with its size
+//! capped, and a change is written to a new protected file that is moved
+//! over the old one. When the folder cannot be located, created or trusted,
+//! nothing is read or written there: the baselines stay in memory and the
+//! reason is kept for the log. There is no other place they may go.
+//!
+//! The old app's journal is looked up by [`journal`]; it is reported as an
+//! unverified hint, never as a source of factory values.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use gt_core::baseline::{BaselineValue, BaselineValueId, ModificationKind, Provenance};
 use gt_core::{
-    Baseline, BaselineKey, ExternalModification, GpuBackend, GpuIdentity, GpuLimits, ItemError,
-    Partial,
+    Baseline, BaselineKey, ExternalModification, GpuBackend, GpuError, GpuIdentity, GpuLimits,
+    ItemError,
+};
+use gt_platform::dirs::DirsError;
+use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
+
+use crate::trusted::{self, EnsureFailure, Failure};
+
+mod book;
+pub mod journal;
+
+pub(crate) use book::{Book, Kept};
+pub use journal::{
+    find_legacy_journal, legacy_journal_hint, summarise_legacy_journal, JournalFinding,
+    LEGACY_JOURNAL_FILE, LEGACY_JOURNAL_MAX_BYTES, LEGACY_JOURNAL_TIMEOUT,
 };
 
-/// The old app's journal file name, looked up in its own directories.
-pub const LEGACY_JOURNAL_FILE: &str = "romoverride-journal.json";
 /// The file this app keeps its baselines in.
 pub const BASELINE_FILE: &str = "baselines.json";
-/// Upper bound on how much of the old journal is read.
-const LEGACY_JOURNAL_MAX_BYTES: u64 = 1024 * 1024;
+/// A baseline file larger than this is not read at all, and one that would
+/// grow past it is not written. A baseline is a few kilobytes.
+pub const MAX_BASELINE_BYTES: u64 = 1024 * 1024;
 
 fn put<T: Into<i64>>(
     values: &mut BTreeMap<BaselineValueId, BaselineValue>,
@@ -76,16 +94,51 @@ pub fn values_from_limits(limits: &GpuLimits) -> BTreeMap<BaselineValueId, Basel
     m
 }
 
+/// A baseline as built, with what went wrong on the way.
+#[derive(Debug, Clone)]
+pub struct Built {
+    /// The baseline, holding whatever could be read.
+    pub baseline: Baseline,
+    /// One entry per piece that could not be read.
+    pub errors: Vec<ItemError>,
+    /// Why this baseline may not be stored yet, in plain words: something
+    /// it is built from could not be read, so it stays in memory and is
+    /// built again later. `None` when it may be stored.
+    pub held_back: Option<String>,
+}
+
+impl Built {
+    /// True when the baseline may be stored.
+    pub fn is_complete(&self) -> bool {
+        self.held_back.is_none()
+    }
+}
+
+/// Whether a read that ended in `error` leaves the baseline unfinished. A
+/// read the hardware or driver answers with "this does not exist here"
+/// ([`GpuError::NotSupported`]) is an answer: asking again gives the same
+/// result, and the value is rightly absent from the baseline. Every other
+/// failure (library not loaded, device not found, access denied, a vendor
+/// error code, a panic) may be gone on the next try, so the baseline is
+/// held back. Pure.
+pub fn blocks_storing(error: &GpuError) -> bool {
+    !matches!(error, GpuError::NotSupported { .. })
+}
+
 /// Builds the baseline for one GPU from what its backend reports now.
 ///
+/// `fallback_reason` is why the GPU runs on the generic backend instead of
+/// its vendor backend, if it does: the check for changes made by other
+/// tools then did not run, so the baseline is untrusted and is not stored.
 /// `legacy_hint` is the old-journal finding, if any. When the modification
 /// check itself fails the baseline is marked untrusted (fail closed).
 pub fn build_baseline(
     backend: &dyn GpuBackend,
     identity: &GpuIdentity,
+    fallback_reason: Option<&GpuError>,
     legacy_hint: Option<&ExternalModification>,
     now_unix_s: u64,
-) -> Partial<Baseline> {
+) -> Built {
     let limits = backend.read_limits(&identity.id);
     let found = backend.detect_modifications(&identity.id);
     let mut modifications = found.value;
@@ -99,74 +152,146 @@ pub fn build_baseline(
             evidence: evidence.join("; "),
         });
     }
+    if let Some(reason) = fallback_reason {
+        modifications.push(ExternalModification {
+            kind: ModificationKind::Other,
+            description: "The check for changes made by other tools did not run, because the \
+                          vendor backend was not available and this GPU is read through \
+                          Windows alone. Factory state cannot be confirmed."
+                .into(),
+            evidence: format!("vendor backend: {reason}"),
+        });
+    }
     modifications.extend(legacy_hint.cloned());
     let key = BaselineKey::from_identity(identity);
     let baseline = Baseline::new(key, values_from_limits(&limits.value), modifications, now_unix_s);
     let mut errors = limits.errors;
     errors.extend(found.errors);
-    Partial::with_errors(baseline, errors)
+    let held_back = match fallback_reason {
+        Some(reason) => Some(format!("the vendor backend was not available ({reason})")),
+        None => errors
+            .iter()
+            .find(|e| blocks_storing(&e.error))
+            .map(|e| format!("{} could not be read ({})", e.item, e.error)),
+    };
+    Built { baseline, errors, held_back }
 }
 
-/// Describes the old app's journal as an unverified hint. Pure: `bytes` is
-/// what was read from `path`. Nothing in it is taken as a factory value.
-pub fn summarise_legacy_journal(path: &Path, bytes: &[u8]) -> ExternalModification {
-    let shape = match serde_json::from_slice::<serde_json::Value>(bytes) {
-        Ok(serde_json::Value::Object(map)) => {
-            let mut keys: Vec<&str> = map.keys().map(String::as_str).take(8).collect();
-            if map.len() > keys.len() {
-                keys.push("...");
+/// Why baselines could not be loaded or stored. Whatever the reason, they
+/// are then kept in memory and nothing is written anywhere else.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// The data folder's path could not be worked out.
+    #[error("the data folder cannot be located, so baselines are kept in memory: {0}")]
+    Unresolved(#[from] DirsError),
+    /// The folder is there and fails the trust check. Nothing in it was
+    /// read or written. Administrator rights do not cure this.
+    #[error(
+        "{path} is not trusted and is not used: it {source}. An administrator has to remove it, \
+         or run `gputuner service install`, which sets it aside"
+    )]
+    Untrusted {
+        /// The folder.
+        path: PathBuf,
+        /// What the trust check found.
+        source: SecureDirError,
+    },
+    /// The folder passes the trust check and the baseline file in it does
+    /// not. The file was not read and is not replaced.
+    #[error("{path} is not trusted and is not used: it {source}. An administrator has to remove it")]
+    UntrustedFile {
+        /// The file.
+        path: PathBuf,
+        /// What the file check found.
+        source: SecureDirError,
+    },
+    /// The folder is missing and could not be created protected (typically
+    /// because this process lacks administrator rights).
+    #[error("{path} could not be created as a protected directory: {source}")]
+    NotCreated {
+        /// The folder.
+        path: PathBuf,
+        /// What `secure_dir` reported.
+        source: SecureDirError,
+    },
+    /// The folder or file could not be opened, read or written, or the file
+    /// is over the size cap. With `source` an access-denied failure, the
+    /// process lacks administrator rights.
+    #[error("{path}: {source}")]
+    Io {
+        /// The folder or file the failure is about.
+        path: PathBuf,
+        /// What `secure_dir` reported.
+        source: SecureDirError,
+    },
+    /// A trusted file that does not hold baselines. It is never rewritten.
+    #[error("{path} is not a valid baseline file ({source}); it was left untouched")]
+    Corrupt {
+        /// The baseline file.
+        path: PathBuf,
+        /// What the parser reported.
+        source: serde_json::Error,
+    },
+    /// The baselines could not be turned into JSON.
+    #[error("the baselines could not be written as JSON: {0}")]
+    Encode(serde_json::Error),
+    /// The folder is one of the old app's, which this app never writes.
+    #[error("{path} belongs to the previous app and is never written")]
+    LegacyDirectory {
+        /// The folder.
+        path: PathBuf,
+    },
+}
+
+impl StoreError {
+    /// Whether the failure is one that administrator rights cure: Windows
+    /// refused to create the protected folder, or denied access to the
+    /// folder or the file (a process without those rights can judge the
+    /// data folder and can open nothing inside it). False for everything
+    /// else, in particular for a folder or file that is not trusted. Lets a
+    /// caller say "needs administrator rights" instead of "not trusted".
+    pub fn needs_administrator_rights(&self) -> bool {
+        match self {
+            Self::NotCreated { source, .. } | Self::Io { source, .. } => {
+                trusted::needs_rights(source)
             }
-            format!("JSON object with {} top-level keys [{}]", map.len(), keys.join(", "))
+            _ => false,
         }
-        Ok(serde_json::Value::Array(items)) => format!("JSON array with {} entries", items.len()),
-        Ok(_) => "a single JSON value".to_string(),
-        Err(_) => "not readable as JSON".to_string(),
-    };
-    ExternalModification {
-        kind: ModificationKind::OtherToolState,
-        description: "UNVERIFIED hint: the previous app left an override journal on this \
-                      machine, so it may have changed power limits before. Its contents are \
-                      not verified and are not used as factory values."
-            .into(),
-        evidence: format!("{} ({} bytes, {shape})", path.display(), bytes.len()),
     }
 }
 
-/// Looks for the old journal in `dirs` and summarises the first one found.
-/// The file is opened read-only and never created, changed or locked for write.
-pub fn legacy_journal_hint(dirs: &[PathBuf]) -> Option<ExternalModification> {
-    dirs.iter().find_map(|dir| {
-        let path = dir.join(LEGACY_JOURNAL_FILE);
-        let file = fs::OpenOptions::new().read(true).open(&path).ok()?;
-        let mut bytes = Vec::new();
-        match file.take(LEGACY_JOURNAL_MAX_BYTES).read_to_end(&mut bytes) {
-            Ok(_) => Some(summarise_legacy_journal(&path, &bytes)),
-            // It exists but cannot be read: still evidence of the old app.
-            Err(_) => Some(summarise_legacy_journal(&path, &[])),
+/// Where the engine stores baselines (and the machine settings, which live
+/// in the same folder).
+#[derive(Debug, Clone)]
+pub enum BaselineStore {
+    /// The machine's data folder, [`gt_platform::dirs::machine_data_dir`],
+    /// under [`Trust::machine`]. What the service uses.
+    Machine,
+    /// A folder of the caller's choice, judged by `trust`. For tests.
+    Dir {
+        /// The folder; created protected when something is first stored.
+        dir: PathBuf,
+        /// Who may own and write it.
+        trust: Trust,
+    },
+    /// Nowhere: everything stays in memory.
+    Memory,
+}
+
+impl BaselineStore {
+    /// The folder and its trust rule; `None` for [`BaselineStore::Memory`].
+    /// Fails when the machine's data folder cannot be located. Nothing is
+    /// created, and the folder itself is not judged here.
+    pub fn location(&self) -> Result<Option<(PathBuf, Trust)>, StoreError> {
+        match self {
+            Self::Machine => {
+                let dir = gt_platform::dirs::machine_data_dir()?;
+                Ok(Some((dir, Trust::machine())))
+            }
+            Self::Dir { dir, trust } => Ok(Some((dir.clone(), trust.clone()))),
+            Self::Memory => Ok(None),
         }
-    })
-}
-
-/// Why baselines could not be loaded or saved.
-#[derive(Debug, thiserror::Error)]
-pub enum StoreError {
-    #[error("{path}: {source}")]
-    Io { path: PathBuf, source: std::io::Error },
-    #[error("{path} is not a valid baseline file ({source}); it was left untouched")]
-    Corrupt { path: PathBuf, source: serde_json::Error },
-    #[error("no data directory is available")]
-    NoDirectory,
-}
-
-/// The result of [`persist`].
-#[derive(Debug)]
-pub struct Persisted {
-    /// Every baseline now known: the stored ones first, then the new ones.
-    pub baselines: Vec<Baseline>,
-    /// Where new baselines were written; `None` when nothing new had to be written.
-    pub written_to: Option<PathBuf>,
-    /// Directories that were tried and failed, in order.
-    pub failures: Vec<StoreError>,
+    }
 }
 
 /// Keeps only the candidates whose key is not stored yet (first one wins).
@@ -181,220 +306,85 @@ pub fn merge_new(existing: &[Baseline], candidates: Vec<Baseline>) -> Vec<Baseli
     added
 }
 
-/// Loads the baselines stored in `dir`. A missing file is an empty list.
-pub fn load(dir: &Path) -> Result<Vec<Baseline>, StoreError> {
-    let path = dir.join(BASELINE_FILE);
-    match fs::read(&path) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|source| StoreError::Corrupt { path, source })
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(source) => Err(StoreError::Io { path, source }),
+/// Turns a failed read or write of the baseline file in `dir` into this
+/// store's error, naming the folder or the file as the case may be.
+fn failed(dir: &Path, trust: &Trust, error: SecureDirError) -> StoreError {
+    let file = trusted::file_in(dir, BASELINE_FILE);
+    match trusted::classify(dir, trust, error) {
+        Failure::UntrustedDir(source) => StoreError::Untrusted { path: dir.to_path_buf(), source },
+        Failure::UntrustedFile(source) => StoreError::UntrustedFile { path: file, source },
+        Failure::Other(source) => StoreError::Io { path: file, source },
     }
 }
 
-/// Creates a data directory that is missing. The machine data directory is
-/// created protected (SYSTEM and Administrators write, Users read) or not at
-/// all, so a process that may not do that never leaves behind a folder that
-/// any user can write; the caller then falls back to the next directory.
-fn create_dir(dir: &Path) -> std::io::Result<()> {
-    if dir.exists() || dir != gt_platform::dirs::machine_data_dir() {
-        return fs::create_dir_all(dir);
+/// Loads the baselines stored in `dir`, for the service and for the command
+/// line's direct mode alike. Read-only: nothing is created, moved or
+/// changed. A missing folder or file is an empty list. The folder must pass
+/// the trust check and the file the file check, and the file is capped at
+/// [`MAX_BASELINE_BYTES`] before a byte is read; anything else is an error
+/// and nothing is taken from the folder.
+pub fn load_stored(dir: &Path, trust: &Trust) -> Result<Vec<Baseline>, StoreError> {
+    match secure_dir::read_file(dir, BASELINE_FILE, trust, MAX_BASELINE_BYTES) {
+        Ok(Some(bytes)) => serde_json::from_slice(&bytes).map_err(|source| StoreError::Corrupt {
+            path: trusted::file_in(dir, BASELINE_FILE),
+            source,
+        }),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(failed(dir, trust, error)),
     }
-    let trust = gt_platform::secure_dir::Trust::machine();
-    gt_platform::secure_dir::create_protected_dir(dir, &trust)
-        .map(|_| ())
-        .map_err(std::io::Error::other)
 }
 
-/// Writes `baselines` to `dir` through a temporary file, so a failed write
-/// cannot damage a file that is already there.
-fn save(dir: &Path, baselines: &[Baseline]) -> Result<PathBuf, StoreError> {
-    let path = dir.join(BASELINE_FILE);
-    let temp = dir.join(format!("{BASELINE_FILE}.tmp"));
-    let io = |at: &Path, source| StoreError::Io { path: at.to_path_buf(), source };
-    create_dir(dir).map_err(|e| io(dir, e))?;
-    let json = serde_json::to_vec_pretty(baselines)
-        .map_err(|source| StoreError::Corrupt { path: path.clone(), source })?;
-    fs::write(&temp, json).map_err(|e| io(&temp, e))?;
-    fs::rename(&temp, &path).map_err(|e| {
-        let _ = fs::remove_file(&temp);
-        io(&path, e)
-    })?;
-    Ok(path)
-}
-
-/// Stores the candidates whose key is new, in the first directory of `dirs`
-/// that accepts the write. A baseline already stored in any directory is
-/// never replaced; a directory whose file is corrupt is skipped, not rewritten.
-pub fn persist(dirs: &[PathBuf], candidates: Vec<Baseline>) -> Persisted {
-    let mut failures = Vec::new();
-    let mut loaded: Vec<(&PathBuf, Vec<Baseline>)> = Vec::new();
-    for dir in dirs {
-        match load(dir) {
-            Ok(list) => loaded.push((dir, list)),
-            Err(error) => failures.push(error),
-        }
-    }
-    let mut baselines: Vec<Baseline> = Vec::new();
-    for (_, list) in &loaded {
-        let fresh = merge_new(&baselines, list.clone());
-        baselines.extend(fresh);
-    }
-    let added = merge_new(&baselines, candidates);
-    let mut written_to = None;
-    if !added.is_empty() {
-        for (dir, list) in &loaded {
-            let mut content = list.clone();
-            content.extend(added.iter().cloned());
-            match save(dir, &content) {
-                Ok(path) => {
-                    written_to = Some(path);
-                    break;
-                }
-                Err(error) => failures.push(error),
-            }
-        }
-        if written_to.is_none() && loaded.is_empty() {
-            failures.push(StoreError::NoDirectory);
-        }
-    }
-    baselines.extend(added);
-    Persisted { baselines, written_to, failures }
-}
-
-/// The data directories in preference order: machine-wide, then per-user.
-pub fn data_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![gt_platform::dirs::machine_data_dir()];
-    dirs.extend(gt_platform::dirs::user_data_dir());
-    dirs
-}
-
-/// What [`record_at_start`] produced.
+/// The result of [`persist`].
 #[derive(Debug)]
-pub struct StartRecord {
-    pub persisted: Persisted,
-    /// Per-GPU read problems met while building the baselines.
-    pub errors: Vec<ItemError>,
+pub struct Persisted {
+    /// What the baseline file holds now: the baselines that were already
+    /// stored, then the ones this call added.
+    pub stored: Vec<Baseline>,
+    /// The file that was written; `None` when nothing new had to be stored.
+    pub written_to: Option<PathBuf>,
 }
 
-/// Builds a baseline for every discovered GPU and stores the new ones.
-pub fn record_at_start(gpus: &[crate::discovery::DiscoveredGpu]) -> StartRecord {
-    let hint = legacy_journal_hint(&gt_platform::dirs::legacy_data_dirs());
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let mut errors = Vec::new();
-    let mut candidates = Vec::new();
-    for gpu in gpus {
-        let built = build_baseline(&gpu.backend, &gpu.identity, hint.as_ref(), now);
-        let id = &gpu.identity.id;
-        errors.extend(built.errors.into_iter().map(|e| ItemError::new(format!("{id}/{}", e.item), e.error)));
-        candidates.push(built.value);
+/// Stores the candidates whose key is not in `dir`'s baseline file yet. A
+/// baseline that is already stored is never replaced, and a file that
+/// cannot be read (untrusted, corrupt, too large) is never rewritten: the
+/// call then fails and changes nothing. The folder is created protected
+/// when it is missing and something has to be stored, and must pass the
+/// trust check either way; the file is replaced through a new protected
+/// temporary file ([`secure_dir::write_file`]).
+pub fn persist(
+    dir: &Path,
+    trust: &Trust,
+    candidates: Vec<Baseline>,
+) -> Result<Persisted, StoreError> {
+    if trusted::is_legacy_dir(dir) {
+        return Err(StoreError::LegacyDirectory { path: dir.to_path_buf() });
     }
-    StartRecord { persisted: persist(&data_dirs(), candidates), errors }
+    let mut stored = load_stored(dir, trust)?;
+    let added = merge_new(&stored, candidates);
+    if added.is_empty() {
+        return Ok(Persisted { stored, written_to: None });
+    }
+    trusted::ensure_data_dir(dir, trust).map_err(|failure| match failure {
+        EnsureFailure::Untrusted(source) => {
+            StoreError::Untrusted { path: dir.to_path_buf(), source }
+        }
+        EnsureFailure::NotCreated(source) => {
+            StoreError::NotCreated { path: dir.to_path_buf(), source }
+        }
+    })?;
+    stored.extend(added);
+    let path = trusted::file_in(dir, BASELINE_FILE);
+    let json = serde_json::to_vec_pretty(&stored).map_err(StoreError::Encode)?;
+    let size = json.len() as u64;
+    if size > MAX_BASELINE_BYTES {
+        // A file this size would be refused when it is read back.
+        let source = SecureDirError::TooLarge { size, max: MAX_BASELINE_BYTES };
+        return Err(StoreError::Io { path, source });
+    }
+    secure_dir::write_file(dir, BASELINE_FILE, trust, Kind::Data, &json)
+        .map_err(|error| failed(dir, trust, error))?;
+    Ok(Persisted { stored, written_to: Some(path) })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::{identity, Fake};
-    use gt_core::GpuError;
-
-    fn baseline(driver: &str, fake: &Fake, hint: Option<&ExternalModification>) -> Baseline {
-        build_baseline(fake, &identity("g0", 0x10de, driver), hint, 42).value
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("gt-engine-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
-    }
-
-    #[test]
-    fn clean_machine_gives_a_trusted_baseline_with_provenance() {
-        let b = baseline("1", &Fake::default(), None);
-        assert!(b.trusted);
-        assert_eq!(b.recorded_at_unix_s, 42);
-        let get = |id: &str| b.values[&BaselineValueId::new(id)];
-        assert_eq!(get("power_limit_default_mw").value, Some(2_000));
-        assert_eq!(get("power_limit_default_mw").provenance, Provenance::HardwareDefault);
-        assert_eq!(get("power_limit_current_mw").provenance, Provenance::ObservedCurrent);
-        assert!(!b.values.contains_key(&BaselineValueId::new("temp_limit_default_mc")));
-    }
-
-    #[test]
-    fn modifications_failed_checks_and_the_journal_hint_all_untrust() {
-        let hint = summarise_legacy_journal(Path::new("old.json"), br#"{"a":1,"b":[2]}"#);
-        assert_eq!(hint.kind, ModificationKind::OtherToolState);
-        assert!(hint.description.starts_with("UNVERIFIED"));
-        assert!(hint.evidence.contains("2 top-level keys [a, b]"), "{}", hint.evidence);
-        let b = baseline("1", &Fake::default(), Some(&hint));
-        assert!(!b.trusted);
-        assert_eq!(b.modifications, [hint]);
-
-        let failing =
-            Fake { modification_error: Some(GpuError::other("denied")), ..Fake::default() };
-        let built = build_baseline(&failing, &identity("g0", 0x10de, "1"), None, 0);
-        assert!(!built.value.trusted);
-        assert_eq!(built.value.modifications[0].kind, ModificationKind::Other);
-        assert_eq!(built.errors.len(), 1);
-        let garbage = summarise_legacy_journal(Path::new("old.json"), b"\x00nope");
-        assert!(garbage.evidence.contains("not readable as JSON"));
-    }
-
-    #[test]
-    fn journal_lookup_reads_without_changing_the_file() {
-        let dir = temp_dir("journal");
-        assert!(legacy_journal_hint(&[dir.clone()]).is_none());
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(LEGACY_JOURNAL_FILE), b"[1,2,3]").unwrap();
-        let hint = legacy_journal_hint(&[temp_dir("absent"), dir.clone()]).unwrap();
-        assert!(hint.evidence.contains("JSON array with 3 entries"));
-        assert_eq!(fs::read(dir.join(LEGACY_JOURNAL_FILE)).unwrap(), b"[1,2,3]");
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn an_existing_baseline_for_the_same_key_is_never_overwritten() {
-        let dir = temp_dir("keep");
-        let first = baseline("1", &Fake::default(), None);
-        let stored = persist(&[dir.clone()], vec![first.clone()]);
-        assert_eq!(stored.written_to, Some(dir.join(BASELINE_FILE)));
-        // Same key later, now looking modified: the stored one stays.
-        let hint = summarise_legacy_journal(Path::new("old.json"), b"{}");
-        let again = persist(&[dir.clone()], vec![baseline("1", &Fake::default(), Some(&hint))]);
-        assert!(again.written_to.is_none());
-        assert_eq!(again.baselines, [first.clone()]);
-        // A new driver is a new key: added, old one kept.
-        let newer = baseline("2", &Fake::default(), None);
-        let both = persist(&[dir.clone()], vec![newer.clone()]);
-        assert_eq!(load(&dir).unwrap(), [first, newer]);
-        assert_eq!(both.baselines.len(), 2);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn falls_back_to_the_next_directory_and_leaves_a_corrupt_file_alone() {
-        let root = temp_dir("fallback");
-        fs::create_dir_all(&root).unwrap();
-        // A file where the first directory should be makes it unwritable.
-        let blocked = root.join("blocked");
-        fs::write(&blocked, b"x").unwrap();
-        let user = root.join("user");
-        let b = baseline("1", &Fake::default(), None);
-        let out = persist(&[blocked.clone(), user.clone()], vec![b.clone()]);
-        assert_eq!(out.written_to, Some(user.join(BASELINE_FILE)));
-        assert!(!out.failures.is_empty());
-        assert_eq!(load(&user).unwrap(), [b.clone()]);
-
-        let corrupt = root.join("corrupt");
-        fs::create_dir_all(&corrupt).unwrap();
-        fs::write(corrupt.join(BASELINE_FILE), b"not json").unwrap();
-        let out = persist(&[corrupt.clone()], vec![b]);
-        assert!(out.written_to.is_none());
-        assert!(matches!(out.failures[0], StoreError::Corrupt { .. }));
-        assert_eq!(fs::read(corrupt.join(BASELINE_FILE)).unwrap(), b"not json");
-        fs::remove_dir_all(&root).unwrap();
-    }
-}
+mod tests;

@@ -29,7 +29,9 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
 7. **The service never waits on the window.** Warnings and confirmations belong to
    the window. The service, CLI and boot-apply never block on them.
 8. **Milestone 1 writes nothing to hardware, the registry (outside its own keys),
-   or the old app's files.** It only reads.
+   or the old app's files.** It only reads. Service install belongs to it: it writes
+   only the app's own service registration, through the service control manager, and
+   the app's own two folders.
 9. **Budgets only lower.** The adapter power budget is a ceiling. It can lower the
    effective CPU and GPU limits a profile asks for, and never raises any limit.
 
@@ -37,8 +39,8 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
 
 | Process | Language | Role |
 |---|---|---|
-| `gputuner-service.exe` | Rust | Owns all hardware access. Samples telemetry in the background, keeps the baseline, serves clients over a named pipe. Runs as a Windows service (LocalSystem) or in the foreground with `--console` for development. |
-| `gputuner.exe` | Rust | Command line client. Talks to the service; with `--direct` it runs the same engine in-process for read-only commands when no service is running. |
+| `gputuner-service.exe` | Rust | Owns all hardware access. Samples telemetry in the background, keeps the baseline, serves clients over a named pipe. Installed, it is a Windows service that runs as LocalSystem and starts with Windows; `--console` runs it in the foreground for development. |
+| `gputuner.exe` | Rust | Command line client. Talks to the service; with `--direct` it runs the same engine in-process for read-only commands when no service is running. `gputuner service ...` installs and manages the service. |
 | `GPUTuner.exe` | C# / WPF / .NET 10 | The window. A pipe client only: no hardware access, runs unelevated. |
 | overlay hook (later) | Rust | Native code drawn inside games. Reads draw data the service publishes. |
 
@@ -53,7 +55,10 @@ crates/
   gt-core/                 Vendor-neutral model and pure logic. No OS calls. Heavily unit tested.
   gt-ipc/                  Wire protocol types and pipe framing (shared by service and CLI).
   gt-platform/             Windows plumbing: device enumeration, registry reads, power source,
-                           data directories, ACLs, service control, named pipes.
+                           the app's two folders and their access control, pipe peer checks.
+  gt-svcctl/               Client of the Windows service control manager: query, create,
+                           configure, start, stop, delete. Used by the CLI only, so the
+                           always-on service does not carry it.
   gt-gpu-generic/          Any-vendor GPU backend built on Windows itself (DXGI, D3DKMT, PDH).
   gt-gpu-nvidia/           NVIDIA backend (NVML and NVAPI, loaded at runtime).
   gt-gpu-intel/            Intel backend (after milestone 1 core).
@@ -74,32 +79,244 @@ The old app owns `%ProgramData%\GPUTuner` and `%ProgramData%\NvVoltApp`. The new
 never writes there. It may read the old journal only to *suggest* factory values, which
 are labelled as unverified.
 
-| What | Where |
+| What | Where | Who can touch it |
+|---|---|---|
+| Machine state: baseline, machine settings, service log (later profiles) | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
+| Installed programs | Program folder: `GPUTuner2` in the Program Files folder | SYSTEM and Administrators write; Users read and run |
+| The window's per-user settings (warning acknowledged, layout) | `%LocalAppData%\GPUTuner2\` | That user |
+
+The folder name is one constant in `gt-platform` and one in `GpuTuner.Ipc`. Machine
+settings (the adapter rating) are `settings.json` in the data folder, written only by the
+service. There is no per-user fallback for machine state.
+
+**No path of the service or the CLI comes from an environment variable.** An unprivileged
+process can change the environment of a later elevated one. One function in `gt-platform`
+gives each folder; the service, the CLI (`--direct` included) and install all use it:
+
+- The data folder is `\ProgramData\GPUTuner2` on the volume of the Windows directory as
+  `GetSystemWindowsDirectoryW` returns it. The known-folder API is not used for it,
+  because it expands `%SystemDrive%` from the caller's environment. The old app's folders
+  are found the same way.
+- The program folder is under the known folder `FOLDERID_ProgramFiles`.
+- The folder each of them sits in must be a real directory (not a junction or link),
+  owned by SYSTEM, Administrators or TrustedInstaller, in which no other account may
+  delete or rename entries. Otherwise the path is refused.
+
+A path that cannot be resolved is an error, never a fallback: the service then keeps its
+state in memory and says so, and the CLI stops.
+
+**The trust check.** `\ProgramData` lets any user create folders and files. A folder or
+file there is used only when it passes:
+
+- Folder: a real directory (not a junction or link), owned by SYSTEM or Administrators,
+  whose DACL gives no other account any right to change it or its contents.
+- File: opened without following a link and at an identification-only security level,
+  then judged on the open handle: a plain disk file with exactly one name (no further
+  hard links), owned by SYSTEM or Administrators, that no other account can write. Its
+  size is capped before a byte is read: settings 64 KiB, baselines 1 MiB, the old app's
+  journal 1 MiB, the log tail 8 KiB.
+
+One set of functions in `gt-platform` does every read and write under the two folders,
+for the service, the CLI and install alike:
+
+- The folder is checked before every read and every write, not once at start.
+- A folder is only ever created in one step, with its owner and a protected DACL
+  (nothing inherited). Data folder: SYSTEM and Administrators full control; Users may
+  read the folder's own attributes and security, so that `status` can judge it, and
+  nothing inside it. Program folder: SYSTEM and Administrators full control, Users read
+  and run.
+- Every file is created new, with its owner and a protected DACL set in the creating
+  call, never by opening a name that is already there. A change is written to a new
+  temporary file, flushed, and moved over the old file.
+- What fails the check is not read, not written, not created and not repaired in place.
+  The service then runs with empty settings and a baseline held in memory, writes no log
+  file, and reports why; `set_adapter_rating` fails instead of storing the rating
+  somewhere else.
+
+"Administrator rights" in this document means exactly this: the process runs as SYSTEM,
+or its token is elevated and has the Administrators group enabled. Only such a process
+can create or write the two folders. When a save fails for want of those rights and the
+service's own token has neither, the service answers `service_not_elevated` ("the service
+is not running with administrator rights, so machine settings cannot be stored") and
+keeps the technical cause in its log. The CLI and the window then say that the service
+has to be installed: `gputuner service install` from an administrator terminal.
+
+A folder that exists and is not trusted is a different failure, which administrator
+rights do not cure. An administrator has to remove that folder, or run `gputuner service
+install`, which sets it aside. It is never fixed by resetting its permissions: whatever
+another account put in it would then pass the check.
+
+## Service install
+
+`gputuner service <action>` manages the Windows service. These actions never start the
+in-process engine.
+
+| Action | Rights | What it does |
+|---|---|---|
+| `status` | none | Reports the registration, the state, who serves the pipe, and whether the folders and the installed programs pass the trust check. Changes nothing. `--json` for scripts. |
+| `install` | administrator | Copies the programs into the program folder, writes the registration, starts the service and checks that it is the one answering. Also the upgrade and the repair: safe to repeat. |
+| `uninstall` | administrator | Stops the service, removes the registration and the installed programs. Keeps the data folder. Safe to repeat. |
+| `start`, `stop` | administrator | Starts or stops the installed service. |
+
+Without the rights an action needs it refuses before changing anything, prints the
+command to run from an administrator terminal, and exits with code 3. The CLI never
+raises its own rights.
+
+| What | Value |
 |---|---|
-| Machine state (baseline, logs, later profiles) | `%ProgramData%\GPUTuner2\` (admin-write, users-read) |
-| Machine settings (adapter rating) | `%ProgramData%\GPUTuner2\settings.json`, written only by the service, with no per-user fallback |
-| Per-user settings (warning acknowledged, window layout) | `%LocalAppData%\GPUTuner2\` |
+| Installed programs | `gputuner-service.exe` and `gputuner.exe` in the program folder |
+| Registration | Service `GPUTuner2Service`, display name "GPUTuner Service" |
+| Service log | `service.log` in the data folder |
 
-The folder name is one constant in `gt-platform` and one in `GpuTuner.Ipc`.
+**Why install copies.** Windows starts the registered program as LocalSystem, so whoever
+can replace that file becomes LocalSystem. The service is never registered from where it
+was built or unpacked. Install copies the programs into the program folder and registers
+that copy, with the path in quotes and no arguments.
 
-`%ProgramData%` lets any user create folders, so the machine folder is created in one
-step with a protected DACL (SYSTEM and Administrators full control, Users read) and is
-never created any other way. Machine settings are read and written only when the folder
-is a real directory (not a junction or link), owned by SYSTEM or Administrators, that no
-other account can write to, and `settings.json` is a plain file with such an owner, at
-most 64 KiB. Anything else is refused and left untouched: settings then start empty, the
-reason is logged, and `set_adapter_rating` fails instead of storing the rating elsewhere.
+**The folder install is run from** is the root of trust, and nothing in this stage can
+fully protect it; code signing comes later. Install refuses the obvious mistake: unless
+it is the program folder itself, that folder and both programs in it must be real (not a
+junction or symbolic link), owned by SYSTEM, Administrators or the caller, and writable by
+no other account. Otherwise install stops and says to move the files to a folder only the
+caller can write. A program there may have a second name (a hard link), as every build
+tool's output has: that does not let another account change it. The single-name rule of
+the file check applies in the data and program folders.
 
-Only a process running as SYSTEM or elevated can create or write that folder. When a save
-fails for want of those rights (Windows refuses to create the protected folder, or denies
-the write) and the service's own token is neither, the service answers
-`service_not_elevated` ("the service is not running with administrator rights, so machine
-settings cannot be stored") and keeps the technical cause in its own log. The CLI and the
-window then say that the service must run with administrator rights: the installed Windows
-service, or `gputuner-service --console` started from an administrator terminal.
+**Every wait has a limit:** 30 s for a stop and for the service's process to exit, 60 s
+to reach "running", 5 s for an answer on the pipe, 60 s for hardware discovery. When a
+limit passes, the action stops and reports the state and the process id. It never ends a
+process itself.
 
-A folder that already exists and is not trusted is a different failure: elevation does not
-cure it, so the answer says that an administrator has to remove or repair that folder.
+**Install steps.** A failed step stops the install and says what was and was not done.
+
+1. *Checks; nothing is changed yet.* Rights. The paths of both folders. The folder
+   install runs from, compared with the program folder by file identity, not by text.
+   The service control manager and an existing registration are opened with every right
+   the later steps need. A registration that is marked for deletion, or that is not an
+   own-process service, stops the install here with what to do about it.
+2. *Program folder.* Created protected. An existing one must pass the trust check and
+   hold nothing but the two programs and install's own leftovers; anything else stops the
+   install with the list. Install then holds a lock file in the folder (opened with no
+   sharing, deleted on close) until it ends, so that two installs cannot interleave.
+   `uninstall`, `start` and `stop` take the same lock.
+3. *Data folder.* Created protected when missing. An entry of any kind that fails the
+   trust check, or cannot be inspected, is renamed (the entry itself: never through a
+   link, never replacing anything) to `GPUTuner2.untrusted-<unix seconds>-<random>`. A
+   new protected folder is made and checked again. After three failed attempts install
+   stops, names the entry's owner, and says that a process of that account may be holding
+   it. From a folder that was set aside, `baselines.json` and `settings.json` are carried
+   over only when that folder was owned by SYSTEM or Administrators and the file itself
+   passes the file check. Install says what it set aside and what it carried over.
+4. *Stop the old service.* An existing registration is first set to disabled, because a
+   restart that Windows has already queued cannot be cancelled any other way, and its
+   failure actions are cleared. If it is running, its process is opened before the stop
+   is sent, and install waits for "stopped" and then for that process to exit. After
+   that the pipe name must be free. If another process serves it, install stops and names
+   that process and the pipe's owner.
+5. *Programs.* Each is read once into memory and written to a new file `<name>.new` in the
+   program folder, created new with its owner and a protected DACL and with no sharing,
+   then flushed and read back. Only when both are written is each moved over the old
+   file. A file that is in use is first renamed aside to `<name>.old.<unix ms>`. Leftover
+   `.new` and `.old.*` files are removed at the start of every install and uninstall that
+   can remove them. When install runs from the program folder nothing is copied. In every
+   case the installed service program must pass the file check before it is registered.
+6. *Registration.* Created, or rewritten with every field written and none kept: own
+   process; automatic start, not delayed; error control normal; LocalSystem; the quoted
+   path of the installed service program; no load-order group; no dependencies; no
+   triggers; display name and description; failure command and reboot message deleted.
+   The service's own security descriptor stays at the Windows default.
+7. *Start and verify.* The service is started and install waits for "running", which the
+   service reports only once it owns the pipe. Install takes the process id from the
+   service control manager, opens the pipe at the identification level and, before
+   writing anything, checks on that handle that the pipe's owner is SYSTEM or
+   Administrators and that its server process is that process id. Only then does it call
+   `hello`, wait for hardware discovery to finish, and print the versions and the GPUs
+   found.
+8. *Failure actions,* set last so that a failed first start is not retried behind the
+   report: restart after 5 s, then after 30 s, then every 5 minutes. The count resets
+   after a day without a failure. They also apply when the service stops itself with an
+   error; Windows documents that this part takes effect at its next restart.
+
+When a step after step 3 fails, install puts back what it can (automatic start, the
+failure actions, a start of whichever service program is in place) and reports the
+state, the exit codes by name, who holds the pipe, and the end of the service log. The
+log is read through the trust check, at most its last 8 KiB, with control characters
+replaced.
+
+**Uninstall** makes the same checks, then disables the service, clears its failure
+actions, stops it and waits as in step 4, deletes the registration, closes its handles
+and looks again. If Windows still lists the service, it is only marked for deletion:
+uninstall says that another program has it open and that closing that program or
+restarting Windows completes the removal. It then removes, by name and only inside a
+program folder that passes the trust check, the two programs and install's leftovers,
+and then the folder if it is empty. `gputuner.exe` cannot delete itself when it runs
+from the program folder; it lists what is left and the command that finishes the job.
+The data folder is never removed: the baseline in it is the record of the machine before
+anything was changed.
+
+**Status** also compares the registration with what install writes and lists every
+difference (path, account, type, start mode, failure actions). It always shows the start
+type, names the exit codes, and says which process serves the pipe and who owns it.
+
+**Not in this stage:** a packaged installer (it will run the same steps), installing the
+window, adding anything to PATH, trimming LocalSystem's privileges, code signing, and a
+pinned hash of the service program.
+
+## The service at run time
+
+**Start.** The service registers its control handler, reports "start pending", restricts
+its DLL search to the system directory, and claims the pipe name. A name held by another
+process is retried for 10 s; then the service logs who holds it and stops with exit
+code 2, and the failure actions try again later. Once it owns the pipe it reports
+"running". That state means "owns the pipe" and is reached without touching any
+hardware, so Windows start-up never waits on a driver. No helper thread reports progress
+on behalf of work that might hang.
+
+**Discovery** then runs in the background. Until the first engine exists, every method
+but `hello` answers `starting`. Discovery has 60 s. Past that the service logs the phase,
+reports "stopped" with exit code 4 and ends its own process, because a thread stuck in a
+vendor call cannot be cancelled. A result is *degraded* when no GPU was found, when a GPU
+fell back to the generic backend, or when a vendor library failed to load or start.
+While degraded, discovery is repeated after 5 s, 15 s and 60 s, and then every 5 minutes.
+A better result replaces the engine, and connected clients are disconnected so that they
+reconnect and read the system again. Repeating discovery on device-change and resume
+notifications is a follow-up.
+
+**Stop.** A stop or shutdown request sets one flag. Sessions get 2 s to leave and the
+engine 5 s to stop its sampler. If that is exceeded the service logs it, reports
+"stopped" and ends its own process. A stop that was requested always reports exit code 0,
+so that Windows does not treat it as a failure. Nothing is reported after "stopped", and
+an interrogate request is answered without reporting again.
+
+**Watchdog.** A sampling pass that panics is caught, logged once per streak and tried
+again. If no pass completes for 30 s (or ten intervals, whichever is longer) the service
+logs "sampler stalled" and stops with exit code 5, so that Windows restarts it.
+
+**Acting as a client.** The service takes on a client's identity only for the one call
+that reads the client's token. If it cannot return to its own identity it ends its own
+process with exit code 6.
+
+| Exit code | Meaning |
+|---|---|
+| 1 | The engine could not be started |
+| 2 | The pipe name is held by another process |
+| 3 | Panic |
+| 4 | Hardware discovery did not finish in time |
+| 5 | The sampler stalled |
+| 6 | Could not stop acting as a client |
+| 7 | A pipe instance could not be created while running |
+
+**Log.** `service.log` in the data folder, written through the trust check; when the
+folder is not trusted, nothing is written there. One line per event, written in one
+call, with a UTC date and time. At 256 KiB the file is renamed to `service.log.1` and a
+new one is started. Logged: start (version, process id, account, the data folder's
+state), each discovery (per GPU: id, backend, fallback reason, errors; what happened to
+the baseline), settings and baseline failures, who holds a pipe name the service wanted,
+panics (thread, message, location), and stop (reason, exit code). With `--console` the
+same lines also go to standard error. Under the service control manager, the reason the
+service stops with an error is also written to the Windows Application event log, so
+that a trace exists when the data folder cannot be used; a `--console` run does not
+write there.
 
 ## Capability model
 
@@ -136,6 +353,18 @@ If `modifications` is not empty the baseline is stored with `trusted: false`. An
 untrusted baseline is never used for "reset to default"; the app says so and explains
 what was found. A new baseline is taken automatically when the key changes (new driver
 or VBIOS) and the old one is kept.
+
+A baseline is stored only when everything it is built from could be read. One built
+while a vendor library was unavailable, or while any read failed, stays in memory and is
+built again later, so a start that raced the GPU driver never becomes the permanent
+record. A GPU that runs on the generic backend because its vendor backend failed gets an
+untrusted baseline: the check for modifications did not run. The service stores baselines
+in the data folder only; when that folder cannot be used they stay in memory.
+
+The old app's journal is read only from a folder that passes the trust check, as a file
+that passes the file check, and within 2 s. A journal that is there but cannot be read
+still marks the baseline as modified. A folder of that name that fails the check is never
+opened and proves nothing: it is logged and does not mark a baseline.
 
 ## IPC
 
@@ -183,7 +412,23 @@ Access levels. The service decides from the client's token and never trusts the 
 A token the client offers below the impersonation level (identification or anonymous)
 is treated as unreadable and holds `read` only.
 
-Pipe security: local connections only.
+Two error codes any method can return: `starting` (hardware discovery has not finished;
+try again shortly; `hello` never returns it) and `busy` (every client slot is taken).
+
+Pipe security. Local connections only. While it runs, the service always holds one
+listening instance of the pipe, so the name never becomes free: the next instance is
+created before a connected one is handed to its session, and a connection beyond the
+client limit (16) is answered `busy` and closed. A client has 5 s to send its first
+request. Running as LocalSystem, the service names SYSTEM as the pipe's owner.
+
+Both clients check who serves the pipe before they write anything to it: on the
+connected handle, the pipe's owner must be SYSTEM, Administrators or the client's own
+account. Otherwise the client closes the pipe and reports who owns it. The CLI connects
+at the identification level, which is enough for everything that only reads, and at the
+impersonation level only for a method that needs `configure`. The window needs the
+impersonation level for its Save button and relies on the owner check. Limits per
+account, and slots kept for administrators, are a follow-up: until then one local user
+can occupy every client slot.
 
 JSON field names are `snake_case`. Units are in the field name (`power_mw`,
 `temp_mc` for milli-degrees C, `clock_khz`, `voltage_uv`). `schemas/` holds one example
@@ -202,6 +447,13 @@ whether or not a window is open, into a ring buffer of the last 30 minutes. Samp
 must stay cheap: no allocation in the steady state where practical, no call that is
 known to wake a sleeping discrete GPU on a hybrid laptop unless a client is subscribed.
 A sample that takes too long is recorded as late rather than blocking the next one.
+Sample timestamps never go backwards: when the clock is set back, a sample is stamped one
+millisecond after the one before it. A counter that has no instance for the adapter reads
+as `null`, never as zero.
+
+Not yet enforced: the sampler does not check whether a discrete GPU is powered down
+before it polls it, so the promise above about not waking one is a follow-up. It has to
+be measured on a laptop in hybrid graphics mode.
 
 Each sampling pass also takes one system sample: `timestamp_ms`, `on_ac`,
 `battery_present`, `charging`, `discharging`, `battery_rate_mw` (signed, negative while
@@ -299,8 +551,7 @@ Delivers something safe to run on any machine:
    safety warning, live dashboard, capability list and report export.
 7. "Unverified hardware" notice and an exportable compatibility report.
 
-Not in milestone 1: any write to hardware; service auto-install (a documented manual
-command instead); AMD and Intel vendor backends (they follow immediately after, on top
+Not in milestone 1: any write to hardware; AMD and Intel vendor backends (they follow immediately after, on top
 of the generic backend); CPU power limits and CPU temperature limit control (milestone 4,
 needs a privileged kernel component, which is a separate decision).
 
@@ -309,9 +560,24 @@ needs a privileged kernel component, which is a separate decision).
 Each milestone leaves something that can be run and judged.
 
 1. **Read-only foundation.** Built and running on the laptop (2026-11-11). Follow-ups
-   that still write nothing: battery and adapter telemetry (the read-only part of the
-   adapter budget), AMD and Intel vendor backends, service install, and the move to the
-   .NET 10 and MSVC toolchains.
+   that still write nothing to hardware: battery and adapter telemetry (built), service
+   install and the service's life as a LocalSystem service (built; see the list of things
+   to check on its first run below), AMD and Intel vendor backends, the move to the
+   .NET 10 and MSVC toolchains, and:
+   - *Idle GPU.* The sampler must not keep a powered-down discrete GPU awake when no
+     client is subscribed. To be built as its own step and measured with the laptop
+     switched to hybrid graphics mode.
+   - *Discovery on events.* Repeat discovery on device-change and resume notifications,
+     not only on a timer while degraded.
+   - *Pipe fairness.* A limit per account and slots kept for administrators.
+   - *Baseline key.* One source for the driver version in the key on every backend.
+   - *Stable ids* for GPUs on the generic backend.
+   - *Client verification of the service program* beyond the pipe's owner, a pinned hash
+     of the service program, code signing, and loading the programs' own imports from the
+     system directory only (needs the MSVC toolchain).
+   - *An independent security review* of the trust check and of the service's start,
+     stop and pipe code as built. The design was reviewed before it was written; the
+     code has only been read by its authors. Owed before any public release.
 2. **Core tuning with crash-safe apply.** Power limit, GPU temperature limit
    (reduce-only), V/F curve editor, memory clock offset, fan control, profiles and the
    boot guard.
@@ -331,6 +597,17 @@ Open questions that block later milestones:
 - How the laptop power-budget module and the power-ceiling override get built. The
   assistant's safety filter refused to process the old-app spec pages that describe
   them (pages 9 to 16), so their design from requirements is not yet started.
+
+Unknown until the service has run as LocalSystem from a restart of Windows, to be checked
+on its first run and written down here:
+
+- whether the GPU driver, NVML and NVAPI answer when automatic services start, and what
+  discovery reports when they do not;
+- the adapter list in session 0 before anyone has logged in, and the D3DKMT and NVAPI
+  queries when the caller is LocalSystem;
+- whether a stop with an error is restarted before Windows itself has been restarted
+  once after install;
+- what a Fast Startup power-on does (the service is resumed, not started).
 
 ## Provenance rules
 
@@ -354,3 +631,8 @@ This is a rewrite because a small part of the old app derived from another proje
 - Backends: a `probe` example per backend that dumps what it reads; run on this laptop.
 - Protocol: schema round-trip tests in both languages.
 - End to end: service in `--console` mode, CLI `status` and `monitor`, then the window.
+- Service install: the install, uninstall, start and stop steps are tested against a fake
+  service control manager and temporary folders. Tests only ever query the real service
+  control manager; they never create, change, start, stop or delete a service, and never
+  write under `\ProgramData` or the Program Files folder. The run as LocalSystem is done
+  by the owner from an administrator terminal and then checked through `status`.

@@ -5,11 +5,18 @@
 //! `nvapi_QueryInterface` using ids from the project's verified table. Only
 //! get/query entries are resolved here. Nothing in this module changes device
 //! or driver state.
+//!
+//! The library is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: whatever it
+//! imports is then looked for in the system directory only, never in the
+//! program folder, the current directory or the `PATH`.
+//! <https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw>
 
 use std::ffi::c_void;
 
 use windows::core::{PCSTR, PCWSTR};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_FLAGS};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 // Function ids (read/get entries only).
@@ -183,9 +190,12 @@ impl Nvapi {
         }
         let path = nvapi_path_wide(&dir[..len]);
         // SAFETY: `path` is a NUL-terminated UTF-16 string that outlives the
-        // call. It is an absolute path, so no search-order lookup happens.
+        // call. It is an absolute path, so the library itself is not searched
+        // for; LOAD_LIBRARY_SEARCH_SYSTEM32 makes Windows look for whatever
+        // the library imports in the system directory only (see the module
+        // documentation).
         let module =
-            unsafe { LoadLibraryExW(PCWSTR(path.as_ptr()), None, LOAD_LIBRARY_FLAGS(0)) }
+            unsafe { LoadLibraryExW(PCWSTR(path.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
                 .map_err(|_| NvapiError::LibraryUnavailable)?;
         if module.is_invalid() {
             return Err(NvapiError::LibraryUnavailable);

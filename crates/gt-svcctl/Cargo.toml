@@ -1,0 +1,17 @@
+[package]
+name = "gt-svcctl"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Client of the Windows service control manager for GPUTuner's CLI"
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Services",
+] }

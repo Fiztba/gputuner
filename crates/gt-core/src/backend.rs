@@ -108,6 +108,35 @@ impl BackendDescription {
     }
 }
 
+/// Whether a backend is fully up. A backend can be usable (see
+/// [`BackendDescription::unavailable`]) and still lack one of the vendor
+/// libraries it reads through; every reading that needs that library then
+/// fails until the backend is opened again.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum BackendHealth {
+    /// Everything the backend needs loaded and started.
+    #[default]
+    Ready,
+    /// Part of the backend is missing. The text says which part and why, in
+    /// plain words, for the service log.
+    Degraded(String),
+}
+
+impl BackendHealth {
+    /// True for [`BackendHealth::Ready`].
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready)
+    }
+
+    /// The reason of a degraded backend; `None` when it is ready.
+    pub fn degraded_reason(&self) -> Option<&str> {
+        match self {
+            Self::Ready => None,
+            Self::Degraded(reason) => Some(reason),
+        }
+    }
+}
+
 /// Read-only access to the GPUs of one vendor.
 ///
 /// Every method returns partial data instead of failing wholesale: a piece
@@ -143,6 +172,14 @@ pub trait GpuBackend: Send + Sync {
     fn current_identity(&self, gpu: &GpuId) -> Option<crate::GpuIdentity> {
         let _ = gpu;
         None
+    }
+
+    /// Whether the backend is fully up. The default is
+    /// [`BackendHealth::Ready`]; a backend that reads through vendor
+    /// libraries reports [`BackendHealth::Degraded`] when one of them failed
+    /// to load or start, so that discovery can be repeated later.
+    fn health(&self) -> BackendHealth {
+        BackendHealth::Ready
     }
 }
 
@@ -194,6 +231,18 @@ mod tests {
         assert!(b.read_curve(&id).value.is_none());
         assert!(b.read_power_policies(&id).is_complete());
         assert!(!b.sample(&id, 5).is_complete());
+    }
+
+    #[test]
+    fn health_defaults_to_ready_and_carries_a_reason_when_degraded() {
+        let b: Box<dyn GpuBackend> = Box::new(Missing);
+        // Not overridden: a backend with no vendor library has nothing to lose.
+        assert_eq!(b.health(), BackendHealth::Ready);
+        assert!(b.health().is_ready());
+        assert_eq!(BackendHealth::default().degraded_reason(), None);
+        let degraded = BackendHealth::Degraded("nvml.dll could not be loaded".into());
+        assert!(!degraded.is_ready());
+        assert_eq!(degraded.degraded_reason(), Some("nvml.dll could not be loaded"));
     }
 
     #[test]

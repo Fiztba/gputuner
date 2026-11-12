@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 /// Everything read about the machine's power in one sampling pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SystemSample {
-    /// Milliseconds on the sampler's monotonic clock, the same clock as the
-    /// GPU samples of the same pass. Not wall-clock time.
+    /// When the sample was taken: milliseconds since the Unix epoch by the
+    /// machine's clock, the same clock as the GPU samples of the same pass.
+    /// The sampler never lets it go backwards: when the clock is set back,
+    /// a sample is stamped one millisecond after the one before it.
     pub timestamp_ms: u64,
     /// Whether the machine is running from mains power.
     #[serde(default)]

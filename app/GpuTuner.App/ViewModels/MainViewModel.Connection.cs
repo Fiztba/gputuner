@@ -5,14 +5,37 @@ namespace GpuTuner.App.ViewModels;
 
 public sealed partial class MainViewModel
 {
+    /// <summary>
+    /// How long to wait before connecting again after the service answered a call with
+    /// <paramref name="code"/>, or null when that answer is an ordinary failure. <c>starting</c>
+    /// and <c>busy</c> are not failures: the service is there and says to come back.
+    /// </summary>
+    internal static TimeSpan? RetryAfter(ErrorCode code) => code switch
+    {
+        ErrorCode.Starting => StartingRetryInterval,
+        ErrorCode.Busy => RetryInterval,
+        _ => null,
+    };
+
+    /// <summary>What the window says while it waits after <paramref name="code"/>.</summary>
+    internal static string WaitingMessage(ErrorCode code) =>
+        code == ErrorCode.Starting ? StartingMessage : BusyMessage;
+
+    /// <summary>
+    /// True for the two answers that are about the whole connection and never about one call, so
+    /// that no single call swallows them as "this part is unavailable".
+    /// </summary>
+    private static bool IsComeBackLater(ServiceErrorException ex) => RetryAfter(ex.Code) is not null;
+
     // Awaits here deliberately keep the captured (UI) context so state changes land on the UI thread.
     private async Task RunAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
+            var delay = RetryInterval;
             try
             {
-                var connect = await ServiceClient.ConnectAsync(cancellationToken: ct);
+                var connect = await ServiceClient.ConnectAsync(pipeName: _pipeName, cancellationToken: ct);
                 if (connect.Client is null)
                 {
                     ShowDisconnected(connect.Reason ?? "The GPUTuner service is not running.");
@@ -27,6 +50,12 @@ public sealed partial class MainViewModel
             {
                 return;
             }
+            catch (ServiceErrorException ex) when (RetryAfter(ex.Code) is { } wait)
+            {
+                // Not a failure. The connection is already closed and is made again after the wait.
+                ShowWaiting(WaitingMessage(ex.Code));
+                delay = wait;
+            }
             catch (TimeoutException ex)
             {
                 ShowDisconnected(ex.Message);
@@ -37,7 +66,7 @@ public sealed partial class MainViewModel
                 ShowDisconnected("The connection to the GPUTuner service was lost: " + ex.Message);
             }
 
-            try { await Task.Delay(RetryInterval, ct); }
+            try { await Task.Delay(delay, ct); }
             catch (OperationCanceledException) { return; }
         }
     }
@@ -81,6 +110,20 @@ public sealed partial class MainViewModel
         NotRunningReason = reason;
         Status = reason;
         IsConnected = false;
+        WaitingReason = string.Empty;
+    }
+
+    /// <summary>
+    /// The service answers but cannot serve this window yet. Shown in place of the "not running"
+    /// panel, whose advice (install the service) would be wrong here.
+    /// </summary>
+    private void ShowWaiting(string reason)
+    {
+        _client = null;
+        PowerCard.SetClient(null);
+        Status = reason;
+        IsConnected = false;
+        WaitingReason = reason;
     }
 
     private async Task SessionAsync(ServiceClient client, CancellationToken ct)
@@ -99,55 +142,20 @@ public sealed partial class MainViewModel
         client.SystemTelemetryReceived += onSystemTelemetry;
         try
         {
-            var hello = await WithTimeoutAsync(
-                t => client.HelloAsync("GPUTuner window", t), "hello", CallTimeout, ct);
-            var system = await WithTimeoutAsync(
-                t => client.GetSystemAsync(t), "get_system", CallTimeout, ct);
-
-            PowerCard.Reset();
-            PowerCard.ApplyCapabilities(system.SystemCapabilities);
-
-            var previous = SelectedGpu?.Id;
-            Gpus.Clear();
-            foreach (var gpu in system.Gpus ?? []) Gpus.Add(new GpuViewModel(gpu));
-            SelectedGpu = Gpus.FirstOrDefault(g => g.Id == previous) ?? Gpus.FirstOrDefault();
-
-            // The safety warning is per hardware; re-check now that the service has identified it.
-            HardwareIdentified?.Invoke(this, HardwareKey.From(system));
-
-            foreach (var gpu in Gpus)
-            {
-                try
-                {
-                    var id = gpu.Id;
-                    gpu.ApplyBaseline((await WithTimeoutAsync(
-                        t => client.GetBaselineAsync(id, t), "get_baseline", CallTimeout, ct)).Baseline);
-                }
-                catch (ServiceErrorException ex)
-                {
-                    gpu.ApplyBaselineError(ex.Message);
-                }
-            }
-
-            var snapshot = await WithTimeoutAsync(
-                t => client.GetTelemetryAsync(null, t), "get_telemetry", CallTimeout, ct);
-            foreach (var entry in snapshot.Gpus ?? [])
-                Gpus.FirstOrDefault(g => g.Id == entry.Gpu)?.ApplySample(entry.Sample);
-            PowerCard.SetGpuPower(SelectedGpu?.PowerMw);
-            PowerCard.ShowSample(snapshot.System);
-            await LoadPowerCardAsync(client, ct);
-
-            var subscription = await WithTimeoutAsync(
-                t => client.SubscribeAsync(null, t), "subscribe", CallTimeout, ct);
+            // Everything is read before any of it is shown: see SessionData.
+            var data = await ReadSessionAsync(client, ct);
+            var subscription = data.Subscription;
+            Show(data);
 
             _client = client;
             // A rating call that goes unanswered ends this session like any lost connection;
             // the next one reads the stored rating again.
             PowerCard.SetClient(client, ex => lost.TrySetResult(ex));
-            ServiceVersion = hello.Build is null
-                ? hello.ServiceVersion
-                : $"{hello.ServiceVersion} ({hello.Build})";
+            ServiceVersion = data.Hello.Build is null
+                ? data.Hello.ServiceVersion
+                : $"{data.Hello.ServiceVersion} ({data.Hello.Build})";
             Status = $"Connected to service {ServiceVersion}. Updating every {subscription.IntervalMs} ms.";
+            WaitingReason = string.Empty;
             IsConnected = true;
             Raise(nameof(HasNoGpus));
 
@@ -179,34 +187,6 @@ public sealed partial class MainViewModel
             client.SystemTelemetryReceived -= onSystemTelemetry;
             _client = null;
             PowerCard.SetClient(null);
-        }
-    }
-
-    /// <summary>
-    /// Stored rating and battery-assist history. A service that refuses either (an older one, for
-    /// example) leaves that part of the card at "not known" instead of ending the session.
-    /// </summary>
-    private async Task LoadPowerCardAsync(ServiceClient client, CancellationToken ct)
-    {
-        try
-        {
-            PowerCard.ApplySettings((await WithTimeoutAsync(
-                t => client.GetSettingsAsync(t), "get_settings", CallTimeout, ct)).Settings);
-        }
-        catch (ServiceErrorException)
-        {
-            PowerCard.ApplySettings(null);
-        }
-
-        try
-        {
-            PowerCard.SeedHistory((await WithTimeoutAsync(
-                t => client.GetSystemHistoryAsync(null, null, t), "get_system_history", CallTimeout, ct))
-                .BatteryAssist);
-        }
-        catch (ServiceErrorException)
-        {
-            PowerCard.SeedHistory(null);
         }
     }
 

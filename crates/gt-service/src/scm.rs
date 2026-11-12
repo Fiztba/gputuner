@@ -1,16 +1,38 @@
 //! Running under the Windows service control manager (SCM): connect to the
 //! dispatcher, register the control handler and report state changes.
+//!
+//! What is reported, and when ("The service at run time" in
+//! `docs/ARCHITECTURE.md`):
+//!
+//! - "start pending" once, as soon as the control handler is registered. No
+//!   helper thread reports progress on behalf of work that might hang.
+//! - "running" once the service owns its pipe, before any hardware is
+//!   touched.
+//! - "stop pending" when a stop or shutdown request arrives.
+//! - "stopped" once, with exit code 0 for a stop that was asked for and the
+//!   service's own exit code otherwise. Nothing is reported after it.
+//!
+//! References (Microsoft Learn):
+//! - `SetServiceStatus`: "do not attempt to perform any additional work
+//!   after calling SetServiceStatus with SERVICE_STOPPED"; a helper thread
+//!   that keeps reporting progress for a main thread that may hang is named
+//!   as a common bug.
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-setservicestatus>
+//! - `HandlerEx`: for `SERVICE_CONTROL_INTERROGATE` "the handler should
+//!   simply return NO_ERROR; the SCM is aware of the current state of the
+//!   service".
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nc-winsvc-lphandler_function_ex>
+//! - `RegisterServiceCtrlHandlerExW`, `StartServiceCtrlDispatcherW`,
+//!   `SERVICE_STATUS` (checkpoint and wait hint only in pending states).
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-registerservicectrlhandlerexw>
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-startservicectrldispatcherw>
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/winsvc/ns-winsvc-service_status>
 
 use std::ffi::c_void;
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::Path;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, PoisonError};
 
-use windows::core::{w, PCWSTR, PWSTR};
+use windows::core::{HSTRING, PWSTR};
 use windows::Win32::Foundation::{
     ERROR_CALL_NOT_IMPLEMENTED, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
     ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
@@ -23,91 +45,94 @@ use windows::Win32::System::Services::{
     SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
 };
 
-/// Same text as [`crate::SERVICE_NAME`], as a wide literal for the OS.
-const SERVICE_NAME_W: PCWSTR = w!("GPUTuner2Service");
+use crate::log;
 
-/// The status handle from `RegisterServiceCtrlHandlerExW`; null until then.
-static STATUS_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-/// Last state reported, so the handler can answer an interrogate request.
-static CURRENT_STATE: AtomicU32 = AtomicU32::new(0);
+/// How long the SCM is told a start may take, in milliseconds: the wait for
+/// a pipe name that is held (10 s) and a margin. Discovery is not part of
+/// the start.
+const START_HINT_MS: u32 = 15_000;
+/// How long the SCM is told a stop may take, in milliseconds: the limits of
+/// the sessions, the supervisor, a running discovery and the engine, and a
+/// margin.
+const STOP_HINT_MS: u32 = 20_000;
 
-/// Tells the SCM which state the service is in.
-fn report(state: SERVICE_STATUS_CURRENT_STATE, service_exit_code: u32) {
-    let handle = STATUS_HANDLE.load(Ordering::Acquire);
-    if handle.is_null() {
-        return;
+/// What is known about reporting to the SCM. One lock orders every report.
+struct Reporter {
+    /// The status handle from `RegisterServiceCtrlHandlerExW` as a number;
+    /// 0 until then (and always, in console mode).
+    handle: usize,
+    /// "Stopped" was sent: nothing may be sent any more.
+    stopped: bool,
+    /// Counts the pending reports made so far.
+    checkpoint: u32,
+}
+
+static REPORTER: Mutex<Reporter> =
+    Mutex::new(Reporter { handle: 0, stopped: false, checkpoint: 0 });
+
+impl Reporter {
+    /// The status to send for `state`, or `None` when "stopped" was already
+    /// sent and every later report is dropped. `exit_code` is the service's
+    /// own exit code, 0 for none.
+    fn next(
+        &mut self,
+        state: SERVICE_STATUS_CURRENT_STATE,
+        exit_code: u32,
+    ) -> Option<SERVICE_STATUS> {
+        if self.stopped {
+            return None;
+        }
+        self.stopped = state == SERVICE_STOPPED;
+        let wait_hint = match state {
+            SERVICE_START_PENDING => START_HINT_MS,
+            SERVICE_STOP_PENDING => STOP_HINT_MS,
+            _ => 0,
+        };
+        let pending = wait_hint != 0;
+        if pending {
+            self.checkpoint += 1;
+        }
+        Some(SERVICE_STATUS {
+            dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+            dwCurrentState: state,
+            // Controls are accepted only while running.
+            dwControlsAccepted: if state == SERVICE_RUNNING {
+                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
+            } else {
+                0
+            },
+            dwWin32ExitCode: if exit_code == 0 {
+                NO_ERROR.0
+            } else {
+                ERROR_SERVICE_SPECIFIC_ERROR.0
+            },
+            dwServiceSpecificExitCode: exit_code,
+            // A pending state shows a checkpoint that rises with each report.
+            dwCheckPoint: if pending { self.checkpoint } else { 0 },
+            dwWaitHint: wait_hint,
+        })
     }
-    CURRENT_STATE.store(state.0, Ordering::Relaxed);
-    let pending = state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING;
-    let status = SERVICE_STATUS {
-        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-        dwCurrentState: state,
-        // No controls are accepted while the service is still starting.
-        dwControlsAccepted: if state == SERVICE_RUNNING {
-            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
-        } else {
-            0
-        },
-        dwWin32ExitCode: if service_exit_code == 0 {
-            NO_ERROR.0
-        } else {
-            ERROR_SERVICE_SPECIFIC_ERROR.0
-        },
-        dwServiceSpecificExitCode: service_exit_code,
-        // A pending state must show a checkpoint that keeps rising.
-        dwCheckPoint: if pending { CHECKPOINT.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 },
-        dwWaitHint: if pending { 30_000 } else { 0 },
+}
+
+/// Tells the SCM which state the service is in. Every report goes through
+/// here, under one lock, and every report after "stopped" is dropped. Does
+/// nothing when the process does not run under the SCM.
+fn report(state: SERVICE_STATUS_CURRENT_STATE, exit_code: u32) {
+    let failed = {
+        let mut reporter = REPORTER.lock().unwrap_or_else(PoisonError::into_inner);
+        if reporter.handle == 0 {
+            return;
+        }
+        let Some(status) = reporter.next(state, exit_code) else {
+            return;
+        };
+        let handle = SERVICE_STATUS_HANDLE(reporter.handle as *mut c_void);
+        // SAFETY: the handle came from RegisterServiceCtrlHandlerExW and stays
+        // valid for the life of the process; `status` outlives the call.
+        unsafe { SetServiceStatus(handle, &status) }.err()
     };
-    // SAFETY: the handle came from RegisterServiceCtrlHandlerExW and stays
-    // valid for the life of the process; `status` outlives the call.
-    if let Err(error) = unsafe { SetServiceStatus(SERVICE_STATUS_HANDLE(handle), &status) } {
-        log_line(&format!("reporting state {} to the service manager failed: {error}", state.0));
-    }
-}
-
-/// Counts the pending reports made so far.
-static CHECKPOINT: AtomicU32 = AtomicU32::new(0);
-/// Orders the start ticker against the switch to "running".
-static START_LOCK: Mutex<()> = Mutex::new(());
-/// Log file in the machine data directory (the new one, never the old app's).
-const LOG_FILE_NAME: &str = "service.log";
-/// The log is started afresh once it grows past this.
-const LOG_MAX_BYTES: u64 = 256 * 1024;
-
-fn log_line(text: &str) {
-    // Nothing more can be done when the log itself cannot be written.
-    let _ = append_log(&gt_platform::dirs::machine_data_dir(), text);
-}
-
-/// Appends one timestamped line to the service log in `dir`.
-fn append_log(dir: &Path, text: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(LOG_FILE_NAME);
-    let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES);
-    let mut file = OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(path)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    writeln!(file, "{now} gputuner-service {}", text.replace(['\r', '\n'], " "))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn failures_are_logged_one_line_each_with_distinct_codes() {
-        let dir = std::env::temp_dir().join(format!("gt-scm-log-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        append_log(&dir, "first\nstill first").unwrap();
-        append_log(&dir, &crate::ServeError::Pipe("pipe broke".into()).to_string()).unwrap();
-        let text = std::fs::read_to_string(dir.join(LOG_FILE_NAME)).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 2);
-        assert!(lines[0].ends_with("first still first") && lines[1].ends_with("pipe broke"));
-        let _ = std::fs::remove_dir_all(&dir);
-        let engine = crate::ServeError::Engine(String::new()).service_code();
-        let pipe = crate::ServeError::Pipe(String::new()).service_code();
-        assert!(engine != 0 && pipe != 0 && engine != pipe);
-        assert!(![engine, pipe].contains(&crate::PANIC_EXIT_CODE));
+    if let Some(error) = failed {
+        log::line(&format!("reporting state {} to the service manager failed: {error}", state.0));
     }
 }
 
@@ -121,94 +146,65 @@ unsafe extern "system" fn on_control(
     match control {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
             report(SERVICE_STOP_PENDING, 0);
-            crate::stop_flag().store(true, Ordering::Relaxed);
+            crate::process_stop().request();
             NO_ERROR.0
         }
-        SERVICE_CONTROL_INTERROGATE => {
-            report(SERVICE_STATUS_CURRENT_STATE(CURRENT_STATE.load(Ordering::Relaxed)), 0);
-            NO_ERROR.0
-        }
+        // The SCM knows the state; nothing is reported again.
+        SERVICE_CONTROL_INTERROGATE => NO_ERROR.0,
         _ => ERROR_CALL_NOT_IMPLEMENTED.0,
     }
 }
 
 /// Entry point the SCM calls on a fresh thread once the dispatcher connects.
 unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
-    // SAFETY: the name is a NUL-terminated literal and the handler is a plain
-    // function that lives for the whole process.
-    let registered =
-        unsafe { RegisterServiceCtrlHandlerExW(SERVICE_NAME_W, Some(on_control), None) };
-    let Ok(handle) = registered else {
-        // Without a status handle nothing can be reported; just leave.
-        return;
+    let name = HSTRING::from(gt_platform::SERVICE_NAME);
+    // SAFETY: the name is a NUL-terminated string that outlives the call and
+    // the handler is a plain function that lives for the whole process.
+    let registered = unsafe { RegisterServiceCtrlHandlerExW(&name, Some(on_control), None) };
+    let handle = match registered {
+        Ok(handle) => handle,
+        Err(error) => {
+            // Without a status handle nothing can be reported, and the
+            // dispatcher would never return: say why and leave.
+            log::fatal(&format!(
+                "the service control handler could not be registered ({error}); the process ends"
+            ));
+            gt_platform::process::terminate_current_process(1);
+        }
     };
-    STATUS_HANDLE.store(handle.0, Ordering::Release);
+    REPORTER.lock().unwrap_or_else(PoisonError::into_inner).handle = handle.0 as usize;
     report(SERVICE_START_PENDING, 0);
-    // Probing the hardware can take a while: keep the checkpoint moving so
-    // the SCM sees progress until the engine is up.
-    let starting = Arc::new(AtomicBool::new(true));
-    let ticking = Arc::clone(&starting);
-    let ticker = std::thread::Builder::new().name("gt-scm-start".into()).spawn(move || {
-        while ticking.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(500));
-            // Checked again under the lock so a tick never follows RUNNING.
-            let _guard = START_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-            if ticking.load(Ordering::Relaxed) {
-                report(SERVICE_START_PENDING, 0);
-            }
-        }
-    });
-    let started = || {
-        let _guard = START_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        starting.store(false, Ordering::Relaxed);
-    };
-    // A panic must still end in a "stopped" report, or the SCM waits forever.
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::serve(|| {
-            started();
-            report(SERVICE_RUNNING, 0);
-        })
-    }));
-    started();
-    if let Ok(ticker) = ticker {
-        let _ = ticker.join();
-    }
-    // Under the SCM stderr goes nowhere, so the reason is written to the log
-    // in the data directory before the stop is reported.
-    let exit_code = match outcome {
-        Ok(Ok(())) => 0,
-        Ok(Err(error)) => {
-            log_line(&format!("stopped with an error: {error}"));
-            error.service_code()
-        }
-        Err(_) => {
-            log_line("stopped after a panic");
-            crate::PANIC_EXIT_CODE
-        }
-    };
+    // Whatever happens in there, a panic included, ends in an outcome and so
+    // in a "stopped" report; without one the SCM would wait for ever.
+    let outcome = crate::run_service(|| report(SERVICE_RUNNING, 0));
+    let exit_code = outcome.exit_code();
     report(SERVICE_STOPPED, exit_code);
+    if outcome.abandon {
+        // Threads may be stuck in calls that cannot be cancelled: returning
+        // would let the process linger, or run exit handlers under them.
+        gt_platform::process::terminate_current_process(exit_code);
+    }
 }
 
 /// Hands the main thread to the SCM dispatcher; returns when the service has
 /// stopped, or at once when the process was not started by the SCM.
 pub fn run() -> ExitCode {
-    debug_assert_eq!(
-        // SAFETY: the literal is NUL-terminated.
-        unsafe { SERVICE_NAME_W.to_string() }.ok().as_deref(),
-        Some(crate::SERVICE_NAME)
-    );
+    let mut name: Vec<u16> = gt_platform::SERVICE_NAME.encode_utf16().chain([0]).collect();
     let table = [
         SERVICE_TABLE_ENTRYW {
-            lpServiceName: PWSTR(SERVICE_NAME_W.as_ptr().cast_mut()),
+            lpServiceName: PWSTR(name.as_mut_ptr()),
             lpServiceProc: Some(service_main),
         },
         // The table ends with an all-null entry.
         SERVICE_TABLE_ENTRYW::default(),
     ];
-    // SAFETY: `table` is properly terminated and outlives the call, which
-    // blocks until the service has stopped. The OS does not write to the name.
+    // SAFETY: `table` is properly terminated and, like the NUL-terminated
+    // `name` it points to, outlives the call, which blocks until the service
+    // has stopped.
     match unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } {
         Ok(()) => ExitCode::SUCCESS,
+        // Somebody started the program by hand: standard error is where
+        // that person looks, and the machine's log is left alone.
         Err(error) if error.code() == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT.to_hresult() => {
             eprintln!(
                 "gputuner-service: not started by the service control manager. \
@@ -217,8 +213,71 @@ pub fn run() -> ExitCode {
             ExitCode::from(2)
         }
         Err(error) => {
+            log::fatal(&format!("could not connect to the service control manager: {error}"));
             eprintln!("gputuner-service: could not connect to the service manager: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exit::ServiceExit;
+
+    fn reporter() -> Reporter {
+        Reporter { handle: 0, stopped: false, checkpoint: 0 }
+    }
+
+    #[test]
+    fn nothing_is_reported_after_stopped() {
+        let mut reporter = reporter();
+        assert!(reporter.next(SERVICE_START_PENDING, 0).is_some());
+        assert!(reporter.next(SERVICE_RUNNING, 0).is_some());
+        let stopped = reporter.next(SERVICE_STOPPED, 5).unwrap();
+        assert_eq!(stopped.dwCurrentState, SERVICE_STOPPED);
+        // A stop request that arrives late, a second "stopped", anything.
+        for state in [SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_RUNNING, SERVICE_START_PENDING]
+        {
+            assert!(reporter.next(state, 0).is_none(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn an_exit_code_of_the_service_is_reported_as_service_specific() {
+        let failed = reporter().next(SERVICE_STOPPED, ServiceExit::PipeNameHeld.code()).unwrap();
+        assert_eq!(failed.dwWin32ExitCode, ERROR_SERVICE_SPECIFIC_ERROR.0);
+        assert_eq!(failed.dwServiceSpecificExitCode, 2);
+        let clean = reporter().next(SERVICE_STOPPED, 0).unwrap();
+        assert_eq!((clean.dwWin32ExitCode, clean.dwServiceSpecificExitCode), (NO_ERROR.0, 0));
+    }
+
+    #[test]
+    fn controls_are_accepted_only_while_running_and_hints_only_while_pending() {
+        let mut reporter = reporter();
+        let starting = reporter.next(SERVICE_START_PENDING, 0).unwrap();
+        assert_eq!(starting.dwControlsAccepted, 0);
+        assert_eq!((starting.dwCheckPoint, starting.dwWaitHint), (1, START_HINT_MS));
+        let running = reporter.next(SERVICE_RUNNING, 0).unwrap();
+        assert_eq!(running.dwControlsAccepted, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN);
+        assert_eq!((running.dwCheckPoint, running.dwWaitHint), (0, 0));
+        let stopping = reporter.next(SERVICE_STOP_PENDING, 0).unwrap();
+        assert_eq!(stopping.dwControlsAccepted, 0);
+        assert_eq!((stopping.dwCheckPoint, stopping.dwWaitHint), (2, STOP_HINT_MS));
+        let stopped = reporter.next(SERVICE_STOPPED, 0).unwrap();
+        assert_eq!(
+            (stopped.dwControlsAccepted, stopped.dwCheckPoint, stopped.dwWaitHint),
+            (0, 0, 0)
+        );
+        assert_eq!(stopped.dwServiceType, SERVICE_WIN32_OWN_PROCESS);
+    }
+
+    #[test]
+    fn a_report_without_a_status_handle_does_nothing() {
+        // The unit tests never run under the service control manager.
+        report(SERVICE_RUNNING, 0);
+        let reporter = REPORTER.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(reporter.handle, 0);
+        assert!(!reporter.stopped);
     }
 }

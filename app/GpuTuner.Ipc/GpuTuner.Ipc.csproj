@@ -10,4 +10,8 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="GpuTuner.Ipc.Tests" />
+  </ItemGroup>
+
 </Project>

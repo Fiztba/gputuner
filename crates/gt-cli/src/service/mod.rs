@@ -1,0 +1,191 @@
+//! `gputuner service <action>`: installing and managing the Windows service.
+//!
+//! The specification is the "Service install" section of
+//! `docs/ARCHITECTURE.md`. In short:
+//!
+//! - `status` needs no rights and changes nothing.
+//! - `install`, `uninstall`, `start` and `stop` need administrator rights.
+//!   Without them they refuse before changing anything, print the command
+//!   to run from an administrator terminal, and exit with code 3. This
+//!   program never raises its own rights.
+//! - Every wait has a limit, and nothing here ever ends a process.
+//!
+//! Everything that touches the machine goes through [`env::Env`], so each
+//! step is a function that tests can drive with a fake service control,
+//! folders under the temp directory and fake hooks. The steps live in their
+//! own files: `checks` (step 1), `folders` (steps 2 and 3), `stop` (step 4),
+//! `programs` (step 5), `verify` (steps 6 to 8 and the putting back),
+//! `install`, `uninstall`, `startstop` and `status` (with `status_text` and
+//! `status_json`). `text` holds the wording they share. `real` builds the
+//! one real `Env`; `winfile` holds the two file calls that need the Windows
+//! API directly.
+
+mod checks;
+mod env;
+mod folders;
+mod install;
+mod programs;
+mod real;
+mod startstop;
+mod status;
+mod status_json;
+mod status_text;
+mod stop;
+mod text;
+mod uninstall;
+mod verify;
+mod winfile;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+
+use env::Hooks;
+
+/// What `gputuner service` should do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Report the registration, the state, the pipe and the folders.
+    Status {
+        /// Print one JSON object instead of text.
+        json: bool,
+    },
+    /// Install, upgrade or put right the service.
+    Install,
+    /// Remove the service and the installed programs.
+    Uninstall,
+    /// Start the installed service.
+    Start,
+    /// Stop the installed service.
+    Stop,
+}
+
+/// What an action did, one line per step, ending with what is now true.
+/// The lines were already shown through [`Hooks::say`] as they happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The lines, in the order they were said.
+    pub lines: Vec<String>,
+}
+
+/// Why an action did not finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionError {
+    /// The process has no administrator rights. Nothing was touched.
+    NeedsRights {
+        /// The action that was asked for, as typed.
+        action: &'static str,
+        /// The exact command to run from an administrator terminal: one
+        /// line, or one line per kind of terminal when they differ.
+        commands: Vec<String>,
+    },
+    /// A step failed.
+    Failed {
+        /// Which step, for example "Step 2 (program folder)".
+        step: &'static str,
+        /// What went wrong and what to do about it.
+        message: String,
+        /// What was put back and what is now true, one line each.
+        aftermath: Vec<String>,
+    },
+}
+
+/// The error of [`install::install`]; the other actions share it.
+pub type InstallError = ActionError;
+
+impl ActionError {
+    /// A failed step with nothing to say about the aftermath.
+    fn failed(step: &'static str, message: impl Into<String>) -> Self {
+        Self::Failed { step, message: message.into(), aftermath: Vec::new() }
+    }
+
+    /// The process exit code: 3 when administrator rights are needed, 1 for
+    /// any other failure.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::NeedsRights { .. } => 3,
+            Self::Failed { .. } => 1,
+        }
+    }
+}
+
+impl fmt::Display for ActionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NeedsRights { action, commands } => {
+                write!(
+                    f,
+                    "'gputuner service {action}' needs administrator rights, which this \
+                     terminal does not have. Nothing was changed.\n\
+                     Open a terminal as administrator and run:"
+                )?;
+                for command in commands {
+                    write!(f, "\n  {command}")?;
+                }
+                Ok(())
+            }
+            Self::Failed { step, message, aftermath } => {
+                write!(f, "{step} failed. {message}")?;
+                for line in aftermath {
+                    write!(f, "\n{line}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Collects the lines an action says and shows each one as it is said.
+struct Progress<'a> {
+    hooks: &'a dyn Hooks,
+    lines: Vec<String>,
+}
+
+impl<'a> Progress<'a> {
+    fn new(hooks: &'a dyn Hooks) -> Self {
+        Self { hooks, lines: Vec::new() }
+    }
+
+    /// Says one line.
+    fn say(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        self.hooks.say(&line);
+        self.lines.push(line);
+    }
+
+    fn into_report(self) -> Report {
+        Report { lines: self.lines }
+    }
+}
+
+/// Runs `action` against this machine and returns the process exit code:
+/// 0 done, 1 failed, 3 administrator rights needed.
+pub fn run(action: &Action) -> u8 {
+    let control = gt_svcctl::Scm::new(gt_platform::SERVICE_NAME);
+    let clock = gt_svcctl::SystemClock::new();
+    let hooks = real::RealHooks::machine();
+    let env = real::env(&control, &hooks, &clock);
+    let result = match action {
+        Action::Status { json } => {
+            let report = status::status(&env);
+            if *json {
+                println!("{}", status_json::to_json_text(&report));
+            } else {
+                print!("{}", status_text::to_text(&report));
+            }
+            return 0;
+        }
+        Action::Install => install::install(&env),
+        Action::Uninstall => uninstall::uninstall(&env),
+        Action::Start => startstop::start(&env),
+        Action::Stop => startstop::stop(&env),
+    };
+    match result {
+        Ok(_) => 0,
+        Err(error) => {
+            eprintln!("gputuner: {error}");
+            error.exit_code()
+        }
+    }
+}

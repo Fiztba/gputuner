@@ -10,8 +10,10 @@ dependencies = [
  "gt-engine",
  "gt-ipc",
  "gt-platform",
+ "gt-svcctl",
  "serde_json",
  "thiserror",
+ "windows",
 ]
 
 [[package]]
@@ -36,6 +38,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "windows",
 ]
 
 [[package]]
@@ -103,6 +106,14 @@ dependencies = [
  "gt-ipc",
  "gt-platform",
  "serde_json",
+ "thiserror",
+ "windows",
+]
+
+[[package]]
+name = "gt-svcctl"
+version = "0.1.0"
+dependencies = [
  "thiserror",
  "windows",
 ]

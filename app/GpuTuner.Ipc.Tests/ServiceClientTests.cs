@@ -216,6 +216,29 @@ public sealed class ServiceClientTests
             JsonSerializer.Serialize(ErrorCode.ServiceNotElevated, JsonOptions.Wire));
     }
 
+    [Theory]
+    [InlineData("error.starting.response.json", ErrorCode.Starting, "finding the hardware")]
+    [InlineData("error.busy.response.json", ErrorCode.Busy, "client slot")]
+    public async Task StartingAndBusyReachTheCallerWithTheirCode(string schema, ErrorCode code, string text)
+    {
+        var (client, server) = await ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var call = client.GetSystemAsync();
+        var request = await Receive(server);
+        var error = JsonNode.Parse(Schema(schema))!;
+        error["id"] = request["id"]!.GetValue<int>();
+        await Send(server, error);
+
+        var ex = await Assert.ThrowsAsync<ServiceErrorException>(() => call);
+        Assert.Equal(code, ex.Code);
+        Assert.Equal("get_system", ex.Method);
+        Assert.Contains(text, ex.Message);
+        // Neither ends the connection by itself: the same call can simply be made again.
+        Assert.True(client.IsConnected);
+    }
+
     [Fact]
     public async Task ClearingTheAdapterRatingSendsAnExplicitNull()
     {

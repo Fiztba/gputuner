@@ -10,6 +10,8 @@ public sealed class SchemaRoundTripTests
     private static readonly Dictionary<string, Type> Map = new()
     {
         ["error.response.json"] = typeof(Response<EmptyParams>),
+        ["error.busy.response.json"] = typeof(Response<EmptyParams>),
+        ["error.starting.response.json"] = typeof(Response<EmptyParams>),
         ["error.service_not_elevated.response.json"] = typeof(Response<EmptyParams>),
         ["hello.request.json"] = typeof(Request<HelloParams>),
         ["hello.response.json"] = typeof(Response<HelloResult>),
@@ -69,6 +71,25 @@ public sealed class SchemaRoundTripTests
         Assert.NotEmpty(onDisk);
         Assert.Empty(onDisk.Except(Map.Keys));
         Assert.Empty(Map.Keys.Except(onDisk));
+    }
+
+    [Theory]
+    [InlineData("error.starting.response.json", ErrorCode.Starting, "starting")]
+    [InlineData("error.busy.response.json", ErrorCode.Busy, "busy")]
+    [InlineData("error.service_not_elevated.response.json", ErrorCode.ServiceNotElevated, "service_not_elevated")]
+    [InlineData("error.response.json", ErrorCode.UnknownMethod, "unknown_method")]
+    public void ErrorExamplesReadAsTheirOwnCode(string fileName, ErrorCode code, string wire)
+    {
+        var original = File.ReadAllText(Path.Combine(SchemaDirectory(), fileName));
+
+        var response = JsonSerializer.Deserialize<Response<EmptyParams>>(original, JsonOptions.Wire)!;
+
+        Assert.False(response.Ok);
+        Assert.Null(response.Result);
+        Assert.Equal(code, response.Error!.Code);
+        Assert.False(string.IsNullOrWhiteSpace(response.Error.Message));
+        Assert.Equal($"\"{wire}\"", JsonSerializer.Serialize(code, JsonOptions.Wire));
+        Assert.Equal(code, JsonSerializer.Deserialize<ErrorCode>($"\"{wire}\"", JsonOptions.Wire));
     }
 
     [Theory]

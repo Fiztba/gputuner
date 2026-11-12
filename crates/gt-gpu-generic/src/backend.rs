@@ -10,7 +10,7 @@ use gt_core::{
 
 use crate::dxgi::{enumerate_adapters, AdapterInfo};
 use crate::kmt::adapter_temperature_mc;
-use crate::pdh::GpuCounters;
+use crate::pdh::{GpuCounters, GpuUsage};
 use crate::GenericError;
 
 /// Reason given for everything Windows alone cannot provide.
@@ -77,6 +77,14 @@ impl GenericBackend {
     }
 }
 
+/// Copies what the counters measured into `sample`. A reading the counters
+/// did not have for this adapter stays `None`: "no data" is never zero.
+fn apply_usage(sample: &mut TelemetrySample, usage: &GpuUsage) {
+    sample.gpu_util_percent =
+        usage.utilization_percent.map(|percent| percent.round().clamp(0.0, 100.0) as u32);
+    sample.memory_used_bytes = usage.dedicated_memory_used_bytes;
+}
+
 impl GpuBackend for GenericBackend {
     fn describe(&self) -> BackendDescription {
         BackendDescription {
@@ -126,10 +134,8 @@ impl GpuBackend for GenericBackend {
         if let Some(counters) = guard.as_mut() {
             match counters.sample(&[self.adapter.luid]) {
                 Ok(usage) => {
-                    if let Some(u) = usage.first() {
-                        let pct = u.utilization_percent.round().clamp(0.0, 100.0);
-                        out.value.gpu_util_percent = Some(pct as u32);
-                        out.value.memory_used_bytes = Some(u.dedicated_memory_used_bytes);
+                    if let Some(usage) = usage.first() {
+                        apply_usage(&mut out.value, usage);
                     }
                 }
                 Err(e) => out.push_error("counters", e.into()),
@@ -228,6 +234,36 @@ mod tests {
         assert!(b.read_curve(b.id()).value.is_none());
         assert!(b.read_power_policies(b.id()).value.is_empty());
         assert!(b.detect_modifications(b.id()).value.is_empty());
+    }
+
+    #[test]
+    fn missing_counter_data_stays_none_in_the_sample() {
+        let mut sample = TelemetrySample::empty(1);
+        let nothing = GpuUsage { utilization_percent: None, dedicated_memory_used_bytes: None };
+        apply_usage(&mut sample, &nothing);
+        assert_eq!((sample.gpu_util_percent, sample.memory_used_bytes), (None, None));
+        let busy =
+            GpuUsage { utilization_percent: Some(41.6), dedicated_memory_used_bytes: Some(2048) };
+        apply_usage(&mut sample, &busy);
+        assert_eq!((sample.gpu_util_percent, sample.memory_used_bytes), (Some(42), Some(2048)));
+        // A reading that goes missing later is not left at its old value.
+        let partial = GpuUsage { utilization_percent: Some(0.0), dedicated_memory_used_bytes: None };
+        apply_usage(&mut sample, &partial);
+        assert_eq!((sample.gpu_util_percent, sample.memory_used_bytes), (Some(0), None));
+    }
+
+    #[test]
+    fn a_luid_no_adapter_has_gives_no_utilisation_or_memory_use() {
+        // The fake's LUID matches no counter instance, as after a driver
+        // update. Whatever this machine's counters hold, the sample must not
+        // claim a reading of zero for it.
+        let b = fake();
+        for _ in 0..2 {
+            let sample = b.sample(b.id(), 5).value;
+            assert_eq!(sample.gpu_util_percent, None);
+            assert_eq!(sample.memory_used_bytes, None);
+            assert_eq!(sample.memory_total_bytes, Some(8 << 30));
+        }
     }
 
     #[test]

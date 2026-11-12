@@ -8,15 +8,15 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gt_core::{
-    BackendDescription, CapabilitySet, ExternalModification, GpuBackend, GpuError, GpuId,
-    GpuIdentity, GpuLimits, GpuVendor, ItemError, Partial, PowerPolicyEntry, SystemInfo,
+    BackendDescription, BackendHealth, CapabilitySet, ExternalModification, GpuBackend, GpuError,
+    GpuId, GpuIdentity, GpuLimits, GpuVendor, ItemError, Partial, PowerPolicyEntry, SystemInfo,
     TelemetrySample, VfCurve,
 };
 use gt_gpu_generic::GenericBackend;
 use gt_gpu_nvidia::NvidiaBackend;
 
 /// Turns a panic payload into a short message.
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -41,6 +41,7 @@ pub struct Guarded {
 }
 
 impl Guarded {
+    /// Wraps `inner`.
     pub fn new(inner: Box<dyn GpuBackend>) -> Self {
         Self { inner }
     }
@@ -90,12 +91,18 @@ impl GpuBackend for Guarded {
     fn current_identity(&self, gpu: &GpuId) -> Option<gt_core::GpuIdentity> {
         guard("identity", || self.inner.current_identity(gpu)).ok().flatten()
     }
+
+    fn health(&self) -> BackendHealth {
+        guard("health", || self.inner.health())
+            .unwrap_or_else(|error| BackendHealth::Degraded(error.to_string()))
+    }
 }
 
 /// One backend offered for one adapter, before a choice is made.
 pub struct Candidate {
     /// The identity it reports, or why it could not start.
     pub identity: Result<Partial<GpuIdentity>, GpuError>,
+    /// The backend that would read the adapter.
     pub backend: Box<dyn GpuBackend>,
 }
 
@@ -116,7 +123,9 @@ impl Candidate {
 
 /// A GPU with the backend chosen for it.
 pub struct DiscoveredGpu {
+    /// What the chosen backend reports about the GPU.
     pub identity: GpuIdentity,
+    /// The chosen backend, with panics contained.
     pub backend: Guarded,
     /// Set when an NVIDIA adapter runs on the generic backend: why the
     /// NVIDIA backend was not used.
@@ -136,14 +145,33 @@ impl DiscoveredGpu {
     }
 }
 
+/// Item name of a problem with the generic backend as a whole.
+pub const GENERIC_BACKEND_ITEM: &str = "generic_backend";
+/// Item name of a problem with the NVIDIA backend as a whole.
+pub const NVIDIA_BACKEND_ITEM: &str = "nvidia_backend";
+
 /// Chooses one backend per adapter. `generic` lists every adapter; `nvidia`
 /// lists the NVIDIA backend's adapters in the same relative order.
-pub fn assemble(generic: Vec<Candidate>, nvidia: Vec<Candidate>) -> Vec<DiscoveredGpu> {
+///
+/// A candidate that is dropped is never dropped silently: the reason goes
+/// into `errors`, so that a machine whose NVIDIA GPU did not come up reads
+/// as a discovery that should be repeated and not as a machine without one.
+pub fn assemble(
+    generic: Vec<Candidate>,
+    nvidia: Vec<Candidate>,
+    errors: &mut Vec<ItemError>,
+) -> Vec<DiscoveredGpu> {
     let mut nvidia = nvidia.into_iter();
     let mut gpus = Vec::new();
     for candidate in generic {
         // A generic candidate that cannot even identify itself is not a GPU we can show.
-        let Ok(identity) = candidate.identity else { continue };
+        let identity = match candidate.identity {
+            Ok(identity) => identity,
+            Err(error) => {
+                errors.push(ItemError::new(GENERIC_BACKEND_ITEM, error));
+                continue;
+            }
+        };
         if identity.value.vendor != GpuVendor::Nvidia {
             gpus.push(DiscoveredGpu::from_parts(identity, candidate.backend));
             continue;
@@ -165,8 +193,12 @@ pub fn assemble(generic: Vec<Candidate>, nvidia: Vec<Candidate>) -> Vec<Discover
     }
     // NVIDIA GPUs the generic enumeration did not list (or it failed entirely).
     for candidate in nvidia {
-        if let Ok(identity) = candidate.identity {
-            gpus.push(DiscoveredGpu::from_parts(identity, candidate.backend));
+        match candidate.identity {
+            Ok(identity) => gpus.push(DiscoveredGpu::from_parts(identity, candidate.backend)),
+            // Windows listed no adapter to fall back to and the vendor
+            // backend did not start: there is nothing to show for this GPU,
+            // and the reason must not be lost with it.
+            Err(error) => errors.push(ItemError::new(NVIDIA_BACKEND_ITEM, error)),
         }
     }
     gpus
@@ -174,7 +206,9 @@ pub fn assemble(generic: Vec<Candidate>, nvidia: Vec<Candidate>) -> Vec<Discover
 
 /// Everything found at start.
 pub struct Discovery {
+    /// Machine facts and the identities of the GPUs found.
     pub system: SystemInfo,
+    /// The GPUs, each with the backend chosen for it.
     pub gpus: Vec<DiscoveredGpu>,
     /// Problems that affected discovery as a whole.
     pub errors: Vec<ItemError>,
@@ -186,11 +220,11 @@ pub fn discover() -> Discovery {
     let generic = match guard("generic open", GenericBackend::open_all) {
         Ok(Ok(backends)) => backends,
         Ok(Err(error)) => {
-            errors.push(ItemError::new("generic_backend", error.into()));
+            errors.push(ItemError::new(GENERIC_BACKEND_ITEM, error.into()));
             Vec::new()
         }
         Err(error) => {
-            errors.push(ItemError::new("generic_backend", error));
+            errors.push(ItemError::new(GENERIC_BACKEND_ITEM, error));
             Vec::new()
         }
     };
@@ -199,14 +233,14 @@ pub fn discover() -> Discovery {
         Candidate::probe(Box::new(backend), Ok(Partial::complete(identity)))
     });
     let nvidia = guard("nvidia open", NvidiaBackend::open_all).unwrap_or_else(|error| {
-        errors.push(ItemError::new("nvidia_backend", error));
+        errors.push(ItemError::new(NVIDIA_BACKEND_ITEM, error));
         Vec::new()
     });
     let nvidia = nvidia.into_iter().map(|backend| {
         let identity = guard("identity", || backend.identity());
         Candidate::probe(Box::new(backend), identity)
     });
-    let gpus = assemble(generic.collect(), nvidia.collect());
+    let gpus = assemble(generic.collect(), nvidia.collect(), &mut errors);
     let system = SystemInfo {
         machine: gt_platform::machine::machine_info(),
         cpu: gt_platform::machine::cpu_info(),
@@ -233,29 +267,95 @@ mod tests {
     fn nvidia_adapter_uses_nvidia_backend_and_others_use_generic() {
         let generic =
             vec![candidate("generic", "g0", INTEL, None), candidate("generic", "g1", NV, None)];
-        let gpus = assemble(generic, vec![candidate("nvidia", "n0", NV, None)]);
+        let mut errors = Vec::new();
+        let gpus = assemble(generic, vec![candidate("nvidia", "n0", NV, None)], &mut errors);
         let names: Vec<String> = gpus.iter().map(|g| g.backend.describe().name).collect();
         assert_eq!(names, ["generic", "nvidia"]);
         assert_eq!(gpus[1].identity.id, GpuId::new("n0"));
         assert!(gpus.iter().all(|g| g.fallback_reason.is_none()));
+        assert!(errors.is_empty());
     }
 
     #[test]
     fn nvidia_start_failure_falls_back_with_the_reason() {
         let reason = GpuError::LibraryUnavailable { library: "nvml".into() };
         let nvidia = vec![candidate("nvidia", "n0", NV, Some(reason.clone()))];
-        let gpus = assemble(vec![candidate("generic", "g0", NV, None)], nvidia);
+        let mut errors = Vec::new();
+        let gpus = assemble(vec![candidate("generic", "g0", NV, None)], nvidia, &mut errors);
         assert_eq!(gpus.len(), 1);
         assert_eq!(gpus[0].backend.describe().name, "generic");
         assert_eq!(gpus[0].fallback_reason, Some(reason));
         // No NVIDIA backend at all is also a recorded fallback.
-        let gpus = assemble(vec![candidate("generic", "g0", NV, None)], Vec::new());
+        let gpus = assemble(vec![candidate("generic", "g0", NV, None)], Vec::new(), &mut errors);
         assert_eq!(gpus[0].fallback_reason, Some(GpuError::DeviceNotFound));
+        // The GPU is shown with its reason, so nothing else needs recording.
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn a_dropped_candidate_leaves_its_reason_behind() {
+        // Windows lists no adapter yet and the vendor libraries did not
+        // start: no GPU can be shown, and the reason must survive.
+        let reason = GpuError::LibraryUnavailable { library: "nvml.dll".into() };
+        let nvidia = vec![candidate("nvidia", "n0", NV, Some(reason.clone()))];
+        let mut errors = Vec::new();
+        assert!(assemble(Vec::new(), nvidia, &mut errors).is_empty());
+        assert_eq!(errors, [ItemError::new(NVIDIA_BACKEND_ITEM, reason.clone())]);
+        // With another GPU present the dropped one is still recorded.
+        let generic = vec![candidate("generic", "g0", INTEL, None)];
+        let nvidia = vec![candidate("nvidia", "n0", NV, Some(reason.clone()))];
+        let mut errors = Vec::new();
+        let gpus = assemble(generic, nvidia, &mut errors);
+        assert_eq!(gpus.len(), 1);
+        assert_eq!(errors, [ItemError::new(NVIDIA_BACKEND_ITEM, reason)]);
+        // A generic candidate that cannot start is recorded the same way.
+        let broken = GpuError::other("no adapter description");
+        let generic = vec![candidate("generic", "g0", INTEL, Some(broken.clone()))];
+        let mut errors = Vec::new();
+        assert!(assemble(generic, Vec::new(), &mut errors).is_empty());
+        assert_eq!(errors, [ItemError::new(GENERIC_BACKEND_ITEM, broken)]);
+    }
+
+    #[test]
+    fn the_wrapper_passes_health_on_and_survives_a_panic_in_it() {
+        struct Sick;
+        impl GpuBackend for Sick {
+            fn describe(&self) -> BackendDescription {
+                Fake::default().describe()
+            }
+            fn capabilities(&self, gpu: &GpuId) -> Partial<CapabilitySet> {
+                Fake::default().capabilities(gpu)
+            }
+            fn sample(&self, gpu: &GpuId, at: u64) -> Partial<TelemetrySample> {
+                Fake::default().sample(gpu, at)
+            }
+            fn read_limits(&self, gpu: &GpuId) -> Partial<GpuLimits> {
+                Fake::default().read_limits(gpu)
+            }
+            fn read_curve(&self, gpu: &GpuId) -> Partial<Option<VfCurve>> {
+                Fake::default().read_curve(gpu)
+            }
+            fn read_power_policies(&self, gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
+                Fake::default().read_power_policies(gpu)
+            }
+            fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>> {
+                Fake::default().detect_modifications(gpu)
+            }
+            fn health(&self) -> BackendHealth {
+                panic!("health exploded")
+            }
+        }
+        assert_eq!(Guarded::new(Box::new(Fake::default())).health(), BackendHealth::Ready);
+        let degraded = BackendHealth::Degraded("nvml.dll did not load".into());
+        let fake = Fake { health: degraded.clone(), ..Fake::default() };
+        assert_eq!(Guarded::new(Box::new(fake)).health(), degraded);
+        let reason = Guarded::new(Box::new(Sick)).health();
+        assert!(reason.degraded_reason().is_some_and(|r| r.contains("health exploded")), "{reason:?}");
     }
 
     #[test]
     fn nvidia_gpu_missing_from_generic_list_is_still_found() {
-        let gpus = assemble(Vec::new(), vec![candidate("nvidia", "n0", NV, None)]);
+        let gpus = assemble(Vec::new(), vec![candidate("nvidia", "n0", NV, None)], &mut Vec::new());
         assert_eq!(gpus.len(), 1);
         assert_eq!(gpus[0].backend.describe().name, "nvidia");
     }

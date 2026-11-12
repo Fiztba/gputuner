@@ -1,18 +1,149 @@
 //! Client side of the service pipe: length-prefixed JSON over a byte stream.
+//!
+//! Any local process may create the pipe name while the service is not
+//! running. So the client decides how much of its identity the server may
+//! use, and looks at who serves the pipe before it writes anything:
+//!
+//! - The pipe is opened at the identification level: the server can see who
+//!   the client is and cannot act as it. Only a command that changes the
+//!   service's settings (`adapter set`, `adapter clear`) opens it at the
+//!   impersonation level, which the service needs to decide whether the
+//!   caller may configure.
+//! - Before the first write the pipe's owner is read on the connected
+//!   handle. It must be SYSTEM, Administrators or this user's own account;
+//!   otherwise the pipe is closed and nothing is sent.
+//!
+//! References (Microsoft Learn):
+//! - Impersonation levels; `SECURITY_SQOS_PRESENT`, `SECURITY_IDENTIFICATION`
+//!   and `SECURITY_IMPERSONATION` in `CreateFileW` (std's
+//!   `security_qos_flags` adds the first).
+//!   <https://learn.microsoft.com/en-us/windows/win32/secauthz/impersonation-levels>
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew>
 
 use std::fs::{File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsHandle;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gt_ipc::{
-    Method, Request, ServerMessage, PIPE_NAME, SYSTEM_TELEMETRY_EVENT, TELEMETRY_EVENT,
+    ErrorCode, Method, Request, ServerMessage, PIPE_NAME, SYSTEM_TELEMETRY_EVENT, TELEMETRY_EVENT,
 };
+use gt_platform::pipe_peer::{is_trusted_pipe_owner, pipe_peer, PipePeer};
 use serde_json::{json, Value};
 
 use crate::source::{CliError, OnSample, Sampled, Source};
 
 /// Win32 `ERROR_PIPE_BUSY`: every pipe instance is serving another client.
 const ERROR_PIPE_BUSY: i32 = 231;
+/// `SECURITY_IDENTIFICATION`: the server may learn who the client is.
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+/// `SECURITY_IMPERSONATION`: the server may act as the client on this
+/// computer.
+const SECURITY_IMPERSONATION: u32 = 0x0002_0000;
+
+/// How often a call is repeated while the service answers `starting`.
+pub const STARTING_RETRY: Duration = Duration::from_millis(250);
+/// How long a call waits in all for a service that answers `starting`.
+pub const STARTING_LIMIT: Duration = Duration::from_secs(30);
+
+/// How much of its identity the client offers the pipe's server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// The server can see who the client is. Enough for everything that
+    /// only reads.
+    Identification,
+    /// The server can act as the client on this computer, which the service
+    /// needs for a method of the `configure` level.
+    Impersonation,
+}
+
+/// Opens the client end of the service's pipe at `level`. Nothing is
+/// written. A missing pipe is `ErrorKind::NotFound`. While every instance is
+/// busy the open is repeated for up to two seconds.
+pub fn open(level: Level) -> std::io::Result<File> {
+    open_named(PIPE_NAME, level)
+}
+
+/// [`open`] for the pipe called `name`.
+pub fn open_named(name: &str, level: Level) -> std::io::Result<File> {
+    let flags = match level {
+        Level::Identification => SECURITY_IDENTIFICATION,
+        Level::Impersonation => SECURITY_IMPERSONATION,
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match OpenOptions::new().read(true).write(true).security_qos_flags(flags).open(name) {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Who owns the pipe behind `pipe` and which process serves it, read on the
+/// connected handle without writing to it.
+pub fn peer_of(pipe: &File) -> Result<PipePeer, String> {
+    pipe_peer(pipe.as_handle()).map_err(|e| e.to_string())
+}
+
+/// The process id of a pipe's server for a message.
+pub fn server_text(peer: &PipePeer) -> String {
+    peer.server_pid.map_or_else(|| "an unknown process".to_owned(), |pid| format!("process {pid}"))
+}
+
+/// Refuses a pipe whose owner is not SYSTEM, Administrators or `own_sid`.
+/// Pure.
+fn judge_peer(peer: &PipePeer, own_sid: &str) -> Result<(), CliError> {
+    if is_trusted_pipe_owner(&peer.owner_sid, own_sid) {
+        return Ok(());
+    }
+    Err(CliError::UntrustedPipe { owner: peer.owner_sid.clone(), server: server_text(peer) })
+}
+
+/// Repeats `attempt` while the service answers `starting`, pausing
+/// [`STARTING_RETRY`] between tries through `sleep`, for at most
+/// [`STARTING_LIMIT`] in all. `busy` and a `starting` that outlasts the
+/// limit become plain errors; everything else is returned as it is.
+fn retry_while_starting(
+    mut attempt: impl FnMut() -> Result<Value, ServiceFailure>,
+    mut sleep: impl FnMut(Duration),
+    method: Method,
+) -> Result<Value, CliError> {
+    let mut waited = Duration::ZERO;
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(ServiceFailure::Refused { code: ErrorCode::Starting, .. }) => {
+                if waited >= STARTING_LIMIT {
+                    return Err(CliError::ServiceStarting);
+                }
+                sleep(STARTING_RETRY);
+                waited += STARTING_RETRY;
+            }
+            Err(ServiceFailure::Refused { code: ErrorCode::Busy, .. }) => {
+                return Err(CliError::ServiceBusy)
+            }
+            Err(ServiceFailure::Refused { code, message }) => {
+                return Err(CliError::Service {
+                    method: method.name().to_owned(),
+                    code: json!(code).as_str().unwrap_or("unknown").to_owned(),
+                    message,
+                })
+            }
+            Err(ServiceFailure::Pipe(error)) => return Err(error),
+        }
+    }
+}
+
+/// Why one exchange with the service did not give a result.
+enum ServiceFailure {
+    /// The service answered with an error.
+    Refused { code: ErrorCode, message: String },
+    /// The pipe itself failed.
+    Pipe(CliError),
+}
 
 /// A connection to the running service.
 pub struct Service {
@@ -21,23 +152,33 @@ pub struct Service {
 }
 
 impl Service {
-    /// Connects and checks the protocol version.
-    pub fn connect() -> Result<Self, CliError> {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let pipe = loop {
-            match OpenOptions::new().read(true).write(true).open(PIPE_NAME) {
-                Ok(pipe) => break pipe,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(CliError::ServiceNotRunning)
-                }
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(e) => return Err(CliError::Pipe(e.to_string())),
+    /// Connects at `level`, checks who serves the pipe before anything is
+    /// written, and then checks the protocol version.
+    pub fn connect(level: Level) -> Result<Self, CliError> {
+        let pipe = match open(level) {
+            Ok(pipe) => pipe,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CliError::ServiceNotRunning)
             }
+            Err(e) => return Err(CliError::Pipe(e.to_string())),
         };
+        let peer = peer_of(&pipe).map_err(|reason| {
+            CliError::Pipe(format!(
+                "who serves the pipe could not be read, so nothing was sent to it ({reason})"
+            ))
+        })?;
+        // An account that cannot be read is nobody's own: then only SYSTEM
+        // and Administrators count as owners.
+        let own_sid = gt_platform::token::current_process_token_facts()
+            .map(|facts| facts.user_sid)
+            .unwrap_or_default();
+        // On refusal `pipe` is dropped here, closed without a byte written.
+        judge_peer(&peer, &own_sid)?;
         let mut service = Self { pipe, next_id: 1 };
-        let params = json!({ "protocol_version": gt_ipc::PROTOCOL_VERSION, "client": "gputuner-cli" });
+        let params = json!({
+            "protocol_version": gt_ipc::PROTOCOL_VERSION,
+            "client": concat!("gputuner-cli ", env!("CARGO_PKG_VERSION")),
+        });
         let hello = service.call(Method::Hello, params)?;
         let theirs = hello.get("protocol_version").and_then(Value::as_u64);
         if theirs != Some(u64::from(gt_ipc::PROTOCOL_VERSION)) {
@@ -48,6 +189,35 @@ impl Service {
             )));
         }
         Ok(service)
+    }
+
+    /// Sends one request and reads its response.
+    fn exchange(&mut self, method: Method, params: Value) -> Result<Value, ServiceFailure> {
+        let id = self.next_id;
+        self.next_id += 1;
+        exchange(&mut self.pipe, id, method, params)
+            .map_err(|e| ServiceFailure::Pipe(CliError::Pipe(e.to_string())))?
+            .map_err(|error| ServiceFailure::Refused { code: error.code, message: error.message })
+    }
+}
+
+/// Writes the request `id` to `pipe` and reads until its response arrives.
+/// Events and responses to other requests that arrive in between are
+/// skipped. The outer error is the pipe failing; the inner one is the
+/// service's own refusal.
+pub fn exchange(
+    pipe: &mut File,
+    id: u64,
+    method: Method,
+    params: Value,
+) -> Result<Result<Value, gt_ipc::ErrorBody>, gt_ipc::FrameError> {
+    gt_ipc::write_message(pipe, &Request::new(id, method.name(), params))?;
+    loop {
+        if let ServerMessage::Response(response) = gt_ipc::read_message(pipe)? {
+            if response.id == id {
+                return Ok(response.outcome);
+            }
+        }
     }
 }
 
@@ -61,26 +231,7 @@ impl Source for Service {
     }
 
     fn call(&mut self, method: Method, params: Value) -> Result<Value, CliError> {
-        let id = self.next_id;
-        self.next_id += 1;
-        gt_ipc::write_message(&mut self.pipe, &Request::new(id, method.name(), params))
-            .map_err(pipe_error)?;
-        loop {
-            // Events may arrive between a request and its response; skip them.
-            let ServerMessage::Response(response) =
-                gt_ipc::read_message(&mut self.pipe).map_err(pipe_error)?
-            else {
-                continue;
-            };
-            if response.id != id {
-                continue;
-            }
-            return response.outcome.map_err(|e| CliError::Service {
-                method: method.name().to_owned(),
-                code: json!(e.code).as_str().unwrap_or("unknown").to_owned(),
-                message: e.message,
-            });
-        }
+        retry_while_starting(|| self.exchange(method, params.clone()), std::thread::sleep, method)
     }
 
     fn stream(&mut self, duration: Duration, on_sample: OnSample<'_>) -> Result<u64, CliError> {
@@ -115,3 +266,6 @@ impl Source for Service {
         Ok(interval)
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -1,110 +1,141 @@
 //! `gputuner-service.exe`: owns all hardware access, samples telemetry in the
 //! background, keeps the baseline and serves clients over a named pipe.
 //!
-//! `--console` runs in the foreground until Ctrl+C. Without arguments the
-//! process expects to have been started by the Windows service control manager.
+//! Without arguments the process expects to have been started by the Windows
+//! service control manager, as the service `gputuner service install`
+//! registers. `--console` runs it in the foreground until Ctrl+C, for
+//! development.
+//!
+//! - `scm`: the service control manager side: states and control requests.
+//! - `serve`: one run, from claiming the pipe to the bounded stop.
+//! - `supervisor`: hardware discovery in the background; `slot`: where
+//!   sessions find the engine in use; `watchdog`: the watch over the
+//!   sampler.
+//! - `pipe_server`: the pipe, its clients and what each method answers;
+//!   `access`: which client may call what.
+//! - `stop`: why and when the service stops; `exit`: its exit codes.
+//! - `log`: the one log.
 
 mod access;
+mod exit;
+mod log;
 mod pipe_server;
 mod scm;
+mod serve;
+mod slot;
+mod stop;
+mod supervisor;
+#[cfg(test)]
+mod testing;
+mod watchdog;
 
+use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use gt_engine::{Engine, SamplerConfig};
+use windows::Win32::System::LibraryLoader::{
+    SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 
-/// Name the service is registered under.
-pub const SERVICE_NAME: &str = "GPUTuner2Service";
+use crate::exit::ServiceExit;
+use crate::serve::Service;
+use crate::stop::{Outcome, Stop};
 
-/// Set by Ctrl+C or a service stop request; every loop polls it.
-static STOP: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+/// The stop state of this process; set by Ctrl+C or a service stop request.
+static STOP: OnceLock<Arc<Stop>> = OnceLock::new();
 
-/// The process-wide stop flag.
-pub fn stop_flag() -> Arc<AtomicBool> {
-    Arc::clone(STOP.get_or_init(|| Arc::new(AtomicBool::new(false))))
+/// The process-wide stop state.
+pub fn process_stop() -> Arc<Stop> {
+    Arc::clone(STOP.get_or_init(Stop::new))
 }
 
-/// Why [`serve`] ended early.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ServeError {
-    /// The engine (sampler thread) could not be started.
-    Engine(String),
-    /// The named pipe could not be created or kept open.
-    Pipe(String),
+/// Limits where Windows looks for a DLL that is loaded by name, from now on
+/// and for the whole process, to the system directory. Neither the folder
+/// of the program, nor the current directory, nor `PATH` is searched, so a
+/// file planted there is never loaded into the service.
+///
+/// Microsoft Learn, `SetDefaultDllDirectories`:
+/// <https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-setdefaultdlldirectories>
+fn restrict_dll_search() -> windows::core::Result<()> {
+    // SAFETY: a plain call with a constant flag; it changes only the DLL
+    // search order of this process.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }
 }
 
-impl ServeError {
-    /// The service-specific exit code reported to the SCM for this failure.
-    /// 1 and 2 are stable; [`PANIC_EXIT_CODE`] is used for a panic.
-    pub fn service_code(&self) -> u32 {
-        match self {
-            Self::Engine(_) => 1,
-            Self::Pipe(_) => 2,
+/// Logs that the DLL search could not be restricted. The service runs on:
+/// the vendor libraries are loaded by full path from the system directory
+/// with the same restriction on each call, so this is one safeguard of two.
+fn note_dll_search(restricted: &windows::core::Result<()>) {
+    if let Err(error) = restricted {
+        log::line(&format!(
+            "the DLL search of this process could not be limited to the system directory: {error}"
+        ));
+    }
+}
+
+/// Runs the real service on the calling thread until it stops, and says how
+/// the caller must finish. `on_ready` runs once the service owns its pipe.
+/// A panic on this thread ends the run like any other failure; its message
+/// and location were logged by the panic hook.
+pub fn run_service(on_ready: impl FnOnce()) -> Outcome {
+    let stop = process_stop();
+    let run = || serve::serve(Service::real(Arc::clone(&stop)), on_ready);
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| {
+        let outcome = Outcome::after_panic(stop.was_requested());
+        let text = format!(
+            "the thread that runs the service panicked (the panic is logged above); stopped: \
+             exit code {}; the process is ended",
+            exit::describe(outcome.reported())
+        );
+        if outcome.reported().is_some() {
+            log::fatal(&text);
+        } else {
+            log::line(&text);
         }
-    }
-}
-
-/// Service-specific exit code for a panic in [`serve`].
-pub const PANIC_EXIT_CODE: u32 = 3;
-
-impl std::fmt::Display for ServeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Engine(text) | Self::Pipe(text)) = self;
-        f.write_str(text)
-    }
-}
-
-/// Starts the engine and serves clients until the stop flag is set.
-/// `on_ready` runs once the engine is up, just before clients are accepted.
-pub fn serve(on_ready: impl FnOnce()) -> Result<(), ServeError> {
-    let engine = Engine::start(SamplerConfig::default())
-        .map_err(|e| ServeError::Engine(format!("could not start the engine: {e}")))?;
-    // Settings start empty when the file or its directory could not be
-    // used; say why, or an unset rating after a restart has no explanation.
-    for failure in engine.settings_failures() {
-        eprintln!("gputuner-service: machine settings: {failure}");
-    }
-    let engine = Arc::new(engine);
-    on_ready();
-    let result = pipe_server::run(Arc::clone(&engine), stop_flag())
-        .map_err(|e| ServeError::Pipe(e.to_string()));
-    // Client threads may still hold the engine for a moment; make them leave.
-    stop_flag().store(true, Ordering::Relaxed);
-    result
+        outcome
+    })
 }
 
 fn print_help() {
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| r"C:\path\to\gputuner-service.exe".to_owned());
-    println!("gputuner-service {} (protocol {})", env!("CARGO_PKG_VERSION"), gt_ipc::PROTOCOL_VERSION);
+    println!(
+        "gputuner-service {} (protocol {})",
+        env!("CARGO_PKG_VERSION"),
+        gt_ipc::PROTOCOL_VERSION
+    );
     println!();
     println!("Usage:");
-    println!("  gputuner-service --console   run in the foreground until Ctrl+C");
     println!("  gputuner-service             run under the Windows service control manager");
+    println!("  gputuner-service --console   run in the foreground until Ctrl+C (for development)");
     println!("  gputuner-service --help      show this text");
     println!();
     println!("Clients connect to {}", gt_ipc::PIPE_NAME);
     println!();
-    println!("This program never installs itself. To install it as a service by hand,");
-    println!("run these from an elevated prompt:");
-    println!("  sc.exe create {SERVICE_NAME} binPath= \"{exe}\" start= auto obj= LocalSystem DisplayName= \"GPUTuner Service\"");
-    println!("  sc.exe start {SERVICE_NAME}");
-    println!("To remove it again:");
-    println!("  sc.exe stop {SERVICE_NAME}");
-    println!("  sc.exe delete {SERVICE_NAME}");
+    println!("To install the service, run `gputuner service install` from an administrator");
+    println!("terminal. This program never installs itself.");
 }
 
 /// Console control handler: Ctrl+C, Ctrl+Break and window close all stop us.
 unsafe extern "system" fn on_console_control(_kind: u32) -> windows::core::BOOL {
-    stop_flag().store(true, Ordering::Relaxed);
+    process_stop().request();
     true.into()
+}
+
+/// What to tell the person at the console when the pipe name was held.
+const PIPE_HELD_HELP: &str = "gputuner-service: another GPUTuner service already owns the pipe. \
+    If it is the installed service, stop it with `gputuner service stop` from an administrator \
+    terminal, then start this one again.";
+
+/// Says something to the person at the console. Unlike `println!` it does
+/// not panic when standard output cannot be written (a closed pipe): the
+/// service must not stop because nobody reads what it prints.
+fn say(text: &str) {
+    let _ = writeln!(std::io::stdout().lock(), "{text}");
 }
 
 fn run_console() -> ExitCode {
     // SAFETY: the handler is a plain function that lives for the whole
-    // process and only touches an atomic flag.
+    // process and only touches atomic flags.
     let hooked = unsafe {
         windows::Win32::System::Console::SetConsoleCtrlHandler(Some(on_console_control), true)
     };
@@ -112,25 +143,38 @@ fn run_console() -> ExitCode {
         eprintln!("gputuner-service: could not hook Ctrl+C: {error}");
         return ExitCode::from(1);
     }
-    println!("gputuner-service {}: starting (read-only milestone).", env!("CARGO_PKG_VERSION"));
-    let ready = || println!("Listening on {}. Press Ctrl+C to stop.", gt_ipc::PIPE_NAME);
-    match serve(ready) {
-        Ok(()) => {
-            println!("gputuner-service: stopped.");
-            ExitCode::SUCCESS
-        }
-        Err(message) => {
-            eprintln!("gputuner-service: {message}");
-            ExitCode::from(1)
-        }
+    say(&format!(
+        "gputuner-service {}: console mode, for development. Press Ctrl+C to stop.",
+        env!("CARGO_PKG_VERSION")
+    ));
+    let outcome = run_service(|| say(&format!("Listening on {}.", gt_ipc::PIPE_NAME)));
+    if outcome.reported() == Some(ServiceExit::PipeNameHeld) {
+        let _ = writeln!(std::io::stderr().lock(), "{PIPE_HELD_HELP}");
     }
+    let exit_code = outcome.exit_code();
+    if outcome.abandon {
+        // Threads may be stuck in calls that cannot be cancelled.
+        gt_platform::process::terminate_current_process(exit_code);
+    }
+    ExitCode::from(u8::try_from(exit_code).unwrap_or(1))
 }
 
 fn main() -> ExitCode {
+    // First thing, before anything can load a library.
+    let restricted = restrict_dll_search();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] => scm::run(),
-        ["--console"] => run_console(),
+        [] => {
+            log::install_panic_hook();
+            note_dll_search(&restricted);
+            scm::run()
+        }
+        ["--console"] => {
+            log::also_to_standard_error();
+            log::install_panic_hook();
+            note_dll_search(&restricted);
+            run_console()
+        }
         ["--help" | "-h" | "/?"] => {
             print_help();
             ExitCode::SUCCESS

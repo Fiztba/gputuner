@@ -20,8 +20,7 @@ public sealed partial class PowerViewModel
     /// <summary>Shown when the service itself lacks the rights to store machine settings.</summary>
     internal const string ServiceNeedsAdministrator =
         "The adapter rating is stored for the whole machine. To save it, the GPUTuner service " +
-        "must run with administrator rights: the installed Windows service, or " +
-        "gputuner-service --console started from an administrator terminal.";
+        "has to be installed: run gputuner service install from an administrator terminal.";
 
     private ServiceClient? _client;
     private Action<Exception>? _dropConnection;

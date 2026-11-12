@@ -1,15 +1,19 @@
 //! System samples (mains and battery) over the pipe: the `system_telemetry`
 //! event, `get_telemetry`, `get_system_history` and `get_system`.
 
-use gt_core::{CapabilityId, CapabilityState, SystemSample};
+use gt_core::{BatteryAssistStats, CapabilityId, CapabilityState, SystemSample};
+use gt_ipc::methods as m;
+use gt_ipc::{Response, ServerMessage};
 use serde_json::json;
 
+use super::dispatch::reply;
+use super::history::{fit_history, history_cap, Trim, MAX_HISTORY_SAMPLES};
+use super::live_identify;
 use super::wire_tests::{engine, Server};
-use super::*;
 
 #[test]
 fn system_samples_are_streamed_and_served() {
-    let server = Server::start("system", engine(None), live_identify());
+    let server = Server::start("system", Some(engine(None)), live_identify());
     let mut client = server.connect();
     // A filter that matches no GPU does not hold the system samples back.
     let subscribed = client.ok::<m::Subscribe>(json!({ "gpus": [] }));
@@ -44,7 +48,8 @@ fn system_samples_are_streamed_and_served() {
     assert!(streamed.iter().all(|sample| history.samples.contains(sample)));
     assert!(history.samples.windows(2).all(|pair| pair[0].timestamp_ms < pair[1].timestamp_ms));
     let count = u32::try_from(history.samples.len()).unwrap();
-    assert_eq!(history.battery_assist, BatteryAssistStats { samples: count, assist_samples: count });
+    let all_assist = BatteryAssistStats { samples: count, assist_samples: count };
+    assert_eq!(history.battery_assist, all_assist);
 
     let since = json!({ "since_ms": streamed[0].timestamp_ms });
     let later = client.ok::<m::GetSystemHistory>(since);

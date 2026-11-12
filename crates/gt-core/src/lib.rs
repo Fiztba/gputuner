@@ -32,7 +32,7 @@ pub mod settings;
 pub mod telemetry;
 pub mod thermal_rule;
 
-pub use backend::{BackendDescription, GpuBackend, ItemError, Partial};
+pub use backend::{BackendDescription, BackendHealth, GpuBackend, ItemError, Partial};
 pub use baseline::{
     Baseline, BaselineKey, BaselineStore, BaselineValue, BaselineValueId, ExternalModification,
     ModificationKind, Provenance, RecordOutcome, ResetValue,

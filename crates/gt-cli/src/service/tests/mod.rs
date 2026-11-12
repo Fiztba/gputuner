@@ -1,0 +1,409 @@
+//! Tests of the service actions against a fake machine: a fake service
+//! control manager, fake hooks for the pipe and processes, a clock that
+//! does not wait, and real folders under the temp directory, created
+//! protected for the account the tests run as.
+//!
+//! Nothing here touches the real service control manager, the real pipe,
+//! `\ProgramData` or the Program Files folder, except the one live test in
+//! `status_tests.rs`, which only queries.
+
+mod data_folder;
+mod early_checks;
+mod fake_control;
+mod folder_tests;
+mod install_failures;
+mod install_tests;
+mod other_actions;
+mod status_tests;
+mod waits;
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gt_platform::pipe_peer::PipePeer;
+use gt_platform::secure_dir::{self, Kind, Trust};
+use gt_platform::token::{self, TokenFacts, LOCAL_SYSTEM_SID};
+use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_svcctl::{Clock, State};
+
+use super::env::{ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session};
+use super::ActionError;
+
+pub use fake_control::{status, FakeControl, OnStart, OnStop};
+
+/// The process id the fake service runs in after a start.
+pub const NEW_PID: u32 = 4242;
+/// The process id of a service that was running before the action.
+pub const OLD_PID: u32 = 1000;
+/// An account that is neither SYSTEM, Administrators nor the tests' own.
+pub const STRANGER: &str = "S-1-5-21-1111111111-2222222222-3333333333-1002";
+/// What the programs in the folder install runs from hold.
+pub const NEW_SERVICE_BYTES: &[u8] = b"service program, new build";
+pub const NEW_CLI_BYTES: &[u8] = b"command line program, new build";
+
+/// The parts of a failed step: its name, the message and the aftermath.
+pub fn failure(error: ActionError) -> (&'static str, String, Vec<String>) {
+    match error {
+        ActionError::Failed { step, message, aftermath } => (step, message, aftermath),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What the fakes were asked to do, in order. Only calls that change
+/// something (or that the order of matters) are noted, not plain queries.
+pub type Events = Rc<RefCell<Vec<String>>>;
+
+/// A clock that moves only when something sleeps on it.
+#[derive(Default)]
+pub struct FakeClock {
+    now: Cell<Duration>,
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Duration {
+        self.now.get()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.now.set(self.now.get() + duration);
+    }
+}
+
+/// A process the fake hooks hand out.
+struct FakeProcess {
+    events: Events,
+    pid: u32,
+    exits: bool,
+}
+
+impl Process for FakeProcess {
+    fn wait_exit(&self, _timeout: Duration) -> bool {
+        self.events.borrow_mut().push(format!("wait_exit({})", self.pid));
+        self.exits
+    }
+
+    fn image_path(&self) -> Option<PathBuf> {
+        Some(PathBuf::from(format!(r"C:\Somewhere\program-{}.exe", self.pid)))
+    }
+}
+
+/// A connection the fake hooks hand out.
+struct FakeSession {
+    events: Events,
+    peer: Result<PipePeer, String>,
+    hello: Result<HelloInfo, String>,
+    starting_answers: Rc<Cell<u32>>,
+    drops: Rc<Cell<u32>>,
+    gpus: Vec<String>,
+}
+
+impl Session for FakeSession {
+    fn peer(&self) -> Result<PipePeer, String> {
+        self.peer.clone()
+    }
+
+    fn hello(&mut self) -> Result<HelloInfo, String> {
+        self.events.borrow_mut().push("hello".to_owned());
+        self.hello.clone()
+    }
+
+    fn discovery(&mut self) -> Result<Option<Vec<String>>, String> {
+        if self.drops.get() > 0 {
+            self.drops.set(self.drops.get() - 1);
+            return Err("the service closed the connection".to_owned());
+        }
+        let left = self.starting_answers.get();
+        if left == u32::MAX {
+            return Ok(None);
+        }
+        if left > 0 {
+            self.starting_answers.set(left - 1);
+            return Ok(None);
+        }
+        self.events.borrow_mut().push("gpus".to_owned());
+        Ok(Some(self.gpus.clone()))
+    }
+}
+
+/// The pipe, the processes, the time of day and the output, all fake. By
+/// default the pipe follows the fake service: served by SYSTEM from the
+/// service's process while it runs, free otherwise.
+pub struct FakeHooks {
+    events: Events,
+    control: Rc<FakeControl>,
+    /// Every line an action said.
+    pub said: RefCell<Vec<String>>,
+    pub now_ms: Cell<u64>,
+    /// When set, what a look at the pipe name finds, whatever the service
+    /// does.
+    pub pipe: RefCell<Option<PipeState>>,
+    /// When set, how many more looks find what `pipe` says; after that the
+    /// pipe follows the service again.
+    pub pipe_looks_left: Cell<Option<u32>>,
+    /// When set, what takes the pipe name the moment the service is first
+    /// seen stopped, and keeps it from then on.
+    pub pipe_once_stopped: RefCell<Option<PipeState>>,
+    /// When set, who a connection finds at the other end.
+    pub session_peer: RefCell<Option<Result<PipePeer, String>>>,
+    pub hello: RefCell<Result<HelloInfo, String>>,
+    /// How many times the service answers `starting` before discovery has
+    /// finished; `u32::MAX` for "never finishes".
+    pub starting_answers: Rc<Cell<u32>>,
+    /// How many times the service closes the connection on a client that
+    /// asks what discovery found, before it answers.
+    pub drops: Rc<Cell<u32>>,
+    pub gpus: RefCell<Vec<String>>,
+    /// Every process that was opened, with the number of events before it.
+    pub opened: RefCell<Vec<(u32, usize)>>,
+    /// Whether a process can be opened, and whether it is then seen to exit.
+    pub process_opens: Cell<bool>,
+    pub process_exits: Cell<bool>,
+}
+
+impl FakeHooks {
+    fn new(events: Events, control: Rc<FakeControl>) -> Self {
+        Self {
+            events,
+            control,
+            said: RefCell::new(Vec::new()),
+            now_ms: Cell::new(1_794_000_000_123),
+            pipe: RefCell::new(None),
+            pipe_looks_left: Cell::new(None),
+            pipe_once_stopped: RefCell::new(None),
+            session_peer: RefCell::new(None),
+            hello: RefCell::new(Ok(HelloInfo {
+                protocol_version: Some(1),
+                service_version: Some("9.9.9".to_owned()),
+                build: None,
+            })),
+            starting_answers: Rc::new(Cell::new(2)),
+            drops: Rc::new(Cell::new(0)),
+            gpus: RefCell::new(vec!["Example GPU (pci-10de-2860-0100, nvidia backend)".to_owned()]),
+            opened: RefCell::new(Vec::new()),
+            process_opens: Cell::new(true),
+            process_exits: Cell::new(true),
+        }
+    }
+
+    fn service_peer(&self) -> Option<PipePeer> {
+        let pid = self.control.running_pid()?;
+        Some(PipePeer { owner_sid: LOCAL_SYSTEM_SID.to_owned(), server_pid: Some(pid) })
+    }
+}
+
+impl Hooks for FakeHooks {
+    fn say(&self, line: &str) {
+        self.said.borrow_mut().push(line.to_owned());
+    }
+
+    fn unix_ms(&self) -> u64 {
+        self.now_ms.get()
+    }
+
+    fn pipe(&self) -> PipeState {
+        match self.pipe_looks_left.get() {
+            Some(0) => {
+                self.pipe_looks_left.set(None);
+                *self.pipe.borrow_mut() = None;
+            }
+            Some(left) => self.pipe_looks_left.set(Some(left - 1)),
+            None => {}
+        }
+        if self.control.state() == Some(State::Stopped) {
+            if let Some(taken) = self.pipe_once_stopped.borrow_mut().take() {
+                *self.pipe.borrow_mut() = Some(taken);
+            }
+        }
+        if let Some(state) = &*self.pipe.borrow() {
+            return state.clone();
+        }
+        self.service_peer().map_or(PipeState::Free, PipeState::Served)
+    }
+
+    fn open_process(&self, pid: u32) -> Result<Box<dyn Process>, String> {
+        if !self.process_opens.get() {
+            return Err("access denied".to_owned());
+        }
+        // Noted with how many events had happened by then, so that a test
+        // can tell that the process was opened before the stop was sent.
+        self.opened.borrow_mut().push((pid, self.events.borrow().len()));
+        let events = Rc::clone(&self.events);
+        Ok(Box::new(FakeProcess { events, pid, exits: self.process_exits.get() }))
+    }
+
+    fn connect(&self) -> Result<Box<dyn Session>, ConnectError> {
+        let peer = match (&*self.session_peer.borrow(), self.service_peer()) {
+            (Some(peer), _) => peer.clone(),
+            (None, Some(peer)) => Ok(peer),
+            (None, None) => return Err(ConnectError::NoPipe),
+        };
+        self.events.borrow_mut().push("connect".to_owned());
+        Ok(Box::new(FakeSession {
+            events: Rc::clone(&self.events),
+            peer,
+            hello: self.hello.borrow().clone(),
+            starting_answers: Rc::clone(&self.starting_answers),
+            drops: Rc::clone(&self.drops),
+            gpus: self.gpus.borrow().clone(),
+        }))
+    }
+}
+
+/// A machine for one test: folders under the temp directory, removed when
+/// the test ends, and the fakes.
+pub struct Machine {
+    root: PathBuf,
+    pub events: Events,
+    pub clock: FakeClock,
+    pub control: Rc<FakeControl>,
+    pub hooks: FakeHooks,
+    pub trust: Trust,
+    pub token: Option<TokenFacts>,
+    /// The folder install runs from, holding both programs.
+    pub source_dir: PathBuf,
+    /// Where the program folder goes; not created yet.
+    pub program_dir: PathBuf,
+    /// Where the data folder goes; not created yet.
+    pub data_dir: PathBuf,
+    /// The path the action believes it runs from.
+    pub own_exe: PathBuf,
+}
+
+impl Machine {
+    /// A machine on which nothing is installed, seen by an elevated
+    /// administrator. `name` keeps the folders of different tests apart.
+    pub fn new(name: &str) -> Self {
+        let facts = token::current_process_token_facts().unwrap();
+        let trust = Trust::with_account(&facts.user_sid).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "gt-cli-service-{}-{name}-{}",
+            std::process::id(),
+            secure_dir::random_suffix()
+        ));
+        // Created protected, so that what the tests make inside inherits
+        // nothing from the temp folder, whatever that grants on this machine.
+        let protected = |path: &Path| {
+            assert!(secure_dir::create_protected_dir(path, &trust, Kind::Program).unwrap());
+        };
+        protected(&root);
+        let (programs, data, source_dir) =
+            (root.join("Program Files"), root.join("ProgramData"), root.join("unpacked"));
+        for dir in [&programs, &data, &source_dir] {
+            protected(dir);
+        }
+        std::fs::write(source_dir.join(SERVICE_EXE_NAME), NEW_SERVICE_BYTES).unwrap();
+        std::fs::write(source_dir.join(CLI_EXE_NAME), NEW_CLI_BYTES).unwrap();
+        let events: Events = Rc::default();
+        let control = Rc::new(FakeControl::new(Rc::clone(&events)));
+        let hooks = FakeHooks::new(Rc::clone(&events), Rc::clone(&control));
+        Self {
+            events,
+            clock: FakeClock::default(),
+            control,
+            hooks,
+            trust,
+            // An elevated administrator, with the tests' real account, so
+            // that what they own counts as the caller's.
+            token: Some(TokenFacts {
+                is_system: false,
+                user_sid: facts.user_sid,
+                in_administrators_group: true,
+                administrators_enabled: true,
+                is_elevated: true,
+            }),
+            own_exe: source_dir.join(CLI_EXE_NAME),
+            program_dir: programs.join("GPUTuner2"),
+            data_dir: data.join("GPUTuner2"),
+            source_dir,
+            root,
+        }
+    }
+
+    /// The token of the same administrator in a terminal that is not
+    /// elevated: the Administrators group is listed for deny only.
+    pub fn without_rights(mut self) -> Self {
+        if let Some(token) = &mut self.token {
+            token.is_elevated = false;
+            token.administrators_enabled = false;
+        }
+        self
+    }
+
+    pub fn env(&self) -> Env<'_> {
+        Env {
+            control: &*self.control,
+            hooks: &self.hooks,
+            clock: &self.clock,
+            program_dir: Ok(self.program_dir.clone()),
+            data_dir: Ok(self.data_dir.clone()),
+            own_exe: Ok(self.own_exe.clone()),
+            trust: self.trust.clone(),
+            token: self.token.clone(),
+            limits: Limits::default(),
+        }
+    }
+
+    /// What the fakes were asked to do so far.
+    pub fn events(&self) -> Vec<String> {
+        self.events.borrow().clone()
+    }
+
+    /// Every line said so far, joined, for `contains` checks.
+    pub fn said(&self) -> String {
+        self.hooks.said.borrow().join("\n")
+    }
+
+    /// Puts an earlier install in place: the program folder with the two
+    /// programs of an old build, the data folder, and a registration as
+    /// install writes it, in `state`.
+    pub fn with_old_install(self, state: State) -> Self {
+        secure_dir::ensure_dir(&self.program_dir, &self.trust, Kind::Program).unwrap();
+        std::fs::write(self.program_dir.join(SERVICE_EXE_NAME), b"service program, old build")
+            .unwrap();
+        std::fs::write(self.program_dir.join(CLI_EXE_NAME), b"command line program, old build")
+            .unwrap();
+        secure_dir::ensure_dir(&self.data_dir, &self.trust, Kind::Data).unwrap();
+        let pid = (state != State::Stopped).then_some(OLD_PID);
+        self.control.install_as_written(&self.program_dir, state, pid);
+        self
+    }
+
+    /// Lets the local Users group change `dir` itself (not what is in it),
+    /// which makes it fail the trust check while files made inside still
+    /// pass the file check. `icacls` with a SID works in every language.
+    pub fn let_users_write(dir: &Path) {
+        let done = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/grant", "*S-1-5-32-545:M"])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+    }
+
+    /// Checks that the two programs of the old build are in the program
+    /// folder, untouched, and nothing else.
+    pub fn old_build_is_still_installed(&self) {
+        let installed = |name: &str| std::fs::read(self.program_dir.join(name)).unwrap();
+        assert_eq!(installed(SERVICE_EXE_NAME), b"service program, old build");
+        assert_eq!(installed(CLI_EXE_NAME), b"command line program, old build");
+        assert_eq!(Self::names_in(&self.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    }
+
+    /// The names in `dir`, sorted.
+    pub fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}

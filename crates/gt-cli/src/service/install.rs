@@ -1,0 +1,233 @@
+//! `gputuner service install`: the eight steps of the contract, in order.
+//! Also the upgrade and the way to put a broken install right: it is safe
+//! to repeat.
+//!
+//! A failed step stops the install and says what was and was not done.
+//! Steps 1 to 3 leave the service as it was. When a later step fails,
+//! install puts back what it can and reports what is now true.
+
+use std::path::Path;
+
+use gt_platform::{SERVICE_EXE_NAME, SERVICE_NAME};
+use gt_svcctl::{Registration, StartType, Status};
+
+use super::checks::{self, Checked, Source};
+use super::env::{Env, HelloInfo};
+use super::{folders, programs, stop, verify, InstallError, Progress, Report};
+
+/// The steps after the checks, in order, as messages name them.
+const LATER_STEPS: [&str; 7] = [
+    folders::STEP_PROGRAM,
+    folders::STEP_DATA,
+    stop::STEP,
+    programs::STEP,
+    verify::STEP_REGISTER,
+    verify::STEP_START,
+    verify::STEP_FAILURE_ACTIONS,
+];
+
+/// What the steps after step 3 produce.
+struct Done {
+    created: bool,
+    verified: verify::Verified,
+}
+
+/// A step's name with what went wrong in it.
+type StepFailure = (&'static str, String);
+
+/// One line naming the steps install did not get to because `failed` did
+/// not finish; `None` when it was the last one. Pure.
+fn not_reached(failed: &str) -> Option<String> {
+    let position = LATER_STEPS.iter().position(|step| *step == failed)?;
+    let later: Vec<String> =
+        LATER_STEPS[position + 1..].iter().map(|step| step.replacen("Step", "step", 1)).collect();
+    (!later.is_empty()).then(|| format!("Install stopped before: {}.", later.join(", ")))
+}
+
+/// The service's version as it said it, for a message.
+fn version_text(hello: &HelloInfo) -> String {
+    match &hello.service_version {
+        Some(version) => format!("version {version}"),
+        None => "version not reported".to_owned(),
+    }
+}
+
+/// Steps 4 to 8. The first failure is returned with the name of its step.
+fn later_steps(
+    env: &Env<'_>,
+    checked: &Checked,
+    source: &Source,
+    existing: Option<&(Registration, Status)>,
+    progress: &mut Progress<'_>,
+) -> Result<Done, StepFailure> {
+    let program_dir = checked.program_dir.as_path();
+
+    // Step 4: stop the old service; then the pipe name must be free.
+    let step = |message: String| (stop::STEP, message);
+    if existing.is_some() {
+        stop::disable(env).map_err(step)?;
+    }
+    let stopped = stop::stop_and_wait(env).map_err(step)?;
+    let what_was_done = match (existing, stopped.process_id) {
+        (None, _) => "No service is registered yet".to_owned(),
+        (Some(_), Some(pid)) => format!("Stopped the old service (process id {pid})"),
+        (Some(_), None) if stopped.was_active => "The old service has stopped".to_owned(),
+        (Some(_), None) => "The old service was not running".to_owned(),
+    };
+    // A failure here still says what the stop did.
+    stop::pipe_must_be_free(env, &stopped)
+        .map_err(|message| step(format!("{what_was_done}. {message}")))?;
+    progress.say(match existing {
+        None => format!("{what_was_done}, and nothing serves the pipe {}.", gt_platform::PIPE_NAME),
+        Some(_) => format!("{what_was_done}; the pipe name is free."),
+    });
+
+    // Step 5: the programs.
+    let step = |message: String| (programs::STEP, message);
+    match source {
+        Source::ProgramFolder => progress.say(format!(
+            "Install runs from the program folder {}, so nothing is copied.",
+            program_dir.display()
+        )),
+        Source::Folder { dir, trust } => {
+            programs::copy_programs(env, dir, trust, program_dir, progress).map_err(step)?;
+        }
+    }
+    programs::check_installed_service(env, program_dir).map_err(step)?;
+
+    // Step 6: the registration.
+    let created = verify::register(env, program_dir).map_err(|m| (verify::STEP_REGISTER, m))?;
+    let was_disabled = existing.is_some_and(|(r, _)| r.start_type == StartType::Disabled);
+    let mut line = if created {
+        format!("Registered the service {SERVICE_NAME}")
+    } else {
+        format!("Rewrote the registration of {SERVICE_NAME}")
+    };
+    line.push_str(&format!(
+        ": \"{}\", as LocalSystem, automatic start.",
+        program_dir.join(SERVICE_EXE_NAME).display()
+    ));
+    if was_disabled {
+        line.push_str(" The service was disabled before; it now starts with Windows.");
+    }
+    progress.say(line);
+
+    // Step 7: start, and check that this service is the one answering.
+    let verified = verify::start_and_verify(env).map_err(|m| (verify::STEP_START, m))?;
+    let hello = &verified.hello;
+    let protocol = hello.protocol_version.map_or_else(String::new, |v| format!(", protocol {v}"));
+    let build = hello.build.as_deref().map_or_else(String::new, |b| format!(", build {b}"));
+    progress.say(format!(
+        "Started the service: process id {}, {}{protocol}{build}. It owns the pipe and answers.",
+        verified.process_id,
+        version_text(hello)
+    ));
+    if verified.gpus.is_empty() {
+        progress.say("Hardware discovery finished: no GPU found.");
+    } else {
+        progress.say(format!("Hardware discovery finished: {}.", verified.gpus.join("; ")));
+    }
+
+    // Step 8: the failure actions, last.
+    verify::set_failure_actions(env).map_err(|m| (verify::STEP_FAILURE_ACTIONS, m))?;
+    progress.say(
+        "Set the failure actions: restart after 5 s, then after 30 s, then every 5 minutes; \
+         the count starts again after a day without a failure.",
+    );
+    Ok(Done { created, verified })
+}
+
+/// The last lines of a successful install: what is now true, and where the
+/// folders are.
+fn summary(done: &Done, program_dir: &Path, data_dir: &Path) -> [String; 3] {
+    let verb =
+        if done.created { "installed" } else { "installed (the registration was rewritten)" };
+    [
+        format!(
+            "The GPUTuner service is {verb} and running ({}, process id {}). It starts with \
+             Windows.",
+            version_text(&done.verified.hello),
+            done.verified.process_id
+        ),
+        format!("Programs: {}", program_dir.display()),
+        format!("Data: {}", data_dir.display()),
+    ]
+}
+
+/// A failure of step 2 or 3, which come before the service is touched.
+fn early_failure(step: &'static str, message: String) -> InstallError {
+    let mut aftermath: Vec<String> = not_reached(step).into_iter().collect();
+    aftermath.push(
+        "The service, its registration and the installed programs are as they were.".to_owned(),
+    );
+    InstallError::Failed { step, message, aftermath }
+}
+
+/// Installs the service: steps 1 to 8 of the contract. Needs administrator
+/// rights; without them nothing is touched.
+pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
+    // Step 1: checks. Nothing is changed yet.
+    let token = checks::require_rights(env, "install")?;
+    let checked = checks::folders(env)?;
+    let source = checks::source(env, token, &checked.program_dir)?;
+    let existing = checks::registration(env)?;
+    checks::pipe_name(env, existing.as_ref())?;
+    let mut progress = Progress::new(env.hooks);
+    progress.say(match &existing {
+        Some((_, status)) => format!(
+            "Checks passed. The service {SERVICE_NAME} is registered and {status}; this is an \
+             upgrade."
+        ),
+        None => format!("Checks passed. The service {SERVICE_NAME} is not registered yet."),
+    });
+
+    // Step 2: the program folder. The lock is held until install ends.
+    let _lock = folders::prepare_program_folder(env, &checked.program_dir, &mut progress)
+        .map_err(|message| early_failure(folders::STEP_PROGRAM, message))?;
+
+    // Step 3: the data folder.
+    folders::prepare_data_folder(env, &checked.data_dir, &mut progress)
+        .map_err(|message| early_failure(folders::STEP_DATA, message))?;
+
+    match later_steps(env, &checked, &source, existing.as_ref(), &mut progress) {
+        Ok(done) => {
+            for line in summary(&done, &checked.program_dir, &checked.data_dir) {
+                progress.say(line);
+            }
+            Ok(progress.into_report())
+        }
+        Err((step, message)) => {
+            let mut aftermath: Vec<String> = not_reached(step).into_iter().collect();
+            aftermath.extend(verify::put_back(env, &checked.data_dir, existing.is_some()));
+            Err(InstallError::Failed { step, message, aftermath })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_step_names_the_steps_that_were_not_reached() {
+        assert_eq!(
+            not_reached(folders::STEP_DATA).unwrap(),
+            "Install stopped before: step 4 (stop the old service), step 5 (programs), step 6 \
+             (registration), step 7 (start and verify), step 8 (failure actions)."
+        );
+        assert_eq!(
+            not_reached(verify::STEP_START).unwrap(),
+            "Install stopped before: step 8 (failure actions)."
+        );
+        assert_eq!(not_reached(verify::STEP_FAILURE_ACTIONS), None);
+        assert_eq!(not_reached(checks::STEP), None, "the checks say it themselves");
+    }
+
+    #[test]
+    fn a_version_the_service_did_not_report_is_said_to_be_missing() {
+        let mut hello = HelloInfo { protocol_version: None, service_version: None, build: None };
+        assert_eq!(version_text(&hello), "version not reported");
+        hello.service_version = Some("0.1.0".to_owned());
+        assert_eq!(version_text(&hello), "version 0.1.0");
+    }
+}

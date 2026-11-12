@@ -1,12 +1,17 @@
 //! `gputuner.exe`: command line client. Talks to the service over its pipe, or
 //! with `--direct` (or when no service is running) runs the same engine
-//! in-process. Every command only reads, except `adapter set` and `adapter
-//! clear`, which ask the service to change its own settings file.
+//! in-process. Every such command only reads, except `adapter set` and
+//! `adapter clear`, which ask the service to change its own settings file.
+//!
+//! `gputuner service ...` installs and manages the Windows service. Those
+//! actions are dispatched before any connection is made: they never start
+//! the in-process engine and never connect as an ordinary client.
 
 mod commands;
 mod monitor;
 mod pipe;
 mod render;
+mod service;
 mod source;
 
 use std::process::ExitCode;
@@ -15,6 +20,7 @@ use source::{CliError, Direct, Source};
 
 const USAGE: &str = "\
 Usage: gputuner <command> [--json] [--direct]
+       gputuner service <action>
 
 Commands:
   status             system, GPUs, capabilities, limits, baseline trust, latest sample
@@ -26,10 +32,22 @@ Commands:
                      store the rating printed on the adapter's label (20 to 1000 W)
   adapter clear      forget the stored rating
 
+The Windows service (install, uninstall, start and stop need an administrator terminal):
+  service status     the registration, the state, who serves the pipe, and whether the
+                     folders and the installed programs pass the trust check (--json)
+  service install    copy the programs into the program folder, register the service,
+                     start it and check that it answers; also the upgrade, safe to repeat
+  service uninstall  stop the service, remove the registration and the installed programs;
+                     the data folder is kept
+  service start      start the installed service
+  service stop       stop the installed service
+
 Options:
   --json     machine-readable output
   --direct   read the hardware in-process instead of asking the service
-  --help     show this text";
+  --help     show this text
+
+Exit codes: 0 done, 1 failed, 2 wrong usage, 3 administrator rights needed";
 
 /// What the user asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -52,6 +70,15 @@ pub enum AdapterAction {
     Clear,
 }
 
+impl Command {
+    /// Whether the command asks the service to change its settings, which
+    /// the service allows only to a caller it can identify fully (the
+    /// `configure` level). Everything else only reads.
+    fn needs_configure(&self) -> bool {
+        matches!(self, Self::Adapter(AdapterAction::Set(_) | AdapterAction::Clear))
+    }
+}
+
 /// Reads a rating typed in watts ("330", "230.5") as milliwatts. At most
 /// three decimals, so the value is exact; no sign and no unit suffix. `None`
 /// when it is not such a number or lies outside the accepted input range.
@@ -70,6 +97,7 @@ fn parse_watts(text: &str) -> Option<u32> {
     gt_core::validate_adapter_rating_mw(mw).ok()
 }
 
+/// A command that reads from the service or the in-process engine.
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     command: Command,
@@ -77,25 +105,66 @@ struct Args {
     direct: bool,
 }
 
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Invocation {
+    /// Print the usage text.
+    Help,
+    /// A command answered by the service or the in-process engine.
+    Client(Args),
+    /// `gputuner service <action>`: manage the Windows service.
+    Service(service::Action),
+}
+
 fn usage(message: impl Into<String>) -> CliError {
     CliError::Usage(message.into())
 }
 
-/// Parses the arguments after the program name. `Ok(None)` means help.
-fn parse(args: &[String]) -> Result<Option<Args>, CliError> {
+/// Parses what follows `service`.
+fn parse_service(words: &[&str], json: bool, direct: bool) -> Result<service::Action, CliError> {
+    use service::Action;
+    const ACTIONS: &str = "status, install, uninstall, start, stop";
+    if direct {
+        return Err(usage("--direct does not apply to 'service': it never reads the hardware"));
+    }
+    let action = match words {
+        [] => return Err(usage(format!("service needs an action: {ACTIONS}"))),
+        ["status"] => Action::Status { json },
+        ["install"] => Action::Install,
+        ["uninstall"] => Action::Uninstall,
+        ["start"] => Action::Start,
+        ["stop"] => Action::Stop,
+        [action, ..] if ["status", "install", "uninstall", "start", "stop"].contains(action) => {
+            return Err(usage(format!("too many arguments for 'service {action}'")))
+        }
+        [other, ..] => {
+            return Err(usage(format!("unknown service action '{other}' (use: {ACTIONS})")))
+        }
+    };
+    if json && !matches!(action, Action::Status { .. }) {
+        return Err(usage("--json is only available for 'service status'"));
+    }
+    Ok(action)
+}
+
+/// Parses the arguments after the program name.
+fn parse(args: &[String]) -> Result<Invocation, CliError> {
     let (mut json, mut direct) = (false, false);
     let mut words: Vec<&str> = Vec::new();
     for arg in args {
         match arg.as_str() {
             "--json" => json = true,
             "--direct" => direct = true,
-            "--help" | "-h" | "help" => return Ok(None),
+            "--help" | "-h" | "help" => return Ok(Invocation::Help),
             flag if flag.starts_with('-') => return Err(usage(format!("unknown option '{flag}'"))),
             word => words.push(word),
         }
     }
     let command = match words.as_slice() {
         [] => return Err(usage("no command given")),
+        ["service", rest @ ..] => {
+            return parse_service(rest, json, direct).map(Invocation::Service)
+        }
         ["status"] => Command::Status,
         ["baseline"] => Command::Baseline,
         ["report"] => Command::Report,
@@ -127,41 +196,60 @@ fn parse(args: &[String]) -> Result<Option<Args>, CliError> {
         }
         [other, ..] => return Err(usage(format!("unknown command '{other}'"))),
     };
-    Ok(Some(Args { command, json, direct }))
+    Ok(Invocation::Client(Args { command, json, direct }))
 }
 
 /// Picks the service unless `--direct` was given; with no service running,
-/// commands fall back to the in-process engine, which only reads (it refuses
-/// `adapter set` and `adapter clear`).
-fn open(direct: bool) -> Result<Box<dyn Source>, CliError> {
+/// commands fall back to the in-process engine, which only reads. A command
+/// that changes the service's settings (`adapter set`, `adapter clear`) is
+/// refused without the service before any hardware is read in-process. The
+/// pipe is opened at the identification level, and at the impersonation
+/// level only for a command that needs `configure`.
+fn open(direct: bool, needs_configure: bool) -> Result<Box<dyn Source>, CliError> {
+    let needs_service = || CliError::NeedsService(source::SETTINGS_COMMANDS.to_owned());
     if direct {
+        if needs_configure {
+            return Err(needs_service());
+        }
         return Ok(Box::new(Direct::start()?));
     }
-    match pipe::Service::connect() {
+    let level =
+        if needs_configure { pipe::Level::Impersonation } else { pipe::Level::Identification };
+    match pipe::Service::connect(level) {
         Ok(service) => Ok(Box::new(service)),
+        Err(CliError::ServiceNotRunning) if needs_configure => Err(needs_service()),
         Err(CliError::ServiceNotRunning) => {
-            eprintln!("gputuner: service not running, reading the hardware in-process.");
+            eprintln!(
+                "gputuner: the service is not running, reading the hardware in-process. \
+                 To install the service: gputuner service install (administrator terminal)."
+            );
             Ok(Box::new(Direct::start()?))
         }
         Err(other) => Err(other),
     }
 }
 
-fn run(args: &[String]) -> Result<(), CliError> {
-    let Some(args) = parse(args)? else {
-        println!("{USAGE}");
-        return Ok(());
+/// Runs what the command line asks for and returns the exit code.
+fn run(args: &[String]) -> Result<u8, CliError> {
+    let args = match parse(args)? {
+        Invocation::Help => {
+            println!("{USAGE}");
+            return Ok(0);
+        }
+        // Before `open`: no engine is started and no client connection made.
+        Invocation::Service(action) => return Ok(service::run(&action)),
+        Invocation::Client(args) => args,
     };
-    let mut source = open(args.direct)?;
+    let mut source = open(args.direct, args.command.needs_configure())?;
     let output = commands::run(source.as_mut(), &args.command, args.json)?;
     print!("{output}");
-    Ok(())
+    Ok(0)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(CliError::Usage(message)) => {
             eprintln!("gputuner: {message}\n\n{USAGE}");
             ExitCode::from(2)
@@ -177,13 +265,20 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn parsed(words: &[&str]) -> Result<Option<Args>, String> {
+    fn parsed(words: &[&str]) -> Result<Invocation, String> {
         let args: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
         parse(&args).map_err(|e| e.to_string())
     }
 
+    fn client(words: &[&str]) -> Args {
+        match parsed(words).unwrap() {
+            Invocation::Client(args) => args,
+            other => panic!("{other:?}"),
+        }
+    }
+
     fn command(words: &[&str]) -> Command {
-        parsed(words).unwrap().unwrap().command
+        client(words).command
     }
 
     #[test]
@@ -212,10 +307,10 @@ mod tests {
             command(&["adapter", "set", "330"]),
             Command::Adapter(AdapterAction::Set(330_000))
         );
-        let args = parsed(&["--direct", "adapter", "set", "230.5", "--json"]).unwrap().unwrap();
+        let args = client(&["--direct", "adapter", "set", "230.5", "--json"]);
         assert_eq!(args.command, Command::Adapter(AdapterAction::Set(230_500)));
         assert!(args.json && args.direct);
-        let plain = parsed(&["adapter"]).unwrap().unwrap();
+        let plain = client(&["adapter"]);
         assert!(!plain.json && !plain.direct);
     }
 
@@ -237,10 +332,70 @@ mod tests {
         assert_eq!(command(&["monitor", "5"]), Command::Monitor(5));
         assert_eq!(command(&["baseline"]), Command::Baseline);
         assert_eq!(command(&["report"]), Command::Report);
-        assert_eq!(parsed(&["--help"]), Ok(None));
+        assert_eq!(parsed(&["--help"]), Ok(Invocation::Help));
         assert!(parsed(&[]).unwrap_err().contains("no command given"));
         assert!(parsed(&["monitor", "0"]).unwrap_err().contains("not a duration"));
         assert!(parsed(&["status", "x"]).unwrap_err().contains("too many arguments"));
         assert!(parsed(&["tune"]).unwrap_err().contains("unknown command 'tune'"));
+    }
+
+    #[test]
+    fn only_changing_the_adapter_rating_needs_the_configure_level() {
+        assert!(command(&["adapter", "set", "330"]).needs_configure());
+        assert!(command(&["adapter", "clear"]).needs_configure());
+        let reading: [&[&str]; 5] =
+            [&["adapter"], &["status"], &["baseline"], &["report"], &["monitor", "5"]];
+        for words in reading {
+            assert!(!command(words).needs_configure(), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn service_actions_parse() {
+        use service::Action;
+        let service = |words: &[&str]| match parsed(words).unwrap() {
+            Invocation::Service(action) => action,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(service(&["service", "status"]), Action::Status { json: false });
+        assert_eq!(service(&["service", "status", "--json"]), Action::Status { json: true });
+        assert_eq!(service(&["--json", "service", "status"]), Action::Status { json: true });
+        assert_eq!(service(&["service", "install"]), Action::Install);
+        assert_eq!(service(&["service", "uninstall"]), Action::Uninstall);
+        assert_eq!(service(&["service", "start"]), Action::Start);
+        assert_eq!(service(&["service", "stop"]), Action::Stop);
+        assert_eq!(parsed(&["service", "--help"]), Ok(Invocation::Help));
+    }
+
+    #[test]
+    fn bad_service_arguments_are_usage_errors() {
+        let error = |words: &[&str]| parsed(words).unwrap_err();
+        assert!(error(&["service"]).contains("service needs an action: status, install"));
+        assert!(error(&["service", "remove"]).contains("unknown service action 'remove'"));
+        assert!(error(&["service", "install", "now"]).contains("too many arguments"));
+        assert!(error(&["service", "status", "x"]).contains("too many arguments"));
+        for action in ["install", "uninstall", "start", "stop"] {
+            let refused = error(&["service", action, "--json"]);
+            assert!(refused.contains("only available for 'service status'"), "{refused}");
+        }
+        assert!(error(&["service", "status", "--direct"]).contains("--direct does not apply"));
+        assert!(error(&["service", "install", "--force"]).contains("unknown option"));
+        // `service` is a command of its own, not an argument of another one.
+        assert!(error(&["status", "service"]).contains("too many arguments"));
+    }
+
+    #[test]
+    fn the_usage_text_lists_the_service_actions_and_the_exit_codes() {
+        for part in [
+            "service status",
+            "service install",
+            "service uninstall",
+            "service start",
+            "service stop",
+            "administrator terminal",
+            "3 administrator rights needed",
+        ] {
+            assert!(USAGE.contains(part), "{part:?} missing from the usage text");
+        }
     }
 }

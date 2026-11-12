@@ -44,9 +44,8 @@ use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
 
 use gt_engine::settings_store::SettingsStoreError;
 use gt_ipc::Access;
-use gt_platform::secure_dir::SecureDirError;
 use gt_platform::token::{self, ImpersonationLevel, TokenFacts};
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{ERROR_NO_TOKEN, HANDLE};
 use windows::Win32::Security::{RevertToSelf, TOKEN_QUERY};
 use windows::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
@@ -157,11 +156,18 @@ pub fn decide(caller: Option<Caller>, required: Access) -> Result<(), Refusal> {
 pub enum Identification {
     /// The client's token was read.
     Known(Caller),
+    /// The client offered its token below the impersonation level: for
+    /// identification only, as the command line does for everything that
+    /// only reads, or anonymously. The token is not classified and the
+    /// client holds the lowest level. Nothing went wrong, so nothing is
+    /// logged.
+    Withheld,
     /// The token could not be read; the reason is for the log. The client
     /// holds the lowest level.
     Unknown(String),
-    /// The thread could not stop impersonating the client. The connection
-    /// must be dropped and the thread must do nothing further for it.
+    /// The thread could not stop impersonating the client, even at a second
+    /// attempt. The thread must do nothing further for anybody, and the
+    /// service ends its own process (exit code 6).
     Unsafe(windows::core::Error),
 }
 
@@ -171,9 +177,33 @@ enum Captured {
     RevertFailed(windows::core::Error),
 }
 
+/// Whether the calling thread carries a client's token, that is, whether it
+/// is still acting as a client. Anything but a clear "no token" counts as
+/// yes (fail closed).
+fn still_acting_as_client() -> bool {
+    let mut raw = HANDLE::default();
+    // SAFETY: the pseudo-handle of the current thread is always valid and
+    // `raw` is a writable HANDLE that receives the token on success.
+    let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut raw) };
+    match opened {
+        Ok(()) => {
+            // SAFETY: on success `raw` is a token handle nothing else owns;
+            // it is closed exactly once, here.
+            drop(unsafe { OwnedHandle::from_raw_handle(raw.0) });
+            true
+        }
+        Err(error) => error.code() != ERROR_NO_TOKEN.to_hresult(),
+    }
+}
+
 /// Takes a query-only handle to the token of the pipe's client. The calling
 /// thread impersonates the client for exactly one call, opening its own
 /// thread token, and reverts before anything else happens.
+///
+/// If the revert fails it is tried once more. Only when the thread then
+/// still carries the client's token is the failure reported: the service
+/// must end its process, because that thread cannot be trusted to do
+/// anything further as the service.
 fn capture_client_token(pipe: HANDLE) -> Captured {
     // SAFETY: the call only takes the handle value; one that is not the
     // server end of a connected pipe makes it fail, and then the thread is
@@ -191,8 +221,12 @@ fn capture_client_token(pipe: HANDLE) -> Captured {
     // SAFETY: on success `raw` is a token handle nothing else owns; it is
     // closed exactly once when the `OwnedHandle` drops, on every path below.
     let token = opened.map(|()| unsafe { OwnedHandle::from_raw_handle(raw.0) });
-    if let Err(error) = reverted {
-        return Captured::RevertFailed(error);
+    if let Err(first) = reverted {
+        // SAFETY: as above; a second attempt at ending the impersonation.
+        let again = unsafe { RevertToSelf() };
+        if again.is_err() && still_acting_as_client() {
+            return Captured::RevertFailed(first);
+        }
     }
     match token {
         Ok(token) => Captured::Token(token),
@@ -214,11 +248,7 @@ pub fn identify_pipe_client(pipe: HANDLE, service_user_sid: Option<&str>) -> Ide
     };
     match token::impersonation_level(token.as_handle()) {
         Ok(Some(level)) if level >= ImpersonationLevel::Impersonation => {}
-        Ok(Some(level)) => {
-            return Identification::Unknown(format!(
-                "the client's token is offered at the {level:?} level, below Impersonation"
-            ));
-        }
+        Ok(Some(_)) => return Identification::Withheld,
         // A thread token is always an impersonation token; anything else is
         // not something this service knows how to judge.
         Ok(None) => return Identification::Unknown("the client's token has no level".into()),
@@ -231,8 +261,8 @@ pub fn identify_pipe_client(pipe: HANDLE, service_user_sid: Option<&str>) -> Ide
 }
 
 /// The service process itself lacks the rights to keep machine settings. The
-/// machine data directory must be owned by SYSTEM or Administrators, and
-/// only a process running as SYSTEM or elevated can create it or write in it.
+/// data folder must be owned by SYSTEM or Administrators, and only a process
+/// with administrator rights can create it or write in it.
 /// Sent to clients as [`gt_ipc::ErrorCode::ServiceNotElevated`]; the
 /// technical cause goes to the service log only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -241,54 +271,33 @@ pub fn identify_pipe_client(pipe: HANDLE, service_user_sid: Option<&str>) -> Ide
 )]
 pub struct ServiceNotElevated;
 
-/// Whether a process with these token facts can create and write the
-/// protected machine data directory: it runs as SYSTEM or elevated.
+/// Whether a process with these token facts has administrator rights as the
+/// contract defines them ("Data locations" in `docs/ARCHITECTURE.md`): it
+/// runs as SYSTEM, or its token is elevated and has the Administrators
+/// group enabled. Only such a process can create and write the data folder.
+/// Pure.
 pub fn has_administrator_rights(facts: &TokenFacts) -> bool {
-    facts.is_system || facts.is_elevated
+    facts.is_system || (facts.is_elevated && facts.administrators_enabled)
 }
 
 /// Decides whether a failed settings save is explained by the service's own
 /// lack of administrator rights. Pure.
 ///
-/// It is when the protected directory could not be created, could not be
-/// trusted, or refused the write, and the service's token (`service`) is
-/// neither SYSTEM nor elevated. With administrator rights, or when the
-/// service's own token could not be read (`None`), the failure has some
-/// other cause and stays what it was.
-/// Whether a failed creation of the protected folder is one that administrator rights
-/// would cure. The codes are HRESULTs of `ERROR_ACCESS_DENIED`, `ERROR_INVALID_OWNER`
-/// and `ERROR_PRIVILEGE_NOT_HELD`.
-fn creation_needs_rights(source: &SecureDirError) -> bool {
-    const ACCESS_DENIED: u32 = 0x8007_0005;
-    const INVALID_OWNER: u32 = 0x8007_051b;
-    const PRIVILEGE_NOT_HELD: u32 = 0x8007_0522;
-    matches!(
-        source,
-        SecureDirError::Api { code, .. }
-            if matches!(*code, ACCESS_DENIED | INVALID_OWNER | PRIVILEGE_NOT_HELD)
-    )
-}
-
+/// It is when the failure is one that administrator rights cure (Windows
+/// refused to create the protected folder, or denied access to the folder
+/// or the file: see [`SettingsStoreError::needs_administrator_rights`]) and
+/// the service's token (`service`) has no administrator rights
+/// ([`has_administrator_rights`]). A folder or file that is there and not
+/// trusted is never such a failure: it stays untrusted for a service with
+/// those rights too, so the user is not told to install the service. With
+/// administrator rights, or when the service's own token could not be read
+/// (`None`), the failure has some other cause and stays what it was.
 pub fn save_blocked_by_rights(
     error: &SettingsStoreError,
     service: Option<&TokenFacts>,
 ) -> Option<ServiceNotElevated> {
-    let about_protection = match error {
-        // Creating the protected folder fails for want of rights when Windows refuses to
-        // make Administrators its owner, denies access, or reports a missing privilege.
-        // Any other cause (a missing parent, a full disk) is not cured by elevation.
-        SettingsStoreError::NotCreated { source, .. } => creation_needs_rights(source),
-        // A folder that already exists and is not trusted stays untrusted for an elevated
-        // service too: an administrator has to remove or repair it, so the user is not
-        // told to elevate.
-        SettingsStoreError::Untrusted { .. } => false,
-        SettingsStoreError::Io { source, .. } => {
-            source.kind() == std::io::ErrorKind::PermissionDenied
-        }
-        SettingsStoreError::Corrupt { .. } | SettingsStoreError::LegacyDirectory { .. } => false,
-    };
     let unprivileged = service.is_some_and(|facts| !has_administrator_rights(facts));
-    (about_protection && unprivileged).then_some(ServiceNotElevated)
+    (error.needs_administrator_rights() && unprivileged).then_some(ServiceNotElevated)
 }
 
 /// The token facts of this service process, or `None` when Windows would
@@ -303,7 +312,7 @@ pub fn service_user_sid() -> Option<String> {
     match token::current_process_token_facts() {
         Ok(facts) => Some(facts.user_sid),
         Err(error) => {
-            eprintln!("gputuner-service: could not read the service's own account: {error}");
+            crate::log::line(&format!("could not read the service's own account: {error}"));
             None
         }
     }

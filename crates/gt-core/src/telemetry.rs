@@ -41,8 +41,10 @@ impl PlatformPowerBudget {
 /// Everything read from one GPU in one sampling pass.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TelemetrySample {
-    /// Milliseconds on a monotonic clock owned by the sampler. Only
-    /// differences between samples are meaningful; it is not wall-clock time.
+    /// When the sample was taken: milliseconds since the Unix epoch by the
+    /// machine's clock. The sampler never lets it go backwards: when the
+    /// clock is set back, a sample is stamped one millisecond after the one
+    /// before it, so later samples always carry later stamps.
     pub timestamp_ms: u64,
     /// True when the pass overran its interval. The readings are still real,
     /// but they are older than `timestamp_ms` suggests.

@@ -3,65 +3,39 @@
 //! Nothing here touches hardware; settings go to a temporary directory.
 
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use gt_core::{GpuId, MachineSettings, SystemSample, TelemetrySample};
-use gt_engine::settings_store;
-use gt_ipc::{Access, ErrorBody};
-use serde_json::json;
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_TOKEN};
+use gt_engine::{settings_store, Engine, SampleEvent};
+use gt_ipc::methods as m;
+use gt_ipc::{
+    Access, ErrorBody, ErrorCode, Event, MethodSpec, Request, Response, ServerMessage,
+};
+use serde_json::{json, Value};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_TOKEN, HANDLE};
+use windows::Win32::Security::TOKEN_QUERY;
 use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
-use super::tests::open_client;
+use super::history::event_for;
+use super::pipe::{Owned, Pipe};
+use super::security::Descriptor;
+use super::session::identify_client;
 use super::*;
+use crate::access::{self, Caller, Identification};
+use crate::exit::ServiceExit;
+use crate::testing::{self, open_client, temp_dir, test_pipe_name, test_trust};
 
-/// A laptop on mains power whose battery is discharging anyway.
-struct OnAcDischarging;
-
-impl gt_engine::SystemSource for OnAcDischarging {
-    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String> {
-        Ok(SystemSample {
-            on_ac: Some(true),
-            battery_present: Some(true),
-            charging: Some(false),
-            discharging: Some(true),
-            battery_rate_mw: Some(-18_250),
-            battery_percent: Some(74),
-            ..SystemSample::empty(timestamp_ms)
-        })
+/// An engine with no GPUs (no backend is opened, no baseline written).
+/// Settings stay in memory unless a directory is given.
+pub(crate) fn engine(settings_dir: Option<&Path>) -> Engine {
+    match settings_dir {
+        Some(dir) => testing::engine_with_settings(dir, &test_trust()),
+        None => testing::engine_without_gpus(),
     }
-}
-
-/// An engine with no GPUs (no backend is opened, no baseline written) that
-/// samples [`OnAcDischarging`] every 250 ms. Settings stay in memory unless a
-/// directory is given.
-pub(super) fn engine(settings_dir: Option<&Path>) -> Arc<Engine> {
-    engine_trusting(settings_dir.map(|dir| (dir, test_trust())))
-}
-
-/// [`engine`] with the rule for who may own and write the settings directory.
-fn engine_trusting(settings: Option<(&Path, settings_store::Trust)>) -> Arc<Engine> {
-    let cpu = gt_core::CpuInfo { vendor: None, name: None, physical_cores: None, logical_processors: None };
-    let system = gt_core::SystemInfo {
-        machine: gt_core::MachineInfo::default(),
-        cpu,
-        power_source: gt_core::PowerSource::Unknown,
-        gpus: Vec::new(),
-    };
-    let discovery = gt_engine::discovery::Discovery { system, gpus: Vec::new(), errors: Vec::new() };
-    let config = gt_engine::SamplerConfig::new(250);
-    let source = Arc::new(OnAcDischarging);
-    let mut engine = Engine::from_parts_with_system(discovery, Vec::new(), config, source).unwrap();
-    if let Some((dir, trust)) = settings {
-        engine.use_settings_dir(dir.to_path_buf(), trust);
-    }
-    Arc::new(engine)
-}
-
-/// The machine rule plus the account running the tests, which owns what it
-/// creates in the temporary folder.
-fn test_trust() -> settings_store::Trust {
-    settings_store::Trust::with_current_user().unwrap()
 }
 
 /// What the settings file in `dir` holds.
@@ -69,52 +43,92 @@ fn stored(dir: &Path) -> Option<MachineSettings> {
     settings_store::read(dir, &test_trust()).unwrap()
 }
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("gt-service-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+/// A pipe instance of its own, outside any server.
+pub(crate) fn lone_pipe(name: &str, descriptor: &Descriptor) -> Pipe {
+    let stop = Arc::new(AtomicBool::new(false));
+    Pipe::create(name, true, descriptor, stop, Arc::new(Sessions::new()), Limits::default())
+        .unwrap()
 }
 
-pub(super) struct Server {
-    name: String,
-    stop: Arc<AtomicBool>,
+/// A pipe server on a private pipe name, run the way the service runs it:
+/// the name is claimed, then clients are accepted until it is stopped.
+pub(crate) struct Server {
+    pub(crate) name: String,
+    pub(crate) ctx: Arc<Context>,
     thread: JoinHandle<Result<(), ServerError>>,
 }
 
 impl Server {
-    pub(super) fn start(tag: &str, engine: Arc<Engine>, identify: Arc<Identify>) -> Self {
-        let name = format!(r"\\.\pipe\GPUTuner2.Test.{}.{tag}", std::process::id());
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let (name, stop) = (name.clone(), Arc::clone(&stop));
-            thread::spawn(move || run_on(&name, engine, stop, identify))
-        };
-        Self { name, stop, thread }
+    /// Starts a server with the contract's limits. `engine` is put into the
+    /// slot at once; `None` leaves the slot empty, as before the first
+    /// discovery has finished.
+    pub(crate) fn start(tag: &str, engine: Option<Engine>, identify: Arc<Identify>) -> Self {
+        Self::start_with(tag, engine, identify, Limits::default())
     }
 
-    pub(super) fn connect(&self) -> Client {
+    pub(crate) fn start_with(
+        tag: &str,
+        engine: Option<Engine>,
+        identify: Arc<Identify>,
+        limits: Limits,
+    ) -> Self {
+        let name = test_pipe_name(tag);
+        let ctx = Arc::new(Context {
+            slot: Arc::new(crate::slot::EngineSlot::new()),
+            stop: crate::stop::Stop::new(),
+            sessions: Arc::new(Sessions::new()),
+            identify,
+            limits,
+        });
+        if let Some(engine) = engine {
+            ctx.slot.install(engine);
+        }
+        let thread = {
+            let (name, ctx) = (name.clone(), Arc::clone(&ctx));
+            thread::spawn(move || {
+                let listener = match claim(&name, &ctx) {
+                    Ok(listener) => listener,
+                    Err(error) => panic!("the test server could not claim {name}: {error}"),
+                };
+                listener.run(&ctx, &mut || {})
+            })
+        };
+        Self { name, ctx, thread }
+    }
+
+    pub(crate) fn connect(&self) -> Client {
         Client { pipe: open_client(&self.name), next_id: 1 }
     }
 
-    pub(super) fn stop(self) {
-        self.stop.store(true, Ordering::Relaxed);
+    /// Waits for the accept loop to end by itself (something told the
+    /// service to stop) and tidies up.
+    pub(crate) fn join(self) {
         self.thread.join().unwrap().unwrap();
+        assert!(self.ctx.sessions.wait_until_empty(Duration::from_secs(5)), "sessions linger");
+        if let Some(engine) = self.ctx.slot.take() {
+            assert!(engine.shutdown_within(Duration::from_secs(5)));
+        }
+    }
+
+    pub(crate) fn stop(self) {
+        self.ctx.stop.request();
+        self.join();
     }
 }
 
-pub(super) struct Client {
-    pipe: File,
-    next_id: u64,
+pub(crate) struct Client {
+    pub(crate) pipe: File,
+    pub(crate) next_id: u64,
 }
 
 impl Client {
-    fn message(&mut self) -> ServerMessage {
+    pub(crate) fn message(&mut self) -> ServerMessage {
         let text = gt_ipc::read_frame(&mut self.pipe).unwrap();
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"))
     }
 
     /// Sends a request and returns its response, skipping events on the way.
-    fn call(&mut self, method: &str, params: Value) -> Response {
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> Response {
         let id = self.next_id;
         self.next_id += 1;
         let request = Request::new(id, method, params);
@@ -127,19 +141,19 @@ impl Client {
         }
     }
 
-    pub(super) fn ok<S: MethodSpec>(&mut self, params: Value) -> S::Result {
+    pub(crate) fn ok<S: MethodSpec>(&mut self, params: Value) -> S::Result {
         match self.call(S::NAME, params).outcome {
             Ok(result) => serde_json::from_value(result).unwrap(),
             Err(error) => panic!("{} failed: {error:?}", S::NAME),
         }
     }
 
-    fn refused(&mut self, method: &str, params: Value) -> ErrorBody {
+    pub(crate) fn refused(&mut self, method: &str, params: Value) -> ErrorBody {
         self.call(method, params).outcome.expect_err("the call should have been refused")
     }
 
     /// The next message, which must be an event.
-    pub(super) fn event(&mut self) -> Event {
+    pub(crate) fn event(&mut self) -> Event {
         match self.message() {
             ServerMessage::Event(event) => event,
             other => panic!("expected an event, got {other:?}"),
@@ -168,17 +182,17 @@ fn assert_not_impersonating() {
 
 #[test]
 fn a_same_user_client_is_identified_and_the_thread_reverts() {
-    let name = format!(r"\\.\pipe\GPUTuner2.Test.{}.identify", std::process::id());
+    let name = test_pipe_name("identify");
     let descriptor = Descriptor::for_pipe().unwrap();
-    let pipe = Pipe::create(&name, true, &descriptor, Arc::new(AtomicBool::new(false))).unwrap();
+    let pipe = lone_pipe(&name, &descriptor);
     let own = gt_platform::token::current_process_token_facts().unwrap();
     // Nobody has connected yet: nobody is identified.
-    let nobody = access::identify_pipe_client(pipe.handle.0, Some(&own.user_sid));
+    let nobody = access::identify_pipe_client(pipe.raw_handle(), Some(&own.user_sid));
     assert!(matches!(nobody, Identification::Unknown(_)), "{nobody:?}");
     assert_not_impersonating();
 
     let mut client = open_client(&name);
-    assert!(pipe.connect().unwrap());
+    assert!(pipe.connect(&mut || {}).unwrap());
     // Windows identifies the sender of the last data read, so a request has
     // to arrive first; the session identifies its client at the same point.
     gt_ipc::write_frame(&mut client, "{}").unwrap();
@@ -194,13 +208,14 @@ fn a_same_user_client_is_identified_and_the_thread_reverts() {
         Identification::Known(caller) => caller,
         other => panic!("the client was not identified: {other:?}"),
     };
-    assert_eq!(known(access::identify_pipe_client(pipe.handle.0, Some(&own.user_sid))), expected);
+    let identified = access::identify_pipe_client(pipe.raw_handle(), Some(&own.user_sid));
+    assert_eq!(known(identified), expected);
     assert_not_impersonating();
     assert_eq!(known(live_identify()(&pipe)), expected);
     assert_not_impersonating();
     assert_eq!(access::decide(Some(expected), Access::Configure), Ok(()));
     // With the service's own account unknown the same client is not taken for it.
-    let stranger = known(access::identify_pipe_client(pipe.handle.0, None));
+    let stranger = known(access::identify_pipe_client(pipe.raw_handle(), None));
     assert_eq!(stranger, Caller { is_service_user: false, ..expected });
     assert_eq!(identify_client(&pipe, &*live_identify()), Ok(Some(expected)));
 }
@@ -230,19 +245,19 @@ fn open_client_at(name: &str, qos_flags: u32) -> File {
 
 #[test]
 fn a_token_offered_for_identification_only_identifies_nobody() {
-    let name = format!(r"\\.\pipe\GPUTuner2.Test.{}.sqos", std::process::id());
+    let name = test_pipe_name("sqos");
     let descriptor = Descriptor::for_pipe().unwrap();
-    let pipe = Pipe::create(&name, true, &descriptor, Arc::new(AtomicBool::new(false))).unwrap();
+    let pipe = lone_pipe(&name, &descriptor);
     let own = gt_platform::token::current_process_token_facts().unwrap();
     // The very account the service runs as, which would hold `configure`.
     let mut client = open_client_at(&name, SECURITY_IDENTIFICATION);
-    assert!(pipe.connect().unwrap());
+    assert!(pipe.connect(&mut || {}).unwrap());
     gt_ipc::write_frame(&mut client, "{}").unwrap();
     assert_eq!(gt_ipc::read_frame(&mut &pipe).unwrap(), "{}");
-    match access::identify_pipe_client(pipe.handle.0, Some(&own.user_sid)) {
-        Identification::Unknown(why) => {
-            assert!(why.contains("Identification level"), "{why}");
-        }
+    match access::identify_pipe_client(pipe.raw_handle(), Some(&own.user_sid)) {
+        // Not a failure: the client chose to offer no more, as the command
+        // line does for everything that only reads.
+        Identification::Withheld => {}
         other => panic!("an identification-level token was classified: {other:?}"),
     }
     assert_not_impersonating();
@@ -251,9 +266,35 @@ fn a_token_offered_for_identification_only_identifies_nobody() {
 }
 
 #[test]
+fn only_a_token_that_cannot_be_read_is_logged_and_then_sparingly() {
+    let marker = format!("identify-test-{}", gt_platform::secure_dir::random_suffix());
+    let pipe = lone_pipe(&test_pipe_name("identify-log"), &Descriptor::for_pipe().unwrap());
+    // A client that offers its token for identification only is served at
+    // the lowest level, however often it comes; that is not a failure.
+    let withheld: Arc<Identify> = Arc::new(|_: &Pipe| Identification::Withheld);
+    for _ in 0..3 {
+        assert_eq!(identify_client(&pipe, &*withheld), Ok(None));
+    }
+    // A token that could not be read is served the same way and logged,
+    // but a client that keeps coming cannot fill the log with it.
+    let unreadable: Arc<Identify> = Arc::new({
+        let marker = marker.clone();
+        move |_: &Pipe| Identification::Unknown(marker.clone())
+    });
+    for _ in 0..200 {
+        assert_eq!(identify_client(&pipe, &*unreadable), Ok(None));
+    }
+    let logged = crate::log::capture::containing(&marker);
+    assert!(logged.len() <= 1, "{logged:?}");
+    for line in &logged {
+        assert!(line.contains("could not be read") && line.contains("read access only"), "{line}");
+    }
+}
+
+#[test]
 fn an_identification_level_client_reads_but_cannot_configure() {
     let dir = temp_dir("sqos-session");
-    let server = Server::start("sqos-session", engine(Some(&dir)), live_identify());
+    let server = Server::start("sqos-session", Some(engine(Some(&dir))), live_identify());
     let pipe = open_client_at(&server.name, SECURITY_IDENTIFICATION);
     let mut limited = Client { pipe, next_id: 1 };
     let error = limited.refused(m::SetAdapterRating::NAME, json!({ "rating_mw": 330_000 }));
@@ -293,7 +334,7 @@ fn same_user_only() -> Arc<Identify> {
 #[test]
 fn the_same_user_sets_reads_back_and_clears_the_rating() {
     let dir = temp_dir("rating");
-    let server = Server::start("rating", engine(Some(&dir)), same_user_only());
+    let server = Server::start("rating", Some(engine(Some(&dir))), same_user_only());
     let mut client = server.connect();
     assert_eq!(client.rating(), None);
     assert!(!dir.join(settings_store::SETTINGS_FILE).exists());
@@ -314,7 +355,9 @@ fn the_same_user_sets_reads_back_and_clears_the_rating() {
         assert_eq!(client.rating(), Some(330_000));
     }
     // Not a rating at all; a missing field is not read as "clear".
-    for bad in [json!({}), Value::Null, json!({ "rating_mw": -1 }), json!({ "rating_mw": "330000" })] {
+    let not_ratings =
+        [json!({}), Value::Null, json!({ "rating_mw": -1 }), json!({ "rating_mw": "330000" })];
+    for bad in not_ratings {
         let error = client.refused(m::SetAdapterRating::NAME, bad.clone());
         assert_eq!(error.code, ErrorCode::InvalidParams, "{bad}");
     }
@@ -343,8 +386,8 @@ fn the_same_user_sets_reads_back_and_clears_the_rating() {
 fn an_unelevated_service_says_it_needs_administrator_rights() {
     let dir = temp_dir("needs-admin");
     let machine = settings_store::Trust::machine();
-    let server =
-        Server::start("needs-admin", engine_trusting(Some((&dir, machine))), same_user_only());
+    let engine = testing::engine_with_settings(&dir, &machine);
+    let server = Server::start("needs-admin", Some(engine), same_user_only());
     let mut client = server.connect();
     let own = gt_platform::token::current_process_token_facts().unwrap();
     let response = client.call(m::SetAdapterRating::NAME, json!({ "rating_mw": 330_000 }));
@@ -387,7 +430,7 @@ fn a_client_without_configure_is_refused_and_stays_connected() {
     ];
     for (tag, identify) in cases {
         let dir = temp_dir(tag);
-        let server = Server::start(tag, engine(Some(&dir)), identify);
+        let server = Server::start(tag, Some(engine(Some(&dir))), identify);
         let mut client = server.connect();
         // Refused whatever the params hold: they are not even looked at.
         for params in [json!({ "rating_mw": 330_000 }), json!({ "rating_mw": null }), json!({})] {
@@ -413,29 +456,31 @@ fn a_client_without_configure_is_refused_and_stays_connected() {
     }
 }
 
+/// A thread that cannot stop acting as a client must not go on, and the
+/// service ends its process with exit code 6. Here the service's stop state
+/// records that; `serve` and its caller do the ending.
 #[test]
-fn a_client_the_thread_cannot_revert_from_is_dropped_unserved() {
-    let first = AtomicBool::new(true);
-    let live = live_identify();
-    let identify: Arc<Identify> = Arc::new(move |pipe: &Pipe| {
-        if first.swap(false, Ordering::Relaxed) {
-            Identification::Unsafe(windows::core::Error::from(ERROR_ACCESS_DENIED))
-        } else {
-            live(pipe)
-        }
+fn a_client_the_thread_cannot_revert_from_is_not_answered_and_the_service_ends() {
+    let identify: Arc<Identify> = Arc::new(|_: &Pipe| {
+        Identification::Unsafe(windows::core::Error::from(ERROR_ACCESS_DENIED))
     });
-    let server = Server::start("revert", engine(None), identify);
+    let server = Server::start("revert", Some(engine(None)), identify);
     let mut dropped = server.connect();
     let params = json!({ "protocol_version": gt_ipc::PROTOCOL_VERSION });
-    let request = serde_json::to_string(&Request::new(1, m::Hello::NAME, params.clone())).unwrap();
+    let request = serde_json::to_string(&Request::new(1, m::Hello::NAME, params)).unwrap();
     // The request may or may not still be accepted; it is never answered.
     let _ = gt_ipc::write_frame(&mut dropped.pipe, &request);
     assert!(gt_ipc::read_frame(&mut dropped.pipe).is_err());
-    // The accept loop is unharmed and serves the next client.
-    let mut next = server.connect();
-    next.ok::<m::Hello>(params);
-    drop((dropped, next));
-    server.stop();
+    let stop = Arc::clone(&server.ctx.stop);
+    // The accept loop ends by itself: nobody asked for this stop.
+    server.join();
+    assert!(stop.is_set() && !stop.was_requested());
+    let failures = stop.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].exit, ServiceExit::StillActingAsClient);
+    assert_eq!(failures[0].exit.code(), 6);
+    assert!(failures[0].abandon, "the process is ended, not wound down");
+    assert!(failures[0].reason.contains("own identity"), "{}", failures[0].reason);
 }
 
 #[test]

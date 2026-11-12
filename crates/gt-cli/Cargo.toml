@@ -18,5 +18,18 @@ gt-core = { workspace = true }
 gt-ipc = { workspace = true }
 gt-engine = { workspace = true }
 gt-platform = { workspace = true }
+gt-svcctl = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Only for the install lock file and the write-through move of an installed
+# program (src/service/winfile.rs); everything else goes through gt-platform.
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+] }
+
+[dev-dependencies]
+# The pipe client's tests serve a private pipe of their own.
+windows = { workspace = true, features = ["Win32_System_Pipes"] }

@@ -1,0 +1,8 @@
+{
+  "id": 13,
+  "ok": false,
+  "error": {
+    "code": "starting",
+    "message": "the service is still finding the hardware; try again shortly"
+  }
+}

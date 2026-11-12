@@ -3,8 +3,8 @@
 use gt_core::identity::DriverInfo;
 use gt_core::limits::PowerLimits;
 use gt_core::{
-    BackendDescription, CapabilitySet, ExternalModification, GpuBackend, GpuError, GpuId,
-    GpuIdentity, GpuLimits, GpuVendor, Partial, PciIds, PowerPolicyEntry, SystemSample,
+    BackendDescription, BackendHealth, CapabilitySet, ExternalModification, GpuBackend, GpuError,
+    GpuId, GpuIdentity, GpuLimits, GpuVendor, Partial, PciIds, PowerPolicyEntry, SystemSample,
     TelemetrySample, VfCurve,
 };
 
@@ -82,6 +82,14 @@ pub struct Fake {
     pub capabilities: CapabilitySet,
     /// The driver version a re-read of the identity reports, when set.
     pub driver_now: Option<std::sync::Arc<std::sync::Mutex<String>>>,
+    /// An error every read of the limits reports next to its values.
+    pub limits_error: Option<GpuError>,
+    /// While the flag is set, reading the limits also fails the way it does
+    /// when a vendor library is not up yet. Tests clear it to let a later
+    /// read succeed.
+    pub limits_not_ready: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// What the backend says about its own health.
+    pub health: BackendHealth,
 }
 
 impl Fake {
@@ -135,7 +143,17 @@ impl GpuBackend for Fake {
             max_power_mw: Some(3_000),
             current_power_mw: Some(2_500),
         };
-        Partial::complete(GpuLimits { power: Some(power), ..GpuLimits::default() })
+        let mut limits =
+            Partial::complete(GpuLimits { power: Some(power), ..GpuLimits::default() });
+        if let Some(error) = &self.limits_error {
+            limits.push_error("limits", error.clone());
+        }
+        let not_ready = self.limits_not_ready.as_ref();
+        if not_ready.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+            let library = "nvml.dll".to_string();
+            limits.push_error("power_limit", GpuError::LibraryUnavailable { library });
+        }
+        limits
     }
     fn read_curve(&self, _: &GpuId) -> Partial<Option<VfCurve>> {
         self.trip();
@@ -156,5 +174,8 @@ impl GpuBackend for Fake {
     fn current_identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {
         let driver = self.driver_now.as_ref()?.lock().ok()?.clone();
         Some(identity(gpu.as_str(), 0x10de, &driver))
+    }
+    fn health(&self) -> BackendHealth {
+        self.health.clone()
     }
 }

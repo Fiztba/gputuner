@@ -12,8 +12,27 @@ namespace GpuTuner.App.ViewModels;
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
-    public const string StartCommand = "gputuner-service.exe --console";
+    /// <summary>The line above the command on the "not running" panel.</summary>
+    public const string InstallInstruction = "Install it once from an administrator terminal with:";
+
+    /// <summary>The command that installs the service; the window never runs it itself.</summary>
+    public const string InstallCommand = "gputuner service install";
+
+    /// <summary>The quieter line under the command, for people who build the service themselves.</summary>
+    public const string DevelopmentNote =
+        "For development you can instead run gputuner-service.exe --console.";
+
+    /// <summary>Shown while the service answers <c>starting</c>.</summary>
+    public const string StartingMessage =
+        "The GPUTuner service is starting and still finding the hardware.";
+
+    /// <summary>Shown while the service answers <c>busy</c>.</summary>
+    public const string BusyMessage = "The GPUTuner service has no free connection right now.";
+
     public static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(3);
+
+    /// <summary>Wait before asking again a service that is still finding the hardware.</summary>
+    public static readonly TimeSpan StartingRetryInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>Longest wait for any one answer before the connection is treated as lost.</summary>
     public static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(5);
@@ -26,17 +45,25 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private long _lastEventTicks;
     private readonly Action<Action> _postToUi;
+    private readonly string _pipeName;
     private readonly CancellationTokenSource _cts = new();
     private ServiceClient? _client;
     private Task? _loop;
     private bool _isConnected;
     private string _status = "Connecting to the GPUTuner service...";
     private string _notRunningReason = "The GPUTuner service is not running.";
+    private string _waitingReason = string.Empty;
     private string _serviceVersion = string.Empty;
     private GpuViewModel? _selectedGpu;
+    private int _disposed;
 
     /// <param name="postToUi">Marshals a callback onto the UI thread.</param>
-    public MainViewModel(Action<Action> postToUi) => _postToUi = postToUi;
+    /// <param name="pipeName">The service's pipe; anything else is for tests.</param>
+    public MainViewModel(Action<Action> postToUi, string pipeName = Protocol.PipeName)
+    {
+        _postToUi = postToUi;
+        _pipeName = pipeName;
+    }
 
     public ObservableCollection<GpuViewModel> Gpus { get; } = [];
 
@@ -46,12 +73,36 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         private set
         {
             if (!Set(ref _isConnected, value)) return;
-            Raise(nameof(IsNotConnected));
+            Raise(nameof(IsNotRunning));
+            Raise(nameof(IsWaiting));
             Raise(nameof(HasNoGpus));
         }
     }
 
-    public bool IsNotConnected => !_isConnected;
+    /// <summary>
+    /// True while there is no session because no service could be reached: the "not running"
+    /// panel shows. False while the service answers but says to come back (see
+    /// <see cref="IsWaiting"/>).
+    /// </summary>
+    public bool IsNotRunning => !_isConnected && _waitingReason.Length == 0;
+
+    /// <summary>
+    /// True while the service answers but cannot serve this window yet: it is still finding the
+    /// hardware, or has no free connection. The window keeps asking; nothing is wrong.
+    /// </summary>
+    public bool IsWaiting => !_isConnected && _waitingReason.Length > 0;
+
+    /// <summary>What the service said while <see cref="IsWaiting"/>; empty otherwise.</summary>
+    public string WaitingReason
+    {
+        get => _waitingReason;
+        private set
+        {
+            if (!Set(ref _waitingReason, value)) return;
+            Raise(nameof(IsNotRunning));
+            Raise(nameof(IsWaiting));
+        }
+    }
 
     public bool HasNoGpus => _isConnected && Gpus.Count == 0;
 
@@ -61,7 +112,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public string ServiceVersion { get => _serviceVersion; private set => Set(ref _serviceVersion, value); }
 
-    public string StartCommandText => StartCommand;
+    public string InstallInstructionText => InstallInstruction;
+
+    public string InstallCommandText => InstallCommand;
+
+    public string DevelopmentNoteText => DevelopmentNote;
 
     public string RetryNote =>
         $"Checking again every {RetryInterval.TotalSeconds:0} seconds. This window needs no " +
@@ -98,8 +153,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         return JsonSerializer.Serialize(result, options);
     }
 
+    /// <summary>Stops the connect loop and closes the connection. Safe to call again.</summary>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _cts.Cancel();
         if (_loop is not null)
         {

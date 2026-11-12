@@ -7,7 +7,7 @@ use windows::Win32::System::Performance::{
     PDH_HCOUNTER, PDH_HQUERY,
 };
 
-use super::{busiest_engine_percent, dedicated_bytes, GpuUsage};
+use super::{usage_for, GpuUsage};
 use crate::dxgi::Luid;
 use crate::GenericError;
 
@@ -22,7 +22,7 @@ fn check(call: &'static str, status: u32) -> Result<(), GenericError> {
 /// An open PDH query on the GPU engine and adapter memory counters.
 ///
 /// Utilisation is a rate: it needs two collections, so the first `sample`
-/// shortly after `open` may report zero utilisation.
+/// shortly after `open` may have no utilisation to report (`None`).
 pub struct GpuCounters {
     query: PDH_HQUERY,
     engine: Option<PDH_HCOUNTER>,
@@ -41,7 +41,8 @@ enum Value {
 
 impl GpuCounters {
     /// Opens the query. A counter set missing on this machine is tolerated
-    /// (its value reads as zero); both missing is an error.
+    /// (its value then reads as `None`, never as zero); both missing is an
+    /// error.
     pub fn open() -> Result<Self, GenericError> {
         let mut query = PDH_HQUERY::default();
         // SAFETY: a null data source selects live data; `query` is a valid
@@ -74,31 +75,26 @@ impl GpuCounters {
     pub fn sample(&mut self, luids: &[Luid]) -> Result<Vec<GpuUsage>, GenericError> {
         // SAFETY: `self.query` is an open query handle owned by `self`.
         check("PdhCollectQueryData", unsafe { PdhCollectQueryData(self.query) })?;
-        let engine = match self.engine {
-            Some(c) => read_array(c, PDH_FMT_DOUBLE)?,
-            None => Vec::new(),
-        };
-        let memory = match self.memory {
-            Some(c) => read_array(c, PDH_FMT_LARGE)?,
-            None => Vec::new(),
-        };
+        // `None` for a counter set this machine does not have: that is "no
+        // data", which must not turn into a reading of zero.
+        let engine = self.engine.map(|c| read_array(c, PDH_FMT_DOUBLE)).transpose()?;
+        let memory = self.memory.map(|c| read_array(c, PDH_FMT_LARGE)).transpose()?;
         Ok(luids
             .iter()
-            .map(|&luid| GpuUsage {
-                utilization_percent: busiest_engine_percent(
-                    engine.iter().filter_map(|(n, v)| match v {
+            .map(|&luid| {
+                let engine = engine.as_ref().map(|items| {
+                    items.iter().filter_map(|(n, v)| match v {
                         Value::Double(d) => Some((n.as_str(), *d)),
                         Value::Large(_) => None,
-                    }),
-                    luid,
-                ),
-                dedicated_memory_used_bytes: dedicated_bytes(
-                    memory.iter().filter_map(|(n, v)| match v {
+                    })
+                });
+                let memory = memory.as_ref().map(|items| {
+                    items.iter().filter_map(|(n, v)| match v {
                         Value::Large(l) => Some((n.as_str(), *l)),
                         Value::Double(_) => None,
-                    }),
-                    luid,
-                ),
+                    })
+                });
+                usage_for(engine, memory, luid)
             })
             .collect())
     }

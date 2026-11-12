@@ -4,7 +4,10 @@ using System.Text.Json;
 
 namespace GpuTuner.Ipc;
 
-/// <summary>Outcome of a connection attempt: a client, or a plain "service not running".</summary>
+/// <summary>
+/// Outcome of a connection attempt: a client, or the reason there is none (the service is not
+/// running, it refused the connection, or another program holds its pipe name).
+/// </summary>
 public sealed record ConnectResult(ServiceClient? Client, string? Reason)
 {
     public bool ServiceRunning => Client is not null;
@@ -50,13 +53,37 @@ public sealed class ServiceClient : IAsyncDisposable
     public bool IsConnected => _failure is null && Volatile.Read(ref _disposed) == 0;
 
     /// <summary>
-    /// Connects to the service pipe. A missing or unreachable service is reported through
-    /// <see cref="ConnectResult.Reason"/>, not thrown; only caller cancellation throws.
+    /// Connects to the service pipe. A missing or unreachable service, and a pipe that is not
+    /// the service's, are reported through <see cref="ConnectResult.Reason"/>, not thrown; only
+    /// caller cancellation throws.
     /// </summary>
-    public static async Task<ConnectResult> ConnectAsync(
+    /// <remarks>
+    /// Before anything is written, the pipe's owner is read on the connected handle and must be
+    /// SYSTEM, Administrators or this user's own account (<see cref="PipeOwner"/>). Otherwise the
+    /// pipe is closed unused. The connection is made at the default (impersonation) level, which
+    /// <see cref="SetAdapterRatingAsync"/> needs, so this check is what keeps the user's identity
+    /// from a program that merely took the pipe's name.
+    /// </remarks>
+    public static Task<ConnectResult> ConnectAsync(
         TimeSpan? timeout = null,
         string pipeName = Protocol.PipeName,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ConnectCheckedAsync(
+            timeout, pipeName, PipeOwner.ReadOwnerSid, PipeOwner.CurrentUserSid, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ConnectAsync"/> with the two inputs of the owner check supplied by the caller,
+    /// so that tests can present an owner they cannot create. <paramref name="readOwnerSid"/>
+    /// returns the SID of the connected pipe's owner, or throws when it cannot be read;
+    /// <paramref name="readOwnSid"/> returns this user's SID, or null when it is not known. Both
+    /// are asked only once a pipe is connected.
+    /// </summary>
+    internal static async Task<ConnectResult> ConnectCheckedAsync(
+        TimeSpan? timeout,
+        string pipeName,
+        Func<PipeStream, string> readOwnerSid,
+        Func<string?> readOwnSid,
+        CancellationToken cancellationToken)
     {
         var pipe = new NamedPipeClientStream(
             Protocol.PipeServer, pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
@@ -64,7 +91,6 @@ public sealed class ServiceClient : IAsyncDisposable
         {
             await pipe.ConnectAsync(timeout ?? DefaultConnectTimeout, cancellationToken)
                 .ConfigureAwait(false);
-            return new ConnectResult(new ServiceClient(pipe), null);
         }
         catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
         {
@@ -73,6 +99,35 @@ public sealed class ServiceClient : IAsyncDisposable
                 ? "The GPUTuner service refused the connection."
                 : "The GPUTuner service is not running.";
             return new ConnectResult(null, reason);
+        }
+        catch
+        {
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        try
+        {
+            // Nothing has been written yet, and nothing is until the owner is known to be trusted.
+            string? ownerSid = null;
+            string? cause = null;
+            try
+            {
+                ownerSid = readOwnerSid(pipe);
+            }
+            // Deliberately broad: whatever stops the owner from being read, the pipe is not used.
+            catch (Exception ex)
+            {
+                cause = ex.Message;
+            }
+
+            if (PipeOwner.Refusal(ownerSid, ownerSid is null ? null : readOwnSid(), cause) is { } refusal)
+            {
+                await pipe.DisposeAsync().ConfigureAwait(false);
+                return new ConnectResult(null, refusal);
+            }
+
+            return new ConnectResult(new ServiceClient(pipe), null);
         }
         catch
         {

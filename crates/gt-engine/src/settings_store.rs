@@ -1,31 +1,33 @@
 //! Keeps the machine settings (the adapter rating) on disk.
 //!
 //! `settings.json` is the app's own file and the only thing written here. It
-//! lives in the machine data directory and nowhere else: there is no
-//! per-user fallback, because the per-user folder's `settings.json` is the
-//! window's own file. Nothing in it is a hardware value and writing it
-//! changes nothing on the machine but that file.
+//! lives in the data folder and nowhere else: there is no per-user fallback,
+//! because the per-user folder's `settings.json` is the window's own file.
+//! Nothing in it is a hardware value and writing it changes nothing on the
+//! machine but that file.
 //!
 //! The file decides a setting only administrators may change, so it is only
-//! trusted where only they can write. Before anything is read, moved or
-//! written the directory must pass [`gt_platform::secure_dir::check_dir`]: a
-//! real directory (not a junction or link), owned by SYSTEM or
-//! Administrators, that nobody else can write to. The directory is created
-//! that way in a single step. The file itself must be a plain file with such
-//! an owner. Anything else is refused and left exactly as it was found;
-//! settings are then empty, and a change is refused instead of being kept
-//! somewhere it would not survive a restart.
+//! trusted where only they can write. Every read and every write goes
+//! through [`gt_platform::secure_dir`]: the folder must pass the trust check
+//! each time (a real directory, not a junction or link, owned by SYSTEM or
+//! Administrators, that nobody else can write to), the file is opened
+//! through the file check with its size capped, and a change is written to a
+//! new protected file that is then moved over the old one. The folder is
+//! created protected in a single step. Anything that fails a check is
+//! refused and left exactly as it was found; settings are then empty, and a
+//! change is refused instead of being kept somewhere it would not survive a
+//! restart.
 //!
 //! A trusted file that cannot be used (not JSON, too large, or holding a
 //! rating the service would have refused) is treated as empty settings and
 //! renamed to `settings.json.corrupt`, so it is kept for inspection.
 
-use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use gt_core::MachineSettings;
-use gt_platform::secure_dir::{self, SecureDirError};
+use gt_platform::secure_dir::{self, Kind, SecureDirError};
+
+use crate::trusted::{self, EnsureFailure, Failure};
 
 pub use gt_platform::secure_dir::Trust;
 
@@ -33,7 +35,8 @@ pub use gt_platform::secure_dir::Trust;
 pub const SETTINGS_FILE: &str = "settings.json";
 /// The name an unusable settings file is moved to.
 pub const CORRUPT_FILE: &str = "settings.json.corrupt";
-/// The temporary file a save goes through.
+/// The temporary file a save goes through (the name
+/// [`secure_dir::write_file`] derives from [`SETTINGS_FILE`]).
 pub const TEMP_FILE: &str = "settings.json.tmp";
 /// A settings file larger than this is not read at all. The real file is a
 /// few dozen bytes.
@@ -42,18 +45,83 @@ pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 /// Why settings could not be loaded or saved.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsStoreError {
+    /// There is no place the settings may be stored: the data folder's path
+    /// could not be worked out, or the engine was started to read only.
+    #[error("there is no folder the settings may be stored in: {reason}")]
+    NoDirectory {
+        /// Why there is none, as a plain sentence fragment.
+        reason: String,
+    },
+    /// The folder or file could not be opened, read or written. With
+    /// `source` an access-denied failure, the process lacks administrator
+    /// rights.
     #[error("{path}: {source}")]
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        /// The folder or file the failure is about.
+        path: PathBuf,
+        /// What `secure_dir` reported.
+        source: SecureDirError,
+    },
+    /// A trusted file that does not hold usable settings.
     #[error("{path} is not a usable settings file ({reason}); it is treated as empty")]
-    Corrupt { path: PathBuf, reason: String },
+    Corrupt {
+        /// The settings file.
+        path: PathBuf,
+        /// What is wrong with its contents.
+        reason: String,
+    },
+    /// The folder is there and fails the trust check. Nothing in it was
+    /// read or written. Administrator rights do not cure this.
     #[error(
-        "{path} is not trusted and is not used: it {source}. An administrator has to remove or repair it"
+        "{path} is not trusted and is not used: it {source}. An administrator has to remove it, \
+         or run `gputuner service install`, which sets it aside"
     )]
-    Untrusted { path: PathBuf, source: SecureDirError },
+    Untrusted {
+        /// The folder.
+        path: PathBuf,
+        /// What the trust check found.
+        source: SecureDirError,
+    },
+    /// The folder passes the trust check and the settings file in it does
+    /// not. The file was not read and is not replaced.
+    #[error("{path} is not trusted and is not used: it {source}. An administrator has to remove it")]
+    UntrustedFile {
+        /// The file.
+        path: PathBuf,
+        /// What the file check found.
+        source: SecureDirError,
+    },
+    /// The folder is missing and could not be created protected.
     #[error("{path} could not be created as a protected directory: {source}")]
-    NotCreated { path: PathBuf, source: SecureDirError },
+    NotCreated {
+        /// The folder.
+        path: PathBuf,
+        /// What `secure_dir` reported.
+        source: SecureDirError,
+    },
+    /// The folder is one of the old app's, which this app never writes.
     #[error("{path} belongs to the previous app and is never written")]
-    LegacyDirectory { path: PathBuf },
+    LegacyDirectory {
+        /// The folder.
+        path: PathBuf,
+    },
+}
+
+impl SettingsStoreError {
+    /// Whether the failure is one that administrator rights cure: Windows
+    /// refused to create the protected folder, or denied access to the
+    /// folder or the file. False for everything else, in particular for a
+    /// folder or file that is not trusted, which no rights cure. The service
+    /// answers `service_not_elevated` for such a failure when its own token
+    /// has no administrator rights.
+    pub fn needs_administrator_rights(&self) -> bool {
+        match self {
+            Self::NotCreated { source, .. } | Self::Io { source, .. } => {
+                trusted::needs_rights(source)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The result of [`load`].
@@ -69,81 +137,63 @@ pub struct Loaded {
     pub failures: Vec<SettingsStoreError>,
 }
 
-fn io(path: &Path, source: std::io::Error) -> SettingsStoreError {
-    SettingsStoreError::Io { path: path.to_path_buf(), source }
-}
-
-fn untrusted(path: &Path, source: SecureDirError) -> SettingsStoreError {
-    SettingsStoreError::Untrusted { path: path.to_path_buf(), source }
-}
-
-/// True for a folder owned by the old app. Compared the way Windows compares
-/// file names, without regard to case.
-fn is_legacy_dir(dir: &Path) -> bool {
-    dir.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
-        gt_platform::dirs::LEGACY_DIR_NAMES.iter().any(|legacy| legacy.eq_ignore_ascii_case(name))
-    })
-}
-
-/// Whether something of the name `dir` exists, without following a link.
-fn exists(dir: &Path) -> Result<bool, SettingsStoreError> {
-    match fs::symlink_metadata(dir) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io(dir, e)),
+/// Turns a failed read or write of the settings file in `dir` into this
+/// store's error, naming the folder or the file as the case may be.
+fn failed(dir: &Path, trust: &Trust, error: SecureDirError) -> SettingsStoreError {
+    let file = trusted::file_in(dir, SETTINGS_FILE);
+    match trusted::classify(dir, trust, error) {
+        Failure::UntrustedDir(source) => {
+            SettingsStoreError::Untrusted { path: dir.to_path_buf(), source }
+        }
+        Failure::UntrustedFile(source) => SettingsStoreError::UntrustedFile { path: file, source },
+        Failure::Other(source) => SettingsStoreError::Io { path: file, source },
     }
 }
 
-/// Reads the settings file of a directory that has already passed the check.
-fn read_file(dir: &Path, trust: &Trust) -> Result<Option<MachineSettings>, SettingsStoreError> {
-    let path = dir.join(SETTINGS_FILE);
-    let (file, len) = match secure_dir::open_trusted_file(&path, trust) {
-        Ok(Ok(opened)) => opened,
-        Ok(Err(reason)) => return Err(untrusted(&path, reason)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(SettingsStoreError::Io { path, source }),
-    };
+/// Reads the settings file in `dir`. A missing directory or file is
+/// `Ok(None)`. A directory that fails the trust check is
+/// [`SettingsStoreError::Untrusted`], a file that fails the file check
+/// [`SettingsStoreError::UntrustedFile`]. A trusted file that is too large,
+/// does not parse, or parses to settings that fail validation is
+/// [`SettingsStoreError::Corrupt`]. Nothing is changed on disk.
+pub fn read(dir: &Path, trust: &Trust) -> Result<Option<MachineSettings>, SettingsStoreError> {
+    let path = trusted::file_in(dir, SETTINGS_FILE);
     let corrupt = |reason: String| SettingsStoreError::Corrupt { path: path.clone(), reason };
-    let too_large = || corrupt(format!("larger than {MAX_SETTINGS_BYTES} bytes"));
-    // Judged from the size Windows reports, before a byte is read.
-    if len > MAX_SETTINGS_BYTES {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    // The cap is enforced on the read as well, should the file grow.
-    file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes).map_err(|e| io(&path, e))?;
-    if bytes.len() as u64 > MAX_SETTINGS_BYTES {
-        return Err(too_large());
-    }
+    // The size is judged before a byte is read, and enforced on the read.
+    let bytes = match secure_dir::read_file(dir, SETTINGS_FILE, trust, MAX_SETTINGS_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(None),
+        Err(SecureDirError::TooLarge { .. }) => {
+            return Err(corrupt(format!("larger than {MAX_SETTINGS_BYTES} bytes")))
+        }
+        Err(error) => return Err(failed(dir, trust, error)),
+    };
     let settings: MachineSettings =
         serde_json::from_slice(&bytes).map_err(|e| corrupt(e.to_string()))?;
     settings.validate().map_err(|e| corrupt(e.to_string()))?;
     Ok(Some(settings))
 }
 
-/// Reads the settings file in `dir`. A missing directory or file is
-/// `Ok(None)`. A directory or file that fails the trust check is
-/// [`SettingsStoreError::Untrusted`]. A trusted file that is too large, does
-/// not parse, or parses to settings that fail validation is
-/// [`SettingsStoreError::Corrupt`]. Nothing is changed on disk.
-pub fn read(dir: &Path, trust: &Trust) -> Result<Option<MachineSettings>, SettingsStoreError> {
-    if !exists(dir)? {
-        return Ok(None);
-    }
-    secure_dir::check_dir(dir, trust).map_err(|reason| untrusted(dir, reason))?;
-    read_file(dir, trust)
-}
-
-/// Moves the settings file in `dir` to [`CORRUPT_FILE`], replacing an older
-/// one of that name, and returns where it went. Only called for a directory
-/// that has passed the trust check.
-fn set_aside(dir: &Path) -> Result<PathBuf, SettingsStoreError> {
-    if is_legacy_dir(dir) {
+/// Moves the settings file in `dir` to [`CORRUPT_FILE`] and returns where it
+/// went. The folder is checked first; the rename acts on the entry itself
+/// and never follows a link. An older file of that name is removed (the
+/// name only) to make room, so the newest unusable file is the one kept.
+fn set_aside(dir: &Path, trust: &Trust) -> Result<PathBuf, SettingsStoreError> {
+    if trusted::is_legacy_dir(dir) {
         return Err(SettingsStoreError::LegacyDirectory { path: dir.to_path_buf() });
     }
-    let from = dir.join(SETTINGS_FILE);
-    let to = dir.join(CORRUPT_FILE);
-    fs::rename(&from, &to).map_err(|e| io(&from, e))?;
+    secure_dir::check_dir(dir, trust).map_err(|error| failed(dir, trust, error))?;
+    let from = trusted::file_in(dir, SETTINGS_FILE);
+    let to = trusted::file_in(dir, CORRUPT_FILE);
+    let io = |path: &Path, source| SettingsStoreError::Io { path: path.to_path_buf(), source };
+    match secure_dir::rename_entry_aside(&from, CORRUPT_FILE) {
+        Ok(()) => return Ok(to),
+        Err(SecureDirError::AlreadyExists) => {}
+        Err(error) => return Err(io(&from, error)),
+    }
+    std::fs::remove_file(&to)
+        .map_err(|source| io(&to, SecureDirError::Io { action: "replaced", source }))?;
+    secure_dir::rename_entry_aside(&from, CORRUPT_FILE).map_err(|error| io(&from, error))?;
     Ok(to)
 }
 
@@ -157,12 +207,12 @@ pub fn load(dir: &Path, trust: &Trust) -> Loaded {
     match read(dir, trust) {
         Ok(Some(settings)) => {
             loaded.settings = settings;
-            loaded.read_from = Some(dir.join(SETTINGS_FILE));
+            loaded.read_from = Some(trusted::file_in(dir, SETTINGS_FILE));
         }
         Ok(None) => {}
         Err(error @ SettingsStoreError::Corrupt { .. }) => {
             loaded.failures.push(error);
-            match set_aside(dir) {
+            match set_aside(dir, trust) {
                 Ok(path) => loaded.set_aside = Some(path),
                 Err(error) => loaded.failures.push(error),
             }
@@ -172,64 +222,42 @@ pub fn load(dir: &Path, trust: &Trust) -> Loaded {
     loaded
 }
 
-/// Creates the temporary file, never opening one that is already there. A
-/// leftover from an interrupted save is removed (the name only: a link is
-/// not followed) and the creation tried once more.
-fn create_temp(temp: &Path) -> std::io::Result<fs::File> {
-    let create = || fs::OpenOptions::new().write(true).create_new(true).open(temp);
-    match create() {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            fs::remove_file(temp)?;
-            create()
-        }
-        other => other,
-    }
-}
-
-/// Writes `settings` into `dir` through a temporary file that is renamed
-/// over the real one, so a failed or interrupted write cannot damage a file
-/// that is already there. The directory is created protected when missing
-/// and must pass the trust check either way. An unusable file found in the
-/// way is moved aside first, never overwritten; an untrusted one stops the
-/// save. Returns the file that now holds the settings.
+/// Writes `settings` into `dir`. The directory is created protected when
+/// missing and must pass the trust check either way. The settings go into a
+/// new protected temporary file that is flushed and moved over the real
+/// one ([`secure_dir::write_file`]), so a failed or interrupted write cannot
+/// damage a file that is already there. An unusable file found in the way is
+/// moved aside first, never overwritten; an untrusted one stops the save.
+/// Returns the file that now holds the settings.
 pub fn save(
     dir: &Path,
     trust: &Trust,
     settings: &MachineSettings,
 ) -> Result<PathBuf, SettingsStoreError> {
-    if is_legacy_dir(dir) {
+    if trusted::is_legacy_dir(dir) {
         return Err(SettingsStoreError::LegacyDirectory { path: dir.to_path_buf() });
     }
-    let path = dir.join(SETTINGS_FILE);
-    let temp = dir.join(TEMP_FILE);
-    if !exists(dir)? {
-        secure_dir::create_protected_dir(dir, trust).map_err(|source| {
+    let path = trusted::file_in(dir, SETTINGS_FILE);
+    trusted::ensure_data_dir(dir, trust).map_err(|failure| match failure {
+        EnsureFailure::Untrusted(source) => {
+            SettingsStoreError::Untrusted { path: dir.to_path_buf(), source }
+        }
+        EnsureFailure::NotCreated(source) => {
             SettingsStoreError::NotCreated { path: dir.to_path_buf(), source }
-        })?;
-    }
-    secure_dir::check_dir(dir, trust).map_err(|reason| untrusted(dir, reason))?;
-    match read_file(dir, trust) {
+        }
+    })?;
+    match read(dir, trust) {
         Ok(_) => {}
         Err(SettingsStoreError::Corrupt { .. }) => {
-            set_aside(dir)?;
+            set_aside(dir, trust)?;
         }
         Err(error) => return Err(error),
     }
     let json = serde_json::to_vec_pretty(settings)
         .map_err(|e| SettingsStoreError::Corrupt { path: path.clone(), reason: e.to_string() })?;
-    let write = || -> std::io::Result<()> {
-        let mut file = create_temp(&temp)?;
-        file.write_all(&json)?;
-        file.sync_all()
-    };
-    let moved = write().map_err(|e| io(&temp, e)).and_then(|()| {
-        // On Windows `rename` replaces an existing destination file.
-        fs::rename(&temp, &path).map_err(|e| io(&path, e))
-    });
-    if moved.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    moved.map(|()| path)
+    secure_dir::write_file(dir, SETTINGS_FILE, trust, Kind::Data, &json)
+        .map_err(|error| failed(dir, trust, error))?;
+    Ok(path)
 }
 
 #[cfg(test)]

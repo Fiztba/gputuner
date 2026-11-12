@@ -1,0 +1,280 @@
+//! Helpers shared by the unit tests: engines that touch no hardware, a fake
+//! backend (which can be made to hang), private pipe names and temporary
+//! folders.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gt_core::identity::DriverInfo;
+use gt_core::{
+    BackendDescription, CapabilitySet, ExternalModification, GpuBackend, GpuError, GpuId,
+    GpuIdentity, GpuLimits, GpuVendor, Partial, PowerPolicyEntry, SystemSample, TelemetrySample,
+    VfCurve,
+};
+use gt_engine::discovery::{DiscoveredGpu, Discovery, Guarded};
+use gt_engine::settings_store::Trust;
+use gt_engine::{Engine, SamplerConfig, SystemSource};
+
+/// A laptop on mains power whose battery is discharging anyway.
+pub struct OnAcDischarging;
+
+impl SystemSource for OnAcDischarging {
+    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String> {
+        Ok(SystemSample {
+            on_ac: Some(true),
+            battery_present: Some(true),
+            charging: Some(false),
+            discharging: Some(true),
+            battery_rate_mw: Some(-18_250),
+            battery_percent: Some(74),
+            ..SystemSample::empty(timestamp_ms)
+        })
+    }
+}
+
+/// A machine whose power state cannot be read without a panic, until it is
+/// told to behave. While it panics, every sampling pass does.
+pub struct PanickingSystem {
+    message: String,
+    panicking: AtomicBool,
+}
+
+impl PanickingSystem {
+    /// A source that panics with `message` on every read.
+    pub fn new(message: &str) -> Self {
+        Self { message: message.to_string(), panicking: AtomicBool::new(true) }
+    }
+
+    /// Makes later reads answer instead of panicking.
+    pub fn recover(&self) {
+        self.panicking.store(false, Ordering::SeqCst);
+    }
+}
+
+impl SystemSource for PanickingSystem {
+    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String> {
+        if self.panicking.load(Ordering::SeqCst) {
+            panic!("{}", self.message);
+        }
+        OnAcDischarging.read(timestamp_ms)
+    }
+}
+
+/// Where a test holds up a thread, as a driver call that does not return
+/// would, until it lets it go again.
+#[derive(Clone, Default)]
+pub struct Gate {
+    open: Arc<AtomicBool>,
+    reached: Arc<AtomicBool>,
+}
+
+impl Gate {
+    /// A closed gate.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Waits here until the gate is opened.
+    pub fn wait(&self) {
+        self.reached.store(true, Ordering::SeqCst);
+        while !self.open.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Whether a thread has got as far as the gate.
+    pub fn reached(&self) -> bool {
+        self.reached.load(Ordering::SeqCst)
+    }
+
+    /// Lets every thread that waits at the gate, or comes to it later, go
+    /// on. A test that closed a gate opens it before it ends, so that it
+    /// leaves no thread behind.
+    pub fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A backend that reads nothing from any hardware and reports nothing. It
+/// can be made to hang the way a vendor library does: in every sample, or
+/// when it is closed.
+#[derive(Default)]
+pub struct Fake {
+    /// Where samples wait, if anywhere.
+    pub held_at: Option<Gate>,
+    /// Where closing the backend (dropping it) waits, if anywhere.
+    pub closes_at: Option<Gate>,
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.closes_at {
+            gate.wait();
+        }
+    }
+}
+
+impl GpuBackend for Fake {
+    fn describe(&self) -> BackendDescription {
+        BackendDescription {
+            name: "fake".into(),
+            vendor: GpuVendor::Other,
+            library_version: None,
+            unavailable: None,
+        }
+    }
+    fn capabilities(&self, _: &GpuId) -> Partial<CapabilitySet> {
+        Partial::complete(CapabilitySet::new())
+    }
+    fn sample(&self, _: &GpuId, timestamp_ms: u64) -> Partial<TelemetrySample> {
+        if let Some(gate) = &self.held_at {
+            gate.wait();
+        }
+        Partial::complete(TelemetrySample::empty(timestamp_ms))
+    }
+    fn read_limits(&self, _: &GpuId) -> Partial<GpuLimits> {
+        Partial::complete(GpuLimits::default())
+    }
+    fn read_curve(&self, _: &GpuId) -> Partial<Option<VfCurve>> {
+        Partial::complete(None)
+    }
+    fn read_power_policies(&self, _: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
+        Partial::complete(Vec::new())
+    }
+    fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {
+        Partial::complete(Vec::new())
+    }
+}
+
+/// A GPU on the [`Fake`] backend. With `fell_back` it stands for a GPU that
+/// runs on the generic backend because its vendor backend did not start.
+pub fn fake_gpu(id: &str, fell_back: bool) -> DiscoveredGpu {
+    gpu_on(id, fell_back, Fake::default())
+}
+
+/// As [`fake_gpu`], but every sample of this GPU waits at `gate`, so the
+/// sampler of an engine that holds it completes no pass until the gate is
+/// opened.
+pub fn stuck_gpu(id: &str, fell_back: bool, gate: &Gate) -> DiscoveredGpu {
+    gpu_on(id, fell_back, Fake { held_at: Some(gate.clone()), closes_at: None })
+}
+
+/// As [`fake_gpu`], but closing this GPU's backend waits at `gate`: a
+/// vendor library that hangs when it is shut down.
+pub fn closing_gpu(id: &str, gate: &Gate) -> DiscoveredGpu {
+    gpu_on(id, false, Fake { held_at: None, closes_at: Some(gate.clone()) })
+}
+
+fn gpu_on(id: &str, fell_back: bool, backend: Fake) -> DiscoveredGpu {
+    let identity = GpuIdentity {
+        id: GpuId::new(id),
+        vendor: GpuVendor::Other,
+        name: Some(id.to_string()),
+        pci: None,
+        bus: None,
+        vbios_version: Some("1.0".into()),
+        driver: DriverInfo { version: Some("1.0".into()), branch: None, date: None },
+        memory_total_bytes: None,
+        is_mobile: None,
+    };
+    let fallback_reason =
+        fell_back.then(|| GpuError::LibraryUnavailable { library: "fake.dll".into() });
+    DiscoveredGpu {
+        identity,
+        backend: Guarded::new(Box::new(backend)),
+        fallback_reason,
+        identity_errors: Vec::new(),
+    }
+}
+
+/// An engine over `gpus` that samples [`OnAcDischarging`] every 250 ms.
+/// No backend of the machine is opened, no baseline is built and nothing is
+/// stored; settings stay in memory.
+pub fn engine_with_gpus(gpus: Vec<DiscoveredGpu>) -> Engine {
+    engine_with_system(gpus, Arc::new(OnAcDischarging))
+}
+
+/// As [`engine_with_gpus`], with the system samples read from
+/// `system_source`.
+pub fn engine_with_system(
+    gpus: Vec<DiscoveredGpu>,
+    system_source: Arc<dyn SystemSource>,
+) -> Engine {
+    let cpu = gt_core::CpuInfo {
+        vendor: None,
+        name: None,
+        physical_cores: None,
+        logical_processors: None,
+    };
+    let system = gt_core::SystemInfo {
+        machine: gt_core::MachineInfo::default(),
+        cpu,
+        power_source: gt_core::PowerSource::Unknown,
+        gpus: gpus.iter().map(|gpu| gpu.identity.clone()).collect(),
+    };
+    let discovery = Discovery { system, gpus, errors: Vec::new() };
+    let config = SamplerConfig::new(250);
+    Engine::from_parts_with_system(discovery, Vec::new(), config, system_source).unwrap()
+}
+
+/// An engine with no GPUs. Its discovery counts as degraded: no GPU was
+/// found.
+pub fn engine_without_gpus() -> Engine {
+    engine_with_gpus(Vec::new())
+}
+
+/// An engine with no GPUs that keeps its settings in `dir`, judged by
+/// `trust`.
+pub fn engine_with_settings(dir: &Path, trust: &Trust) -> Engine {
+    let mut engine = engine_without_gpus();
+    engine.use_settings_dir(dir.to_path_buf(), trust.clone());
+    engine
+}
+
+/// The machine rule plus the account running the tests, which owns what it
+/// creates in the temporary folder.
+pub fn test_trust() -> Trust {
+    Trust::with_current_user().unwrap()
+}
+
+/// A folder name under the system temp directory that belongs to this test
+/// process; anything left there by an earlier run is removed. The folder
+/// itself is not created.
+pub fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gt-service-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A pipe name of this test process for one test; never the real one.
+pub fn test_pipe_name(tag: &str) -> String {
+    format!(r"\\.\pipe\GPUTuner2.Test.{}.{tag}", std::process::id())
+}
+
+/// Connects to the pipe `name` for reading and writing, waiting up to ten
+/// seconds for the server to have an instance free.
+pub fn open_client(name: &str) -> File {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        // Not found or busy until the server has its next instance up.
+        match std::fs::OpenOptions::new().read(true).write(true).open(name) {
+            Ok(file) => return file,
+            Err(error) if Instant::now() >= deadline => panic!("cannot connect: {error}"),
+            Err(_) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+/// Waits up to five seconds for `condition` to hold; panics with `what`
+/// when it does not.
+pub fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}

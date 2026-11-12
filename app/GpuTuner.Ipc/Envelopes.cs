@@ -56,8 +56,9 @@ public sealed class NotPermittedException : ServiceErrorException
 /// <summary>
 /// The service could not store machine settings because the service itself is not running with
 /// administrator rights (wire code <c>service_not_elevated</c>). Nothing the caller's own
-/// account does changes that: the service has to be the installed Windows service, or be
-/// started from an administrator terminal. The technical cause is in the service's log.
+/// account does changes that: the service has to be installed, with
+/// <c>gputuner service install</c> from an administrator terminal. The technical cause is in
+/// the service's log.
 /// </summary>
 public sealed class ServiceNotElevatedException : ServiceErrorException
 {

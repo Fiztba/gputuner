@@ -1,0 +1,195 @@
+//! `gputuner service status` as text for people.
+//!
+//! What the registration holds is text an administrator typed at some point
+//! (a path, an account, a description), and the pipe's server is another
+//! process's path. Both are made safe to print like the service log.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use gt_platform::{PIPE_NAME, SERVICE_LOG_NAME, SERVICE_NAME};
+use gt_svcctl::{FailureActions, Registration, Status, TYPE_OWN_PROCESS};
+
+use super::env::PipeState;
+use super::status::{Judged, PipeView, Server, ServiceView, StatusReport};
+use super::text::{self, printable, LogTail};
+
+fn judged_text(check: &Judged, missing: &str) -> String {
+    match check {
+        Judged::Passes => "passes the trust check".to_owned(),
+        Judged::Missing => missing.to_owned(),
+        Judged::Fails(reason) => format!("NOT TRUSTED: it {reason}"),
+        Judged::NeedsRights => "can be judged only with administrator rights".to_owned(),
+        Judged::NotChecked(reason) => format!("not checked ({reason})"),
+    }
+}
+
+fn path_text(path: &Result<PathBuf, String>) -> String {
+    match path {
+        Ok(path) => path.display().to_string(),
+        Err(reason) => format!("(cannot be located: {reason})"),
+    }
+}
+
+/// The failure actions in words.
+fn failure_actions_text(actions: &FailureActions) -> String {
+    if actions.actions.is_empty() {
+        return "none".to_owned();
+    }
+    let steps: Vec<String> = actions.actions.iter().map(ToString::to_string).collect();
+    let on_error = match actions.on_error_stop {
+        Some(true) => "also when the service stops itself with an error",
+        Some(false) => "not when the service stops itself with an error",
+        None => "whether also on an error stop is unknown",
+    };
+    format!(
+        "{}; the count starts again after {} s without a failure; {on_error}",
+        steps.join(", then "),
+        actions.reset_period_s
+    )
+}
+
+/// The lines about a registered service: its state, its start type, the
+/// registration, and every difference from what install writes.
+fn installed_text(
+    out: &mut String,
+    registration: &Registration,
+    status: &Status,
+    differences: &[String],
+) {
+    let name = printable(&registration.display_name);
+    let _ = writeln!(out, "Service {SERVICE_NAME}: installed (shown by Windows as \"{name}\")");
+    let _ = writeln!(out, "  state: {}", text::state_line(status));
+    let _ = writeln!(out, "  start type: {}", registration.start_type);
+    let _ = writeln!(out, "  program: {}", printable(&registration.binary_path));
+    let _ = writeln!(out, "  account: {}", printable(&registration.account));
+    let kind = if registration.service_type == TYPE_OWN_PROCESS {
+        "own process".to_owned()
+    } else {
+        format!("{:#x}", registration.service_type)
+    };
+    let _ = writeln!(out, "  type: {kind}");
+    let actions = registration
+        .failure_actions
+        .as_ref()
+        .map_or_else(|| "could not be read".to_owned(), failure_actions_text);
+    let _ = writeln!(out, "  failure actions: {actions}");
+    if differences.is_empty() {
+        let _ = writeln!(out, "  registration: as install writes it");
+        return;
+    }
+    let _ = writeln!(out, "  registration: DIFFERS from what install writes:");
+    for difference in differences {
+        let _ = writeln!(out, "    - {}", printable(difference));
+    }
+    let _ =
+        writeln!(out, "    'gputuner service install' from an administrator terminal rewrites it.");
+}
+
+/// The lines about the pipe: who serves it and who owns it.
+fn pipe_text(out: &mut String, pipe: &PipeView) {
+    let peer = match &pipe.state {
+        PipeState::Free => {
+            let _ = writeln!(out, "Pipe {PIPE_NAME}: nothing serves it");
+            return;
+        }
+        PipeState::InUse(reason) => {
+            let _ = writeln!(
+                out,
+                "Pipe {PIPE_NAME}: in use; who serves it could not be read ({reason})"
+            );
+            return;
+        }
+        PipeState::Served(peer) => peer,
+    };
+    let server = pipe.server.as_deref().unwrap_or("an unknown process");
+    let _ = writeln!(out, "Pipe {PIPE_NAME}: served by {server}");
+    let note = match (pipe.owner_trusted, pipe.owner_is_caller) {
+        (Some(false), _) => {
+            " - NOT SYSTEM, Administrators or your own account: the clients refuse this pipe"
+        }
+        (_, Some(true)) => " (your own account)",
+        _ => "",
+    };
+    let _ = writeln!(out, "  owner: {}{note}", text::account(&peer.owner_sid));
+    let relation = match pipe.served_by.unwrap_or(Server::Unknown) {
+        Server::Service => "that process is the installed service",
+        Server::NotTheService => "that process is NOT the installed service's process",
+        Server::ServiceStopped => {
+            "the installed service is not running: another program serves the pipe"
+        }
+        Server::NoService => {
+            "no service is installed: another program serves the pipe (a 'gputuner-service \
+             --console', for example)"
+        }
+        Server::Unknown => "whether that process is the installed service could not be found out",
+    };
+    let _ = writeln!(out, "  {relation}");
+}
+
+/// The report as text for people.
+pub fn to_text(report: &StatusReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "GPUTuner service status");
+    match &report.service {
+        ServiceView::NotInstalled => {
+            let _ = writeln!(out, "Service {SERVICE_NAME}: not installed");
+            let _ = writeln!(
+                out,
+                "  To install it, run 'gputuner service install' from an administrator terminal."
+            );
+        }
+        ServiceView::Unknown(reason) => {
+            let _ = writeln!(out, "Service {SERVICE_NAME}: could not be read ({reason})");
+        }
+        ServiceView::Installed { registration, status, differences } => {
+            installed_text(&mut out, registration, status, differences);
+        }
+    }
+    pipe_text(&mut out, &report.pipe);
+    let folder = &report.program_folder;
+    let _ = writeln!(
+        out,
+        "Program folder {}: {}",
+        path_text(&folder.path),
+        judged_text(&folder.check, "does not exist")
+    );
+    for program in &report.programs {
+        let check = match &program.check {
+            Judged::Passes => "passes the file check".to_owned(),
+            other => judged_text(other, "not there"),
+        };
+        let _ = writeln!(out, "  {}: {check}", program.name);
+    }
+    let folder = &report.data_folder;
+    let _ = writeln!(
+        out,
+        "Data folder {}: {}",
+        path_text(&folder.path),
+        judged_text(&folder.check, "does not exist")
+    );
+    match &report.log {
+        LogTail::Lines(lines) if lines.is_empty() => {
+            let _ = writeln!(out, "Service log ({SERVICE_LOG_NAME}): empty");
+        }
+        LogTail::Lines(lines) => {
+            let _ = writeln!(out, "Service log ({SERVICE_LOG_NAME}), its end:");
+            for line in lines {
+                let _ = writeln!(out, "  {line}");
+            }
+        }
+        LogTail::Missing => {
+            let _ = writeln!(out, "Service log ({SERVICE_LOG_NAME}): none yet");
+        }
+        LogTail::NeedsRights => {
+            let _ = writeln!(
+                out,
+                "Service log ({SERVICE_LOG_NAME}): can be read only with administrator rights"
+            );
+        }
+        LogTail::Refused(reason) => {
+            let _ = writeln!(out, "Service log ({SERVICE_LOG_NAME}): not read: {reason}");
+        }
+    }
+    out
+}

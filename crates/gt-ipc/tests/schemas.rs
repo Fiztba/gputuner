@@ -99,11 +99,18 @@ fn every_schema_file_round_trips_through_its_type() {
     assert!(!response.is_ok());
     seen.insert(name.to_owned());
 
-    let name = "error.service_not_elevated.response.json";
-    let response: Response = round_trip(name, &load(name));
-    let error = response.outcome.expect_err("the example is a refusal");
-    assert_eq!(error.code, ErrorCode::ServiceNotElevated);
-    seen.insert(name.to_owned());
+    // One example per error code that has a meaning of its own on the wire.
+    for (name, code) in [
+        ("error.service_not_elevated.response.json", ErrorCode::ServiceNotElevated),
+        ("error.starting.response.json", ErrorCode::Starting),
+        ("error.busy.response.json", ErrorCode::Busy),
+    ] {
+        let response: Response = round_trip(name, &load(name));
+        let error = response.outcome.expect_err("the example is a refusal");
+        assert_eq!(error.code, code, "{name}");
+        assert!(!error.message.is_empty(), "{name}");
+        seen.insert(name.to_owned());
+    }
 
     let name = "telemetry.event.json";
     let event: Event = round_trip(name, &load(name));

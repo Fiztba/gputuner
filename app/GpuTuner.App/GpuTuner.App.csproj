@@ -17,4 +17,8 @@
     <ProjectReference Include="..\GpuTuner.Ipc\GpuTuner.Ipc.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="GpuTuner.App.Tests" />
+  </ItemGroup>
+
 </Project>

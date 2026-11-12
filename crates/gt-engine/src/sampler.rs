@@ -8,13 +8,27 @@
 //! Each pass also takes one system sample (mains and battery) into its own
 //! ring buffer of the same length, and publishes it after the pass's GPU
 //! samples.
+//!
+//! Timestamps are the machine's clock in milliseconds since the Unix epoch,
+//! and they never go backwards: when the clock is set back, a sample is
+//! stamped one millisecond after the one before it ([`Stamper`]).
+//!
+//! A pass that panics is caught and the next one is tried at its usual time.
+//! The sampler keeps count of such passes and of when a pass last completed,
+//! so that whoever runs it can log the first and notice a sampler that has
+//! stopped making progress ([`Sampler::last_pass_age`]).
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gt_core::{GpuBackend, GpuId, RingBuffer, SystemSample, TelemetrySample};
+
+use crate::awake::AwakeInstant;
+use crate::discovery::panic_message;
 
 /// Default time between samples.
 pub const DEFAULT_INTERVAL_MS: u64 = 1_000;
@@ -27,6 +41,9 @@ pub const HISTORY_WINDOW_MS: u64 = 30 * 60 * 1_000;
 
 /// Samples queued for one subscriber before new ones are dropped for it.
 pub const SUBSCRIBER_QUEUE: usize = 64;
+
+/// Name of the sampling thread, as a panic hook sees it.
+pub const SAMPLER_THREAD_NAME: &str = "gt-sampler";
 
 /// Sampler settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +78,9 @@ impl Default for SamplerConfig {
 /// A GPU the sampler reads.
 #[derive(Clone)]
 pub struct GpuSource {
+    /// The id samples are stored and published under.
     pub id: GpuId,
+    /// The backend that reads it.
     pub backend: Arc<dyn GpuBackend>,
 }
 
@@ -92,11 +111,58 @@ impl SystemSource for PlatformSystemSource {
 pub enum SampleEvent {
     /// One GPU's sample.
     Gpu {
+        /// The GPU it was read from.
         gpu: GpuId,
+        /// The sample.
         sample: TelemetrySample,
     },
     /// The machine's sample for the same pass, sent after the GPU samples.
-    System { sample: SystemSample },
+    System {
+        /// The sample.
+        sample: SystemSample,
+    },
+}
+
+/// Hands out sample timestamps that never go backwards. Pure.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stamper {
+    /// The stamp handed out last; zero before the first.
+    last: u64,
+}
+
+impl Stamper {
+    /// The stamp for a sample taken when the clock reads `now_ms`: that
+    /// reading, or one millisecond after the previous stamp when the clock
+    /// has not moved past it (it was set back, or two samples fell into the
+    /// same millisecond). Every stamp is greater than the one before.
+    pub fn next(&mut self, now_ms: u64) -> u64 {
+        let stamp = now_ms.max(self.last.saturating_add(1));
+        self.last = stamp;
+        stamp
+    }
+}
+
+/// Passes that ended in a panic, as the sampler counts them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassPanics {
+    /// How many passes in a row have panicked up to now. Zero after a pass
+    /// that completed, so a change from zero marks the start of a streak.
+    pub consecutive: u32,
+    /// How many passes have panicked since the sampler started.
+    pub total: u64,
+    /// The panic message of the newest one, if any pass ever panicked.
+    pub newest: Option<String>,
+}
+
+/// What the sampling thread has got done, for whoever supervises it.
+struct Progress {
+    /// When the sampler started, on the clock that stops during sleep.
+    started: AwakeInstant,
+    /// When a pass last ran to its end.
+    last_completed: Option<AwakeInstant>,
+    panics: PassPanics,
+    /// Set once the sampler was told to stop: no further pass is expected.
+    stopping: bool,
 }
 
 struct Slot {
@@ -104,12 +170,17 @@ struct Slot {
     history: Mutex<RingBuffer<TelemetrySample>>,
 }
 
+/// The clock samples are stamped from: milliseconds since the Unix epoch.
+type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
+
 struct Shared {
     slots: Vec<Slot>,
     system: Arc<dyn SystemSource>,
     /// `None` only if the history capacity could not be allocated as a ring.
     system_history: Option<Mutex<RingBuffer<SystemSample>>>,
     subscribers: Mutex<Vec<SyncSender<SampleEvent>>>,
+    clock: Clock,
+    progress: Mutex<Progress>,
     stop: Mutex<bool>,
     wake: Condvar,
 }
@@ -140,10 +211,11 @@ impl Shared {
     /// A pass that took longer than `interval` marks its own GPU samples
     /// late, and returns true. Samples are published once the whole pass is
     /// read. A system read that fails is stored as a sample with every
-    /// reading absent, so history shows the gap instead of hiding it.
-    fn pass(&self, interval: Duration) -> bool {
+    /// reading absent, so history shows the gap instead of hiding it. Every
+    /// sample is stamped by `stamper`, so stamps only ever grow.
+    fn pass(&self, interval: Duration, stamper: &mut Stamper) -> bool {
         let started = Instant::now();
-        let system_at_ms = unix_ms();
+        let system_at_ms = stamper.next((self.clock)());
         let system = self
             .system
             .read(system_at_ms)
@@ -156,7 +228,13 @@ impl Shared {
         let mut samples: Vec<TelemetrySample> = self
             .slots
             .iter()
-            .map(|slot| slot.source.backend.sample(&slot.source.id, unix_ms()).value)
+            .map(|slot| {
+                let at_ms = stamper.next((self.clock)());
+                let mut sample = slot.source.backend.sample(&slot.source.id, at_ms).value;
+                // Whatever the backend put there, the stamp is the pass's own.
+                sample.timestamp_ms = at_ms;
+                sample
+            })
             .collect();
         let late = started.elapsed() > interval;
         for (slot, mut sample) in self.slots.iter().zip(samples.drain(..)) {
@@ -169,6 +247,30 @@ impl Shared {
         }
         self.publish(&SampleEvent::System { sample: system });
         late
+    }
+
+    /// Runs one pass and records how it ended. A panic anywhere in the pass
+    /// (a system source, a backend that is not wrapped, the bookkeeping) is
+    /// caught here, so it costs that pass and not the sampler.
+    fn supervised_pass(&self, interval: Duration, stamper: &mut Stamper) {
+        // AssertUnwindSafe: what a panicking pass leaves behind is sound to
+        // go on with. The stamper holds one integer that is only ever
+        // raised; histories and the subscriber list are complete values
+        // behind mutexes whose poisoning `lock` deliberately ignores; a pass
+        // cut short has simply stored or published fewer samples.
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.pass(interval, stamper)));
+        let mut progress = lock(&self.progress);
+        match outcome {
+            Ok(_) => {
+                progress.last_completed = Some(AwakeInstant::now());
+                progress.panics.consecutive = 0;
+            }
+            Err(payload) => {
+                progress.panics.consecutive = progress.panics.consecutive.saturating_add(1);
+                progress.panics.total = progress.panics.total.saturating_add(1);
+                progress.panics.newest = Some(panic_message(&*payload));
+            }
+        }
     }
 
     /// Waits until `deadline`; returns true when asked to stop.
@@ -191,9 +293,10 @@ impl Shared {
     }
 
     fn run(&self, interval: Duration) {
+        let mut stamper = Stamper::default();
         let mut deadline = Instant::now();
         while !self.wait_until(deadline) {
-            self.pass(interval);
+            self.supervised_pass(interval, &mut stamper);
             deadline += interval;
             let now = Instant::now();
             // An overrun restarts the schedule one full interval from now
@@ -206,11 +309,15 @@ impl Shared {
     }
 }
 
-/// The running sampler. Dropping it stops the thread and waits for it.
+/// The running sampler. Dropping it stops the thread and waits for it,
+/// unless a bounded stop already gave up on the thread.
 pub struct Sampler {
     shared: Arc<Shared>,
     config: SamplerConfig,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    /// Set when [`Sampler::shutdown_within`] ran out of time: the thread is
+    /// stuck in a call and must never be waited for again without a limit.
+    abandoned: AtomicBool,
 }
 
 impl Sampler {
@@ -220,6 +327,17 @@ impl Sampler {
         system: Arc<dyn SystemSource>,
         config: SamplerConfig,
     ) -> std::io::Result<Self> {
+        Self::start_with_clock(sources, system, config, Box::new(unix_ms))
+    }
+
+    /// As [`Sampler::start`], stamping samples from `clock` (milliseconds
+    /// since the Unix epoch). Tests use it to set the clock back.
+    pub(crate) fn start_with_clock(
+        sources: Vec<GpuSource>,
+        system: Arc<dyn SystemSource>,
+        config: SamplerConfig,
+        clock: Clock,
+    ) -> std::io::Result<Self> {
         let capacity = config.history_capacity();
         let slots = sources
             .into_iter()
@@ -228,20 +346,33 @@ impl Sampler {
                 Some(Slot { source, history })
             })
             .collect();
+        let progress = Progress {
+            started: AwakeInstant::now(),
+            last_completed: None,
+            panics: PassPanics::default(),
+            stopping: false,
+        };
         let shared = Arc::new(Shared {
             slots,
             system,
             system_history: RingBuffer::with_capacity(capacity).map(Mutex::new),
             subscribers: Mutex::new(Vec::new()),
+            clock,
+            progress: Mutex::new(progress),
             stop: Mutex::new(false),
             wake: Condvar::new(),
         });
         let worker = Arc::clone(&shared);
         let interval = Duration::from_millis(config.interval_ms());
         let thread = thread::Builder::new()
-            .name("gt-sampler".into())
+            .name(SAMPLER_THREAD_NAME.into())
             .spawn(move || worker.run(interval))?;
-        Ok(Self { shared, config, thread: Some(thread) })
+        Ok(Self {
+            shared,
+            config,
+            thread: Mutex::new(Some(thread)),
+            abandoned: AtomicBool::new(false),
+        })
     }
 
     /// The settings in use.
@@ -308,25 +439,88 @@ impl Sampler {
         rx
     }
 
-    /// Stops the thread and waits for it to finish. Safe to call twice.
-    pub fn shutdown(&mut self) {
+    /// How long ago a sampling pass last ran to its end, counting only the
+    /// time the machine was awake (a laptop that slept for hours has not
+    /// stalled). Before the first pass has completed, the time since the
+    /// sampler started, so that a first pass that never returns shows up as
+    /// well. A pass that panicked does not count as completed. `None` once
+    /// the sampler was told to stop: no pass is expected any more.
+    pub fn last_pass_age(&self) -> Option<Duration> {
+        let progress = lock(&self.shared.progress);
+        if progress.stopping {
+            return None;
+        }
+        Some(progress.last_completed.unwrap_or(progress.started).elapsed())
+    }
+
+    /// The passes that panicked: how many in a row up to now, how many in
+    /// all, and the message of the newest.
+    pub fn pass_panics(&self) -> PassPanics {
+        lock(&self.shared.progress).panics.clone()
+    }
+
+    fn request_stop(&self) {
+        lock(&self.shared.progress).stopping = true;
         *lock(&self.shared.stop) = true;
         self.shared.wake.notify_all();
-        if let Some(thread) = self.thread.take() {
+    }
+
+    /// Stops the thread and waits for it to finish, however long that
+    /// takes. Safe to call twice. Use [`Sampler::shutdown_within`] where a
+    /// backend call that never returns must not hold up the caller.
+    pub fn shutdown(&self) {
+        self.request_stop();
+        let thread = lock(&self.thread).take();
+        if let Some(thread) = thread {
             // A panic in the worker has nothing left to clean up here.
             let _ = thread.join();
         }
         lock(&self.shared.subscribers).clear();
     }
 
+    /// Tells the thread to stop and waits for it at most `limit`. Returns
+    /// true when it has finished. Returns false when it has not: the thread
+    /// is stuck inside a call that cannot be cancelled and is left behind
+    /// (it keeps its backends alive); dropping the sampler then no longer
+    /// waits for it, and the caller is expected to end the process.
+    /// Subscriptions are closed either way. Safe to call again.
+    pub fn shutdown_within(&self, limit: Duration) -> bool {
+        self.request_stop();
+        let deadline = Instant::now() + limit;
+        let finished = loop {
+            let done = lock(&self.thread).as_ref().is_none_or(JoinHandle::is_finished);
+            if done || Instant::now() >= deadline {
+                break done;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        if finished {
+            let thread = lock(&self.thread).take();
+            if let Some(thread) = thread {
+                // Finished already, so this returns at once.
+                let _ = thread.join();
+            }
+        } else {
+            self.abandoned.store(true, Ordering::SeqCst);
+        }
+        lock(&self.shared.subscribers).clear();
+        finished
+    }
+
     /// True while the background thread is running.
     pub fn is_running(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+        lock(&self.thread).as_ref().is_some_and(|t| !t.is_finished())
     }
 }
 
 impl Drop for Sampler {
     fn drop(&mut self) {
+        if self.abandoned.load(Ordering::SeqCst) {
+            // The thread did not stop when it was given a limit; waiting for
+            // it here could hang for ever. Dropping the handle detaches it.
+            self.request_stop();
+            return;
+        }
         self.shutdown();
     }
 }
@@ -340,227 +534,4 @@ impl SamplerConfig {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::{Fake, FakeSystem};
-    use gt_core::{BackendDescription, CapabilitySet, ExternalModification, GpuLimits, Partial};
-    use gt_core::{PowerPolicyEntry, VfCurve};
-
-    /// Delegates to `Fake` but takes `delay` to produce each sample.
-    struct Slow {
-        inner: Fake,
-        delay: Duration,
-    }
-
-    impl GpuBackend for Slow {
-        fn describe(&self) -> BackendDescription {
-            self.inner.describe()
-        }
-        fn capabilities(&self, gpu: &GpuId) -> Partial<CapabilitySet> {
-            self.inner.capabilities(gpu)
-        }
-        fn sample(&self, gpu: &GpuId, timestamp_ms: u64) -> Partial<TelemetrySample> {
-            thread::sleep(self.delay);
-            self.inner.sample(gpu, timestamp_ms)
-        }
-        fn read_limits(&self, gpu: &GpuId) -> Partial<GpuLimits> {
-            self.inner.read_limits(gpu)
-        }
-        fn read_curve(&self, gpu: &GpuId) -> Partial<Option<VfCurve>> {
-            self.inner.read_curve(gpu)
-        }
-        fn read_power_policies(&self, gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
-            self.inner.read_power_policies(gpu)
-        }
-        fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>> {
-            self.inner.detect_modifications(gpu)
-        }
-    }
-
-    fn source(id: &str, delay_ms: u64) -> GpuSource {
-        let backend = Slow { inner: Fake::default(), delay: Duration::from_millis(delay_ms) };
-        GpuSource { id: GpuId::new(id), backend: Arc::new(backend) }
-    }
-
-    fn start(sources: Vec<GpuSource>, config: SamplerConfig) -> Sampler {
-        Sampler::start(sources, Arc::new(FakeSystem::default()), config).unwrap()
-    }
-
-    fn recv(rx: &Receiver<SampleEvent>) -> SampleEvent {
-        rx.recv_timeout(Duration::from_secs(5)).expect("a sample within 5 s")
-    }
-
-    /// The next GPU sample, skipping system samples.
-    fn recv_gpu(rx: &Receiver<SampleEvent>) -> (GpuId, TelemetrySample) {
-        loop {
-            if let SampleEvent::Gpu { gpu, sample } = recv(rx) {
-                return (gpu, sample);
-            }
-        }
-    }
-
-    /// The next system sample, skipping GPU samples.
-    fn recv_system(rx: &Receiver<SampleEvent>) -> SystemSample {
-        loop {
-            if let SampleEvent::System { sample } = recv(rx) {
-                return sample;
-            }
-        }
-    }
-
-    #[test]
-    fn config_clamps_and_sizes_history_for_thirty_minutes() {
-        assert_eq!(SamplerConfig::default().interval_ms(), 1_000);
-        assert_eq!(SamplerConfig::default().history_capacity(), 1_800);
-        assert_eq!(SamplerConfig::new(1).interval_ms(), MIN_INTERVAL_MS);
-        assert_eq!(SamplerConfig::new(60_000).interval_ms(), MAX_INTERVAL_MS);
-        assert_eq!(SamplerConfig::new(250).history_capacity(), 7_200);
-        assert_eq!(SamplerConfig::new(5_000).history_capacity(), 360);
-    }
-
-    #[test]
-    fn samples_every_gpu_and_delivers_to_subscribers() {
-        let sampler = start(vec![source("a", 0), source("b", 0)], SamplerConfig::fast(10));
-        let rx = sampler.subscribe();
-        let events: Vec<(GpuId, TelemetrySample)> = (0..6).map(|_| recv_gpu(&rx)).collect();
-        for id in ["a", "b"] {
-            let gpu = GpuId::new(id);
-            assert!(events.iter().any(|e| e.0 == gpu), "no event for {id}");
-            assert!(sampler.latest(&gpu).is_some());
-        }
-        assert!(!events[0].1.late);
-        assert!(sampler.latest(&GpuId::new("missing")).is_none());
-        assert!(sampler.history(&GpuId::new("missing"), None, 10).is_empty());
-    }
-
-    #[test]
-    fn history_filters_by_time_and_keeps_the_newest() {
-        let sampler = start(vec![source("a", 0)], SamplerConfig::fast(5));
-        let rx = sampler.subscribe();
-        for _ in 0..5 {
-            recv_gpu(&rx);
-        }
-        let gpu = GpuId::new("a");
-        let all = sampler.history(&gpu, None, usize::MAX);
-        assert!(all.len() >= 5);
-        assert!(all.windows(2).all(|w| w[0].timestamp_ms <= w[1].timestamp_ms));
-        let newest = sampler.history(&gpu, None, 2);
-        assert_eq!(newest.len(), 2);
-        assert!(newest[0].timestamp_ms >= all[0].timestamp_ms);
-        let last = all[all.len() - 1].timestamp_ms;
-        assert!(sampler.history(&gpu, Some(last + 60_000), 10).is_empty());
-        assert!(sampler.history(&gpu, Some(0), 10).len() >= 5);
-    }
-
-    #[test]
-    fn an_overrun_marks_its_own_sample_late_and_waits_a_full_interval() {
-        let sampler = start(vec![source("a", 60)], SamplerConfig::fast(20));
-        let rx = sampler.subscribe();
-        let events: Vec<TelemetrySample> = (0..3).map(|_| recv_gpu(&rx).1).collect();
-        assert!(events.iter().all(|e| e.late));
-        // 60 ms to read plus the 20 ms interval: never back-to-back.
-        for pair in events.windows(2) {
-            let gap = pair[1].timestamp_ms - pair[0].timestamp_ms;
-            assert!(gap >= 75, "gap was {gap} ms");
-        }
-    }
-
-    #[test]
-    fn a_stalled_subscriber_holds_a_bounded_queue() {
-        let sampler = start(vec![source("a", 0)], SamplerConfig::fast(1));
-        let rx = sampler.subscribe();
-        let gpu = GpuId::new("a");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while sampler.history(&gpu, None, usize::MAX).len() < SUBSCRIBER_QUEUE + 20 {
-            assert!(Instant::now() < deadline, "sampler too slow");
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(rx.try_iter().count(), SUBSCRIBER_QUEUE);
-        // The subscriber is still registered and receives again once it reads.
-        recv(&rx);
-    }
-
-    #[test]
-    fn a_fast_backend_is_not_late() {
-        let sampler = start(vec![source("a", 0)], SamplerConfig::fast(200));
-        let rx = sampler.subscribe();
-        assert!(!recv_gpu(&rx).1.late);
-        assert!(!recv_gpu(&rx).1.late);
-    }
-
-    #[test]
-    fn shutdown_stops_the_thread_promptly_and_closes_subscriptions() {
-        let mut sampler = start(vec![source("a", 0)], SamplerConfig::fast(5_000));
-        let rx = sampler.subscribe();
-        // The first pass runs at once; the next is 5 s away.
-        let began = Instant::now();
-        while sampler.latest(&GpuId::new("a")).is_none() {
-            assert!(began.elapsed() < Duration::from_secs(5), "no first sample");
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(sampler.is_running());
-        let began = Instant::now();
-        sampler.shutdown();
-        sampler.shutdown();
-        assert!(began.elapsed() < Duration::from_secs(2));
-        assert!(!sampler.is_running());
-        // Anything already queued can still be read; then the channel ends.
-        let _ = rx.iter().count();
-        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
-    }
-
-    #[test]
-    fn a_dropped_subscriber_is_forgotten() {
-        let sampler = start(vec![source("a", 0)], SamplerConfig::fast(5));
-        drop(sampler.subscribe());
-        let rx = sampler.subscribe();
-        recv(&rx);
-        recv(&rx);
-        assert_eq!(lock(&sampler.shared.subscribers).len(), 1);
-    }
-
-    #[test]
-    fn one_system_sample_per_pass_follows_the_gpu_samples() {
-        let system = Arc::new(FakeSystem::on_ac_discharging());
-        let sampler =
-            Sampler::start(vec![source("a", 0), source("b", 0)], system, SamplerConfig::fast(10))
-                .unwrap();
-        let rx = sampler.subscribe();
-        // Start from a pass boundary, then read two whole passes.
-        recv_system(&rx);
-        for _ in 0..2 {
-            assert!(matches!(recv(&rx), SampleEvent::Gpu { gpu, .. } if gpu == GpuId::new("a")));
-            assert!(matches!(recv(&rx), SampleEvent::Gpu { gpu, .. } if gpu == GpuId::new("b")));
-            let SampleEvent::System { sample } = recv(&rx) else {
-                panic!("expected the system sample")
-            };
-            assert_eq!(sample.battery_rate_mw, Some(-18_250));
-            // Derived by the pass, not taken from the source.
-            assert_eq!(sample.battery_assist, Some(true));
-        }
-        let latest = sampler.latest_system().unwrap();
-        let all = sampler.system_history(None, usize::MAX);
-        assert!(all.len() >= 3);
-        assert!(all.windows(2).all(|w| w[0].timestamp_ms <= w[1].timestamp_ms));
-        assert!(latest.timestamp_ms >= all[0].timestamp_ms);
-        assert_eq!(sampler.system_history(None, 2).len(), 2);
-        assert!(sampler.system_history(Some(latest.timestamp_ms + 60_000), 10).is_empty());
-    }
-
-    #[test]
-    fn system_is_sampled_without_any_gpu_and_a_failed_read_is_all_null() {
-        let system = Arc::new(FakeSystem::failing("battery state unreadable"));
-        let sampler = Sampler::start(Vec::new(), system.clone(), SamplerConfig::fast(5)).unwrap();
-        let rx = sampler.subscribe();
-        let failed = recv_system(&rx);
-        assert_eq!(failed, SystemSample::empty(failed.timestamp_ms));
-        assert!(failed.timestamp_ms > 0);
-        // The source recovers: later samples carry readings again.
-        system.set(Ok(FakeSystem::on_ac_discharging().sample()));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while recv_system(&rx).on_ac.is_none() {
-            assert!(Instant::now() < deadline, "source never recovered");
-        }
-        assert!(sampler.system_history(None, usize::MAX).iter().any(|s| s.on_ac.is_none()));
-    }
-}
+mod tests;

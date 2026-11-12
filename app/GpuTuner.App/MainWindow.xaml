@@ -30,7 +30,7 @@
         </Border>
         <Grid x:Name="ContentArea">
             <!-- Service not running -->
-            <Border Visibility="{Binding IsNotConnected, Converter={StaticResource BoolToVisibility}}"
+            <Border Visibility="{Binding IsNotRunning, Converter={StaticResource BoolToVisibility}}"
                     Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CautionBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="28" MaxWidth="620"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -39,16 +39,23 @@
                                Foreground="{StaticResource CautionBrush}" />
                     <TextBlock Text="{Binding NotRunningReason}" Margin="0,10,0,0" TextWrapping="Wrap" />
                     <TextBlock Margin="0,14,0,6" TextWrapping="Wrap"
-                               Text="Start it from an administrator terminal with:" />
-                    <TextBox Text="{Binding StartCommandText, Mode=OneWay}" IsReadOnly="True"
+                               Text="{Binding InstallInstructionText}" />
+                    <TextBox Text="{Binding InstallCommandText, Mode=OneWay}" IsReadOnly="True"
                              FontFamily="Consolas" FontSize="15" Padding="10,8"
                              Background="{StaticResource RaisedBrush}"
                              Foreground="{StaticResource TextBrush}"
                              BorderBrush="{StaticResource BorderBrush}" />
+                    <TextBlock Text="{Binding DevelopmentNoteText}" Margin="0,8,0,0" TextWrapping="Wrap"
+                               Foreground="{StaticResource MutedTextBrush}" />
                     <TextBlock Text="{Binding RetryNote}" Margin="0,14,0,0" TextWrapping="Wrap"
                                Foreground="{StaticResource MutedTextBrush}" />
                 </StackPanel>
             </Border>
+            <!-- The service answers but is still starting, or has no free connection -->
+            <TextBlock Visibility="{Binding IsWaiting, Converter={StaticResource BoolToVisibility}}"
+                       Text="{Binding WaitingReason}" TextWrapping="Wrap" TextAlignment="Center"
+                       MaxWidth="620" Margin="28"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" />
             <!-- Connected but nothing to show -->
             <TextBlock Visibility="{Binding HasNoGpus, Converter={StaticResource BoolToVisibility}}"
                        Text="The service is running but reported no GPUs."

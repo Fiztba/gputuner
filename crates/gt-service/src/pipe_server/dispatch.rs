@@ -1,0 +1,243 @@
+//! What each method answers.
+//!
+//! `hello` needs no engine. Every other method is answered from the engine
+//! in the slot, and with `starting` while there is none yet. The engine is
+//! looked up for each request: after a better discovery replaced it, every
+//! session is told to leave, so no session keeps talking to a retired one.
+
+use gt_core::BatteryAssistStats;
+use gt_engine::{Engine, SetAdapterRatingError};
+use gt_ipc::methods as m;
+use gt_ipc::{ErrorCode, Method, MethodSpec};
+use serde_json::Value;
+
+use super::history::{fit_history, history_cap};
+use super::session::{Failure, Session};
+use super::STARTING_MESSAGE;
+use crate::access;
+use crate::log::Throttle;
+
+/// Decodes the params of method `S`; a missing `params` means no arguments.
+fn parse<S: MethodSpec>(params: Value) -> Result<S::Params, Failure> {
+    let params = if params.is_null() { Value::Object(Default::default()) } else { params };
+    serde_json::from_value(params).map_err(|e| (ErrorCode::InvalidParams, e.to_string()))
+}
+
+/// Encodes the result of method `S`.
+pub fn reply<S: MethodSpec>(result: S::Result) -> Result<Value, Failure> {
+    serde_json::to_value(result).map_err(|e| (ErrorCode::Internal, e.to_string()))
+}
+
+/// The answer while hardware discovery has not finished.
+fn starting() -> Failure {
+    (ErrorCode::Starting, STARTING_MESSAGE.to_owned())
+}
+
+fn known_gpu(engine: &Engine, gpu: &gt_core::GpuId) -> Result<(), Failure> {
+    match engine.system().gpu(gpu) {
+        Some(_) => Ok(()),
+        None => Err((ErrorCode::NotFound, format!("no GPU with id `{}`", gpu.as_str()))),
+    }
+}
+
+fn interval_ms(engine: &Engine) -> u32 {
+    u32::try_from(engine.sampler_config().interval_ms()).unwrap_or(u32::MAX)
+}
+
+fn hello(params: Value) -> Result<Value, Failure> {
+    let p = parse::<m::Hello>(params)?;
+    if p.protocol_version != gt_ipc::PROTOCOL_VERSION {
+        let message = format!(
+            "client speaks protocol {}, this service speaks {}",
+            p.protocol_version,
+            gt_ipc::PROTOCOL_VERSION
+        );
+        return Err((ErrorCode::UnsupportedProtocol, message));
+    }
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    reply::<m::Hello>(m::HelloResult {
+        protocol_version: gt_ipc::PROTOCOL_VERSION,
+        service_version: env!("CARGO_PKG_VERSION").to_owned(),
+        build: Some(build.to_owned()),
+    })
+}
+
+/// Turns the outcome of a change to the adapter rating into the answer.
+fn rating_answer(
+    outcome: Result<gt_core::MachineSettings, SetAdapterRatingError>,
+) -> Result<Value, Failure> {
+    match outcome {
+        Ok(settings) => reply::<m::SetAdapterRating>(m::SetAdapterRatingResult { settings }),
+        // Out of the accepted input range: nothing was changed.
+        Err(error @ SetAdapterRatingError::Refused(_)) => {
+            Err((ErrorCode::InvalidParams, error.to_string()))
+        }
+        // Not saved, so not taken into use either. The technical cause goes
+        // to the service log; a service that merely lacks administrator
+        // rights says that and nothing more.
+        Err(SetAdapterRatingError::NotSaved(cause)) => {
+            // A client that may configure can ask as often as it likes.
+            static NOT_SAVED: Throttle = Throttle::new();
+            let service = access::service_token_facts();
+            let blocked = access::save_blocked_by_rights(&cause, service.as_ref());
+            NOT_SAVED.line(|| match blocked {
+                Some(blocked) => format!(
+                    "set_adapter_rating: not saved: {cause}; the client was told: {blocked}"
+                ),
+                None => format!("set_adapter_rating: not saved: {cause}"),
+            });
+            match blocked {
+                Some(blocked) => Err((ErrorCode::ServiceNotElevated, blocked.to_string())),
+                None => {
+                    Err((ErrorCode::Internal, SetAdapterRatingError::NotSaved(cause).to_string()))
+                }
+            }
+        }
+    }
+}
+
+impl Session {
+    /// Answers one request whose method the client may call.
+    pub(super) fn dispatch(&mut self, method: Method, params: Value) -> Result<Value, Failure> {
+        match method {
+            // Never answers `starting`: it is how a client finds out that
+            // the service is there at all.
+            Method::Hello => hello(params),
+            // Reached only by a client found to hold `configure`. Writes the
+            // service's own settings file and nothing else, on the engine in
+            // use, while that engine cannot be replaced.
+            Method::SetAdapterRating => {
+                let slot = &self.ctx.slot;
+                if slot.get().is_none() {
+                    return Err(starting());
+                }
+                let p = parse::<m::SetAdapterRating>(params)?;
+                let outcome = slot.change_settings(|engine| engine.set_adapter_rating(p.rating_mw));
+                rating_answer(outcome.ok_or_else(starting)?)
+            }
+            _ => {
+                let engine = self.ctx.slot.get().ok_or_else(starting)?;
+                self.read(&engine, method, params)
+            }
+        }
+    }
+
+    /// Answers a method that only reads, from `engine`.
+    fn read(&mut self, engine: &Engine, method: Method, params: Value) -> Result<Value, Failure> {
+        match method {
+            Method::GetSystem => {
+                parse::<m::GetSystem>(params)?;
+                let system = engine.system();
+                // Backend names and capabilities come from the report, which
+                // asks each backend with read-only queries.
+                let report = engine.report(env!("CARGO_PKG_VERSION"));
+                let gpus = report
+                    .gpus
+                    .into_iter()
+                    .map(|g| m::SystemGpu {
+                        identity: g.identity,
+                        backend: g.backend,
+                        capabilities: g.capabilities,
+                    })
+                    .collect();
+                reply::<m::GetSystem>(m::GetSystemResult {
+                    machine: system.machine.clone(),
+                    cpu: system.cpu.clone(),
+                    // From the newest system sample: the value read at start
+                    // goes stale when the adapter is unplugged.
+                    power_source: engine.power_source_now(),
+                    gpus,
+                    system_capabilities: report.system_capabilities,
+                })
+            }
+            Method::GetBaseline => {
+                let p = parse::<m::GetBaseline>(params)?;
+                known_gpu(engine, &p.gpu)?;
+                let baseline = engine.baseline(&p.gpu);
+                reply::<m::GetBaseline>(m::GetBaselineResult { gpu: p.gpu, baseline })
+            }
+            Method::GetTelemetry => {
+                let p = parse::<m::GetTelemetry>(params)?;
+                let ids: Vec<gt_core::GpuId> = match p.gpu {
+                    Some(gpu) => {
+                        known_gpu(engine, &gpu)?;
+                        vec![gpu]
+                    }
+                    None => engine.system().gpus.iter().map(|g| g.id.clone()).collect(),
+                };
+                let gpus = ids
+                    .into_iter()
+                    .map(|gpu| m::GpuTelemetry { sample: engine.latest(&gpu), gpu })
+                    .collect();
+                // `null` before the first sampling pass, never a made-up sample.
+                let system = engine.latest_system();
+                reply::<m::GetTelemetry>(m::GetTelemetryResult { gpus, system })
+            }
+            Method::GetHistory => {
+                let p = parse::<m::GetHistory>(params)?;
+                known_gpu(engine, &p.gpu)?;
+                let max = history_cap(p.max_samples);
+                // Ask for one extra sample to learn whether more exist.
+                let mut samples = engine.history(&p.gpu, p.since_ms, max + 1);
+                let truncated = samples.len() > max;
+                if truncated {
+                    // Keep the newest `max`; samples arrive oldest first.
+                    samples.drain(..samples.len() - max);
+                }
+                reply::<m::GetHistory>(fit_history(m::GetHistoryResult {
+                    gpu: p.gpu,
+                    interval_ms: interval_ms(engine),
+                    samples,
+                    truncated,
+                }))
+            }
+            Method::Subscribe => {
+                let p = parse::<m::Subscribe>(params)?;
+                for gpu in p.gpus.iter().flatten() {
+                    known_gpu(engine, gpu)?;
+                }
+                self.start_stream(engine, p.gpus)?;
+                reply::<m::Subscribe>(m::SubscribeResult {
+                    event: gt_ipc::TELEMETRY_EVENT.to_owned(),
+                    interval_ms: interval_ms(engine),
+                })
+            }
+            Method::Unsubscribe => {
+                parse::<m::Unsubscribe>(params)?;
+                let was_subscribed = self.end_stream();
+                reply::<m::Unsubscribe>(m::UnsubscribeResult { was_subscribed })
+            }
+            Method::GetReport => {
+                parse::<m::GetReport>(params)?;
+                let report = engine.report(env!("CARGO_PKG_VERSION"));
+                reply::<m::GetReport>(m::GetReportResult { report })
+            }
+            Method::GetSystemHistory => {
+                let p = parse::<m::GetSystemHistory>(params)?;
+                let max = history_cap(p.max_samples);
+                // Ask for one extra sample to learn whether more exist.
+                let mut samples = engine.system_history(p.since_ms, max + 1).samples;
+                let truncated = samples.len() > max;
+                if truncated {
+                    // Keep the newest `max`; samples arrive oldest first.
+                    samples.drain(..samples.len() - max);
+                }
+                reply::<m::GetSystemHistory>(fit_history(m::GetSystemHistoryResult {
+                    interval_ms: interval_ms(engine),
+                    // Counted over exactly the samples that are returned.
+                    battery_assist: BatteryAssistStats::from_samples(&samples),
+                    samples,
+                    truncated,
+                }))
+            }
+            Method::GetSettings => {
+                parse::<m::GetSettings>(params)?;
+                reply::<m::GetSettings>(m::GetSettingsResult { settings: engine.settings() })
+            }
+            // Answered by `dispatch` before an engine is looked up.
+            Method::Hello | Method::SetAdapterRating => {
+                Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
+            }
+        }
+    }
+}

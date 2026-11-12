@@ -9,6 +9,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GpuTuner.Ipc.Tests", "GpuTu
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GpuTuner.App", "GpuTuner.App\GpuTuner.App.csproj", "{DCCEF744-48E0-4045-BF1F-FF155060DCAC}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GpuTuner.App.Tests", "GpuTuner.App.Tests\GpuTuner.App.Tests.csproj", "{54C06C3B-81B8-44C3-99E3-5A94AE49AD05}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -30,5 +32,9 @@ Global
 		{DCCEF744-48E0-4045-BF1F-FF155060DCAC}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{DCCEF744-48E0-4045-BF1F-FF155060DCAC}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{DCCEF744-48E0-4045-BF1F-FF155060DCAC}.Release|Any CPU.Build.0 = Release|Any CPU
+		{54C06C3B-81B8-44C3-99E3-5A94AE49AD05}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{54C06C3B-81B8-44C3-99E3-5A94AE49AD05}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{54C06C3B-81B8-44C3-99E3-5A94AE49AD05}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{54C06C3B-81B8-44C3-99E3-5A94AE49AD05}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

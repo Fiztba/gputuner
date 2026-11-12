@@ -1,8 +1,9 @@
-//! Judging a directory or file that is already on disk. Read-only.
+//! Judging a directory that is already on disk, and reading the owner and
+//! DACL that the judgement rests on. Read-only.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::mem::offset_of;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
@@ -15,25 +16,42 @@ use windows::Win32::Security::{
 };
 
 use super::{api_err, LocalMem, SecureDirError, Trust, WRITE_RIGHTS};
-use crate::token;
+use crate::file_info::{file_info, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
+use crate::token::{self, ADMINISTRATORS_GROUP_SID, LOCAL_SYSTEM_SID};
 
 // Values from the Microsoft Learn pages listed in the parent module.
-const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-const READ_CONTROL: u32 = 0x0002_0000;
-const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+pub(super) const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+pub(super) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+pub(super) const READ_CONTROL: u32 = 0x0002_0000;
+pub(super) const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+pub(super) const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 /// `AceType` of a plain allow entry.
 pub const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 /// `AceType` of a plain deny entry.
 pub const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+/// `AceFlags` bit of an entry that does not apply to the object it is on,
+/// only to what is created inside it.
+pub const INHERIT_ONLY_ACE: u8 = 0x08;
+
+/// String SID of the TrustedInstaller service account, which owns the
+/// Program Files folder.
+/// <https://learn.microsoft.com/en-us/windows/win32/secauthz/well-known-sids>
+pub const TRUSTED_INSTALLER_SID: &str =
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+/// The rights that let their holder delete or rename the entries of a
+/// folder, or take the folder over: `FILE_DELETE_CHILD`, `DELETE`,
+/// `WRITE_DAC`, `WRITE_OWNER` and `GENERIC_ALL`.
+pub const PARENT_FORBIDDEN_RIGHTS: u32 =
+    0x0040 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 | 0x1000_0000;
 
 /// One entry of a DACL, reduced to what the check looks at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessEntry {
     /// The entry's `AceType`.
     pub ace_type: u8,
+    /// The entry's `AceFlags` (inheritance; see [`INHERIT_ONLY_ACE`]).
+    pub flags: u8,
     /// The entry's access mask (zero for a kind that is not understood).
     pub mask: u32,
     /// String SID the entry applies to (empty for such a kind).
@@ -80,9 +98,40 @@ pub fn judge_dacl(security: &Security, trust: &Trust) -> Result<(), SecureDirErr
     Ok(())
 }
 
+/// Judges the folder that one of the app's folders sits in (`\ProgramData`,
+/// the Program Files folder). The owner must be SYSTEM, Administrators or
+/// TrustedInstaller, and no other account may hold any of
+/// [`PARENT_FORBIDDEN_RIGHTS`] through an entry that applies to the folder
+/// itself: with those it could rename the app's folder away and put its own
+/// in its place. Inherit-only entries are ignored, because they say nothing
+/// about the folder they are on; that every user may add entries is
+/// expected and is what the trust check on the app's own folder answers.
+/// Pure.
+pub fn judge_parent(security: &Security) -> Result<(), SecureDirError> {
+    let trusted =
+        |sid: &str| [LOCAL_SYSTEM_SID, ADMINISTRATORS_GROUP_SID, TRUSTED_INSTALLER_SID].contains(&sid);
+    if !trusted(&security.owner_sid) {
+        return Err(SecureDirError::ParentOwner { sid: security.owner_sid.clone() });
+    }
+    let entries = security.dacl.as_ref().ok_or(SecureDirError::NoDacl)?;
+    for entry in entries.iter().filter(|entry| entry.flags & INHERIT_ONLY_ACE == 0) {
+        match entry.ace_type {
+            ACCESS_DENIED_ACE_TYPE => {}
+            ACCESS_ALLOWED_ACE_TYPE => {
+                if entry.mask & PARENT_FORBIDDEN_RIGHTS != 0 && !trusted(&entry.sid) {
+                    let (sid, mask) = (entry.sid.clone(), entry.mask);
+                    return Err(SecureDirError::Removable { sid, mask });
+                }
+            }
+            ace_type => return Err(SecureDirError::UnknownAce { ace_type }),
+        }
+    }
+    Ok(())
+}
+
 /// Reads the owner and DACL of the file or directory behind `handle`, which
 /// must have been opened with `READ_CONTROL`.
-fn read_security(handle: HANDLE) -> Result<Security, SecureDirError> {
+pub(super) fn read_security(handle: HANDLE) -> Result<Security, SecureDirError> {
     const CALL: &str = "GetSecurityInfo";
     let mut owner = PSID::default();
     let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -130,7 +179,8 @@ fn read_security(handle: HANDLE) -> Result<Security, SecureDirError> {
         // address of one inside the ACL.
         let header = unsafe { ace.cast::<ACE_HEADER>().read_unaligned() };
         if !matches!(header.AceType, ACCESS_ALLOWED_ACE_TYPE | ACCESS_DENIED_ACE_TYPE) {
-            entries.push(AccessEntry { ace_type: header.AceType, mask: 0, sid: String::new() });
+            let (ace_type, flags) = (header.AceType, header.AceFlags);
+            entries.push(AccessEntry { ace_type, flags, mask: 0, sid: String::new() });
             continue;
         }
         if usize::from(header.AceSize) < sid_offset + 8 {
@@ -146,12 +196,12 @@ fn read_security(handle: HANDLE) -> Result<Security, SecureDirError> {
             let start = ace.cast::<u8>().add(sid_offset);
             token::sid_to_string(PSID(start.cast()), CALL)
         }?;
-        entries.push(AccessEntry { ace_type: header.AceType, mask, sid });
+        entries.push(AccessEntry { ace_type: header.AceType, flags: header.AceFlags, mask, sid });
     }
     Ok(Security { owner_sid, dacl: Some(entries) })
 }
 
-fn check_kind(attributes: u32, directory: bool) -> Result<(), SecureDirError> {
+pub(super) fn check_kind(attributes: u32, directory: bool) -> Result<(), SecureDirError> {
     let expected = if directory { "directory" } else { "file" };
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(SecureDirError::ReparsePoint { expected });
@@ -168,9 +218,10 @@ pub fn dir_security(path: &Path) -> Result<Security, SecureDirError> {
     let dir = OpenOptions::new()
         .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(path)
         .map_err(SecureDirError::Open)?;
-    let attributes = dir.metadata().map_err(SecureDirError::Open)?.file_attributes();
+    let attributes = file_info(&dir).map_err(SecureDirError::Open)?.attributes;
     check_kind(attributes, true)?;
     read_security(HANDLE(dir.as_raw_handle()))
 }
@@ -183,20 +234,9 @@ pub fn check_dir(path: &Path, trust: &Trust) -> Result<(), SecureDirError> {
     judge_dacl(&security, trust)
 }
 
-/// Opens the file at `path` for reading without following a link, confirms
-/// it is a plain file owned by an account in `trust`, and returns it with
-/// its size in bytes. The checks are made on the opened handle, so they
-/// describe the very file that is then read. The outer error is the open
-/// itself failing (for example the file not being there).
-pub fn open_trusted_file(
-    path: &Path,
-    trust: &Trust,
-) -> std::io::Result<Result<(File, u64), SecureDirError>> {
-    let file =
-        OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
-    let metadata = file.metadata()?;
-    let checked = check_kind(metadata.file_attributes(), false)
-        .and_then(|()| read_security(HANDLE(file.as_raw_handle())))
-        .and_then(|security| judge_owner(&security, trust));
-    Ok(checked.map(|()| (file, metadata.len())))
+/// Confirms that `path`, the folder one of the app's folders sits in, is a
+/// real directory (not a junction or link) that passes [`judge_parent`].
+/// Read-only.
+pub fn check_parent(path: &Path) -> Result<(), SecureDirError> {
+    judge_parent(&dir_security(path)?)
 }

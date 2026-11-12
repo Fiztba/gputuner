@@ -1,0 +1,227 @@
+//! The engine slot: where client sessions find the engine in use.
+//!
+//! The slot is empty until the first hardware discovery has finished; until
+//! then every method but `hello` answers `starting`. A later, better
+//! discovery replaces the engine in the slot.
+//!
+//! The machine settings live in the engine's memory and in `settings.json`.
+//! An engine reads the file once, when it starts. Changing the settings and
+//! replacing the engine therefore take the same lock, and an engine that
+//! replaces another reads the file again when the two disagree: without
+//! that, a rating stored through the old engine while the new one was
+//! starting would be missing from the new engine until the service restarts.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use gt_engine::settings_store::Trust;
+use gt_engine::Engine;
+
+/// Makes an engine read the stored machine settings again.
+pub type ReloadSettings = dyn Fn(&mut Engine) + Send + Sync;
+
+/// Holds the engine in use, if there is one yet.
+#[derive(Default)]
+pub struct EngineSlot {
+    current: Mutex<Option<Arc<Engine>>>,
+    /// Held while the settings are changed and while the engine is replaced.
+    settings_gate: Mutex<()>,
+    /// How a replacing engine reads the settings again; `None` when the
+    /// engines keep their settings in memory only.
+    reload: Option<Box<ReloadSettings>>,
+}
+
+/// Reads the machine settings again into an engine of the service. Such an
+/// engine keeps its settings in the folder it stores baselines in, the data
+/// folder, under the machine rule (see `Engine::start`); an engine without
+/// a folder keeps its settings in memory and is left alone.
+pub fn reload_machine_settings(engine: &mut Engine) {
+    if let Some(dir) = engine.store_dir().map(Path::to_path_buf) {
+        engine.use_settings_dir(dir, Trust::machine());
+    }
+}
+
+impl EngineSlot {
+    /// An empty slot for engines that keep their settings in memory (tests).
+    #[cfg(test)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An empty slot for engines that keep their settings in a file, which
+    /// `reload` reads again.
+    pub fn reloading(reload: Box<ReloadSettings>) -> Self {
+        let mut slot = Self::default();
+        slot.reload = Some(reload);
+        slot
+    }
+
+    /// The engine in use; `None` until the first discovery has finished and
+    /// after the service has begun to stop.
+    pub fn get(&self) -> Option<Arc<Engine>> {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Puts `engine` into the slot and returns it together with the engine
+    /// it replaced, which the caller shuts down. When the settings of the
+    /// two differ, the new engine first reads the stored settings again, so
+    /// that it holds what was stored last.
+    pub fn install(&self, mut engine: Engine) -> (Arc<Engine>, Option<Arc<Engine>>) {
+        let _gate = self.settings_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = self.get();
+        if old.as_ref().is_some_and(|old| old.settings() != engine.settings()) {
+            if let Some(reload) = &self.reload {
+                reload(&mut engine);
+            }
+        }
+        let engine = Arc::new(engine);
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&engine));
+        (engine, old)
+    }
+
+    /// Empties the slot and returns the engine that was in it. Used once,
+    /// when the service stops.
+    pub fn take(&self) -> Option<Arc<Engine>> {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// Empties the slot without waiting for anything: the engine that was in
+    /// it is told to stop sampling, and whoever lets go of it last no longer
+    /// waits for its sampler either. For a run that ends without winding
+    /// down, where a sampler may be stuck in a call that never returns and
+    /// the process is about to be ended.
+    pub fn abandon(&self) {
+        if let Some(engine) = self.take() {
+            // With no time to do it in, a sampler that has not ended yet is
+            // marked as left behind, which is what makes dropping the engine
+            // return at once.
+            let _ = engine.shutdown_within(Duration::ZERO);
+        }
+    }
+
+    /// Runs `change` on the engine in use while no engine can be replaced,
+    /// so that a change to the settings is never made on an engine that is
+    /// just being retired. `None` when there is no engine yet.
+    pub fn change_settings<R>(&self, change: impl FnOnce(&Engine) -> R) -> Option<R> {
+        let _gate = self.settings_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        self.get().map(|engine| change(&engine))
+    }
+}
+
+impl Drop for EngineSlot {
+    /// A slot that goes away with an engine still in it belongs to a run
+    /// that did not wind down (the thread that ran the service panicked):
+    /// nothing may wait for that engine's sampler then. A run that winds
+    /// down has taken the engine out and stopped it within its limit.
+    fn drop(&mut self) {
+        self.abandon();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::testing;
+
+    #[test]
+    fn the_slot_is_empty_until_an_engine_is_installed_and_after_it_is_taken() {
+        let slot = EngineSlot::new();
+        assert!(slot.get().is_none());
+        assert!(slot.change_settings(|_| ()).is_none(), "nothing to change before discovery");
+        let (first, replaced) = slot.install(testing::engine_without_gpus());
+        assert!(replaced.is_none());
+        assert!(Arc::ptr_eq(&slot.get().unwrap(), &first));
+        let (second, replaced) = slot.install(testing::engine_without_gpus());
+        assert!(Arc::ptr_eq(&replaced.unwrap(), &first));
+        assert!(Arc::ptr_eq(&slot.get().unwrap(), &second));
+        assert!(Arc::ptr_eq(&slot.take().unwrap(), &second));
+        assert!(slot.get().is_none() && slot.take().is_none());
+        for engine in [first, second] {
+            assert!(engine.shutdown_within(Duration::from_secs(5)));
+        }
+    }
+
+    /// The race the settings lock closes: a client stores a rating through
+    /// the engine in use while a repeated discovery has already started the
+    /// engine that will replace it.
+    #[test]
+    fn a_rating_stored_while_the_next_engine_was_starting_survives_the_replacement() {
+        let dir = testing::temp_dir("slot-settings");
+        let trust = testing::test_trust();
+        let reload = {
+            let (dir, trust) = (dir.clone(), trust.clone());
+            Box::new(move |engine: &mut Engine| engine.use_settings_dir(dir.clone(), trust.clone()))
+        };
+        let slot = EngineSlot::reloading(reload);
+        let in_use = testing::engine_with_settings(&dir, &trust);
+        // Started before the rating was stored: it read "no rating".
+        let next = testing::engine_with_settings(&dir, &trust);
+        let (in_use, _) = slot.install(in_use);
+        let stored = slot.change_settings(|engine| engine.set_adapter_rating(Some(330_000)));
+        assert_eq!(stored.unwrap().unwrap().adapter_rating_mw, Some(330_000));
+        assert_eq!(next.settings().adapter_rating_mw, None);
+
+        let (next, replaced) = slot.install(next);
+        assert!(Arc::ptr_eq(&replaced.unwrap(), &in_use));
+        assert_eq!(next.settings().adapter_rating_mw, Some(330_000));
+        assert_eq!(slot.get().unwrap().settings().adapter_rating_mw, Some(330_000));
+        // A change after the replacement is made on the new engine.
+        let cleared = slot.change_settings(|engine| engine.set_adapter_rating(None));
+        assert_eq!(cleared.unwrap().unwrap().adapter_rating_mw, None);
+        assert_eq!(next.settings().adapter_rating_mw, None);
+
+        for engine in [in_use, next] {
+            assert!(engine.shutdown_within(Duration::from_secs(5)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run that ends without winding down must not wait for the sampler
+    /// of the engine in use: it may be inside a driver call that does not
+    /// return, and nothing else would end the process then.
+    #[test]
+    fn a_slot_that_is_abandoned_or_let_go_of_never_waits_for_a_stuck_sampler() {
+        let gate = testing::Gate::new();
+        let stuck = || testing::engine_with_gpus(vec![testing::stuck_gpu("g0", false, &gate)]);
+
+        // Abandoned: the slot is empty, and the engine is let go of at once.
+        let slot = EngineSlot::new();
+        let (engine, _) = slot.install(stuck());
+        testing::wait_for("the sampler to be inside a pass", || gate.reached());
+        let begun = Instant::now();
+        slot.abandon();
+        assert!(slot.get().is_none());
+        // This is the last reference: before the engine was abandoned,
+        // letting go of it would have waited for the sampler without end.
+        drop(engine);
+
+        // Let go of with an engine still inside, as when the thread that
+        // runs the service panics.
+        let slot = EngineSlot::new();
+        let (engine, _) = slot.install(stuck());
+        drop(engine);
+        drop(slot);
+        assert!(begun.elapsed() < Duration::from_secs(2), "took {:?}", begun.elapsed());
+
+        // An engine whose sampler does end is stopped all the same.
+        let slot = EngineSlot::new();
+        let (engine, _) = slot.install(testing::engine_without_gpus());
+        slot.abandon();
+        testing::wait_for("the sampler to be told to stop", || engine.last_pass_age().is_none());
+        assert!(engine.shutdown_within(Duration::from_secs(5)));
+        // The test leaves no thread behind.
+        gate.open();
+    }
+
+    #[test]
+    fn an_engine_without_a_folder_is_left_alone_by_the_machine_reload() {
+        let mut engine = testing::engine_without_gpus();
+        assert!(engine.store_dir().is_none());
+        reload_machine_settings(&mut engine);
+        assert!(engine.settings_failures().is_empty());
+        assert!(engine.shutdown_within(Duration::from_secs(5)));
+    }
+}

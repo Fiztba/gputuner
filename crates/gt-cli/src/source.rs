@@ -4,7 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use gt_engine::{baseline_store, discovery, settings_store, Engine, SamplerConfig};
+use gt_engine::settings_store::SettingsStoreError;
+use gt_engine::{Engine, SamplerConfig, StoreError};
 use gt_ipc::Method;
 use serde_json::{json, Value};
 
@@ -13,15 +14,39 @@ use serde_json::{json, Value};
 pub enum CliError {
     #[error("{0}")]
     Usage(String),
-    #[error("the GPUTuner service is not running (use --direct to read the hardware in-process)")]
+    #[error(
+        "the GPUTuner service is not running. To install it, run 'gputuner service install' \
+         from an administrator terminal (use --direct to read the hardware without the service)"
+    )]
     ServiceNotRunning,
     #[error("could not talk to the service: {0}")]
     Pipe(String),
+    #[error(
+        "the pipe {pipe} is owned by {owner} and served by {server}, which is not the GPUTuner \
+         service: its pipe is owned by SYSTEM, Administrators or your own account. Nothing was \
+         sent to it. 'gputuner service status' shows more (use --direct to read the hardware \
+         without the service)",
+        pipe = gt_ipc::PIPE_NAME
+    )]
+    UntrustedPipe {
+        /// String SID of the pipe's owner.
+        owner: String,
+        /// The server process, as "process 1234" or "an unknown process".
+        server: String,
+    },
+    #[error(
+        "the GPUTuner service is still finding the hardware and did not finish within 30 s. \
+         Try again shortly; 'gputuner service status' shows what the service is doing"
+    )]
+    ServiceStarting,
+    #[error("the GPUTuner service is busy: every client slot is taken. Try again shortly")]
+    ServiceBusy,
     #[error("the service refused '{method}': {message} ({code})")]
     Service { method: String, code: String, message: String },
     #[error(
         "'{0}' needs the running GPUTuner service: the settings file is written only by the \
-         service, and --direct (or running without the service) only reads"
+         service, and --direct (or running without the service) only reads. To install the \
+         service, run 'gputuner service install' from an administrator terminal"
     )]
     NeedsService(String),
     #[error(
@@ -33,16 +58,26 @@ pub enum CliError {
     )]
     NotPermitted(String),
     #[error(
-        "The adapter rating is stored for the whole machine. To save it, the GPUTuner service \
-         must run with administrator rights: the installed Windows service, or \
-         gputuner-service --console started from an administrator terminal."
+        "The adapter rating is stored for the whole machine, and the GPUTuner service that \
+         answered runs without administrator rights, so it cannot store it. Install the \
+         service: run 'gputuner service install' from an administrator terminal. Reading works \
+         without the service: gputuner --direct adapter"
     )]
     ServiceNotElevated,
     #[error("could not start the in-process engine: {0}")]
     Engine(String),
+    #[error(
+        "the data folder cannot be located: {0}. The command stops here, because machine state \
+         is never read from another place"
+    )]
+    DataFolder(String),
     #[error("unexpected data: {0}")]
     Data(String),
 }
+
+/// The commands that change the service's settings, as the user types them.
+/// Only the running service can do what they ask.
+pub const SETTINGS_COMMANDS: &str = "adapter set / adapter clear";
 
 /// One sample from a telemetry stream, as JSON.
 pub enum Sampled<'a> {
@@ -66,34 +101,57 @@ pub trait Source {
     fn stream(&mut self, duration: Duration, on_sample: OnSample<'_>) -> Result<u64, CliError>;
 }
 
-/// The engine running inside this process. Never writes anything: baselines
-/// are read from disk if present and otherwise built in memory only.
+/// The engine running inside this process. Never writes anything: the
+/// baselines and settings the service stored are read from the data folder
+/// through the trust check, and a GPU without a stored baseline gets one
+/// built in memory only. There is no per-user place for either.
 pub struct Direct {
     engine: Engine,
 }
 
+/// What direct mode says once on standard error about stored state it could
+/// not read. `settings_need_rights` is `None` when the settings were read,
+/// and otherwise whether administrator rights would cure the failure. A data
+/// folder whose path cannot be worked out is not handled here: the command
+/// stops then. Pure.
+fn stored_state_notes(store: &[StoreError], settings_need_rights: Option<bool>) -> Vec<String> {
+    const IN_MEMORY: &str = "baselines shown are built now, in memory";
+    let mut notes = Vec::new();
+    let baselines_need_rights = store.iter().any(StoreError::needs_administrator_rights);
+    if baselines_need_rights || settings_need_rights == Some(true) {
+        notes.push(format!(
+            "the baselines and settings the service stored can be read only with \
+             administrator rights or through the service; {IN_MEMORY}."
+        ));
+    }
+    for failure in store.iter().filter(|failure| !failure.needs_administrator_rights()) {
+        notes.push(format!("{failure}; {IN_MEMORY}."));
+    }
+    notes
+}
+
 impl Direct {
+    /// Discovers the hardware and starts sampling in this process. Stops
+    /// when the data folder's path cannot be worked out. A data folder that
+    /// is not trusted, or that this account may not read, is reported once
+    /// on standard error and treated as "nothing stored".
     pub fn start() -> Result<Self, CliError> {
-        let found = discovery::discover();
-        let hint = baseline_store::legacy_journal_hint(&gt_platform::dirs::legacy_data_dirs());
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        // Stored baselines win; the first data directory that loads is used.
-        let mut baselines = baseline_store::data_dirs()
-            .iter()
-            .find_map(|dir| baseline_store::load(dir).ok().filter(|b| !b.is_empty()))
-            .unwrap_or_default();
-        let fresh = found
-            .gpus
-            .iter()
-            .map(|g| baseline_store::build_baseline(&g.backend, &g.identity, hint.as_ref(), now).value)
-            .collect();
-        let added = baseline_store::merge_new(&baselines, fresh);
-        baselines.extend(added);
+        // Asked first, so that the command stops before any hardware is read.
+        gt_platform::dirs::machine_data_dir().map_err(|e| CliError::DataFolder(e.to_string()))?;
         let config = SamplerConfig::new(gt_engine::sampler::DEFAULT_INTERVAL_MS);
-        let engine = Engine::from_parts(found, baselines, config)
-            .map_err(|e| CliError::Engine(e.to_string()))?;
+        let engine =
+            Engine::start_read_only(config).map_err(|e| CliError::Engine(e.to_string()))?;
+        // The engine asks again; its answer is the one it worked with.
+        for failure in engine.store_failures() {
+            if let StoreError::Unresolved(reason) = failure {
+                return Err(CliError::DataFolder(reason.to_string()));
+            }
+        }
+        let settings_need_rights =
+            engine.settings_failures().first().map(SettingsStoreError::needs_administrator_rights);
+        for note in stored_state_notes(engine.store_failures(), settings_need_rights) {
+            eprintln!("gputuner: {note}");
+        }
         Ok(Self { engine })
     }
 
@@ -165,22 +223,22 @@ impl Source for Direct {
                 json!({ "gpus": gpus, "system": engine.latest_system() })
             }
             Method::GetReport => json!({ "report": engine.report(env!("CARGO_PKG_VERSION")) }),
-            // Read straight from the machine settings file the service keeps,
-            // without the engine's loader: that one moves an unusable file
-            // aside, and this mode changes nothing. Only the machine
-            // directory is read: the per-user one holds the window's own
-            // `settings.json`, which is a different file. A directory or
-            // file the service would not trust is an error here too.
-            Method::GetSettings => {
-                let dir = gt_platform::dirs::machine_data_dir();
-                let trust = settings_store::Trust::machine();
-                let stored = settings_store::read(&dir, &trust)
-                    .map_err(|e| CliError::Data(e.to_string()))?
-                    .unwrap_or_default();
-                json!({ "settings": stored })
-            }
+            // The engine read the machine settings through the trust check
+            // when it started, and changed nothing. What it could not read
+            // is an error here, never empty settings.
+            Method::GetSettings => match engine.settings_failures().first() {
+                None => json!({ "settings": engine.settings() }),
+                Some(failure) if failure.needs_administrator_rights() => {
+                    return Err(CliError::Data(
+                        "the stored settings can be read only with administrator rights or \
+                         through the service"
+                            .into(),
+                    ))
+                }
+                Some(failure) => return Err(CliError::Data(failure.to_string())),
+            },
             Method::SetAdapterRating => {
-                return Err(CliError::NeedsService("adapter set / adapter clear".into()))
+                return Err(CliError::NeedsService(SETTINGS_COMMANDS.to_owned()))
             }
             other => {
                 return Err(CliError::Data(format!("'{}' is not used in direct mode", other.name())))
@@ -204,5 +262,64 @@ impl Source for Direct {
             }
         }
         Ok(self.engine.sampler_config().interval_ms())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use gt_platform::secure_dir::SecureDirError;
+
+    use super::*;
+
+    fn denied() -> std::io::Error {
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+    }
+
+    #[test]
+    fn unreadable_stored_state_is_worded_as_needing_rights_and_said_once() {
+        let path = PathBuf::from(r"C:\ProgramData\GPUTuner2\baselines.json");
+        let store = [StoreError::Io { path, source: SecureDirError::Open(denied()) }];
+        let notes = stored_state_notes(&store, Some(true));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("only with administrator rights"), "{notes:?}");
+        assert!(notes[0].contains("built now, in memory"), "{notes:?}");
+        assert!(!notes[0].contains("trusted"), "{notes:?}");
+        // Settings alone being unreadable says the same.
+        assert_eq!(stored_state_notes(&[], Some(true)), notes);
+    }
+
+    #[test]
+    fn an_untrusted_data_folder_is_reported_with_its_reason_and_never_as_repairable() {
+        let path = PathBuf::from(r"C:\ProgramData\GPUTuner2");
+        let source = SecureDirError::Owner { sid: "S-1-5-21-1-2-3-1001".to_owned() };
+        let notes = stored_state_notes(&[StoreError::Untrusted { path, source }], Some(false));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        for part in ["is not trusted", "S-1-5-21-1-2-3-1001", "gputuner service install", "in memory"]
+        {
+            assert!(notes[0].contains(part), "{part:?} missing from {notes:?}");
+        }
+        assert!(!notes[0].to_lowercase().contains("repair"), "{notes:?}");
+    }
+
+    #[test]
+    fn nothing_is_said_when_everything_could_be_read_or_nothing_is_stored() {
+        assert!(stored_state_notes(&[], None).is_empty());
+        assert!(stored_state_notes(&[], Some(false)).is_empty());
+    }
+
+    #[test]
+    fn the_messages_about_a_missing_service_point_to_service_install() {
+        for text in [
+            CliError::ServiceNotRunning.to_string(),
+            CliError::ServiceNotElevated.to_string(),
+            CliError::NeedsService("adapter set".into()).to_string(),
+        ] {
+            assert!(text.contains("gputuner service install"), "{text}");
+            assert!(text.contains("administrator terminal"), "{text}");
+            assert!(text.contains("--direct"), "{text}");
+            assert!(!text.contains("  "), "{text}");
+        }
     }
 }

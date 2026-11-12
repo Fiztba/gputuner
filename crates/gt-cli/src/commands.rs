@@ -457,9 +457,18 @@ mod tests {
         assert!(matches!(error, CliError::ServiceNotElevated), "{error:?}");
         assert_eq!(
             error.to_string(),
-            "The adapter rating is stored for the whole machine. To save it, the GPUTuner \
-             service must run with administrator rights: the installed Windows service, or \
-             gputuner-service --console started from an administrator terminal."
+            "The adapter rating is stored for the whole machine, and the GPUTuner service that \
+             answered runs without administrator rights, so it cannot store it. Install the \
+             service: run 'gputuner service install' from an administrator terminal. Reading \
+             works without the service: gputuner --direct adapter"
+        );
+        assert_eq!(error.to_string().lines().count(), 1);
+        assert!(
+            CliError::ServiceNotRunning.to_string().contains(
+                "run 'gputuner service install' from an administrator terminal (use --direct"
+            ),
+            "{}",
+            CliError::ServiceNotRunning
         );
         let error = run(&mut fake, &Command::Adapter(AdapterAction::Clear), true).unwrap_err();
         assert!(matches!(error, CliError::ServiceNotElevated), "{error:?}");
