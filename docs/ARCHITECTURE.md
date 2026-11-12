@@ -598,13 +598,23 @@ Open questions that block later milestones:
   assistant's safety filter refused to process the old-app spec pages that describe
   them (pages 9 to 16), so their design from requirements is not yet started.
 
-Unknown until the service has run as LocalSystem from a restart of Windows, to be checked
-on its first run and written down here:
+First run as LocalSystem (2026-11-11, installed from an administrator terminal on the
+laptop while a user was logged in). Checked afterwards from an unelevated terminal:
 
-- whether the GPU driver, NVML and NVAPI answer when automatic services start, and what
-  discovery reports when they do not;
-- the adapter list in session 0 before anyone has logged in, and the D3DKMT and NVAPI
-  queries when the caller is LocalSystem;
+- Install ran all eight steps on its first real run. The registration, the failure
+  actions and both folders' owners and DACLs are as this document says.
+- As LocalSystem in session 0 the service found the RTX 4090 on the NVIDIA backend and
+  reads everything the foreground run reads: NVML, the NVAPI queries (hotspot
+  temperature, voltage, V/F curve) and the Windows-side adapter queries all answer.
+- The pipe's owner is SYSTEM, and both clients' owner check accepts it. Reads at the
+  identification level work, and `set_adapter_rating` works from an unelevated member of
+  Administrators, from the CLI and from the window's Save and Clear buttons.
+
+Still unknown, because they need a restart of Windows; to be checked and written down
+here:
+
+- whether the GPU driver, NVML and NVAPI answer when automatic services start, before
+  anyone has logged in, and what discovery reports when they do not;
 - whether a stop with an error is restarted before Windows itself has been restarted
   once after install;
 - what a Fast Startup power-on does (the service is resumed, not started).
