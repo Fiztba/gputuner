@@ -675,8 +675,15 @@ here), `readback_mismatch`, `gpu_mismatch`.
 3. The V/F curve (write path and the editor in the window) and the memory clock offset.
 4. Power limit and fan control, when there is hardware to test them on.
 
-Slice 1 is built (2026-11-12). Left open by it, to be settled before slice 3 lets clocks
-or voltage be applied:
+Slice 1 is built (2026-11-12), and its first real writes were made on the development
+laptop the same day, through the upgraded installed service: the GPU temperature limit
+was lowered to 86 °C from the CLI and to 85 °C from the window, read back through the
+control and through telemetry, held across the 5 s checks, and put back to 87 °C each
+time. Values outside 75 to 87 °C were refused with nothing written. The first write moved
+the control from `unverified` to `available`. Not yet seen for real: a dropped value, the
+put-back at a stop, and recovery at start.
+
+Left open by slice 1, to be settled before slice 3 lets clocks or voltage be applied:
 
 - Recovery runs once, on the first engine. If the GPU was missing or on the generic
   backend at that first discovery, a journal entry for it is closed unresolved and is not
