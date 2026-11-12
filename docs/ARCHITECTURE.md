@@ -407,7 +407,12 @@ Access levels. The service decides from the client's token and never trusts the 
 |---|---|---|
 | `read` | Any authenticated local user | Everything that only reads |
 | `configure` | SYSTEM, the account the service runs as, or a member of the local Administrators group (elevated or not) | Changes to the app's own stored settings that cannot raise a hardware limit: `set_adapter_rating` |
-| `tune` | An elevated administrator: the Administrators group enabled in the token (not deny-only) and the token elevated | Anything that changes hardware (later milestones) |
+| `tune` | The same accounts as `configure` (owner's decision, 2026-11-12: no elevation prompt for ordinary tuning) | Changes to hardware that stay within the machine's own limits, and profiles (milestone 2) |
+| `override` | An elevated administrator: the Administrators group enabled in the token (not deny-only) and the token elevated | Changes beyond factory limits (milestone 6) |
+
+The price of `tune` without elevation is that any program running as an administrator
+account can change the tuning. It can do so only within the ranges the hardware reports,
+through the same validation and journal as the window.
 
 A token the client offers below the impersonation level (identification or anonymous)
 is treated as unreadable and holds `read` only.
@@ -555,6 +560,120 @@ Not in milestone 1: any write to hardware; AMD and Intel vendor backends (they f
 of the generic backend); CPU power limits and CPU temperature limit control (milestone 4,
 needs a privileged kernel component, which is a separate decision).
 
+## Milestone 2: core tuning with crash-safe apply
+
+The first milestone that writes to hardware. Design agreed 2026-11-12; built in slices,
+each of which leaves something to run.
+
+**Controls.** A control is one hardware value, or one table, that the app can set. Each
+has one owner (rule 5), a range read from the machine at the time of use (rule 1), a
+current value, and the value this app applied, if any.
+
+| Control | Unit | Range and rule | On the development laptop |
+|---|---|---|---|
+| GPU temperature limit | m°C | From the lowest value the GPU reports up to its factory value; never above (rule 6) | 75 to 87 °C |
+| V/F curve | kHz of offset per curve point | Per point, the offsets the GPU reports as allowed, for the points it marks as adjustable. The curve owns core frequency: there is no separate core clock slider, and a uniform shift is an edit of the curve. | 127 points |
+| Memory clock offset | kHz | As the GPU reports | To be read |
+| Power limit | mW | As the GPU reports | Not settable (laptop) |
+| Fans | percent or curve | As the GPU reports | Not exposed (laptop firmware owns them) |
+
+Power limit and fan control are written only when there is hardware to test them on.
+Until then they stay as they are in milestone 1.
+
+*Factory value when the baseline is not trusted.* A reported default is then not a
+factory value (rule 2). The upper bound of a reduce-only control is the lowest of the
+reported default, the reported maximum, and the value observed when the baseline was
+taken. "Reset to default" is not offered; "put back what was there before this app's
+first change" always is.
+
+**Confirmed writes.** A control with a write path starts as `unverified` on a GPU model
+and driver branch on which this app has never completed a write that read back correctly.
+The first such write is announced as a test. After it the control is `available`, and
+that fact is stored in the data folder. A control whose write fails or does not read
+back falls to `read_only` with the reason.
+
+**Apply.** One function in the engine applies a set of values, for the window, the CLI
+and start-up alike:
+
+1. *Validate* against ranges read now, the reduce-only rule, the control's state and the
+   GPU's identity. Nothing is written if any value fails.
+2. *Read* the present value of every control that will be touched (rule 4: buffers are
+   read again immediately before each write and only the fields this app owns change).
+3. *Journal first.* Before any write, a journal entry is stored and flushed in the data
+   folder: what is about to be applied, what was there before, and the boot session.
+4. *Write and read back,* control by control in a fixed order (temperature limit, curve,
+   memory clock). A value that does not read back as written, or a call that fails,
+   stops the apply; the controls already written are put back, and the result says which
+   control failed and how.
+5. *On trial.* The journal entry is marked applied. While something is applied, the
+   service reads the applied controls back every few seconds. If the values are gone
+   (the driver was reset, or another program changed them) the apply is marked dropped
+   and is not repeated by itself.
+
+**Revert** writes back what the journal recorded as "before", with the same read-back,
+and clears the journal. It needs no profile and is always available while something is
+applied.
+
+**After a crash.** The settings these controls change live in the driver and are lost
+when Windows or the driver restarts, so the hardware reverts by itself. What the journal
+prevents is the same values being applied again. At start the service looks at it:
+
+- An entry from an earlier boot session: nothing is applied in hardware any more. If the
+  entry was still on trial, its profile is marked `failed`.
+- An entry from this boot session (the service itself was restarted): the values are
+  still in hardware and nobody was watching them. They are put back and the profile is
+  marked `suspect`.
+
+**Profiles.** A named set of values for one GPU model (matched by PCI ids, so a profile
+is never applied to a different card). A control a profile does not mention is left as
+it is. Profiles live in `profiles.json` in the data folder and are changed only through
+the service. A profile's state: `untested`, `on_trial` (applied, not yet kept), `kept`
+(the user confirmed it after using it), `failed` (the machine or driver went down while
+it was on trial), `suspect` (see above, and the boot guard).
+
+**Start-up and the boot guard.** A profile marked "apply at start" is applied when the
+service starts, once per boot session at most, and only if all of this holds:
+
+- every value in it is one that cannot make the GPU unstable (a lower temperature limit;
+  later a lower power limit and fan settings). Profiles that change clocks or voltage
+  apply at start only once validation exists (milestone 3) and they have passed it;
+- its state is `kept`;
+- the boot guard is clear. Before a start-up apply the service records that one is in
+  progress; two minutes after it, with the values still in place, it records that the
+  apply survived. A record still "in progress" at the next start means the last start-up
+  apply may have brought the machine down: nothing is applied, the profile becomes
+  `suspect`, and the user has to apply and keep it again by hand.
+
+Start-up apply never waits on the window (rule 7).
+
+**IPC.** New methods; reading needs `read`, everything else `tune`: `get_controls`
+(per GPU: range, current, applied, state, reason), `apply` (values or a profile id),
+`revert`, `keep`, `get_tuning_state` (what is applied, journal, incidents),
+`list_profiles`, `put_profile`, `delete_profile`. New event: `tuning` on every change of
+state. New error codes: `out_of_range`, `not_available` (the control cannot be written
+here), `readback_mismatch`, `gpu_mismatch`.
+
+**Slices.**
+
+1. Access level, the control model, apply with journal and revert, the GPU temperature
+   limit (the first write), CLI and a slider in the window.
+2. Profiles, on trial and kept, dropped-value detection, start-up apply and the boot
+   guard.
+3. The V/F curve (write path and the editor in the window) and the memory clock offset.
+4. Power limit and fan control, when there is hardware to test them on.
+
+**Live tests on the development laptop** (owner's rule, 2026-11-12): tests that cannot
+make the GPU unstable (lowering the temperature limit and putting it back, writes that
+change nothing, read-backs) may be run without asking. The first test of anything that
+changes clocks or voltage is asked for first.
+
+**Laptop fans.** On this laptop the fans belong to the embedded controller, and the
+manufacturer's control center reaches it through its own kernel driver attached to a
+manufacturer-specific ACPI device. That driver's interface and the meaning of the
+controller's values are not documented. Driving the fans from this app therefore needs a
+privileged component and a source for that map that the provenance rules allow; it is a
+milestone 4 question, listed with the other open ones.
+
 ## Build order
 
 Each milestone leaves something that can be run and judged.
@@ -594,6 +713,11 @@ Open questions that block later milestones:
 
 - Which privileged kernel component reads and sets CPU limits (milestone 4). Bundling
   someone else's signed driver is the owner's decision.
+- How laptop fans can be driven (milestone 4). On the development laptop they belong to
+  the embedded controller behind the manufacturer's own driver, and neither that driver's
+  interface nor the controller's values are documented. It needs the privileged
+  component above and a source for that map which the provenance rules allow:
+  manufacturer documentation, or a description of the interface written by the owner.
 - How the laptop power-budget module and the power-ceiling override get built. The
   assistant's safety filter refused to process the old-app spec pages that describe
   them (pages 9 to 16), so their design from requirements is not yet started.
