@@ -503,8 +503,12 @@ with no battery.
   machine by a short guided calibration on battery, where the battery's discharge rate
   is the whole system's draw. The user can also enter or adjust it. With no reserve
   known, layer 1 is off and only the drain guard acts.
+- *Total draw limit* in watts, optional (owner, 2026-11-14): the most the whole system may
+  draw. It is the adapter rating unless the user sets a lower value, for example to leave
+  headroom on an adapter that runs hot; a value above the rating is refused. Where this
+  section speaks of keeping within the adapter rating, it means this limit.
 
-**Layer 1: the clamp.** `allowance = adapter rating - system reserve`. One function in
+**Layer 1: the clamp.** `allowance = total draw limit - system reserve`. One function in
 the engine's apply path computes the effective limits from what the active profile asks
 for:
 
@@ -544,8 +548,9 @@ flag (on AC and discharging), the share of a session spent in battery assist, an
 stored adapter rating. Capabilities: `battery_telemetry` and `adapter_budget`.
 
 **Ties to other features.** The thermal soak reports battery assist as a failure. Before
-a raised GPU power ceiling is applied, the app warns if that ceiling plus the CPU minimum
-plus the reserve exceeds the adapter rating. The budget applies at boot-apply and from
+a raised GPU power ceiling is applied, the app warns, and asks for the warning to be
+acknowledged, if that ceiling plus the CPU minimum plus the reserve exceeds the total draw
+limit. The budget applies at boot-apply and from
 the CLI like any other limit (rule 7).
 
 ## Milestone 1: read-only foundation
@@ -752,6 +757,509 @@ controller's values are not documented. Driving the fans from this app therefore
 privileged component and a source for that map that the provenance rules allow; it is a
 milestone 4 question, listed with the other open ones.
 
+## Milestones 4 and 6: power limits, the laptop power budget and the power-ceiling override
+
+Design proposed 2026-11-14 and gone through with the owner the same day. Nothing in this
+section is built. The owner's decisions are listed at its end.
+
+It covers three things that depend on each other: setting the GPU's power and current
+limits at run time, the laptop's platform power budget (milestone 4), and raising power and
+current ceilings beyond the factory values (milestone 6). The third is the reason for the
+app. It is designed here from requirements; how the old app did it was read for behaviour
+and interface facts only (spec pages 9 to 18).
+
+**Two layers.** A *ceiling* is the highest limit the GPU's firmware allows. A *limit* is the
+value in force, at or below the ceiling. The old app raised both at once: its override also
+replaced the firmware's default, so the raised power was in force from the moment the driver
+loaded, with nothing watching it. This design keeps the two apart:
+
+- The override raises ceilings only. It lives in the registry, takes effect when the
+  graphics driver loads, and by itself changes nothing the GPU does.
+- Limits are ordinary controls. They live in the driver, are gone when it restarts, and go
+  through the milestone 2 apply path: validated, journaled, read back, watched, put back.
+
+A machine that goes down under a raised limit therefore comes back at its factory limit, as
+it does for every other control, and the safeguard keeps the limit from coming back by
+itself.
+
+**What the user must find true** (owner, 2026-11-14). How the two layers are applied is
+free; these two things are not:
+
+1. The raised limit is in force after every start of Windows without anyone opening the app
+   or applying anything by hand.
+2. If the raise, or anything else the app does, may be causing trouble, the app notices and
+   switches it off. In particular no start of Windows may fail in a way that keeps the user
+   from getting back to the app to undo it.
+
+"Start-up" answers the first and "The safeguard" the second.
+
+**Sources.**
+
+- *Function ids:* the verified table (spec pages 5 to 8).
+- *Driver buffer layouts* (sizes, version words and field offsets of the power-policy,
+  power-monitor and platform-controller buffers; spec pages 10 to 13): claims, until a
+  read-only probe on hardware has confirmed each one. A version word the driver refuses
+  makes the capability `unavailable`.
+- *The override mechanism* (the name and the 14-byte form of the registry values; spec
+  pages 16 and 17): confirmed on the development laptop by the seven values the old app
+  left there and by what the driver reports under them.
+- *The firmware image:* NVIDIA's published "BIOS Information Table" document
+  (`nvidia.github.io/open-gpu-doc`): the header and its tokens, the version fields of the
+  BIOS-data token, the Power Policy Table pointer at offset 0x2C of the version 2
+  performance token, and the rule for pointers that lie beyond the PC-compatible image.
+  NVIDIA does not publish the layout of the Power Policy Table itself; see "The map".
+- *The vendor's library itself,* examined on 2026-11-14 as the provenance rules allow: how
+  the platform controller is opened.
+- *Not used:* the old app's procedure for finding that table (scanning, with match
+  thresholds), its safety bounds, and its byte signatures for code inside the vendor's
+  library. Those signatures came from the other project (owner, 2026-11-14); see
+  "Unexported entry points".
+
+**Power policies.** The driver keeps a table of power policies. Each caps one measured
+quantity, a power in mW or a current in mA, and has a minimum, a default, a maximum and the
+limit in force. Three calls read it: policy info (2 727 984 bytes), monitor info
+(3 240 bytes: what each policy's channel measures) and policy control (2 393 824 bytes: the
+limits in force, for the policies named in a 256-bit mask). They are read at discovery,
+after an apply and by the watch. Whether a one-policy read is cheap enough for the
+one-second sample is measured first; until then the sample does not include it.
+
+A policy gets a *role* (`total_board_power`, `board_input_current`, `core_rail`,
+`memory_rail`) from its unit and from what its channel measures, and only when exactly one
+real policy fits. Two candidates mean no role, and a policy without a role is never a
+control. A *placeholder* is a policy whose default equals its maximum at 2 000 000 or more
+(5 001 000 in the laptop's firmware): it means "no limit" and is never a control either.
+
+Where NVML reports no power limit, as on the laptop, the limit in force and its range are
+the `total_board_power` policy's, so the `power_limit` capability no longer depends on NVML.
+
+**Controls.** They join the milestone 2 control model. Their values live in the driver or
+in the platform controller and are gone when Windows or the driver restarts.
+
+| Control | Unit | Written through | On the development laptop |
+|---|---|---|---|
+| `power_limit` | mW | One of: NVML, the `total_board_power` policy, the platform controller's GPU target | Factory: 5 to 175 W, default 150 W: the firmware image's numbers, and the driver's own since the old override was removed on 2026-11-14 (it reported 250 W under it). |
+| `core_rail_current_limit` | mA | Its policy | Factory: 189 A, default and maximum alike |
+| `input_current_limit` | mA | Its policy | Factory: 12.434 A, default and maximum alike |
+| `memory_rail_current_limit` | mA | Its policy | To be read |
+| `platform_envelope` | mW | The platform controller | 305 W on 2026-11-14, left by the old app's last start; the platform's own value has not been seen |
+
+- *Range.* From the reported minimum up to the **factory maximum** with `tune`, and up to
+  the ceiling in force with `override`. The factory maximum comes from the map when there
+  is one. Without a map it is the reported maximum when the baseline is trusted, and
+  otherwise the control cannot be raised above the value in force. `platform_envelope` has
+  no reported range: with `tune` it can only go down from the value in the baseline.
+  `memory_rail_current_limit` stays within its factory range; no override raises it.
+- *One lever (rule 5).* `power_limit` is written through exactly one of its three levers,
+  chosen at discovery and named in the control's note: NVML where NVML can set the limit;
+  otherwise the platform controller's GPU target where that controller is present and can
+  be reached; otherwise the policy, and only if a write to it holds. A policy write that
+  the platform controller replaces within the watch period makes the control `read_only`,
+  with that reason.
+- *Policy writes* are read-modify-write of one policy (rule 4): the control buffer is read
+  with only that policy's mask bit set, the policy type in it must be the one policy info
+  reported, only the limit field is changed, the buffer goes back with the same single
+  bit, and it is read again the same way. A buffer with more than one mask bit set is
+  never sent.
+- *Read-back.* Whether the driver rounds these values is not known. Until it is, a value
+  must read back exactly; one that does not is put back and reported with both numbers,
+  which is how the step is learned.
+- *At start.* A limit at or below the machine's default is of the kind that cannot make
+  the GPU unstable. A higher one, beyond the factory maximum included, applies at start when
+  its profile is `kept`, the boot guard is clear and the safeguard has not set it aside; see
+  "Start-up".
+
+**The platform power budget.** On laptops that share one power budget between CPU and GPU,
+NVIDIA's platform controller decides the GPU's power limit from moment to moment. Two of its
+values are known: the *envelope*, the budget for CPU and GPU together, and the *GPU target*,
+both in mW, in a controller packet of 3 464 bytes. The two calls that read and write the
+packet take no GPU handle, so they are used only on a machine with exactly one NVIDIA GPU.
+
+- *Reaching it.* The two calls answer only once the library's platform-controller client is
+  open. It is opened with a function id (see "Opening the platform controller"); the old
+  app's way of getting there is not used. Until this is built, `platform_power_budget` stays
+  `unavailable` and says why.
+- *Read.* Envelope and target join the telemetry sample as `platform_power_budget`. The
+  type's present comments describe the envelope as the GPU's own maximum; they are corrected
+  when this is built.
+- *No factory value.* What is read at the baseline is recorded as observed, never as
+  factory: another program may have set it since Windows started. On the development laptop
+  the envelope still read 305 W on 2026-11-14, days after the old app last set it and with
+  the old app gone. The platform's own values are whatever is read in a run of Windows in
+  which nothing has written them, and this app can vouch only for itself. A restart of
+  Windows is the true reset. Two more values, at 0x30 and 0x34 of the packet, read 150 W and
+  175 W on the laptop: the GPU's factory default and maximum. They look like the range the
+  controller keeps the target in. If that is what they are, they bound the target and show
+  at once whether a raised ceiling has reached the controller. It is confirmed when a
+  ceiling is first raised, by reading them before and after.
+- *Write.* Read-modify-write of the whole packet; only the two fields change. A target above
+  the envelope is refused, never repaired by raising the envelope silently. Journal,
+  read-back, watch, put-back at a stop and recovery at start are those of milestone 2.
+- *Adapter budget.* On such a laptop the envelope may be the natural lever for layer 1 of
+  the adapter budget: one value that caps CPU and GPU together. Whether lowering it lowers
+  the CPU's package power is tested in milestone 4.
+
+**Opening the platform controller.** Established on 2026-11-14 by examining the vendor's
+library (driver 621.14, branch r621_02), as the provenance rules allow, and then confirmed by
+one read on the development laptop:
+
+- The library has a function id that initialises it *with a mode*, `0xAD298D3F`, and the
+  inverse of it, `0xD7C61344`. Each takes the mode as its one 32-bit argument. Mode 0 is the
+  ordinary initialise and mode 1 is the platform controller's client; mode 2 is not used by
+  this app, and anything above it is refused. The loader counts the uses of each mode, so
+  every initialise is paired with its inverse.
+- Initialising mode 1 opens the platform controller's device and registers a client with it.
+  From then on the two packet calls answer; before, they return "not initialised" (-4). The
+  ordinary initialise does not do this, and that is all the gate ever was.
+- With no platform controller to open, initialising mode 1 fails (-6). That is how a machine
+  without one is told apart: `platform_power_budget` is then `unavailable` with that reason.
+- It needed no administrator rights: the read below was made from an ordinary process.
+- The packet starts with a mask of the controllers asked for (bit 0), then the version word
+  (`0x10C88`; the library also accepts `0x21640`). The envelope is at 0x2C and the GPU target
+  at 0x38, as the spec says. For the two values between them see "No factory value".
+- Read on the laptop that day: envelope 305 W, the two values 150 W and 175 W, target 175 W.
+
+So the platform controller is reached by function ids alone, like everything else this app
+calls. Nothing is searched for and nothing unexported is called. A driver without these ids
+answers "no such function", and the capability is `unavailable`. That is as proof against
+driver updates as anything in this app (the owner's wish of 2026-11-14).
+
+**Unexported entry points:** none are used. The old app called code inside the vendor's
+library that the library does not export, found by matching byte patterns of its machine
+code: to open the platform controller, and to read the firmware image out of the driver.
+Those patterns came from the other project and are not used. This design needs neither: the
+controller opens by function id, and the firmware image comes from a file.
+
+**The power-ceiling override.** NVIDIA GPUs only; elsewhere the capability
+`power_ceiling_override` is `unavailable`.
+
+*The mechanism.* When it loads, the graphics driver reads binary values named
+`romOverride00`, `romOverride01` and so on (two hexadecimal digits, numbered without gaps)
+from the GPU's driver key in the registry, and applies each one to its own copy of the
+firmware image. A value is 14 bytes: five bytes of firmware version to match, or zeros for
+any version; a 32-bit offset from the start of the image; a length byte of 4; and the four
+bytes to put there. The firmware in the machine is never touched: delete the values, and the
+next driver load is factory again.
+
+*What this app writes.* One value for each ceiling it raises: the **maximum** field of the
+`total_board_power` policy, and optionally the maximum fields of `core_rail` and
+`board_input_current`. Never the default field of the power policy, and not the rated value
+at the end of its entry (the old app wrote both), so that with nothing applied the GPU runs
+at its factory limit and the service is what raises it. If testing shows that a machine
+needs another field (the rated value, where a platform controller goes by it; a rail's
+default, where the driver will not raise that rail at run time), it is added here by name,
+with the evidence. Every value names the exact firmware version it was computed for, never
+zeros: an offset is right for one image only, and the driver must ignore the value on any
+other.
+
+These are new kinds of write, and the only ones this section adds:
+
+- `romOverride` values in the driver key of the display adapter, created and deleted by the
+  service, and deleted by the offline removal and by uninstall. Nothing else in that key is
+  created, changed or deleted.
+- The service's name under the two `SafeBoot` keys, written by install and removed by
+  uninstall, so that the service also starts in Safe Mode (see "The safeguard").
+
+The app writes no firmware, installs no driver and needs no kernel component for this. In
+the first build it does not restart the display adapter either: a ceiling takes effect at
+the next restart of Windows.
+
+*The map* says where in the image each policy's fields are. It is built from an image and
+from what the driver reports, and it is the proof of the factory values:
+
+1. *The image* is a file the user provides. The client sends it and the service keeps it in
+   the data folder (at most 2 MiB). It must hold a PC-compatible image for NVIDIA and this
+   GPU's device id, and its BIOS-data token must give the firmware version the driver
+   reports.
+2. *The table* is found by structure, with no searching: the Power Policy Table pointer of
+   the performance token, moved by the length of the image that follows the PC-compatible
+   one when it points past it, as NVIDIA documents. The table's own header gives the size of
+   that header, the size of an entry and the number of entries.
+3. *The fields.* The position of minimum, default and maximum inside an entry is not built
+   in. It is the one position at which, for every policy the driver reports, the entry of
+   the same index holds that policy's minimum, default and maximum as three consecutive
+   32-bit values. No such position, or more than one, means no map.
+4. *Values already in the key* are applied to a copy of the image before step 3: image plus
+   registry must equal driver. A field covered by such a value has a factory value that only
+   the image vouches for. It is marked unconfirmed, and is shown that way.
+
+A map is tied to the GPU's PCI ids and firmware version and records the image's hash. It is
+checked against a fresh read of the driver before every use (rule 1). No firmware image is
+committed to the repository; tests build their own.
+
+On the development laptop (read 2026-11-14, nothing written) the documented walk reaches the
+table directly: version 0x30, a 52-byte header, 20 entries of 91 bytes. The image the old
+app cached before its first override holds 5, 150 and 175 W for policy 2, which confirms the
+old journal's numbers from the firmware itself, and 189 A and 12.434 A for the two rails.
+The seven values the old app left decode as the default, the maximum and the rated value of
+that policy at 250 W, and the default and maximum of the rails at 270 A and 17.8 A, all with
+zeros for the version.
+
+*Clean start.* A ceiling is raised only when the key holds no `romOverride` value that this
+app did not write, and when every field it will touch is confirmed: the driver itself has
+reported the factory value. A machine that arrives with another tool's override therefore
+has to go back to factory first, through the other tool's own restore or through this app's
+"remove foreign values" (which stores them in the data folder first and needs `override`),
+followed by a driver load. The old app's journal is never the source of a factory value. Any
+tool that writes such values is another owner (rule 5): this app writes none of its own
+while values it did not write are in the key.
+
+On the development laptop the owner removed the old app's seven values on 2026-11-14 with
+another tool, which reloaded the driver. The driver then reported 5, 150 and 175 W, the
+image's numbers.
+
+*Bounds.* Factory values come from the map. There is no hard cap (owner, 2026-11-14): a
+ceiling must lie above the factory maximum and be in whole watts, and beyond that the user
+decides. *Soft limits* take the cap's place. Each is a warning that the request has to
+acknowledge by name; without the acknowledgement the service refuses and returns the
+warning. That is not waiting on the window (rule 7): the window asks the user and sends the
+request again, and the command line takes the acknowledgement as an option.
+
+- The power ceiling is above 1.5 times the factory maximum. The warning states the number
+  and how many times the factory maximum it is, which also catches a slip of the keyboard.
+- The ceiling plus the CPU minimum plus the system reserve is above the total draw limit
+  (see "Adapter budget" below), or no adapter rating is stored.
+- A current ceiling is raised by more than the power ceiling's proportion, rounded up to
+  0.1 A.
+- Once validation exists (milestone 3): the ceiling is more than 10 % of the factory maximum
+  above the highest one at which the thermal soak has passed.
+
+On the development laptop the first of these begins above 262 W. What the old app applied
+(250 W on a factory 175 W, with 270 A and 17.8 A) is below it and within proportion.
+
+*Before validation exists* (owner, 2026-11-14) a ceiling is raised only on a machine where
+"allow unvalidated overrides" is switched on in the machine settings. Switching it on needs
+the `override` level, it is off by default, and it goes when milestone 3 lands. The proof
+needs no switch: it raises nothing.
+
+*The proof.* On a GPU model, firmware version and driver branch on which this app has never
+written an override, the first one raises nothing. It moves the **minimum** of the
+`total_board_power` policy up by 1 W, a change that cannot raise power or make the GPU
+unstable, and after the restart the driver must report exactly that change and no other.
+That one run proves the whole path on the machine: the registry write, the version match,
+the offset arithmetic, the effect and the removal. Only then may a ceiling be written, in
+place of the proof value. A proof that fails makes the override `unavailable` on that
+machine, with the evidence, and nothing was ever raised there.
+
+*Apply* (`override` level) is one function in the engine:
+
+1. *Validate:* the map against a fresh read of the driver, the clean start, the bounds, the
+   proof, and the validation rule in force.
+2. *Read* every `romOverride` value in the key.
+3. *Journal first.* The override journal in the data folder gets the GPU's identity, the
+   firmware version, the exact names and bytes about to be written, what was in the key, the
+   factory value of every field touched, a snapshot of every policy's minimum, default and
+   maximum, and the boot session. It is flushed before the registry is touched.
+4. *Write and read back* the values, byte for byte. The state is now `written`: nothing has
+   changed for the GPU yet, and the clients say that a restart of Windows is needed.
+
+*In force.* After a driver load with the values in the key, the driver must report each
+touched maximum at its new value and every other number of the snapshot unchanged. The
+override is then `on_trial`, and `keep` makes it `kept`, as for a profile. If a maximum did
+not move, the override does not work on this machine: the values are deleted and it is
+closed as `ineffective`. If anything else moved, the values are deleted and it is closed as
+`unexpected`. With an override in force the service also checks at every start that, with
+nothing applied, the limit in force is still the factory default. If it is not, the ceiling
+is not inert on this machine: the override is removed and the finding is recorded.
+
+*The limit.* Raising a limit above the factory maximum is then an ordinary `apply` of
+`power_limit` or of a current limit, one that needs the `override` level. Everything
+milestone 2 says about apply, watch, revert, crashes and start-up holds for it.
+
+*Start-up* (the owner's first requirement). A profile that is `kept` and marked "apply at
+start" brings its raised limit back at every start of the service. The service starts with
+Windows, whether or not anyone logs in or opens the window. The order is fixed: the
+override's own checks (the table under "At start"), then the boot guard, then the apply.
+Marking a profile that holds a limit beyond the factory maximum needs the `override` level.
+
+*Removal* (`override` level) first puts back any applied limit that is above the factory
+maximum. It then deletes this app's values, those that still equal byte for byte what the
+journal says it wrote (a value somebody else changed is left alone and reported), and reads
+the key back. The driver keeps the raised ceiling in memory until it next loads. Until then
+the state is `removal_pending`, and limits are checked against the factory maximum from the
+map, not against what the driver reports. `service uninstall` performs the same removal.
+
+*At start* the service decides from what the key and the driver hold, not from clocks:
+
+| Found | Done |
+|---|---|
+| `written`, in the same run of Windows | Nothing: it is still waiting for a restart |
+| `written`, in a later run, GPU answering | This is the first run under the override. The boot guard records it as in progress; two minutes later, with the GPU still answering, the "in force" check is made |
+| The guard's record of that first run is still "in progress" at a later start | The first run did not end in an orderly way. The values are deleted, the override is closed as `removed_at_start`, and a restart is asked for |
+| Not yet `kept`, and once discovery has had a minute the GPU is missing, its device reports a problem, or its backend is degraded | The same |
+| The values are gone, or somebody else changed them | Closed as `removed_externally`. Never written again by itself |
+| The firmware version or the GPU is not the one in the journal | The app's own values are deleted; closed as `identity_changed` |
+| Windows is running in Safe Mode | The app's values are deleted and nothing is applied; closed as `removed_in_safe_mode` |
+| The journal cannot be read | The state is `unknown`, and nothing is written until it is sorted out |
+
+*The safeguard* (the owner's second requirement) is what switches a raised limit off when
+it may be causing trouble. While a limit above the factory maximum is applied, each of these
+sets it aside: where the machine is still running the limit is put back at once, its profile
+becomes `suspect` and is not applied at start again, and the clients say what happened and
+offer to apply and keep it again.
+
+- Windows did not shut down in an orderly way while the limit was applied: a crash, a freeze
+  that was ended with the power button, a loss of power. The service leaves a record for as
+  long as a raised limit is applied and settles it at an orderly stop or shutdown; a record
+  found unsettled at start is the sign.
+- The graphics driver was reset while the limit was applied (the applied values dropped).
+- The boot guard found that the last start-up apply did not survive its two minutes.
+- The GPU reports a hardware power brake or a hardware thermal slowdown for longer than a
+  few samples (a setting, chosen by testing).
+- The battery discharges on AC and the drain guard cannot stop it by lowering the CPU's
+  limit. It then lowers the GPU's limit as well, as far as the factory maximum.
+
+One such event is enough. That it may have had another cause is accepted, because applying
+the limit again is one step for the user and a lost machine is not. Being set aside leaves
+the ceiling in the registry, where it changes nothing by itself. The ceiling goes as well in
+the cases of the table above.
+
+*If the machine does not come back.* The aim is that the user never has to reach the app to
+undo an override:
+
+- A raised limit is never the cause twice: the boot guard and the safeguard keep it from
+  being applied at the next start.
+- A value that keeps the driver from loading leaves Windows on its basic display driver. The
+  service still starts there, and the table above removes the override.
+- If Windows does not start normally at all, it offers Safe Mode by itself after failed
+  starts. The NVIDIA driver is not loaded there, and the service, which install registers
+  for Safe Mode, removes the override without being asked. The next normal start is factory.
+- Should the service not run either, `gputuner override remove --offline` from an
+  administrator terminal does the same without the service or the vendor's libraries. It
+  deletes the values the journal names, or with `--all` every `romOverride` value of every
+  NVIDIA adapter, after saving them to a file. It is the one case in which the command line
+  changes something without the service. By hand, the same is done by deleting those values
+  under the display adapter's class key in the registry editor.
+
+The clients show these steps before every override is written, and Help always has them.
+
+*Adapter budget.* Before a ceiling is written, the service works out whether that ceiling
+plus the CPU minimum plus the system reserve exceeds the total draw limit: the adapter
+rating, or the lower limit the user has set (see "Adapter power budget"). That is one of the
+soft limits above. An input that is missing (no rating stored, no reserve measured, no CPU
+minimum before the CPU module exists) is named in the warning, not assumed. The drain guard
+is the backstop.
+
+*Baseline.* This app's own override is not an external modification: values that equal the
+journal are reported as the app's own. While they are in the key, a baseline records the
+map's factory values for the fields they touch, not what the driver reports. A baseline that
+was stored as untrusted is taken again when a later discovery finds no modification, and the
+earlier one is kept: the laptop's stored baseline still names the seven values that are
+gone. The old app's leftover journal, with no override values in the key, is a note only
+(owner, 2026-11-14): it is listed, and it no longer makes a baseline untrusted. Both changes
+to the baseline are built with slice 2 of this section, in the code and in "Baseline" above
+together.
+
+**Service, command line and window.**
+
+- *Capabilities:* `power_policies` (the table can be read) and `power_ceiling_override` are
+  new; `power_limit` and `platform_power_budget` exist. Each carries its state and reason.
+- *IPC.* With `read`: `get_power_policies` (the table, with roles), `get_override` (the
+  state, the map's factory values and whether each is confirmed, what is in the key and
+  whose it is, the soft limits, and the steps for a machine that does not come back) and
+  `plan_override` (checks a request and returns what would be written and every warning;
+  writes nothing). With `override`: `put_firmware_image` (in pieces; builds the map),
+  `apply_override`, `keep_override`, `remove_override`, `remove_foreign_override`,
+  `set_allow_unvalidated_overrides`, and an `apply` that names a value above the factory
+  maximum. A request that passes a soft limit names it in `acknowledged`. With `configure`:
+  `set_total_draw_limit`. New event: `override`, on every change of state. New error codes:
+  `no_map`, `foreign_values`, `proof_needed`, `restart_needed`, `unacknowledged_warning`.
+  The service goes on refusing `override` for everybody until the first of these methods is
+  built.
+- *Command line:* `gputuner policies`; `gputuner override` (the state), `override image
+  <file>`, `override plan` and `override apply` with `--power <W>`, `--core-amps <A>`,
+  `--input-amps <A>` and `--acknowledge <warning>`, `override keep`, and `override remove`
+  with `--offline` and `--all`. From a terminal that is not elevated, a command that needs
+  `override` says so and exits with code 3.
+- *Window:* a "Beyond factory limits" page with the factory values and where they come
+  from, what is in the key and whose it is, the state, the plan with its warnings, and the
+  restart that is still needed. A soft limit is a confirmation that names the number. On the
+  limit sliders the part above the factory maximum is coloured, and the first move into it
+  asks for confirmation. When the safeguard has set a limit aside, the window says what
+  happened and when, and offers to apply and keep it again. The release that brings this
+  page shows the safety warning again. The service waits on none of it (rule 7).
+- *Log:* every image taken and map built, every value written or deleted (name and bytes),
+  every check after a driver load and every removal at start, with the client's account.
+
+**Slices.** Each leaves something to run. The first two write nothing at all.
+
+1. *Power policies and the platform budget, read-only.* The three policy reads, roles,
+   `get_power_policies`, the command line and a table in the window; opening the platform
+   controller and reading its packet. `power_limit` and `platform_power_budget` become
+   readable on the laptop. A probe records the buffers.
+2. *The map, read-only.* Taking an image, the walk, the reconciliation, and `get_override`
+   with its explanation of whatever values are in the key. The two changes to the baseline.
+3. *Limits within the factory range.* `power_limit` and the current limits through their
+   lever, with `tune`. The first live writes: a lower limit, put back.
+4. *The platform controller's writes:* the envelope, and the GPU target where it is the
+   lever. Lowering only.
+5. *The override.* The proof, apply, the checks after a restart, removal, the offline
+   removal and the registration for Safe Mode.
+6. *Limits beyond the factory maximum:* start-up, the safeguard, the soft limits, the
+   window's page and the safety warning.
+
+The total draw limit belongs to the adapter budget and is built with it in milestone 4. Its
+setting, and the soft limit that uses it, come with slice 6.
+
+**Live tests on the development laptop.** Reads, and writes that only lower a limit and put
+it back, may run without asking (the owner's rule of 2026-11-12). Before each test that
+writes a `romOverride` value, the proof included, or that raises any limit or ceiling, the
+owner is told exactly what will be written, how it is put back and what to do if the machine
+does not come back, and agrees first.
+
+**Not known until it is tried on hardware.**
+
+- Whether the driver accepts the three policy buffers as the spec describes them, what a
+  one-policy read costs, and whether the driver rounds limits.
+- Whether every policy the driver reports appears unchanged in the firmware image. The
+  reconciliation is strict. If real hardware has honest exceptions, the rule is changed
+  here, with the evidence.
+- Whether a value that names the firmware version is honoured, and in which byte order. The
+  proof finds out. A value with zeros for the version is never the fallback.
+- Whether the driver reads values past a gap in the numbering.
+- Whether raising the maximum alone is enough. On a laptop with a platform controller the
+  GPU may stay at the controller's own target, or the controller may go by the rated value.
+  The old app wrote the maximum alone first and added the default and the rated value almost
+  four hours later; why is not recorded. The fields are tried in this order, each with the
+  owner's agreement: the maximum alone; then the rated value with it; the power default
+  last, and only by a change to this contract, because a raised default is in force before
+  the service can watch it.
+- Whether a policy write to `total_board_power` holds on a laptop whose platform controller
+  owns the GPU's limit, and what makes that controller replace its values (a change of power
+  source, the Windows power mode, sleep, the manufacturer's control centre).
+- Whether the current limits can be raised at run time once their ceilings are up.
+- What a driver update does to the values in the key, and what Fast Startup does (the
+  driver does not load again, so a ceiling written before it stays `written`).
+- What the rest of the platform controller's packet means, the values at 0x30 and 0x34
+  included; whether the envelope goes back to the platform's own value at a restart; and
+  whether opening the controller works for LocalSystem at start-up as it did from an
+  ordinary process.
+
+**The owner's decisions** (2026-11-14).
+
+1. *The old app's override on the development laptop:* gone. The owner removed its seven
+   values that day, and the driver reports factory values. The old app's program is deleted;
+   its two data folders remain and are not touched. The firmware image in its `rom-cache` is
+   the factory image and is worth keeping.
+2. *Before validation exists:* a ceiling may be raised only behind the machine's "allow
+   unvalidated overrides" switch.
+3. *The platform controller:* to be reached; it is a key feature. In a way that survives
+   driver updates as far as possible. The old-app spec's byte patterns for it came from the
+   other project and are not used. The vendor's own library may be examined to find the way.
+   The examination found function ids that open it, so nothing unexported is called.
+4. *Bounds:* no hard cap. Soft limits that warn and need acknowledging, at 1.5 times the
+   factory maximum and at the power adapter, and a total draw limit that the user can set
+   below the adapter's rating.
+5. *Fields and start-up:* how the values are applied is free; the two requirements under
+   "What the user must find true" are not. The design answers them with the maximum only,
+   the limit brought back by the service at every start, and the safeguard.
+6. *The new kinds of write:* approved. `romOverride` values in the display adapter's driver
+   key with their offline removal by the command line, and the service's registration for
+   Safe Mode.
+7. *Sources:* NVIDIA's open-gpu-doc is named among the allowed sources.
+8. *Milestone 2 slice 2* is finished and committed first. This section's slices follow it.
+9. *The old app's leftover journal:* a note only. With no override values in the key it no
+   longer makes a baseline untrusted; values that are present still do.
+
 ## Build order
 
 Each milestone leaves something that can be run and judged.
@@ -765,7 +1273,12 @@ Each milestone leaves something that can be run and judged.
      client is subscribed. To be built as its own step and measured with the laptop
      switched to hybrid graphics mode.
    - *Discovery on events.* Repeat discovery on device-change and resume notifications,
-     not only on a timer while degraded.
+     not only on a timer while degraded. Seen on the development laptop on 2026-11-14:
+     another tool reloaded the graphics driver while the installed service was running, and
+     the service ended with an access violation inside `nvml.dll`. Windows restarted it five
+     seconds later and it carried on. The service has to stop calling the vendor's libraries
+     when the display adapter goes away and open them again when it is back. Owed before any
+     public release, and before this app ever restarts the adapter itself.
    - *Pipe fairness.* A limit per account and slots kept for administrators.
    - *Baseline key.* One source for the driver version in the key on every backend.
    - *Stable ids* for GPUs on the generic backend.
@@ -796,9 +1309,10 @@ Open questions that block later milestones:
   interface nor the controller's values are documented. It needs the privileged
   component above and a source for that map which the provenance rules allow:
   manufacturer documentation, or a description of the interface written by the owner.
-- How the laptop power-budget module and the power-ceiling override get built. The
-  assistant's safety filter refused to process the old-app spec pages that describe
-  them (pages 9 to 16), so their design from requirements is not yet started.
+- The laptop power-budget module and the power-ceiling override. Their design is in
+  "Milestones 4 and 6" above (2026-11-14, from requirements; spec pages 9 to 18 were read
+  for behaviour and interface facts only). Nothing of it is built yet; it follows
+  milestone 2 slice 2 (owner, 2026-11-14).
 
 First run as LocalSystem (2026-11-11, installed from an administrator terminal on the
 laptop while a user was logged in). Checked afterwards from an unelevated terminal:
@@ -829,10 +1343,18 @@ This is a rewrite because a small part of the old app derived from another proje
   overclocking or monitoring tools, or from wrappers around vendor APIs, whatever
   their licence. Do not open such projects' source while implementing.
 - Allowed sources: vendor documentation and vendor-published headers (NVML reference,
-  the NVAPI SDK, Intel IGCL, AMD ADLX, Microsoft Learn), and the old-app spec as a
+  the NVAPI SDK, NVIDIA's open-gpu-doc, Intel IGCL, AMD ADLX, Microsoft Learn), and the
+  old-app spec as a
   description of behaviour and of vendor interface facts (function ids, buffer sizes).
 - The power-ceiling override is the part that held the derived code. Its design must
   come from requirements; milestone 1 only *detects* an existing override.
+- The vendor's own libraries on the machine may be examined, disassembly included, to
+  establish interface facts: where an entry point is, what a call expects, what makes it
+  answer (owner, 2026-11-14, for reaching the platform controller). What is learned is
+  written into this document as facts. No code is copied from them, and this does not extend
+  to other vendors' or manufacturers' software without a decision of its own.
+- The byte patterns in the old-app spec that locate code inside the vendor's library came
+  from the other project (owner, 2026-11-14). They are not used.
 - Dependencies: MIT, Apache-2.0, BSD or Zlib licences only, from crates.io or NuGet,
   kept to a short list recorded in `docs/DEPENDENCIES.md` with the reason for each.
 
