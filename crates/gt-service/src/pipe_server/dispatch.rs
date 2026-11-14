@@ -5,7 +5,8 @@
 //! looked up for each request: after a better discovery replaced it, every
 //! session is told to leave, so no session keeps talking to a retired one.
 //!
-//! The four tuning methods are answered in `tuning`.
+//! The four tuning methods are answered in `tuning`, the profile methods in
+//! `profiles`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -14,6 +15,7 @@ use gt_ipc::{ErrorCode, Method, MethodSpec};
 use serde_json::Value;
 
 use super::history::{fit_history, history_cap};
+use super::profiles::list_profiles;
 use super::session::{Failure, Session};
 use super::STARTING_MESSAGE;
 use crate::access;
@@ -117,9 +119,14 @@ impl Session {
                 let outcome = slot.change_settings(|engine| engine.set_adapter_rating(p.rating_mw));
                 rating_answer(outcome.ok_or_else(starting)?)
             }
-            // Reached only by a client found to hold `tune`. These two write
-            // to hardware, through the engine in use and nowhere else.
-            Method::Apply | Method::Revert => self.tuning_write(method, params),
+            // Reached only by a client found to hold `tune`. The first two
+            // write to hardware, through the engine in use and nowhere else;
+            // the other three change the profiles the service stores.
+            Method::Apply
+            | Method::Revert
+            | Method::PutProfile
+            | Method::DeleteProfile
+            | Method::Keep => self.tuning_write(method, params),
             _ => {
                 let engine = self.ctx.slot.get().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -242,8 +249,15 @@ impl Session {
             Method::GetControls | Method::GetTuningState => {
                 self.tuning_read(engine, method, params)
             }
+            Method::ListProfiles => list_profiles(engine, params),
             // Answered by `dispatch` before an engine is looked up.
-            Method::Hello | Method::SetAdapterRating | Method::Apply | Method::Revert => {
+            Method::Hello
+            | Method::SetAdapterRating
+            | Method::Apply
+            | Method::Revert
+            | Method::PutProfile
+            | Method::DeleteProfile
+            | Method::Keep => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

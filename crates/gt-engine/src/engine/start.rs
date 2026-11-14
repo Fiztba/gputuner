@@ -191,6 +191,7 @@ fn assemble(
         settings_failures: Vec::new(),
         events: sampler.subscribers(),
         tuning,
+        boot_session: Arc::new(gt_platform::process::boot_session_marker),
         sampler,
     })
 }

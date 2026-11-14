@@ -16,6 +16,7 @@
 //! The reply is the truth: what is printed after a change is what the
 //! service answered, never what was asked for.
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gt_core::TuningValues;
@@ -26,8 +27,8 @@ use crate::commands::{list, pretty};
 use crate::source::{CliError, Source};
 use crate::usage;
 
-mod text;
-mod when;
+pub(crate) mod text;
+pub(crate) mod when;
 
 /// What `tune` should do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +84,7 @@ pub fn gpu_option<'a>(value: Option<&'a str>, gpu: &mut Option<&'a str>) -> Resu
 /// exactly what was typed. `None` for anything else, and for a number too
 /// large to be written in milli-degrees at all. No range is checked here:
 /// the range comes from the GPU, and the service judges the value by it.
-fn parse_degrees(text: &str) -> Option<i32> {
+pub(crate) fn parse_degrees(text: &str) -> Option<i32> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -132,16 +133,20 @@ pub fn parse(words: &[&str], gpu: Option<&str>) -> Result<Tune, CliError> {
 }
 
 /// A GPU as `get_system` lists it.
-struct Gpu {
-    id: String,
+pub(crate) struct Gpu {
+    /// Its id, as every other call names it.
+    pub id: String,
     /// The name the driver reports, when it reports one.
-    name: Option<String>,
+    pub name: Option<String>,
+    /// Its PCI ids as the wire carries them (`identity.pci`): the GPU model
+    /// a profile is matched by. `None` when the GPU reports none.
+    pub model: Option<Value>,
 }
 
 impl Gpu {
     /// The id, with the name after it when there is one:
     /// `pci-10de-2860-0100 (NVIDIA GeForce RTX 4070 Laptop GPU)`.
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         match &self.name {
             Some(name) => format!("{} ({name})", self.id),
             None => self.id.clone(),
@@ -150,22 +155,28 @@ impl Gpu {
 }
 
 /// The GPUs in a `get_system` result, in its order.
-fn gpus_of(system: &Value) -> Vec<Gpu> {
+pub(crate) fn gpus_of(system: &Value) -> Vec<Gpu> {
     let gpu = |listed: &Value| {
         let identity = &listed["identity"];
         let name = identity["name"].as_str().filter(|name| !name.is_empty());
-        Some(Gpu { id: identity["id"].as_str()?.to_owned(), name: name.map(str::to_owned) })
+        let model = Some(identity["pci"].clone()).filter(Value::is_object);
+        Some(Gpu {
+            id: identity["id"].as_str()?.to_owned(),
+            name: name.map(str::to_owned),
+            model,
+        })
     };
     list(&system["gpus"]).iter().filter_map(gpu).collect()
 }
 
-fn labels(gpus: &[Gpu]) -> String {
+/// The labels of `gpus`, joined by commas.
+pub(crate) fn labels(gpus: &[Gpu]) -> String {
     gpus.iter().map(Gpu::label).collect::<Vec<_>>().join(", ")
 }
 
 /// The GPUs a command is about: the one named with `--gpu`, or all of them.
 /// An id that is not among them is refused with the ids that are.
-fn chosen(mut gpus: Vec<Gpu>, wanted: Option<&str>) -> Result<Vec<Gpu>, CliError> {
+pub(crate) fn chosen(mut gpus: Vec<Gpu>, wanted: Option<&str>) -> Result<Vec<Gpu>, CliError> {
     let Some(id) = wanted else { return Ok(gpus) };
     match gpus.iter().position(|gpu| gpu.id == id) {
         Some(index) => Ok(vec![gpus.swap_remove(index)]),
@@ -182,7 +193,11 @@ fn chosen(mut gpus: Vec<Gpu>, wanted: Option<&str>) -> Result<Vec<Gpu>, CliError
 /// The one GPU a change goes to: the one named with `--gpu`, or the
 /// machine's only GPU. With several GPUs and none named, the change is
 /// refused with their ids; a GPU is never picked for the user.
-fn the_one(gpus: Vec<Gpu>, wanted: Option<&str>, command: &str) -> Result<Gpu, CliError> {
+pub(crate) fn the_one(
+    gpus: Vec<Gpu>,
+    wanted: Option<&str>,
+    command: &str,
+) -> Result<Gpu, CliError> {
     let mut chosen = chosen(gpus, wanted)?;
     match chosen.len() {
         0 => Err(CliError::NoGpu),
@@ -199,7 +214,7 @@ fn the_one(gpus: Vec<Gpu>, wanted: Option<&str>, command: &str) -> Result<Gpu, C
 /// reads (`get_controls`, `get_tuning_state`). A service that does not know
 /// the method is an older version than this program; everything else stays
 /// what it was.
-fn explain_read(error: CliError) -> CliError {
+pub(crate) fn explain_read(error: CliError) -> CliError {
     match error {
         CliError::Service { method, code, .. } if code == "unknown_method" => {
             CliError::ServiceTooOld { method }
@@ -222,7 +237,7 @@ fn explain_read(error: CliError) -> CliError {
 ///   is stopping), and a connection lost before the answer came, do not
 ///   settle what the hardware holds now. Both point to `gputuner tune`,
 ///   which shows it.
-fn explain_change(error: CliError) -> CliError {
+pub(crate) fn explain_change(error: CliError) -> CliError {
     let (code, message) = match explain_read(error) {
         CliError::Service { code, message, .. } => (code, message),
         CliError::Pipe(reason) => {
@@ -305,7 +320,29 @@ fn show(
         }));
     }
     let combined = json!({ "source": source.name(), "gpus": shown });
-    Ok(if json { pretty(&combined) } else { text::show(&combined, now_unix_s) })
+    if json {
+        return Ok(pretty(&combined));
+    }
+    let names = profile_names(source, &combined);
+    Ok(text::show(&combined, &names, now_unix_s))
+}
+
+/// The names of the profiles the tuning states in `combined` name, by id,
+/// for the text of `tune`. Asked for only when a state names a profile.
+/// A service or an engine that cannot list the profiles costs nothing but
+/// the names: the ids are shown then.
+fn profile_names(source: &mut dyn Source, combined: &Value) -> HashMap<String, String> {
+    let named = list(&combined["gpus"]).iter().any(|gpu| gpu["state"]["profile"].is_string());
+    if !named {
+        return HashMap::new();
+    }
+    let Ok(reply) = source.call(Method::ListProfiles, json!({})) else {
+        return HashMap::new();
+    };
+    let pair = |profile: &Value| {
+        Some((profile["id"].as_str()?.to_owned(), profile["name"].as_str()?.to_owned()))
+    };
+    list(&reply["profiles"]).iter().filter_map(pair).collect()
 }
 
 /// `tune set`: asks the service to apply `values` to `gpu`, and prints what
@@ -375,4 +412,6 @@ mod error_tests;
 #[cfg(test)]
 mod parse_tests;
 #[cfg(test)]
-mod tests;
+mod state_tests;
+#[cfg(test)]
+pub(crate) mod tests;

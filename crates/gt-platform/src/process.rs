@@ -1,7 +1,13 @@
-//! Watching another process until it has exited, and ending this one.
+//! Watching another process until it has exited, ending this one, and
+//! telling one run of Windows from the next ([`boot_session_marker`]).
 //! Nothing here ends, changes or reads the memory of another process.
 //!
 //! References (Microsoft Learn):
+//! - `GetProcessTimes`: the creation time of a process, as a `FILETIME`
+//!   (100-nanosecond intervals since 1601-01-01 UTC). The handle needs
+//!   `PROCESS_QUERY_LIMITED_INFORMATION`.
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes>
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-filetime>
 //! - `OpenProcess` and the process access rights: waiting needs
 //!   `SYNCHRONIZE`, the image name `PROCESS_QUERY_LIMITED_INFORMATION`.
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess>
@@ -22,17 +28,22 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
-    WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+    TerminateProcess, WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 
 use crate::file_info::io_error;
 
 /// The longest path Windows can return, in UTF-16 units, with its NUL.
 const MAX_LONG_PATH: usize = 32_768;
+
+/// The process id of the Windows System process. It is the same on every
+/// machine: the kernel creates that process first, once per start of
+/// Windows.
+const SYSTEM_PROCESS_ID: u32 = 4;
 
 /// A handle on a process that can be waited on and asked for its program
 /// file. Holding it keeps the process id from being reused for another
@@ -109,6 +120,50 @@ pub fn current_process_id() -> u32 {
     std::process::id()
 }
 
+/// When process `pid` was created, as a `FILETIME` value: 100-nanosecond
+/// intervals since 1601-01-01 UTC. `None` when the process cannot be opened
+/// for a limited query, or Windows gives no time for it. Read-only: the
+/// handle carries `PROCESS_QUERY_LIMITED_INFORMATION` and nothing else.
+fn process_creation_time(pid: u32) -> Option<u64> {
+    // SAFETY: plain values in, a new handle or an error out.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // SAFETY: the handle was just returned by a successful OpenProcess, is
+    // owned by nobody else, and is closed exactly once, on drop.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    let (mut created, mut exited) = (FILETIME::default(), FILETIME::default());
+    let (mut kernel, mut user) = (FILETIME::default(), FILETIME::default());
+    // SAFETY: the handle is alive for the whole call and was opened with
+    // the right the call needs; each of the four pointers is to a local
+    // FILETIME that Windows writes and that outlives the call.
+    unsafe {
+        GetProcessTimes(
+            HANDLE(handle.as_raw_handle()),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .ok()?;
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    // A time of zero is no time at all: it must never count as a session.
+    (ticks != 0).then_some(ticks)
+}
+
+/// A value that names the present run of Windows: the creation time of the
+/// Windows System process (process id 4), as a `FILETIME` value. `None`
+/// when it cannot be read; a caller that needs to tell one run of Windows
+/// from the next then knows that it cannot.
+///
+/// The kernel creates the System process once per start of Windows and
+/// stamps it then. The stamp is stored with the process, so it does not move
+/// when the clock is corrected later, and it differs after every start of
+/// Windows. A process that runs as LocalSystem can always read it; one
+/// without administrator rights may be refused. Read-only.
+pub fn boot_session_marker() -> Option<u64> {
+    process_creation_time(SYSTEM_PROCESS_ID)
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::{Command, Stdio};
@@ -150,6 +205,50 @@ mod tests {
     fn a_process_id_that_does_not_exist_cannot_be_opened() {
         // Process ids are multiples of four; this one is not.
         assert!(ProcessWatch::open(0xffff_fff3).is_err());
+        assert_eq!(process_creation_time(0xffff_fff3), None);
+    }
+
+    /// `FILETIME` ticks between 1601-01-01 and 1970-01-01.
+    const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+
+    fn filetime_now() -> u64 {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        FILETIME_UNIX_EPOCH + u64::try_from(since.as_nanos() / 100).unwrap()
+    }
+
+    #[test]
+    fn this_process_was_created_once_and_in_the_past() {
+        let created = process_creation_time(current_process_id()).expect("its own time");
+        assert_eq!(process_creation_time(current_process_id()), Some(created), "it does not move");
+        assert!(created > FILETIME_UNIX_EPOCH, "{created}");
+        // A second of slack for a clock that was corrected in between.
+        assert!(created <= filetime_now() + 10_000_000, "{created}");
+        // A child started now was created later than this process. The
+        // handle `child` holds keeps its id from being reused, so the time
+        // can be asked for whether or not it has already exited.
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let younger = process_creation_time(child.id());
+        assert!(child.wait().unwrap().success());
+        assert!(younger.is_some_and(|younger| younger >= created), "{younger:?} vs {created}");
+    }
+
+    #[test]
+    fn the_boot_session_marker_is_stable_when_it_can_be_read() {
+        // An unelevated test may be refused the System process; the service
+        // runs as LocalSystem, which is not. Either answer must be stable.
+        let first = boot_session_marker();
+        assert_eq!(boot_session_marker(), first);
+        if let Some(marker) = first {
+            // Windows started before this process did, and not in the future.
+            let me = process_creation_time(current_process_id()).expect("its own time");
+            assert!(marker <= me, "{marker} vs {me}");
+            assert!(marker > FILETIME_UNIX_EPOCH, "{marker}");
+        }
     }
 
     /// Not a test of its own: `terminate_ends_the_process_with_the_code`

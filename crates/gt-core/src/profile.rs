@@ -1,0 +1,289 @@
+//! Profiles: named sets of values for one GPU model.
+//!
+//! A profile belongs to one GPU model, matched by PCI ids, so that it is
+//! never applied to a different card. It lives in the service's data folder
+//! and is changed only through the service. Plain data plus the pure rules:
+//! what a name may be ([`validate_profile_name`]), what an id looks like
+//! ([`profile_id_from`]), and how a profile's state moves
+//! ([`ProfileState::after`]).
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::control::TuningValues;
+use crate::identity::{GpuId, PciIds};
+
+/// The most characters a profile's name may have, after trimming.
+pub const PROFILE_NAME_MAX_CHARS: usize = 64;
+
+/// The most profiles that are kept, over all GPU models.
+pub const MAX_PROFILES: usize = 64;
+
+/// What every profile id starts with.
+const PROFILE_ID_PREFIX: &str = "p-";
+/// How many hexadecimal digits follow the prefix.
+const PROFILE_ID_DIGITS: usize = 16;
+
+/// How far a profile has been proven. Serialised as a plain `snake_case`
+/// string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileState {
+    /// Never applied, or changed since it was.
+    Untested,
+    /// Applied and not yet kept.
+    OnTrial,
+    /// The user confirmed it after using it.
+    Kept,
+    /// The machine or the driver went down, or the values were lost, while
+    /// it was on trial.
+    Failed,
+    /// It was left applied with nobody watching it, or a start-up apply of
+    /// it did not end in an orderly way. It has to be applied and kept again
+    /// by hand.
+    Suspect,
+}
+
+/// Something that happens to a profile and can move its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProfileEvent {
+    /// It was applied and read back.
+    Applied,
+    /// The user confirmed it while it was applied.
+    Kept,
+    /// Its values were changed.
+    ValuesChanged,
+    /// What was applied from it was taken away on purpose: put back,
+    /// replaced by values applied by hand or by another profile, or undone
+    /// by an apply on top of it that failed.
+    PutBack,
+    /// Its values were found gone while the service was watching them.
+    Dropped,
+    /// At the service's start its values were gone: Windows or the driver
+    /// had restarted.
+    LostAtStart,
+    /// At the service's start something else stood where its values had
+    /// been applied.
+    ReplacedAtStart,
+    /// At the service's start its values were still applied, with nobody
+    /// having watched them.
+    StillThereAtStart,
+    /// The boot guard found that the last start-up apply of it did not end
+    /// in an orderly way.
+    BootGuardTripped,
+}
+
+impl ProfileEvent {
+    /// Every event, for tests of the whole table.
+    pub const ALL: [ProfileEvent; 9] = [
+        ProfileEvent::Applied,
+        ProfileEvent::Kept,
+        ProfileEvent::ValuesChanged,
+        ProfileEvent::PutBack,
+        ProfileEvent::Dropped,
+        ProfileEvent::LostAtStart,
+        ProfileEvent::ReplacedAtStart,
+        ProfileEvent::StillThereAtStart,
+        ProfileEvent::BootGuardTripped,
+    ];
+}
+
+impl ProfileState {
+    /// Every state, in the order the contract lists them.
+    pub const ALL: [ProfileState; 5] = [
+        ProfileState::Untested,
+        ProfileState::OnTrial,
+        ProfileState::Kept,
+        ProfileState::Failed,
+        ProfileState::Suspect,
+    ];
+
+    /// The wire name, identical to the JSON string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ProfileState::Untested => "untested",
+            ProfileState::OnTrial => "on_trial",
+            ProfileState::Kept => "kept",
+            ProfileState::Failed => "failed",
+            ProfileState::Suspect => "suspect",
+        }
+    }
+
+    /// The state after `event`. Pure; the whole of the contract's rules:
+    ///
+    /// - applying a profile that is not kept puts it on trial, and a kept
+    ///   one stays kept;
+    /// - keeping makes it kept;
+    /// - changing its values makes it untested again;
+    /// - taking a profile on trial away on purpose makes it untested again;
+    /// - values lost while it was on trial (dropped while watched, gone or
+    ///   replaced when the service started) make it failed; a kept profile
+    ///   stays kept;
+    /// - values left applied with nobody watching, and a tripped boot
+    ///   guard, make it suspect whatever it was.
+    pub const fn after(self, event: ProfileEvent) -> ProfileState {
+        use ProfileState::{Failed, Kept, OnTrial, Suspect, Untested};
+        match (event, self) {
+            (ProfileEvent::Applied, Kept) => Kept,
+            (ProfileEvent::Applied, _) => OnTrial,
+            (ProfileEvent::Kept, _) => Kept,
+            (ProfileEvent::ValuesChanged, _) => Untested,
+            (ProfileEvent::PutBack, OnTrial) => Untested,
+            (
+                ProfileEvent::Dropped | ProfileEvent::LostAtStart | ProfileEvent::ReplacedAtStart,
+                OnTrial,
+            ) => Failed,
+            (ProfileEvent::StillThereAtStart | ProfileEvent::BootGuardTripped, _) => Suspect,
+            (
+                ProfileEvent::PutBack
+                | ProfileEvent::Dropped
+                | ProfileEvent::LostAtStart
+                | ProfileEvent::ReplacedAtStart,
+                state,
+            ) => state,
+        }
+    }
+}
+
+impl std::fmt::Display for ProfileState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A named set of values for one GPU model, as clients see it and as it is
+/// stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    /// Its id: `p-` and 16 hexadecimal digits, assigned by the engine.
+    pub id: String,
+    /// Its name: 1 to 64 characters, unique among the profiles of one GPU
+    /// model.
+    pub name: String,
+    /// The GPU model it is for. It is never applied to another.
+    pub gpu_model: PciIds,
+    /// The values it sets. A control it does not name is left as it is.
+    pub values: TuningValues,
+    /// Whether it is applied when the service starts. At most one profile
+    /// per GPU model is.
+    pub apply_at_start: bool,
+    /// Whether it may be marked "apply at start": every value in it is of
+    /// the kind that cannot make the GPU unstable. Worked out from the
+    /// values ([`TuningValues::safe_for_start_up`]), never taken from a
+    /// client or from the file.
+    pub can_apply_at_start: bool,
+    /// How far it has been proven.
+    pub state: ProfileState,
+    /// Why it is `failed` or `suspect`, as a plain sentence.
+    pub state_detail: Option<String>,
+    /// When it was created, in seconds since the Unix epoch.
+    pub created_at_unix_s: u64,
+    /// When it was last changed (its name, values, mark or state).
+    pub updated_at_unix_s: u64,
+    /// When it was last applied; `None` when it never was.
+    pub last_applied_at_unix_s: Option<u64>,
+}
+
+impl Profile {
+    /// Works out `can_apply_at_start` from the values, and clears an "apply
+    /// at start" mark the values do not allow.
+    pub fn refresh_computed(&mut self) {
+        self.can_apply_at_start = self.values.safe_for_start_up();
+        self.apply_at_start &= self.can_apply_at_start;
+    }
+
+    /// Moves the state by `event` at `now_unix_s`, with `detail` as the
+    /// reason of the new state. Returns whether the state changed; when it
+    /// did not, nothing is touched.
+    pub fn record(&mut self, event: ProfileEvent, detail: Option<String>, now_unix_s: u64) -> bool {
+        let next = self.state.after(event);
+        if next == self.state {
+            return false;
+        }
+        self.state = next;
+        self.state_detail = detail;
+        self.updated_at_unix_s = now_unix_s;
+        true
+    }
+}
+
+/// What a client sends to create a profile or change one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileDraft {
+    /// The profile to change; `None` creates one.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Its name.
+    pub name: String,
+    /// The GPU whose model it is for. Needed for a new profile. For a
+    /// change it may be left out; when given, it must be of the profile's
+    /// model.
+    #[serde(default)]
+    pub gpu: Option<GpuId>,
+    /// The values it sets.
+    pub values: TuningValues,
+    /// Whether it is applied when the service starts.
+    pub apply_at_start: bool,
+}
+
+/// Why a name is refused. The texts are what the client is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ProfileNameError {
+    /// Nothing is left after trimming.
+    #[error("a profile needs a name")]
+    Empty,
+    /// More than [`PROFILE_NAME_MAX_CHARS`] characters after trimming.
+    #[error(
+        "the name is {chars} characters long; a profile's name may have at most {max}",
+        max = PROFILE_NAME_MAX_CHARS
+    )]
+    TooLong {
+        /// How many characters the trimmed name has.
+        chars: usize,
+    },
+    /// A control character (a tab, a line break) inside the name.
+    #[error("a profile's name may not hold control characters such as tabs or line breaks")]
+    ControlCharacter,
+}
+
+/// Checks a profile's name and returns it trimmed: 1 to
+/// [`PROFILE_NAME_MAX_CHARS`] characters once the white space around it is
+/// taken off, and no control character inside.
+pub fn validate_profile_name(name: &str) -> Result<&str, ProfileNameError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(ProfileNameError::Empty);
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(ProfileNameError::ControlCharacter);
+    }
+    let chars = trimmed.chars().count();
+    if chars > PROFILE_NAME_MAX_CHARS {
+        return Err(ProfileNameError::TooLong { chars });
+    }
+    Ok(trimmed)
+}
+
+/// Whether two names count as the same name: compared trimmed and without
+/// regard to case, so that two profiles of one GPU model cannot differ in
+/// capitals only.
+pub fn same_profile_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// The profile id made from `number`: `p-` and 16 hexadecimal digits.
+pub fn profile_id_from(number: u64) -> String {
+    format!("{PROFILE_ID_PREFIX}{number:016x}")
+}
+
+/// Whether `text` has the form of a profile id: `p-` and exactly 16
+/// lower-case hexadecimal digits.
+pub fn is_profile_id(text: &str) -> bool {
+    text.strip_prefix(PROFILE_ID_PREFIX).is_some_and(|digits| {
+        digits.len() == PROFILE_ID_DIGITS
+            && digits.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+#[cfg(test)]
+mod tests;

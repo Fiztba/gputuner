@@ -31,9 +31,61 @@ internal sealed record CardShot(
         card.Message, card.MessageIsError, card.CanMoveSlider, card.CanApply, card.CanPutBack);
 }
 
+/// <summary>One profile's row as the card lists it.</summary>
+internal sealed record RowShot(
+    string Name,
+    string Values,
+    string State,
+    bool StateIsCaution = false,
+    bool IsApplied = false,
+    bool AtStart = false,
+    bool CanApply = true,
+    bool CanKeep = false,
+    bool CanDelete = true,
+    bool CanSetAtStart = true)
+{
+    public static RowShot Of(ProfileRowViewModel row) => new(
+        row.Name, row.ValuesText, row.StateText, row.StateIsCaution, row.IsApplied, row.ApplyAtStart,
+        row.CanApply, row.CanKeep, row.CanDelete, row.CanSetAtStart);
+}
+
+/// <summary>Everything the profile section of the Tuning card shows, taken in one go on the UI thread.</summary>
+internal sealed record SectionShot(
+    bool Shown,
+    string Note,
+    bool NoteIsCaution,
+    IReadOnlyList<RowShot> Rows,
+    bool SaveShown,
+    string Name,
+    bool CanName,
+    bool CanSave,
+    string Message,
+    bool MessageIsError)
+{
+    public static SectionShot Of(TuningViewModel card) => new(
+        card.ShowProfiles, card.ProfilesNote, card.ProfilesNoteIsCaution,
+        card.Profiles.Select(RowShot.Of).ToList(), card.ShowProfileSave, card.ProfileName,
+        card.CanNameProfile, card.CanSaveProfile, card.ProfileMessage, card.ProfileMessageIsError);
+
+    /// <summary>Two shots are equal when they show the same rows, not the same list object.</summary>
+    public bool Equals(SectionShot? other) =>
+        other is not null && Shown == other.Shown && Note == other.Note && NoteIsCaution == other.NoteIsCaution
+        && Rows.SequenceEqual(other.Rows) && SaveShown == other.SaveShown && Name == other.Name
+        && CanName == other.CanName && CanSave == other.CanSave && Message == other.Message
+        && MessageIsError == other.MessageIsError;
+
+    public override int GetHashCode() => HashCode.Combine(Shown, Note, Rows.Count, Name, Message);
+
+    public override string ToString() =>
+        $"shown {Shown}, note \"{Note}\" (caution {NoteIsCaution}), rows [{string.Join("; ", Rows)}], " +
+        $"save shown {SaveShown}, name \"{Name}\", can name {CanName}, can save {CanSave}, " +
+        $"message \"{Message}\" (error {MessageIsError})";
+}
+
 /// <summary>
 /// The window's view model on a UI thread of its own, connected through a real pipe to a fake
-/// service that knows tuning. Nothing here reaches the real service or any hardware.
+/// service that knows tuning and profiles. Nothing here reaches the real service or any
+/// hardware.
 /// </summary>
 internal sealed class TuningSession : IAsyncDisposable
 {
@@ -54,6 +106,12 @@ internal sealed class TuningSession : IAsyncDisposable
     public MainViewModel Window { get; private set; } = null!;
 
     public TuningViewModel Card => Window.TuningCard;
+
+    /// <summary>Every "Delete the profile ...?" the card asked, in order.</summary>
+    public List<string> Questions { get; } = [];
+
+    /// <summary>What the user answers to that question; yes unless a test says otherwise.</summary>
+    public bool AnswerYes { get; set; } = true;
 
     /// <summary>The connection the window is on now (the latest one accepted).</summary>
     public NamedPipeServerStream Connection { get; private set; } = null!;
@@ -76,6 +134,11 @@ internal sealed class TuningSession : IAsyncDisposable
             {
                 var window = new MainViewModel(session.Ui.Post, session.Service.PipeName);
                 if (callTimeout is { } timeout) window.TuningCard.CallTimeout = timeout;
+                window.TuningCard.ConfirmDelete = question =>
+                {
+                    session.Questions.Add(question);
+                    return session.AnswerYes;
+                };
                 window.Start();
                 return window;
             });
@@ -114,6 +177,36 @@ internal sealed class TuningSession : IAsyncDisposable
 
     /// <summary>Pushes the fake's present state as a <c>tuning</c> event.</summary>
     public Task PushTuningEventAsync() => FakeService.PushAsync(Connection, Tuning.Event());
+
+    /// <summary>Pushes the fake's present list of profiles as a <c>profiles</c> event.</summary>
+    public Task PushProfilesEventAsync() => FakeService.PushAsync(Connection, Tuning.ProfilesEvent());
+
+    public Task<SectionShot> Section() => Ui.Run(() => SectionShot.Of(Card));
+
+    /// <summary>The row of the profile named <paramref name="name"/>, as the card lists it now.</summary>
+    public Task<RowShot> Row(string name) =>
+        Ui.Run(() => RowShot.Of(Card.Profiles.Single(row => row.Name == name)));
+
+    private string IdOf(string name) => Card.Profiles.Single(row => row.Name == name).Id;
+
+    /// <summary>Types a name into the box and presses "Save as profile"; waits until the card has finished.</summary>
+    public Task SaveProfileAsync(string name) => Ui.RunAsync(() =>
+    {
+        Card.ProfileName = name;
+        return Card.SaveProfileAsync();
+    });
+
+    /// <summary>Presses Apply on a profile's row and waits until the card has finished with it.</summary>
+    public Task ApplyProfileAsync(string name) => Ui.RunAsync(() => Card.ApplyProfileAsync(IdOf(name)));
+
+    public Task KeepProfileAsync(string name) => Ui.RunAsync(() => Card.KeepProfileAsync(IdOf(name)));
+
+    /// <summary>Presses Delete on a profile's row; the question is answered with <see cref="AnswerYes"/>.</summary>
+    public Task DeleteProfileAsync(string name) => Ui.RunAsync(() => Card.DeleteProfileAsync(IdOf(name)));
+
+    /// <summary>Clicks a profile's "Apply when Windows starts" box so that it would be ticked or cleared.</summary>
+    public Task SetAtStartAsync(string name, bool applyAtStart) =>
+        Ui.RunAsync(() => Card.SetProfileAtStartAsync(IdOf(name), applyAtStart));
 
     /// <summary>Waits until the card is doing nothing: no call of its own is in flight.</summary>
     public async Task Settled()

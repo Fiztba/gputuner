@@ -1,0 +1,15 @@
+{
+  "id": 31,
+  "method": "put_profile",
+  "params": {
+    "profile": {
+      "id": null,
+      "name": "Evening",
+      "gpu": "pci-10de-2860-0100",
+      "values": {
+        "gpu_temp_limit_mc": 82000
+      },
+      "apply_at_start": false
+    }
+  }
+}

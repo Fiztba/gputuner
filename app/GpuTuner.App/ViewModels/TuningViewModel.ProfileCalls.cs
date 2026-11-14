@@ -1,0 +1,194 @@
+using GpuTuner.Ipc;
+
+namespace GpuTuner.App.ViewModels;
+
+public sealed partial class TuningViewModel
+{
+    /// <summary>
+    /// Asks the user the one question before a profile is deleted and returns the answer. The
+    /// window sets it; with nobody to ask, nothing is deleted.
+    /// </summary>
+    public Func<string, bool>? ConfirmDelete { get; set; }
+
+    /// <summary>
+    /// Reads the stored profiles, the whole list or none of it. An older service and any
+    /// refusal come back as an answer of their kind. What is about the whole connection is
+    /// thrown, as <see cref="ReadAsync"/> throws it.
+    /// </summary>
+    internal static async Task<ProfilesLoad> ReadProfilesAsync(
+        ServiceClient client, TimeSpan timeout, CancellationToken ct)
+    {
+        try
+        {
+            var result = await MainViewModel.WithTimeoutAsync(
+                t => client.ListProfilesAsync(t), Methods.ListProfiles, timeout, ct);
+            return ProfilesLoad.From(result.Profiles);
+        }
+        catch (OlderServiceException)
+        {
+            return ProfilesLoad.OlderService;
+        }
+        catch (ServiceErrorException ex) when (!MainViewModel.IsComeBackLater(ex))
+        {
+            return ProfilesLoad.Unreadable(Format.Sentence(ex.Message));
+        }
+        catch (ServiceDisconnectedException ex) when (IsUnreadableAnswer(ex, client))
+        {
+            return ProfilesLoad.Unreadable(UnreadableProfiles);
+        }
+    }
+
+    /// <summary>
+    /// Asks the service to store the slider's value as a new profile for the selected GPU's
+    /// model, under the name in the box. The name goes out as typed; a name the service does
+    /// not accept comes back with its sentence. Reports its outcome under the profiles; never
+    /// throws.
+    /// </summary>
+    public async Task SaveProfileAsync()
+    {
+        if (!CanSaveProfile || _client is not { } client || _gpu is not { } gpu || _range is null) return;
+        var name = ProfileName;
+        var draft = new ProfileDraft(
+            Id: null, name, gpu, new TuningValues { GpuTempLimitMc = _sliderMc }, ApplyAtStart: false);
+        var stored = false;
+        await RunAsync(client, gpu, new CardCall(
+            Methods.PutProfile,
+            async (service, ct) =>
+            {
+                var result = await service.PutProfileAsync(draft, ct);
+                stored = true;
+                return new CallAnswer(ProfileSavedMessage(name, result));
+            },
+            "Not saved. ", ProfilesNotPermitted,
+            ProfileOutcomeUnknown("the profile was saved"), ProfileConnectionLost("the profile was saved")));
+
+        // The name has been used. The box is free for the next one, unless one is being typed.
+        if (stored && string.Equals(ProfileName, name, StringComparison.Ordinal)) ProfileName = string.Empty;
+    }
+
+    /// <summary>
+    /// Asks the service to apply the stored profile <paramref name="id"/> on the selected GPU.
+    /// The service validates, journals, writes and reads back as for any apply. Reports its
+    /// outcome under the profiles; never throws.
+    /// </summary>
+    public Task ApplyProfileAsync(string id)
+    {
+        if (Row(id) is not { CanApply: true } row || _client is not { } client || _gpu is not { } gpu)
+        {
+            return Task.CompletedTask;
+        }
+
+        var name = row.Name;
+        return RunAsync(client, gpu, new CardCall(
+            Methods.Apply,
+            async (service, ct) =>
+            {
+                var result = await service.ApplyProfileAsync(gpu, id, ct);
+                return new CallAnswer(ProfileAppliedMessage(name, result), result.State);
+            },
+            "Not applied. ", NotPermitted,
+            ProfileOutcomeUnknown("the profile was applied"), ProfileConnectionLost("the profile was applied"))
+        {
+            ChangesTuning = true,
+            Profile = id,
+        });
+    }
+
+    /// <summary>
+    /// Asks the service to mark the profile that is applied on the selected GPU as kept.
+    /// <paramref name="id"/> is the row whose Keep was pressed; nothing is sent unless that
+    /// profile is the one applied and it is on trial. Nothing is written to hardware.
+    /// </summary>
+    public Task KeepProfileAsync(string id)
+    {
+        if (Row(id) is not { CanKeep: true } row || _client is not { } client || _gpu is not { } gpu)
+        {
+            return Task.CompletedTask;
+        }
+
+        var name = row.Name;
+        return RunAsync(client, gpu, new CardCall(
+            Methods.Keep,
+            async (service, ct) => new CallAnswer(ProfileKeptMessage(name, await service.KeepAsync(gpu, ct))),
+            "Not kept. ", ProfilesNotPermitted,
+            ProfileOutcomeUnknown("the profile was kept"), ProfileConnectionLost("the profile was kept"))
+        {
+            Profile = id,
+        });
+    }
+
+    /// <summary>
+    /// Asks once whether the profile <paramref name="id"/> is to be deleted and, on a yes, asks
+    /// the service to delete it. Nothing is sent for a profile that is applied, nor when the
+    /// question is answered with no or there is nobody to ask.
+    /// </summary>
+    public async Task DeleteProfileAsync(string id)
+    {
+        if (Row(id) is not { CanDelete: true } row) return;
+        var name = row.Name;
+        if (ConfirmDelete?.Invoke(DeleteQuestion(name)) != true) return;
+
+        // The question may have stood open for a while. A read of the card's own is waited
+        // for; after that the profile must still be one that can be deleted.
+        while (_reading)
+        {
+            var reading = Reading;
+            if (reading.IsCompleted) await Task.Yield();
+            else await reading;
+        }
+
+        if (_calling) return;
+        if (Row(id) is not { CanDelete: true } || _client is not { } client || _gpu is not { } gpu)
+        {
+            Report(ChangedWhileAsking, isError: true, aboutProfiles: true);
+            return;
+        }
+
+        await RunAsync(client, gpu, new CardCall(
+            Methods.DeleteProfile,
+            async (service, ct) =>
+            {
+                // An answer says "deleted"; one that says otherwise is not made into a success.
+                var result = await service.DeleteProfileAsync(id, ct);
+                return result.Deleted
+                    ? new CallAnswer(ProfileDeletedMessage(name))
+                    : new CallAnswer(ProfileNotDeletedMessage(name), Failed: true);
+            },
+            "Not deleted. ", ProfilesNotPermitted,
+            ProfileOutcomeUnknown("the profile was deleted"), ProfileConnectionLost("the profile was deleted"))
+        {
+            Profile = id,
+        });
+    }
+
+    /// <summary>
+    /// Asks the service to mark the profile <paramref name="id"/> as applied when Windows
+    /// starts, or to take that mark away. Everything else about the profile is sent back as it
+    /// was read, values of a newer service included, so that the service sees no other change.
+    /// The box shows what the service has stored, before and after.
+    /// </summary>
+    public Task SetProfileAtStartAsync(string id, bool applyAtStart)
+    {
+        var row = Row(id);
+        // A click has ticked or cleared the box by itself. Whatever comes of the request, the
+        // box says what is stored.
+        row?.ShowStoredMark();
+        if (row is not { CanSetAtStart: true } || row.ApplyAtStart == applyAtStart
+            || _client is not { } client || _gpu is not { } gpu)
+        {
+            return Task.CompletedTask;
+        }
+
+        var profile = row.Profile;
+        var draft = new ProfileDraft(profile.Id, profile.Name, gpu, profile.Values, applyAtStart);
+        return RunAsync(client, gpu, new CardCall(
+            Methods.PutProfile,
+            async (service, ct) => new CallAnswer(
+                AtStartMessage(profile.Name, await service.PutProfileAsync(draft, ct), applyAtStart)),
+            "Not changed. ", ProfilesNotPermitted,
+            ProfileOutcomeUnknown("the profile was changed"), ProfileConnectionLost("the profile was changed"))
+        {
+            Profile = id,
+        });
+    }
+}

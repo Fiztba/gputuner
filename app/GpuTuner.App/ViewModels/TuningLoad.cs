@@ -45,4 +45,21 @@ internal sealed record TuningLoad(TuningLoadKind Kind, ControlInfo? TempLimit, T
     public bool IsApplied => State is { } state
         && (state.Status == TuningStatus.Applied
             || (state.Status == TuningStatus.Other && state.Applied is not null));
+
+    /// <summary>
+    /// True when the service says it does not know what is applied on the GPU: it cannot read
+    /// its journal, or could not look at the GPU when it started. That is not "nothing
+    /// applied": nothing more is applied on top of it, and Put back stays possible.
+    /// </summary>
+    public bool IsUnknown => State is { Status: TuningStatus.Unknown };
+
+    /// <summary>True when Put back has something to do, or may have: applied, or not known.</summary>
+    public bool MayPutBack => IsApplied || IsUnknown;
+
+    /// <summary>
+    /// True when the state names the profile <paramref name="id"/> as the one whose values are,
+    /// or may still be, on the GPU. The service refuses to delete such a profile.
+    /// </summary>
+    public bool Holds(string id) =>
+        MayPutBack && string.Equals(State?.Profile, id, StringComparison.Ordinal);
 }

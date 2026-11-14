@@ -1,15 +1,19 @@
 //! The tuning methods: `get_controls` and `get_tuning_state`, which only
 //! read, and `apply` and `revert`, which write to hardware through the
 //! engine in use and nowhere else ("Milestone 2" in `docs/ARCHITECTURE.md`).
+//! An `apply` takes either values or the id of a stored profile; the three
+//! methods that change the stored profiles are in `profiles`, and enter
+//! through [`Session::tuning_write`] like the two here.
 //!
 //! The service adds no rule of its own to the engine's. It decides who may
 //! ask (`tune`, see [`crate::access`]), hands the request to the engine,
 //! turns the engine's answer into the wire's ([`failure_for`]), and writes
 //! one log line for every apply and revert: the client's account, the GPU,
-//! the values, and what came of it. A request that was refused for want of
-//! access is logged too, sparingly, because any client can send one.
+//! the values or the profile (its name and id), and what came of it. A
+//! request that was refused for want of access is logged too, sparingly,
+//! because any client can send one.
 //!
-//! An apply or a revert passes through the gate for changes to hardware
+//! Every one of them passes through the gate for changes to hardware
 //! ([`crate::slot::EngineSlot::tune`]): once the service has begun to stop,
 //! no client changes anything any more.
 
@@ -23,6 +27,7 @@ use gt_platform::token::TokenFacts;
 use serde_json::Value;
 
 use super::dispatch::{parse, reply, starting};
+use super::profiles::{state_after_text, stored_text};
 use super::session::{Failure, Session};
 use super::STARTING_MESSAGE;
 use crate::access::{self, Refusal};
@@ -36,13 +41,15 @@ use crate::log::{self, Throttle};
 pub const JOURNAL_NEEDS_RIGHTS: &str = "the service is not running with administrator rights, so \
     it cannot read its tuning journal and does not know what is applied";
 
-/// What an apply or a revert is answered once the service has begun to stop.
+/// What an apply, a revert or a change to the stored profiles is answered
+/// once the service has begun to stop.
 pub const STOPPING_MESSAGE: &str = "the service is stopping, so nothing was changed";
 
-/// How much of a GPU id a client sent is shown in a log line.
-const SHOWN_ID_CHARS: usize = 64;
+/// How much of a GPU id, a profile id or a profile's name a client sent is
+/// shown in a log line.
+pub(super) const SHOWN_ID_CHARS: usize = 64;
 /// How much of any other text that can hold what a client sent is shown.
-const SHOWN_TEXT_CHARS: usize = 400;
+pub(super) const SHOWN_TEXT_CHARS: usize = 400;
 
 /// Text that can hold what a client sent, made fit for one log line: every
 /// control character becomes a space, and what goes beyond `most`
@@ -69,6 +76,7 @@ fn code_name(code: ErrorCode) -> String {
 ///
 /// - The first four kinds have a code of their own, with the engine's
 ///   sentence.
+/// - A profile id that names no stored profile is `not_found`.
 /// - A GPU the engine does not know, and values that name no control, are
 ///   mistakes in the request: `invalid_params`.
 /// - A write the driver refused carries the code of the driver's error, with
@@ -86,6 +94,7 @@ pub fn failure_for(error: &TuningError, service: Option<&TokenFacts>) -> Failure
         TuningError::NotAvailable(_) => ErrorCode::NotAvailable,
         TuningError::ReadbackMismatch(_) => ErrorCode::ReadbackMismatch,
         TuningError::GpuMismatch(_) => ErrorCode::GpuMismatch,
+        TuningError::NoSuchProfile(_) => ErrorCode::NotFound,
         TuningError::UnknownGpu(_) | TuningError::NothingToApply => ErrorCode::InvalidParams,
         TuningError::Backend(cause) => match ErrorCode::from(cause) {
             ErrorCode::AccessDenied => ErrorCode::Internal,
@@ -111,16 +120,37 @@ fn failure(error: &TuningError) -> Failure {
     failure_for(error, service.as_ref())
 }
 
-/// What an apply or revert that was refused for want of access asked for,
-/// as far as the request can be read. The request itself was refused
-/// without being read; this is for the log only. Pure.
+/// What a request that was refused for want of access asked for, as far as
+/// the request can be read: an apply, a revert, or one of the three changes
+/// to the stored profiles. The request itself was refused without being
+/// read; this is for the log only. Pure.
 fn asked_for(method: Method, params: &Value) -> String {
-    let gpu = match params.get("gpu").and_then(Value::as_str) {
+    fn text(value: Option<&Value>) -> Option<&str> {
+        value.and_then(Value::as_str)
+    }
+    let profile_id = |id: Option<&str>| match id {
+        Some(id) => format!("the profile {}", shown(id, SHOWN_ID_CHARS)),
+        None => "a profile it did not name".to_owned(),
+    };
+    match method {
+        Method::PutProfile => {
+            return match text(params.get("profile").and_then(|draft| draft.get("name"))) {
+                Some(name) => format!("a profile named `{}`", shown(name, SHOWN_ID_CHARS)),
+                None => "a profile whose name cannot be read".to_owned(),
+            };
+        }
+        Method::DeleteProfile => return profile_id(text(params.get("id"))),
+        _ => {}
+    }
+    let gpu = match text(params.get("gpu")) {
         Some(gpu) => format!("GPU {}", shown(gpu, SHOWN_ID_CHARS)),
         None => "a GPU it did not name".to_owned(),
     };
     if method != Method::Apply {
         return gpu;
+    }
+    if let Some(id) = text(params.get("profile")) {
+        return format!("{gpu} ({})", profile_id(Some(id)));
     }
     let values = params.get("values").cloned();
     match values.and_then(|v| serde_json::from_value::<TuningValues>(v).ok()) {
@@ -129,17 +159,17 @@ fn asked_for(method: Method, params: &Value) -> String {
     }
 }
 
-/// The log line for an apply or revert that was refused for want of access:
-/// who asked, for which GPU, with which values, and why it was refused.
-/// Pure.
+/// The log line for a change that was refused for want of access (an apply,
+/// a revert, or a change to the stored profiles): who asked, for which GPU
+/// or profile, with which values, and why it was refused. Pure.
 pub fn refused_line(who: &str, method: Method, params: &Value, refusal: &Refusal) -> String {
     let asked = asked_for(method, params);
     format!("tuning: {} by {who} on {asked}: refused: {refusal}", method.name())
 }
 
-/// Logs an apply or revert that was refused for want of access, through
-/// `throttle`: any client can send such a request as often as it likes, and
-/// that must not fill the log.
+/// Logs a change that was refused for want of access (an apply, a revert or
+/// a change to the stored profiles), through `throttle`: any client can send
+/// such a request as often as it likes, and that must not fill the log.
 pub fn log_refused(
     throttle: &Throttle,
     who: &str,
@@ -150,8 +180,8 @@ pub fn log_refused(
     throttle.line(|| refused_line(who, method, params, refusal));
 }
 
-/// Logs an apply or revert that was refused for want of access, at most
-/// once a minute for the whole service.
+/// Logs a change that was refused for want of access, at most once a minute
+/// for the whole service.
 pub fn note_refused(who: &str, method: Method, params: &Value, refusal: &Refusal) {
     static REFUSED: Throttle = Throttle::new();
     log_refused(&REFUSED, who, method, params, refusal);
@@ -197,9 +227,11 @@ impl Session {
         reply::<m::GetTuningState>(m::GetTuningStateResult { state })
     }
 
-    /// Answers `apply` or `revert`: the two methods that change hardware.
-    /// Reached only by a client found to hold `tune`. Every request leaves
-    /// one line in the log, whatever comes of it.
+    /// Answers a method that needs `tune`: `apply` and `revert`, the two
+    /// that change hardware, and `put_profile`, `delete_profile` and `keep`,
+    /// which change the stored profiles (see `profiles`). Reached only by a
+    /// client found to hold `tune`. Every request leaves one line in the
+    /// log, whatever comes of it.
     pub(super) fn tuning_write(&self, method: Method, params: Value) -> Result<Value, Failure> {
         let call = format!("{} by {}", method.name(), self.who());
         // While no engine exists there is nothing to ask, like for every
@@ -208,12 +240,17 @@ impl Session {
             log::line(&format!("tuning: {call}: not attempted: {STARTING_MESSAGE}"));
             return Err(starting());
         };
-        let outcome = logged_on_panic(&call, || {
-            if method == Method::Apply {
-                self.apply(&engine, &call, params)
-            } else {
-                self.revert(&engine, &call, params)
-            }
+        let outcome = logged_on_panic(&call, || match method {
+            Method::Apply => self.apply(&engine, &call, params),
+            Method::Revert => self.revert(&engine, &call, params),
+            Method::PutProfile => self.put_profile(&engine, &call, params),
+            Method::DeleteProfile => self.delete_profile(&engine, &call, params),
+            Method::Keep => self.keep(&engine, &call, params),
+            // `dispatch` sends no other method here.
+            _ => Err((
+                format!("{call}: not attempted: this method changes nothing"),
+                (ErrorCode::Internal, "this method is answered elsewhere".to_owned()),
+            )),
         });
         // Logged before the answer is sent: the line does not depend on the
         // client still being there to read it.
@@ -229,27 +266,40 @@ impl Session {
         }
     }
 
-    /// Applies the values a client asked for. **Writes to hardware**,
-    /// through [`Engine::apply`]: validated against ranges read now, journal
-    /// first, read back after. Returns the log line and the answer.
+    /// Applies what a client asked for: values it names, or a stored
+    /// profile it names by id. **Writes to hardware**, through
+    /// [`Engine::apply`] or [`Engine::apply_profile`], which are one apply:
+    /// validated against ranges read now, journal first, read back after.
+    /// Returns the log line and the answer. The line of a profile names it
+    /// (name and id), says which values were applied, and what state the
+    /// profile is in afterwards.
     fn apply(&self, engine: &Engine, call: &str, params: Value) -> Written {
         let p = parse::<m::Apply>(params).map_err(|failure| unread(call, failure))?;
-        let asked = format!(
-            "{call} to GPU {} ({})",
-            shown(p.gpu.as_str(), SHOWN_ID_CHARS),
-            values_text(&p.values)
-        );
+        let gpu = shown(p.gpu.as_str(), SHOWN_ID_CHARS);
+        let what = match &p.what {
+            m::ApplyWhat::Values(values) => values_text(values),
+            m::ApplyWhat::Profile(id) => stored_text(engine, id),
+        };
+        let asked = format!("{call} to GPU {gpu} ({what})");
         let applied = self
             .ctx
             .slot
-            .tune(|| engine.apply(&p.gpu, &p.values))
+            .tune(|| match &p.what {
+                m::ApplyWhat::Values(values) => engine.apply(&p.gpu, values),
+                m::ApplyWhat::Profile(id) => engine.apply_profile(&p.gpu, id),
+            })
             .ok_or_else(|| stopping(&asked))?
             .map_err(|error| failed(&asked, "not applied", &error))?;
-        let line = format!(
-            "{asked}: applied; before: {}{}",
-            before_text(&applied.state),
-            first_confirmed_text(&applied.first_confirmed)
-        );
+        let (before, first) =
+            (before_text(&applied.state), first_confirmed_text(&applied.first_confirmed));
+        let line = match &p.what {
+            m::ApplyWhat::Values(_) => format!("{asked}: applied; before: {before}{first}"),
+            m::ApplyWhat::Profile(id) => format!(
+                "{asked}: applied {}; before: {before}{first}{}",
+                applied.state.applied.as_ref().map_or_else(|| "no values".to_owned(), values_text),
+                state_after_text(engine, id)
+            ),
+        };
         Ok((line, reply::<m::Apply>(applied).map_err(|failure| unsent(&asked, failure))?))
     }
 
@@ -274,9 +324,10 @@ impl Session {
     }
 }
 
-/// What an apply or a revert came to: the log line and the answer, or the
-/// log line (to which the error code is added) and the failure.
-type Written = Result<(String, Value), (String, Failure)>;
+/// What a change came to (an apply, a revert, or a change to the stored
+/// profiles): the log line and the answer, or the log line (to which the
+/// error code is added) and the failure.
+pub(super) type Written = Result<(String, Value), (String, Failure)>;
 
 /// Runs `work` for the request `call` ("apply by ..."). When `work` panics,
 /// the request still gets its line in the log, and the panic then goes on
@@ -297,7 +348,7 @@ pub fn logged_on_panic<R>(call: &str, work: impl FnOnce() -> R) -> R {
 }
 
 /// A request whose params could not be read: nothing was attempted.
-fn unread(call: &str, failure: Failure) -> (String, Failure) {
+pub(super) fn unread(call: &str, failure: Failure) -> (String, Failure) {
     let line = format!(
         "{call}: not attempted, the request could not be read: {}",
         shown(&failure.1, SHOWN_TEXT_CHARS)
@@ -306,14 +357,14 @@ fn unread(call: &str, failure: Failure) -> (String, Failure) {
 }
 
 /// A request that arrived after the service had begun to stop.
-fn stopping(asked: &str) -> (String, Failure) {
+pub(super) fn stopping(asked: &str) -> (String, Failure) {
     let line = format!("{asked}: not attempted: the service is stopping");
     (line, (ErrorCode::Unavailable, STOPPING_MESSAGE.to_owned()))
 }
 
 /// A request the engine refused or could not carry out; `outcome` says
 /// which of the two operations it was ("not applied", "not put back").
-fn failed(asked: &str, outcome: &str, error: &TuningError) -> (String, Failure) {
+pub(super) fn failed(asked: &str, outcome: &str, error: &TuningError) -> (String, Failure) {
     // The engine's sentence can quote the GPU id the client sent.
     let line = format!("{asked}: {outcome}: {}", shown(&error.to_string(), SHOWN_TEXT_CHARS));
     (line, failure(error))
@@ -321,7 +372,7 @@ fn failed(asked: &str, outcome: &str, error: &TuningError) -> (String, Failure) 
 
 /// A change that was made and whose answer could not be encoded. It is
 /// still logged as made: the hardware holds it.
-fn unsent(asked: &str, failure: Failure) -> (String, Failure) {
+pub(super) fn unsent(asked: &str, failure: Failure) -> (String, Failure) {
     let line = format!("{asked}: done, but the answer could not be put together: {}", failure.1);
     (line, failure)
 }

@@ -43,6 +43,11 @@ public sealed class ConnectionLoopTests
         Assert.Equal(string.Empty, window.TuningCard.StateNote);
         Assert.Equal(string.Empty, window.TuningCard.AppliedLine);
         Assert.Equal(Format.NotAvailable, window.TuningCard.SliderText);
+        Assert.False(window.TuningCard.ShowProfiles);
+        Assert.Empty(window.TuningCard.Profiles);
+        Assert.Equal(string.Empty, window.TuningCard.ProfilesNote);
+        Assert.False(window.TuningCard.CanNameProfile);
+        Assert.False(window.TuningCard.CanSaveProfile);
     }
 
     [Fact]
@@ -87,8 +92,10 @@ public sealed class ConnectionLoopTests
             [
                 Methods.Hello, Methods.GetSystem, Methods.GetBaseline, Methods.GetBaseline,
                 Methods.GetTelemetry, Methods.GetSettings, Methods.GetSystemHistory, Methods.Subscribe,
-                // Tuning is read last, after subscribing, once for each of the two GPUs.
+                // Tuning is read after subscribing, once for each of the two GPUs, and the
+                // stored profiles last of all.
                 Methods.GetControls, Methods.GetTuningState, Methods.GetControls, Methods.GetTuningState,
+                Methods.ListProfiles,
             ],
             await serving.WaitAsync(Patience));
     }
@@ -101,6 +108,7 @@ public sealed class ConnectionLoopTests
     [InlineData(Methods.Subscribe)]
     [InlineData(Methods.GetControls)]
     [InlineData(Methods.GetTuningState)]
+    [InlineData(Methods.ListProfiles)]
     public async Task StartingPartWayThroughLeavesNothingHalfShown(string startingAt)
     {
         await using var service = new FakeService();
@@ -164,10 +172,10 @@ public sealed class ConnectionLoopTests
         window.Start();
 
         // A complete session, which the service then ends (as it does when it restarts). The
-        // last thing a session reads is the tuning state of the second GPU.
+        // last thing a session reads is the list of profiles.
         var first = await service.AcceptAsync();
         await FakeService.ServeRequestsAsync(
-            first, null, closeWhen: asked => asked.Count(m => m == Methods.GetTuningState) == 2);
+            first, null, closeWhen: asked => asked[^1] == Methods.ListProfiles);
         await Eventually(
             () => window.NotRunningReason.Contains("was lost"), "the window says the connection was lost");
         Assert.True(window.IsNotRunning);

@@ -50,6 +50,19 @@ public sealed class SchemaRoundTripTests
         ["revert.request.json"] = typeof(Request<RevertParams>),
         ["revert.response.json"] = typeof(Response<RevertResult>),
         ["tuning.event.json"] = typeof(EventMessage<TuningEvent>),
+        ["error.not_found.response.json"] = typeof(Response<EmptyParams>),
+        ["list_profiles.request.json"] = typeof(Request<EmptyParams>),
+        ["list_profiles.response.json"] = typeof(Response<ListProfilesResult>),
+        ["put_profile.request.json"] = typeof(Request<PutProfileParams>),
+        ["put_profile.response.json"] = typeof(Response<PutProfileResult>),
+        ["delete_profile.request.json"] = typeof(Request<DeleteProfileParams>),
+        ["delete_profile.response.json"] = typeof(Response<DeleteProfileResult>),
+        // The apply method with a profile id in place of values: the same types as apply.
+        ["apply_profile.request.json"] = typeof(Request<ApplyParams>),
+        ["apply_profile.response.json"] = typeof(Response<ApplyResult>),
+        ["keep.request.json"] = typeof(Request<KeepParams>),
+        ["keep.response.json"] = typeof(Response<KeepResult>),
+        ["profiles.event.json"] = typeof(EventMessage<ProfilesEvent>),
     };
 
     internal static string SchemaDirectory()
@@ -95,6 +108,7 @@ public sealed class SchemaRoundTripTests
     [InlineData("error.not_available.response.json", ErrorCode.NotAvailable, "not_available")]
     [InlineData("error.readback_mismatch.response.json", ErrorCode.ReadbackMismatch, "readback_mismatch")]
     [InlineData("error.gpu_mismatch.response.json", ErrorCode.GpuMismatch, "gpu_mismatch")]
+    [InlineData("error.not_found.response.json", ErrorCode.NotFound, "not_found")]
     public void ErrorExamplesReadAsTheirOwnCode(string fileName, ErrorCode code, string wire)
     {
         var original = File.ReadAllText(Path.Combine(SchemaDirectory(), fileName));

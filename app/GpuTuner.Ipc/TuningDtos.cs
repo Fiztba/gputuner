@@ -22,11 +22,13 @@ public static class ControlUnits
 /// Every number can be missing; a missing one is null, never zero. <see cref="Reason"/> says why
 /// a control is unavailable and is absent otherwise; <see cref="Note"/> is the service's
 /// sentence about any other state: that an unverified control's first change is a test, or why
-/// a read-only control cannot be changed.
+/// a read-only control cannot be changed. A control that comes without its state is not read
+/// at all: there is no state that could stand for "not said", and the first one in the list
+/// is "available".
 /// </summary>
 public sealed record ControlInfo(
     ControlId Id,
-    CapabilityState State,
+    [property: JsonRequired] CapabilityState State,
     string Unit,
     long? Min,
     long? Max,
@@ -73,16 +75,27 @@ public sealed record TuningIncident(long AtUnixS, TuningIncidentKind Kind, strin
 /// What this app has applied on one GPU. While <see cref="Status"/> is
 /// <see cref="TuningStatus.Applied"/>, <see cref="Applied"/> holds the values in force and
 /// <see cref="Before"/> what was there before this app's first change, which is what a revert
-/// puts back. With nothing applied both are null.
+/// puts back. With nothing applied both are null. While it is
+/// <see cref="TuningStatus.Unknown"/> the service does not know what is applied, and its
+/// reason is the detail of <see cref="LastIncident"/>. A state that comes without its status
+/// is not read at all: a missing status must never read as "nothing applied".
 /// </summary>
 public sealed record TuningState(
     string Gpu,
-    TuningStatus Status,
+    [property: JsonRequired] TuningStatus Status,
     TuningValues? Applied,
     TuningValues? Before,
     long? AppliedAtUnixS,
     TuningSource? Source,
-    TuningIncident? LastIncident);
+    TuningIncident? LastIncident)
+{
+    /// <summary>
+    /// The id of the profile the applied values came from. Null, and not on the wire, when
+    /// they were named by hand or nothing is applied.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Profile { get; init; }
+}
 
 public sealed record GetControlsParams(string Gpu);
 
@@ -92,7 +105,14 @@ public sealed record GetTuningStateParams(string Gpu);
 
 public sealed record GetTuningStateResult(TuningState State);
 
-public sealed record ApplyParams(string Gpu, TuningValues Values);
+/// <summary>
+/// What to apply on a GPU: either <see cref="Values"/> or the id of a stored
+/// <see cref="Profile"/>, never both. The one that is not used is left off the wire.
+/// </summary>
+public sealed record ApplyParams(
+    string Gpu,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TuningValues? Values = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Profile = null);
 
 /// <summary>
 /// <see cref="FirstConfirmed"/> lists the controls whose write was confirmed for the first time

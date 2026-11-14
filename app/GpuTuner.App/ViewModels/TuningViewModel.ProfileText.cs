@@ -1,0 +1,129 @@
+using GpuTuner.Ipc;
+
+namespace GpuTuner.App.ViewModels;
+
+public sealed partial class TuningViewModel
+{
+    /// <summary>The muted line under the list of profiles: the rule for "Apply when Windows starts".</summary>
+    public const string AtStartNote =
+        "Only kept profiles whose values cannot make the GPU unstable are applied when Windows " +
+        "starts, and a start that did not survive two minutes turns it off.";
+
+    internal const string NoProfiles = "No profile is stored for this GPU model yet.";
+
+    internal const string UnreadableProfiles =
+        "The service's answer about profiles could not be read by this version of the window.";
+
+    /// <summary>The refusal of a request that changes the stored profiles, for want of rights.</summary>
+    internal const string ProfilesNotPermitted =
+        "Not permitted: the service refused because this Windows account may not change " +
+        "tuning. Only a member of this PC's Administrators group can save, keep, delete or " +
+        "change a profile. Nothing was changed.";
+
+    /// <summary>Added to the result line when the profile that was applied is now on trial.</summary>
+    internal const string OnTrialHint = "It is on trial until you press Keep.";
+
+    /// <summary>Said when a delete was confirmed but the profile can no longer be deleted.</summary>
+    internal const string ChangedWhileAsking =
+        "Not deleted. The list of profiles changed while the question was open, and the " +
+        "profile cannot be deleted as it is now.";
+
+    /// <summary>"the profile Quiet"; just "the profile" when the service gave it no name.</summary>
+    internal static string ProfileNamed(string? name) =>
+        string.IsNullOrWhiteSpace(name) ? "the profile" : "the profile " + name;
+
+    private static string TheProfile(string? name) => "T" + ProfileNamed(name)[1..];
+
+    /// <summary>The one question asked before a profile is deleted.</summary>
+    internal static string DeleteQuestion(string? name) => "Delete " + ProfileNamed(name) + "?";
+
+    /// <summary>What a profile sets, as a line of its row.</summary>
+    internal static string DescribeProfileValues(TuningValues? values) =>
+        DescribeValues(values) is { } what ? char.ToUpperInvariant(what[0]) + what[1..] : "Sets no value";
+
+    /// <summary>
+    /// A profile's state in plain words, followed by the service's sentence about it where it
+    /// gave one. A failed or suspect profile that comes without a sentence gets the window's
+    /// own short reason, so that neither word stands alone.
+    /// </summary>
+    internal static string DescribeProfileState(Profile profile)
+    {
+        var (words, reason) = profile.State switch
+        {
+            ProfileState.Untested => ("Not tried yet", null),
+            ProfileState.OnTrial => ("On trial", "applied, and not yet kept"),
+            ProfileState.Kept => ("Kept", null),
+            ProfileState.Failed =>
+                ("Failed", "the machine or the driver went down, or its values were dropped, while it was on trial"),
+            ProfileState.Suspect => ("Suspect", "it has to be applied and kept again by hand"),
+            _ => ("In a state this version of the window does not know", (string?)null),
+        };
+        if (!string.IsNullOrWhiteSpace(profile.StateDetail)) reason = profile.StateDetail;
+        return reason is null ? words + "." : words + ": " + Format.WithStop(reason);
+    }
+
+    /// <summary>The note under the "Profiles" heading, and whether it says the section cannot work.</summary>
+    private static (string Note, bool IsCaution) DescribeProfiles(ProfilesLoad? profiles, bool anyListed) =>
+        profiles?.Kind switch
+        {
+            null => (string.Empty, false),
+            ProfilesLoadKind.OlderService => (OlderService, true),
+            ProfilesLoadKind.Unreadable =>
+                ("Profiles could not be read from the service. " + (profiles.Problem ?? UnreadableProfiles), true),
+            _ => (anyListed ? string.Empty : NoProfiles, false),
+        };
+
+    /// <summary>The result line after the service applied a profile.</summary>
+    internal static string ProfileAppliedMessage(string? name, ApplyResult result)
+    {
+        var text = result?.State?.Applied?.GpuTempLimitMc is { } mc
+            ? $"Applied {ProfileNamed(name)} and read back: the GPU temperature limit is now {Format.Degrees(mc)}."
+            : $"Applied {ProfileNamed(name)} and read back.";
+        return (result?.FirstConfirmed ?? []).Contains(ControlId.GpuTempLimit)
+            ? text + " " + FirstConfirmed
+            : text;
+    }
+
+    /// <summary>The result line after the service marked the applied profile as kept.</summary>
+    internal static string ProfileKeptMessage(string? name, KeepResult result) =>
+        $"Kept {ProfileNamed(result?.Profile?.Name ?? name)}: it is no longer on trial.";
+
+    /// <summary>The result line after the service stored a new profile, in the words of what it stored.</summary>
+    internal static string ProfileSavedMessage(string? name, PutProfileResult result)
+    {
+        var text = "Saved " + ProfileNamed(result?.Profile?.Name ?? name);
+        return DescribeValues(result?.Profile?.Values) is { } what ? text + ": " + what + "." : text + ".";
+    }
+
+    /// <summary>The result line after the service deleted a profile.</summary>
+    internal static string ProfileDeletedMessage(string? name) => $"Deleted {ProfileNamed(name)}.";
+
+    /// <summary>The result line for an answer to a delete that says the profile was not deleted.</summary>
+    internal static string ProfileNotDeletedMessage(string? name) =>
+        $"Not deleted. The service answered that it did not delete {ProfileNamed(name)}.";
+
+    /// <summary>
+    /// The result line after the service stored a change of "apply at start". It says what the
+    /// service stored, which is what counts, and that only a kept profile is applied at start.
+    /// <paramref name="asked"/> stands in where the service's answer does not name the profile.
+    /// </summary>
+    internal static string AtStartMessage(string? name, PutProfileResult result, bool asked)
+    {
+        var stored = result?.Profile;
+        var profile = TheProfile(stored?.Name ?? name);
+        if (!(stored?.ApplyAtStart ?? asked)) return profile + " is no longer applied when Windows starts.";
+        return stored?.State == ProfileState.Kept
+            ? profile + " is applied when Windows starts from now on."
+            : profile + " is marked to be applied when Windows starts. That happens only once it is kept.";
+    }
+
+    /// <summary>The line for a request about a profile that the service did not answer in time.</summary>
+    private static string ProfileOutcomeUnknown(string whether) =>
+        "The GPUTuner service did not answer in time, so it is not known whether " + whether +
+        ". Reconnecting to read what the service holds.";
+
+    /// <summary>The line for a request about a profile whose connection was lost before the answer.</summary>
+    private static string ProfileConnectionLost(string whether) =>
+        "The connection to the GPUTuner service was lost before it answered, so it is not " +
+        "known whether " + whether + ". The window reads what the service holds when it reconnects.";
+}

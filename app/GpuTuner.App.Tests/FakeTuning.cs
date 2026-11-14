@@ -9,9 +9,10 @@ namespace GpuTuner.App.Tests;
 /// the <c>get_controls</c> example; the second GPU has no controls. Apply and revert happen in
 /// memory only, in the shapes of the examples in <c>schemas/</c>. A test stages a state with
 /// <see cref="Control"/> and <see cref="State"/>, and may put an answer of its own in front
-/// with <see cref="Respond"/>.
+/// with <see cref="Respond"/>. The stored profiles and what the service does with them are in
+/// FakeTuning.Profiles.cs.
 /// </summary>
-internal sealed class FakeTuning
+internal sealed partial class FakeTuning
 {
     public const string Gpu = "pci-10de-2860-0100";
     public const string OtherGpu = "pci-8086-a788-0002";
@@ -80,7 +81,11 @@ internal sealed class FakeTuning
     /// </summary>
     public void ApplyElsewhere(long valueMc)
     {
-        lock (_gate) ApplyLocked(valueMc);
+        lock (_gate)
+        {
+            TakeOffTrialLocked();
+            ApplyLocked(valueMc);
+        }
     }
 
     /// <summary>
@@ -93,6 +98,13 @@ internal sealed class FakeTuning
         {
             var before = _state["before"]?[Limit]?.GetValue<long>();
             var incident = FakeService.Example(Methods.GetTuningState)["result"]!["state"]!["last_incident"]!;
+            // Values dropped while their profile was on trial make it failed; a kept one stays kept.
+            if (AppliedProfileLocked() is { } dropped && dropped["state"]!.GetValue<string>() == "on_trial")
+            {
+                dropped["state"] = "failed";
+                dropped["state_detail"] = DroppedOnTrial;
+            }
+
             _state = NothingApplied(Gpu);
             _state["last_incident"] = incident.DeepClone();
             _control["applied"] = null;
@@ -107,6 +119,11 @@ internal sealed class FakeTuning
         if (Respond is { } respond && await respond(request) is { } own) return own;
 
         var method = request["method"]!.GetValue<string>();
+        if (method is Methods.ListProfiles or Methods.PutProfile or Methods.DeleteProfile or Methods.Keep)
+        {
+            lock (_gate) return AnswerAboutProfilesLocked(method, request["params"]!);
+        }
+
         if (method is not (Methods.GetControls or Methods.GetTuningState or Methods.Apply or Methods.Revert))
         {
             return null; // Not about tuning: the example answers.
@@ -115,6 +132,12 @@ internal sealed class FakeTuning
         var gpu = request["params"]!["gpu"]!.GetValue<string>();
         lock (_gate)
         {
+            // The apply method with a profile id in place of values.
+            if (method == Methods.Apply && request["params"]!["profile"] is { } profile)
+            {
+                return ApplyProfileLocked(gpu, profile.GetValue<string>());
+            }
+
             if (gpu == OtherGpu) return AnswerForGpuWithoutControls(method);
             if (gpu != Gpu) return FakeService.Error("invalid_params");
             switch (method)
@@ -134,6 +157,8 @@ internal sealed class FakeTuning
                         return FakeService.Error("out_of_range");
                     }
 
+                    // Values named by hand take the place of a profile's: one on trial is untested again.
+                    TakeOffTrialLocked();
                     var first = ApplyLocked(value);
                     return Ok(new JsonObject
                     {
@@ -144,6 +169,7 @@ internal sealed class FakeTuning
                     var restored = _state["before"]?.DeepClone();
                     if (restored is not null)
                     {
+                        TakeOffTrialLocked();
                         _control["current"] = restored[Limit]!.GetValue<long>();
                         _control["applied"] = null;
                         var incident = _state["last_incident"]?.DeepClone();

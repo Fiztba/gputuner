@@ -82,6 +82,21 @@ impl ControlId {
     pub const fn reduce_only(self) -> bool {
         matches!(self, ControlId::GpuTempLimit)
     }
+
+    /// Whether a value of this control is of the kind that cannot make the
+    /// GPU unstable, so that a profile holding it may be applied when the
+    /// service starts. Today that is the GPU temperature limit, which can
+    /// only be lowered. The power limit and fan settings join it when they
+    /// can be set; clocks and voltage only once validation exists.
+    pub const fn safe_for_start_up(self) -> bool {
+        match self {
+            ControlId::GpuTempLimit => true,
+            ControlId::VfCurve
+            | ControlId::MemClockOffset
+            | ControlId::PowerLimit
+            | ControlId::Fans => false,
+        }
+    }
 }
 
 impl std::fmt::Display for ControlId {
@@ -137,6 +152,20 @@ impl TuningValues {
             | ControlId::PowerLimit
             | ControlId::Fans => None,
         }
+    }
+
+    /// True only when at least one control is named and every control named
+    /// is of the kind that cannot make the GPU unstable
+    /// ([`ControlId::safe_for_start_up`]): the values a profile must hold to
+    /// be applied when the service starts. An empty set is not safe: there
+    /// would be nothing to apply.
+    pub fn safe_for_start_up(&self) -> bool {
+        // Taken apart field by field, so that a control added to the set
+        // later cannot be left out of this rule.
+        let Self { gpu_temp_limit_mc } = *self;
+        let named = [(ControlId::GpuTempLimit, gpu_temp_limit_mc.is_some())];
+        named.iter().any(|(_, is_named)| *is_named)
+            && named.iter().all(|(id, is_named)| !*is_named || id.safe_for_start_up())
     }
 
     /// These values with every control `newer` names replaced by its value.

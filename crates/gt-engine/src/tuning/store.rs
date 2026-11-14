@@ -66,6 +66,12 @@ pub struct JournalEntry {
     pub applied_at_unix_s: u64,
     /// Who asked for them.
     pub source: TuningSource,
+    /// The id of the profile the applied values came from, when they came
+    /// from one. Left out of the file when there is none, so that an entry
+    /// applied by hand reads the same to a build that knows no profiles;
+    /// an entry such a build wrote has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// The run of Windows the entry was written in, when it could be told.
     pub boot_session: Option<BootSession>,
 }
@@ -276,9 +282,19 @@ impl TuningStoreError {
 }
 
 /// A file with a version field, so that one written by a build this one
-/// does not understand is refused instead of half-read.
-trait Versioned: DeserializeOwned + Serialize + Default {
+/// does not understand is refused instead of half-read. The profiles and
+/// the record of start-up applies ([`crate::profiles`]) are kept the same
+/// way, in the same folder.
+pub(crate) trait Versioned: DeserializeOwned + Serialize + Default {
+    /// The version the file says it has.
     fn version(&self) -> u32;
+
+    /// What is wrong with the contents beyond their form, if anything. A
+    /// file that parses and breaks a rule its reader relies on is refused
+    /// like one that does not parse.
+    fn flaw(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Versioned for Journal {
@@ -306,7 +322,11 @@ fn failed(dir: &Path, name: &str, trust: &Trust, error: SecureDirError) -> Tunin
 
 /// Reads `dir\name`. A missing folder or file is the empty default.
 /// Read-only: nothing is created, moved or changed.
-fn load<T: Versioned>(dir: &Path, name: &str, trust: &Trust) -> Result<T, TuningStoreError> {
+pub(crate) fn load<T: Versioned>(
+    dir: &Path,
+    name: &str,
+    trust: &Trust,
+) -> Result<T, TuningStoreError> {
     let unusable = |reason: String| TuningStoreError::Unusable {
         path: trusted::file_in(dir, name),
         reason,
@@ -321,7 +341,10 @@ fn load<T: Versioned>(dir: &Path, name: &str, trust: &Trust) -> Result<T, Tuning
                     "it has version {found} and this build reads version {TUNING_FILE_VERSION}"
                 )));
             }
-            Ok(value)
+            match value.flaw() {
+                Some(flaw) => Err(unusable(format!("it is not valid: {flaw}"))),
+                None => Ok(value),
+            }
         }
         Ok(None) => Ok(T::default()),
         Err(error) => Err(failed(dir, name, trust, error)),
@@ -331,7 +354,7 @@ fn load<T: Versioned>(dir: &Path, name: &str, trust: &Trust) -> Result<T, Tuning
 /// Replaces `dir\name` with `value`, through a new protected file that is
 /// flushed and moved over the old one. The folder must be there and pass
 /// the trust check ([`ensure_dir`] makes it).
-fn save<T: Versioned>(
+pub(crate) fn save<T: Versioned>(
     dir: &Path,
     name: &str,
     trust: &Trust,

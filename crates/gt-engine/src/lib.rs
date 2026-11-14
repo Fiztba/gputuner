@@ -1,5 +1,7 @@
-//! Ties backends together: discovery, sampling, baseline, reports and
-//! tuning (the controls of a GPU, and applying values to them crash-safe).
+//! Ties backends together: discovery, sampling, baseline, reports, tuning
+//! (the controls of a GPU, and applying values to them crash-safe) and
+//! profiles (named sets of values, on trial and kept, and the one applied
+//! when the service starts).
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -10,14 +12,18 @@ pub mod baseline_store;
 pub mod discovery;
 pub mod engine;
 pub mod events;
+pub mod profiles;
 pub mod sampler;
 pub mod settings_store;
 mod trusted;
 pub mod tuning;
 
 pub use baseline_store::{BaselineStore, JournalFinding, StoreError};
-pub use engine::{power_source_from, Engine, SetAdapterRatingError, SystemHistory};
+pub use engine::{
+    power_source_from, BootSessionSource, Engine, SetAdapterRatingError, SystemHistory,
+};
 pub use events::EngineEvent;
+pub use profiles::{ProfileError, ProfilesUnreadable, Settle};
 pub use sampler::{
     PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig, SystemSource,
 };

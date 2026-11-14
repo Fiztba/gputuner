@@ -60,6 +60,19 @@ fn tuning_values_combine_by_control() {
 }
 
 #[test]
+fn only_values_that_cannot_make_the_gpu_unstable_are_safe_for_start_up() {
+    // Today that is the temperature limit alone.
+    let safe: Vec<ControlId> =
+        ControlId::ALL.into_iter().filter(|id| id.safe_for_start_up()).collect();
+    assert_eq!(safe, [ControlId::GpuTempLimit]);
+    assert!(TuningValues { gpu_temp_limit_mc: Some(80_000) }.safe_for_start_up());
+    // Whatever the value: the range is the engine's to check, not this rule's.
+    assert!(TuningValues { gpu_temp_limit_mc: Some(i32::MAX) }.safe_for_start_up());
+    // Nothing named is nothing to apply, and so not safe.
+    assert!(!TuningValues::default().safe_for_start_up());
+}
+
+#[test]
 fn control_info_is_flat_on_the_wire_and_keeps_its_nulls() {
     let info = ControlInfo {
         id: ControlId::GpuTempLimit,

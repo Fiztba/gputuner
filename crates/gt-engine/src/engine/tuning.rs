@@ -12,10 +12,10 @@ use gt_core::{Applied, ControlInfo, GpuId, Reverted, TuningState, TuningValues};
 
 use super::{Engine, EngineGpu};
 use crate::events::EngineEvent;
-use crate::tuning::{Home, Target, TuningError};
+use crate::tuning::{Home, Request, Target, TuningError};
 
 impl Engine {
-    fn tuning_home(&self) -> Home<'_> {
+    pub(super) fn tuning_home(&self) -> Home<'_> {
         Home {
             store: self.store.as_ref(),
             writes: self.writes,
@@ -24,7 +24,7 @@ impl Engine {
         }
     }
 
-    fn tuning_gpu(&self, gpu: &GpuId) -> Result<&EngineGpu, TuningError> {
+    pub(super) fn tuning_gpu(&self, gpu: &GpuId) -> Result<&EngineGpu, TuningError> {
         let found = self.gpus.iter().find(|candidate| &candidate.identity.id == gpu);
         found.ok_or_else(|| TuningError::UnknownGpu(gpu.clone()))
     }
@@ -32,7 +32,7 @@ impl Engine {
     /// `found` with its identity as last re-read (a driver update while
     /// running changes the branch) and its baseline. Re-reading asks the
     /// backend.
-    fn tuning_target<'a>(&'a self, found: &'a EngineGpu) -> Target<'a> {
+    pub(super) fn tuning_target<'a>(&'a self, found: &'a EngineGpu) -> Target<'a> {
         let gpu = &found.identity.id;
         let identity = self.identity(gpu).unwrap_or_else(|| found.identity.clone());
         Target {
@@ -45,7 +45,7 @@ impl Engine {
     }
 
     /// Every GPU as it was found at start, without asking a backend.
-    fn tuning_targets(&self) -> Vec<Target<'_>> {
+    pub(super) fn tuning_targets(&self) -> Vec<Target<'_>> {
         fn target(gpu: &EngineGpu) -> Target<'_> {
             Target {
                 id: &gpu.identity.id,
@@ -98,11 +98,18 @@ impl Engine {
     ///
     /// Applying while something is applied keeps the original "before"
     /// values. One apply or revert runs at a time; the sampler keeps going.
+    ///
+    /// The values are named by hand: the source is `manual` and the tuning
+    /// state names no profile. Applied on top of a profile's values, they
+    /// end that profile's hold on what is applied, and a profile that was
+    /// on trial there is untested again. Nothing is applied on top of
+    /// values whose fate is not known ([`TuningError::NotAvailable`]).
     pub fn apply(&self, gpu: &GpuId, values: &TuningValues) -> Result<Applied, TuningError> {
         let found = self.tuning_gpu(gpu)?;
         // The backend is first asked (for the identity, then the controls)
         // once the journal is known to have a home.
-        self.tuning.apply(&self.tuning_home(), || self.tuning_target(found), values)
+        let request = Request::manual(values);
+        self.tuning.apply(&self.tuning_home(), || self.tuning_target(found), &request)
     }
 
     /// Puts back what was there before this app's first change to a GPU,
@@ -110,7 +117,10 @@ impl Engine {
     /// event. **Writes to hardware** when something is applied. With nothing
     /// applied it succeeds, writes nothing and restores nothing
     /// (`restored` is empty). When the write fails or does not read back,
-    /// the entry stays, so that the revert can be tried again.
+    /// the entry stays, so that the revert can be tried again. A profile
+    /// that was on trial with those values is untested again. A revert also
+    /// settles a state that is `unknown` because the journal entry could
+    /// not be looked at when the service started.
     pub fn revert(&self, gpu: &GpuId) -> Result<Reverted, TuningError> {
         let target = self.tuning_target(self.tuning_gpu(gpu)?);
         self.tuning.revert(&self.tuning_home(), &target)
@@ -119,6 +129,14 @@ impl Engine {
     /// What is applied to a GPU, and its newest incident. From memory: no
     /// hardware and no file is read. A GPU this engine does not know has
     /// nothing applied.
+    ///
+    /// The state names its source (`manual`, `profile` or `start_up`) and
+    /// the id of the profile the values came from. Its status is `unknown`,
+    /// never "nothing applied", when the journal cannot be read (for every
+    /// GPU, with the incident `journal_unreadable`), and when the journal
+    /// holds an entry for this GPU that could not be looked at when the
+    /// service started (`unknown_at_start`). The newest incident then says
+    /// why, and no values are reported.
     pub fn tuning_state(&self, gpu: &GpuId) -> TuningState {
         self.tuning.state(gpu)
     }
@@ -128,8 +146,12 @@ impl Engine {
     /// another program changed it) closes the journal entry, records a
     /// `dropped` incident that says what was found and publishes a tuning
     /// event. Nothing is written to hardware, and nothing is applied again
-    /// by itself. Returns the new state of every GPU whose values were
-    /// found gone in this call, each exactly once, for the log.
+    /// by itself. A profile that was on trial with those values is `failed`;
+    /// a kept one stays kept. Returns the new state of every GPU whose
+    /// values were found gone in this call, each exactly once, for the log.
+    ///
+    /// While the journal cannot be read, each call tries to read it again;
+    /// once it can, the listeners are told the state of every GPU.
     ///
     /// Meant to be called every few seconds. With nothing applied it costs
     /// one look at memory. Otherwise it asks the backend once per GPU with
@@ -144,26 +166,42 @@ impl Engine {
     /// from what the hardware holds now (the contract's "After a crash"):
     ///
     /// - the applied values are gone (Windows or the driver restarted): the
-    ///   entry is closed as lost, and nothing is written;
+    ///   entry is closed as lost, and nothing is written; a profile that was
+    ///   on trial with them is `failed`;
     /// - they are still there (only the service restarted, so nobody was
     ///   watching them): they are put back, **which writes to hardware**,
-    ///   and the incident `reverted_at_start` is recorded;
-    /// - anything else: nothing is written, the entry is closed and the
-    ///   incident is recorded.
+    ///   the incident `reverted_at_start` is recorded, and the profile is
+    ///   `suspect`;
+    /// - something else is there: nothing is written, the entry is closed
+    ///   and the incident is recorded;
+    /// - the GPU cannot be looked at (it was not found, or the backend that
+    ///   serves it cannot read the control, as the generic backend cannot):
+    ///   nothing is written, the entry is kept, and the state of that GPU is
+    ///   `unknown` until a later call or a revert settles it.
     ///
-    /// Returns plain lines for the service log. To be called once by the
-    /// service, after discovery, on its first engine; never by an engine
-    /// that only reads.
+    /// Returns plain lines for the service log. To be called by the service
+    /// after discovery on its first engine, and again on every engine that
+    /// replaces it: a later call looks only at what is still left over from
+    /// the previous run, so an entry this run applied is never touched, and
+    /// one that could not be looked at is looked at again. Never called by
+    /// an engine that only reads.
+    ///
+    /// What is "left over" is what the journal file held when the first
+    /// engine of this process was built over the data folder. An engine
+    /// that replaces another must therefore be built while the one it
+    /// replaces is still alive, as the service does: the two then share one
+    /// tuning state, and the new one knows which entries this run wrote.
     pub fn recover_tuning_at_start(&self) -> Vec<String> {
         self.tuning.recover_at_start(&self.tuning_home(), &self.tuning_targets())
     }
 
-    /// Receives every sample taken from now on and every change of a GPU's
-    /// tuning state, in the order they happen: what [`Engine::subscribe`]
-    /// delivers, wrapped in [`EngineEvent::Sample`], plus
-    /// [`EngineEvent::Tuning`]. The queue is bounded as for samples; a
+    /// Receives every sample taken from now on, every change of a GPU's
+    /// tuning state and every change of the stored profiles, in the order
+    /// they happen: what [`Engine::subscribe`] delivers, wrapped in
+    /// [`EngineEvent::Sample`], plus [`EngineEvent::Tuning`] and
+    /// [`EngineEvent::Profiles`]. The queue is bounded as for samples; a
     /// listener that falls behind misses events and can ask for the tuning
-    /// state instead.
+    /// state and the profiles instead.
     pub fn subscribe_events(&self) -> Receiver<EngineEvent> {
         self.events.subscribe_events()
     }

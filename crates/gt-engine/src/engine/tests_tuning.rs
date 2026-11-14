@@ -94,9 +94,15 @@ impl Rig {
 pub(super) fn tuning_events(events: &Receiver<EngineEvent>) -> Vec<TuningState> {
     let tuning = |event| match event {
         EngineEvent::Tuning { state } => Some(state),
-        EngineEvent::Sample(_) => None,
+        EngineEvent::Sample(_) | EngineEvent::Profiles { .. } => None,
     };
     events.try_iter().filter_map(tuning).collect()
+}
+
+/// What an engine published since the last look, samples left out: the
+/// tuning states and the profile lists, in the order they were published.
+pub(super) fn changes(events: &Receiver<EngineEvent>) -> Vec<EngineEvent> {
+    events.try_iter().filter(|event| !matches!(event, EngineEvent::Sample(_))).collect()
 }
 
 fn unix_now() -> u64 {

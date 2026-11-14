@@ -198,12 +198,154 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
-                    <!-- What is applied, and the last time it went away by itself -->
+                    <!-- What is applied and from which profile, or that the service does not
+                         know; and the last time applied values went away by themselves -->
                     <TextBlock Text="{Binding AppliedLine}" TextWrapping="Wrap" Margin="0,8,0,0"
-                               Visibility="{Binding HasAppliedLine, Converter={StaticResource BoolToVisibility}}" />
+                               Visibility="{Binding HasAppliedLine, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding AppliedLineIsCaution}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                     <TextBlock Text="{Binding IncidentLine}" TextWrapping="Wrap" Margin="0,2,0,0"
                                Foreground="{StaticResource MutedTextBrush}"
                                Visibility="{Binding HasIncidentLine, Converter={StaticResource BoolToVisibility}}" />
+                    <!-- Profiles: named sets of values for the selected GPU's model. The
+                         service stores them; the window asks it to store, apply, keep or
+                         delete one, and shows what it answers. -->
+                    <Border x:Name="ProfilesPanel" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,12,0,0"
+                            Visibility="{Binding ShowProfiles, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <TextBlock Text="Profiles" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,6" />
+                            <!-- None stored yet, not readable, or the installed service is
+                                 older than this window -->
+                            <TextBlock Text="{Binding ProfilesNote}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                       Visibility="{Binding HasProfilesNote, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ProfilesNoteIsCaution}" Value="True">
+                                                <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                                <Setter Property="FontWeight" Value="SemiBold" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <!-- One row per profile of this GPU's model -->
+                            <ItemsControl x:Name="ProfileList" ItemsSource="{Binding Profiles}" IsTabStop="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="0,0,0,14">
+                                            <!-- The buttons keep their width; a long name wraps beside them -->
+                                            <DockPanel>
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                                                            VerticalAlignment="Top" Margin="12,0,0,0">
+                                                    <Button Content="Apply" Click="OnApplyProfile" IsDefault="False"
+                                                            IsEnabled="{Binding CanApply}" Padding="14,5" Margin="0,0,6,0"
+                                                            AutomationProperties.Name="{Binding ApplyLabel}" />
+                                                    <Button Content="Keep" Click="OnKeepProfile"
+                                                            IsEnabled="{Binding CanKeep}" Padding="14,5" Margin="0,0,6,0"
+                                                            AutomationProperties.Name="{Binding KeepLabel}" />
+                                                    <Button Content="Delete" Click="OnDeleteProfile"
+                                                            IsEnabled="{Binding CanDelete}" Padding="14,5"
+                                                            AutomationProperties.Name="{Binding DeleteLabel}" />
+                                                </StackPanel>
+                                                <WrapPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                                               TextWrapping="Wrap" Margin="0,0,10,0" />
+                                                    <!-- The mark of the profile that is applied now -->
+                                                    <TextBlock Text="Applied now" Foreground="{StaticResource AccentBrush}"
+                                                               Visibility="{Binding IsApplied, Converter={StaticResource BoolToVisibility}}" />
+                                                </WrapPanel>
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding ValuesText}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                            <!-- Not tried yet, on trial, kept; failed or suspect
+                                                 with the service's sentence -->
+                                            <TextBlock Text="{Binding StateText}" TextWrapping="Wrap" Margin="0,2,0,0">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding StateIsCaution}" Value="True">
+                                                                <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <!-- Shows what the service has stored; a click asks it -->
+                                            <CheckBox Content="Apply when Windows starts" Click="OnProfileAtStart"
+                                                      IsChecked="{Binding ApplyAtStart, Mode=OneWay}"
+                                                      IsEnabled="{Binding CanSetAtStart}" Margin="0,6,0,0"
+                                                      HorizontalAlignment="Left"
+                                                      AutomationProperties.Name="{Binding AtStartLabel}">
+                                                <!-- The stock box hardly changes when it is off; dim
+                                                     it as the theme dims a button that is off. -->
+                                                <CheckBox.Style>
+                                                    <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                                        <Style.Triggers>
+                                                            <Trigger Property="IsEnabled" Value="False">
+                                                                <Setter Property="Opacity" Value="0.45" />
+                                                            </Trigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </CheckBox.Style>
+                                            </CheckBox>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <!-- Save as profile: stores the slider's value under a name. The
+                                 length limit only keeps a pasted page of text out of the request:
+                                 it is far above what the service allows, so that a name that is
+                                 too long still gets the service's own sentence. -->
+                            <WrapPanel Visibility="{Binding ShowProfileSave, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="Save the slider's value as a profile named"
+                                           VerticalAlignment="Center" Margin="0,0,10,6"
+                                           Foreground="{StaticResource MutedTextBrush}" />
+                                <TextBox x:Name="ProfileNameBox" Width="220" MaxLength="256" Margin="0,0,10,6"
+                                         Text="{Binding ProfileName, UpdateSourceTrigger=PropertyChanged}"
+                                         IsEnabled="{Binding CanNameProfile}"
+                                         Padding="6,5" VerticalContentAlignment="Center"
+                                         Background="{StaticResource RaisedBrush}"
+                                         Foreground="{StaticResource TextBrush}"
+                                         CaretBrush="{StaticResource TextBrush}"
+                                         BorderBrush="{StaticResource BorderBrush}"
+                                         AutomationProperties.Name="Profile name" />
+                                <Button Content="Save as profile" Click="OnSaveProfile" IsDefault="False"
+                                        IsEnabled="{Binding CanSaveProfile}" Margin="0,0,0,6" />
+                            </WrapPanel>
+                            <!-- What the last request about a profile came to -->
+                            <TextBlock Text="{Binding ProfileMessage}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                       Visibility="{Binding HasProfileMessage, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ProfileMessageIsError}" Value="True">
+                                                <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                                <Setter Property="FontWeight" Value="SemiBold" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <!-- The rule for "Apply when Windows starts" -->
+                            <TextBlock Text="{Binding AtStartNoteText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                       Foreground="{StaticResource MutedTextBrush}"
+                                       Visibility="{Binding HasProfiles, Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </Border>
             <StackPanel x:Name="GpuPanel" DataContext="{Binding SelectedGpu}">

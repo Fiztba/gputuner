@@ -172,29 +172,38 @@ public sealed class TuningCardLayoutTests
             await session.ApplyAsync();
         }
 
+        // Under the temperature limit, the profile section of a service that has none stored
+        // yet (ProfileLayoutTests has the section with profiles in it).
+        string[] noProfiles =
+        [
+            "Profiles", "No profile is stored for this GPU model yet.",
+            "Save the slider's value as a profile named",
+        ];
         List<string> expected = state switch
         {
             "first-change" =>
             [
                 "Tuning", FirstChangeNote, "GPU temperature limit", "75 °C", "87 °C", "87 °C", "Now: 87 °C",
-                ReduceOnlyNote, "Nothing is applied by this app.",
+                ReduceOnlyNote, "Nothing is applied by this app.", .. noProfiles,
             ],
             "applied-then-refused" =>
             [
                 "Tuning", "GPU temperature limit", "75 °C", "87 °C", "77 °C", "Now: 80 °C",
-                ReduceOnlyNote, ReadbackRefusal, AppliedLine, IncidentLine,
+                ReduceOnlyNote, ReadbackRefusal, AppliedLine, IncidentLine, .. noProfiles,
             ],
             "changed-behind-the-app" =>
             [
                 "Tuning", "GPU temperature limit", "75 °C", "87 °C", "80 °C", "Now: 87 °C",
-                "Applied by this app: 80 °C", ReduceOnlyNote, AppliedLine,
+                "Applied by this app: 80 °C", ReduceOnlyNote, AppliedLine, .. noProfiles,
             ],
             "read-only" =>
             [
                 "Tuning", "Read-only: this driver offers no way to set it.",
                 "GPU temperature limit", "75 °C", "87 °C", "87 °C", "Now: 87 °C",
-                ReduceOnlyNote, "Nothing is applied by this app.",
+                ReduceOnlyNote, "Nothing is applied by this app.", .. noProfiles,
             ],
+            // A service that does not know tuning at all: the one line at the top stands for
+            // the whole card, and no profile section is shown under it.
             _ =>
             [
                 "Tuning",

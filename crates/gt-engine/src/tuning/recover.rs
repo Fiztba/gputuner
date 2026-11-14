@@ -1,0 +1,296 @@
+//! Sorting out, at start, what a previous run of the service left in the
+//! journal ("After a crash" in the contract).
+//!
+//! The values these controls change live in the driver and are lost when
+//! Windows or the driver restarts. [`Tuning::recover_at_start`] never
+//! applies anything again: it writes only to put back values that were left
+//! applied with nobody watching them. It decides from what the hardware
+//! holds, not from clocks:
+//!
+//! - the applied values are gone: the entry is closed as lost, and a profile
+//!   that was on trial with them has `failed`;
+//! - they are still there: they are put back, and the profile is `suspect`;
+//! - something else is there: nothing is written and the entry is closed;
+//! - the GPU cannot be looked at (it was not found, or the backend that
+//!   serves it cannot read the control): nothing is written, the entry is
+//!   **kept**, and what is applied to that GPU is `unknown` until a later
+//!   call, on an engine that can look, or a revert settles it.
+
+use gt_core::{
+    ControlId, ControlReading, IncidentKind, Partial, Profile, ProfileEvent, ProfileState,
+    TuningIncident, TuningValues,
+};
+
+use super::boot::BootSession;
+use super::store::{JournalEntry, Phase};
+use super::write::{current_of, named, put_back, show, PutBack};
+use super::{unix_now, Home, Target, Tuning};
+
+/// Why a profile is `failed` after its values were found gone at start.
+pub const LOST_ON_TRIAL: &str = "Windows or the driver restarted while this profile was on \
+    trial: its values were gone when the service started";
+/// Why a profile is `failed` after its values could not be accounted for
+/// at start: other values stood in their place, or the GPU was another one.
+pub const REPLACED_ON_TRIAL: &str = "this profile was on trial when the service ended, and its \
+    values could not be accounted for when the service started again";
+/// Why a profile is `suspect` after its values were found still applied.
+pub const LEFT_UNWATCHED: &str = "this profile was still applied when the service started, with \
+    nobody watching it; it has to be applied and kept again";
+
+/// What the hardware holds at start, compared with a journal entry.
+enum Found {
+    /// Every applied value is still in place.
+    StillThere,
+    /// Every applied value is gone: each control reads what was there
+    /// before, or the default the hardware reports. The text says what the
+    /// controls read.
+    Gone(String),
+    /// A control the entry names could not be read at all. The text says
+    /// which, and why.
+    Unreadable(String),
+    /// Anything else: a value that is neither, or a mix. The text says what
+    /// was found.
+    Other(String),
+}
+
+/// Sorts what `read` holds into the cases of "After a crash". Pure.
+fn classify(read: &Partial<Vec<ControlReading>>, entry: &JournalEntry) -> Found {
+    let (mut still, mut gone) = (Vec::new(), Vec::new());
+    for (id, applied) in named(&entry.applied) {
+        let label = id.label();
+        let now = match current_of(read, id) {
+            Ok(now) => now,
+            Err(why) => return Found::Unreadable(format!("{label} could not be read ({why})")),
+        };
+        let default = read.value.iter().find(|r| r.id == id).and_then(|r| r.default);
+        let before = entry.before.value(id);
+        if now == applied {
+            still.push(id);
+        } else if Some(now) == before || Some(now) == default {
+            gone.push(format!("{label} reads {}", show(id, now)));
+        } else {
+            let before = before.map_or_else(|| "not recorded".to_owned(), |b| show(id, b));
+            return Found::Other(format!(
+                "{label} reads {}, which is neither what was applied ({}) nor what was there \
+                 before ({before})",
+                show(id, now),
+                show(id, applied)
+            ));
+        }
+    }
+    match (still.is_empty(), gone.is_empty()) {
+        (false, true) => Found::StillThere,
+        (true, false) => Found::Gone(gone.join(", ")),
+        (true, true) => Found::Other("the entry names no control".to_owned()),
+        (false, false) => Found::Other(format!(
+            "some values are still applied and others are not ({})",
+            gone.join(", ")
+        )),
+    }
+}
+
+/// The values of a set as text: `the GPU temperature limit of 80.0 C`.
+pub(crate) fn describe(values: &TuningValues) -> String {
+    let part = |(id, value): (ControlId, i64)| format!("{} of {}", id.label(), show(id, value));
+    let text = named(values).into_iter().map(part).collect::<Vec<_>>().join(", ");
+    if text.is_empty() {
+        "nothing".to_owned()
+    } else {
+        text
+    }
+}
+
+/// The values of a set alone: `87.0 C`.
+pub(crate) fn plain(values: &TuningValues) -> String {
+    let parts = named(values).into_iter().map(|(id, value)| show(id, value));
+    parts.collect::<Vec<_>>().join(", ")
+}
+
+/// Whether Windows has restarted since `entry` was written, as far as the
+/// clock can tell; for the log only.
+fn since_then(entry: &JournalEntry) -> &'static str {
+    match entry.boot_session.zip(BootSession::current()) {
+        Some((then, now)) if then.is_same_as(&now) => " (Windows has not restarted since)",
+        Some(_) => " (Windows has restarted since)",
+        None => "",
+    }
+}
+
+impl Tuning {
+    /// Sorts out the journal entries a previous run left behind, after
+    /// discovery (see the module documentation). Each case records an
+    /// incident. Returns lines for the service log.
+    ///
+    /// It may be called again, and looks only at what is still left over:
+    /// an entry it closed is gone, an entry this run applied is not a
+    /// leftover, and an entry it could not look at is looked at again.
+    pub(crate) fn recover_at_start(&self, home: &Home<'_>, targets: &[Target<'_>]) -> Vec<String> {
+        let _op = self.begin();
+        if let Err(why) = home.folder() {
+            return vec![format!(
+                "tuning recovery: no journal is kept, so there is nothing to recover; {why}"
+            )];
+        }
+        if let Err(error) = self.reload_if_unknown(home) {
+            return vec![format!(
+                "tuning recovery: the journal could not be read, so nothing was recovered and \
+                 nothing can be applied until it can: {error}"
+            )];
+        }
+        let journal = self.journal().unwrap_or_default();
+        let leftover = self.leftover();
+        let left = |entry: &&JournalEntry| leftover.contains(&entry.gpu);
+        let entries: Vec<&JournalEntry> = journal.entries.iter().filter(left).collect();
+        let mut lines: Vec<String> = match (entries.is_empty(), journal.entries.is_empty()) {
+            (true, true) => {
+                vec!["tuning recovery: the journal holds no entry; nothing was left applied".into()]
+            }
+            (true, false) => vec!["tuning recovery: nothing is left to sort out; what the \
+                                   journal holds was applied in this run of the service"
+                .into()],
+            (false, _) => {
+                entries.iter().map(|entry| self.recover_entry(home, targets, entry)).collect()
+            }
+        };
+        lines.extend(self.release_orphans(home));
+        lines
+    }
+
+    /// Tells the profile `entry` was applied from what became of it at
+    /// start. The entry is the proof that it was applied, whatever its
+    /// stored state says: the state is written after the hardware, and the
+    /// service may have ended in between.
+    fn profile_at_start(
+        &self,
+        home: &Home<'_>,
+        entry: &JournalEntry,
+        event: ProfileEvent,
+        why: &str,
+    ) {
+        let Some(profile) = self.profile_of(entry) else { return };
+        let at = entry.applied_at_unix_s;
+        self.profiles.note(home, &profile.id, ProfileEvent::Applied, None, at);
+        self.profiles.note(home, &profile.id, event, Some(why.to_owned()), unix_now());
+    }
+
+    /// Deals with one journal entry at start and returns its log line.
+    fn recover_entry(
+        &self,
+        home: &Home<'_>,
+        targets: &[Target<'_>],
+        entry: &JournalEntry,
+    ) -> String {
+        let gpu = &entry.gpu;
+        let what = describe(&entry.applied);
+        let since = since_then(entry);
+        let line = |detail: &str| format!("tuning recovery for {gpu}: {detail}{since}");
+        let close = |kind: IncidentKind, detail: String| {
+            self.incident(home, gpu, kind, detail.clone(), |journal| {
+                journal.close_entry(gpu);
+            });
+            line(&detail)
+        };
+        let unresolved = |why: String| {
+            let detail = format!(
+                "{what}, applied earlier, could not be accounted for at start: {why}; nothing was \
+                 written and the journal entry was closed"
+            );
+            self.profile_at_start(home, entry, ProfileEvent::ReplacedAtStart, REPLACED_ON_TRIAL);
+            close(IncidentKind::UnresolvedAtStart, detail)
+        };
+        let unknown = |why: String| line(&self.keep_unknown(home, entry, &why));
+        let Some(target) = targets.iter().find(|target| target.id == gpu) else {
+            return unknown("that GPU was not found".to_owned());
+        };
+        if entry.pci.zip(target.pci).is_some_and(|(then, now)| then != now) {
+            return unresolved("the GPU with that id is now a different model".to_owned());
+        }
+        let read = target.backend.read_controls(gpu);
+        match classify(&read, entry) {
+            Found::Unreadable(why) => unknown(why),
+            Found::Other(why) => unresolved(why),
+            Found::Gone(reads) => {
+                self.profile_at_start(home, entry, ProfileEvent::LostAtStart, LOST_ON_TRIAL);
+                close(
+                    IncidentKind::Lost,
+                    format!(
+                        "{what}, applied earlier, is gone ({reads}): Windows or the driver \
+                         restarted; the journal entry was closed as lost and nothing was written"
+                    ),
+                )
+            }
+            Found::StillThere => {
+                let before = plain(&entry.before);
+                let outcome = put_back(target, &entry.before);
+                self.profile_at_start(home, entry, ProfileEvent::StillThereAtStart, LEFT_UNWATCHED);
+                match outcome {
+                    PutBack::NotNeeded | PutBack::Done => close(
+                        IncidentKind::RevertedAtStart,
+                        format!(
+                            "{what} was still applied when the service started, with nobody \
+                             watching it; it was put back to {before}"
+                        ),
+                    ),
+                    PutBack::Failed(failure) => {
+                        // Still applied, and now watched again: the entry
+                        // stays so that a revert can put it back.
+                        let detail = format!(
+                            "{what} was still applied when the service started and could not be \
+                             put back to {before}: {failure}; it stays applied and a revert can \
+                             be tried again"
+                        );
+                        let mut kept = entry.clone();
+                        kept.phase = Phase::Applied;
+                        let kind = IncidentKind::PutBackFailed;
+                        self.settle(gpu);
+                        self.incident(home, gpu, kind, detail.clone(), |journal| {
+                            journal.set_entry(kept);
+                        });
+                        line(&detail)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keeps an entry whose GPU cannot be looked at, and returns the
+    /// sentence about it. Nothing is written to hardware and the journal
+    /// keeps the entry; the state of the GPU is `unknown` from here on. The
+    /// incident is recorded once, however often the look fails.
+    fn keep_unknown(&self, home: &Home<'_>, entry: &JournalEntry, why: &str) -> String {
+        let gpu = &entry.gpu;
+        let detail = format!(
+            "{}, applied earlier, could not be looked at when the service started: {why}; \
+             nothing was written and the journal entry is kept. It is looked at again once the \
+             GPU can be read, and putting back what was there before ({}) settles it too",
+            describe(&entry.applied),
+            plain(&entry.before)
+        );
+        let kind = IncidentKind::UnknownAtStart;
+        let incident = TuningIncident { at_unix_s: unix_now(), kind, detail: detail.clone() };
+        if self.mark_unknown(gpu, incident.clone()) {
+            self.record(home, |journal| journal.set_incident(gpu, incident));
+            self.publish(home, gpu);
+        }
+        detail
+    }
+
+    /// Makes every profile untested again that says it is on trial while no
+    /// journal entry names it: the service ended between taking its values
+    /// away and writing that down. Returns one log line per such profile.
+    fn release_orphans(&self, home: &Home<'_>) -> Vec<String> {
+        let Some(journal) = self.journal() else { return Vec::new() };
+        let named = |id: &str| journal.entries.iter().any(|e| e.profile.as_deref() == Some(id));
+        let orphaned = |p: &Profile| p.state == ProfileState::OnTrial && !named(&p.id);
+        let orphans = self.profiles.list().into_iter().filter(orphaned);
+        let release = |profile: Profile| {
+            self.profiles.note(home, &profile.id, ProfileEvent::PutBack, None, unix_now());
+            format!(
+                "tuning recovery: the profile `{}` ({}) was on trial and nothing is applied from \
+                 it any more; it is untested again",
+                profile.name, profile.id
+            )
+        };
+        orphans.map(release).collect()
+    }
+}

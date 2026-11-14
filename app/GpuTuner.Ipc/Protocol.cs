@@ -27,6 +27,12 @@ public static class Protocol
     /// <summary>Name of the event pushed whenever what is applied on a GPU changes.</summary>
     public const string TuningEvent = "tuning";
 
+    /// <summary>
+    /// Name of the event pushed, with the whole list, whenever a profile is added, changed or
+    /// removed, or changes its state.
+    /// </summary>
+    public const string ProfilesEvent = "profiles";
+
     /// <summary>The only folder the window may write to.</summary>
     public static string UserDataFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolderName);
@@ -35,8 +41,10 @@ public static class Protocol
 /// <summary>
 /// Method names accepted by the service. All only read, except <see cref="SetAdapterRating"/>,
 /// which changes the service's own settings file and needs the <c>configure</c> access level,
-/// and <see cref="Apply"/> and <see cref="Revert"/>, which make the service change a hardware
-/// value within the machine's own limits and need the <c>tune</c> access level.
+/// and those that need the <c>tune</c> access level: <see cref="Apply"/> and
+/// <see cref="Revert"/>, which make the service change a hardware value within the machine's
+/// own limits, and <see cref="PutProfile"/>, <see cref="DeleteProfile"/> and <see cref="Keep"/>,
+/// which change the service's stored profiles.
 /// </summary>
 public static class Methods
 {
@@ -55,4 +63,8 @@ public static class Methods
     public const string GetTuningState = "get_tuning_state";
     public const string Apply = "apply";
     public const string Revert = "revert";
+    public const string Keep = "keep";
+    public const string ListProfiles = "list_profiles";
+    public const string PutProfile = "put_profile";
+    public const string DeleteProfile = "delete_profile";
 }

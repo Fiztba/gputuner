@@ -44,14 +44,75 @@ pub struct GetControlsResult {
     pub controls: Vec<ControlInfo>,
 }
 
-/// Parameters of `apply`.
+/// What an `apply` applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyWhat {
+    /// Values given in the request (`values`). A control that is left out
+    /// is not touched; a control this service does not know makes the
+    /// request invalid.
+    Values(TuningValues),
+    /// A stored profile, named by its id (`profile`).
+    Profile(String),
+}
+
+/// Parameters of `apply`: the GPU, and either `values` or `profile`. On the
+/// wire exactly one of the two is given; a request with both or neither
+/// does not parse (`invalid_params`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawApplyParams", into = "RawApplyParams")]
 pub struct ApplyParams {
     /// The GPU to apply to.
     pub gpu: GpuId,
-    /// The values to apply. A control that is left out is not touched; a
-    /// control this service does not know makes the request invalid.
-    pub values: TuningValues,
+    /// What to apply.
+    pub what: ApplyWhat,
+}
+
+impl ApplyParams {
+    /// A request to apply `values` to `gpu`.
+    pub fn values(gpu: GpuId, values: TuningValues) -> Self {
+        Self { gpu, what: ApplyWhat::Values(values) }
+    }
+
+    /// A request to apply the profile with the id `profile` to `gpu`.
+    pub fn profile(gpu: GpuId, profile: impl Into<String>) -> Self {
+        Self { gpu, what: ApplyWhat::Profile(profile.into()) }
+    }
+}
+
+/// The wire shape of [`ApplyParams`]; checked when it is converted.
+#[derive(Serialize, Deserialize)]
+struct RawApplyParams {
+    gpu: GpuId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    values: Option<TuningValues>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
+}
+
+impl From<ApplyParams> for RawApplyParams {
+    fn from(params: ApplyParams) -> Self {
+        let (values, profile) = match params.what {
+            ApplyWhat::Values(values) => (Some(values), None),
+            ApplyWhat::Profile(profile) => (None, Some(profile)),
+        };
+        Self { gpu: params.gpu, values, profile }
+    }
+}
+
+impl TryFrom<RawApplyParams> for ApplyParams {
+    type Error = &'static str;
+
+    fn try_from(raw: RawApplyParams) -> Result<Self, Self::Error> {
+        let what = match (raw.values, raw.profile) {
+            (Some(values), None) => ApplyWhat::Values(values),
+            (None, Some(profile)) => ApplyWhat::Profile(profile),
+            (Some(_), Some(_)) => {
+                return Err("apply takes either `values` or `profile`, not both")
+            }
+            (None, None) => return Err("apply needs either `values` or `profile`"),
+        };
+        Ok(Self { gpu: raw.gpu, what })
+    }
 }
 
 /// Result of `apply`: the state after it, and the controls whose write was

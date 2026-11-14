@@ -6,9 +6,11 @@
 //! thread. "Running" therefore means "owns the pipe" and is reached without
 //! touching a driver.
 //!
-//! Order of a stop: first of all, what the service applied to the hardware
-//! begins to be put back, on a thread of its own (not at a Windows shutdown,
-//! which writes nothing: see [`crate::applied`]). Meanwhile sessions get
+//! Order of a stop: first of all, on a thread of its own, a start-up apply
+//! that is still inside its two minutes is settled as "stopped", and what
+//! the service applied to the hardware begins to be put back (not at a
+//! Windows shutdown, which writes nothing to hardware: see
+//! [`crate::applied`]). Meanwhile sessions get
 //! their limit to leave, and the thread that finds the hardware and a
 //! discovery it may have running get the engine's limit to end. The
 //! put-back has the engine's limit, counted from the moment the stop began;
@@ -28,7 +30,7 @@ use gt_platform::secure_dir::{self, Trust};
 use gt_platform::token::TokenFacts;
 
 use crate::access;
-use crate::applied::{self, Watch};
+use crate::applied::{self, Stopping, Watch};
 use crate::exit::{self, ServiceExit};
 use crate::log;
 use crate::pipe_server::{self, ClaimError, Context, Identify, Limits, Listener, Sessions};
@@ -253,12 +255,13 @@ struct Threads {
 /// time and is left behind.
 fn wind_down(ctx: &Context, threads: Threads, discovering: &AtomicBool, timing: Timing) -> bool {
     let mut left_behind = false;
-    // First of all, and before anything else is waited for: what the service
-    // applied is put back, so that the GPU is not left tuned with nobody
-    // watching. At a Windows shutdown the same thread only closes the gate
-    // and writes nothing.
+    // First of all, and before anything else is waited for: a start-up
+    // apply that is still inside its two minutes is settled as "stopped",
+    // and what the service applied is put back, so that the GPU is not left
+    // tuned with nobody watching. At a Windows shutdown the same thread
+    // closes the gate, settles that record and writes nothing to hardware.
     let begun = Instant::now();
-    let settling = applied::spawn_settle(Arc::clone(&ctx.slot), ctx.stop.is_shutdown());
+    let settling = applied::spawn_settle(Arc::clone(&ctx.slot), Stopping::of(&ctx.stop));
     if !ctx.sessions.wait_until_empty(ctx.limits.sessions_leave) {
         log::line(&format!(
             "{} client session(s) did not leave within {} s",
@@ -355,7 +358,8 @@ fn finish(ctx: &Context, threads: Threads, discovering: &AtomicBool, timing: Tim
     if abandon {
         // Nothing is put back either: that asks the driver a stuck thread
         // may be inside. The journal keeps what is applied for the next
-        // start of the service.
+        // start of the service. The record of a start-up apply is not
+        // settled, for the same reason: it stays "in progress".
         applied::note_left_applied(&ctx.slot);
         // Not even for the sampler of the engine in use, which may be stuck
         // in the same driver: letting go of the engine must not wait for it.
@@ -442,12 +446,14 @@ fn serve_claimed(
                 ),
             }
             // What is applied is read back at a fixed pace for as long as
-            // the service runs, on a thread that may wait for a driver.
+            // the service runs, on a thread that may wait for a driver. The
+            // same thread settles a start-up apply after its two minutes.
             let watch = Watch {
                 slot: Arc::clone(&ctx.slot),
                 stop: Arc::clone(stop),
                 every: timing.applied_check_every,
                 poll: timing.poll,
+                settle_after: timing.start_up_settle_after,
             };
             match watch.spawn() {
                 Ok(thread) => threads.watch = Some(thread),
@@ -491,6 +497,8 @@ fn serve_claimed(
     finish(ctx, threads, &discovering, timing)
 }
 
+#[cfg(test)]
+mod start_up_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -72,16 +72,18 @@ public sealed class TuningPanelTests
     }
 
     [Fact]
-    public void ApplyAndPutBackAreTheOnlyButtonsAndEachIsBoundToItsOwnSwitch()
+    public void ApplyAndPutBackAreTheOnlyButtonsOfTheLimitAndEachIsBoundToItsOwnSwitch()
     {
+        // The profile section below has buttons of its own (see ProfilePanelTests).
         var buttons = TuningCard().Descendants(Wpf + "Button")
+            .Where(b => !b.Ancestors(Wpf + "Border").Any(a => (string?)a.Attribute(X + "Name") == "ProfilesPanel"))
             .Select(b => $"{Attr(b, "Content")}|{Attr(b, "Click")}|{Attr(b, "IsEnabled")}")
             .ToList();
 
         Assert.Equal(
             ["Apply|OnApplyTuning|{Binding CanApply}", "Put back|OnPutBackTuning|{Binding CanPutBack}"],
             buttons);
-        // Neither is the window's default button: Enter must not apply anything.
+        // No button of the card is the window's default button: Enter must not apply anything.
         Assert.DoesNotContain(TuningCard().Descendants(Wpf + "Button"), b => Attr(b, "IsDefault") == "True");
     }
 
@@ -102,6 +104,7 @@ public sealed class TuningPanelTests
                 "TextBlock|{Binding Message}",
                 "TextBlock|{Binding AppliedLine}",
                 "TextBlock|{Binding IncidentLine}",
+                "Border|",                               // the profiles, under the temperature limit
             ],
             lines.Select(l => l.Kind + "|" + l.Text));
 
@@ -112,8 +115,12 @@ public sealed class TuningPanelTests
         // The line under the slider is muted.
         Assert.Equal("{StaticResource MutedTextBrush}", Attr(lines[3].Element, "Foreground"));
 
-        // The result line and the note turn to the caution colour when they report a problem.
-        foreach (var (index, flag) in new[] { (5, "MessageIsError"), (1, "StateNoteIsCaution") })
+        // The result line and the note turn to the caution colour when they report a problem,
+        // and so does the line about what is applied when the service does not know it.
+        foreach (var (index, flag) in new[]
+                 {
+                     (5, "MessageIsError"), (1, "StateNoteIsCaution"), (6, "AppliedLineIsCaution"),
+                 })
         {
             var trigger = lines[index].Element.Descendants(Wpf + "DataTrigger").Single();
             Assert.Equal($"{{Binding {flag}}}", Attr(trigger, "Binding"));

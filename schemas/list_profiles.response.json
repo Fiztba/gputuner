@@ -1,0 +1,50 @@
+{
+  "id": 30,
+  "ok": true,
+  "result": {
+    "profiles": [
+      {
+        "id": "p-3f9a1c0e5b7d2a41",
+        "name": "Quiet",
+        "gpu_model": {
+          "vendor_id": 4318,
+          "device_id": 10336,
+          "subsystem_vendor_id": 4163,
+          "subsystem_device_id": 7123,
+          "revision_id": 161
+        },
+        "values": {
+          "gpu_temp_limit_mc": 80000
+        },
+        "apply_at_start": true,
+        "can_apply_at_start": true,
+        "state": "kept",
+        "state_detail": null,
+        "created_at_unix_s": 1762790000,
+        "updated_at_unix_s": 1762790401,
+        "last_applied_at_unix_s": 1762790401
+      },
+      {
+        "id": "p-9c2e77a0d4415b66",
+        "name": "Cooler",
+        "gpu_model": {
+          "vendor_id": 4318,
+          "device_id": 10336,
+          "subsystem_vendor_id": 4163,
+          "subsystem_device_id": 7123,
+          "revision_id": 161
+        },
+        "values": {
+          "gpu_temp_limit_mc": 76000
+        },
+        "apply_at_start": false,
+        "can_apply_at_start": true,
+        "state": "failed",
+        "state_detail": "the values were dropped while this profile was on trial: the driver was reset or another program changed them",
+        "created_at_unix_s": 1762790100,
+        "updated_at_unix_s": 1762790300,
+        "last_applied_at_unix_s": 1762790200
+      }
+    ]
+  }
+}

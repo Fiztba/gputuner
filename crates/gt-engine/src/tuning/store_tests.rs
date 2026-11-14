@@ -35,6 +35,7 @@ fn entry(gpu: &str, applied_mc: i32) -> JournalEntry {
         before: TuningValues { gpu_temp_limit_mc: Some(87_000) },
         applied_at_unix_s: 1_762_790_401,
         source: TuningSource::Manual,
+        profile: None,
         boot_session: Some(BootSession { started_unix_s: 1_762_700_000 }),
     }
 }
@@ -107,6 +108,39 @@ fn the_journal_goes_to_disk_and_comes_back_the_same() {
     journal.close_entry(&GpuId::new("g0"));
     save_journal(&dir, &trust(), &journal).unwrap();
     assert!(load_journal(&dir, &trust()).unwrap().entries.is_empty());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_entry_names_its_profile_and_a_journal_without_profiles_still_reads() {
+    let dir = temp_dir("journal-profile");
+    ensure_dir(&dir, &trust()).unwrap();
+    // A journal as the build before profiles wrote it: no `profile` field.
+    let older = br#"{"version":1,"incidents":[],"entries":[{
+        "gpu":"g0","pci":null,"phase":"applied","applied":{"gpu_temp_limit_mc":80000},
+        "before":{"gpu_temp_limit_mc":87000},"applied_at_unix_s":1,"source":"manual",
+        "boot_session":null}]}"#;
+    gt_platform::secure_dir::write_file(&dir, JOURNAL_FILE, &trust(), Kind::Data, older).unwrap();
+    let mut journal = load_journal(&dir, &trust()).unwrap();
+    let g0 = GpuId::new("g0");
+    assert_eq!(journal.entry(&g0).unwrap().profile, None);
+    // Written back, an entry applied by hand still has no such field, so
+    // that the older build reads it as before.
+    save_journal(&dir, &trust(), &journal).unwrap();
+    let text = fs::read_to_string(dir.join(JOURNAL_FILE)).unwrap();
+    assert!(!text.contains("profile"), "{text}");
+
+    // An entry applied from a profile, or at start, says so.
+    let mut from_profile = entry("g0", 80_000);
+    from_profile.source = TuningSource::StartUp;
+    from_profile.profile = Some("p-3f9a1c0e5b7d2a41".into());
+    journal.set_entry(from_profile.clone());
+    save_journal(&dir, &trust(), &journal).unwrap();
+    assert_eq!(load_journal(&dir, &trust()).unwrap().entry(&g0), Some(&from_profile));
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join(JOURNAL_FILE)).unwrap()).unwrap();
+    assert_eq!(json["entries"][0]["source"], "start_up");
+    assert_eq!(json["entries"][0]["profile"], "p-3f9a1c0e5b7d2a41");
     fs::remove_dir_all(&dir).unwrap();
 }
 

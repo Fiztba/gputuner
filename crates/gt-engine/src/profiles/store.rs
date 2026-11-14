@@ -1,0 +1,177 @@
+//! The two files profiles keep in the data folder, and nothing else.
+//!
+//! - `profiles.json`: every stored profile, with its state.
+//! - `start-apply.json`: the record of start-up applies, one per GPU: which
+//!   profile was applied at start, in which run of Windows, and how that
+//!   ended. It is what the boot guard reads.
+//!
+//! Both are read and written exactly like the tuning journal
+//! ([`crate::tuning::store`]): only through [`gt_platform::secure_dir`],
+//! with the folder checked each time, the size capped at 1 MiB, and a change
+//! written to a new protected file that is flushed and moved over the old
+//! one. A file that cannot be read is never rewritten.
+
+use std::path::Path;
+
+use gt_core::{is_profile_id, GpuId, Profile, MAX_PROFILES};
+use gt_platform::secure_dir::Trust;
+use serde::{Deserialize, Serialize};
+
+use crate::tuning::store::{self, TuningStoreError, Versioned, TUNING_FILE_VERSION};
+
+/// The file the profiles are kept in.
+pub const PROFILES_FILE: &str = "profiles.json";
+/// The file the record of start-up applies is kept in.
+pub const START_APPLY_FILE: &str = "start-apply.json";
+
+/// The contents of the profiles file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredProfiles {
+    /// The file version, [`TUNING_FILE_VERSION`].
+    pub version: u32,
+    /// Every profile, oldest first.
+    pub profiles: Vec<Profile>,
+}
+
+impl Default for StoredProfiles {
+    fn default() -> Self {
+        Self { version: TUNING_FILE_VERSION, profiles: Vec::new() }
+    }
+}
+
+impl Versioned for StoredProfiles {
+    fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// What the engine relies on when it looks a profile up: every id has
+    /// the form of an id and is there once, and the list is within its
+    /// limit.
+    fn flaw(&self) -> Option<String> {
+        if self.profiles.len() > MAX_PROFILES {
+            let count = self.profiles.len();
+            return Some(format!("it holds {count} profiles, more than the {MAX_PROFILES} kept"));
+        }
+        for (index, profile) in self.profiles.iter().enumerate() {
+            if !is_profile_id(&profile.id) {
+                return Some(format!("profile {} has no usable id", index + 1));
+            }
+            if self.profiles[..index].iter().any(|earlier| earlier.id == profile.id) {
+                return Some(format!("the id {} is there twice", profile.id));
+            }
+        }
+        None
+    }
+}
+
+/// How a start-up apply ended, as far as the service got to write it down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartPhase {
+    /// Written and flushed before the apply. Still there at the next start
+    /// of Windows, it means that this apply may have brought the machine
+    /// down.
+    InProgress,
+    /// Two minutes after the apply the values were still in place.
+    Survived,
+    /// The apply ended in an orderly way before the two minutes were up:
+    /// the service was asked to stop, Windows shut down, or the values were
+    /// put back or replaced on purpose.
+    Stopped,
+}
+
+/// The newest start-up apply of one GPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartRecord {
+    /// The GPU the profile was applied to.
+    pub gpu: GpuId,
+    /// The id of the profile.
+    pub profile: String,
+    /// The run of Windows it was applied in: the creation time of the
+    /// Windows System process (`gt_platform::process::boot_session_marker`).
+    pub boot_session: u64,
+    /// How it ended.
+    pub phase: StartPhase,
+    /// When the record was last written, in seconds since the Unix epoch.
+    /// For people who read the file; nothing is decided from it.
+    pub at_unix_s: u64,
+}
+
+/// The contents of the start-apply file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartRecords {
+    /// The file version, [`TUNING_FILE_VERSION`].
+    pub version: u32,
+    /// At most one record per GPU: its newest start-up apply.
+    pub records: Vec<StartRecord>,
+}
+
+impl Default for StartRecords {
+    fn default() -> Self {
+        Self { version: TUNING_FILE_VERSION, records: Vec::new() }
+    }
+}
+
+impl Versioned for StartRecords {
+    fn version(&self) -> u32 {
+        self.version
+    }
+}
+
+impl StartRecords {
+    /// The record of a GPU, if it has one.
+    pub fn record(&self, gpu: &GpuId) -> Option<&StartRecord> {
+        self.records.iter().find(|record| &record.gpu == gpu)
+    }
+
+    /// Stores `record`, replacing the one its GPU had.
+    pub fn set(&mut self, record: StartRecord) {
+        self.clear(&record.gpu);
+        self.records.push(record);
+    }
+
+    /// Removes the record of a GPU; true when there was one.
+    pub fn clear(&mut self, gpu: &GpuId) -> bool {
+        let before = self.records.len();
+        self.records.retain(|record| &record.gpu != gpu);
+        self.records.len() != before
+    }
+}
+
+/// Reads the profiles in `dir`; none when the folder or the file is not
+/// there. Read-only. What a profile says about being applicable at start is
+/// worked out from its values, never taken from the file.
+pub fn load_profiles(dir: &Path, trust: &Trust) -> Result<Vec<Profile>, TuningStoreError> {
+    let mut stored: StoredProfiles = store::load(dir, PROFILES_FILE, trust)?;
+    stored.profiles.iter_mut().for_each(Profile::refresh_computed);
+    Ok(stored.profiles)
+}
+
+/// Writes `profiles` into `dir` and flushes them.
+pub fn save_profiles(
+    dir: &Path,
+    trust: &Trust,
+    profiles: &[Profile],
+) -> Result<(), TuningStoreError> {
+    let stored = StoredProfiles { version: TUNING_FILE_VERSION, profiles: profiles.to_vec() };
+    store::save(dir, PROFILES_FILE, trust, &stored)
+}
+
+/// Reads the record of start-up applies in `dir`; empty when the folder or
+/// the file is not there. Read-only.
+pub fn load_start_records(dir: &Path, trust: &Trust) -> Result<StartRecords, TuningStoreError> {
+    store::load(dir, START_APPLY_FILE, trust)
+}
+
+/// Writes the record of start-up applies into `dir` and flushes it.
+pub fn save_start_records(
+    dir: &Path,
+    trust: &Trust,
+    records: &StartRecords,
+) -> Result<(), TuningStoreError> {
+    store::save(dir, START_APPLY_FILE, trust, records)
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

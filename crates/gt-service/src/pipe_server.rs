@@ -10,15 +10,18 @@
 //! - `dispatch`: what each method answers.
 //! - `tuning`: the four tuning methods, and the log line of every apply and
 //!   revert.
+//! - `profiles`: the four profile methods, and the log line of every profile
+//!   stored, deleted and kept.
 //! - `history`: fitting history results into one frame, and turning what
 //!   the engine publishes into events.
 //!
 //! Two methods change hardware, `apply` and `revert`, and only through the
-//! engine in use, which validates, journals first and reads back. One,
-//! `set_adapter_rating`, changes the service's own settings file. Every
-//! other method only reads. Before a connection's first request is answered
-//! the client's token is read (see [`crate::access`]); each method is then
-//! allowed or refused by the access level it needs.
+//! engine in use, which validates, journals first and reads back. Four
+//! change the service's own files and nothing else: `set_adapter_rating`
+//! (the settings), and `put_profile`, `delete_profile` and `keep` (the
+//! profiles). Every other method only reads. Before a connection's first
+//! request is answered the client's token is read (see [`crate::access`]);
+//! each method is then allowed or refused by the access level it needs.
 //!
 //! While it runs the server always holds one listening instance of the
 //! pipe, so the name never becomes free for another process to take: the
@@ -40,6 +43,7 @@ mod accept;
 mod dispatch;
 mod history;
 mod pipe;
+mod profiles;
 mod security;
 mod session;
 mod tuning;
@@ -230,6 +234,10 @@ impl ServerError {
 
 #[cfg(test)]
 mod limit_tests;
+#[cfg(test)]
+mod profile_fault_tests;
+#[cfg(test)]
+mod profile_tests;
 #[cfg(test)]
 mod system_tests;
 #[cfg(test)]

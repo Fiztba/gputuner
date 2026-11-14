@@ -1,0 +1,190 @@
+using System.Collections.ObjectModel;
+using GpuTuner.Ipc;
+
+namespace GpuTuner.App.ViewModels;
+
+public sealed partial class TuningViewModel
+{
+    private readonly Dictionary<string, PciIds?> _models = new(StringComparer.Ordinal);
+    private ProfilesLoad? _profiles;
+    private bool _profilesStale;
+    private bool _showProfiles;
+    private bool _showProfileSave;
+    private string _profilesNote = string.Empty;
+    private bool _profilesNoteIsCaution;
+    private string _profileName = string.Empty;
+    private string _profileMessage = string.Empty;
+    private bool _profileMessageIsError;
+
+    /// <summary>
+    /// The profiles stored for the selected GPU's model, in the service's order. A profile made
+    /// for another model is not listed: the service would not apply it to this GPU.
+    /// </summary>
+    public ObservableCollection<ProfileRowViewModel> Profiles { get; } = [];
+
+    public bool HasProfiles => Profiles.Count > 0;
+
+    /// <summary>
+    /// True while the card has a profile section to show: a GPU is selected, the service knows
+    /// tuning, and it was asked about profiles. A service that knows tuning but not profiles
+    /// still has the section, with the "older service" line in it.
+    /// </summary>
+    public bool ShowProfiles { get => _showProfiles; private set => Set(ref _showProfiles, value); }
+
+    /// <summary>True while the name box and its button are shown: the list of profiles was read.</summary>
+    public bool ShowProfileSave { get => _showProfileSave; private set => Set(ref _showProfileSave, value); }
+
+    /// <summary>
+    /// Why the section is as it is: no profile is stored yet for this model, the profiles could
+    /// not be read, or the installed service is older than this window.
+    /// </summary>
+    public string ProfilesNote
+    {
+        get => _profilesNote;
+        private set
+        {
+            if (!Set(ref _profilesNote, value)) return;
+            Raise(nameof(HasProfilesNote));
+        }
+    }
+
+    public bool HasProfilesNote => _profilesNote.Length > 0;
+
+    /// <summary>True when the note says the section cannot work, not merely that it is empty.</summary>
+    public bool ProfilesNoteIsCaution
+    {
+        get => _profilesNoteIsCaution;
+        private set => Set(ref _profilesNoteIsCaution, value);
+    }
+
+    public string AtStartNoteText => AtStartNote;
+
+    /// <summary>
+    /// The name box. Whatever is typed is sent as it is: the service decides whether a name is
+    /// empty, too long or already used, and its sentence is shown.
+    /// </summary>
+    public string ProfileName { get => _profileName; set => Set(ref _profileName, value ?? string.Empty); }
+
+    /// <summary>
+    /// True while a name may be typed: the slider has a value of the user's choosing to store
+    /// and the list of profiles is known. It does not follow the card's own reads, so that the
+    /// box does not lose the keyboard while a name is being typed.
+    /// </summary>
+    public bool CanNameProfile =>
+        _client is not null && _canChange && _profiles is { Kind: ProfilesLoadKind.Loaded };
+
+    /// <summary>True while "Save as profile" may be pressed. False during any call.</summary>
+    public bool CanSaveProfile => CanNameProfile && !_calling && !_reading;
+
+    /// <summary>What the last request about a profile came to; empty when there is nothing to say.</summary>
+    public string ProfileMessage
+    {
+        get => _profileMessage;
+        private set
+        {
+            if (!Set(ref _profileMessage, value)) return;
+            Raise(nameof(HasProfileMessage));
+        }
+    }
+
+    public bool HasProfileMessage => _profileMessage.Length > 0;
+
+    public bool ProfileMessageIsError
+    {
+        get => _profileMessageIsError;
+        private set => Set(ref _profileMessageIsError, value);
+    }
+
+    /// <summary>
+    /// A pushed <c>profiles</c> event from the connection <paramref name="from"/>: the whole
+    /// list as it is now. It is shown as it is when nothing else is in flight, because the
+    /// card has then seen every answer that was sent before it. In every other case (a call or
+    /// a read of the card is running, the session is still being read, the event is from an
+    /// earlier connection) an answer that is older than the event may still be on its way, so
+    /// the card asks for the list again once it can.
+    /// </summary>
+    internal void OnProfilesEvent(ServiceClient? from, IReadOnlyList<Profile>? profiles)
+    {
+        if (_client is null || !ReferenceEquals(from, _client) || _calling || _reading)
+        {
+            _profilesStale = true;
+            Pump();
+            return;
+        }
+
+        var list = ProfilesLoad.From(profiles);
+        if (list.SameAs(_profiles)) return;
+        _profiles = list;
+        // The result line described what was there before this change.
+        Report(string.Empty, isError: false);
+        Render();
+    }
+
+    /// <summary>The row of the profile <paramref name="id"/>, if it is listed now.</summary>
+    private ProfileRowViewModel? Row(string? id) =>
+        Profiles.FirstOrDefault(row => string.Equals(row.Id, id, StringComparison.Ordinal));
+
+    /// <summary>
+    /// Shows the profiles of the selected GPU's model, whole. A row stays the same object for
+    /// as long as its profile is listed. Makes no call.
+    /// </summary>
+    private void RenderProfiles(TuningLoad? load)
+    {
+        // Nothing to show without a GPU; and where the service does not know tuning at all,
+        // the note at the top of the card has said so for the whole card.
+        var shown = load is not null && load.Kind != TuningLoadKind.OlderService ? _profiles : null;
+        var model = _gpu is { } gpu && _models.TryGetValue(gpu, out var ids) ? ids : null;
+        var listed = shown is { Kind: ProfilesLoadKind.Loaded } ? shown.For(model).ToList() : [];
+
+        if (!listed.Select(p => p.Id).SequenceEqual(Profiles.Select(row => row.Id), StringComparer.Ordinal))
+        {
+            var known = Profiles.ToDictionary(row => row.Id, StringComparer.Ordinal);
+            Profiles.Clear();
+            foreach (var profile in listed)
+            {
+                Profiles.Add(known.TryGetValue(profile.Id, out var row) ? row : new ProfileRowViewModel(profile));
+            }
+
+            Raise(nameof(HasProfiles));
+        }
+
+        for (var i = 0; i < listed.Count; i++) Profiles[i].Show(listed[i]);
+
+        var (note, caution) = DescribeProfiles(shown, listed.Count > 0);
+        ProfilesNoteIsCaution = caution;
+        ProfilesNote = note;
+        ShowProfileSave = shown is { Kind: ProfilesLoadKind.Loaded };
+        ShowProfiles = shown is not null;
+    }
+
+    /// <summary>Puts in place what each listed profile's buttons may do now.</summary>
+    private void ShowProfileSwitches(TuningLoad? load)
+    {
+        foreach (var row in Profiles) row.Show(SwitchesFor(row.Profile, load));
+    }
+
+    /// <summary>
+    /// What the row of <paramref name="profile"/> may do, given what is applied on the selected
+    /// GPU (<paramref name="load"/>). Nothing may be pressed while a call or a read of the card
+    /// is running, or without a connection.
+    /// </summary>
+    private ProfileSwitches SwitchesFor(Profile profile, TuningLoad? load)
+    {
+        var idle = _client is not null && !_calling && !_reading
+                   && _profiles is { Kind: ProfilesLoadKind.Loaded };
+        var applied = load is { IsApplied: true }
+                      && string.Equals(load.State?.Profile, profile.Id, StringComparison.Ordinal);
+        // Apply needs to know what is applied now, and the service applies nothing on top of a
+        // state it does not know. A profile that sets the temperature limit is offered only
+        // where the card would let the slider set that limit (hard rule 6).
+        var canApply = idle && load is { Kind: TuningLoadKind.Loaded, IsUnknown: false }
+                       && (profile.Values.GpuTempLimitMc is null || _canChange);
+        return new ProfileSwitches(
+            IsApplied: applied,
+            CanApply: canApply,
+            CanKeep: idle && applied && profile.State == ProfileState.OnTrial,
+            // Not while its values are, or may still be, on any GPU: the service would refuse.
+            CanDelete: idle && !_loads.Values.Any(other => other.Holds(profile.Id)),
+            CanSetAtStart: idle && profile.CanApplyAtStart);
+    }
+}

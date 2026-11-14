@@ -5,6 +5,7 @@
 //! A control or a value this build does not know is still shown, by its wire
 //! name, so that nothing a newer service says is dropped.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use gt_core::{format_temp_mc, ControlId, ControlUnit};
@@ -56,7 +57,7 @@ fn in_unit(unit: &Value, value: &Value) -> String {
 /// A set of values (`applied`, `before`, `restored`) in words:
 /// `GPU temperature limit 80.0 C`, several joined by commas, and `nothing`
 /// for an empty set or none at all.
-fn values(set: &Value) -> String {
+pub(crate) fn values(set: &Value) -> String {
     let one = |(key, value): (&String, &Value)| {
         let shown = match value.as_i64() {
             Some(mc) if key.ends_with("_mc") => format_temp_mc(mc),
@@ -118,23 +119,69 @@ fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
 fn requested(source: &Value) -> String {
     match source.as_str() {
         Some("manual") => "by hand (manual)".to_owned(),
+        Some("profile") => "by applying a profile (profile)".to_owned(),
+        Some("start_up") => {
+            "by the service when it started, from the profile marked to apply at start \
+             (start_up)"
+                .to_owned()
+        }
         Some(other) => other.replace('_', " "),
         None => NA.to_owned(),
     }
 }
 
+/// The profile a state names, in words: `'Quiet' (p-3f9a1c0e5b7d2a41)`, or
+/// the id alone when its name is not known.
+pub(crate) fn profile_named(id: &str, names: &HashMap<String, String>) -> String {
+    match names.get(id) {
+        Some(name) => format!("'{name}' ({id})"),
+        None => id.to_owned(),
+    }
+}
+
+/// The lines that say which controls a write confirmed for the first time.
+pub(crate) fn first_confirmed_lines(out: &mut String, first_confirmed: &Value) {
+    for control in list(first_confirmed) {
+        let name = control.as_str().map_or_else(|| control.to_string(), in_sentence);
+        let _ = writeln!(
+            out,
+            "This was the first confirmed write of {name} on this GPU model and driver: it \
+             read back as written, and the control is no longer unverified."
+        );
+    }
+}
+
 /// The lines of a GPU's tuning state: what is applied, what was there
-/// before, since when and who asked, then the newest incident. `unknown` is
-/// why the state is not known, when it is not; it is then never shown as
-/// "nothing".
-fn state_lines(out: &mut String, state: &Value, unknown: &Value, now_unix_s: u64) {
+/// before, since when, who asked and from which profile, then the newest
+/// incident. `unknown` is why the state could not be read, when it could
+/// not; it is then never shown as "nothing". A state whose status is
+/// `unknown` is shown as that, with the newest incident's detail as the
+/// reason. `names` are the profiles' names by id.
+fn state_lines(
+    out: &mut String,
+    state: &Value,
+    unknown: &Value,
+    names: &HashMap<String, String>,
+    now_unix_s: u64,
+) {
     if let Some(reason) = unknown.as_str() {
         let _ = writeln!(out, "  applied: {NA} ({reason})");
         return;
     }
     let status = state["status"].as_str();
+    let incident = &state["last_incident"];
     if status == Some("none") {
         let _ = writeln!(out, "  applied: nothing");
+    } else if status == Some("unknown") {
+        let _ = writeln!(out, "  applied: not known");
+        match incident["detail"].as_str() {
+            Some(reason) => {
+                let _ = writeln!(out, "    status: unknown ({reason})");
+            }
+            None => {
+                let _ = writeln!(out, "    status: unknown");
+            }
+        }
     } else {
         let _ = writeln!(out, "  applied: {}", values(&state["applied"]));
         // A status a newer service knows and this build does not.
@@ -145,8 +192,10 @@ fn state_lines(out: &mut String, state: &Value, unknown: &Value, now_unix_s: u64
         let since = when::moment(&state["applied_at_unix_s"], now_unix_s);
         let _ = writeln!(out, "    since: {since}");
         let _ = writeln!(out, "    requested: {}", requested(&state["source"]));
+        if let Some(id) = state["profile"].as_str() {
+            let _ = writeln!(out, "    profile: {}", profile_named(id, names));
+        }
     }
-    let incident = &state["last_incident"];
     if incident.is_null() {
         let _ = writeln!(out, "  last incident: none");
         return;
@@ -154,12 +203,16 @@ fn state_lines(out: &mut String, state: &Value, unknown: &Value, now_unix_s: u64
     let kind = incident["kind"].as_str().map_or_else(|| NA.to_owned(), |k| k.replace('_', " "));
     let at = when::moment(&incident["at_unix_s"], now_unix_s);
     let _ = writeln!(out, "  last incident: {kind}, {at}");
-    let _ = writeln!(out, "    {}", scalar("detail", &incident["detail"]));
+    // Said once: an unknown status already gave the detail as its reason.
+    if status != Some("unknown") || incident["detail"].as_str().is_none() {
+        let _ = writeln!(out, "    {}", scalar("detail", &incident["detail"]));
+    }
 }
 
 /// `tune`: every GPU with its controls and its tuning state. `combined` is
-/// what `--json` prints; `now_unix_s` is the moment ages are counted from.
-pub fn show(combined: &Value, now_unix_s: u64) -> String {
+/// what `--json` prints; `names` are the names of the profiles the states
+/// name, by id; `now_unix_s` is the moment ages are counted from.
+pub fn show(combined: &Value, names: &HashMap<String, String>, now_unix_s: u64) -> String {
     let mut out = String::new();
     let source = scalar("source", &combined["source"]);
     let _ = writeln!(out, "GPUTuner tuning (source: {source})");
@@ -187,10 +240,13 @@ pub fn show(combined: &Value, now_unix_s: u64) -> String {
             let _ = writeln!(out, "  controls:");
         }
         let unknown = &gpu["state_error"];
+        // What this app applied is known only from a state that was read
+        // and says what is applied.
+        let applied_known = unknown.is_null() && gpu["state"]["status"] != "unknown";
         for control in controls {
-            control_lines(&mut out, control, unknown.is_null());
+            control_lines(&mut out, control, applied_known);
         }
-        state_lines(&mut out, &gpu["state"], unknown, now_unix_s);
+        state_lines(&mut out, &gpu["state"], unknown, names, now_unix_s);
     }
     out
 }
@@ -204,14 +260,7 @@ pub fn set(source: &str, gpu: &str, reply: &Value, put_back: &str) -> String {
     let _ = writeln!(out, "applied to GPU {gpu}, source: {source}");
     let _ = writeln!(out, "  applied now: {}", values(&state["applied"]));
     let _ = writeln!(out, "  before GPUTuner's first change: {}", values(&state["before"]));
-    for control in list(&reply["first_confirmed"]) {
-        let name = control.as_str().map_or_else(|| control.to_string(), in_sentence);
-        let _ = writeln!(
-            out,
-            "This was the first confirmed write of {name} on this GPU model and driver: it \
-             read back as written, and the control is no longer unverified."
-        );
-    }
+    first_confirmed_lines(&mut out, &reply["first_confirmed"]);
     let _ = writeln!(out, "To put back what was there before: {put_back}");
     out
 }

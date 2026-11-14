@@ -207,8 +207,20 @@ fn refuses_without_asking(engine: &Engine, limit: &FakeLimit, parts: &[&str]) ->
     assert!(!text.to_lowercase().contains("repair"), "{text}");
     assert_eq!((limit.reads(), limit.writes()), (reads, writes), "no backend call");
     assert_eq!(limit.current(), Some(87_000));
-    assert_eq!(engine.tuning_state(&id()), TuningState::none(id()));
+    assert!(!engine.tuning_state(&id()).is_applied());
     text
+}
+
+/// Checks that `engine` says it does not know what is applied, with the
+/// journal as the reason, and returns that reason.
+fn state_is_unknown(engine: &Engine) -> String {
+    let state = engine.tuning_state(&id());
+    assert_eq!(state.status, TuningStatus::Unknown, "never \"nothing applied\"");
+    assert!(state.applied.is_none() && state.before.is_none() && state.source.is_none());
+    let incident = state.last_incident.expect("the reason");
+    assert_eq!(incident.kind, IncidentKind::JournalUnreadable);
+    assert!(incident.detail.starts_with("the tuning journal cannot be used: "), "{}", incident.detail);
+    incident.detail
 }
 
 #[test]
@@ -224,6 +236,8 @@ fn without_a_data_folder_nothing_is_applied_and_no_backend_is_asked() {
             "needs the installed service, or a foreground run of it with administrator rights",
         ],
     );
+    // With no journal at all, nothing is applied: that much is known.
+    assert_eq!(engine.tuning_state(&id()), TuningState::none(id()));
     // The control says the same before anyone tries.
     let control = engine.controls(&id()).unwrap().remove(0);
     assert_eq!(control.state, CapabilityState::ReadOnly);
@@ -284,6 +298,9 @@ fn a_folder_that_is_not_trusted_takes_no_journal_and_nothing_is_applied() {
     let engine = start_in(vec![limit_gpu(&limit)], store);
     let text = refuses_without_asking(&engine, &limit, &["is not trusted and is not used"]);
     assert!(!text.contains("administrator rights"), "rights do not cure it: {text}");
+    // What a journal in that folder may say is not known, and the state
+    // says so instead of "nothing applied".
+    assert!(state_is_unknown(&engine).contains("is not trusted and is not used"));
     let control = engine.controls(&id()).unwrap().remove(0);
     assert_eq!(control.state, CapabilityState::ReadOnly);
     assert!(control.note.unwrap().contains("is not trusted"));
@@ -304,16 +321,27 @@ fn a_journal_that_cannot_be_understood_blocks_applying_and_is_left_alone() {
     let engine = engine_in(&dir, &limit);
     let text = refuses_without_asking(&engine, &limit, &[JOURNAL_FILE, "left untouched"]);
     assert!(text.starts_with("nothing can be applied here"), "{text}");
-    // What is applied is not known, so a revert cannot claim to have nothing to do.
+    // What is applied is not known: the state says so, with the reason, and
+    // a revert cannot claim to have nothing to do.
+    let reason = state_is_unknown(&engine);
+    assert!(reason.contains(JOURNAL_FILE) && reason.contains("left untouched"), "{reason}");
     let unknown = engine.revert(&id()).unwrap_err();
     assert!(matches!(unknown, TuningError::Store(_)), "{unknown:?}");
     assert!(unknown.to_string().starts_with("what is applied is not known"), "{unknown}");
+    let events = engine.subscribe_events();
     assert!(engine.check_applied().is_empty());
+    assert!(tuning_events(&events).is_empty(), "still unreadable: nothing to tell");
     assert_eq!(fs::read(dir.join(JOURNAL_FILE)).unwrap(), b"{broken");
     assert!(limit.writes().is_empty());
 
-    // An administrator removes the file: the same engine applies again.
+    // An administrator removes the file. The next look at what is applied
+    // reads the journal again, and the listeners hear that the state is
+    // known again: nothing is applied.
     fs::remove_file(dir.join(JOURNAL_FILE)).unwrap();
+    assert!(engine.check_applied().is_empty());
+    assert_eq!(tuning_events(&events), [TuningState::none(id())]);
+    assert_eq!(engine.tuning_state(&id()), TuningState::none(id()));
+    // The same engine applies again.
     engine.apply(&id(), &limit_mc(80_000)).unwrap();
     assert_eq!(engine.controls(&id()).unwrap()[0].state, CapabilityState::Available);
     engine.revert(&id()).unwrap();

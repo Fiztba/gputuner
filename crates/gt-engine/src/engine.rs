@@ -1,19 +1,21 @@
 //! The engine facade used by the service and by the CLI's direct mode.
 //!
 //! It owns the discovered GPUs, the baselines and the background sampler.
-//! Everything here reads, except tuning: `apply`, `revert` and recovery at
-//! start write to hardware, journal first (see [`crate::tuning`]). The only
-//! files it writes are the app's own baseline, settings, journal and
-//! confirmed-writes files in the data folder, through the trust gate in
-//! `gt-platform`.
+//! Everything here reads, except tuning: `apply`, `apply_profile`, `revert`,
+//! recovery at start and start-up apply write to hardware, journal first
+//! (see [`crate::tuning`]). The only files it writes are the app's own
+//! baseline, settings, journal, confirmed-writes, profiles and start-apply
+//! files in the data folder, through the trust gate in `gt-platform`.
 //!
 //! - `start` builds an engine: for the service, for the command line's
 //!   direct mode, and from parts for tests.
 //! - `health` says whether discovery should be repeated and gives the lines
 //!   for the service log.
+//! - `report` builds the compatibility report.
 //! - `settings` keeps the machine settings.
 //! - `tuning` holds the controls, apply, revert and the watch on what is
 //!   applied.
+//! - `profiles` holds the stored profiles, keeping one, and start-up apply.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -22,10 +24,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gt_core::identity::{PowerSource, SystemInfo};
 use gt_core::{
-    BackendDescription, BackendHealth, Baseline, BaselineKey, BatteryAssistStats, CapabilityId,
-    CapabilityScope, CapabilitySet, CapabilityState, CompatibilityReport, ExternalModification,
-    GpuBackend, GpuError, GpuId, GpuIdentity, GpuReport, ItemError, MachineSettings,
-    SettingsError, SystemSample, TelemetrySample,
+    BackendHealth, Baseline, BaselineKey, BatteryAssistStats, CapabilityId, CapabilityScope,
+    CapabilitySet, CapabilityState, ExternalModification, GpuBackend, GpuError, GpuId,
+    GpuIdentity, ItemError, MachineSettings, SettingsError, SystemSample, TelemetrySample,
 };
 
 use crate::baseline_store::{self, Book, Built, JournalFinding, Kept, StoreError};
@@ -36,9 +37,13 @@ use crate::settings_store::{SettingsStoreError, Trust};
 use crate::tuning::Tuning;
 
 mod health;
+mod profiles;
+mod report;
 mod settings;
 mod start;
 mod tuning;
+
+pub use profiles::BootSessionSource;
 
 /// The reason both system capabilities carry on a machine with no battery.
 pub const NO_BATTERY_REASON: &str = "no battery";
@@ -146,6 +151,8 @@ pub struct Engine {
     /// it. Shared with every other engine of this process that uses the same
     /// data folder.
     tuning: Arc<Tuning>,
+    /// Tells this run of Windows from the last one, for start-up apply.
+    boot_session: BootSessionSource,
     sampler: Sampler,
 }
 
@@ -437,59 +444,22 @@ impl Engine {
     pub fn shutdown_within(&self, limit: Duration) -> bool {
         self.sampler.shutdown_within(limit)
     }
-
-    /// Builds the compatibility report from fresh read-only queries.
-    pub fn report(&self, app_version: &str) -> CompatibilityReport {
-        let mut report = CompatibilityReport::new(
-            app_version,
-            unix_now(),
-            self.system.machine.clone(),
-            self.system.cpu.clone(),
-        );
-        report.system_capabilities = self.system_capabilities();
-        for gpu in &self.gpus {
-            let description = gpu.backend.describe();
-            report.gpus.push(self.gpu_report(gpu, &description));
-            if !report.backends.contains(&description) {
-                report.backends.push(description);
-            }
-        }
-        report
-    }
-
-    fn gpu_report(&self, gpu: &EngineGpu, description: &BackendDescription) -> GpuReport {
-        let id = &gpu.identity.id;
-        let current = self.identity(id).unwrap_or_else(|| gpu.identity.clone());
-        let mut out = GpuReport::new(current);
-        out.backend = Some(description.name.clone());
-        out.errors.extend(gpu.identity_errors.iter().cloned());
-        if let Some(reason) = &gpu.fallback_reason {
-            out.errors.push(ItemError::new("vendor_backend", reason.clone()));
-        }
-        let capabilities = gpu.backend.capabilities(id);
-        out.capabilities = capabilities.value;
-        // System-scoped ids never appear under a GPU, whatever a backend says.
-        out.capabilities.retain_scope(CapabilityScope::Gpu);
-        out.errors.extend(capabilities.errors);
-        let limits = gpu.backend.read_limits(id);
-        out.limits = limits.value;
-        out.errors.extend(limits.errors);
-        if let Some(baseline) = self.baseline(id) {
-            out.apply_baseline(&baseline);
-        }
-        let found = gpu.backend.detect_modifications(id);
-        out.errors.extend(found.errors);
-        for modification in found.value {
-            out.add_modification(modification);
-        }
-        out
-    }
 }
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_health;
+#[cfg(test)]
+mod tests_profiles;
+#[cfg(test)]
+mod tests_profiles_apply;
+#[cfg(test)]
+mod tests_profiles_recovery;
+#[cfg(test)]
+mod tests_startup;
+#[cfg(test)]
+mod tests_startup_gate;
 #[cfg(test)]
 mod tests_store;
 #[cfg(test)]
@@ -498,3 +468,5 @@ mod tests_tuning;
 mod tests_tuning_faults;
 #[cfg(test)]
 mod tests_tuning_recovery;
+#[cfg(test)]
+mod tests_tuning_unknown;

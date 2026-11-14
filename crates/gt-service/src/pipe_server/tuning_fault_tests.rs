@@ -111,6 +111,7 @@ fn values_journaled_for_another_gpu_model_are_not_put_back_on_this_one() {
         before: limit_mc(87_000),
         applied_at_unix_s: 1_762_790_401,
         source: TuningSource::Manual,
+        profile: None,
         boot_session: None,
     });
     save_journal(&dir, &test_trust(), &journal).unwrap();

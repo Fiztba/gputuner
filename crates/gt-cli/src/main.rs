@@ -1,9 +1,11 @@
 //! `gputuner.exe`: command line client. Talks to the service over its pipe, or
 //! with `--direct` (or when no service is running) runs the same engine
-//! in-process. Every such command only reads, except three kinds that only
-//! the service carries out: `adapter set` and `adapter clear` ask it to
-//! change its own settings file, and `tune set` and `tune revert` ask it to
-//! change a GPU's settings. The in-process engine never changes anything.
+//! in-process. Every such command only reads, except those that only the
+//! service carries out: `adapter set` and `adapter clear` ask it to change
+//! its own settings file, `tune set` and `tune revert` ask it to change a
+//! GPU's settings, and every `profile` command but the list asks it to
+//! change the stored profiles or to apply or keep one. The in-process engine
+//! never changes anything.
 //!
 //! `gputuner service ...` installs and manages the Windows service. Those
 //! actions are dispatched before any connection is made: they never start
@@ -12,6 +14,7 @@
 mod commands;
 mod monitor;
 mod pipe;
+mod profile;
 mod render;
 mod service;
 mod source;
@@ -41,6 +44,21 @@ Commands:
                      machine's own value (needs the service; with several GPUs, --gpu <id>)
   tune revert        put back what was there before this app's first change (needs the
                      service; with several GPUs, --gpu <id>)
+  profile            the stored profiles: what each sets, its state, whether it applies when
+                     Windows starts, and which one is applied now
+  profile save <name> --temp-limit <degrees C>
+                     store a profile for the GPU's model, or change the values of the one
+                     with that name
+  profile apply <name>
+                     apply a profile; it is on trial until it is kept
+  profile keep       keep the profile that is applied, after using it
+  profile at-start <name> on|off
+                     apply the profile when Windows starts (only once it is kept), or not
+  profile delete <name>
+                     delete a profile
+                     Every profile command but the list needs the service. A name is matched
+                     without regard to case among the profiles of the GPU's model; with
+                     several GPUs, --gpu <id> where a name alone does not say which.
 
 The Windows service (install, uninstall, start and stop need an administrator terminal):
   service status     the registration, the state, who serves the pipe, and whether the
@@ -55,7 +73,7 @@ The Windows service (install, uninstall, start and stop need an administrator te
 Options:
   --json     machine-readable output
   --direct   read the hardware in-process instead of asking the service
-  --gpu <id> the GPU a tune command is about; 'gputuner tune' shows the ids
+  --gpu <id> the GPU a tune or profile command is about; 'gputuner tune' shows the ids
   --help     show this text
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 administrator rights needed";
@@ -69,6 +87,7 @@ pub enum Command {
     Report,
     Adapter(AdapterAction),
     Tune(tune::Tune),
+    Profile(profile::ProfileCommand),
 }
 
 /// What `adapter` should do.
@@ -91,8 +110,9 @@ impl Command {
     }
 
     /// For a command that only the running service can carry out, what to
-    /// say when there is none: `tune set` and `tune revert` change hardware
-    /// (the `tune` level), and the `configure` commands change the settings
+    /// say when there is none: `tune set`, `tune revert` and the `profile`
+    /// commands but the list change hardware or the stored profiles (the
+    /// `tune` level), and the `configure` commands change the settings
     /// file. Such a command is sent at the impersonation level, because the
     /// service has to see that the caller holds that level. `None` for a
     /// command that only reads, which the in-process engine can answer too.
@@ -100,6 +120,9 @@ impl Command {
         match self {
             Self::Tune(tune) if tune.action.changes_hardware() => {
                 Some(CliError::TuningNeedsService(tune.action.command()))
+            }
+            Self::Profile(profile) if profile.action.changes_something() => {
+                Some(CliError::ProfilesNeedService(profile.action.command()))
             }
             _ if self.needs_configure() => {
                 Some(CliError::NeedsService(source::SETTINGS_COMMANDS.to_owned()))
@@ -180,7 +203,7 @@ fn parse_service(words: &[&str], json: bool, direct: bool) -> Result<service::Ac
 /// Parses the arguments after the program name.
 fn parse(args: &[String]) -> Result<Invocation, CliError> {
     let (mut json, mut direct) = (false, false);
-    let mut gpu: Option<&str> = None;
+    let (mut gpu, mut temp_limit): (Option<&str>, Option<&str>) = (None, None);
     let mut words: Vec<&str> = Vec::new();
     let mut remaining = args.iter().map(String::as_str);
     while let Some(arg) = remaining.next() {
@@ -188,10 +211,15 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             "--json" => json = true,
             "--direct" => direct = true,
             "--help" | "-h" | "help" => return Ok(Invocation::Help),
-            // The only option that takes a value: `--gpu <id>` or `--gpu=<id>`.
+            // The options that take a value: `--gpu <id>` or `--gpu=<id>`,
+            // and `--temp-limit <degrees C>` or `--temp-limit=<degrees C>`.
             "--gpu" => tune::gpu_option(remaining.next(), &mut gpu)?,
             flag if flag.starts_with("--gpu=") => {
                 tune::gpu_option(flag.strip_prefix("--gpu="), &mut gpu)?;
+            }
+            "--temp-limit" => profile::temp_limit_option(remaining.next(), &mut temp_limit)?,
+            flag if flag.starts_with("--temp-limit=") => {
+                profile::temp_limit_option(flag.strip_prefix("--temp-limit="), &mut temp_limit)?;
             }
             flag if flag.starts_with('-') => return Err(usage(format!("unknown option '{flag}'"))),
             word => words.push(word),
@@ -199,8 +227,14 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     }
     let command = match words.as_slice() {
         [] => return Err(usage("no command given")),
+        ["profile", rest @ ..] => Command::Profile(profile::parse(rest, gpu, temp_limit)?),
+        _ if temp_limit.is_some() => {
+            return Err(usage("--temp-limit applies only to 'profile save'"))
+        }
         ["tune", rest @ ..] => Command::Tune(tune::parse(rest, gpu)?),
-        _ if gpu.is_some() => return Err(usage("--gpu applies only to the 'tune' commands")),
+        _ if gpu.is_some() => {
+            return Err(usage("--gpu applies only to the 'tune' and 'profile' commands"))
+        }
         ["service", rest @ ..] => {
             return parse_service(rest, json, direct).map(Invocation::Service)
         }
@@ -244,7 +278,8 @@ type Opened = Result<Box<dyn Source>, CliError>;
 /// Picks the service unless `--direct` was given; with no service running,
 /// commands fall back to the in-process engine, which only reads. A command
 /// that only the service can carry out (`adapter set`, `adapter clear`,
-/// `tune set`, `tune revert`) never falls back: without the service it is
+/// `tune set`, `tune revert`, the `profile` commands but the list) never
+/// falls back: without the service it is
 /// refused before any hardware is read in-process. The pipe is opened at
 /// the identification level, and at the impersonation level only for such a
 /// command, which needs `configure` or `tune`.
@@ -333,149 +368,4 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parsed(words: &[&str]) -> Result<Invocation, String> {
-        let args: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
-        parse(&args).map_err(|e| e.to_string())
-    }
-
-    fn client(words: &[&str]) -> Args {
-        match parsed(words).unwrap() {
-            Invocation::Client(args) => args,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn command(words: &[&str]) -> Command {
-        client(words).command
-    }
-
-    #[test]
-    fn watts_become_exact_milliwatts_within_the_accepted_range() {
-        assert_eq!(parse_watts("330"), Some(330_000));
-        assert_eq!(parse_watts("20"), Some(20_000));
-        assert_eq!(parse_watts("1000"), Some(1_000_000));
-        assert_eq!(parse_watts("1000.000"), Some(1_000_000));
-        assert_eq!(parse_watts("99.999"), Some(99_999));
-        assert_eq!(parse_watts("230.5"), Some(230_500));
-        assert_eq!(parse_watts("0330"), Some(330_000));
-        let bad = [
-            "", "0", "19", "19.999", "1000.001", "1001", "330W", "-330", "+330", "3e2", "330.",
-            ".5", "1.2345", "330000", "99999999999", "abc", "33 0",
-        ];
-        for text in bad {
-            assert_eq!(parse_watts(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn adapter_actions_parse() {
-        assert_eq!(command(&["adapter"]), Command::Adapter(AdapterAction::Show));
-        assert_eq!(command(&["adapter", "clear"]), Command::Adapter(AdapterAction::Clear));
-        assert_eq!(
-            command(&["adapter", "set", "330"]),
-            Command::Adapter(AdapterAction::Set(330_000))
-        );
-        let args = client(&["--direct", "adapter", "set", "230.5", "--json"]);
-        assert_eq!(args.command, Command::Adapter(AdapterAction::Set(230_500)));
-        assert!(args.json && args.direct);
-        let plain = client(&["adapter"]);
-        assert!(!plain.json && !plain.direct);
-    }
-
-    #[test]
-    fn bad_adapter_arguments_are_usage_errors() {
-        let error = |words: &[&str]| parsed(words).unwrap_err();
-        assert!(error(&["adapter", "set"]).contains("needs the adapter's rating in watts"));
-        assert!(error(&["adapter", "set", "5"]).contains("between 20 and 1000"));
-        assert!(error(&["adapter", "set", "330000"]).contains("'330000' is not an adapter rating"));
-        assert!(error(&["adapter", "set", "330", "x"]).contains("too many arguments"));
-        assert!(error(&["adapter", "clear", "x"]).contains("too many arguments"));
-        assert!(error(&["adapter", "show"]).contains("unknown adapter action 'show'"));
-        assert!(error(&["adapter", "--force"]).contains("unknown option"));
-    }
-
-    #[test]
-    fn existing_commands_still_parse() {
-        assert_eq!(command(&["status"]), Command::Status);
-        assert_eq!(command(&["monitor", "5"]), Command::Monitor(5));
-        assert_eq!(command(&["baseline"]), Command::Baseline);
-        assert_eq!(command(&["report"]), Command::Report);
-        assert_eq!(parsed(&["--help"]), Ok(Invocation::Help));
-        assert!(parsed(&[]).unwrap_err().contains("no command given"));
-        assert!(parsed(&["monitor", "0"]).unwrap_err().contains("not a duration"));
-        assert!(parsed(&["status", "x"]).unwrap_err().contains("too many arguments"));
-        assert!(parsed(&["overclock"]).unwrap_err().contains("unknown command 'overclock'"));
-    }
-
-    #[test]
-    fn only_changing_the_adapter_rating_needs_the_configure_level() {
-        assert!(command(&["adapter", "set", "330"]).needs_configure());
-        assert!(command(&["adapter", "clear"]).needs_configure());
-        // The `tune` commands are in `tune/parse_tests.rs`: they need `tune`.
-        let others: [&[&str]; 8] = [
-            &["adapter"],
-            &["status"],
-            &["baseline"],
-            &["report"],
-            &["monitor", "5"],
-            &["tune"],
-            &["tune", "set", "temp-limit", "80"],
-            &["tune", "revert"],
-        ];
-        for words in others {
-            assert!(!command(words).needs_configure(), "{words:?}");
-        }
-    }
-
-    #[test]
-    fn service_actions_parse() {
-        use service::Action;
-        let service = |words: &[&str]| match parsed(words).unwrap() {
-            Invocation::Service(action) => action,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(service(&["service", "status"]), Action::Status { json: false });
-        assert_eq!(service(&["service", "status", "--json"]), Action::Status { json: true });
-        assert_eq!(service(&["--json", "service", "status"]), Action::Status { json: true });
-        assert_eq!(service(&["service", "install"]), Action::Install);
-        assert_eq!(service(&["service", "uninstall"]), Action::Uninstall);
-        assert_eq!(service(&["service", "start"]), Action::Start);
-        assert_eq!(service(&["service", "stop"]), Action::Stop);
-        assert_eq!(parsed(&["service", "--help"]), Ok(Invocation::Help));
-    }
-
-    #[test]
-    fn bad_service_arguments_are_usage_errors() {
-        let error = |words: &[&str]| parsed(words).unwrap_err();
-        assert!(error(&["service"]).contains("service needs an action: status, install"));
-        assert!(error(&["service", "remove"]).contains("unknown service action 'remove'"));
-        assert!(error(&["service", "install", "now"]).contains("too many arguments"));
-        assert!(error(&["service", "status", "x"]).contains("too many arguments"));
-        for action in ["install", "uninstall", "start", "stop"] {
-            let refused = error(&["service", action, "--json"]);
-            assert!(refused.contains("only available for 'service status'"), "{refused}");
-        }
-        assert!(error(&["service", "status", "--direct"]).contains("--direct does not apply"));
-        assert!(error(&["service", "install", "--force"]).contains("unknown option"));
-        // `service` is a command of its own, not an argument of another one.
-        assert!(error(&["status", "service"]).contains("too many arguments"));
-    }
-
-    #[test]
-    fn the_usage_text_lists_the_service_actions_and_the_exit_codes() {
-        for part in [
-            "service status",
-            "service install",
-            "service uninstall",
-            "service start",
-            "service stop",
-            "administrator terminal",
-            "3 administrator rights needed",
-        ] {
-            assert!(USAGE.contains(part), "{part:?} missing from the usage text");
-        }
-    }
-}
+mod tests;

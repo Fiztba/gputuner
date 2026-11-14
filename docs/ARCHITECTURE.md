@@ -288,8 +288,10 @@ engine 5 s to stop its sampler. If that is exceeded the service logs it, reports
 so that Windows does not treat it as a failure. Nothing is reported after "stopped", and
 an interrogate request is answered without reporting again. A stop that is not a Windows
 shutdown first puts back what the service applied (see milestone 2), inside the engine's
-5 s; from the moment a stop begins, `apply` and `revert` from clients are answered
-`unavailable`.
+5 s; from the moment a stop begins, `apply`, `revert`, `keep`, `put_profile` and
+`delete_profile` from clients are answered `unavailable`. A requested stop or a Windows
+shutdown first settles a start-up apply that is still inside its two minutes as "stopped"
+(see milestone 2); that writes only the service's own file.
 
 **Watchdog.** A sampling pass that panics is caught, logged once per streak and tried
 again. If no pass completes for 30 s (or ten intervals, whichever is longer) the service
@@ -316,7 +318,9 @@ new one is started. Logged: start (version, process id, account, the data folder
 state), each discovery (per GPU: id, backend, fallback reason, errors; what happened to
 the baseline), settings and baseline failures, who holds a pipe name the service wanted,
 panics (thread, message, location), every apply and revert (the client's account, the
-GPU, the values, the outcome), and stop (reason, exit code). With `--console` the
+GPU, the values, the outcome), every profile stored, deleted, applied and kept (the
+client's account, the profile's name and id, the outcome), every decision about a start-up
+apply, and stop (reason, exit code). With `--console` the
 same lines also go to standard error. Under the service control manager, the reason the
 service stops with an error is also written to the Windows Application event log, so
 that a trace exists when the data folder cannot be used; a `--console` run does not
@@ -644,6 +648,16 @@ the service. A profile's state: `untested`, `on_trial` (applied, not yet kept), 
 (the user confirmed it after using it), `failed` (the machine or driver went down while
 it was on trial), `suspect` (see above, and the boot guard).
 
+- A name is 1 to 64 characters and unique among the profiles of one GPU model; there are
+  at most 64 profiles.
+- Changing a profile's values makes it `untested` again. Renaming it does not.
+- `apply` takes either values or a profile id. Applying a profile that is not `kept`
+  puts it `on_trial`; `keep` marks the profile that is applied to a GPU as `kept`.
+- Values dropped while a profile is on trial make it `failed`. Dropped when it is kept,
+  it stays kept and the incident is recorded.
+- The tuning state names its source: `manual`, `profile` or `start_up`, and the profile's
+  id. When the journal cannot be read, the state is `unknown`, not "nothing applied".
+
 **Start-up and the boot guard.** A profile marked "apply at start" is applied when the
 service starts, once per boot session at most, and only if all of this holds:
 
@@ -657,13 +671,22 @@ service starts, once per boot session at most, and only if all of this holds:
   apply may have brought the machine down: nothing is applied, the profile becomes
   `suspect`, and the user has to apply and keep it again by hand.
 
-Start-up apply never waits on the window (rule 7).
+At most one profile per GPU model is marked "apply at start", and the mark is refused on
+a profile whose values are not all of the safe kind. A stop request or a Windows shutdown
+that arrives inside the two minutes settles the record as "stopped", so an ordinary
+shutdown soon after start is not mistaken for a crash. The boot session is identified by
+the creation time of the Windows System process, not by the clock; when that cannot be
+read, nothing is applied at start. Start-up apply never waits on the window (rule 7).
+
+Not yet known: what a Fast Startup power-on does. The service is then resumed, not
+started, so no start-up apply runs; whether the driver keeps the values across it has to
+be observed.
 
 **IPC.** New methods; reading needs `read`, everything else `tune`: `get_controls`
 (per GPU: range, current, applied, state, reason), `apply` (values or a profile id),
 `revert`, `keep`, `get_tuning_state` (what is applied, journal, incidents),
-`list_profiles`, `put_profile`, `delete_profile`. New event: `tuning` on every change of
-state. New error codes: `out_of_range`, `not_available` (the control cannot be written
+`list_profiles`, `put_profile`, `delete_profile`. New events: `tuning` on every change of
+state, and `profiles` (the whole list) whenever a profile is added, changed or removed. New error codes: `out_of_range`, `not_available` (the control cannot be written
 here), `readback_mismatch`, `gpu_mismatch`.
 
 **Slices.**
@@ -683,15 +706,39 @@ time. Values outside 75 to 87 °C were refused with nothing written. The first w
 the control from `unverified` to `available`. Not yet seen for real: a dropped value, the
 put-back at a stop, and recovery at start.
 
-Left open by slice 1, to be settled before slice 3 lets clocks or voltage be applied:
+Slice 2 is built (2026-11-14): profiles with their states, apply by profile, keep, the
+`profiles` event, recovery that can be repeated on a better engine, and start-up apply with
+the boot guard and its settling, in the engine, the service, the command line (`gputuner
+profile`) and the window. It has run against fakes only: the installed service is slice 1
+until the owner upgrades it. Not yet seen for real: any profile call, a start-up apply, the
+boot guard, and whether the service, as LocalSystem, can read the start time of the Windows
+System process (without it nothing is applied at start).
 
-- Recovery runs once, on the first engine. If the GPU was missing or on the generic
-  backend at that first discovery, a journal entry for it is closed unresolved and is not
-  looked at again when a better engine arrives, so values that are still in the hardware
-  would stay there unwatched. Harmless for a limit that can only be lowered.
+As built, where the text above does not say:
+
+- `list_profiles` answers `not_available` (or `service_not_elevated`) when the stored
+  profiles cannot be read. It does not answer an empty list.
+- A start-up apply is made once per run of the service, on the first engine. It is not
+  repeated on a better engine later in that run, so a first discovery that ran before the
+  driver was ready means no start-up apply in that run. To be judged after a real start of
+  Windows.
+- The two minutes are counted while the machine is awake.
+- A run of the service that is abandoned with a thread stuck in a vendor call does not
+  settle the record. The boot guard then trips at the next start of Windows.
+- Changing the values of a profile that is applied ends its hold on what is applied: the
+  source of the state becomes `manual`.
+- A profile that is still on trial when Windows shuts down in an orderly way is `failed` at
+  the next start: its values are gone, and the engine cannot tell a shutdown from a crash.
+  Whether the service should tell it is open.
+
+Left open, to be settled before slice 3 lets clocks or voltage be applied:
+
 - A control whose write failed stays `read_only` until the service restarts.
-- A journal file this build cannot read blocks applying until an administrator removes
-  it, and `get_tuning_state` cannot yet say that what is applied is unknown.
+- A journal file this build cannot read blocks applying until an administrator removes it.
+  `get_tuning_state` now says that what is applied is unknown, and why.
+- A record left "in progress" by a service that ended inside the two minutes is not cleared
+  when the profile is applied and kept again in the same run of Windows, so the boot guard
+  may trip once more at the next start. Read from the code, not tested.
 
 **Live tests on the development laptop** (owner's rule, 2026-11-12): tests that cannot
 make the GPU unstable (lowering the temperature limit and putting it back, writes that

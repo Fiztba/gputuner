@@ -38,6 +38,7 @@ pub fn run(source: &mut dyn Source, command: &Command, json: bool) -> Result<Str
         }
         Command::Adapter(action) => adapter(source, *action, json),
         Command::Tune(tune) => crate::tune::run(source, tune, json),
+        Command::Profile(profile) => crate::profile::run(source, profile, json),
     }
 }
 

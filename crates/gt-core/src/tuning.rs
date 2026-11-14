@@ -17,6 +17,11 @@ pub enum TuningStatus {
     None,
     /// Values are applied, read back, and watched.
     Applied,
+    /// What is applied is not known: the journal cannot be read, or the GPU
+    /// could not be looked at when the service started over a journal entry
+    /// for it. The newest incident says why. Nothing is applied on top of it
+    /// until it is sorted out.
+    Unknown,
 }
 
 /// Who asked for what is applied. Serialised as a plain `snake_case` string.
@@ -25,6 +30,11 @@ pub enum TuningStatus {
 pub enum TuningSource {
     /// A client asked for these values directly.
     Manual,
+    /// A client asked for a profile to be applied.
+    Profile,
+    /// The service applied a profile marked "apply at start" when it
+    /// started.
+    StartUp,
 }
 
 /// What kind of thing happened to applied values, or to an attempt to apply
@@ -43,8 +53,9 @@ pub enum IncidentKind {
     /// them (only the service had restarted). They were put back.
     RevertedAtStart,
     /// At start, what the hardware held was neither the applied values nor
-    /// what was there before, or could not be read. Nothing was written and
-    /// the entry was closed.
+    /// what was there before, or the GPU with that id had become another
+    /// model. Nothing was written and the entry was closed. (A GPU that
+    /// could not be looked at is [`IncidentKind::UnknownAtStart`].)
     UnresolvedAtStart,
     /// An apply failed: a write was refused or did not read back. What had
     /// been written was put back and nothing stays applied.
@@ -52,6 +63,23 @@ pub enum IncidentKind {
     /// Values could not be put back: the write was refused or did not read
     /// back. The detail says what the hardware holds.
     PutBackFailed,
+    /// At start, the GPU a journal entry names could not be looked at: it
+    /// was not found, or the backend that serves it could not read the
+    /// control. Nothing was written and the entry is kept; the state is
+    /// `unknown` until a later look, or a revert, sorts it out.
+    UnknownAtStart,
+    /// The tuning journal cannot be read, so what is applied is not known.
+    /// The detail is the reason. Not stored: it is reported for as long as
+    /// the journal stays unreadable.
+    JournalUnreadable,
+    /// At start, the profile marked "apply at start" was not applied: the
+    /// boot session could not be told, or the apply was refused before
+    /// anything was written. The detail says why.
+    StartApplyRefused,
+    /// At start, the boot guard found that the last start-up apply did not
+    /// end in an orderly way: the machine may have gone down under it.
+    /// Nothing was applied and the profile was marked `suspect`.
+    SuspectAtStart,
 }
 
 /// The newest incident of one GPU.
@@ -82,6 +110,10 @@ pub struct TuningState {
     pub applied_at_unix_s: Option<u64>,
     /// Who asked for them.
     pub source: Option<TuningSource>,
+    /// The id of the profile the applied values belong to, when they were
+    /// applied from one. Left out on the wire when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// The newest incident, kept until the next one.
     pub last_incident: Option<TuningIncident>,
 }
@@ -96,8 +128,15 @@ impl TuningState {
             before: None,
             applied_at_unix_s: None,
             source: None,
+            profile: None,
             last_incident: None,
         }
+    }
+
+    /// True when what is applied is not known (see
+    /// [`TuningStatus::Unknown`]).
+    pub fn is_unknown(&self) -> bool {
+        self.status == TuningStatus::Unknown
     }
 
     /// True when values are applied.
@@ -140,7 +179,8 @@ mod tests {
             serde_json::json!({
                 "gpu": "g0", "status": "none", "applied": null, "before": null,
                 "applied_at_unix_s": null, "source": null, "last_incident": null
-            })
+            }),
+            "the slice 1 shape: no `profile` field when there is no profile"
         );
         assert_eq!(serde_json::from_value::<TuningState>(json).unwrap(), state);
     }
@@ -154,6 +194,7 @@ mod tests {
             before: Some(TuningValues { gpu_temp_limit_mc: Some(87_000) }),
             applied_at_unix_s: Some(1_762_790_401),
             source: Some(TuningSource::Manual),
+            profile: None,
             last_incident: Some(TuningIncident {
                 at_unix_s: 1_762_790_000,
                 kind: IncidentKind::Dropped,
@@ -166,7 +207,33 @@ mod tests {
         assert_eq!(json["applied"], serde_json::json!({"gpu_temp_limit_mc": 80000}));
         assert_eq!(json["source"], "manual");
         assert_eq!(json["last_incident"]["kind"], "dropped");
+        // Applied by hand: no profile, and the field is left out.
+        assert!(json.get("profile").is_none());
         assert_eq!(serde_json::from_value::<TuningState>(json).unwrap(), state);
+    }
+
+    #[test]
+    fn a_state_names_its_profile_and_source_and_can_be_unknown() {
+        let mut state = TuningState::none(GpuId::new("g0"));
+        state.status = TuningStatus::Applied;
+        state.source = Some(TuningSource::Profile);
+        state.profile = Some("p-3f9a1c0e5b7d2a41".into());
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["source"], "profile");
+        assert_eq!(json["profile"], "p-3f9a1c0e5b7d2a41");
+        assert_eq!(serde_json::from_value::<TuningState>(json).unwrap(), state);
+        let name = |source: TuningSource| serde_json::to_value(source).unwrap();
+        assert_eq!(name(TuningSource::Manual), "manual");
+        assert_eq!(name(TuningSource::StartUp), "start_up");
+
+        // Unknown is neither applied nor nothing.
+        let mut unknown = TuningState::none(GpuId::new("g0"));
+        unknown.status = TuningStatus::Unknown;
+        assert!(unknown.is_unknown() && !unknown.is_applied());
+        assert!(!TuningState::none(GpuId::new("g0")).is_unknown());
+        let json = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(json["status"], "unknown");
+        assert_eq!(serde_json::from_value::<TuningState>(json).unwrap(), unknown);
     }
 
     #[test]
@@ -178,6 +245,10 @@ mod tests {
         assert_eq!(name(IncidentKind::UnresolvedAtStart), "unresolved_at_start");
         assert_eq!(name(IncidentKind::ApplyFailed), "apply_failed");
         assert_eq!(name(IncidentKind::PutBackFailed), "put_back_failed");
+        assert_eq!(name(IncidentKind::UnknownAtStart), "unknown_at_start");
+        assert_eq!(name(IncidentKind::JournalUnreadable), "journal_unreadable");
+        assert_eq!(name(IncidentKind::StartApplyRefused), "start_apply_refused");
+        assert_eq!(name(IncidentKind::SuspectAtStart), "suspect_at_start");
     }
 
     #[test]

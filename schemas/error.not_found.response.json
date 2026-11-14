@@ -1,0 +1,8 @@
+{
+  "id": 35,
+  "ok": false,
+  "error": {
+    "code": "not_found",
+    "message": "there is no profile with the id p-0000000000000000"
+  }
+}

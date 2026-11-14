@@ -1,0 +1,7 @@
+{
+  "id": 34,
+  "method": "keep",
+  "params": {
+    "gpu": "pci-10de-2860-0100"
+  }
+}

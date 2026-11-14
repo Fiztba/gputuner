@@ -4,11 +4,13 @@
 //! recorded as "before" is written, read back, and only then is the journal
 //! entry cleared. A revert is offered whatever state the control is in, and
 //! an entry whose values could not be put back stays, so that it can be
-//! tried again.
+//! tried again. It is also what settles an entry that could not be looked at
+//! when the service started: the values from before are written, read back,
+//! and the entry is gone.
 
 use gt_core::{IncidentKind, Reverted, TuningValues};
 
-use super::apply::{named, put_back, show, Failure, PutBack};
+use super::write::{named, put_back, show, Failure, PutBack};
 use super::{Home, Target, Tuning, TuningError};
 
 impl Tuning {
@@ -41,6 +43,9 @@ impl Tuning {
                 self.record(home, |journal| {
                     journal.close_entry(target.id);
                 });
+                // A profile that was on trial here is untested again, and
+                // the listeners hear of that before they hear of the revert.
+                self.replaced(home, Some(&entry), None);
                 let state = self.publish(home, target.id);
                 return Ok(Reverted { state, restored: entry.before });
             }

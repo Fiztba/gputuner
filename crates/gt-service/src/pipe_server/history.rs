@@ -1,7 +1,8 @@
 //! Fitting history results into one frame, and turning what the engine
-//! publishes (samples, and changes of a GPU's tuning state) into events.
+//! publishes (samples, changes of a GPU's tuning state, and changes of the
+//! stored profiles) into events.
 
-use gt_core::{BatteryAssistStats, TuningState};
+use gt_core::{BatteryAssistStats, Profile, TuningState};
 use gt_engine::{EngineEvent, SampleEvent};
 use gt_ipc::methods as m;
 use gt_ipc::Event;
@@ -108,12 +109,22 @@ pub fn tuning_event(state: TuningState, filter: Option<&[gt_core::GpuId]>) -> Op
     Some(Event::new(gt_ipc::TUNING_EVENT, data))
 }
 
+/// The `profiles` event a subscriber is sent when the stored profiles have
+/// changed (see `schemas/profiles.event.json`): the whole list. It is not an
+/// event of one GPU, so no GPU filter holds it back.
+pub fn profiles_event(profiles: Vec<Profile>) -> Option<Event> {
+    let data = serde_json::to_value(m::ProfilesEvent { profiles }).ok()?;
+    Some(Event::new(gt_ipc::PROFILES_EVENT, data))
+}
+
 /// The event a subscriber is sent for something the engine published, in
 /// the order the engine published it; `None` when the client did not ask
-/// for it.
+/// for it. `filter` narrows the events of single GPUs only: the system
+/// sample and the list of profiles go to every subscriber.
 pub fn message_for(event: EngineEvent, filter: Option<&[gt_core::GpuId]>) -> Option<Event> {
     match event {
         EngineEvent::Sample(sample) => event_for(sample, filter),
         EngineEvent::Tuning { state } => tuning_event(state, filter),
+        EngineEvent::Profiles { profiles } => profiles_event(profiles),
     }
 }

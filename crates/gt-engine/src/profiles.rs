@@ -1,0 +1,285 @@
+//! Profiles: named sets of values for one GPU model, on trial and kept, and
+//! the profile that is applied when the service starts.
+//!
+//! The rules are in "Milestone 2" of `docs/ARCHITECTURE.md`, paragraphs
+//! "Profiles" and "Start-up and the boot guard". In short:
+//!
+//! - A profile belongs to one GPU model, matched by PCI ids, and is never
+//!   applied to another. It reaches the hardware only through the engine's
+//!   one apply ([`crate::Engine::apply_profile`]).
+//! - Applying a profile that is not kept puts it on trial;
+//!   [`crate::Engine::keep`] makes the applied profile kept. Values that are
+//!   lost while it is on trial make it `failed`; values left applied with
+//!   nobody watching them, and a tripped boot guard, make it `suspect`.
+//! - One kept profile per GPU model, of values that cannot make the GPU
+//!   unstable, may be applied when the service starts, once per run of
+//!   Windows, behind the boot guard ([`crate::Engine::start_up_apply`]).
+//!
+//! The pieces:
+//!
+//! - [`store`]: `profiles.json` and `start-apply.json` in the data folder,
+//!   through the trust gate only.
+//! - `rules`: what a change to the list has to obey. Pure.
+//! - `ops`: storing, deleting and keeping a profile.
+//! - `start_up`: start-up apply, the boot guard and settling its record.
+//!
+//! The list lives in memory next to the tuning state of the same data
+//! folder, and one operation at a time touches either. A change a client
+//! asks for is written to the file first. What happens to a profile because
+//! of what happened to its values (applied, dropped, lost) is true whatever
+//! becomes of the file, so memory is changed first and the file follows.
+
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use gt_core::{GpuId, Profile, ProfileEvent};
+use gt_platform::secure_dir::Trust;
+
+use crate::tuning::store::{self as tuning_store, JournalEntry, TuningStoreError};
+use crate::tuning::{Home, Tuning};
+
+mod ops;
+mod rules;
+mod start_up;
+pub mod store;
+
+pub(crate) use rules::DraftGpu;
+pub(crate) use start_up::StartUp;
+pub use start_up::{Settle, BOOT_GUARD_TRIPPED};
+pub use store::{
+    StartPhase, StartRecord, StartRecords, StoredProfiles, PROFILES_FILE, START_APPLY_FILE,
+};
+
+/// Why a profile was not stored or deleted. The texts are plain sentences
+/// for the client; each variant is one error code on the wire.
+#[derive(Debug, thiserror::Error)]
+pub enum ProfileError {
+    /// There is no profile with this id (`not_found`).
+    #[error("there is no profile with the id {0}")]
+    NotFound(String),
+    /// The draft breaks a rule: its name, the limit of profiles, a mark the
+    /// values do not allow, no value at all, or no GPU for a new profile
+    /// (`invalid_params`).
+    #[error("{0}")]
+    Invalid(String),
+    /// There is no GPU with the id the draft names (`invalid_params`).
+    #[error("there is no GPU with the id `{0}`")]
+    UnknownGpu(GpuId),
+    /// A value is outside what the GPU allows now, or not on the control's
+    /// step (`out_of_range`).
+    #[error("{0}")]
+    OutOfRange(String),
+    /// Profiles cannot be stored here, the values cannot be checked on this
+    /// machine, or the profile is applied and so cannot be deleted
+    /// (`not_available`).
+    #[error("{0}")]
+    NotAvailable(String),
+    /// The GPU the draft names is not of the model the profile was made for
+    /// (`gpu_mismatch`).
+    #[error("{0}")]
+    GpuMismatch(String),
+}
+
+impl ProfileError {
+    /// The error code this refusal has on the wire, as its `snake_case`
+    /// name.
+    pub fn wire_code(&self) -> &'static str {
+        match self {
+            Self::NotFound(_) => "not_found",
+            Self::Invalid(_) | Self::UnknownGpu(_) => "invalid_params",
+            Self::OutOfRange(_) => "out_of_range",
+            Self::NotAvailable(_) => "not_available",
+            Self::GpuMismatch(_) => "gpu_mismatch",
+        }
+    }
+}
+
+/// Why the stored profiles are not known: the file could not be read. They
+/// are then listed as none, and no profile can be stored or changed until
+/// the file can be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfilesUnreadable {
+    /// What reading the file came to, as a sentence.
+    pub reason: String,
+    /// Whether administrator rights would cure it: the file was not opened
+    /// because this process may not open it, as opposed to a file or folder
+    /// that is not trusted or not usable.
+    pub needs_administrator_rights: bool,
+}
+
+impl From<&TuningStoreError> for ProfilesUnreadable {
+    fn from(error: &TuningStoreError) -> Self {
+        Self {
+            reason: error.to_string(),
+            needs_administrator_rights: error.needs_administrator_rights(),
+        }
+    }
+}
+
+/// What telling a profile of an event came to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Noted {
+    /// Whether there is a profile with that id.
+    pub found: bool,
+    /// Whether the file holds what memory holds now.
+    pub saved: bool,
+}
+
+struct Mem {
+    /// The profiles, oldest first; `Err` when the file could not be read.
+    list: Result<Vec<Profile>, ProfilesUnreadable>,
+    /// Whether the file holds what `list` holds.
+    saved: bool,
+}
+
+/// The stored profiles of one data folder, in memory.
+pub(crate) struct Profiles {
+    mem: Mutex<Mem>,
+}
+
+/// What is said when administrator rights would cure a failed save.
+const NEEDS_SERVICE: &str =
+    ". Profiles need the installed service, or a foreground run of it with administrator rights";
+
+impl Profiles {
+    /// Reads the profiles from `store`, when there is one. Read-only:
+    /// nothing is created. Without a folder there are none.
+    pub(crate) fn load(store: Option<&(PathBuf, Trust)>) -> Self {
+        let list = match store {
+            Some((dir, trust)) => {
+                store::load_profiles(dir, trust).map_err(|e| ProfilesUnreadable::from(&e))
+            }
+            None => Ok(Vec::new()),
+        };
+        Self { mem: Mutex::new(Mem { list, saved: true }) }
+    }
+
+    fn mem(&self) -> MutexGuard<'_, Mem> {
+        self.mem.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every profile, oldest first. None when the file cannot be read.
+    pub(crate) fn list(&self) -> Vec<Profile> {
+        self.mem().list.clone().unwrap_or_default()
+    }
+
+    /// The profile with the id `id`.
+    pub(crate) fn get(&self, id: &str) -> Option<Profile> {
+        self.mem().list.as_ref().ok()?.iter().find(|profile| profile.id == id).cloned()
+    }
+
+    /// Why the profiles are not known, when the file could not be read.
+    pub(crate) fn unreadable(&self) -> Option<ProfilesUnreadable> {
+        self.mem().list.as_ref().err().cloned()
+    }
+
+    /// Reads the file again when an earlier read failed. The folder is
+    /// judged afresh each time.
+    pub(crate) fn reload_if_unreadable(&self, home: &Home<'_>) {
+        let Some((dir, trust)) = home.store else { return };
+        if self.mem().list.is_ok() {
+            return;
+        }
+        let loaded = store::load_profiles(dir, trust).map_err(|e| ProfilesUnreadable::from(&e));
+        let mut mem = self.mem();
+        mem.saved = loaded.is_ok();
+        mem.list = loaded;
+    }
+
+    /// Changes the list on a client's behalf: the file first, and memory
+    /// only when the file was written and flushed. `change` works on a copy
+    /// and says whether anything changed; when nothing did, nothing is
+    /// written. The listeners are told the new list. On a refusal, and when
+    /// the file cannot be written, nothing changed.
+    pub(crate) fn change<T>(
+        &self,
+        home: &Home<'_>,
+        change: impl FnOnce(&mut Vec<Profile>) -> Result<(T, bool), ProfileError>,
+    ) -> Result<T, ProfileError> {
+        let Some((dir, trust)) = home.writable() else {
+            return Err(ProfileError::NotAvailable(format!(
+                "profiles cannot be stored here: {}{NEEDS_SERVICE}",
+                home.memory_reason
+            )));
+        };
+        self.reload_if_unreadable(home);
+        let mut next = match &self.mem().list {
+            Ok(list) => list.clone(),
+            Err(unreadable) => {
+                return Err(ProfileError::NotAvailable(format!(
+                    "profiles cannot be stored here, because the stored profiles cannot be \
+                     read: {}",
+                    unreadable.reason
+                )))
+            }
+        };
+        let (value, changed) = change(&mut next)?;
+        if changed {
+            let stored = tuning_store::ensure_dir(dir, trust)
+                .and_then(|()| store::save_profiles(dir, trust, &next));
+            if let Err(error) = stored {
+                let hint = if error.needs_administrator_rights() { NEEDS_SERVICE } else { "" };
+                return Err(ProfileError::NotAvailable(format!(
+                    "the profiles could not be stored: {error}{hint}"
+                )));
+            }
+            let mut mem = self.mem();
+            mem.list = Ok(next.clone());
+            mem.saved = true;
+            drop(mem);
+            home.events.publish_profiles(&next);
+        }
+        Ok(value)
+    }
+
+    /// Tells the profile `id` what happened to its values: `event`, at
+    /// `at_unix_s`, with `detail` as the reason of the state it leads to.
+    /// An apply also sets when the profile was last applied. Memory is
+    /// changed whatever happens to the file, because the event has already
+    /// happened; a file that could not be written follows with the next
+    /// change. The listeners are told when anything changed.
+    pub(crate) fn note(
+        &self,
+        home: &Home<'_>,
+        id: &str,
+        event: ProfileEvent,
+        detail: Option<String>,
+        at_unix_s: u64,
+    ) -> Noted {
+        let next = {
+            let mut mem = self.mem();
+            let saved = mem.saved;
+            let Ok(list) = &mut mem.list else { return Noted::default() };
+            let Some(profile) = list.iter_mut().find(|profile| profile.id == id) else {
+                return Noted { found: false, saved };
+            };
+            let mut changed = profile.record(event, detail, at_unix_s);
+            if event == ProfileEvent::Applied && profile.last_applied_at_unix_s != Some(at_unix_s) {
+                profile.last_applied_at_unix_s = Some(at_unix_s);
+                changed = true;
+            }
+            if !changed {
+                return Noted { found: true, saved };
+            }
+            list.clone()
+        };
+        // An engine with no folder to write holds its list in memory only.
+        let saved = home
+            .writable()
+            .is_some_and(|(dir, trust)| store::save_profiles(dir, trust, &next).is_ok());
+        self.mem().saved = saved;
+        home.events.publish_profiles(&next);
+        Noted { found: true, saved }
+    }
+}
+
+impl Tuning {
+    /// The profile `entry` says its values came from, when that profile is
+    /// still there and still holds those values. `None` for values named by
+    /// hand, and for a profile whose values were changed since: what is
+    /// applied is then not that profile any more.
+    pub(crate) fn profile_of(&self, entry: &JournalEntry) -> Option<Profile> {
+        let profile = self.profiles.get(entry.profile.as_deref()?)?;
+        rules::carries(&entry.applied, &profile).then_some(profile)
+    }
+}

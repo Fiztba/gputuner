@@ -128,6 +128,55 @@ pub enum CliError {
     /// always knows). Never reported as "nothing applied".
     #[error("what is applied is not known: {0}")]
     StateUnknown(String),
+    /// A `profile` command that changes something (the field says which)
+    /// without the service: profiles are changed only by the service.
+    #[error(
+        "'{0}' needs the installed GPUTuner service: profiles are stored and changed only by the \
+         service, and --direct (or running without the service) only reads. To install the \
+         service, run 'gputuner service install' from an administrator terminal. The stored \
+         profiles can be listed with: gputuner profile"
+    )]
+    ProfilesNeedService(&'static str),
+    /// The service answered `access_denied` to `put_profile` or
+    /// `delete_profile`. The field is the service's sentence.
+    #[error(
+        "changing the stored profiles was not permitted for this Windows account.\n\
+         Profiles may be changed by a member of this computer's Administrators group (no \
+         elevated prompt is needed), by SYSTEM, and by the account the service runs as.\n\
+         Any local user may list them: gputuner profile\n\
+         (the service said: {0})"
+    )]
+    ProfilesNotPermitted(String),
+    /// The service answered `unknown_method` to a profile method: it was
+    /// built before profiles existed.
+    #[error(
+        "the GPUTuner service that answered is an older version than this program: it does not \
+         know '{method}' and has no profiles. To replace it with this version, run 'gputuner \
+         service install' again from an administrator terminal"
+    )]
+    ProfilesServiceTooOld { method: String },
+    /// The service answered `service_not_elevated` to a profile change: it
+    /// cannot write its data folder, where the profiles are kept.
+    #[error(
+        "The GPUTuner service that answered runs without administrator rights, so it cannot \
+         store profiles, and nothing was changed. Install the service: run 'gputuner service \
+         install' from an administrator terminal"
+    )]
+    ProfilesServiceNotElevated,
+    /// Any other failure of `put_profile` or `delete_profile`.
+    #[error(
+        "the service could not complete the change: {message} ({code}). 'gputuner profile' shows \
+         the stored profiles"
+    )]
+    ProfileChangeFailed { code: String, message: String },
+    /// No stored profile has the name that was typed. The field says what
+    /// was looked through and what is there.
+    #[error("{0}")]
+    NoSuchProfile(String),
+    /// The stored profiles could not be read (direct mode only: the
+    /// service always knows). Never reported as "no profiles".
+    #[error("the stored profiles are not known: {0}")]
+    ProfilesUnknown(String),
     #[error("could not start the in-process engine: {0}")]
     Engine(String),
     #[error(
@@ -142,6 +191,10 @@ pub enum CliError {
 /// The commands that change the service's settings, as the user types them.
 /// Only the running service can do what they ask.
 pub const SETTINGS_COMMANDS: &str = "adapter set / adapter clear";
+
+/// Why direct mode cannot list the profiles without administrator rights.
+pub const PROFILES_NEED_RIGHTS: &str = "the profiles the service stored can be read only with \
+                                        administrator rights or through the service";
 
 /// The name of the in-process engine as a source: what [`Source::name`]
 /// answers in direct mode.
@@ -355,10 +408,26 @@ impl Source for Direct {
                 }
                 json!({ "state": engine.tuning_state(&gpu_param()?) })
             }
-            // Hardware is changed by the service and by nothing else. The
-            // engine is not even asked.
+            // What the engine read from the profiles file when it started.
+            // A file it could not read is an error here, never "no
+            // profiles".
+            Method::ListProfiles => match engine.profiles_unreadable() {
+                None => json!({ "profiles": engine.profiles() }),
+                Some(unreadable) if unreadable.needs_administrator_rights => {
+                    return Err(CliError::ProfilesUnknown(PROFILES_NEED_RIGHTS.to_owned()))
+                }
+                Some(unreadable) => return Err(CliError::ProfilesUnknown(unreadable.reason)),
+            },
+            // Hardware and profiles are changed by the service and by
+            // nothing else. The engine is not even asked.
+            Method::Apply if params.get("profile").is_some() => {
+                return Err(CliError::ProfilesNeedService("profile apply"))
+            }
             Method::Apply => return Err(CliError::TuningNeedsService("tune set")),
             Method::Revert => return Err(CliError::TuningNeedsService("tune revert")),
+            Method::Keep => return Err(CliError::ProfilesNeedService("profile keep")),
+            Method::PutProfile => return Err(CliError::ProfilesNeedService("profile save")),
+            Method::DeleteProfile => return Err(CliError::ProfilesNeedService("profile delete")),
             other => {
                 return Err(CliError::Data(format!("'{}' is not used in direct mode", other.name())))
             }
@@ -385,63 +454,4 @@ impl Source for Direct {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use gt_platform::secure_dir::SecureDirError;
-
-    use super::*;
-
-    fn denied() -> std::io::Error {
-        std::io::Error::from(std::io::ErrorKind::PermissionDenied)
-    }
-
-    #[test]
-    fn unreadable_stored_state_is_worded_as_needing_rights_and_said_once() {
-        let path = PathBuf::from(r"C:\ProgramData\GPUTuner2\baselines.json");
-        let store = [StoreError::Io { path, source: SecureDirError::Open(denied()) }];
-        let notes = stored_state_notes(&store, Some(true));
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("only with administrator rights"), "{notes:?}");
-        assert!(notes[0].contains("built now, in memory"), "{notes:?}");
-        assert!(!notes[0].contains("trusted"), "{notes:?}");
-        // Settings alone being unreadable says the same.
-        assert_eq!(stored_state_notes(&[], Some(true)), notes);
-    }
-
-    #[test]
-    fn an_untrusted_data_folder_is_reported_with_its_reason_and_never_as_repairable() {
-        let path = PathBuf::from(r"C:\ProgramData\GPUTuner2");
-        let source = SecureDirError::Owner { sid: "S-1-5-21-1-2-3-1001".to_owned() };
-        let notes = stored_state_notes(&[StoreError::Untrusted { path, source }], Some(false));
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        for part in ["is not trusted", "S-1-5-21-1-2-3-1001", "gputuner service install", "in memory"]
-        {
-            assert!(notes[0].contains(part), "{part:?} missing from {notes:?}");
-        }
-        assert!(!notes[0].to_lowercase().contains("repair"), "{notes:?}");
-    }
-
-    #[test]
-    fn nothing_is_said_when_everything_could_be_read_or_nothing_is_stored() {
-        assert!(stored_state_notes(&[], None).is_empty());
-        assert!(stored_state_notes(&[], Some(false)).is_empty());
-    }
-
-    #[test]
-    fn the_messages_about_a_missing_service_point_to_service_install() {
-        for text in [
-            CliError::ServiceNotRunning.to_string(),
-            CliError::ServiceNotElevated.to_string(),
-            CliError::NeedsService("adapter set".into()).to_string(),
-            CliError::TuningNeedsService("tune set").to_string(),
-            CliError::TuningServiceNotElevated.to_string(),
-            CliError::ServiceTooOld { method: "get_controls".into() }.to_string(),
-        ] {
-            assert!(text.contains("gputuner service install"), "{text}");
-            assert!(text.contains("administrator terminal"), "{text}");
-            assert!(text.contains("--direct"), "{text}");
-            assert!(!text.contains("  "), "{text}");
-        }
-    }
-}
+mod tests;

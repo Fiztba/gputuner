@@ -21,15 +21,23 @@
 //!
 //! - [`store`]: the journal and the confirmed writes, in the data folder,
 //!   through the trust gate only.
+//! - `journal`: how the journal in memory and the one in the file are kept
+//!   in step.
 //! - `view`: what clients see of a control ([`gt_core::ControlInfo`]).
-//! - `apply`: apply, and what writing and putting back have in common.
+//! - `write`: writing with read-back and putting values back, which apply,
+//!   revert and recovery share.
+//! - `apply`: apply, for values named by hand, a profile, or start-up.
+//! - `finish`: the two endings of an apply.
 //! - `revert`: revert.
-//! - `watch`: the check of applied values, and recovery at start.
+//! - `watch`: the check of applied values.
+//! - `recover`: sorting out, at start, what a previous run left behind.
 //! - [`boot`]: which run of Windows a journal entry was written in.
 //!
 //! The engine holds the tuning state (`Tuning`). What it knows lives in
 //! memory and is mirrored in the journal file; the file is always written
-//! before memory is changed, and before any hardware write.
+//! before memory is changed, and before any hardware write. The stored
+//! profiles ([`crate::profiles`]) hang on the same state, because what
+//! happens to applied values moves the state of the profile they came from.
 //!
 //! Engines of one process that use the same data folder share one tuning
 //! state (`Tuning::for_store`). The service builds a new engine
@@ -49,23 +57,33 @@ use gt_core::{
 use gt_platform::secure_dir::Trust;
 
 use crate::events::Subscribers;
+use crate::profiles::{Profiles, StartUp};
 
 mod apply;
 pub mod boot;
+mod finish;
+mod journal;
+mod recover;
 mod revert;
 pub mod store;
 mod view;
 mod watch;
+mod write;
 
+pub(crate) use apply::Request;
 pub use boot::BootSession;
+pub(crate) use recover::{describe, plain};
+pub use recover::{LEFT_UNWATCHED, LOST_ON_TRIAL, REPLACED_ON_TRIAL};
+pub use watch::DROPPED_ON_TRIAL;
+pub(crate) use write::in_place;
 pub use store::{
     Confirmed, ConfirmedWrite, Journal, JournalEntry, Phase, StoredIncident, TuningStoreError,
     CONFIRMED_FILE, JOURNAL_FILE, MAX_TUNING_FILE_BYTES, TUNING_FILE_VERSION,
 };
 pub use view::{NO_RANGE_NOTE, UNVERIFIED_NOTE};
 
-/// Why nothing was applied or put back. The texts are plain sentences for
-/// the client; each of the first four is one error code on the wire.
+/// Why nothing was applied, put back or kept. The texts are plain sentences
+/// for the client; each of the first five is one error code on the wire.
 #[derive(Debug, thiserror::Error)]
 pub enum TuningError {
     /// A value is outside the range the machine allows now, above the
@@ -74,18 +92,22 @@ pub enum TuningError {
     #[error("{0}")]
     OutOfRange(String),
     /// The control cannot be written here: it is unavailable or read-only,
-    /// or there is no data folder to keep the journal in (`not_available`).
-    /// Nothing was written.
+    /// or there is no data folder to keep the journal in. Also: what is
+    /// applied to the GPU is not known, or there is no applied profile to
+    /// keep (`not_available`). Nothing was written.
     #[error("{0}")]
     NotAvailable(String),
     /// A value did not read back as it was written (`readback_mismatch`).
     /// The text says whether it could be put back.
     #[error("{0}")]
     ReadbackMismatch(String),
-    /// The values belong to a different GPU model (`gpu_mismatch`). Nothing
-    /// was written.
+    /// The values, or the profile, belong to a different GPU model
+    /// (`gpu_mismatch`). Nothing was written.
     #[error("{0}")]
     GpuMismatch(String),
+    /// There is no profile with this id (`not_found`). Nothing was written.
+    #[error("there is no profile with the id {0}")]
+    NoSuchProfile(String),
     /// There is no GPU with this id. A mistake in the request.
     #[error("there is no GPU with the id `{0}`")]
     UnknownGpu(GpuId),
@@ -113,17 +135,22 @@ pub(crate) struct Home<'a> {
     pub events: &'a Subscribers,
 }
 
-impl Home<'_> {
+impl<'a> Home<'a> {
+    /// The folder this engine may write, when it has one and writes it.
+    pub(crate) fn writable(&self) -> Option<(&'a Path, &'a Trust)> {
+        let (dir, trust) = self.store.filter(|_| self.writes)?;
+        Some((dir.as_path(), trust))
+    }
+
     /// The folder the journal may be written to, or why there is none.
-    fn folder(&self) -> Result<(&Path, &Trust), String> {
-        match self.store {
-            Some((dir, trust)) if self.writes => Ok((dir.as_path(), trust)),
-            _ => Err(format!(
+    fn folder(&self) -> Result<(&'a Path, &'a Trust), String> {
+        self.writable().ok_or_else(|| {
+            format!(
                 "nothing can be applied here: {}. Applying needs the installed service, or a \
                  foreground run of it with administrator rights",
                 self.memory_reason
-            )),
-        }
+            )
+        })
     }
 }
 
@@ -141,11 +168,26 @@ pub(crate) struct Target<'a> {
     pub baseline: Option<Baseline>,
 }
 
+/// Why the journal is not known: the file could not be read.
+#[derive(Debug, Clone)]
+struct Unreadable {
+    /// What reading it came to, as a sentence.
+    reason: String,
+    /// When the read failed, in seconds since the Unix epoch.
+    at_unix_s: u64,
+}
+
+impl Unreadable {
+    fn now(reason: String) -> Self {
+        Self { reason, at_unix_s: unix_now() }
+    }
+}
+
 /// What tuning knows, in memory.
 struct Mem {
     /// The journal; `Err` with the reason when the file could not be read,
     /// and what is applied is then not known.
-    journal: Result<Journal, String>,
+    journal: Result<Journal, Unreadable>,
     /// True when the journal in memory is newer than the file: a write of
     /// the file failed after the hardware had already changed.
     disk_stale: bool,
@@ -163,6 +205,23 @@ struct Mem {
     /// Raised by every change of the journal, so that a check that read the
     /// hardware without holding a lock can tell whether it is out of date.
     generation: u64,
+    /// The GPUs whose journal entry was read from the file and has not been
+    /// accounted for in this run: left behind by a previous run of the
+    /// service. Recovery at start sorts out exactly these.
+    leftover: Vec<GpuId>,
+    /// Those among them that recovery could not look at (the GPU was not
+    /// found, or its control could not be read), each with the incident
+    /// that says why. Their entry is kept, and what is applied to them is
+    /// not known.
+    unknown: Vec<(GpuId, TuningIncident)>,
+}
+
+impl Mem {
+    /// Why what is applied to `gpu` is not known, when its journal entry
+    /// could not be looked at.
+    fn unknown_because(&self, gpu: &GpuId) -> Option<&TuningIncident> {
+        self.unknown.iter().find(|(unknown, _)| unknown == gpu).map(|(_, why)| why)
+    }
 }
 
 /// The data folders tuning is in use for in this process, each with its
@@ -171,27 +230,44 @@ static IN_USE: Mutex<Vec<(PathBuf, Weak<Tuning>)>> = Mutex::new(Vec::new());
 
 /// The tuning state of one data folder. See the module documentation.
 pub(crate) struct Tuning {
-    /// One apply, revert, drop or recovery at a time.
+    /// One apply, revert, drop, recovery or change of a profile at a time.
     op: Mutex<()>,
     mem: Mutex<Mem>,
+    /// The stored profiles of the same folder.
+    pub(crate) profiles: Profiles,
+    /// The start-up applies of this run that are not settled yet.
+    pub(crate) start_up: StartUp,
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The state clients see for `gpu`, from a journal.
-fn state_from(journal: &Journal, gpu: &GpuId) -> TuningState {
+/// The state clients see for `gpu`, from a journal. `unknown` is why the
+/// entry of this GPU could not be looked at when the service started, when
+/// it could not.
+fn state_from(journal: &Journal, gpu: &GpuId, unknown: Option<&TuningIncident>) -> TuningState {
     let mut state = TuningState::none(gpu.clone());
     state.last_incident = journal.incident(gpu).cloned();
+    let Some(entry) = journal.entry(gpu) else { return state };
+    if let Some(why) = unknown {
+        // The entry says what was applied once. Whether it still is, nobody
+        // has seen: it is not reported as applied, nor as nothing. For as
+        // long as that lasts the incident shown is the one that says why,
+        // whatever happened since.
+        state.status = TuningStatus::Unknown;
+        state.last_incident = Some(why.clone());
+        return state;
+    }
     // An entry that is still pending has not been read back: it is not
     // reported as applied.
-    if let Some(entry) = journal.entry(gpu).filter(|entry| entry.phase == Phase::Applied) {
+    if entry.phase == Phase::Applied {
         state.status = TuningStatus::Applied;
         state.applied = Some(entry.applied);
         state.before = Some(entry.before);
         state.applied_at_unix_s = Some(entry.applied_at_unix_s);
         state.source = Some(entry.source);
+        state.profile.clone_from(&entry.profile);
     }
     state
 }
@@ -213,17 +289,20 @@ impl Tuning {
         })
     }
 
-    /// Reads the journal and the confirmed writes from `store`, when there
-    /// is one. Read-only: nothing is created. A file that cannot be read
-    /// leaves its reason behind; applying is then refused until it can.
+    /// Reads the journal, the confirmed writes and the profiles from
+    /// `store`, when there is one. Read-only: nothing is created. A file
+    /// that cannot be read leaves its reason behind; applying is then
+    /// refused until it can. Every entry the journal holds was left by a
+    /// previous run.
     fn load(store: Option<&(PathBuf, Trust)>) -> Self {
         let (journal, confirmed) = match store {
             Some((dir, trust)) => (
-                store::load_journal(dir, trust).map_err(|e| e.to_string()),
+                store::load_journal(dir, trust).map_err(|e| Unreadable::now(e.to_string())),
                 store::load_confirmed(dir, trust).map_err(|e| e.to_string()),
             ),
             None => (Ok(Journal::default()), Ok(Confirmed::default())),
         };
+        let leftover = journal.as_ref().map(journal::gpus_of).unwrap_or_default();
         let mem = Mem {
             journal,
             disk_stale: false,
@@ -232,8 +311,15 @@ impl Tuning {
             blocked: None,
             unrecorded: None,
             generation: 0,
+            leftover,
+            unknown: Vec::new(),
         };
-        Self { op: Mutex::new(()), mem: Mutex::new(mem) }
+        Self {
+            op: Mutex::new(()),
+            mem: Mutex::new(mem),
+            profiles: Profiles::load(store),
+            start_up: StartUp::default(),
+        }
     }
 
     fn mem(&self) -> MutexGuard<'_, Mem> {
@@ -241,7 +327,7 @@ impl Tuning {
     }
 
     /// Waits for the operation in progress, if any, and holds the next.
-    fn begin(&self) -> MutexGuard<'_, ()> {
+    pub(crate) fn begin(&self) -> MutexGuard<'_, ()> {
         self.op.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -257,120 +343,26 @@ impl Tuning {
 
     /// What is applied to `gpu`, and its newest incident. From memory: no
     /// file and no hardware is read.
+    ///
+    /// The status is `unknown`, never "nothing applied", in two cases, and
+    /// the newest incident then says why: the journal cannot be read
+    /// (`journal_unreadable`, for every GPU, for as long as that lasts), or
+    /// the journal holds an entry for this GPU that could not be looked at
+    /// when the service started (`unknown_at_start`).
     pub(crate) fn state(&self, gpu: &GpuId) -> TuningState {
-        match &self.mem().journal {
-            Ok(journal) => state_from(journal, gpu),
-            Err(_) => TuningState::none(gpu.clone()),
-        }
-    }
-
-    /// The journal as memory has it; `None` when it is not known.
-    fn journal(&self) -> Option<Journal> {
-        self.mem().journal.as_ref().ok().cloned()
-    }
-
-    /// Reads the journal again when an earlier read failed. The folder is
-    /// judged afresh each time.
-    fn reload_if_unknown(&self, home: &Home<'_>) -> Result<(), TuningStoreError> {
-        let Some((dir, trust)) = home.store else { return Ok(()) };
-        if self.mem().journal.is_ok() {
-            return Ok(());
-        }
-        let loaded = store::load_journal(dir, trust);
-        let mut mem = self.mem();
-        mem.generation += 1;
-        match loaded {
-            Ok(journal) => {
-                mem.journal = Ok(journal);
-                Ok(())
-            }
-            Err(error) => {
-                mem.journal = Err(error.to_string());
-                Err(error)
+        let mem = self.mem();
+        match &mem.journal {
+            Ok(journal) => state_from(journal, gpu, mem.unknown_because(gpu)),
+            Err(unreadable) => {
+                let mut state = TuningState::none(gpu.clone());
+                state.status = TuningStatus::Unknown;
+                state.last_incident = Some(TuningIncident {
+                    at_unix_s: unreadable.at_unix_s,
+                    kind: IncidentKind::JournalUnreadable,
+                    detail: format!("the tuning journal cannot be used: {}", unreadable.reason),
+                });
+                state
             }
         }
-    }
-
-    /// Writes the journal in memory to the file when the file is behind.
-    fn flush_stale(&self, home: &Home<'_>) -> Result<(), TuningStoreError> {
-        let Some((dir, trust)) = home.store.filter(|_| home.writes) else { return Ok(()) };
-        let pending = {
-            let mem = self.mem();
-            if !mem.disk_stale {
-                return Ok(());
-            }
-            mem.journal.as_ref().ok().cloned()
-        };
-        if let Some(journal) = pending {
-            store::save_journal(dir, trust, &journal)?;
-        }
-        self.mem().disk_stale = false;
-        Ok(())
-    }
-
-    /// Changes the journal: the file first, and memory only when the file
-    /// was written and flushed. On failure nothing changed, and the reason
-    /// comes back as a sentence. What an apply calls before it touches
-    /// hardware: without a folder to write, or with a journal that is not
-    /// known, it fails.
-    fn commit(&self, home: &Home<'_>, change: impl FnOnce(&mut Journal)) -> Result<(), String> {
-        let (dir, trust) = home.folder()?;
-        let mut next = self.mem().journal.clone()?;
-        change(&mut next);
-        store::save_journal(dir, trust, &next).map_err(|error| error.to_string())?;
-        let mut mem = self.mem();
-        mem.journal = Ok(next);
-        mem.disk_stale = false;
-        mem.generation += 1;
-        Ok(())
-    }
-
-    /// Records in the journal something that is already true of the
-    /// hardware: memory is changed whatever happens to the file. When the
-    /// file cannot be written it is behind until the next operation, which
-    /// writes it before it does anything else.
-    fn record(&self, home: &Home<'_>, change: impl FnOnce(&mut Journal)) {
-        let Some(mut next) = self.journal() else { return };
-        change(&mut next);
-        let written = match home.store.filter(|_| home.writes) {
-            Some((dir, trust)) => store::save_journal(dir, trust, &next).is_ok(),
-            None => true,
-        };
-        let mut mem = self.mem();
-        mem.journal = Ok(next);
-        mem.disk_stale = !written;
-        mem.generation += 1;
-    }
-
-    /// Records `kind` as the newest incident of `gpu`, with `change` made to
-    /// the journal in the same write, and tells the listeners.
-    fn incident(
-        &self,
-        home: &Home<'_>,
-        gpu: &GpuId,
-        kind: IncidentKind,
-        detail: String,
-        change: impl FnOnce(&mut Journal),
-    ) -> TuningState {
-        let incident = TuningIncident { at_unix_s: unix_now(), kind, detail };
-        self.record(home, |journal| {
-            change(journal);
-            journal.set_incident(gpu, incident);
-        });
-        self.publish(home, gpu)
-    }
-
-    /// Tells the listeners the state of `gpu` as it is now, and returns it.
-    fn publish(&self, home: &Home<'_>, gpu: &GpuId) -> TuningState {
-        let state = self.state(gpu);
-        home.events.publish_tuning(&state);
-        state
-    }
-
-    /// Makes `control` of `gpu` read-only for the rest of this run.
-    fn mark_failed(&self, gpu: &GpuId, control: ControlId, reason: &str) {
-        let mut mem = self.mem();
-        mem.failed.retain(|(g, c, _)| !(g == gpu && *c == control));
-        mem.failed.push((gpu.clone(), control, reason.to_owned()));
     }
 }

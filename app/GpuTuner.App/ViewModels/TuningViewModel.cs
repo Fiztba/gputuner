@@ -3,16 +3,20 @@ using GpuTuner.Ipc;
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// The dashboard's Tuning card: the temperature limit of the selected GPU. The card itself
-/// changes nothing. Apply and Put back ask the service, which validates, journals, writes and
-/// reads back; the card shows what the service answers. Every member must be used on the UI
-/// thread.
+/// The dashboard's Tuning card: the temperature limit of the selected GPU, and under it the
+/// profiles stored for that GPU's model. The card itself changes nothing. Apply and Put back
+/// ask the service, which validates, journals, writes and reads back; the profile buttons ask
+/// it to store, apply, keep or delete a profile. The card shows what the service answers.
+/// Every member must be used on the UI thread.
 /// </summary>
 /// <remarks>
-/// What is shown comes from one complete answer per GPU (<see cref="TuningLoad"/>), read in
-/// full and then put in place of the one before it. A call that fails, or a connection that
-/// drops, therefore leaves the card exactly as it was. This file holds what is shown; the
-/// calls are in TuningViewModel.Calls.cs and the sentences in TuningViewModel.Text.cs.
+/// What is shown comes from one complete answer per GPU (<see cref="TuningLoad"/>) and one
+/// about the stored profiles (<see cref="ProfilesLoad"/>), each read in full and then put in
+/// place of the one before it. A call that fails, or a connection that drops, therefore leaves
+/// the card exactly as it was. This file holds what is shown of the temperature limit; the
+/// calls are in TuningViewModel.Calls.cs and the sentences in TuningViewModel.Text.cs. The
+/// profile section has the same three parts in TuningViewModel.Profiles.cs,
+/// TuningViewModel.ProfileCalls.cs and TuningViewModel.ProfileText.cs.
 /// </remarks>
 public sealed partial class TuningViewModel : ObservableObject
 {
@@ -24,7 +28,8 @@ public sealed partial class TuningViewModel : ObservableObject
     private long _sliderMc;
     private bool _sliderMoved;
     private bool _canChange;
-    private bool _applied;
+    private bool _mayPutBack;
+    private bool _unknown;
     private string _minimumText = string.Empty;
     private string _maximumText = string.Empty;
     private string _currentText = "Now: " + Format.NotAvailable;
@@ -32,6 +37,7 @@ public sealed partial class TuningViewModel : ObservableObject
     private string _stateNote = string.Empty;
     private bool _stateNoteIsCaution;
     private string _appliedLine = string.Empty;
+    private bool _appliedLineIsCaution;
     private string _incidentLine = string.Empty;
     private string _message = string.Empty;
     private bool _messageIsError;
@@ -109,7 +115,10 @@ public sealed partial class TuningViewModel : ObservableObject
     /// <summary>True when the note says the card cannot work, not merely how the control is.</summary>
     public bool StateNoteIsCaution { get => _stateNoteIsCaution; private set => Set(ref _stateNoteIsCaution, value); }
 
-    /// <summary>What this app has applied and since when, or that nothing is.</summary>
+    /// <summary>
+    /// What this app has applied, from which profile and since when; that nothing is; or that
+    /// the service does not know, with its reason.
+    /// </summary>
     public string AppliedLine
     {
         get => _appliedLine;
@@ -121,6 +130,13 @@ public sealed partial class TuningViewModel : ObservableObject
     }
 
     public bool HasAppliedLine => _appliedLine.Length > 0;
+
+    /// <summary>True when the line says that what is applied is not known.</summary>
+    public bool AppliedLineIsCaution
+    {
+        get => _appliedLineIsCaution;
+        private set => Set(ref _appliedLineIsCaution, value);
+    }
 
     /// <summary>The last time applied values went away by themselves; empty when there is none.</summary>
     public string IncidentLine
@@ -135,7 +151,10 @@ public sealed partial class TuningViewModel : ObservableObject
 
     public bool HasIncidentLine => _incidentLine.Length > 0;
 
-    /// <summary>What the last Apply or Put back came to; empty when there is nothing to say.</summary>
+    /// <summary>
+    /// What the last Apply or Put back came to; empty when there is nothing to say. What a
+    /// profile's button came to is said under the profiles, in <see cref="ProfileMessage"/>.
+    /// </summary>
     public string Message
     {
         get => _message;
@@ -153,25 +172,41 @@ public sealed partial class TuningViewModel : ObservableObject
     /// <summary>True while the slider may be moved: the control can be changed and no call is running.</summary>
     public bool CanMoveSlider => _client is not null && _canChange && !_calling;
 
-    /// <summary>True while Apply may be pressed. False during any call, the card's own reads included.</summary>
-    public bool CanApply => CanMoveSlider && !_reading;
+    /// <summary>
+    /// True while Apply may be pressed. False during any call, the card's own reads included,
+    /// and while the service does not know what is applied: it applies nothing on top of that.
+    /// </summary>
+    public bool CanApply => CanMoveSlider && !_reading && !_unknown;
 
     /// <summary>
-    /// True while Put back may be pressed: the service says something of this app is applied
-    /// and no call is running. It does not depend on the control's state, because putting back
-    /// must stay possible for as long as anything is applied.
+    /// True while Put back may be pressed: the service says something of this app is applied,
+    /// or that it does not know what is, and no call is running. It does not depend on the
+    /// control's state, because putting back must stay possible for as long as anything is,
+    /// or may be, applied.
     /// </summary>
-    public bool CanPutBack => _client is not null && _gpu is not null && _applied && !_calling && !_reading;
+    public bool CanPutBack => _client is not null && _gpu is not null && _mayPutBack && !_calling && !_reading;
 
     /// <summary>
-    /// Puts a new session's answers, one per GPU id, in place of everything the card knew.
-    /// Makes no call. Events that arrived while the session was being read stay noted and are
-    /// followed up once <see cref="SetClient"/> hands over the connection.
+    /// Puts a new session's answers in place of everything the card knew: one answer per GPU
+    /// id, the stored profiles, and each GPU's model (its PCI ids; null where it has none), by
+    /// which its profiles are found. Makes no call. Events that arrived while the session was
+    /// being read stay noted and are followed up once <see cref="SetClient"/> hands over the
+    /// connection.
     /// </summary>
-    internal void ShowSession(IReadOnlyDictionary<string, TuningLoad> loads)
+    internal void ShowSession(
+        IReadOnlyDictionary<string, TuningLoad> loads,
+        ProfilesLoad? profiles = null,
+        IReadOnlyDictionary<string, PciIds?>? models = null)
     {
         _loads.Clear();
         foreach (var (gpu, load) in loads) _loads[gpu] = load;
+        _models.Clear();
+        if (models is not null)
+        {
+            foreach (var (gpu, model) in models) _models[gpu] = model;
+        }
+
+        _profiles = profiles;
         _live.Clear();
         _lastLive.Clear();
         _sliderMoved = false;
@@ -225,10 +260,16 @@ public sealed partial class TuningViewModel : ObservableObject
     private TuningLoad? Selected() =>
         _gpu is { } gpu && _loads.TryGetValue(gpu, out var load) ? load : null;
 
-    private void Report(string message, bool isError)
+    /// <summary>
+    /// Shows one result line and takes the other away: the card says what the latest request
+    /// came to, under the part it belonged to. An empty message clears both.
+    /// </summary>
+    private void Report(string message, bool isError, bool aboutProfiles = false)
     {
-        MessageIsError = isError;
-        Message = message;
+        MessageIsError = isError && !aboutProfiles;
+        Message = aboutProfiles ? string.Empty : message;
+        ProfileMessageIsError = isError && aboutProfiles;
+        ProfileMessage = aboutProfiles ? message : string.Empty;
     }
 
     private void RaiseEnabled()
@@ -236,6 +277,9 @@ public sealed partial class TuningViewModel : ObservableObject
         Raise(nameof(CanMoveSlider));
         Raise(nameof(CanApply));
         Raise(nameof(CanPutBack));
+        Raise(nameof(CanNameProfile));
+        Raise(nameof(CanSaveProfile));
+        ShowProfileSwitches(Selected());
     }
 
     /// <summary>Shows the selected GPU's answer, whole. Makes no call.</summary>
@@ -248,7 +292,8 @@ public sealed partial class TuningViewModel : ObservableObject
         // show, and marks the limit as one that only goes down (hard rule 6).
         _canChange = range is not null
             && control is { State: CapabilityState.Available or CapabilityState.Unverified, ReduceOnly: true };
-        _applied = load?.IsApplied == true;
+        _mayPutBack = load?.MayPutBack == true;
+        _unknown = load?.IsUnknown == true;
 
         if (range is { } offered)
         {
@@ -277,8 +322,12 @@ public sealed partial class TuningViewModel : ObservableObject
         var (note, caution) = DescribeState(load, control, range is not null);
         StateNoteIsCaution = caution;
         StateNote = note;
-        AppliedLine = DescribeApplied(load);
-        IncidentLine = DescribeIncident(load?.State?.LastIncident);
+        AppliedLineIsCaution = _unknown;
+        AppliedLine = DescribeApplied(load, _profiles);
+        // While what is applied is not known, the last incident is the service's reason, and
+        // the line above has just given it.
+        IncidentLine = _unknown ? string.Empty : DescribeIncident(load?.State?.LastIncident);
+        RenderProfiles(load);
         RaiseEnabled();
     }
 

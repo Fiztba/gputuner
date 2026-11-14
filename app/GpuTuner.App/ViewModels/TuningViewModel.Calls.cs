@@ -18,6 +18,38 @@ public sealed partial class TuningViewModel
     internal Task Reading { get; private set; } = Task.CompletedTask;
 
     /// <summary>
+    /// What the service answered to a call: the result line, and the tuning state where the
+    /// answer has one. <see cref="Failed"/> is for an answer that is not a refusal and yet says
+    /// that what was asked for was not done; its line is then shown as a problem.
+    /// </summary>
+    private sealed record CallAnswer(string Message, TuningState? State = null, bool Failed = false);
+
+    /// <summary>
+    /// One request of the card that changes something, with the words for each way it can end.
+    /// <see cref="Send"/> makes the request and turns the answer into the result line.
+    /// </summary>
+    private sealed record CardCall(
+        string Method,
+        Func<ServiceClient, CancellationToken, Task<CallAnswer>> Send,
+        string RefusedPrefix,
+        string NotPermitted,
+        string OutcomeUnknown,
+        string ConnectionLost)
+    {
+        /// <summary>
+        /// True when the request can change what is applied on the GPU: the GPU is then read
+        /// again after the answer. False for a request that only changes the stored profiles.
+        /// </summary>
+        public bool ChangesTuning { get; init; }
+
+        /// <summary>The profile the request is about; null for the slider's Apply and for Put back.</summary>
+        public string? Profile { get; init; }
+
+        /// <summary>True when the result line belongs under the profile list, not under the slider.</summary>
+        public bool AboutProfiles => Profile is not null || !ChangesTuning;
+    }
+
+    /// <summary>
     /// The live connection the card's calls go through; null when there is none.
     /// <paramref name="dropConnection"/> ends that connection as lost: an unanswered call counts
     /// as a lost connection, and the next one reads again what is applied.
@@ -26,21 +58,47 @@ public sealed partial class TuningViewModel
     {
         _client = client;
         _dropConnection = client is null ? null : dropConnection;
-        if (client is null) _stale.Clear();
+        if (client is null)
+        {
+            _stale.Clear();
+            _profilesStale = false;
+        }
+
         RaiseEnabled();
         Pump();
     }
 
     /// <summary>Sends the slider's value to the service. Reports its outcome on the card; never throws.</summary>
-    public Task ApplyAsync() =>
-        CanApply && _client is { } client && _gpu is { } gpu ? CallAsync(client, gpu, _sliderMc) : Task.CompletedTask;
+    public Task ApplyAsync()
+    {
+        if (!CanApply || _client is not { } client || _gpu is not { } gpu) return Task.CompletedTask;
+        var values = new TuningValues { GpuTempLimitMc = _sliderMc };
+        return RunAsync(client, gpu, new CardCall(
+            Methods.Apply,
+            async (service, ct) =>
+            {
+                var result = await service.ApplyAsync(gpu, values, ct);
+                return new CallAnswer(AppliedMessage(result), result.State);
+            },
+            "Not applied. ", NotPermitted, OutcomeUnknown, ConnectionLost) { ChangesTuning = true });
+    }
 
     /// <summary>
     /// Asks the service to put back what was there before this app's first change. Reports its
     /// outcome on the card; never throws.
     /// </summary>
-    public Task PutBackAsync() =>
-        CanPutBack && _client is { } client && _gpu is { } gpu ? CallAsync(client, gpu, null) : Task.CompletedTask;
+    public Task PutBackAsync()
+    {
+        if (!CanPutBack || _client is not { } client || _gpu is not { } gpu) return Task.CompletedTask;
+        return RunAsync(client, gpu, new CardCall(
+            Methods.Revert,
+            async (service, ct) =>
+            {
+                var result = await service.RevertAsync(gpu, ct);
+                return new CallAnswer(RestoredMessage(result), result.State);
+            },
+            "Not put back. ", NotPermitted, OutcomeUnknown, ConnectionLost) { ChangesTuning = true });
+    }
 
     /// <summary>
     /// Reads the controls and the tuning state of one GPU, both or neither. An older service and
@@ -92,13 +150,14 @@ public sealed partial class TuningViewModel
         || (ex.InnerException is null && client.IsConnected);
 
     /// <summary>
-    /// One Apply (<paramref name="applyMc"/> set) or Put back (null), then a fresh read of the
-    /// GPU. Nothing on the card changes until both are in: the result line, the values and the
-    /// state of the control then change together. When the outcome cannot be known the card
-    /// says so, keeps what it showed, and has the connection dropped so that the next one reads
-    /// what is really applied.
+    /// One request, then a fresh read of what it can have changed: the GPU, when the request
+    /// can change what is applied, and the stored profiles. Nothing on the card changes until
+    /// all of it is in: the result line, the values, the state of the control and the list of
+    /// profiles then change together. When the outcome cannot be known the card says so, keeps
+    /// what it showed, and has the connection dropped so that the next one reads what really
+    /// holds.
     /// </summary>
-    private async Task CallAsync(ServiceClient client, string gpu, long? applyMc)
+    private async Task RunAsync(ServiceClient client, string gpu, CardCall call)
     {
         _calling = true;
         RaiseEnabled();
@@ -110,30 +169,20 @@ public sealed partial class TuningViewModel
             try
             {
                 // The awaits keep the UI context, so everything after them runs on the UI thread.
-                if (applyMc is { } valueMc)
-                {
-                    var result = await MainViewModel.WithTimeoutAsync(
-                        t => client.ApplyAsync(gpu, new TuningValues { GpuTempLimitMc = valueMc }, t),
-                        Methods.Apply, CallTimeout, CancellationToken.None);
-                    answered = result.State;
-                    message = AppliedMessage(result);
-                }
-                else
-                {
-                    var result = await MainViewModel.WithTimeoutAsync(
-                        t => client.RevertAsync(gpu, t), Methods.Revert, CallTimeout, CancellationToken.None);
-                    answered = result.State;
-                    message = RestoredMessage(result);
-                }
-
-                carriedOut = true;
+                var answer = await MainViewModel.WithTimeoutAsync(
+                    t => call.Send(client, t), call.Method, CallTimeout, CancellationToken.None);
+                answered = answer.State;
+                message = answer.Message;
+                carriedOut = !answer.Failed;
             }
             catch (OlderServiceException)
             {
-                // The service does not know the method after all: the card is off, as it is
-                // when the service says so while the session is read.
+                // The service does not know the method after all. Without apply or revert the
+                // whole card is off, as it is when the service says so while the session is
+                // read; without a profile method only the profiles are.
                 if (!ReferenceEquals(_client, client)) return;
-                Store(gpu, TuningLoad.OlderService);
+                if (call.ChangesTuning) Store(gpu, TuningLoad.OlderService);
+                else _profiles = ProfilesLoad.OlderService;
                 Report(string.Empty, isError: false);
                 Render();
                 return;
@@ -143,7 +192,9 @@ public sealed partial class TuningViewModel
                 // The service did not look at the request. Nothing changed, so nothing is read again.
                 if (_client is null || ReferenceEquals(_client, client))
                 {
-                    Report(RefusedMessage(applyMc is not null, ex), isError: true);
+                    Report(
+                        RefusedMessage(call.RefusedPrefix, call.NotPermitted, ex),
+                        isError: true, call.AboutProfiles);
                 }
 
                 return;
@@ -151,12 +202,12 @@ public sealed partial class TuningViewModel
             catch (ServiceErrorException ex)
             {
                 // An answer: the service refused, or wrote and put back. It says which.
-                message = RefusedMessage(applyMc is not null, ex);
+                message = RefusedMessage(call.RefusedPrefix, call.NotPermitted, ex);
             }
             catch (TimeoutException ex)
             {
                 // The request was sent and may still be carried out.
-                Abandon(client, OutcomeUnknown, ex);
+                Abandon(client, call, call.OutcomeUnknown, ex);
                 return;
             }
             catch (ServiceDisconnectedException ex) when (IsUnreadableAnswer(ex, client))
@@ -169,42 +220,69 @@ public sealed partial class TuningViewModel
             // be handed an exception.
             catch (Exception ex)
             {
-                Abandon(client, ConnectionLost, ex);
+                Abandon(client, call, call.ConnectionLost, ex);
                 return;
             }
 
-            TuningLoad load;
+            TuningLoad? load = null;
+            var profiles = _profiles;
             try
             {
-                _stale.Remove(gpu);
-                load = await ReadAsync(client, gpu, CallTimeout, CancellationToken.None);
+                if (call.ChangesTuning)
+                {
+                    _stale.Remove(gpu);
+                    load = await ReadAsync(client, gpu, CallTimeout, CancellationToken.None);
+                }
+
+                // Every request of the card can change a profile or its state (an apply by
+                // hand takes a profile off trial), so the list is read with it. A service
+                // that has no profiles to give is not asked again.
+                if (load?.Kind != TuningLoadKind.OlderService
+                    && profiles is { Kind: not ProfilesLoadKind.OlderService })
+                {
+                    _profilesStale = false;
+                    profiles = await ReadProfilesAsync(client, CallTimeout, CancellationToken.None);
+                }
             }
             // Deliberately broad, for the same reasons: no answer, "come back later", a lost
             // connection or anything else leaves the card without a fresh read to show.
             catch (Exception ex)
             {
-                Abandon(client, message + " " + ThenSilent, ex);
+                Abandon(client, call, message + " " + ThenSilent, ex);
                 return;
             }
 
             // A session that ended meanwhile has taken the card over; this answer is not for it.
             if (!ReferenceEquals(_client, client)) return;
-            if (load.Kind == TuningLoadKind.Unreadable && answered is not null)
+            if (load is not null)
             {
-                load = load with { State = answered };
+                if (load.Kind == TuningLoadKind.Unreadable && answered is not null)
+                {
+                    load = load with { State = answered };
+                }
+
+                Store(gpu, load);
             }
 
-            Store(gpu, load);
+            _profiles = profiles;
             if (!string.Equals(gpu, _gpu, StringComparison.Ordinal))
             {
-                // Another GPU was selected meanwhile: the result line would be about the wrong one.
-                if (load.Kind == TuningLoadKind.OlderService) Render();
+                // Another GPU was selected meanwhile: the result line would be about the wrong
+                // one. What was read is shown all the same: the list of profiles is every
+                // GPU's, and an older service is older for every GPU.
+                Render();
                 return;
             }
 
-            // After a change that held, the slider rests on the new value again.
-            if (carriedOut) _sliderMoved = false;
-            Report(message, isError: !carriedOut);
+            // After a change of what is applied that held, the slider rests on the new value again.
+            if (carriedOut && call.ChangesTuning) _sliderMoved = false;
+            if (carriedOut && call.Method == Methods.Apply
+                && profiles?.Find(call.Profile) is { State: ProfileState.OnTrial })
+            {
+                message += " " + OnTrialHint;
+            }
+
+            Report(message, isError: !carriedOut, call.AboutProfiles);
             Render();
         }
         finally
@@ -219,13 +297,13 @@ public sealed partial class TuningViewModel
     /// Says that the outcome is not known and has the connection dropped. What the card showed
     /// stays as it was: nothing of the unfinished call is shown.
     /// </summary>
-    private void Abandon(ServiceClient client, string message, Exception cause)
+    private void Abandon(ServiceClient client, CardCall call, string message, Exception cause)
     {
         if (ReferenceEquals(_client, client))
         {
             var drop = _dropConnection;
             SetClient(null);
-            Report(message, isError: true);
+            Report(message, isError: true, call.AboutProfiles);
             drop?.Invoke(cause);
         }
         else if (_client is null)
@@ -233,7 +311,7 @@ public sealed partial class TuningViewModel
             // The session ended first and took the connection away; the card still shows that
             // session, so the line still belongs on it. A newer session, once it is shown,
             // has read what is really applied and needs no line about the old call.
-            Report(message, isError: true);
+            Report(message, isError: true, call.AboutProfiles);
         }
     }
 
@@ -249,10 +327,13 @@ public sealed partial class TuningViewModel
         foreach (var known in _loads.Keys.ToList()) _loads[known] = load;
     }
 
-    /// <summary>Starts reading the GPUs that events marked as changed, unless a call is running.</summary>
+    /// <summary>
+    /// Starts reading what events marked as changed (GPUs, the list of profiles), unless a
+    /// call is running.
+    /// </summary>
     private void Pump()
     {
-        if (_reading || _calling || _client is null || _stale.Count == 0) return;
+        if (_reading || _calling || _client is null || (_stale.Count == 0 && !_profilesStale)) return;
         _reading = true;
         RaiseEnabled();
         Reading = ReadStaleAsync();
@@ -262,12 +343,33 @@ public sealed partial class TuningViewModel
     {
         try
         {
-            while (_client is { } client && NextStale() is { } gpu)
+            while (_client is { } client)
             {
-                TuningLoad load;
+                bool changed;
                 try
                 {
-                    load = await ReadAsync(client, gpu, CallTimeout, CancellationToken.None);
+                    if (NextStale() is { } gpu)
+                    {
+                        var load = await ReadAsync(client, gpu, CallTimeout, CancellationToken.None);
+                        if (!ReferenceEquals(_client, client)) return;
+                        changed = !_loads.TryGetValue(gpu, out var before) || !before.Equals(load);
+                        Store(gpu, load);
+                        // Another GPU's answer changes nothing that is on the card now.
+                        changed &= string.Equals(gpu, _gpu, StringComparison.Ordinal)
+                                   || load.Kind == TuningLoadKind.OlderService;
+                    }
+                    else if (_profilesStale)
+                    {
+                        _profilesStale = false;
+                        var profiles = await ReadProfilesAsync(client, CallTimeout, CancellationToken.None);
+                        if (!ReferenceEquals(_client, client)) return;
+                        changed = !profiles.SameAs(_profiles);
+                        _profiles = profiles;
+                    }
+                    else
+                    {
+                        return;
+                    }
                 }
                 // Deliberately broad: nobody awaits this read, so nothing may escape it.
                 catch (Exception ex)
@@ -281,13 +383,7 @@ public sealed partial class TuningViewModel
                     return;
                 }
 
-                if (!ReferenceEquals(_client, client)) return;
-                var changed = !_loads.TryGetValue(gpu, out var before) || !before.Equals(load);
-                Store(gpu, load);
                 if (!changed) continue;
-                var shown = string.Equals(gpu, _gpu, StringComparison.Ordinal)
-                    || load.Kind == TuningLoadKind.OlderService;
-                if (!shown) continue;
                 // The result line described what was there before this change.
                 Report(string.Empty, isError: false);
                 Render();

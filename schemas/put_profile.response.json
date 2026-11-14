@@ -1,0 +1,27 @@
+{
+  "id": 31,
+  "ok": true,
+  "result": {
+    "profile": {
+      "id": "p-51b0c3d9e8f7a602",
+      "name": "Evening",
+      "gpu_model": {
+        "vendor_id": 4318,
+        "device_id": 10336,
+        "subsystem_vendor_id": 4163,
+        "subsystem_device_id": 7123,
+        "revision_id": 161
+      },
+      "values": {
+        "gpu_temp_limit_mc": 82000
+      },
+      "apply_at_start": false,
+      "can_apply_at_start": true,
+      "state": "untested",
+      "state_detail": null,
+      "created_at_unix_s": 1762790500,
+      "updated_at_unix_s": 1762790500,
+      "last_applied_at_unix_s": null
+    }
+  }
+}

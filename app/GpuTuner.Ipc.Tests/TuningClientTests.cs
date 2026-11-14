@@ -14,10 +14,10 @@ public sealed class TuningClientTests
 
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
 
-    private static JsonNode Example(string name) => JsonNode.Parse(ServiceClientTests.Schema(name))!;
+    internal static JsonNode Example(string name) => JsonNode.Parse(ServiceClientTests.Schema(name))!;
 
     /// <summary>Reads the next request, checks it against the schema example, and answers it.</summary>
-    private static async Task<JsonNode> AnswerAsync(Stream server, string requestExample, JsonNode reply)
+    internal static async Task<JsonNode> AnswerAsync(Stream server, string requestExample, JsonNode reply)
     {
         var request = await ServiceClientTests.Receive(server);
         var expected = Example(requestExample);
@@ -272,10 +272,10 @@ public sealed class TuningClientTests
             JsonSerializer.Deserialize<ControlId>("\"mem_clock_offset\"", JsonOptions.Wire));
         Assert.Equal("\"vf_curve\"", JsonSerializer.Serialize(ControlId.VfCurve, JsonOptions.Wire));
         Assert.Equal("\"gpu_temp_limit\"", JsonSerializer.Serialize(ControlId.GpuTempLimit, JsonOptions.Wire));
-        Assert.Equal(TuningStatus.Other, JsonSerializer.Deserialize<TuningStatus>("\"on_trial\"", JsonOptions.Wire));
+        Assert.Equal(TuningStatus.Other, JsonSerializer.Deserialize<TuningStatus>("\"validating\"", JsonOptions.Wire));
         Assert.Equal(TuningStatus.Applied, JsonSerializer.Deserialize<TuningStatus>("\"applied\"", JsonOptions.Wire));
         Assert.Equal("\"none\"", JsonSerializer.Serialize(TuningStatus.None, JsonOptions.Wire));
-        Assert.Equal(TuningSource.Other, JsonSerializer.Deserialize<TuningSource>("\"profile\"", JsonOptions.Wire));
+        Assert.Equal(TuningSource.Other, JsonSerializer.Deserialize<TuningSource>("\"schedule\"", JsonOptions.Wire));
         Assert.Equal(TuningIncidentKind.Other,
             JsonSerializer.Deserialize<TuningIncidentKind>("\"kept_too_long\"", JsonOptions.Wire));
         // The kinds the service records today, by their wire names.
@@ -293,16 +293,17 @@ public sealed class TuningClientTests
             Assert.Equal($"\"{wire}\"", JsonSerializer.Serialize(kind, JsonOptions.Wire));
         }
 
-        // A state from a later slice: an unknown status and source, a value this version does
-        // not know, and a field it has never heard of.
+        // A state from a later slice: a status and a source this version does not know, a value
+        // it does not know, and a field it has never heard of.
         var state = Example("apply.response.json")["result"]!["state"]!;
-        state["status"] = "on_trial";
-        state["source"] = "profile";
-        state["profile_id"] = "quiet";
+        state["status"] = "validating";
+        state["source"] = "schedule";
+        state["validation_run"] = "soak";
         state["applied"]!["mem_clock_offset_khz"] = 250000;
         var read = state.Deserialize<TuningState>(JsonOptions.Wire)!;
         Assert.Equal(TuningStatus.Other, read.Status);
         Assert.Equal(TuningSource.Other, read.Source);
+        Assert.Null(read.Profile);
         Assert.Equal(80000, read.Applied!.GpuTempLimitMc);
         Assert.True(read.Applied.HasOther);
         Assert.False(read.Before!.HasOther);
@@ -322,5 +323,27 @@ public sealed class TuningClientTests
         var controls = Example("get_controls.response.json")["result"]!;
         controls["controls"]![0]!["state"] = "brand_new";
         Assert.Throws<JsonException>(() => controls.Deserialize<GetControlsResult>(JsonOptions.Wire));
+    }
+
+    [Fact]
+    public void AStateWithoutItsStatusAndAControlWithoutItsStateAreNotReadAtAll()
+    {
+        // Left out, a status would otherwise read as "none" (nothing applied) and a control's
+        // state as "available": the first member of each. Neither may be made up.
+        var state = Example("apply.response.json")["result"]!["state"]!;
+        state.AsObject().Remove("status");
+        Assert.Throws<JsonException>(() => state.Deserialize<TuningState>(JsonOptions.Wire));
+        var answer = Example("get_tuning_state.response.json")["result"]!;
+        answer["state"]!.AsObject().Remove("status");
+        Assert.Throws<JsonException>(() => answer.Deserialize<GetTuningStateResult>(JsonOptions.Wire));
+
+        var controls = Example("get_controls.response.json")["result"]!;
+        controls["controls"]![0]!.AsObject().Remove("state");
+        Assert.Throws<JsonException>(() => controls.Deserialize<GetControlsResult>(JsonOptions.Wire));
+
+        // What may be left out still may: a control's reason and a state's profile.
+        var whole = Example("get_controls.response.json")["result"]!.Deserialize<GetControlsResult>(JsonOptions.Wire)!;
+        Assert.Null(whole.Controls[0].Reason);
+        Assert.Null(Example("apply.response.json")["result"]!["state"]!.Deserialize<TuningState>(JsonOptions.Wire)!.Profile);
     }
 }

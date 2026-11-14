@@ -1,7 +1,8 @@
 //! Helpers shared by the unit tests: engines that touch no hardware, a fake
 //! backend (which can be made to hang), engines over the engine crate's fake
 //! temperature limit (which lives in memory), private pipe names and
-//! temporary folders.
+//! temporary folders. `start_up` adds what the tests of profiles and of
+//! start-up apply share.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,13 @@ use gt_engine::{BaselineStore, Engine, JournalFinding, SamplerConfig, SystemSour
 
 use crate::access::{Caller, Identification};
 use crate::pipe_server::{live_identify, Identify, Pipe};
+
+mod start_up;
+
+pub use start_up::{
+    draft, in_session, kept_and_marked, leave_start_record, limit_gpu_of_model, start_record,
+    MONDAY, TUESDAY,
+};
 
 /// A laptop on mains power whose battery is discharging anyway.
 pub struct OnAcDischarging;

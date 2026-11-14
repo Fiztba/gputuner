@@ -7,14 +7,21 @@
 //!   reset, or another program changed them) are marked dropped by the
 //!   engine. The service logs each such incident once and applies nothing
 //!   again by itself.
+//! - **The start-up apply.** Two minutes after the service applied a
+//!   profile at start, the same thread asks the engine to record that the
+//!   apply survived, which the engine does only when the values are still
+//!   in place ([`Survival`]; "Start-up and the boot guard" in the contract).
 //! - **Stopping.** When the service is asked to stop, it first puts back
 //!   what it applied ([`settle_at_stop`]), so that the GPU is never left
-//!   tuned with nobody watching. At a Windows shutdown it writes nothing:
-//!   the values go with the driver.
+//!   tuned with nobody watching. At a Windows shutdown it writes nothing to
+//!   hardware: the values go with the driver. A stop request or a shutdown
+//!   that arrives inside the two minutes of a start-up apply first settles
+//!   its record as "stopped", so that an ordinary shutdown soon after start
+//!   is not mistaken for a crash; that writes the service's own file only.
 //!
-//! Both ask the driver, and a driver call can hang. So both run on threads
-//! of their own, where they hold up neither the accept loop nor the stop
-//! beyond its limit.
+//! All of them ask the driver, and a driver call can hang. So they run on
+//! threads of their own, where they hold up neither the accept loop nor the
+//! stop beyond its limit.
 
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -23,7 +30,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use gt_core::{format_temp_mc, ControlId, ControlUnit, TuningState, TuningValues};
-use gt_engine::Engine;
+use gt_engine::{Engine, Settle};
 
 use crate::log;
 use crate::slot::EngineSlot;
@@ -31,6 +38,9 @@ use crate::stop::Stop;
 
 /// How often what is applied is read back while the service runs.
 pub const CHECK_EVERY: Duration = Duration::from_secs(5);
+/// How long after a start-up apply the service asks the engine to record
+/// that the apply survived: the contract's two minutes.
+pub const START_UP_SURVIVAL: Duration = Duration::from_secs(120);
 
 /// One value of a control as text for the log, in the unit people use.
 fn value_text(id: ControlId, value: i64) -> String {
@@ -88,8 +98,69 @@ pub fn look(engine: &Engine) -> usize {
     dropped.len()
 }
 
+/// Counts the two minutes of a start-up apply, and says when the engine is
+/// to be asked to record that the apply survived.
+///
+/// The time is counted in the waits of the thread that asks, not read from
+/// a clock: a laptop that goes to sleep a minute after it started wakes up
+/// to a clock that has moved on by hours, and has still run for one minute
+/// only under the values. It is counted from the first wait in which a
+/// start-up apply is seen to be unsettled, so never less than the limit
+/// passes between the apply and the question.
+#[derive(Debug, Clone, Copy)]
+pub struct Survival {
+    /// How long a start-up apply has to last; the service uses
+    /// [`START_UP_SURVIVAL`].
+    after: Duration,
+    /// How long start-up applies have been seen unsettled, in waits.
+    waited: Duration,
+}
+
+impl Survival {
+    /// A count that has seen nothing yet, for a start-up apply that has to
+    /// last `after`.
+    pub fn new(after: Duration) -> Self {
+        Self { after, waited: Duration::ZERO }
+    }
+
+    /// Notes one wait of `wait`, at the end of which `pending` start-up
+    /// applies were unsettled. True when the engine is to be asked now; the
+    /// count then starts anew. With nothing unsettled (none was made, or it
+    /// was settled, put back or replaced meanwhile) there is nothing to
+    /// count. Pure.
+    pub fn due(&mut self, pending: usize, wait: Duration) -> bool {
+        if pending == 0 {
+            self.waited = Duration::ZERO;
+            return false;
+        }
+        self.waited = self.waited.saturating_add(wait);
+        if self.waited < self.after {
+            return false;
+        }
+        self.waited = Duration::ZERO;
+        true
+    }
+}
+
+/// Asks `engine` to record that the start-up applies of this run survived,
+/// and logs what it answers: for each, that it is recorded as survived, or
+/// why it is not (the values are gone), in which case its record stays "in
+/// progress" and the boot guard trips at the next start of Windows. The
+/// engine reads the controls back to see, and writes only its own record:
+/// nothing is written to hardware.
+///
+/// A panic in it is this attempt's loss only; the panic is in the log, and
+/// the record then stays "in progress".
+pub fn settle_survived(engine: &Engine) {
+    let settled = catch_unwind(AssertUnwindSafe(|| engine.settle_start_up_apply(Settle::Survived)));
+    for line in settled.unwrap_or_default() {
+        log::line(&line);
+    }
+}
+
 /// The watch over what is applied: a thread that looks at the engine in use
-/// at a fixed pace until the service stops.
+/// at a fixed pace until the service stops, and settles a start-up apply
+/// that has lasted its two minutes.
 pub struct Watch {
     /// Where the engine in use is found.
     pub slot: Arc<EngineSlot>,
@@ -99,17 +170,23 @@ pub struct Watch {
     pub every: Duration,
     /// How often it wakes up to look at the stop flag.
     pub poll: Duration,
+    /// How long after a start-up apply it asks the engine to record that
+    /// the apply survived; the service uses [`START_UP_SURVIVAL`].
+    pub settle_after: Duration,
 }
 
 impl Watch {
     /// Starts the watch on its own thread. It ends when the service is told
-    /// to stop: from then on the stop decides what the hardware holds.
+    /// to stop: from then on the stop decides what the hardware holds, and
+    /// what becomes of the record of a start-up apply.
     pub fn spawn(self) -> io::Result<JoinHandle<()>> {
         thread::Builder::new().name("gt-applied-watch".into()).spawn(move || self.run())
     }
 
     fn run(self) {
+        let wait = self.poll.min(self.every);
         let mut next = Instant::now() + self.every;
+        let mut survival = Survival::new(self.settle_after);
         while !self.stop.is_set() {
             if Instant::now() >= next {
                 // With nothing applied this is one look at memory.
@@ -118,7 +195,13 @@ impl Watch {
                 }
                 next = Instant::now() + self.every;
             }
-            thread::sleep(self.poll.min(self.every));
+            thread::sleep(wait);
+            // One look at memory. The engines of a run share what they know
+            // of the start-up applies, so the one in use answers for all.
+            let Some(engine) = self.slot.get() else { continue };
+            if survival.due(engine.start_up_applies_pending(), wait) && !self.stop.is_set() {
+                settle_survived(&engine);
+            }
         }
     }
 }
@@ -149,20 +232,64 @@ fn put_back(engine: &Engine, state: &TuningState) -> String {
     }
 }
 
+/// Why the service stops, as far as what it applied is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopping {
+    /// It was asked to stop (the service control manager, Ctrl+C): what is
+    /// applied is put back.
+    Requested,
+    /// Windows is shutting down: nothing is written to hardware, and what
+    /// is applied goes with the driver.
+    Shutdown,
+    /// Nobody asked: something inside the service failed and it winds down
+    /// by itself. What is applied is put back, like at a stop that was
+    /// asked for.
+    Failed,
+}
+
+impl Stopping {
+    /// Reads from the stop state why the service stops.
+    pub fn of(stop: &Stop) -> Self {
+        if stop.is_shutdown() {
+            Self::Shutdown
+        } else if stop.was_requested() {
+            Self::Requested
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+/// What the log says when start-up applies are still unsettled once a stop
+/// that nobody asked for has done what it could.
+const START_UP_LEFT_IN_PROGRESS: &str = "start-up apply: the service stops by itself inside the \
+    two minutes of a start-up apply, and this stop did not put its values back, so its record \
+    stays in progress: the boot guard trips at the next start of Windows, and the profile then \
+    has to be applied and kept again";
+
 /// What a stop does about the applied values, on the calling thread.
 ///
 /// First the gate for changes to hardware is closed
 /// ([`EngineSlot::end_tuning`]): that waits for an apply or revert in
-/// flight, and no client changes anything afterwards. Then every GPU with
-/// something applied is put back to what was there before this app's first
-/// change, read back by the engine, and logged. When Windows is shutting
-/// down (`shutdown`) nothing is written: the values go with the driver, the
-/// journal keeps its entries, and the next start of the service closes them
-/// from what the hardware then holds.
+/// flight, and no client changes anything afterwards.
+///
+/// Then, when the service was asked to stop or Windows is shutting down, a
+/// start-up apply that is still inside its two minutes is settled as
+/// "stopped" (`Engine::settle_start_up_apply`), so that the boot guard does
+/// not take an ordinary stop for a crash. That writes the service's own
+/// record and never hardware, so it is done at a shutdown too. A service
+/// that stops by itself because something failed claims no such thing: its
+/// record is settled only by the put-back below, when that succeeds.
+///
+/// Then every GPU with something applied is put back to what was there
+/// before this app's first change, read back by the engine, and logged.
+/// When Windows is shutting down nothing is written to hardware: the values
+/// go with the driver, the journal keeps its entries, and the next start of
+/// the service closes them from what the hardware then holds.
 ///
 /// It can take as long as a driver call, so the stop runs it on a thread of
 /// its own ([`spawn_settle`]) and waits for it within a limit.
-pub fn settle_at_stop(slot: &EngineSlot, shutdown: bool) {
+pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
     slot.end_tuning();
     let Some(engine) = slot.get() else {
         log::line(
@@ -170,12 +297,19 @@ pub fn settle_at_stop(slot: &EngineSlot, shutdown: bool) {
         );
         return;
     };
+    // Before anything is asked of the driver: a put-back that hangs must
+    // not keep the record from being settled.
+    if stopping != Stopping::Failed {
+        for line in engine.settle_start_up_apply(Settle::Stopped) {
+            log::line(&line);
+        }
+    }
     let applied = applied_states(&engine);
     if applied.is_empty() {
         log::line("stopping: the service has nothing applied, so nothing has to be put back");
     }
     for state in &applied {
-        if shutdown {
+        if stopping == Stopping::Shutdown {
             log::line(&format!(
                 "stopping: Windows is shutting down, so what is applied to GPU {} ({}) is left \
                  as it is and nothing is written: the values go with the driver",
@@ -186,20 +320,28 @@ pub fn settle_at_stop(slot: &EngineSlot, shutdown: bool) {
             log::line(&put_back(&engine, state));
         }
     }
+    // A put-back that succeeded has settled the record of the start-up
+    // apply it undid, as "stopped".
+    if stopping == Stopping::Failed && engine.start_up_applies_pending() > 0 {
+        log::line(START_UP_LEFT_IN_PROGRESS);
+    }
 }
 
 /// Runs [`settle_at_stop`] on a thread of its own, so that a driver call
 /// that hangs cannot hold up the stop beyond its limit.
-pub fn spawn_settle(slot: Arc<EngineSlot>, shutdown: bool) -> io::Result<JoinHandle<()>> {
+pub fn spawn_settle(slot: Arc<EngineSlot>, stopping: Stopping) -> io::Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("gt-stop-put-back".into())
-        .spawn(move || settle_at_stop(&slot, shutdown))
+        .spawn(move || settle_at_stop(&slot, stopping))
 }
 
 /// Logs what stays applied when a run ends without winding down (a thread
-/// is stuck or unsafe, and the process is about to be ended). Nothing is
-/// written to hardware; the journal keeps its entries, and the next start
-/// of the service sorts them out. Reads memory only, so it cannot hang.
+/// is stuck or unsafe, and the process is about to be ended), and that the
+/// record of a start-up apply which is still inside its two minutes stays
+/// "in progress". Nothing is written, to hardware or to a file: settling
+/// the record needs the engine's turn, which a stuck thread may hold. The
+/// journal keeps its entries, and the next start of the service sorts them
+/// out. Reads memory only, so it cannot hang.
 pub fn note_left_applied(slot: &EngineSlot) {
     let Some(engine) = slot.get() else { return };
     for state in applied_states(&engine) {
@@ -210,7 +352,17 @@ pub fn note_left_applied(slot: &EngineSlot) {
             applied_text(&state)
         ));
     }
+    let unsettled = engine.start_up_applies_pending();
+    if unsettled > 0 {
+        log::line(&format!(
+            "start-up apply: the record of {unsettled} start-up apply(s) stays in progress, \
+             because the process is ended without winding down: the boot guard trips at the \
+             next start of Windows, and the profile then has to be applied and kept again"
+        ));
+    }
 }
 
+#[cfg(test)]
+mod start_up_tests;
 #[cfg(test)]
 mod tests;

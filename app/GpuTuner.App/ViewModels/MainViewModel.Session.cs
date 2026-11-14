@@ -17,7 +17,8 @@ public sealed partial class MainViewModel
         MachineSettings? Settings,
         BatteryAssistStats? AssistHistory,
         SubscribeResult Subscription,
-        IReadOnlyDictionary<string, TuningLoad> Tuning);
+        IReadOnlyDictionary<string, TuningLoad> Tuning,
+        ProfilesLoad Profiles);
 
     /// <summary>One GPU's baseline, or the service's reason for refusing it.</summary>
     private sealed record BaselineOutcome(Baseline? Baseline, string? Error);
@@ -27,7 +28,8 @@ public sealed partial class MainViewModel
     /// <c>busy</c> from any of them end the attempt (the caller waits and connects again). Any
     /// other refusal of a baseline, the settings or the history only leaves that part unknown:
     /// an older service, for example, does not have the last two. The same goes for tuning: a
-    /// service that does not know it, or refuses it, costs the Tuning card and nothing else.
+    /// service that does not know it, or refuses it, costs the Tuning card and nothing else;
+    /// and one that knows tuning but not profiles costs the card's profile section only.
     /// </summary>
     private static async Task<SessionData> ReadSessionAsync(ServiceClient client, CancellationToken ct)
     {
@@ -95,8 +97,15 @@ public sealed partial class MainViewModel
             tuning[id] = load;
         }
 
+        // The stored profiles, also after subscribing: a change to them arrives as an event
+        // from here on. A service that does not know tuning does not know profiles either,
+        // and is not asked.
+        var profiles = older
+            ? ProfilesLoad.OlderService
+            : await TuningViewModel.ReadProfilesAsync(client, CallTimeout, ct);
+
         return new SessionData(
-            hello, system, baselines, snapshot, settings, assistHistory, subscription, tuning);
+            hello, system, baselines, snapshot, settings, assistHistory, subscription, tuning, profiles);
     }
 
     /// <summary>Replaces what the view shows with one complete answer. Makes no call.</summary>
@@ -104,7 +113,10 @@ public sealed partial class MainViewModel
     {
         PowerCard.Reset();
         PowerCard.ApplyCapabilities(data.System.SystemCapabilities);
-        TuningCard.ShowSession(data.Tuning);
+        // A profile belongs to a GPU model: the card finds each GPU's profiles by its PCI ids.
+        var models = new Dictionary<string, PciIds?>(StringComparer.Ordinal);
+        foreach (var gpu in data.System.Gpus ?? []) models[gpu.Identity.Id] = gpu.Identity.Pci;
+        TuningCard.ShowSession(data.Tuning, data.Profiles, models);
 
         var previous = SelectedGpu?.Id;
         Gpus.Clear();

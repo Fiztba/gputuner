@@ -6,16 +6,15 @@ use std::fs;
 use gt_core::{IncidentKind, TuningSource, TuningState, TuningStatus};
 
 use super::tests::test_trust;
-use super::tests_tuning::{engine_in, id, limit_mc, rig, start_in, tuning_events, Rig};
+use super::tests_tuning::{engine_in, id, limit_mc, rig, tuning_events, Rig};
 use super::*;
-use crate::baseline_store::BaselineStore;
 use crate::testing::identity;
 use crate::tuning::store::{self, Journal, JournalEntry, Phase};
 use crate::tuning::BootSession;
 
 /// A service run that applied 80 C over 87 C and then ended without putting
 /// it back; the rig that comes back is the next run, before recovery.
-fn after_a_crash(name: &str) -> Rig {
+pub(super) fn after_a_crash(name: &str) -> Rig {
     let first = rig(name);
     first.apply(80_000).unwrap();
     let Rig { dir, limit, engine } = first;
@@ -24,7 +23,7 @@ fn after_a_crash(name: &str) -> Rig {
 }
 
 /// The one line recovery returns for the one entry.
-fn recover(rig: &Rig) -> String {
+pub(super) fn recover(rig: &Rig) -> String {
     let mut lines = rig.engine.recover_tuning_at_start();
     assert_eq!(lines.len(), 1, "{lines:?}");
     lines.remove(0)
@@ -32,7 +31,7 @@ fn recover(rig: &Rig) -> String {
 
 /// Checks that the entry is closed, nothing is applied and `kind` is the
 /// newest incident, in memory and on disk; returns its detail.
-fn closed_with(rig: &Rig, kind: IncidentKind) -> String {
+pub(super) fn closed_with(rig: &Rig, kind: IncidentKind) -> String {
     let state = rig.state();
     assert_eq!(state.status, TuningStatus::None);
     assert!(state.applied.is_none() && state.before.is_none());
@@ -113,18 +112,6 @@ fn something_else_is_left_alone_and_recorded() {
 }
 
 #[test]
-fn a_limit_that_cannot_be_read_at_start_is_left_alone_and_recorded() {
-    let rig = after_a_crash("recover-unreadable");
-    rig.limit.fail_reads(Some(GpuError::DeviceNotFound));
-    recover(&rig);
-    let detail = closed_with(&rig, IncidentKind::UnresolvedAtStart);
-    assert!(detail.contains("the GPU temperature limit could not be read (GPU not found)"), "{detail}");
-    assert_eq!(rig.limit.writes(), [80_000]);
-    rig.limit.fail_reads(None);
-    rig.finish();
-}
-
-#[test]
 fn a_default_that_differs_from_what_was_there_before_still_counts_as_gone() {
     // Before this app's change another program had set 85 C. After a
     // restart of Windows the limit is at the driver's default, 87 C: not
@@ -145,7 +132,7 @@ fn a_default_that_differs_from_what_was_there_before_still_counts_as_gone() {
 
 /// A journal entry as a crash in the middle of an apply leaves it: written,
 /// flushed, and the hardware write may or may not have happened.
-fn pending_entry() -> JournalEntry {
+pub(super) fn pending_entry() -> JournalEntry {
     JournalEntry {
         gpu: id(),
         pci: identity("g0", 0x10de, "1.0").pci,
@@ -154,6 +141,7 @@ fn pending_entry() -> JournalEntry {
         before: limit_mc(87_000),
         applied_at_unix_s: 1_762_790_401,
         source: TuningSource::Manual,
+        profile: None,
         // An earlier run of Windows.
         boot_session: Some(BootSession { started_unix_s: 1_000_000_000 }),
     }
@@ -161,7 +149,7 @@ fn pending_entry() -> JournalEntry {
 
 /// A new service run over a journal that holds `entry`, with the limit at
 /// `current_mc`.
-fn run_over(name: &str, entry: JournalEntry, current_mc: i64) -> Rig {
+pub(super) fn run_over(name: &str, entry: JournalEntry, current_mc: i64) -> Rig {
     let first = rig(name);
     let mut journal = Journal::default();
     journal.set_entry(entry);
@@ -213,19 +201,7 @@ fn a_value_that_cannot_be_put_back_at_start_stays_applied_and_watched() {
 }
 
 #[test]
-fn an_entry_for_a_gpu_that_is_not_there_or_not_the_same_is_closed_untouched() {
-    // The GPU is gone.
-    let rig = run_over("recover-missing", pending_entry(), 80_000);
-    let Rig { dir, limit, engine } = rig;
-    drop(engine);
-    let store = BaselineStore::Dir { dir: dir.clone(), trust: test_trust() };
-    let rig = Rig { engine: start_in(Vec::new(), store), dir, limit };
-    let line = recover(&rig);
-    assert!(line.contains("that GPU was not found"), "{line}");
-    closed_with(&rig, IncidentKind::UnresolvedAtStart);
-    assert!(rig.limit.writes().is_empty());
-    rig.finish();
-
+fn an_entry_for_a_gpu_that_is_now_another_model_is_closed_untouched() {
     // Another model answers to the same id: the values are not its own.
     let mut other_model = pending_entry();
     other_model.pci = identity("g0", 0x10de, "1.0").pci.map(|mut pci| {

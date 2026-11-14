@@ -11,24 +11,24 @@ use crate::source::OnSample;
 
 /// The GPU of the tuning examples, and the first of the two `get_system`
 /// lists.
-pub(super) const NVIDIA: &str = "pci-10de-2860-0100";
-pub(super) const NVIDIA_LABEL: &str = "pci-10de-2860-0100 (NVIDIA GeForce RTX 4070 Laptop GPU)";
+pub(crate) const NVIDIA: &str = "pci-10de-2860-0100";
+pub(crate) const NVIDIA_LABEL: &str = "pci-10de-2860-0100 (NVIDIA GeForce RTX 4070 Laptop GPU)";
 /// The second GPU `get_system` lists.
-pub(super) const INTEL: &str = "pci-8086-a788-0002";
+pub(crate) const INTEL: &str = "pci-8086-a788-0002";
 
 /// The moment the tests run at: 12 min 34 s after the examples' apply and
 /// 19 min 15 s after their incident.
-pub(super) const NOW: u64 = 1_762_791_155;
+pub(crate) const NOW: u64 = 1_762_791_155;
 
 /// One example from `schemas/`.
-pub(super) fn example(name: &str) -> Value {
+pub(crate) fn example(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas").join(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 /// What the fake answers to one method.
-pub(super) enum Answer {
+pub(crate) enum Answer {
     /// The `result` of a successful response.
     Result(Value),
     /// The service refused, with this code and this sentence.
@@ -40,11 +40,11 @@ pub(super) enum Answer {
 }
 
 /// Answers from a fixed table and remembers what it was asked.
-pub(super) struct Fake {
+pub(crate) struct Fake {
     pub name: &'static str,
     answers: HashMap<Method, Answer>,
     /// Answers for one GPU only; they go before `answers`.
-    for_gpu: HashMap<(Method, String), Value>,
+    pub for_gpu: HashMap<(Method, String), Value>,
     pub calls: Vec<(Method, Value)>,
 }
 
@@ -124,12 +124,12 @@ impl Source for Fake {
     }
 }
 
-pub(super) fn tune(action: Action, gpu: Option<&str>) -> Tune {
+pub(crate) fn tune(action: Action, gpu: Option<&str>) -> Tune {
     Tune { action, gpu: gpu.map(str::to_owned) }
 }
 
 /// `tune set temp-limit <degrees>`.
-pub(super) fn limit(degrees: i32) -> Action {
+pub(crate) fn limit(degrees: i32) -> Action {
     Action::Set(TuningValues { gpu_temp_limit_mc: Some(degrees * 1000) })
 }
 
@@ -141,7 +141,7 @@ fn json_of(fake: &mut Fake, action: Action, gpu: Option<&str>) -> Value {
     serde_json::from_str(&run_at(fake, &tune(action, gpu), true, NOW).unwrap()).unwrap()
 }
 
-pub(super) fn error(fake: &mut Fake, action: Action, gpu: Option<&str>) -> CliError {
+pub(crate) fn error(fake: &mut Fake, action: Action, gpu: Option<&str>) -> CliError {
     run_at(fake, &tune(action, gpu), false, NOW).unwrap_err()
 }
 
@@ -485,7 +485,8 @@ fn what_a_newer_service_says_is_shown_by_its_wire_name_and_never_dropped() {
          applied by GPUTuner: 7 lumens\n      range: n/a\n      step: n/a\n  \
          applied: GPU temperature limit 80.5 C, memory clock offset 150 MHz\n    \
          status: on_trial\n    before GPUTuner's first change: GPU temperature limit 87.0 C\n    \
-         since: 2025-11-10 16:13:35 UTC\n    requested: start up\n  \
+         since: 2025-11-10 16:13:35 UTC\n    requested: by the service when it started, from \
+         the profile marked to apply at start (start_up)\n  \
          last incident: put back failed, n/a\n    n/a\n"
     );
     assert_eq!(shown, expected);

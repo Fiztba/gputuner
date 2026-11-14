@@ -1,0 +1,41 @@
+{
+  "id": 34,
+  "ok": true,
+  "result": {
+    "profile": {
+      "id": "p-3f9a1c0e5b7d2a41",
+      "name": "Quiet",
+      "gpu_model": {
+        "vendor_id": 4318,
+        "device_id": 10336,
+        "subsystem_vendor_id": 4163,
+        "subsystem_device_id": 7123,
+        "revision_id": 161
+      },
+      "values": {
+        "gpu_temp_limit_mc": 80000
+      },
+      "apply_at_start": true,
+      "can_apply_at_start": true,
+      "state": "kept",
+      "state_detail": null,
+      "created_at_unix_s": 1762790000,
+      "updated_at_unix_s": 1762790401,
+      "last_applied_at_unix_s": 1762790401
+    },
+    "state": {
+      "gpu": "pci-10de-2860-0100",
+      "status": "applied",
+      "applied": {
+        "gpu_temp_limit_mc": 80000
+      },
+      "before": {
+        "gpu_temp_limit_mc": 87000
+      },
+      "applied_at_unix_s": 1762790401,
+      "source": "profile",
+      "profile": "p-3f9a1c0e5b7d2a41",
+      "last_incident": null
+    }
+  }
+}

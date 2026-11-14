@@ -75,6 +75,14 @@ impl Tuned {
     fn lines(&self, part: &str) -> Vec<String> {
         lines(&self.gpu, part)
     }
+
+    /// As [`Tuned::lines`], once there is at least one: the thread that
+    /// finds the hardware logs what it did at start a moment after the
+    /// engine has begun to serve clients.
+    fn lines_soon(&self, part: &str) -> Vec<String> {
+        wait_for("the log line", || !self.lines(part).is_empty());
+        self.lines(part)
+    }
 }
 
 /// The log lines about `gpu` that contain `part`.
@@ -148,7 +156,7 @@ fn a_windows_shutdown_writes_nothing_and_the_next_start_closes_the_entry_as_lost
     assert_eq!(state.status, TuningStatus::None);
     assert_eq!(state.last_incident.map(|incident| incident.kind), Some(IncidentKind::Lost));
     assert_eq!(again.limit.writes(), [80_000]);
-    let recovered = again.lines("tuning recovery for");
+    let recovered = again.lines_soon("tuning recovery for");
     assert_eq!(recovered.len(), 1, "{recovered:?}");
     assert!(recovered[0].contains("is gone"), "{recovered:?}");
     drop(client);
@@ -182,7 +190,7 @@ fn values_left_applied_by_a_run_that_did_not_put_them_back_are_put_back_at_the_n
     let incident = state.last_incident.expect("the incident");
     assert_eq!(incident.kind, IncidentKind::RevertedAtStart);
     // Logged after the discovery it belongs to, once.
-    let recovered = again.lines("tuning recovery for");
+    let recovered = again.lines_soon("tuning recovery for");
     assert_eq!(recovered.len(), 1, "{recovered:?}");
     assert!(recovered[0].contains("was still applied when the service started"), "{recovered:?}");
     assert!(recovered[0].contains("it was put back to 87.0 C"), "{recovered:?}");

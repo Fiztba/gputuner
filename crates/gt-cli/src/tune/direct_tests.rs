@@ -131,6 +131,7 @@ fn direct_mode_shows_what_the_journal_holds_and_says_when_it_cannot_be_read() {
         before: TuningValues { gpu_temp_limit_mc: Some(87_000) },
         applied_at_unix_s: 1_762_790_401,
         source: TuningSource::Manual,
+        profile: None,
         boot_session: None,
     });
     store::save_journal(&dir, &trust, &journal).unwrap();
@@ -169,4 +170,78 @@ fn direct_mode_shows_what_the_journal_holds_and_says_when_it_cannot_be_read() {
     assert!(hardware.writes().is_empty());
     drop(source);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn direct_mode_lists_the_stored_profiles_and_says_when_it_cannot_read_them() {
+    use crate::profile::{self, Action as ProfileAction, ProfileCommand};
+    use gt_core::{Profile, ProfileState};
+    use gt_engine::profiles::{store as profile_store, PROFILES_FILE};
+
+    let dir = temp_dir("profiles");
+    let trust = trust();
+    secure_dir::ensure_dir(&dir, &trust, Kind::Data).unwrap();
+    let pci = identity("g0", 0x10de, "1.0").pci.unwrap();
+    let quiet = Profile {
+        id: gt_core::profile_id_from(0x3f9a_1c0e_5b7d_2a41),
+        name: "Quiet".into(),
+        gpu_model: pci,
+        values: TuningValues { gpu_temp_limit_mc: Some(80_000) },
+        apply_at_start: false,
+        can_apply_at_start: true,
+        state: ProfileState::Kept,
+        state_detail: None,
+        created_at_unix_s: 1_762_790_000,
+        updated_at_unix_s: 1_762_790_401,
+        last_applied_at_unix_s: Some(1_762_790_401),
+    };
+    profile_store::save_profiles(&dir, &trust, std::slice::from_ref(&quiet)).unwrap();
+    let hardware = FakeLimit::laptop();
+    let list = ProfileCommand { action: ProfileAction::List, gpu: None };
+
+    let mut source = direct(&dir, &hardware);
+    let text = profile::run(&mut source, &list, false).unwrap();
+    for part in [
+        "GPUTuner profiles (source: direct)\nThe in-process engine only reads: ",
+        "\nQuiet\n  id: p-3f9a1c0e5b7d2a41\n  sets: GPU temperature limit 80.0 C\n  \
+         state: kept (confirmed after use)\n  applies when Windows starts: no\n  applied now: no\n",
+    ] {
+        assert!(text.contains(part), "{part:?} missing from:\n{text}");
+    }
+    // Every change is refused by the source itself, and nothing is written.
+    for (method, command) in [
+        (Method::PutProfile, "profile save"),
+        (Method::DeleteProfile, "profile delete"),
+        (Method::Keep, "profile keep"),
+    ] {
+        let refused = source.call(method, json!({})).unwrap_err();
+        assert!(matches!(refused, CliError::ProfilesNeedService(c) if c == command), "{refused:?}");
+    }
+    let refused =
+        source.call(Method::Apply, json!({ "gpu": "g0", "profile": quiet.id })).unwrap_err();
+    assert!(matches!(refused, CliError::ProfilesNeedService("profile apply")), "{refused:?}");
+    assert!(hardware.writes().is_empty());
+    drop(source);
+
+    // A profiles file that cannot be used: the profiles are not known,
+    // which is said, and never shown as "no profiles".
+    secure_dir::write_file(&dir, PROFILES_FILE, &trust, Kind::Data, b"not profiles").unwrap();
+    let mut source = direct(&dir, &hardware);
+    let refused = profile::run(&mut source, &list, false).unwrap_err();
+    assert!(matches!(refused, CliError::ProfilesUnknown(_)), "{refused:?}");
+    let told = refused.to_string();
+    assert!(told.starts_with("the stored profiles are not known: "), "{told}");
+    assert!(told.contains(PROFILES_FILE), "{told}");
+    drop(source);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_sentence_for_profiles_that_need_rights_is_plain() {
+    let told = CliError::ProfilesUnknown(crate::source::PROFILES_NEED_RIGHTS.to_owned()).to_string();
+    assert_eq!(
+        told,
+        "the stored profiles are not known: the profiles the service stored can be read only \
+         with administrator rights or through the service"
+    );
 }

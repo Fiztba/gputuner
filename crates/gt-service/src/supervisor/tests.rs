@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use gt_core::{GpuId, IncidentKind, TuningStatus};
 use gt_engine::testing::FakeLimit;
 
+use super::at_start::RECOVERY_LEFT_FOR_LATER;
 use super::*;
 use crate::testing::{
     engine_in, engine_with_gpus, engine_without_gpus, fake_gpu, limit_gpu, limit_mc, temp_dir,
@@ -98,15 +99,15 @@ fn the_quality_of_an_engine_counts_its_gpus_and_its_fallbacks() {
 }
 
 /// A supervisor with short waits, and what it shares with the test.
-struct Rig {
-    slot: Arc<EngineSlot>,
-    stop: Arc<Stop>,
-    sessions: Arc<Sessions>,
-    discovering: Arc<AtomicBool>,
-    thread: JoinHandle<()>,
+pub(super) struct Rig {
+    pub(super) slot: Arc<EngineSlot>,
+    pub(super) stop: Arc<Stop>,
+    pub(super) sessions: Arc<Sessions>,
+    pub(super) discovering: Arc<AtomicBool>,
+    pub(super) thread: JoinHandle<()>,
 }
 
-fn fast() -> Timing {
+pub(super) fn fast() -> Timing {
     Timing {
         discovery_limit: Duration::from_secs(10),
         retry: |_| Duration::from_millis(60),
@@ -118,7 +119,7 @@ fn fast() -> Timing {
 }
 
 impl Rig {
-    fn start(
+    pub(super) fn start(
         timing: Timing,
         start: impl Fn() -> io::Result<Engine> + Send + Sync + 'static,
     ) -> Self {
@@ -138,7 +139,7 @@ impl Rig {
     }
 
     /// Stops the supervisor and the engine in the slot.
-    fn end(self) {
+    pub(super) fn end(self) {
         self.stop.request();
         self.thread.join().unwrap();
         wait_for("the discovery thread to end", || !self.discovering.load(Ordering::SeqCst));
@@ -303,7 +304,7 @@ fn the_supervisor_ends_promptly_when_the_service_stops() {
 
 /// Leaves the journal in `dir` as a run of the service does that ended
 /// without putting back what it had applied: 80 C over the 87 C of `limit`.
-fn left_applied(dir: &std::path::Path, gpu: &str, limit: &FakeLimit) {
+pub(super) fn left_applied(dir: &std::path::Path, gpu: &str, limit: &FakeLimit) {
     let engine = tuning_engine(dir, gpu, limit);
     engine.apply(&GpuId::new(gpu), &limit_mc(80_000)).unwrap();
     stop_engine(&engine);

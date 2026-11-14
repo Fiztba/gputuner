@@ -27,6 +27,7 @@ pub mod identity;
 pub mod limiter;
 pub mod limits;
 pub mod power_policy;
+pub mod profile;
 pub mod report;
 pub mod ring;
 pub mod settings;
@@ -56,6 +57,11 @@ pub use limits::{
     ClockDomain, ClockOffsetRange, FanRange, GpuLimits, PowerLimits, ThermalLimits, VoltageRailInfo,
 };
 pub use power_policy::{PowerPolicyEntry, PowerPolicyRole, PowerPolicyUnit};
+pub use profile::{
+    is_profile_id, profile_id_from, same_profile_name, validate_profile_name, Profile,
+    ProfileDraft, ProfileEvent, ProfileNameError, ProfileState, MAX_PROFILES,
+    PROFILE_NAME_MAX_CHARS,
+};
 pub use report::{CompatibilityReport, GpuReport, REPORT_FORMAT_VERSION};
 pub use ring::RingBuffer;
 pub use settings::{

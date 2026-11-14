@@ -7,10 +7,14 @@
 //! a better result replaces the engine in use. Between discoveries the
 //! supervisor lets the engine complete and store baselines it held back.
 //!
-//! Once per run of the service, on its first engine and before any client
-//! can reach it, the journal a previous run left behind is sorted out
-//! ([`recover_tuning`]): values that were left applied with nobody watching
-//! them are put back, which is the only write to hardware made here.
+//! On the first engine of a run, before any client can reach it, the
+//! journal a previous run left behind is sorted out ([`recover_tuning`]):
+//! values that were left applied with nobody watching them are put back.
+//! The same is done again on every engine that replaces another, so that an
+//! entry which a degraded discovery could not look at is settled by the
+//! engine that can. Then, once per run and on the first engine only, the
+//! profile marked "apply at start" is applied ([`start_up_apply`]). These
+//! two are the only writes to hardware made here.
 //!
 //! A thread stuck in a vendor call cannot be cancelled. So nothing here
 //! waits without a limit, and when a limit passes the service is told to
@@ -32,6 +36,13 @@ use crate::slot::EngineSlot;
 use crate::stop::Stop;
 use crate::watchdog::STALL_FLOOR;
 
+mod at_start;
+mod quality;
+
+pub use at_start::recover_tuning;
+use at_start::{start_up_apply, Found, FoundEngine};
+pub use quality::{is_better, quality_of, Quality};
+
 /// How long one hardware discovery may take.
 pub const DISCOVERY_LIMIT: Duration = Duration::from_secs(60);
 /// How long an engine gets to stop its sampler.
@@ -44,81 +55,11 @@ const RETRY_DELAYS: [Duration; 3] =
     [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(60)];
 /// The wait before every later repeat.
 const RETRY_LATER: Duration = Duration::from_secs(300);
-/// The item name under which the engine's report notes that a GPU runs on
-/// the generic backend because its vendor backend did not start.
-const VENDOR_BACKEND_ITEM: &str = "vendor_backend";
-
 /// How long to wait before discovery is repeated, when `repeats_done`
 /// repeats have already been made: 5 s, 15 s, 60 s, then 5 minutes every
 /// time. Pure.
 pub fn retry_delay(repeats_done: u32) -> Duration {
     RETRY_DELAYS.get(repeats_done as usize).copied().unwrap_or(RETRY_LATER)
-}
-
-/// What a discovery came to, as far as comparing two of them needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Quality {
-    /// The engine says discovery should be repeated.
-    pub degraded: bool,
-    /// How many GPUs were found.
-    pub gpus: usize,
-    /// How many of them run on the generic backend because their vendor
-    /// backend did not start.
-    pub fallbacks: usize,
-}
-
-impl Quality {
-    /// The GPUs that did not have to fall back.
-    fn whole(&self) -> usize {
-        self.gpus.saturating_sub(self.fallbacks)
-    }
-
-    fn summary(&self) -> String {
-        let gpus = match self.gpus {
-            1 => "1 GPU".to_string(),
-            count => format!("{count} GPUs"),
-        };
-        let fallbacks = match self.fallbacks {
-            0 => String::new(),
-            count => format!(", {count} on the generic backend as a fallback"),
-        };
-        let state = if self.degraded { "degraded" } else { "complete" };
-        format!("{gpus}{fallbacks}, {state}")
-    }
-}
-
-/// Whether the result `new` of a repeated discovery should replace the
-/// engine in use, whose discovery came to `current`. Pure.
-///
-/// A result that is not degraded replaces a degraded one. Between two
-/// degraded results the new one wins only when it is better in one respect
-/// and worse in none: it found at least as many GPUs, at least as many of
-/// them without a fallback, and more of one or the other. Equal results
-/// never replace, so clients are not disconnected for nothing.
-pub fn is_better(current: &Quality, new: &Quality) -> bool {
-    if !new.degraded {
-        return current.degraded;
-    }
-    if !current.degraded {
-        return false;
-    }
-    new.gpus >= current.gpus
-        && new.whole() >= current.whole()
-        && (new.gpus > current.gpus || new.whole() > current.whole())
-}
-
-/// Reads what `engine`'s discovery came to. It asks the backends (through
-/// the engine's report), so it can take as long as a vendor call: it runs
-/// on the discovery thread, inside the discovery limit.
-pub fn quality_of(engine: &Engine) -> Quality {
-    let report = engine.report(env!("CARGO_PKG_VERSION"));
-    let fell_back =
-        |gpu: &gt_core::GpuReport| gpu.errors.iter().any(|e| e.item == VENDOR_BACKEND_ITEM);
-    Quality {
-        degraded: engine.degraded().is_some(),
-        gpus: engine.system().gpus.len(),
-        fallbacks: report.gpus.iter().filter(|gpu| fell_back(gpu)).count(),
-    }
 }
 
 /// Starts an engine: discovery, baselines, sampler. The service uses
@@ -146,6 +87,9 @@ pub struct Timing {
     pub stall_floor: Duration,
     /// How often what is applied is read back (see [`crate::applied`]).
     pub applied_check_every: Duration,
+    /// How long after a start-up apply the engine is asked to record that
+    /// the apply survived (see [`crate::applied::Survival`]).
+    pub start_up_settle_after: Duration,
 }
 
 impl Default for Timing {
@@ -158,39 +102,9 @@ impl Default for Timing {
             poll: Duration::from_millis(200),
             stall_floor: STALL_FLOOR,
             applied_check_every: crate::applied::CHECK_EVERY,
+            start_up_settle_after: crate::applied::START_UP_SURVIVAL,
         }
     }
-}
-
-/// An engine fresh from discovery.
-struct Found {
-    engine: Engine,
-    quality: Quality,
-    /// What sorting out the journal of a previous run came to, as lines for
-    /// the log. Empty for every engine but the first of this run.
-    recovery: Vec<String>,
-}
-
-/// What the log says when the journal of a previous run is not looked at
-/// because the service is already stopping.
-const RECOVERY_LEFT_FOR_LATER: &str = "tuning recovery: the service is stopping, so what a \
-    previous run left in the journal is looked at when the service starts next";
-
-/// Sorts out what a previous run of the service left in the tuning journal,
-/// on the first engine of this run, and returns the lines for the log.
-/// Decided by the engine from what the hardware holds; values that are
-/// still applied are put back, **which writes to hardware**.
-///
-/// It passes through the gate for changes to hardware, like every other
-/// write. Once the service is stopping nothing is recovered, so that a
-/// Windows shutdown writes nothing; the journal keeps its entries for the
-/// next start.
-pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<String> {
-    if stop.is_set() {
-        return vec![RECOVERY_LEFT_FOR_LATER.to_owned()];
-    }
-    slot.tune(|| engine.recover_tuning_at_start())
-        .unwrap_or_else(|| vec![RECOVERY_LEFT_FOR_LATER.to_owned()])
 }
 
 /// Clears the "a discovery is running" flag when the discovery thread ends,
@@ -270,7 +184,7 @@ impl Supervisor {
             if self.stop.is_set() {
                 return;
             }
-            match self.discover(notes.current.is_none()) {
+            match self.discover(notes.current) {
                 Ok(Some(found)) => self.adopt(found, &mut notes),
                 Ok(None) => {}
                 Err(()) => return,
@@ -287,16 +201,20 @@ impl Supervisor {
     }
 
     /// Runs one discovery on a helper thread and waits for it at most the
-    /// discovery limit. `Ok(Some(_))` is the new engine. `Ok(None)` means a
-    /// repeated discovery failed in a way that leaves the engine in use
-    /// untouched. `Err(())` means the supervisor must return: the service
-    /// is stopping, or was just told to.
-    fn discover(&self, first: bool) -> Result<Option<Found>, ()> {
+    /// discovery limit. `current` is what the discovery of the engine in
+    /// use came to; `None` makes this the first discovery of the run.
+    /// `Ok(Some(_))` is the new engine. `Ok(None)` means a repeated
+    /// discovery failed in a way that leaves the engine in use untouched.
+    /// `Err(())` means the supervisor must return: the service is stopping,
+    /// or was just told to.
+    fn discover(&self, current: Option<Quality>) -> Result<Option<Found>, ()> {
+        let first = current.is_none();
         let what =
             if first { "the first hardware discovery" } else { "a repeated hardware discovery" };
         let (sender, receiver) = mpsc::channel();
         // 0 while the engine starts, 1 while its report is read, 2 while
-        // the journal of a previous run is sorted out.
+        // the journal of a previous run is sorted out, 3 while the profile
+        // marked "apply at start" is applied.
         let phase = Arc::new(AtomicU8::new(0));
         self.discovering.store(true, Ordering::SeqCst);
         let helper = {
@@ -309,22 +227,31 @@ impl Supervisor {
                 let found = start().map(|engine| {
                     phase.store(1, Ordering::SeqCst);
                     let quality = quality_of(&engine);
-                    // Once per run, on the first engine, and here rather
-                    // than after the engine is in use: no client can apply
-                    // anything before the old journal is sorted out, and a
-                    // driver call that hangs is caught by the discovery
-                    // limit.
-                    let recovery = if first {
+                    // Only an engine that is taken into use is worked with:
+                    // the first, or one that is better than the one in use.
+                    let wanted = current.is_none_or(|current| is_better(&current, &quality));
+                    // Here rather than after the engine is in use: on the
+                    // first engine no client can apply anything before the
+                    // old journal is sorted out, and a driver call that
+                    // hangs is caught by the discovery limit.
+                    let recovery = if wanted {
                         phase.store(2, Ordering::SeqCst);
                         recover_tuning(&engine, &slot, &stop)
                     } else {
                         Vec::new()
                     };
-                    Found { engine, quality, recovery }
+                    // Once per run of the service, on its first engine.
+                    let (engine, start_up) = if first {
+                        phase.store(3, Ordering::SeqCst);
+                        start_up_apply(engine, &slot, &stop)
+                    } else {
+                        (FoundEngine::Fresh(engine), Vec::new())
+                    };
+                    Found { engine, quality, recovery, start_up }
                 });
                 if let Err(mpsc::SendError(Ok(unwanted))) = sender.send(found) {
                     // Nobody waits for this engine any more.
-                    let _ = unwanted.engine.shutdown_within(stop_limit);
+                    unwanted.let_go(stop_limit);
                 }
             }
         };
@@ -352,7 +279,7 @@ impl Supervisor {
                 Err(RecvTimeoutError::Timeout) if self.stop.is_set() => {
                     // It may have finished this very moment.
                     if let Ok(Ok(late)) = receiver.try_recv() {
-                        let _ = late.engine.shutdown_within(self.timing.engine_stop);
+                        late.let_go(self.timing.engine_stop);
                     }
                     return Err(());
                 }
@@ -362,7 +289,8 @@ impl Supervisor {
                 let doing = match phase.load(Ordering::SeqCst) {
                     0 => "finding the GPUs and building their baselines",
                     1 => "reading the capabilities of the GPUs it found",
-                    _ => "sorting out what a previous run left applied",
+                    2 => "sorting out what a previous run left applied",
+                    _ => "applying the profile that is marked to be applied at start",
                 };
                 self.stop.fail_and_abandon(
                     ServiceExit::DiscoveryTimedOut,
@@ -392,50 +320,70 @@ impl Supervisor {
     /// Takes the engine of a finished discovery into use, or drops it when
     /// it is no better than the one in use.
     fn adopt(&self, found: Found, notes: &mut Notes) {
-        let Found { engine, quality, recovery } = found;
-        match notes.current {
-            None => {
-                let (engine, _) = self.slot.install(engine);
+        let Found { engine, quality, recovery, start_up } = found;
+        let engine = match (notes.current, engine) {
+            (None, found) => {
+                let engine = match found {
+                    // Its discovery put it into the slot for the start-up
+                    // apply.
+                    FoundEngine::InUse(engine) => engine,
+                    // The service was already stopping: nothing was applied
+                    // at start. The stop finds the engine in the slot and
+                    // stops it.
+                    FoundEngine::Fresh(engine) => self.slot.install(engine).0,
+                };
                 log::line(&format!("hardware discovery finished: {}", quality.summary()));
                 notes.log_changes(&engine);
-                // What the journal of a previous run came to.
-                for line in &recovery {
+                // What the journal of a previous run came to, and then every
+                // decision of the start-up apply.
+                for line in recovery.iter().chain(&start_up) {
                     log::line(line);
                 }
                 notes.current = Some(quality);
+                return;
             }
-            Some(current) if is_better(&current, &quality) => {
-                let (engine, old) = self.slot.install(engine);
-                // Clients reconnect and read the system again.
-                self.sessions.disconnect_all();
-                log::line(&format!(
-                    "a repeated hardware discovery found more than the one before ({}; before: \
-                     {}): the engine was replaced and the connected clients were disconnected, \
-                     so that they read the system again",
-                    quality.summary(),
-                    current.summary()
-                ));
-                notes.logged.clear();
-                notes.unchanged = None;
-                notes.log_changes(&engine);
-                notes.current = Some(quality);
-                if let Some(old) = old {
-                    self.retire(&old, "the engine that was replaced");
-                }
+            // Only the first discovery of a run puts its engine into use by
+            // itself; there is nothing to do with what is in use already.
+            (Some(_), FoundEngine::InUse(_)) => return,
+            (Some(_), FoundEngine::Fresh(engine)) => engine,
+        };
+        let Some(current) = notes.current else { return };
+        if is_better(&current, &quality) {
+            let (engine, old) = self.slot.install(engine);
+            // Clients reconnect and read the system again.
+            self.sessions.disconnect_all();
+            log::line(&format!(
+                "a repeated hardware discovery found more than the one before ({}; before: {}): \
+                 the engine was replaced and the connected clients were disconnected, so that \
+                 they read the system again",
+                quality.summary(),
+                current.summary()
+            ));
+            notes.logged.clear();
+            notes.unchanged = None;
+            notes.log_changes(&engine);
+            // What the journal of a previous run came to on this engine: an
+            // entry the engine before it could not look at is settled now.
+            // The start-up apply is not made again.
+            for line in &recovery {
+                log::line(line);
             }
-            Some(_) => {
-                let line = format!(
-                    "a repeated hardware discovery found nothing better ({}: {}); the engine in \
-                     use stays",
-                    quality.summary(),
-                    engine.degraded().unwrap_or_default()
-                );
-                if notes.unchanged.as_deref() != Some(line.as_str()) {
-                    log::line(&line);
-                    notes.unchanged = Some(line);
-                }
-                self.retire(&engine, "the engine of the repeated discovery");
+            notes.current = Some(quality);
+            if let Some(old) = old {
+                self.retire(&old, "the engine that was replaced");
             }
+        } else {
+            let line = format!(
+                "a repeated hardware discovery found nothing better ({}: {}); the engine in use \
+                 stays",
+                quality.summary(),
+                engine.degraded().unwrap_or_default()
+            );
+            if notes.unchanged.as_deref() != Some(line.as_str()) {
+                log::line(&line);
+                notes.unchanged = Some(line);
+            }
+            self.retire(&engine, "the engine of the repeated discovery");
         }
     }
 
@@ -484,5 +432,7 @@ impl Supervisor {
     }
 }
 
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod tests;

@@ -41,7 +41,8 @@ pub enum ErrorCode {
     InvalidParams,
     /// The client speaks a protocol version the service cannot serve.
     UnsupportedProtocol,
-    /// The GPU or item asked for does not exist.
+    /// The GPU or item asked for does not exist: for the profile methods,
+    /// and for `apply` with a profile id, no profile has that id.
     NotFound,
     /// The hardware or driver does not support this.
     NotSupported,
@@ -67,13 +68,15 @@ pub enum ErrorCode {
     OutOfRange,
     /// The control cannot be written here: it is unavailable or read-only
     /// on this GPU, or the service has no data folder to keep its journal
-    /// in. Nothing was written.
+    /// in. Also: what is applied to the GPU is not known, profiles cannot
+    /// be stored here, a profile that is applied cannot be deleted, or
+    /// there is no applied profile to keep. Nothing was written.
     NotAvailable,
     /// A value did not read back as it was written. It was put back and
     /// nothing stays applied.
     ReadbackMismatch,
-    /// The values were made for a different GPU model and were not applied
-    /// to this one.
+    /// The values, or the profile, were made for a different GPU model and
+    /// were not applied to this one.
     GpuMismatch,
     /// Anything else; the message says more.
     Internal,

@@ -1,0 +1,8 @@
+{
+  "id": 33,
+  "method": "apply",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "profile": "p-3f9a1c0e5b7d2a41"
+  }
+}

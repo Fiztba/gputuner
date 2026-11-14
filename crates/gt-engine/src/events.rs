@@ -5,18 +5,20 @@
 //! - [`SampleEvent`]s only ([`crate::Engine::subscribe`]): every sample the
 //!   sampler takes. What a monitor wants.
 //! - [`EngineEvent`]s ([`crate::Engine::subscribe_events`]): the same
-//!   samples, and every change of a GPU's tuning state, in the order they
-//!   happen. What the service forwards to its clients.
+//!   samples, every change of a GPU's tuning state and every change of the
+//!   stored profiles, in the order they happen. What the service forwards
+//!   to its clients.
 //!
 //! A listener that went away is dropped from the list. One whose queue is
 //! full misses the event: a stalled reader costs a bounded amount of memory
 //! and never blocks the sampler or an apply. A missed tuning event is made
-//! good by asking for the tuning state.
+//! good by asking for the tuning state, a missed profiles event by asking
+//! for the list.
 
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use gt_core::TuningState;
+use gt_core::{Profile, TuningState};
 
 use crate::sampler::{SampleEvent, SUBSCRIBER_QUEUE};
 
@@ -30,6 +32,13 @@ pub enum EngineEvent {
     Tuning {
         /// The state after the change.
         state: TuningState,
+    },
+    /// The stored profiles changed: one was added, changed or removed, or
+    /// the state of one moved. It is not an event of one GPU: every
+    /// listener is told, whatever GPUs it follows.
+    Profiles {
+        /// The whole list after the change, oldest first.
+        profiles: Vec<Profile>,
     },
 }
 
@@ -82,6 +91,12 @@ impl Subscribers {
         send_to_all(&self.events, &EngineEvent::Tuning { state: state.clone() });
     }
 
+    /// Tells the same listeners that the stored profiles changed, with the
+    /// whole list as it is now.
+    pub(crate) fn publish_profiles(&self, profiles: &[Profile]) {
+        send_to_all(&self.events, &EngineEvent::Profiles { profiles: profiles.to_vec() });
+    }
+
     /// How many listeners for samples only are still sent to.
     #[cfg(test)]
     pub(crate) fn sample_listeners(&self) -> usize {
@@ -105,19 +120,23 @@ mod tests {
     }
 
     #[test]
-    fn samples_reach_both_kinds_and_tuning_only_the_wider_one() {
+    fn samples_reach_both_kinds_and_tuning_and_profiles_only_the_wider_one() {
         let hub = Subscribers::default();
         let samples = hub.subscribe_samples();
         let events = hub.subscribe_events();
         let state = TuningState::none(GpuId::new("g0"));
         hub.publish_sample(&sample(1));
         hub.publish_tuning(&state);
+        // The whole list, and an empty list is a list too: the last profile
+        // was deleted.
+        hub.publish_profiles(&[]);
         hub.publish_sample(&sample(2));
         assert_eq!(samples.try_iter().collect::<Vec<_>>(), [sample(1), sample(2)]);
         // In the order they happened.
         let expected = [
             EngineEvent::Sample(sample(1)),
             EngineEvent::Tuning { state },
+            EngineEvent::Profiles { profiles: Vec::new() },
             EngineEvent::Sample(sample(2)),
         ];
         assert_eq!(events.try_iter().collect::<Vec<_>>(), expected);

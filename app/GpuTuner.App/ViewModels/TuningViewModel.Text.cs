@@ -4,7 +4,11 @@ namespace GpuTuner.App.ViewModels;
 
 public sealed partial class TuningViewModel
 {
-    /// <summary>Shown, and the card disabled, when the service does not know the tuning methods.</summary>
+    /// <summary>
+    /// Shown when the installed service does not know what the card needs. Without the tuning
+    /// methods the whole card is off; without the profile methods only the profile section
+    /// shows this line, and the temperature limit keeps working.
+    /// </summary>
     public const string OlderService =
         "The installed service is older than this window. Run gputuner service install again " +
         "from an administrator terminal.";
@@ -23,6 +27,9 @@ public sealed partial class TuningViewModel
     internal const string NothingApplied = "Nothing is applied by this app.";
 
     internal const string NothingToPutBack = "Nothing was applied by this app, so nothing was changed.";
+
+    internal const string NothingPutBackStillUnknown =
+        "The service put nothing back, and it still does not know what this app has applied.";
 
     internal const string NoControl = "The service lists no temperature limit that can be set on this GPU.";
 
@@ -78,7 +85,12 @@ public sealed partial class TuningViewModel
     /// <summary>The result line after a put back the service carried out.</summary>
     internal static string RestoredMessage(RevertResult result)
     {
-        if (result.Restored is not { IsEmpty: false } restored) return NothingToPutBack;
+        if (result.Restored is not { IsEmpty: false } restored)
+        {
+            // "Nothing was applied" is not for the window to say while the service does not know.
+            return result.State is { Status: TuningStatus.Unknown } ? NothingPutBackStillUnknown : NothingToPutBack;
+        }
+
         return restored.GpuTempLimitMc is { } mc
             ? $"Put back: the GPU temperature limit is {Format.Degrees(mc)} again, as it was " +
               "before this app's first change."
@@ -86,21 +98,27 @@ public sealed partial class TuningViewModel
     }
 
     /// <summary>
-    /// The result line after the service refused. <c>starting</c> and <c>busy</c> get the
-    /// window's own sentences; every other refusal is given in the service's words.
+    /// The result line after the service refused an Apply or a Put back. <c>starting</c> and
+    /// <c>busy</c> get the window's own sentences; every other refusal is given in the
+    /// service's words.
     /// </summary>
-    internal static string RefusedMessage(bool isApply, ServiceErrorException refusal)
-    {
-        var prefix = isApply ? "Not applied. " : "Not put back. ";
-        return refusal switch
+    internal static string RefusedMessage(bool isApply, ServiceErrorException refusal) =>
+        RefusedMessage(isApply ? "Not applied. " : "Not put back. ", NotPermitted, refusal);
+
+    /// <summary>
+    /// The result line after the service refused any request of the card.
+    /// <paramref name="prefix"/> says what did not happen ("Not saved. ");
+    /// <paramref name="notPermitted"/> is the sentence for an account that may not tune.
+    /// </summary>
+    internal static string RefusedMessage(string prefix, string notPermitted, ServiceErrorException refusal) =>
+        refusal switch
         {
-            NotPermittedException => NotPermitted,
+            NotPermittedException => notPermitted,
             ServiceNotElevatedException => prefix + NeedsInstalledService,
             _ when MainViewModel.RetryAfter(refusal.Code) is not null =>
                 prefix + MainViewModel.WaitingMessage(refusal.Code) + " Nothing was changed.",
             _ => prefix + Format.Sentence(refusal.Message),
         };
-    }
 
     /// <summary>The note under the heading, and whether it says that the card cannot work.</summary>
     private static (string Note, bool IsCaution) DescribeState(TuningLoad? load, ControlInfo? control, bool hasRange)
@@ -133,21 +151,19 @@ public sealed partial class TuningViewModel
         };
     }
 
-    /// <summary>What is applied and since when; empty when the service did not say.</summary>
-    private static string DescribeApplied(TuningLoad? load)
+    /// <summary>
+    /// What is applied, where it came from and since when; that nothing is; or that the service
+    /// does not know, with its reason. Empty when the service did not say.
+    /// <paramref name="profiles"/> gives the name of the profile the state names.
+    /// </summary>
+    private static string DescribeApplied(TuningLoad? load, ProfilesLoad? profiles)
     {
         if (load?.State is not { } state) return string.Empty;
+        if (load.IsUnknown) return UnknownApplied(state);
         if (!load.IsApplied) return NothingApplied;
 
-        var limit = state.Applied?.GpuTempLimitMc;
-        var what = limit is { } mc ? "GPU temperature limit " + Format.Degrees(mc) : null;
-        if (state.Applied is not { IsEmpty: false }) what = "values the service did not name";
-        else if (state.Applied.HasOther)
-        {
-            what = what is null ? "values this window does not show" : what + " and values this window does not show";
-        }
-
-        var text = "Applied by this app: " + what;
+        var what = DescribeValues(state.Applied) ?? "values the service did not name";
+        var text = "Applied by this app" + DescribeSource(state, profiles) + ": " + what;
         if (state.AppliedAtUnixS is not null) text += ", since " + Format.LocalTime(state.AppliedAtUnixS);
         text += ".";
         if (state.Before?.GpuTempLimitMc is { } before)
@@ -158,6 +174,40 @@ public sealed partial class TuningViewModel
 
         return text;
     }
+
+    /// <summary>
+    /// What a set of values sets, as it is said inside a sentence; null when it names nothing.
+    /// Values of a newer service that this window cannot show are at least mentioned.
+    /// </summary>
+    internal static string? DescribeValues(TuningValues? values)
+    {
+        if (values is not { IsEmpty: false }) return null;
+        var limit = values.GpuTempLimitMc is { } mc ? "GPU temperature limit " + Format.Degrees(mc) : null;
+        if (!values.HasOther) return limit;
+        return limit is null ? "values this window does not show" : limit + " and values this window does not show";
+    }
+
+    /// <summary>
+    /// Where the applied values came from: nothing for values named by hand; otherwise the
+    /// profile, by its name where the list has it, and whether the service applied it by
+    /// itself when it started.
+    /// </summary>
+    private static string DescribeSource(TuningState state, ProfilesLoad? profiles)
+    {
+        var atStart = state.Source == TuningSource.StartUp;
+        if (!atStart && state.Source != TuningSource.Profile && state.Profile is null) return string.Empty;
+        var profile = profiles?.Find(state.Profile) is { } known ? ProfileNamed(known.Name) : "a profile";
+        return atStart ? " at start-up, from " + profile : " from " + profile;
+    }
+
+    /// <summary>
+    /// The line for a state the service does not know. Its reason is the detail of the newest
+    /// incident; a service that gives none is said to have given none.
+    /// </summary>
+    internal static string UnknownApplied(TuningState state) =>
+        "It is not known what this app has applied on this GPU: " +
+        Format.WithStop(state.LastIncident?.Detail) +
+        " Nothing more is applied here until that is settled.";
 
     private static string DescribeIncident(TuningIncident? incident)
     {

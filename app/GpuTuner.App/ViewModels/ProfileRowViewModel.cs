@@ -1,0 +1,127 @@
+using GpuTuner.Ipc;
+
+namespace GpuTuner.App.ViewModels;
+
+/// <summary>What a profile's row may do right now. The Tuning card decides; the row only shows it.</summary>
+internal readonly record struct ProfileSwitches(
+    bool IsApplied, bool CanApply, bool CanKeep, bool CanDelete, bool CanSetAtStart);
+
+/// <summary>
+/// One stored profile as the Tuning card lists it: its name, what it sets, its state in plain
+/// words, whether it is the one applied now, and which of its buttons may be pressed. The row
+/// changes nothing itself: the card fills it from the service's list and makes the calls. It
+/// stays the same object for as long as the profile is listed, so that a button keeps the
+/// keyboard focus while the list is refreshed around it. Use it on the UI thread.
+/// </summary>
+public sealed class ProfileRowViewModel : ObservableObject
+{
+    private string _name = string.Empty;
+    private string _valuesText = string.Empty;
+    private string _stateText = string.Empty;
+    private bool _stateIsCaution;
+    private bool _applyAtStart;
+    private ProfileSwitches _switches;
+
+    internal ProfileRowViewModel(Profile profile)
+    {
+        Id = profile.Id;
+        Profile = profile;
+        Show(profile);
+    }
+
+    /// <summary>The profile's id, which never changes; requests name the profile by it.</summary>
+    public string Id { get; }
+
+    /// <summary>The profile as the service last sent it.</summary>
+    internal Profile Profile { get; private set; }
+
+    public string Name
+    {
+        get => _name;
+        private set
+        {
+            if (!Set(ref _name, value)) return;
+            Raise(nameof(ApplyLabel));
+            Raise(nameof(KeepLabel));
+            Raise(nameof(DeleteLabel));
+            Raise(nameof(AtStartLabel));
+        }
+    }
+
+    /// <summary>What the profile sets, for example "GPU temperature limit 80 °C".</summary>
+    public string ValuesText { get => _valuesText; private set => Set(ref _valuesText, value); }
+
+    /// <summary>
+    /// How far the profile has been tried, in plain words, with the service's sentence where it
+    /// gave one: why it failed, or why it is suspect.
+    /// </summary>
+    public string StateText { get => _stateText; private set => Set(ref _stateText, value); }
+
+    /// <summary>True when the state is one the user should not miss: failed or suspect.</summary>
+    public bool StateIsCaution { get => _stateIsCaution; private set => Set(ref _stateIsCaution, value); }
+
+    /// <summary>True when the service says this profile's values are the ones in force on the selected GPU.</summary>
+    public bool IsApplied => _switches.IsApplied;
+
+    /// <summary>True while Apply may be pressed for this profile.</summary>
+    public bool CanApply => _switches.CanApply;
+
+    /// <summary>True while Keep may be pressed: this profile is the one applied, and it is on trial.</summary>
+    public bool CanKeep => _switches.CanKeep;
+
+    /// <summary>True while Delete may be pressed. False while the profile is applied.</summary>
+    public bool CanDelete => _switches.CanDelete;
+
+    /// <summary>
+    /// True while "Apply when Windows starts" may be changed: the service says this profile's
+    /// values allow it.
+    /// </summary>
+    public bool CanSetAtStart => _switches.CanSetAtStart;
+
+    /// <summary>
+    /// Whether the service has this profile marked "apply at start". The box shows what is
+    /// stored: a click asks the service and the box follows the answer.
+    /// </summary>
+    public bool ApplyAtStart { get => _applyAtStart; private set => Set(ref _applyAtStart, value); }
+
+    /// <summary>What a screen reader calls this row's Apply button: every row has one.</summary>
+    public string ApplyLabel => "Apply " + TuningViewModel.ProfileNamed(_name);
+
+    public string KeepLabel => "Keep " + TuningViewModel.ProfileNamed(_name);
+
+    public string DeleteLabel => "Delete " + TuningViewModel.ProfileNamed(_name);
+
+    public string AtStartLabel => "Apply " + TuningViewModel.ProfileNamed(_name) + " when Windows starts";
+
+    /// <summary>Shows <paramref name="profile"/> (the same profile, as the service sent it now).</summary>
+    internal void Show(Profile profile)
+    {
+        Profile = profile;
+        Name = profile.Name;
+        ValuesText = TuningViewModel.DescribeProfileValues(profile.Values);
+        StateText = TuningViewModel.DescribeProfileState(profile);
+        StateIsCaution = profile.State is ProfileState.Failed or ProfileState.Suspect;
+        ApplyAtStart = profile.ApplyAtStart;
+    }
+
+    /// <summary>Puts in place what the row may do now.</summary>
+    internal void Show(ProfileSwitches switches)
+    {
+        if (switches == _switches) return;
+        var before = _switches;
+        _switches = switches;
+        if (before.IsApplied != switches.IsApplied) Raise(nameof(IsApplied));
+        if (before.CanApply != switches.CanApply) Raise(nameof(CanApply));
+        if (before.CanKeep != switches.CanKeep) Raise(nameof(CanKeep));
+        if (before.CanDelete != switches.CanDelete) Raise(nameof(CanDelete));
+        if (before.CanSetAtStart != switches.CanSetAtStart) Raise(nameof(CanSetAtStart));
+    }
+
+    /// <summary>
+    /// Makes the box show the stored mark again. A click ticks or clears the box by itself;
+    /// this takes that back until the service has answered.
+    /// </summary>
+    internal void ShowStoredMark() => Raise(nameof(ApplyAtStart));
+
+    public override string ToString() => _name;
+}

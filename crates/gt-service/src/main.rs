@@ -9,21 +9,25 @@
 //!
 //! - `scm`: the service control manager side: states and control requests.
 //! - `serve`: one run, from claiming the pipe to the bounded stop.
-//! - `supervisor`: hardware discovery in the background, and the recovery
-//!   of what a previous run left applied; `slot`: where sessions find the
-//!   engine in use, and the gate for changes to hardware; `watchdog`: the
-//!   watch over the sampler.
-//! - `applied`: the watch over what is applied, and putting it back when
-//!   the service stops.
+//! - `supervisor`: hardware discovery in the background, the recovery of
+//!   what a previous run left applied, and the start-up apply; `slot`: where
+//!   sessions find the engine in use, and the gate for changes to hardware;
+//!   `watchdog`: the watch over the sampler.
+//! - `applied`: the watch over what is applied, the settling of a start-up
+//!   apply after its two minutes, and putting back what is applied when the
+//!   service stops.
 //! - `pipe_server`: the pipe, its clients and what each method answers;
 //!   `access`: which client may call what.
 //! - `stop`: why and when the service stops; `exit`: its exit codes.
 //! - `log`: the one log.
 //!
-//! Every write to hardware goes through the engine, on three occasions and
-//! no other: a client that holds `tune` asks for it (`apply`, `revert`);
-//! at start, what a previous run left applied is put back; and when the
-//! service stops, what is applied is put back (not at a Windows shutdown).
+//! Every write to hardware goes through the engine, on four occasions and
+//! no other: a client that holds `tune` asks for it (`apply`, with values
+//! or with a stored profile, and `revert`); at start, what a previous run
+//! left applied is put back; at start, once per run of Windows and behind
+//! the boot guard, the kept profile marked "apply at start" is applied; and
+//! when the service stops, what is applied is put back (not at a Windows
+//! shutdown).
 
 mod access;
 mod applied;

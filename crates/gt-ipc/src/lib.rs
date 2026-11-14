@@ -14,6 +14,6 @@ pub use envelope::{
 };
 pub use frame::{read_frame, read_message, write_frame, write_message, FrameError, MAX_FRAME_LEN};
 pub use methods::{
-    Access, Method, MethodSpec, SystemTelemetryEvent, TelemetryEvent, TuningEvent,
-    SYSTEM_TELEMETRY_EVENT, TELEMETRY_EVENT, TUNING_EVENT,
+    Access, Method, MethodSpec, ProfilesEvent, SystemTelemetryEvent, TelemetryEvent, TuningEvent,
+    PROFILES_EVENT, SYSTEM_TELEMETRY_EVENT, TELEMETRY_EVENT, TUNING_EVENT,
 };

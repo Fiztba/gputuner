@@ -1,9 +1,11 @@
 //! Typed parameters and results for every method.
 //!
 //! Most of them only read. `set_adapter_rating` changes the service's own
-//! settings file, and `apply` and `revert` change hardware within the
-//! machine's own limits; [`Method::access`] says what each method needs.
-//! The tuning methods and the `tuning` event are in the `tuning` submodule.
+//! settings file, `apply` and `revert` change hardware within the machine's
+//! own limits, and `put_profile`, `delete_profile` and `keep` change the
+//! stored profiles; [`Method::access`] says what each method needs. The
+//! tuning methods and the `tuning` event are in the `tuning` submodule, the
+//! profile methods and the `profiles` event in `profiles`.
 //!
 //! The envelopes in [`crate::envelope`] carry `params`, `result` and `data` as
 //! loose JSON. The types here are what that JSON must contain for each method.
@@ -91,11 +93,19 @@ pub enum Method {
     Revert,
     /// What is applied to one GPU, and its newest incident.
     GetTuningState,
+    /// Every stored profile.
+    ListProfiles,
+    /// Create a profile, or change one.
+    PutProfile,
+    /// Delete a profile that is not applied.
+    DeleteProfile,
+    /// Mark the profile that is applied to one GPU as kept.
+    Keep,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 15] = [
+    pub const ALL: [Method; 19] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -111,6 +121,10 @@ impl Method {
         Method::Apply,
         Method::Revert,
         Method::GetTuningState,
+        Method::ListProfiles,
+        Method::PutProfile,
+        Method::DeleteProfile,
+        Method::Keep,
     ];
 
     /// The name used in the request's `method` field.
@@ -131,6 +145,10 @@ impl Method {
             Method::Apply => Apply::NAME,
             Method::Revert => Revert::NAME,
             Method::GetTuningState => GetTuningState::NAME,
+            Method::ListProfiles => ListProfiles::NAME,
+            Method::PutProfile => PutProfile::NAME,
+            Method::DeleteProfile => DeleteProfile::NAME,
+            Method::Keep => Keep::NAME,
         }
     }
 
@@ -149,9 +167,14 @@ impl Method {
             | Method::GetSystemHistory
             | Method::GetSettings
             | Method::GetControls
-            | Method::GetTuningState => Access::Read,
+            | Method::GetTuningState
+            | Method::ListProfiles => Access::Read,
             Method::SetAdapterRating => Access::Configure,
-            Method::Apply | Method::Revert => Access::Tune,
+            Method::Apply
+            | Method::Revert
+            | Method::PutProfile
+            | Method::DeleteProfile
+            | Method::Keep => Access::Tune,
         }
     }
 
@@ -200,12 +223,18 @@ macro_rules! method_spec {
     };
 }
 
+mod profiles;
 mod tuning;
 
+pub use profiles::{
+    DeleteProfile, DeleteProfileParams, DeleteProfileResult, Keep, KeepParams, KeepResult,
+    ListProfiles, ListProfilesParams, ListProfilesResult, ProfilesEvent, PutProfile,
+    PutProfileParams, PutProfileResult, PROFILES_EVENT,
+};
 pub use tuning::{
-    Apply, ApplyParams, ApplyResult, GetControls, GetControlsParams, GetControlsResult,
-    GetTuningState, GetTuningStateParams, GetTuningStateResult, Revert, RevertParams,
-    RevertResult, TuningEvent, TUNING_EVENT,
+    Apply, ApplyParams, ApplyResult, ApplyWhat, GetControls, GetControlsParams,
+    GetControlsResult, GetTuningState, GetTuningStateParams, GetTuningStateResult, Revert,
+    RevertParams, RevertResult, TuningEvent, TUNING_EVENT,
 };
 
 method_spec!(/** `hello`. */ Hello, "hello", HelloParams, HelloResult);

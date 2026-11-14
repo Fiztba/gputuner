@@ -76,7 +76,13 @@ fn a_sampler_that_completes_no_pass_stops_the_service_with_exit_code_5() {
         look(&mut watchdog, &slot, &stop);
         stop.is_set()
     });
-    assert!(begun.elapsed() > limit, "stalled after {:?}", begun.elapsed());
+    // The engine measures the age of a pass on the clock that only runs
+    // while the machine is awake, which moves in steps of a timer tick (up
+    // to about 16 ms); this test reads another clock. Seen here: a stall
+    // reported 2 ms "early" by this test's clock. So a few ticks are allowed
+    // for between the two.
+    let ticks = Duration::from_millis(50);
+    assert!(begun.elapsed() + ticks > limit, "stalled after {:?}", begun.elapsed());
     assert!(gate.reached(), "the sampler was inside its pass all along");
     let failures = stop.failures();
     assert_eq!(failures.len(), 1, "{failures:?}");

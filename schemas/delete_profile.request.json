@@ -1,0 +1,7 @@
+{
+  "id": 32,
+  "method": "delete_profile",
+  "params": {
+    "id": "p-9c2e77a0d4415b66"
+  }
+}

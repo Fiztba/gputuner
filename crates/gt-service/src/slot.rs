@@ -13,10 +13,12 @@
 //!
 //! The slot also holds the gate for changes to hardware. Everything that
 //! writes to hardware on behalf of a client or at start (an apply, a revert,
-//! the recovery after discovery) passes through [`EngineSlot::tune`], one at
-//! a time. A stop closes the gate ([`EngineSlot::end_tuning`]) before it
-//! puts back what was applied, so that nothing is applied behind its back
-//! and left on the GPU with nobody watching.
+//! the recovery after discovery, the start-up apply) passes through
+//! [`EngineSlot::tune`] or [`EngineSlot::install_and`], one at a time, and
+//! so does every change to the stored profiles. A stop closes the gate
+//! ([`EngineSlot::end_tuning`]) before it puts back what was applied, so
+//! that nothing is applied behind its back and left on the GPU with nobody
+//! watching.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -133,6 +135,30 @@ impl EngineSlot {
             return None;
         }
         Some(change())
+    }
+
+    /// Runs `at_start` on the first engine of a run and then takes the
+    /// engine into use, as one change to hardware: `at_start` is the
+    /// start-up apply. `Err` gives the engine back untouched when the
+    /// service has begun to stop: nothing is applied then.
+    ///
+    /// The gate is held from before `at_start` runs until the engine is in
+    /// the slot. So a stop that begins meanwhile waits, and then finds in
+    /// the slot the engine whose values it has to put back and whose record
+    /// it has to settle; and no client is served by the engine, or changes
+    /// anything through it, before the start-up apply has been made.
+    pub fn install_and<R>(
+        &self,
+        engine: Engine,
+        at_start: impl FnOnce(&Engine) -> R,
+    ) -> Result<(Arc<Engine>, R), Engine> {
+        let ended = self.tuning_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if *ended {
+            return Err(engine);
+        }
+        let outcome = at_start(&engine);
+        let (engine, _) = self.install(engine);
+        Ok((engine, outcome))
     }
 
     /// Ends tuning for the rest of this run: waits for the change that is
@@ -289,6 +315,52 @@ mod tests {
         let panicking = || slot.tune::<()>(|| panic!("a change that panics (a test)"));
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(panicking)).is_err());
         assert_eq!(slot.tune(|| 1), Some(1));
+    }
+
+    #[test]
+    fn the_first_engine_is_in_use_only_once_what_is_done_on_it_at_start_is_done() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // What is done at start runs before any client can find the engine.
+        let slot = EngineSlot::new();
+        let taken = slot.install_and(testing::engine_without_gpus(), |_| slot.get().is_none());
+        let (first, hidden_meanwhile) = taken.ok().expect("the service is not stopping");
+        assert!(hidden_meanwhile, "a client was served before the start-up apply had ended");
+        assert!(Arc::ptr_eq(&slot.get().unwrap(), &first));
+
+        // A stop that begins meanwhile waits, and then finds the engine
+        // whose values it has to put back.
+        let slot = Arc::new(EngineSlot::new());
+        let gate = testing::Gate::new();
+        let (held, starting) = (gate.clone(), Arc::clone(&slot));
+        let start = std::thread::spawn(move || {
+            starting.install_and(testing::engine_without_gpus(), |_| held.wait()).is_ok()
+        });
+        testing::wait_for("the start-up apply to be in flight", || gate.reached());
+        let found = Arc::new(AtomicBool::new(false));
+        let (stopping, seen) = (Arc::clone(&slot), Arc::clone(&found));
+        let ending = std::thread::spawn(move || {
+            stopping.end_tuning();
+            seen.store(stopping.get().is_some(), Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!ending.is_finished(), "the stop did not wait for the start-up apply");
+        assert!(slot.get().is_none());
+        gate.open();
+        assert!(start.join().unwrap());
+        ending.join().unwrap();
+        assert!(found.load(Ordering::SeqCst), "the stop did not find the engine");
+        let second = slot.take().unwrap();
+
+        // Once the service has begun to stop, nothing is done at start and
+        // the engine comes back as it was.
+        let mut ran = false;
+        let back = slot.install_and(testing::engine_without_gpus(), |_| ran = true);
+        let Err(third) = back else { panic!("an engine was taken into use during a stop") };
+        assert!(!ran && slot.get().is_none());
+        for engine in [first, second, Arc::new(third)] {
+            assert!(engine.shutdown_within(Duration::from_secs(5)));
+        }
     }
 
     #[test]

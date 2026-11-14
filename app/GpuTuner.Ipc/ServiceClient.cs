@@ -18,9 +18,10 @@ public sealed record ConnectResult(ServiceClient? Client, string? Reason)
 /// query methods, plus <see cref="SetAdapterRatingAsync"/>, which changes only the service's own
 /// settings file, and <see cref="ApplyAsync"/> and <see cref="RevertAsync"/>, which ask the
 /// service to change a hardware value. The service validates, journals, writes and reads back;
-/// this client only carries the request and the answer.
+/// this client only carries the request and the answer. The profile methods are in
+/// ServiceClient.Profiles.cs.
 /// </summary>
-public sealed class ServiceClient : IAsyncDisposable
+public sealed partial class ServiceClient : IAsyncDisposable
 {
     public static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(2);
 
@@ -54,6 +55,13 @@ public sealed class ServiceClient : IAsyncDisposable
     /// changed, through this client or any other. Sent only after <see cref="SubscribeAsync"/>.
     /// </summary>
     public event EventHandler<TuningEvent>? TuningChanged;
+
+    /// <summary>
+    /// Raised on a thread-pool thread for every "profiles" event: a profile was added, changed
+    /// or removed, or changed its state, through this client or any other. It carries the whole
+    /// list. Sent only after <see cref="SubscribeAsync"/>.
+    /// </summary>
+    public event EventHandler<ProfilesEvent>? ProfilesChanged;
 
     /// <summary>Raised once when the connection ends for any reason other than disposal.</summary>
     public event EventHandler<Exception>? Disconnected;
@@ -370,6 +378,18 @@ public sealed class ServiceClient : IAsyncDisposable
                             }
 
                             TuningChanged?.Invoke(this, tuning);
+                            break;
+                        case Protocol.ProfilesEvent:
+                            // A list that is missing, or has an entry without an id, a name,
+                            // a GPU model or values, is not a list anyone could show: counted
+                            // as unreadable.
+                            if (payload.Deserialize<ProfilesEvent>(JsonOptions.Wire) is not { Profiles: { } list } profiles
+                                || list.Any(profile => profile is not { IsComplete: true }))
+                            {
+                                throw new JsonException("The profiles event carries no usable list.");
+                            }
+
+                            ProfilesChanged?.Invoke(this, profiles);
                             break;
                     }
                 }

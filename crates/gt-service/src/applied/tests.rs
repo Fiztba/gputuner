@@ -112,6 +112,7 @@ fn the_watch_reads_back_at_its_pace_and_logs_a_drop_once() {
         stop: Arc::clone(&stop),
         every: Duration::from_millis(40),
         poll: Duration::from_millis(10),
+        settle_after: START_UP_SURVIVAL,
     };
     let thread = watch.spawn().unwrap();
     // Before the first discovery there is nothing to look at.
@@ -163,7 +164,8 @@ fn a_stop_puts_back_what_was_applied_and_a_shutdown_writes_nothing() {
         engine.apply(&id, &limit_mc(80_000)).unwrap();
         let reads = limit.reads();
 
-        settle_at_stop(&slot, shutdown);
+        let stopping = if shutdown { Stopping::Shutdown } else { Stopping::Requested };
+        settle_at_stop(&slot, stopping);
 
         // Either way no client changes anything afterwards.
         assert_eq!(slot.tune(|| ()), None);
@@ -206,7 +208,7 @@ fn a_stop_puts_back_what_was_applied_and_a_shutdown_writes_nothing() {
 fn a_stop_with_nothing_applied_touches_no_hardware() {
     // Before the first discovery: there is no engine to ask.
     let slot = EngineSlot::new();
-    settle_at_stop(&slot, false);
+    settle_at_stop(&slot, Stopping::Requested);
     assert_eq!(slot.tune(|| ()), None, "the gate is closed all the same");
 
     // An engine with nothing applied.
@@ -215,7 +217,7 @@ fn a_stop_with_nothing_applied_touches_no_hardware() {
     let slot = EngineSlot::new();
     slot.install(tuning_engine(&dir, &gpu, &limit));
     let reads = limit.reads();
-    settle_at_stop(&slot, false);
+    settle_at_stop(&slot, Stopping::Requested);
     assert_eq!(limit.reads(), reads, "nothing applied, so nothing is asked of the driver");
     assert!(limit.writes().is_empty());
     assert!(lines(&gpu, "stopping").is_empty(), "no line names a GPU with nothing applied");
@@ -234,7 +236,7 @@ fn a_put_back_that_fails_at_stop_is_logged_and_kept_for_the_next_start() {
     // The driver refuses the write that would put the value back.
     limit.fail_next_writes(1, GpuError::vendor_call("NVAPI", -5));
 
-    settle_at_stop(&slot, false);
+    settle_at_stop(&slot, Stopping::Requested);
 
     assert_eq!(limit.writes(), [80_000, 87_000], "it was tried");
     assert_eq!(limit.current(), Some(80_000));

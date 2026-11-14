@@ -1,5 +1,6 @@
 //! One connected client: who it is, its requests and its event stream
-//! (telemetry, and changes of a GPU's tuning state).
+//! (telemetry, changes of a GPU's tuning state, and changes of the stored
+//! profiles).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -238,9 +239,17 @@ impl Session {
         // Decided before the params are even looked at. A refusal is an
         // ordinary response: the connection stays up for what is allowed.
         if let Err(refusal) = access::decide(self.client.caller, method.access()) {
-            // An attempt to change hardware leaves a trace, also when it is
-            // refused. Any client can make one, so the trace is sparing.
-            if matches!(method, Method::Apply | Method::Revert) {
+            // An attempt to change hardware or the stored profiles leaves a
+            // trace, also when it is refused. Any client can make one, so
+            // the trace is sparing.
+            let changes = [
+                Method::Apply,
+                Method::Revert,
+                Method::PutProfile,
+                Method::DeleteProfile,
+                Method::Keep,
+            ];
+            if changes.contains(&method) {
                 tuning::note_refused(self.who(), method, &request.params, &refusal);
             }
             return Response::error(id, ErrorCode::AccessDenied, refusal.to_string());
@@ -264,10 +273,11 @@ impl Session {
     }
 
     /// Starts (or replaces) this client's event stream from `engine`: the
-    /// samples, and every change of a GPU's tuning state as a `tuning`
-    /// event. `filter` limits the GPU events (samples and tuning changes)
-    /// to the listed GPUs; `None` means all of them. The system event of
-    /// every sampling pass is sent whatever the filter.
+    /// samples, every change of a GPU's tuning state as a `tuning` event,
+    /// and every change of the stored profiles as a `profiles` event.
+    /// `filter` limits the GPU events (samples and tuning changes) to the
+    /// listed GPUs; `None` means all of them. The system event of every
+    /// sampling pass and the `profiles` event are sent whatever the filter.
     pub(super) fn start_stream(
         &mut self,
         engine: &Engine,
@@ -284,15 +294,17 @@ impl Session {
                 break;
             }
             // The engine's queue for this subscriber is bounded: a client
-            // that reads too slowly misses events, samples and tuning
-            // changes alike, and asks for the tuning state to catch up.
+            // that reads too slowly misses events, samples, tuning changes
+            // and profile lists alike, and asks for the tuning state and
+            // the profiles to catch up.
             let published = match events.recv_timeout(poll) {
                 Ok(published) => published,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             // Per-GPU `telemetry` events, then the pass's `system_telemetry`;
-            // a `tuning` event wherever the change happened between them.
+            // a `tuning` or `profiles` event wherever the change happened
+            // between them (`profiles` before the `tuning` of one change).
             let Some(event) = message_for(published, filter.as_deref()) else { continue };
             // A write the client does not take within the deadline, or one
             // still pending when the stream is cancelled, drops the client;

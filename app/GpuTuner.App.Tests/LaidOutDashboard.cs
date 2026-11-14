@@ -60,6 +60,8 @@ internal sealed class LaidOutDashboard
         TextElement.SetForeground(_root, (Brush)Application.Current.FindResource("TextBrush"));
         Card = (FrameworkElement)View.FindName("TuningPanel");
         Slider = (Slider)View.FindName("TempLimitSlider");
+        ProfileList = (ItemsControl)View.FindName("ProfileList");
+        NameBox = (TextBox)View.FindName("ProfileNameBox");
     }
 
     public DashboardView View { get; }
@@ -69,8 +71,37 @@ internal sealed class LaidOutDashboard
 
     public Slider Slider { get; }
 
+    /// <summary>The list of profiles: one row, built from the row template, per profile.</summary>
+    public ItemsControl ProfileList { get; }
+
+    /// <summary>The name box of "Save as profile".</summary>
+    public TextBox NameBox { get; }
+
+    /// <summary>A button written in the card's own XAML, outside the rows of the profile list.</summary>
     public Button Button(string content) =>
         Declared(Card).OfType<Button>().Single(b => (string)b.Content == content);
+
+    /// <summary>The elements of the row of the profile named <paramref name="name"/>, in order.</summary>
+    private List<FrameworkElement> Row(string name)
+    {
+        for (var i = 0; i < ProfileList.Items.Count; i++)
+        {
+            if (ProfileList.Items[i] is ProfileRowViewModel row && row.Name == name
+                && ProfileList.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement container)
+            {
+                return Built(container).ToList();
+            }
+        }
+
+        throw new InvalidOperationException($"No row is laid out for the profile '{name}'.");
+    }
+
+    /// <summary>A button in the row of the profile named <paramref name="profile"/>.</summary>
+    public Button RowButton(string profile, string content) =>
+        Row(profile).OfType<Button>().Single(b => (string)b.Content == content);
+
+    /// <summary>The "Apply when Windows starts" box in the row of the profile named <paramref name="profile"/>.</summary>
+    public CheckBox RowBox(string profile) => Row(profile).OfType<CheckBox>().Single();
 
     /// <summary>Measures and arranges everything at <paramref name="width"/>, as a window would.</summary>
     public void Layout(double? width = null)
@@ -90,7 +121,7 @@ internal sealed class LaidOutDashboard
         var problems = new List<string>();
         var card = new Rect(Card.RenderSize);
         if (card.Width <= 0 || card.Height <= 0) problems.Add("the card has no size");
-        foreach (var element in Declared(Card))
+        foreach (var element in Shown(Card))
         {
             if (!IsShown(element)) continue;
             var name = Describe(element);
@@ -111,11 +142,20 @@ internal sealed class LaidOutDashboard
         return problems;
     }
 
-    /// <summary>The texts the card shows, top to bottom, as a user would read them.</summary>
+    /// <summary>
+    /// The texts the card shows, top to bottom, as a user would read them: its lines, the rows
+    /// of the profile list, and the label of each row's box. Buttons are not texts.
+    /// </summary>
     public List<string> ShownTexts() =>
-        Declared(Card).OfType<TextBlock>()
-            .Where(t => IsShown(t) && t.Text.Length > 0)
-            .Select(t => t.Text)
+        Shown(Card)
+            .Where(IsShown)
+            .Select(element => element switch
+            {
+                TextBlock text => text.Text,
+                CheckBox { Content: string label } => label,
+                _ => string.Empty,
+            })
+            .Where(text => text.Length > 0)
             .ToList();
 
     /// <summary>Saves a picture of the dashboard from its top down to the end of the Tuning card.</summary>
@@ -144,10 +184,46 @@ internal sealed class LaidOutDashboard
         }
     }
 
+    /// <summary>
+    /// <see cref="Declared"/>, and where a list stands, the rows that were built for its items
+    /// from the row template: what a user sees under <paramref name="root"/>, in order.
+    /// </summary>
+    private static IEnumerable<FrameworkElement> Shown(FrameworkElement root)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<FrameworkElement>())
+        {
+            yield return child;
+            foreach (var below in Shown(child)) yield return below;
+        }
+
+        if (root is not ItemsControl list) yield break;
+        for (var i = 0; i < list.Items.Count; i++)
+        {
+            if (list.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement container) continue;
+            foreach (var built in Built(container)) yield return built;
+        }
+    }
+
+    /// <summary>What the row template built inside one row's container, in order.</summary>
+    private static IEnumerable<FrameworkElement> Built(FrameworkElement container)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(container); i++)
+        {
+            if (VisualTreeHelper.GetChild(container, i) is not FrameworkElement top) continue;
+            yield return top;
+            foreach (var below in Declared(top)) yield return below;
+        }
+    }
+
+    /// <summary>
+    /// True when nothing from <paramref name="element"/> up to the card is hidden. A row of a
+    /// list has no parent in the XAML's own tree, so the walk goes on through what the list
+    /// built around it.
+    /// </summary>
     private bool IsShown(FrameworkElement element)
     {
         for (DependencyObject? at = element; at is not null && !ReferenceEquals(at, Card);
-             at = LogicalTreeHelper.GetParent(at))
+             at = LogicalTreeHelper.GetParent(at) ?? (at is Visual ? VisualTreeHelper.GetParent(at) : null))
         {
             if (at is UIElement { Visibility: not Visibility.Visible }) return false;
         }
@@ -159,6 +235,8 @@ internal sealed class LaidOutDashboard
     {
         TextBlock text => $"the text \"{text.Text}\"",
         Button button => $"the {button.Content} button",
+        CheckBox box => $"the box \"{box.Content}\"",
+        TextBox => "the name box",
         System.Windows.Controls.Slider => "the slider",
         _ => "a " + element.GetType().Name,
     };

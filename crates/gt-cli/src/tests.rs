@@ -1,0 +1,146 @@
+//! Tests of how the command line is read.
+
+use super::*;
+
+fn parsed(words: &[&str]) -> Result<Invocation, String> {
+    let args: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+    parse(&args).map_err(|e| e.to_string())
+}
+
+fn client(words: &[&str]) -> Args {
+    match parsed(words).unwrap() {
+        Invocation::Client(args) => args,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn command(words: &[&str]) -> Command {
+    client(words).command
+}
+
+#[test]
+fn watts_become_exact_milliwatts_within_the_accepted_range() {
+    assert_eq!(parse_watts("330"), Some(330_000));
+    assert_eq!(parse_watts("20"), Some(20_000));
+    assert_eq!(parse_watts("1000"), Some(1_000_000));
+    assert_eq!(parse_watts("1000.000"), Some(1_000_000));
+    assert_eq!(parse_watts("99.999"), Some(99_999));
+    assert_eq!(parse_watts("230.5"), Some(230_500));
+    assert_eq!(parse_watts("0330"), Some(330_000));
+    let bad = [
+        "", "0", "19", "19.999", "1000.001", "1001", "330W", "-330", "+330", "3e2", "330.",
+        ".5", "1.2345", "330000", "99999999999", "abc", "33 0",
+    ];
+    for text in bad {
+        assert_eq!(parse_watts(text), None, "{text}");
+    }
+}
+
+#[test]
+fn adapter_actions_parse() {
+    assert_eq!(command(&["adapter"]), Command::Adapter(AdapterAction::Show));
+    assert_eq!(command(&["adapter", "clear"]), Command::Adapter(AdapterAction::Clear));
+    assert_eq!(
+        command(&["adapter", "set", "330"]),
+        Command::Adapter(AdapterAction::Set(330_000))
+    );
+    let args = client(&["--direct", "adapter", "set", "230.5", "--json"]);
+    assert_eq!(args.command, Command::Adapter(AdapterAction::Set(230_500)));
+    assert!(args.json && args.direct);
+    let plain = client(&["adapter"]);
+    assert!(!plain.json && !plain.direct);
+}
+
+#[test]
+fn bad_adapter_arguments_are_usage_errors() {
+    let error = |words: &[&str]| parsed(words).unwrap_err();
+    assert!(error(&["adapter", "set"]).contains("needs the adapter's rating in watts"));
+    assert!(error(&["adapter", "set", "5"]).contains("between 20 and 1000"));
+    assert!(error(&["adapter", "set", "330000"]).contains("'330000' is not an adapter rating"));
+    assert!(error(&["adapter", "set", "330", "x"]).contains("too many arguments"));
+    assert!(error(&["adapter", "clear", "x"]).contains("too many arguments"));
+    assert!(error(&["adapter", "show"]).contains("unknown adapter action 'show'"));
+    assert!(error(&["adapter", "--force"]).contains("unknown option"));
+}
+
+#[test]
+fn existing_commands_still_parse() {
+    assert_eq!(command(&["status"]), Command::Status);
+    assert_eq!(command(&["monitor", "5"]), Command::Monitor(5));
+    assert_eq!(command(&["baseline"]), Command::Baseline);
+    assert_eq!(command(&["report"]), Command::Report);
+    assert_eq!(parsed(&["--help"]), Ok(Invocation::Help));
+    assert!(parsed(&[]).unwrap_err().contains("no command given"));
+    assert!(parsed(&["monitor", "0"]).unwrap_err().contains("not a duration"));
+    assert!(parsed(&["status", "x"]).unwrap_err().contains("too many arguments"));
+    assert!(parsed(&["overclock"]).unwrap_err().contains("unknown command 'overclock'"));
+}
+
+#[test]
+fn only_changing_the_adapter_rating_needs_the_configure_level() {
+    assert!(command(&["adapter", "set", "330"]).needs_configure());
+    assert!(command(&["adapter", "clear"]).needs_configure());
+    // The `tune` commands are in `tune/parse_tests.rs`: they need `tune`.
+    let others: [&[&str]; 8] = [
+        &["adapter"],
+        &["status"],
+        &["baseline"],
+        &["report"],
+        &["monitor", "5"],
+        &["tune"],
+        &["tune", "set", "temp-limit", "80"],
+        &["tune", "revert"],
+    ];
+    for words in others {
+        assert!(!command(words).needs_configure(), "{words:?}");
+    }
+}
+
+#[test]
+fn service_actions_parse() {
+    use service::Action;
+    let service = |words: &[&str]| match parsed(words).unwrap() {
+        Invocation::Service(action) => action,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(service(&["service", "status"]), Action::Status { json: false });
+    assert_eq!(service(&["service", "status", "--json"]), Action::Status { json: true });
+    assert_eq!(service(&["--json", "service", "status"]), Action::Status { json: true });
+    assert_eq!(service(&["service", "install"]), Action::Install);
+    assert_eq!(service(&["service", "uninstall"]), Action::Uninstall);
+    assert_eq!(service(&["service", "start"]), Action::Start);
+    assert_eq!(service(&["service", "stop"]), Action::Stop);
+    assert_eq!(parsed(&["service", "--help"]), Ok(Invocation::Help));
+}
+
+#[test]
+fn bad_service_arguments_are_usage_errors() {
+    let error = |words: &[&str]| parsed(words).unwrap_err();
+    assert!(error(&["service"]).contains("service needs an action: status, install"));
+    assert!(error(&["service", "remove"]).contains("unknown service action 'remove'"));
+    assert!(error(&["service", "install", "now"]).contains("too many arguments"));
+    assert!(error(&["service", "status", "x"]).contains("too many arguments"));
+    for action in ["install", "uninstall", "start", "stop"] {
+        let refused = error(&["service", action, "--json"]);
+        assert!(refused.contains("only available for 'service status'"), "{refused}");
+    }
+    assert!(error(&["service", "status", "--direct"]).contains("--direct does not apply"));
+    assert!(error(&["service", "install", "--force"]).contains("unknown option"));
+    // `service` is a command of its own, not an argument of another one.
+    assert!(error(&["status", "service"]).contains("too many arguments"));
+}
+
+#[test]
+fn the_usage_text_lists_the_service_actions_and_the_exit_codes() {
+    for part in [
+        "service status",
+        "service install",
+        "service uninstall",
+        "service start",
+        "service stop",
+        "administrator terminal",
+        "3 administrator rights needed",
+    ] {
+        assert!(USAGE.contains(part), "{part:?} missing from the usage text");
+    }
+}

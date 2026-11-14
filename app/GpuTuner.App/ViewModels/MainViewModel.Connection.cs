@@ -143,10 +143,15 @@ public sealed partial class MainViewModel
         // is not missed: the card notes it and reads that GPU again once it has the connection.
         EventHandler<TuningEvent> onTuning = (_, e) =>
             _postToUi(() => TuningCard.OnTuningEvent(e.State));
+        // The same for the stored profiles. The card is told which connection the list came
+        // from: it shows a list only from the connection it holds, and asks again otherwise.
+        EventHandler<ProfilesEvent> onProfiles = (_, e) =>
+            _postToUi(() => TuningCard.OnProfilesEvent(client, e.Profiles));
         client.Disconnected += onLost;
         client.TelemetryReceived += onTelemetry;
         client.SystemTelemetryReceived += onSystemTelemetry;
         client.TuningChanged += onTuning;
+        client.ProfilesChanged += onProfiles;
         try
         {
             // Everything is read before any of it is shown: see SessionData.
@@ -158,8 +163,8 @@ public sealed partial class MainViewModel
             // A rating call that goes unanswered ends this session like any lost connection;
             // the next one reads the stored rating again.
             PowerCard.SetClient(client, ex => lost.TrySetResult(ex));
-            // The same holds for an apply or a put back that goes unanswered: the next session
-            // reads what is really applied.
+            // The same holds for an apply, a put back or a request about a profile that goes
+            // unanswered: the next session reads what is really applied and stored.
             TuningCard.SetClient(client, ex => lost.TrySetResult(ex));
             ServiceVersion = data.Hello.Build is null
                 ? data.Hello.ServiceVersion
@@ -196,6 +201,7 @@ public sealed partial class MainViewModel
             client.TelemetryReceived -= onTelemetry;
             client.SystemTelemetryReceived -= onSystemTelemetry;
             client.TuningChanged -= onTuning;
+            client.ProfilesChanged -= onProfiles;
             _client = null;
             PowerCard.SetClient(null);
             TuningCard.SetClient(null);

@@ -5,17 +5,20 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use gt_core::{
-    BatteryAssistStats, CapabilityId, CapabilityScope, CapabilityState, ControlId, IncidentKind,
-    TempLimitError, TuningSource, TuningStatus, TuningValues,
+    is_profile_id, same_profile_name, validate_profile_name, BatteryAssistStats, CapabilityId,
+    CapabilityScope, CapabilityState, ControlId, GpuId, IncidentKind, Profile, ProfileState,
+    TempLimitError, TuningSource, TuningStatus, TuningValues, MAX_PROFILES,
 };
 use gt_ipc::methods::{
-    Apply, ApplyParams, GetBaseline, GetControls, GetHistory, GetReport, GetSettings, GetSystem,
-    GetSystemHistory, GetTelemetry, GetTuningState, Hello, Revert, SetAdapterRating,
-    SetAdapterRatingParams, Subscribe, Unsubscribe,
+    Apply, ApplyParams, ApplyResult, ApplyWhat, DeleteProfile, GetBaseline, GetControls,
+    GetHistory, GetReport, GetSettings, GetSystem, GetSystemHistory, GetTelemetry,
+    GetTuningState, Hello, Keep, KeepResult, ListProfiles, PutProfile, PutProfileParams, Revert,
+    SetAdapterRating, SetAdapterRatingParams, Subscribe, Unsubscribe,
 };
 use gt_ipc::{
-    Access, ErrorCode, Event, Method, MethodSpec, Request, Response, SystemTelemetryEvent,
-    TelemetryEvent, TuningEvent, SYSTEM_TELEMETRY_EVENT, TELEMETRY_EVENT, TUNING_EVENT,
+    Access, ErrorCode, Event, Method, MethodSpec, ProfilesEvent, Request, Response,
+    SystemTelemetryEvent, TelemetryEvent, TuningEvent, PROFILES_EVENT, SYSTEM_TELEMETRY_EVENT,
+    TELEMETRY_EVENT, TUNING_EVENT,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -58,6 +61,109 @@ fn check_method<M: MethodSpec>(seen: &mut BTreeSet<String>) -> M::Result {
     typed
 }
 
+/// The profile examples that are not one request and one response of a
+/// method of their own (`apply` with a profile id, the `profiles` event),
+/// and the rules every profile example has to obey. `listed` is the result
+/// of `list_profiles`, `stored` that of `put_profile`, `kept` that of `keep`.
+fn check_profile_examples(
+    seen: &mut BTreeSet<String>,
+    listed: &[Profile],
+    stored: &Profile,
+    kept: &KeepResult,
+) {
+    // Every profile shown obeys the rules the service enforces.
+    let all: Vec<&Profile> = listed.iter().chain([stored, &kept.profile]).collect();
+    for profile in &all {
+        let name = profile.name.as_str();
+        assert!(is_profile_id(&profile.id), "{}", profile.id);
+        assert_eq!(validate_profile_name(name), Ok(name), "{name}");
+        assert_eq!(profile.can_apply_at_start, profile.values.safe_for_start_up(), "{name}");
+        assert!(!profile.apply_at_start || profile.can_apply_at_start, "{name}");
+        // Only a failed or a suspect profile says why.
+        let explains = matches!(profile.state, ProfileState::Failed | ProfileState::Suspect);
+        assert_eq!(profile.state_detail.is_some(), explains, "{name}");
+        assert!(profile.created_at_unix_s <= profile.updated_at_unix_s, "{name}");
+        let applied = profile.last_applied_at_unix_s;
+        assert!(applied.is_none_or(|at| at >= profile.created_at_unix_s), "{name}");
+        // What was never applied is untested; the reverse does not hold.
+        assert!(applied.is_some() || profile.state == ProfileState::Untested, "{name}");
+    }
+    // The list: within the limit, one id each, one name each per GPU model,
+    // and at most one profile per model that is applied at start.
+    let mut list: Vec<&Profile> = listed.iter().collect();
+    assert!(!list.is_empty() && list.len() < MAX_PROFILES);
+    list.push(stored);
+    for (index, profile) in list.iter().enumerate() {
+        for other in &list[index + 1..] {
+            assert_ne!(profile.id, other.id);
+            let same_model = profile.gpu_model == other.gpu_model;
+            assert!(!(same_model && same_profile_name(&profile.name, &other.name)));
+            assert!(!(same_model && profile.apply_at_start && other.apply_at_start));
+        }
+    }
+
+    // `put_profile`: the answer is the draft, stored under a new id.
+    let request: Request = round_trip("put_profile", &load("put_profile.request.json"));
+    let draft = round_trip::<PutProfileParams>("put_profile", &request.params).profile;
+    assert_eq!(draft.id, None, "the example creates a profile");
+    let gpu = draft.gpu.clone().expect("a new profile names the GPU it is for");
+    assert_eq!((&stored.name, stored.values), (&draft.name, draft.values));
+    assert_eq!(stored.apply_at_start, draft.apply_at_start);
+    assert_eq!((stored.state, stored.last_applied_at_unix_s), (ProfileState::Untested, None));
+    assert_eq!(stored.created_at_unix_s, stored.updated_at_unix_s);
+
+    // `delete_profile` names a listed profile that is not the applied one.
+    let request: Request = round_trip("delete_profile", &load("delete_profile.request.json"));
+    let deleted = request.params["id"].as_str().expect("an id");
+    assert!(listed.iter().any(|profile| profile.id == deleted));
+    assert_ne!(Some(deleted), kept.state.profile.as_deref());
+
+    // `apply` with a profile id in place of values.
+    let name = "apply_profile.request.json";
+    let request: Request = round_trip(name, &load(name));
+    assert_eq!(Method::from_name(&request.method), Some(Method::Apply));
+    let params: ApplyParams = round_trip(name, &request.params);
+    let ApplyWhat::Profile(id) = &params.what else { panic!("{name}: a profile id is expected") };
+    assert_eq!(params, ApplyParams::profile(GpuId::new(gpu.as_str()), id.as_str()));
+    let quiet = listed.iter().find(|profile| &profile.id == id).expect("a listed profile");
+    assert_eq!(quiet.gpu_model, stored.gpu_model, "the examples are about one GPU");
+    seen.insert(name.to_owned());
+
+    let name = "apply_profile.response.json";
+    let response: Response = round_trip(name, &load(name));
+    assert_eq!(response.id, request.id, "{name}: id must match the request");
+    let result = response.outcome.unwrap_or_else(|e| panic!("{name}: {}", e.message));
+    let applied: ApplyResult = round_trip(name, &result);
+    assert_eq!(applied.state.gpu, gpu);
+    assert_eq!(applied.state.status, TuningStatus::Applied);
+    assert_eq!(applied.state.source, Some(TuningSource::Profile));
+    assert_eq!(applied.state.profile.as_ref(), Some(id));
+    assert_eq!(applied.state.applied, Some(quiet.values), "what is applied is the profile");
+    assert!(applied.first_confirmed.is_empty());
+    seen.insert(name.to_owned());
+
+    // `keep` answers with that profile, now kept, and the state that names it.
+    assert_eq!(kept.profile, *quiet);
+    assert_eq!(kept.profile.state, ProfileState::Kept);
+    assert_eq!(kept.state, applied.state, "keeping changes the profile, not what is applied");
+    assert_eq!(kept.profile.last_applied_at_unix_s, kept.state.applied_at_unix_s);
+
+    // The `profiles` event carries the whole list.
+    let name = "profiles.event.json";
+    let event: Event = round_trip(name, &load(name));
+    assert_eq!(event.event, PROFILES_EVENT);
+    let data: ProfilesEvent = round_trip(name, &event.data);
+    assert_eq!(data.profiles, listed);
+    seen.insert(name.to_owned());
+
+    // The refusal for a profile that is not there names the id asked for.
+    let refusal: Response = round_trip("not_found", &load("error.not_found.response.json"));
+    let message = refusal.outcome.unwrap_err().message;
+    let asked = message.strip_prefix("there is no profile with the id ").expect("the sentence");
+    assert!(is_profile_id(asked), "{message}");
+    assert!(all.iter().all(|profile| profile.id != asked));
+}
+
 #[test]
 fn every_schema_file_round_trips_through_its_type() {
     let mut seen = BTreeSet::new();
@@ -76,8 +182,14 @@ fn every_schema_file_round_trips_through_its_type() {
     let applied = check_method::<Apply>(&mut seen);
     let reverted = check_method::<Revert>(&mut seen);
     let tuning = check_method::<GetTuningState>(&mut seen);
+    let listed = check_method::<ListProfiles>(&mut seen).profiles;
+    let stored_profile = check_method::<PutProfile>(&mut seen).profile;
+    let deleted = check_method::<DeleteProfile>(&mut seen);
+    let kept = check_method::<Keep>(&mut seen);
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
+    assert!(deleted.deleted);
+    check_profile_examples(&mut seen, &listed, &stored_profile, &kept);
 
     // The examples must obey the rules, not only parse.
     for set in [&system.system_capabilities, &report.system_capabilities] {
@@ -144,6 +256,7 @@ fn every_schema_file_round_trips_through_its_type() {
         ("error.not_available.response.json", ErrorCode::NotAvailable),
         ("error.readback_mismatch.response.json", ErrorCode::ReadbackMismatch),
         ("error.gpu_mismatch.response.json", ErrorCode::GpuMismatch),
+        ("error.not_found.response.json", ErrorCode::NotFound),
     ] {
         let response: Response = round_trip(name, &load(name));
         let error = response.outcome.expect_err("the example is a refusal");
@@ -201,15 +314,22 @@ fn access_levels_follow_the_contract() {
     for method in Method::ALL {
         let expected = match method {
             Method::SetAdapterRating => Access::Configure,
-            // The two methods that change hardware, within its own limits.
-            Method::Apply | Method::Revert => Access::Tune,
+            // The two methods that change hardware, within its own limits,
+            // and the three that change the stored profiles.
+            Method::Apply
+            | Method::Revert
+            | Method::PutProfile
+            | Method::DeleteProfile
+            | Method::Keep => Access::Tune,
             _ => Access::Read,
         };
         assert_eq!(method.access(), expected, "{}", method.name());
     }
-    // Reading the controls and the tuning state is open to every client.
+    // Reading the controls, the tuning state and the profiles is open to
+    // every client.
     assert_eq!(Method::GetControls.access(), Access::Read);
     assert_eq!(Method::GetTuningState.access(), Access::Read);
+    assert_eq!(Method::ListProfiles.access(), Access::Read);
     // Nothing in this build goes beyond factory limits.
     assert!(Method::ALL.iter().all(|m| m.access() < Access::Override));
     assert_eq!(Access::ALL, [Access::Read, Access::Configure, Access::Tune, Access::Override]);
@@ -238,18 +358,48 @@ fn access_levels_follow_the_contract() {
 }
 
 #[test]
-fn apply_needs_its_values_and_refuses_a_control_it_does_not_know() {
+fn apply_takes_values_or_a_profile_and_refuses_a_control_it_does_not_know() {
     let parse = |text: &str| serde_json::from_str::<ApplyParams>(text);
+    let g0 = || GpuId::new("g0");
+    let values = TuningValues { gpu_temp_limit_mc: Some(80_000) };
     let limit = parse(r#"{"gpu":"g0","values":{"gpu_temp_limit_mc":80000}}"#).unwrap();
-    assert_eq!(limit.values, TuningValues { gpu_temp_limit_mc: Some(80_000) });
+    assert_eq!(limit, ApplyParams::values(g0(), values));
+    assert_eq!(limit.what, ApplyWhat::Values(values));
     // Values that name nothing parse; the service has nothing to apply then.
-    assert!(parse(r#"{"gpu":"g0","values":{}}"#).unwrap().values.is_empty());
-    // Leaving the values out, or naming a control this build does not know,
-    // is refused rather than read as "apply nothing" or applied in part.
-    assert!(parse(r#"{"gpu":"g0"}"#).is_err());
+    let nothing = parse(r#"{"gpu":"g0","values":{}}"#).unwrap();
+    assert_eq!(nothing.what, ApplyWhat::Values(TuningValues::default()));
+    // A profile is named by its id; whether there is one is the service's
+    // to say, not the parser's.
+    let profile = parse(r#"{"gpu":"g0","profile":"p-3f9a1c0e5b7d2a41"}"#).unwrap();
+    assert_eq!(profile, ApplyParams::profile(g0(), "p-3f9a1c0e5b7d2a41"));
+    assert_eq!(profile.what, ApplyWhat::Profile("p-3f9a1c0e5b7d2a41".into()));
+    // Each form is sent as it was read: the other field is left out.
+    assert_eq!(
+        serde_json::to_string(&limit).unwrap(),
+        r#"{"gpu":"g0","values":{"gpu_temp_limit_mc":80000}}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&profile).unwrap(),
+        r#"{"gpu":"g0","profile":"p-3f9a1c0e5b7d2a41"}"#
+    );
+    // Exactly one of the two: both, or neither, is refused, and the reason
+    // says which rule was broken.
+    let both = r#"{"gpu":"g0","values":{"gpu_temp_limit_mc":80000},"profile":"p-3f9a1c0e5b7d2a41"}"#;
+    let refused = parse(both).unwrap_err().to_string();
+    assert!(refused.contains("either `values` or `profile`, not both"), "{refused}");
+    let refused = parse(r#"{"gpu":"g0"}"#).unwrap_err().to_string();
+    assert!(refused.contains("needs either `values` or `profile`"), "{refused}");
+    // A field that is `null` counts as left out, so it cannot stand in for
+    // "apply nothing".
+    assert!(parse(r#"{"gpu":"g0","values":null}"#).is_err());
+    assert!(parse(r#"{"gpu":"g0","values":null,"profile":null}"#).is_err());
+    // Leaving the GPU out, or naming a control this build does not know, is
+    // refused rather than applied in part.
     assert!(parse(r#"{"values":{"gpu_temp_limit_mc":80000}}"#).is_err());
+    assert!(parse(r#"{"profile":"p-3f9a1c0e5b7d2a41"}"#).is_err());
     assert!(parse(r#"{"gpu":"g0","values":{"core_voltage_uv":900000}}"#).is_err());
     assert!(parse(r#"{"gpu":"g0","values":{"gpu_temp_limit_mc":"80"}}"#).is_err());
+    assert!(parse(r#"{"gpu":"g0","profile":7}"#).is_err());
 }
 
 #[test]
