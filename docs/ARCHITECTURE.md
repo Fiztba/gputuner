@@ -708,16 +708,30 @@ laptop the same day, through the upgraded installed service: the GPU temperature
 was lowered to 86 °C from the CLI and to 85 °C from the window, read back through the
 control and through telemetry, held across the 5 s checks, and put back to 87 °C each
 time. Values outside 75 to 87 °C were refused with nothing written. The first write moved
-the control from `unverified` to `available`. Not yet seen for real: a dropped value, the
-put-back at a stop, and recovery at start.
+the control from `unverified` to `available`. Not yet seen for real at that point: a dropped
+value, the put-back at a stop (seen with slice 2, below), and recovery at start.
 
 Slice 2 is built (2026-11-14): profiles with their states, apply by profile, keep, the
 `profiles` event, recovery that can be repeated on a better engine, and start-up apply with
 the boot guard and its settling, in the engine, the service, the command line (`gputuner
-profile`) and the window. It has run against fakes only: the installed service is slice 1
-until the owner upgrades it. Not yet seen for real: any profile call, a start-up apply, the
-boot guard, and whether the service, as LocalSystem, can read the start time of the Windows
-System process (without it nothing is applied at start).
+profile`) and the window.
+
+It ran on the development laptop the same day, from the command line, through the installed
+service once the owner had upgraded it. A profile with a temperature limit of 85 °C was
+stored, applied (on trial), kept and marked to apply at start; the service and a direct read
+of the hardware both showed 85 °C. The owner then stopped and started the service:
+
+- At the stop the service put 87 °C back. That is the first put-back at a stop seen for
+  real.
+- The new process found nothing left applied and applied the profile by itself, with the
+  source `start_up`. So the service, as LocalSystem, can read the start time of the Windows
+  System process.
+- Two minutes later, to the second, it recorded the apply as survived.
+
+The limit was then put back, and the profile unmarked and deleted. Not yet seen for real: a
+start-up apply after a real start of Windows, a second start of the service in the same run
+of Windows, the boot guard tripping, a dropped value, recovery of values that were left
+applied, and the profile list in the window.
 
 As built, where the text above does not say:
 
