@@ -86,6 +86,7 @@ public sealed class ConnectionLoopTests
         Assert.NotNull(window.SelectedGpu);
         Assert.Equal(1, identified);
         Assert.StartsWith("Connected to service 0.1.0.", window.Status);
+        await Eventually(() => window.PowerLimitsCard.HasReading, "the power limits are read");
 
         await window.DisposeAsync();
         Assert.Equal(
@@ -96,6 +97,8 @@ public sealed class ConnectionLoopTests
                 // stored profiles last of all.
                 Methods.GetControls, Methods.GetTuningState, Methods.GetControls, Methods.GetTuningState,
                 Methods.ListProfiles,
+                // Once connected, the power limits of the selected GPU, once.
+                Methods.GetPowerPolicies,
             ],
             await serving.WaitAsync(Patience));
     }

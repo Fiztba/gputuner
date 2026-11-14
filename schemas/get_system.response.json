@@ -79,8 +79,21 @@
             "state": "available"
           },
           {
+            "id": "platform_power_budget",
+            "state": "read_only"
+          },
+          {
             "id": "vf_curve",
             "state": "unverified"
+          },
+          {
+            "id": "power_policies",
+            "state": "read_only"
+          },
+          {
+            "id": "power_ceiling_override",
+            "state": "unavailable",
+            "reason": "not built yet"
           }
         ]
       },

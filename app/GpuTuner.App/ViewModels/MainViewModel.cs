@@ -7,7 +7,7 @@ namespace GpuTuner.App.ViewModels;
 /// <summary>
 /// Owns the pipe connection. Everything here only reads (hello, get_system, get_baseline,
 /// get_telemetry, get_settings, get_system_history, subscribe, get_controls, get_tuning_state,
-/// list_profiles, get_report). Two cards make the calls that change something:
+/// list_profiles, get_power_policies, get_report). Two cards make the calls that change something:
 /// <see cref="PowerCard"/> stores the adapter rating (set_adapter_rating, the service's own
 /// settings file only), and <see cref="TuningCard"/> asks the service to apply or put back a
 /// hardware value (apply, revert) and to store, keep or delete a profile (put_profile, keep,
@@ -141,6 +141,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// </summary>
     public TuningViewModel TuningCard { get; } = new();
 
+    /// <summary>
+    /// What decides the selected GPU's power limit: the limit in force and its source, the
+    /// enforced limit, the platform power budget and the power policies. Only reads.
+    /// </summary>
+    public PowerLimitsViewModel PowerLimitsCard { get; } = new();
+
     public GpuViewModel? SelectedGpu
     {
         get => _selectedGpu;
@@ -149,6 +155,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (!Set(ref _selectedGpu, value)) return;
             PowerCard.SetGpuPower(value?.PowerMw);
             TuningCard.SetGpu(value?.Id);
+            PowerLimitsCard.SetGpu(value?.Id);
         }
     }
 

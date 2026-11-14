@@ -12,6 +12,12 @@ public enum CapabilityId
     Voltage, Utilisation, MemoryUse, Fans, LimiterReasons, PlatformPowerBudget, VfCurve,
     ExternalModifications,
 
+    /// <summary>The driver's power policy table can be read (wire <c>power_policies</c>).</summary>
+    PowerPolicies,
+
+    /// <summary>Raising power and current ceilings beyond the factory values (wire <c>power_ceiling_override</c>).</summary>
+    PowerCeilingOverride,
+
     // System-scoped: these appear only in system_capabilities, never in a GPU's list.
     BatteryTelemetry, AdapterBudget,
 }

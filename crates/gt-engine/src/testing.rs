@@ -12,7 +12,7 @@ use gt_core::limits::{PowerLimits, ThermalLimits};
 use gt_core::{
     BackendDescription, BackendHealth, CapabilitySet, ControlId, ControlReading,
     ExternalModification, GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor, Partial,
-    PciIds, PowerPolicyEntry, SystemSample, TelemetrySample, TuningValues, VfCurve,
+    PciIds, PowerReading, SystemSample, TelemetrySample, TuningValues, VfCurve,
 };
 
 use crate::sampler::SystemSource;
@@ -298,6 +298,9 @@ pub struct Fake {
     /// The GPU temperature limit this backend reads and writes; `None` is a
     /// backend with no controls and no write path.
     pub limit: Option<FakeLimit>,
+    /// What a read of the power side returns; `None` is a backend with no
+    /// power policies, no platform controller and no limit to report.
+    pub power: Option<Partial<PowerReading>>,
 }
 
 impl Fake {
@@ -375,9 +378,9 @@ impl GpuBackend for Fake {
         self.trip();
         Partial::complete(None)
     }
-    fn read_power_policies(&self, _: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
+    fn read_power(&self, _: &GpuId) -> Partial<PowerReading> {
         self.trip();
-        Partial::complete(Vec::new())
+        self.power.clone().unwrap_or_default()
     }
     fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {
         self.trip();

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use gt_core::identity::DriverInfo;
 use gt_core::{
     BackendDescription, CapabilitySet, ExternalModification, GpuBackend, GpuError, GpuId,
-    GpuIdentity, GpuLimits, GpuVendor, Partial, PowerPolicyEntry, SystemSample, TelemetrySample,
+    GpuIdentity, GpuLimits, GpuVendor, Partial, PowerReading, SystemSample, TelemetrySample,
     TuningValues, VfCurve,
 };
 use gt_engine::discovery::{DiscoveredGpu, Discovery, Guarded};
@@ -155,8 +155,8 @@ impl GpuBackend for Fake {
     fn read_curve(&self, _: &GpuId) -> Partial<Option<VfCurve>> {
         Partial::complete(None)
     }
-    fn read_power_policies(&self, _: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
-        Partial::complete(Vec::new())
+    fn read_power(&self, _: &GpuId) -> Partial<PowerReading> {
+        Partial::complete(PowerReading::default())
     }
     fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {
         Partial::complete(Vec::new())
@@ -244,6 +244,19 @@ fn discovery_of(gpus: Vec<DiscoveredGpu>) -> Discovery {
 /// so a first write that reads back is reported as confirmed.
 pub fn limit_gpu(id: &str, limit: &FakeLimit) -> DiscoveredGpu {
     let backend = LimitFake { name: "fake", limit: Some(limit.clone()), ..LimitFake::default() };
+    DiscoveredGpu {
+        identity: identity(id, 0x10de, "1.0"),
+        backend: Guarded::new(Box::new(backend)),
+        fallback_reason: None,
+        identity_errors: Vec::new(),
+    }
+}
+
+/// A GPU on the engine crate's fake backend whose every read of the power
+/// side returns `power` (`None`: nothing to report). Nothing is read from
+/// any hardware.
+pub fn power_gpu(id: &str, power: Option<Partial<PowerReading>>) -> DiscoveredGpu {
+    let backend = LimitFake { name: "fake", power, ..LimitFake::default() };
     DiscoveredGpu {
         identity: identity(id, 0x10de, "1.0"),
         backend: Guarded::new(Box::new(backend)),

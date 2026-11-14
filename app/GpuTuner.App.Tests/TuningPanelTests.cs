@@ -31,6 +31,7 @@ public sealed class TuningPanelTests
                 "StackPanel|",                          // the GPU selector
                 "Border|{Binding PowerCard}",
                 "Border|{Binding TuningCard}",
+                "PowerLimitsView|{Binding PowerLimitsCard}",
                 "StackPanel|{Binding SelectedGpu}",
             ],
             parts);

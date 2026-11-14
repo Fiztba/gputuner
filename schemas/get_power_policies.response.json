@@ -1,0 +1,99 @@
+{
+  "id": 30,
+  "ok": true,
+  "result": {
+    "gpu": "pci-10de-2860-0100",
+    "power": {
+      "policies": [
+        {
+          "index": 0,
+          "policy_type": 14,
+          "unit": "milliwatt",
+          "min_raw": 1,
+          "default_raw": 5001000,
+          "max_raw": 5001000,
+          "current_raw": 5001000,
+          "channel": 1,
+          "monitor_kind": 1,
+          "monitor_id": 246,
+          "role": "other",
+          "placeholder": true
+        },
+        {
+          "index": 2,
+          "policy_type": 0,
+          "unit": "milliwatt",
+          "min_raw": 35000,
+          "default_raw": 115000,
+          "max_raw": 140000,
+          "current_raw": null,
+          "channel": 0,
+          "monitor_kind": 1,
+          "monitor_id": 245,
+          "role": "total_board_power",
+          "placeholder": false
+        },
+        {
+          "index": 9,
+          "policy_type": 4,
+          "unit": "milliampere",
+          "min_raw": 1000,
+          "default_raw": 9800,
+          "max_raw": 9800,
+          "current_raw": 9800,
+          "channel": 5,
+          "monitor_kind": 8,
+          "monitor_id": 218,
+          "role": "board_input_current",
+          "placeholder": false
+        },
+        {
+          "index": 13,
+          "policy_type": 13,
+          "unit": "milliampere",
+          "min_raw": 1,
+          "default_raw": 150000,
+          "max_raw": 150000,
+          "current_raw": 150000,
+          "channel": 19,
+          "monitor_kind": 6,
+          "monitor_id": 1,
+          "role": "core_rail",
+          "placeholder": false
+        },
+        {
+          "index": 16,
+          "policy_type": 4,
+          "unit": "other",
+          "min_raw": 10000,
+          "default_raw": 210000,
+          "max_raw": 320000,
+          "current_raw": 210000,
+          "channel": 40,
+          "monitor_kind": null,
+          "monitor_id": null,
+          "role": "other",
+          "placeholder": false
+        }
+      ],
+      "platform": {
+        "envelope_mw": 190000,
+        "target_mw": 115000,
+        "target_low_mw": 115000,
+        "target_high_mw": 140000
+      },
+      "limit_mw": 115000,
+      "limit_source": "platform_controller",
+      "enforced_limit_mw": 115000
+    },
+    "errors": [
+      {
+        "item": "policy_16",
+        "error": {
+          "kind": "other",
+          "message": "channel 40 is not among the channels the driver describes"
+        }
+      }
+    ]
+  }
+}

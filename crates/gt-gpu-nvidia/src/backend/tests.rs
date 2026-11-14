@@ -1,3 +1,5 @@
+use gt_core::limiter::LimiterReason;
+
 use super::*;
 
 #[test]

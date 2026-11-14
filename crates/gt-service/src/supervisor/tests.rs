@@ -89,10 +89,10 @@ fn the_quality_of_an_engine_counts_its_gpus_and_its_fallbacks() {
     // module looks for; this fails if that name ever changes.
     let mixed = engine_with_gpus(vec![fake_gpu("g0", false), fake_gpu("g1", true)]);
     assert_eq!(quality_of(&mixed), quality(true, 2, 1));
-    let lines = discovery_report(&mixed);
+    let lines = discovery_report(&mixed, &[]);
     assert!(lines.iter().any(|line| line.starts_with("discovery: GPU g1")), "{lines:?}");
     assert!(lines.last().unwrap().starts_with("discovery will be repeated: "), "{lines:?}");
-    assert!(!discovery_report(&whole).iter().any(|line| line.contains("will be repeated")));
+    assert!(!discovery_report(&whole, &[]).iter().any(|line| line.contains("will be repeated")));
     for engine in [none, whole, mixed] {
         stop_engine(&engine);
     }

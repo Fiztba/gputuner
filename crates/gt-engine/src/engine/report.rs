@@ -44,6 +44,11 @@ impl Engine {
         let limits = gpu.backend.read_limits(id);
         out.limits = limits.value;
         out.errors.extend(limits.errors);
+        // The power policies as this machine numbers and describes them: it
+        // is how an untested machine's table can be compared with tested ones.
+        let power = gpu.backend.read_power(id);
+        out.power = power.value;
+        out.errors.extend(power.errors);
         if let Some(baseline) = self.baseline(id) {
             out.apply_baseline(&baseline);
         }

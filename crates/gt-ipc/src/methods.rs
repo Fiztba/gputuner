@@ -101,11 +101,14 @@ pub enum Method {
     DeleteProfile,
     /// Mark the profile that is applied to one GPU as kept.
     Keep,
+    /// The power policies of one GPU, the platform controller's values and
+    /// the power limit in force.
+    GetPowerPolicies,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 19] = [
+    pub const ALL: [Method; 20] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -125,6 +128,7 @@ impl Method {
         Method::PutProfile,
         Method::DeleteProfile,
         Method::Keep,
+        Method::GetPowerPolicies,
     ];
 
     /// The name used in the request's `method` field.
@@ -149,6 +153,7 @@ impl Method {
             Method::PutProfile => PutProfile::NAME,
             Method::DeleteProfile => DeleteProfile::NAME,
             Method::Keep => Keep::NAME,
+            Method::GetPowerPolicies => GetPowerPolicies::NAME,
         }
     }
 
@@ -168,7 +173,8 @@ impl Method {
             | Method::GetSettings
             | Method::GetControls
             | Method::GetTuningState
-            | Method::ListProfiles => Access::Read,
+            | Method::ListProfiles
+            | Method::GetPowerPolicies => Access::Read,
             Method::SetAdapterRating => Access::Configure,
             Method::Apply
             | Method::Revert
@@ -223,8 +229,11 @@ macro_rules! method_spec {
     };
 }
 
+mod power;
 mod profiles;
 mod tuning;
+
+pub use power::{GetPowerPolicies, GetPowerPoliciesParams, GetPowerPoliciesResult};
 
 pub use profiles::{
     DeleteProfile, DeleteProfileParams, DeleteProfileResult, Keep, KeepParams, KeepResult,

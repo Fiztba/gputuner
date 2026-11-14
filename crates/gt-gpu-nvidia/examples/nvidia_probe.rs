@@ -1,14 +1,22 @@
 //! Prints what the NVIDIA backend can read on this machine, as pretty JSON.
-//! Read-only: identity, capabilities, limits, controls, modifications, the
-//! V/F curve point count, three samples one second apart, and the raw
-//! thermal policy limit buffer of each GPU. Nothing is written: the call
-//! that sets the temperature limit is never made here.
+//! Read-only: identity, capabilities, limits, controls, the power reading
+//! (power policies, platform power budget, the power limit in force),
+//! modifications, the V/F curve point count, three samples one second apart,
+//! the raw thermal policy limit buffer of each GPU, and a short raw section
+//! of the power buffers for comparing machines.
+//!
+//! Nothing is written. The call that sets the temperature limit is never
+//! made here, and no call that sets a power limit or the platform
+//! controller's packet exists in this crate. The platform controller's
+//! client is opened and closed, which changes nothing in the driver.
 
 use std::time::{Duration, Instant};
 
 use gt_core::backend::GpuBackend;
+use gt_gpu_nvidia::nvapi::platform::{decode_packet, PlatformClient};
+use gt_gpu_nvidia::nvapi::power::{decode_monitor_info, decode_policy_info};
 use gt_gpu_nvidia::nvapi::tuning::policy_limit_to_send;
-use gt_gpu_nvidia::nvapi::Nvapi;
+use gt_gpu_nvidia::nvapi::{Nvapi, PhysicalGpu};
 use gt_gpu_nvidia::NvidiaBackend;
 use serde_json::{json, to_string_pretty};
 
@@ -18,18 +26,25 @@ fn hex(bytes: &[u8]) -> String {
     bytes.chunks(16).map(line).collect::<Vec<_>>().join("\n  ")
 }
 
+/// The first `len` bytes of `bytes`, or all of them when there are fewer.
+fn head(bytes: &[u8], len: usize) -> &[u8] {
+    bytes.get(..len).unwrap_or(bytes)
+}
+
+/// Mask words as hexadecimal numbers.
+fn words(words: &[u32]) -> String {
+    words.iter().map(|word| format!("{word:#010x}")).collect::<Vec<_>>().join(" ")
+}
+
+/// How long something took, in milliseconds.
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.0
+}
+
 /// Prints each GPU's thermal policy limit buffer exactly as the driver
 /// returns it, and checks, without calling anything, that a write of the
 /// limit that is already there would send those same bytes back.
-fn print_limit_buffers() {
-    let api = match Nvapi::load() {
-        Ok(api) => api,
-        Err(e) => return println!("thermal policy limit buffer: NVAPI did not load ({e})"),
-    };
-    let gpus = match api.physical_gpus() {
-        Ok(gpus) => gpus,
-        Err(e) => return println!("thermal policy limit buffer: no GPU handles ({e})"),
-    };
+fn print_limit_buffers(gpus: &[PhysicalGpu<'_>]) {
     for (index, gpu) in gpus.iter().enumerate() {
         let read = match gpu.thermal_policy_limit_buffer() {
             Ok(read) => read,
@@ -50,6 +65,105 @@ fn print_limit_buffers() {
     }
 }
 
+/// Prints the raw side of each GPU's power policies, for comparing
+/// machines: the mask words, how many policies and channels were found,
+/// and the start of the policy info and monitor info buffers. Get calls only.
+fn print_policy_buffers(gpus: &[PhysicalGpu<'_>]) {
+    for (index, gpu) in gpus.iter().enumerate() {
+        println!("power policies of NVAPI GPU {index} (raw):");
+        let started = Instant::now();
+        match gpu.power_policy_info_buffer() {
+            Ok(buffer) => {
+                let took = ms(started);
+                match decode_policy_info(&buffer) {
+                    Ok(info) => {
+                        println!(
+                            "  policy info: {} policies, read in {took:.2} ms; index 255 named: {}",
+                            info.policies.len(),
+                            info.last_place_named
+                        );
+                        println!("  policy mask words: {}", words(&info.mask.words()));
+                        let started = Instant::now();
+                        match gpu.power_policy_limits(&info.mask) {
+                            Ok(limits) => println!(
+                                "  policy limits: {} read in {:.2} ms; mask words after the call: {}",
+                                limits.limits.len(),
+                                ms(started),
+                                words(&limits.mask.words())
+                            ),
+                            Err(e) => println!("  policy limits: not readable ({e})"),
+                        }
+                    }
+                    Err(e) => println!("  policy info: not decodable ({e})"),
+                }
+                println!("  policy info, first 0x100 bytes:\n  {}", hex(head(&buffer, 0x100)));
+            }
+            Err(e) => println!("  policy info: not readable ({e})"),
+        }
+        let started = Instant::now();
+        match gpu.power_monitor_info_buffer() {
+            Ok(buffer) => {
+                let took = ms(started);
+                match decode_monitor_info(&buffer) {
+                    Ok(info) => println!(
+                        "  monitor info: {} channels, read in {took:.2} ms; channel mask: {:#010x}",
+                        info.channels.len(),
+                        info.mask
+                    ),
+                    Err(e) => println!("  monitor info: not decodable ({e})"),
+                }
+                println!("  monitor info, first 0x34 bytes:\n  {}", hex(head(&buffer, 0x34)));
+            }
+            Err(e) => println!("  monitor info: not readable ({e})"),
+        }
+    }
+}
+
+/// Opens the platform controller's client beside the backend's own, prints
+/// the start of the packet as the library fills it, and closes the client
+/// again. The calls take no GPU handle, so this is done only on a machine
+/// with exactly one NVIDIA GPU.
+fn print_platform_packet(api: &Nvapi, gpu_count: usize) {
+    if gpu_count != 1 {
+        println!("platform controller packet: not read, because NVAPI lists {gpu_count} GPUs");
+        return;
+    }
+    let client = match PlatformClient::open(api) {
+        Ok(client) => client,
+        Err(e) => return println!("platform controller: not opened ({e})"),
+    };
+    let started = Instant::now();
+    match client.read_buffer() {
+        Ok(packet) => {
+            let took = ms(started);
+            let bytes = packet.as_bytes();
+            println!("platform controller packet, read in {took:.3} ms, first 0x60 bytes:");
+            println!("  {}", hex(head(bytes, 0x60)));
+            match decode_packet(bytes) {
+                Ok(values) => println!("  decoded: {values:?}"),
+                Err(e) => println!("  not decodable ({e})"),
+            }
+        }
+        Err(e) => println!("platform controller packet: not readable ({e})"),
+    }
+}
+
+/// The raw buffers: the thermal policy limit, the power policies and the
+/// platform controller's packet.
+fn print_raw_buffers() {
+    let api = match Nvapi::load() {
+        Ok(api) => api,
+        Err(e) => return println!("raw buffers: NVAPI did not load ({e})"),
+    };
+    let gpus = match api.physical_gpus() {
+        Ok(gpus) => gpus,
+        Err(e) => return println!("raw buffers: no GPU handles ({e})"),
+    };
+    print_limit_buffers(&gpus);
+    print_policy_buffers(&gpus);
+    print_platform_packet(&api, gpus.len());
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backends = NvidiaBackend::open_all();
     if backends.is_empty() {
@@ -65,6 +179,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("capabilities: {}", to_string_pretty(&b.capabilities(&id))?);
         println!("limits: {}", to_string_pretty(&b.read_limits(&id))?);
         println!("controls: {}", to_string_pretty(&b.read_controls(&id))?);
+        let started = Instant::now();
+        let power = b.read_power(&id);
+        println!("power (read in {:.2} ms): {}", ms(started), to_string_pretty(&power)?);
         let mods = b.detect_modifications(&id);
         println!("modifications: {}", to_string_pretty(&mods)?);
         let curve = b.read_curve(&id);
@@ -79,11 +196,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if n > 0 {
                 std::thread::sleep(Duration::from_secs(1));
             }
+            let started = Instant::now();
             let sample = b.sample(&id, start.elapsed().as_millis() as u64);
-            println!("sample {}: {}", n + 1, to_string_pretty(&sample)?);
+            println!("sample {} (read in {:.2} ms): {}", n + 1, ms(started), to_string_pretty(&sample)?);
         }
         println!("modification count: {}", mods.value.len());
     }
-    print_limit_buffers();
+    print_raw_buffers();
+    // The raw section opened a second platform controller client and closed
+    // it again. The backend's own client must still answer.
+    for b in &backends {
+        let budget = b.sample(b.id(), 0).value.platform_power_budget;
+        println!("platform power budget of {} after the raw section: {budget:?}", b.id());
+    }
     Ok(())
 }

@@ -10,7 +10,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use gt_core::{
     BackendDescription, BackendHealth, CapabilitySet, ControlReading, ExternalModification,
     GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor, ItemError, Partial,
-    PowerPolicyEntry, SystemInfo, TelemetrySample, TuningValues, VfCurve,
+    PowerReading, SystemInfo, TelemetrySample, TuningValues, VfCurve,
 };
 use gt_gpu_generic::GenericBackend;
 use gt_gpu_nvidia::NvidiaBackend;
@@ -80,8 +80,8 @@ impl GpuBackend for Guarded {
         self.partial("curve", || self.inner.read_curve(gpu))
     }
 
-    fn read_power_policies(&self, gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
-        self.partial("power_policies", || self.inner.read_power_policies(gpu))
+    fn read_power(&self, gpu: &GpuId) -> Partial<PowerReading> {
+        self.partial("power", || self.inner.read_power(gpu))
     }
 
     fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>> {
@@ -345,8 +345,8 @@ mod tests {
             fn read_curve(&self, gpu: &GpuId) -> Partial<Option<VfCurve>> {
                 Fake::default().read_curve(gpu)
             }
-            fn read_power_policies(&self, gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
-                Fake::default().read_power_policies(gpu)
+            fn read_power(&self, gpu: &GpuId) -> Partial<PowerReading> {
+                Fake::default().read_power(gpu)
             }
             fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>> {
                 Fake::default().detect_modifications(gpu)
@@ -381,7 +381,7 @@ mod tests {
         assert!(!guarded.sample(&gpu, 7).is_complete());
         assert!(!guarded.capabilities(&gpu).is_complete());
         assert!(!guarded.read_curve(&gpu).is_complete());
-        assert!(!guarded.read_power_policies(&gpu).is_complete());
+        assert!(!guarded.read_power(&gpu).is_complete());
         assert!(!guarded.detect_modifications(&gpu).is_complete());
     }
 

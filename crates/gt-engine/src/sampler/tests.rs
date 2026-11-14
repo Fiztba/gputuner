@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use super::*;
 use crate::testing::{Fake, FakeSystem};
 use gt_core::{BackendDescription, CapabilitySet, ExternalModification, GpuLimits, Partial};
-use gt_core::{PowerPolicyEntry, VfCurve};
+use gt_core::{PowerReading, VfCurve};
 
 /// Delegates to `Fake` but takes `delay` to produce each sample.
 struct Slow {
@@ -28,8 +28,8 @@ impl GpuBackend for Slow {
     fn read_curve(&self, gpu: &GpuId) -> Partial<Option<VfCurve>> {
         self.inner.read_curve(gpu)
     }
-    fn read_power_policies(&self, gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
-        self.inner.read_power_policies(gpu)
+    fn read_power(&self, gpu: &GpuId) -> Partial<PowerReading> {
+        self.inner.read_power(gpu)
     }
     fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>> {
         self.inner.detect_modifications(gpu)

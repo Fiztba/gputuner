@@ -6,14 +6,15 @@ use std::path::PathBuf;
 
 use gt_core::{
     is_profile_id, same_profile_name, validate_profile_name, BatteryAssistStats, CapabilityId,
-    CapabilityScope, CapabilityState, ControlId, GpuId, IncidentKind, Profile, ProfileState,
-    TempLimitError, TuningSource, TuningStatus, TuningValues, MAX_PROFILES,
+    CapabilityScope, CapabilityState, ControlId, GpuId, IncidentKind, PowerLimitSource,
+    PowerPolicyRole, PowerPolicyUnit, PowerReading, Profile, ProfileState, TempLimitError,
+    TuningSource, TuningStatus, TuningValues, MAX_PROFILES,
 };
 use gt_ipc::methods::{
     Apply, ApplyParams, ApplyResult, ApplyWhat, DeleteProfile, GetBaseline, GetControls,
-    GetHistory, GetReport, GetSettings, GetSystem, GetSystemHistory, GetTelemetry,
-    GetTuningState, Hello, Keep, KeepResult, ListProfiles, PutProfile, PutProfileParams, Revert,
-    SetAdapterRating, SetAdapterRatingParams, Subscribe, Unsubscribe,
+    GetHistory, GetPowerPolicies, GetReport, GetSettings, GetSystem, GetSystemHistory,
+    GetTelemetry, GetTuningState, Hello, Keep, KeepResult, ListProfiles, PutProfile,
+    PutProfileParams, Revert, SetAdapterRating, SetAdapterRatingParams, Subscribe, Unsubscribe,
 };
 use gt_ipc::{
     Access, ErrorCode, Event, Method, MethodSpec, ProfilesEvent, Request, Response,
@@ -164,6 +165,40 @@ fn check_profile_examples(
     assert!(all.iter().all(|profile| profile.id != asked));
 }
 
+/// The rules a power reading obeys whatever machine it comes from.
+fn check_power_reading(power: &PowerReading) {
+    // The limit in force and its source come together, and the source holds
+    // the value it is said to come from.
+    assert_eq!(power.limit_mw.is_some(), power.limit_source.is_some());
+    let total = power.policy_with_role(PowerPolicyRole::TotalBoardPower);
+    let from_source = match power.limit_source {
+        None | Some(PowerLimitSource::Management) => power.limit_mw,
+        Some(PowerLimitSource::PlatformController) => power.platform.and_then(|p| p.target_mw),
+        Some(PowerLimitSource::Policy) => total.and_then(|policy| policy.current_power_mw()),
+        Some(PowerLimitSource::Enforced) => power.enforced_limit_mw,
+    };
+    assert_eq!(from_source, power.limit_mw);
+    // Table order, and never the place the table does not have.
+    assert!(power.policies.windows(2).all(|pair| pair[0].index < pair[1].index));
+    assert!(power.policies.iter().all(|policy| policy.index < 255));
+    for policy in &power.policies {
+        if policy.placeholder || policy.unit == PowerPolicyUnit::Other {
+            assert_eq!(policy.role, PowerPolicyRole::Other, "policy {}", policy.index);
+        }
+    }
+    // A role is given to one policy at most.
+    let roles = [
+        PowerPolicyRole::TotalBoardPower,
+        PowerPolicyRole::BoardInputCurrent,
+        PowerPolicyRole::CoreRail,
+        PowerPolicyRole::MemoryRail,
+    ];
+    for role in roles {
+        let holders = power.policies.iter().filter(|policy| policy.role == role).count();
+        assert!(holders <= 1, "{role:?} is held by {holders} policies");
+    }
+}
+
 #[test]
 fn every_schema_file_round_trips_through_its_type() {
     let mut seen = BTreeSet::new();
@@ -186,6 +221,7 @@ fn every_schema_file_round_trips_through_its_type() {
     let stored_profile = check_method::<PutProfile>(&mut seen).profile;
     let deleted = check_method::<DeleteProfile>(&mut seen);
     let kept = check_method::<Keep>(&mut seen);
+    let power = check_method::<GetPowerPolicies>(&mut seen);
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     assert!(deleted.deleted);
@@ -213,6 +249,20 @@ fn every_schema_file_round_trips_through_its_type() {
     assert_eq!(settings.settings.adapter_rating_mw, None);
     assert!(settings.settings.validate().is_ok() && stored.settings.validate().is_ok());
     assert!(stored.settings.adapter_rating_mw.is_some());
+
+    // The power examples obey the rules of a power reading. The example of
+    // the method shows a laptop: no limit in the policy itself, and the
+    // platform controller's target in force.
+    check_power_reading(&power.power);
+    let total = power.power.policy_with_role(PowerPolicyRole::TotalBoardPower).expect("a role");
+    assert_eq!(total.current_raw, None);
+    assert_eq!(power.power.limit_source, Some(PowerLimitSource::PlatformController));
+    assert!(power.power.policies.iter().any(|policy| policy.placeholder));
+    assert_eq!(power.errors.len(), 1, "one piece of the example could not be read");
+    for gpu in &report.gpus {
+        check_power_reading(&gpu.power);
+    }
+    assert!(report.gpus.iter().any(|gpu| gpu.power.is_empty()));
 
     // The tuning examples obey the control model.
     for control in &controls.controls {
@@ -325,8 +375,9 @@ fn access_levels_follow_the_contract() {
         };
         assert_eq!(method.access(), expected, "{}", method.name());
     }
-    // Reading the controls, the tuning state and the profiles is open to
-    // every client.
+    // Reading the controls, the tuning state, the profiles and the power
+    // policies is open to every client.
+    assert_eq!(Method::GetPowerPolicies.access(), Access::Read);
     assert_eq!(Method::GetControls.access(), Access::Read);
     assert_eq!(Method::GetTuningState.access(), Access::Read);
     assert_eq!(Method::ListProfiles.access(), Access::Read);

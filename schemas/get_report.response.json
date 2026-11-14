@@ -140,6 +140,33 @@
               }
             ]
           },
+          "power": {
+            "policies": [
+              {
+                "index": 2,
+                "policy_type": 0,
+                "unit": "milliwatt",
+                "min_raw": 35000,
+                "default_raw": 115000,
+                "max_raw": 140000,
+                "current_raw": null,
+                "channel": 0,
+                "monitor_kind": 1,
+                "monitor_id": 245,
+                "role": "total_board_power",
+                "placeholder": false
+              }
+            ],
+            "platform": {
+              "envelope_mw": 190000,
+              "target_mw": 115000,
+              "target_low_mw": 115000,
+              "target_high_mw": 140000
+            },
+            "limit_mw": 115000,
+            "limit_source": "platform_controller",
+            "enforced_limit_mw": 115000
+          },
           "baseline_trusted": false,
           "modifications": [
             {
@@ -194,6 +221,13 @@
             "clock_offsets": [],
             "fans": [],
             "voltage_rails": []
+          },
+          "power": {
+            "policies": [],
+            "platform": null,
+            "limit_mw": null,
+            "limit_source": null,
+            "enforced_limit_mw": null
           },
           "baseline_trusted": null,
           "modifications": [],

@@ -14,6 +14,7 @@
 mod commands;
 mod monitor;
 mod pipe;
+mod policies;
 mod profile;
 mod render;
 mod service;
@@ -59,6 +60,9 @@ Commands:
                      Every profile command but the list needs the service. A name is matched
                      without regard to case among the profiles of the GPU's model; with
                      several GPUs, --gpu <id> where a name alone does not say which.
+  policies           what decides each GPU's power limit: the limit in force and where it
+                     was read, the limit the driver enforces, the platform power budget and
+                     the driver's power policies; --gpu <id> shows one GPU
 
 The Windows service (install, uninstall, start and stop need an administrator terminal):
   service status     the registration, the state, who serves the pipe, and whether the
@@ -73,7 +77,7 @@ The Windows service (install, uninstall, start and stop need an administrator te
 Options:
   --json     machine-readable output
   --direct   read the hardware in-process instead of asking the service
-  --gpu <id> the GPU a tune or profile command is about; 'gputuner tune' shows the ids
+  --gpu <id> the GPU a tune, profile or policies command is about; 'gputuner tune' shows the ids
   --help     show this text
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 administrator rights needed";
@@ -88,6 +92,7 @@ pub enum Command {
     Adapter(AdapterAction),
     Tune(tune::Tune),
     Profile(profile::ProfileCommand),
+    Policies(policies::Policies),
 }
 
 /// What `adapter` should do.
@@ -232,8 +237,9 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             return Err(usage("--temp-limit applies only to 'profile save'"))
         }
         ["tune", rest @ ..] => Command::Tune(tune::parse(rest, gpu)?),
+        ["policies", rest @ ..] => Command::Policies(policies::parse(rest, gpu)?),
         _ if gpu.is_some() => {
-            return Err(usage("--gpu applies only to the 'tune' and 'profile' commands"))
+            return Err(usage("--gpu applies only to the 'tune', 'profile' and 'policies' commands"))
         }
         ["service", rest @ ..] => {
             return parse_service(rest, json, direct).map(Invocation::Service)

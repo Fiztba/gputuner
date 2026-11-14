@@ -30,6 +30,9 @@ pub(super) enum FoundEngine {
 pub(super) struct Found {
     pub(super) engine: FoundEngine,
     pub(super) quality: Quality,
+    /// One line per GPU about its power, read once on the discovery's
+    /// thread (see `power`). Empty for an engine that is not taken into use.
+    pub(super) power: Vec<String>,
     /// What sorting out the journal of a previous run came to, as lines for
     /// the log. Empty for an engine that is not taken into use.
     pub(super) recovery: Vec<String>,

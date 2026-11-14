@@ -67,4 +67,5 @@ public static class Methods
     public const string ListProfiles = "list_profiles";
     public const string PutProfile = "put_profile";
     public const string DeleteProfile = "delete_profile";
+    public const string GetPowerPolicies = "get_power_policies";
 }

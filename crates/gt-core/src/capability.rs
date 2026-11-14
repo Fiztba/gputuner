@@ -56,6 +56,10 @@ pub enum CapabilityId {
     VfCurve,
     /// Detection of settings changed by other software.
     ExternalModifications,
+    /// The driver's power-policy table.
+    PowerPolicies,
+    /// Raising power and current ceilings beyond the factory values.
+    PowerCeilingOverride,
     /// Battery readings in every system sample (system-scoped).
     BatteryTelemetry,
     /// Adapter power budget (system-scoped).
@@ -66,7 +70,7 @@ impl CapabilityId {
     /// Every capability of either scope, in display order: the GPU-scoped
     /// ids first, then the system-scoped ones. Do not use this to build a
     /// GPU's capability list; use [`CapabilityId::GPU`] for that.
-    pub const ALL: [CapabilityId; 18] = [
+    pub const ALL: [CapabilityId; 20] = [
         CapabilityId::Identity,
         CapabilityId::PowerDraw,
         CapabilityId::PowerLimit,
@@ -83,12 +87,14 @@ impl CapabilityId {
         CapabilityId::PlatformPowerBudget,
         CapabilityId::VfCurve,
         CapabilityId::ExternalModifications,
+        CapabilityId::PowerPolicies,
+        CapabilityId::PowerCeilingOverride,
         CapabilityId::BatteryTelemetry,
         CapabilityId::AdapterBudget,
     ];
 
     /// Every GPU-scoped capability, in display order.
-    pub const GPU: [CapabilityId; 16] = [
+    pub const GPU: [CapabilityId; 18] = [
         CapabilityId::Identity,
         CapabilityId::PowerDraw,
         CapabilityId::PowerLimit,
@@ -105,6 +111,8 @@ impl CapabilityId {
         CapabilityId::PlatformPowerBudget,
         CapabilityId::VfCurve,
         CapabilityId::ExternalModifications,
+        CapabilityId::PowerPolicies,
+        CapabilityId::PowerCeilingOverride,
     ];
 
     /// Every system-scoped capability, in display order.
@@ -132,7 +140,9 @@ impl CapabilityId {
             | CapabilityId::LimiterReasons
             | CapabilityId::PlatformPowerBudget
             | CapabilityId::VfCurve
-            | CapabilityId::ExternalModifications => CapabilityScope::Gpu,
+            | CapabilityId::ExternalModifications
+            | CapabilityId::PowerPolicies
+            | CapabilityId::PowerCeilingOverride => CapabilityScope::Gpu,
         }
     }
 
@@ -173,6 +183,8 @@ impl CapabilityId {
             CapabilityId::PlatformPowerBudget => "platform_power_budget",
             CapabilityId::VfCurve => "vf_curve",
             CapabilityId::ExternalModifications => "external_modifications",
+            CapabilityId::PowerPolicies => "power_policies",
+            CapabilityId::PowerCeilingOverride => "power_ceiling_override",
             CapabilityId::BatteryTelemetry => "battery_telemetry",
             CapabilityId::AdapterBudget => "adapter_budget",
         }
@@ -414,8 +426,10 @@ mod tests {
             CapabilityId::system_scoped(),
             [CapabilityId::BatteryTelemetry, CapabilityId::AdapterBudget]
         );
-        assert_eq!(CapabilityId::ALL[16].as_str(), "battery_telemetry");
-        assert_eq!(CapabilityId::ALL[17].as_str(), "adapter_budget");
+        assert_eq!(CapabilityId::ALL[16].as_str(), "power_policies");
+        assert_eq!(CapabilityId::ALL[17].as_str(), "power_ceiling_override");
+        assert_eq!(CapabilityId::ALL[18].as_str(), "battery_telemetry");
+        assert_eq!(CapabilityId::ALL[19].as_str(), "adapter_budget");
         assert_eq!(serde_json::to_string(&CapabilityScope::System).unwrap(), r#""system""#);
         assert_eq!(serde_json::to_string(&CapabilityScope::Gpu).unwrap(), r#""gpu""#);
     }

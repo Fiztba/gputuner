@@ -108,6 +108,7 @@ public sealed partial class MainViewModel
         _client = null;
         PowerCard.SetClient(null);
         TuningCard.SetClient(null);
+        PowerLimitsCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
         IsConnected = false;
@@ -123,6 +124,7 @@ public sealed partial class MainViewModel
         _client = null;
         PowerCard.SetClient(null);
         TuningCard.SetClient(null);
+        PowerLimitsCard.SetClient(null);
         Status = reason;
         IsConnected = false;
         WaitingReason = reason;
@@ -166,6 +168,9 @@ public sealed partial class MainViewModel
             // The same holds for an apply, a put back or a request about a profile that goes
             // unanswered: the next session reads what is really applied and stored.
             TuningCard.SetClient(client, ex => lost.TrySetResult(ex));
+            // The power limits card reads the selected GPU now; its read, too, ends the
+            // session when it goes unanswered.
+            PowerLimitsCard.SetClient(client, ex => lost.TrySetResult(ex));
             ServiceVersion = data.Hello.Build is null
                 ? data.Hello.ServiceVersion
                 : $"{data.Hello.ServiceVersion} ({data.Hello.Build})";
@@ -205,6 +210,7 @@ public sealed partial class MainViewModel
             _client = null;
             PowerCard.SetClient(null);
             TuningCard.SetClient(null);
+            PowerLimitsCard.SetClient(null);
         }
     }
 

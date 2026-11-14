@@ -1,0 +1,163 @@
+<UserControl x:Class="GpuTuner.App.PowerLimitsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The Power limits card. Its DataContext is a PowerLimitsViewModel. It only shows what
+         the service read: nothing on it changes anything. -->
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+        <Style x:Key="Muted" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="Cell" TargetType="TextBlock">
+            <Setter Property="Margin" Value="0,0,16,3" />
+        </Style>
+        <Style x:Key="HeaderCell" TargetType="TextBlock" BasedOn="{StaticResource Cell}">
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+        </Style>
+    </UserControl.Resources>
+    <Border x:Name="PowerLimitsCard" Style="{StaticResource Card}">
+        <StackPanel>
+            <TextBlock Text="Power limits" Style="{StaticResource Heading}" />
+            <!-- The older service, no connection, a failed read, or a read under way -->
+            <TextBlock x:Name="StatusText" Text="{Binding StatusLine}" TextWrapping="Wrap" Margin="0,0,0,8"
+                       Visibility="{Binding HasStatusLine, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding StatusIsCaution}" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <!-- The reading. Dimmed while it may be out of date. -->
+            <StackPanel x:Name="ReadingPanel"
+                        Visibility="{Binding HasReading, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsOld}" Value="True">
+                                <Setter Property="Opacity" Value="0.6" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="Power limit in force" Style="{StaticResource Label}" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding LimitText}" FontWeight="SemiBold"
+                               TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding LimitSourceText}"
+                               Style="{StaticResource Muted}" Margin="0,0,0,6"
+                               Visibility="{Binding HasLimitSource, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Grid.Row="2" Text="Enforced by the driver now" Style="{StaticResource Label}" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding EnforcedText}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding EnforcedNoteText}"
+                               Style="{StaticResource Muted}" />
+                </Grid>
+                <!-- The platform power budget, on a laptop that shares one between CPU and GPU -->
+                <Grid Margin="0,10,0,0"
+                      Visibility="{Binding HasPlatform, Converter={StaticResource BoolToVisibility}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="Platform power budget" Style="{StaticResource Label}" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding EnvelopeText}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding EnvelopeNoteText}"
+                               Style="{StaticResource Muted}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="2" Text="GPU target" Style="{StaticResource Label}" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding TargetText}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="3" Text="Beside the target" Style="{StaticResource Label}" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding TargetBoundsText}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding TargetBoundsNoteText}"
+                               Style="{StaticResource Muted}" />
+                </Grid>
+                <TextBlock Text="{Binding PlatformNote}" Style="{StaticResource Muted}" Margin="0,10,0,0"
+                           Visibility="{Binding HasPlatformNote, Converter={StaticResource BoolToVisibility}}" />
+                <!-- The power policies: collapsed by default so that the card stays short -->
+                <TextBlock Text="{Binding PoliciesNote}" Style="{StaticResource Muted}" Margin="0,10,0,0"
+                           Visibility="{Binding HasPoliciesNote, Converter={StaticResource BoolToVisibility}}" />
+                <CheckBox x:Name="PoliciesToggle" Content="{Binding ShowPoliciesLabel}"
+                          IsChecked="{Binding ShowPolicies, Mode=TwoWay}" Margin="0,12,0,0"
+                          HorizontalAlignment="Left"
+                          AutomationProperties.Name="Show the power policies"
+                          Visibility="{Binding HasAnyPolicy, Converter={StaticResource BoolToVisibility}}" />
+                <StackPanel x:Name="PoliciesPanel" Margin="0,8,0,0" Grid.IsSharedSizeScope="True"
+                            Visibility="{Binding PoliciesExpanded, Converter={StaticResource BoolToVisibility}}">
+                    <Grid Visibility="{Binding HasPolicyRows, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="Index" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="Role" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="Minimum" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="Default" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="Maximum" />
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="InForce" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Index" Style="{StaticResource HeaderCell}" />
+                        <TextBlock Grid.Column="1" Text="Role" Style="{StaticResource HeaderCell}" />
+                        <TextBlock Grid.Column="2" Text="Minimum" Style="{StaticResource HeaderCell}" />
+                        <TextBlock Grid.Column="3" Text="Default" Style="{StaticResource HeaderCell}" />
+                        <TextBlock Grid.Column="4" Text="Maximum" Style="{StaticResource HeaderCell}" />
+                        <TextBlock Grid.Column="5" Text="In force" Style="{StaticResource HeaderCell}" />
+                    </Grid>
+                    <ItemsControl x:Name="PolicyList" ItemsSource="{Binding Policies}" IsTabStop="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="Index" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="Role" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="Minimum" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="Default" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="Maximum" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="InForce" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding Index}" Style="{StaticResource Cell}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Role}" Style="{StaticResource Cell}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Minimum}" Style="{StaticResource Cell}" />
+                                    <TextBlock Grid.Column="3" Text="{Binding Default}" Style="{StaticResource Cell}" />
+                                    <TextBlock Grid.Column="4" Text="{Binding Maximum}" Style="{StaticResource Cell}" />
+                                    <TextBlock Grid.Column="5" Text="{Binding InForce}" Style="{StaticResource Cell}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding PlaceholderLine}" Style="{StaticResource Muted}" Margin="0,4,0,0"
+                               Visibility="{Binding HasPlaceholderLine, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+                <!-- What could not be read, one line each -->
+                <StackPanel Margin="0,10,0,0"
+                            Visibility="{Binding HasErrors, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="What could not be read" Style="{StaticResource Label}" />
+                    <ItemsControl x:Name="ErrorList" ItemsSource="{Binding ErrorLines}" IsTabStop="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,0,0,2" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+            <Button x:Name="ReadAgainButton" Content="Read again" Click="OnReadAgain" IsDefault="False"
+                    IsEnabled="{Binding CanReadAgain}" HorizontalAlignment="Left" Margin="0,12,0,0"
+                    AutomationProperties.Name="Read the power limits again" />
+        </StackPanel>
+    </Border>
+</UserControl>

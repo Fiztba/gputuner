@@ -14,7 +14,7 @@ use crate::curve::VfCurve;
 use crate::error::GpuError;
 use crate::identity::{GpuId, GpuVendor};
 use crate::limits::GpuLimits;
-use crate::power_policy::PowerPolicyEntry;
+use crate::power_policy::PowerReading;
 use crate::telemetry::TelemetrySample;
 
 /// One piece of a call that could not be read, and why.
@@ -164,8 +164,11 @@ pub trait GpuBackend: Send + Sync {
     /// Reads the voltage/frequency curve; `None` when there is none to read.
     fn read_curve(&self, gpu: &GpuId) -> Partial<Option<VfCurve>>;
 
-    /// Reads the power policy table; empty when there is none to read.
-    fn read_power_policies(&self, gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>>;
+    /// Reads what decides the GPU's power limit: the driver's power policy
+    /// table, the platform controller's values where the machine has one,
+    /// the limit in force with its source, and the enforced limit. Whatever
+    /// could not be read stays empty and is explained in the errors.
+    fn read_power(&self, gpu: &GpuId) -> Partial<PowerReading>;
 
     /// Looks for signs that the machine is not at factory state.
     fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>>;
@@ -240,8 +243,8 @@ mod tests {
         fn read_curve(&self, _: &GpuId) -> Partial<Option<VfCurve>> {
             Partial::failed("curve", GpuError::not_supported("vf curve"))
         }
-        fn read_power_policies(&self, _: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
-            Partial::complete(Vec::new())
+        fn read_power(&self, _: &GpuId) -> Partial<PowerReading> {
+            Partial::complete(PowerReading::default())
         }
         fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {
             Partial::complete(Vec::new())
@@ -257,7 +260,8 @@ mod tests {
         assert_eq!(limits.value, GpuLimits::default());
         assert_eq!(limits.error_for("limits"), Some(&GpuError::DeviceNotFound));
         assert!(b.read_curve(&id).value.is_none());
-        assert!(b.read_power_policies(&id).is_complete());
+        assert!(b.read_power(&id).is_complete());
+        assert!(b.read_power(&id).value.is_empty());
         assert!(!b.sample(&id, 5).is_complete());
     }
 

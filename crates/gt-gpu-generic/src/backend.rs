@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use gt_core::{
     BackendDescription, CapabilityId, CapabilitySet, CapabilityState, DriverInfo,
     ExternalModification, GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, Partial, PciIds,
-    PowerPolicyEntry, TelemetrySample, VfCurve,
+    PowerReading, TelemetrySample, VfCurve,
 };
 
 use crate::dxgi::{enumerate_adapters, AdapterInfo};
@@ -15,6 +15,8 @@ use crate::GenericError;
 
 /// Reason given for everything Windows alone cannot provide.
 pub const NEEDS_VENDOR: &str = "needs a vendor backend";
+/// Reason given for the power-ceiling override on a GPU this backend serves.
+pub const NVIDIA_ONLY: &str = "exists for NVIDIA GPUs only";
 
 /// Read-only backend for a single DXGI adapter.
 pub struct GenericBackend {
@@ -112,6 +114,13 @@ impl GpuBackend for GenericBackend {
             Err(e) => CapabilityState::unavailable(format!("{e}; {NEEDS_VENDOR}")),
         };
         set.set(CapabilityId::TempCore, temp);
+        // On another vendor's GPU this is not a matter of a missing backend:
+        // the mechanism is NVIDIA's. An NVIDIA GPU that runs here because its
+        // own backend did not start needs that backend, like everything else.
+        if self.adapter.vendor() != gt_core::GpuVendor::Nvidia {
+            let only = CapabilityState::unavailable(NVIDIA_ONLY);
+            set.set(CapabilityId::PowerCeilingOverride, only);
+        }
         set.fill_missing(NEEDS_VENDOR);
         Partial::complete(set)
     }
@@ -164,8 +173,8 @@ impl GpuBackend for GenericBackend {
         Partial::complete(None)
     }
 
-    fn read_power_policies(&self, _gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
-        Partial::complete(Vec::new())
+    fn read_power(&self, _gpu: &GpuId) -> Partial<PowerReading> {
+        Partial::complete(PowerReading::default())
     }
 
     fn detect_modifications(&self, _gpu: &GpuId) -> Partial<Vec<ExternalModification>> {
@@ -225,6 +234,19 @@ mod tests {
     }
 
     #[test]
+    fn the_override_is_nvidias_on_another_vendors_gpu() {
+        let mut adapter = fake().adapter().clone();
+        adapter.vendor_id = 0x8086;
+        let b = GenericBackend::new(0, adapter);
+        let caps = b.capabilities(b.id()).value;
+        let state = caps.state(CapabilityId::PowerCeilingOverride).unwrap();
+        assert_eq!(state.reason(), Some(NVIDIA_ONLY));
+        // Everything else still waits for that vendor's backend.
+        let policies = caps.state(CapabilityId::PowerPolicies).unwrap();
+        assert_eq!(policies.reason(), Some(NEEDS_VENDOR));
+    }
+
+    #[test]
     fn foreign_gpu_id_is_rejected_and_static_reads_are_empty() {
         let b = fake();
         let other = GpuId::new("someone-else");
@@ -232,7 +254,7 @@ mod tests {
         assert_eq!(b.sample(&other, 7).error_for("sample"), Some(&GpuError::DeviceNotFound));
         assert_eq!(b.read_limits(b.id()).value, GpuLimits::default());
         assert!(b.read_curve(b.id()).value.is_none());
-        assert!(b.read_power_policies(b.id()).value.is_empty());
+        assert!(b.read_power(b.id()).value.is_empty());
         assert!(b.detect_modifications(b.id()).value.is_empty());
     }
 

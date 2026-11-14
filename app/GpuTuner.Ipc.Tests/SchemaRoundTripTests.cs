@@ -63,6 +63,8 @@ public sealed class SchemaRoundTripTests
         ["keep.request.json"] = typeof(Request<KeepParams>),
         ["keep.response.json"] = typeof(Response<KeepResult>),
         ["profiles.event.json"] = typeof(EventMessage<ProfilesEvent>),
+        ["get_power_policies.request.json"] = typeof(Request<GetPowerPoliciesParams>),
+        ["get_power_policies.response.json"] = typeof(Response<GetPowerPoliciesResult>),
     };
 
     internal static string SchemaDirectory()

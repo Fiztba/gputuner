@@ -117,6 +117,8 @@ public sealed partial class MainViewModel
         var models = new Dictionary<string, PciIds?>(StringComparer.Ordinal);
         foreach (var gpu in data.System.Gpus ?? []) models[gpu.Identity.Id] = gpu.Identity.Pci;
         TuningCard.ShowSession(data.Tuning, data.Profiles, models);
+        // The capability lists give the reasons the card shows for what a GPU does not have.
+        PowerLimitsCard.ShowSession(data.System.Gpus ?? []);
 
         var previous = SelectedGpu?.Id;
         Gpus.Clear();

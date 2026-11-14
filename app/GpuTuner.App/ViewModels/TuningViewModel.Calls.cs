@@ -145,7 +145,7 @@ public sealed partial class TuningViewModel
     /// connection itself still good. <see cref="ServiceClient"/> reports both that and a
     /// connection that ended with the same exception type.
     /// </summary>
-    private static bool IsUnreadableAnswer(ServiceDisconnectedException ex, ServiceClient client) =>
+    internal static bool IsUnreadableAnswer(ServiceDisconnectedException ex, ServiceClient client) =>
         ex.InnerException is JsonException or KeyNotFoundException
         || (ex.InnerException is null && client.IsConnected);
 

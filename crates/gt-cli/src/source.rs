@@ -155,6 +155,15 @@ pub enum CliError {
          service install' again from an administrator terminal"
     )]
     ProfilesServiceTooOld { method: String },
+    /// The service answered `unknown_method` to `get_power_policies`: it
+    /// was built before `gputuner policies` existed.
+    #[error(
+        "the GPUTuner service that answered is an older version than this program: it does not \
+         know '{method}' and cannot show the power policies. To replace it with this version, \
+         run 'gputuner service install' again from an administrator terminal. Until then they \
+         can be read without the service: gputuner --direct policies"
+    )]
+    PoliciesServiceTooOld { method: String },
     /// The service answered `service_not_elevated` to a profile change: it
     /// cannot write its data folder, where the profiles are kept.
     #[error(
@@ -399,6 +408,18 @@ impl Source for Direct {
                 let gpu = gpu_param()?;
                 let controls = engine.controls(&gpu).map_err(|e| CliError::Data(e.to_string()))?;
                 json!({ "gpu": gpu, "controls": controls })
+            }
+            // A fresh read of what decides the GPU's power limit. Only reads.
+            Method::GetPowerPolicies => {
+                let gpu = gpu_param()?;
+                let read = engine.power(&gpu).ok_or_else(|| {
+                    CliError::Data(format!("the engine knows no GPU with the id '{gpu}'"))
+                })?;
+                json!(gt_ipc::methods::GetPowerPoliciesResult {
+                    gpu,
+                    power: read.value,
+                    errors: read.errors,
+                })
             }
             // What the journal said when the engine started. A journal that
             // could not be read is an error here, never "nothing applied".

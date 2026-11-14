@@ -12,6 +12,7 @@
 //!   revert.
 //! - `profiles`: the four profile methods, and the log line of every profile
 //!   stored, deleted and kept.
+//! - `power`: `get_power_policies`, which reads the power policies afresh.
 //! - `history`: fitting history results into one frame, and turning what
 //!   the engine publishes into events.
 //!
@@ -43,6 +44,7 @@ mod accept;
 mod dispatch;
 mod history;
 mod pipe;
+mod power;
 mod profiles;
 mod security;
 mod session;
@@ -234,6 +236,8 @@ impl ServerError {
 
 #[cfg(test)]
 mod limit_tests;
+#[cfg(test)]
+mod power_tests;
 #[cfg(test)]
 mod profile_fault_tests;
 #[cfg(test)]

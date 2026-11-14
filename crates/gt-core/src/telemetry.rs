@@ -20,13 +20,14 @@ pub struct FanReading {
     pub duty_percent: Option<u32>,
 }
 
-/// The laptop platform's power budget for the GPU, where the firmware exposes it.
+/// The power budget of a laptop whose platform controller shares one budget
+/// between CPU and GPU, where that controller can be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PlatformPowerBudget {
-    /// The most the platform will ever grant the GPU, in milliwatts.
+    /// The budget for CPU and GPU together, in milliwatts.
     #[serde(default)]
     pub envelope_mw: Option<u32>,
-    /// What the platform is granting the GPU right now, in milliwatts.
+    /// What the controller grants the GPU right now, in milliwatts.
     #[serde(default)]
     pub target_mw: Option<u32>,
 }
@@ -102,7 +103,7 @@ pub struct TelemetrySample {
     /// Decoded limiter reasons, if the vendor reports them at all.
     #[serde(default)]
     pub limiter: Option<LimiterReasons>,
-    /// Laptop platform power budget, if the firmware exposes it.
+    /// The platform controller's power budget, on a laptop that has one.
     #[serde(default)]
     pub platform_power_budget: Option<PlatformPowerBudget>,
 }

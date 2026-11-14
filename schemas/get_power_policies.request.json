@@ -1,0 +1,7 @@
+{
+  "id": 30,
+  "method": "get_power_policies",
+  "params": {
+    "gpu": "pci-10de-2860-0100"
+  }
+}

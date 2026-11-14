@@ -3,34 +3,42 @@
 //! Every call made here is a get or query call, with one exception:
 //! [`GpuBackend::write_control`] sets the GPU temperature limit (see the
 //! `controls` submodule and [`crate::nvapi::tuning`]). Nothing else is written to
-//! the driver or the hardware, and nothing at all to the registry.
+//! the driver or the hardware, and nothing at all to the registry. The power
+//! side ([`power`], [`policies`]) only reads: the driver's power policies,
+//! and the platform power controller's packet through a client that is
+//! opened when the libraries are loaded and closed when they are dropped.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gt_core::backend::{BackendDescription, BackendHealth, GpuBackend, ItemError, Partial};
 use gt_core::baseline::{ExternalModification, ModificationKind};
-use gt_core::capability::{CapabilityId, CapabilitySet, CapabilityState};
+use gt_core::capability::{CapabilityId, CapabilitySet};
 use gt_core::control::{ControlReading, TuningValues};
 use gt_core::curve::VfCurve;
 use gt_core::error::GpuError;
 use gt_core::identity::{BusLocation, DriverInfo, GpuId, GpuIdentity, GpuVendor, PciIds};
-use gt_core::limiter::{LimiterReason, LimiterReasons};
-use gt_core::limits::{FanRange, GpuLimits, PowerLimits, ThermalLimits};
-use gt_core::power_policy::PowerPolicyEntry;
-use gt_core::telemetry::{FanReading, TelemetrySample};
+use gt_core::limits::GpuLimits;
+use gt_core::power_policy::PowerReading;
+use gt_core::telemetry::TelemetrySample;
 use gt_platform::adapter_registry::binary_values_with_prefix;
 use gt_platform::devices::{enumerate_display_adapters, DisplayAdapter};
 
+use crate::nvapi::platform::PlatformClient;
 use crate::nvapi::{format_driver_version, Nvapi, NvapiError, PhysicalGpu};
 use crate::nvml::{Device, Nvml, NvmlError};
 
+mod capabilities;
 mod controls;
+mod limiter;
+pub mod policies;
+pub mod power;
+mod readings;
+
+pub use limiter::decode_limiter_mask;
+pub use power::{PlatformUnavailable, OVERRIDE_NOT_BUILT};
 
 /// PCI vendor id of NVIDIA.
 const NVIDIA_VENDOR_ID: u16 = 0x10DE;
-/// Reason given for the platform power budget capability.
-pub const NEEDS_POWER_BUDGET_MODULE: &str =
-    "needs the laptop power-budget module (later milestone)";
 /// Reason given for fans when the driver exposes none.
 pub const FANS_BY_LAPTOP: &str = "fans are controlled by the laptop";
 /// Prefix of the registry values that mark a power-ceiling override.
@@ -63,6 +71,11 @@ impl From<NvapiError> for GpuError {
             NvapiError::NoPermission => GpuError::AccessDenied { what: "NVAPI query".into() },
             NvapiError::DeviceNotFound => GpuError::DeviceNotFound,
             NvapiError::MalformedData => GpuError::other("NVAPI returned malformed data"),
+            // An answer, not a failure: this driver has the buffer in another
+            // version, and will say so again every time it is asked.
+            NvapiError::VersionRefused(buffer) => GpuError::not_supported(format!(
+                "{buffer} (this driver refused the buffer version this build knows)"
+            )),
             e @ NvapiError::UnencodableTemperature(_) => {
                 GpuError::InvalidArgument { what: e.to_string() }
             }
@@ -71,60 +84,14 @@ impl From<NvapiError> for GpuError {
     }
 }
 
-/// Decodes the NVML clocks-event-reasons mask, using the bit meanings NVIDIA
-/// publishes in the NVML API reference. Bits without a published meaning are
-/// reported as [`LimiterReason::Other`]; the raw mask is always kept.
-///
-/// The values are the `nvmlClocksEventReason*` definitions in NVIDIA's
-/// published `nvml.h` (as shipped in NVIDIA's go-nvml repository), which
-/// includes the two newer reasons: `nvmlClocksEventReasonBoardLimit` = 0x200
-/// ("board limit policy is limiting clocks") and
-/// `nvmlClocksEventReasonReliability` = 0x400 ("reliability policy is
-/// limiting clocks"). 0x400 was also checked on an RTX 4090 Laptop GPU
-/// (driver 621.14): `nvidia-smi` reported `clocks_event_reasons.reliability`
-/// active, and nothing else, for an active mask of exactly 0x400.
-///
-/// Hardware slowdown (0x008) is an umbrella: `nvidia-smi` lists hardware
-/// thermal slowdown (0x040) and hardware power-brake slowdown (0x080) beneath
-/// it. When one of those names the cause, the umbrella adds nothing; on its
-/// own it has no more specific neutral meaning and is reported as `Other`.
-pub fn decode_limiter_mask(mask: u64) -> LimiterReasons {
-    const HW_SLOWDOWN: u64 = 0x008;
-    const HW_SLOWDOWN_CAUSES: u64 = 0x040 | 0x080;
-    const PUBLISHED: [(u64, LimiterReason); 10] = [
-        (0x001, LimiterReason::Idle),             // GPU idle
-        (0x002, LimiterReason::LockedClocks),     // applications clocks setting
-        (0x004, LimiterReason::Power),            // software power cap
-        (0x010, LimiterReason::Sync),             // sync boost
-        (0x020, LimiterReason::Thermal),          // software thermal slowdown
-        (0x040, LimiterReason::ThermalHardware),  // hardware thermal slowdown
-        (0x080, LimiterReason::PowerBrake),       // hardware power-brake slowdown
-        (0x100, LimiterReason::DisplayClock),     // display clock setting
-        (0x200, LimiterReason::BoardLimit),       // board limit policy
-        (0x400, LimiterReason::VoltageReliability), // reliability policy
-    ];
-    let mut reasons = Vec::new();
-    let mut known = HW_SLOWDOWN;
-    for (bit, reason) in PUBLISHED {
-        known |= bit;
-        if mask & bit != 0 {
-            reasons.push(reason);
-        }
-    }
-    if mask & HW_SLOWDOWN != 0 && mask & HW_SLOWDOWN_CAUSES == 0 {
-        reasons.push(LimiterReason::Other);
-    }
-    if mask & !known != 0 {
-        reasons.push(LimiterReason::Other);
-    }
-    if reasons.is_empty() {
-        reasons.push(LimiterReason::None);
-    }
-    LimiterReasons::new(reasons, mask)
-}
-
-/// The two vendor libraries, each loaded once and shared by every backend.
+/// The two vendor libraries, each loaded once and shared by every backend,
+/// and the platform controller's client that was opened through NVAPI.
 struct Libs {
+    /// The platform controller's client, or why there is none. It is opened
+    /// once, when the libraries are loaded, and only on a machine with
+    /// exactly one NVIDIA GPU. Dropping it closes it, once. It is the first
+    /// field, so it is closed before anything else here goes.
+    platform: Result<PlatformClient, PlatformUnavailable>,
     nvml: Result<Nvml, NvmlError>,
     nvapi: Result<Nvapi, NvapiError>,
 }
@@ -146,10 +113,20 @@ fn library_health(nvml: Option<&NvmlError>, nvapi: Option<&NvapiError>) -> Backe
     }
 }
 
-// SAFETY: `Libs` holds a module handle and resolved function pointers. Both
-// are process-wide and not tied to the loading thread, and NVML and NVAPI
-// accept calls from any thread. `Libs` is only reachable through a `Mutex`,
-// so calls are additionally serialised.
+// SAFETY: `Libs` holds a module handle (NVML), resolved function pointers
+// (NVAPI's query entry point, and the two the platform controller's client
+// keeps), and through that client one use of the library's
+// platform-controller mode, which the client's `Drop` gives back. The handle
+// and the pointers are process-wide and not tied to the loading thread, and
+// NVML and NVAPI accept calls from any thread. The client is likewise the
+// library's and not the opening thread's: on the development laptop (driver
+// 621.14) a client opened on one thread was read on a second and closed on
+// a third. That is how it is used: opened on the thread that loads the
+// libraries, read on whichever thread samples, closed on whichever thread
+// drops the last backend. `Libs` is only reachable through a `Mutex`, so
+// calls are additionally serialised, and the platform controller's calls
+// are serialised across every `Libs` of the process as well (see
+// `nvapi::platform`).
 unsafe impl Send for Libs {}
 
 /// Runs `f` on a handle, or reports why the handle could not be obtained.
@@ -198,8 +175,13 @@ impl NvidiaBackend {
     /// One backend per NVIDIA display adapter present. Empty when there is
     /// none. Missing vendor libraries do not fail this call: each read then
     /// reports the library as unavailable.
+    ///
+    /// On a machine with exactly one NVIDIA GPU this also opens the platform
+    /// power controller's client, which only reads; it is closed when the
+    /// last backend is dropped.
     pub fn open_all() -> Vec<Self> {
-        let libs = Arc::new(Mutex::new(Libs { nvml: Nvml::load(), nvapi: Nvapi::load() }));
+        let nvml = Nvml::load();
+        let nvapi = Nvapi::load();
         let mut adapters: Vec<Option<DisplayAdapter>> = enumerate_display_adapters()
             .unwrap_or_default()
             .into_iter()
@@ -208,13 +190,18 @@ impl NvidiaBackend {
             .collect();
         if adapters.is_empty() {
             // Windows listed nothing: fall back to what NVAPI enumerates.
-            let guard = libs.lock().unwrap_or_else(PoisonError::into_inner);
-            let count = match &guard.nvapi {
+            let count = match &nvapi {
                 Ok(api) => api.physical_gpus().map(|g| g.len()).unwrap_or(0),
                 Err(_) => 0,
             };
             adapters = vec![None; count];
         }
+        if adapters.is_empty() {
+            // No GPU to serve, so nothing is opened for one.
+            return Vec::new();
+        }
+        let platform = power::open_platform(&nvapi, adapters.len());
+        let libs = Arc::new(Mutex::new(Libs { platform, nvml, nvapi }));
         let backends = adapters.into_iter().enumerate();
         backends.map(|(i, a)| Self::new(Arc::clone(&libs), i as u32, a)).collect()
     }
@@ -346,95 +333,6 @@ fn plausible<T>(r: Result<Option<T>, GpuError>, what: &str) -> Result<T, GpuErro
     r?.ok_or_else(|| GpuError::other(format!("no plausible {what} value was returned")))
 }
 
-impl NvidiaBackend {
-    fn read_sample(&self, timestamp_ms: u64) -> Partial<TelemetrySample> {
-        use CapabilityId as C;
-        let libs = self.lock();
-        let dev = self.nvml_device(&libs);
-        let gpu = self.nvapi_gpu(&libs);
-        let mut s = TelemetrySample::empty(timestamp_ms);
-        let mut errors = Vec::new();
-        let e = &mut errors;
-
-        s.power_mw = keep(e, C::PowerDraw, via(&dev, |d| d.power_usage_mw()));
-        s.power_limit_mw = keep(e, C::PowerLimit, via(&dev, |d| d.power_limit_mw()));
-        s.temp_limit_mc = keep(e, C::ThermalLimit, via(&gpu, |g| g.thermal_policy_limit_mc()));
-        let core = via(&gpu, |g| g.core_temperature_mc()).or_else(|_| {
-            via(&dev, |d| d.temperature_c()).map(|c| c.min(1000) as i32 * 1000)
-        });
-        s.core_temp_mc = keep(e, C::TempCore, core);
-        let hotspot = plausible(via(&gpu, |g| g.hotspot_mc()), "hotspot temperature");
-        s.hotspot_temp_mc = keep(e, C::TempHotspot, hotspot);
-        if let Some(clocks) = keep(e, C::Clocks, via(&gpu, |g| g.clock_frequencies())) {
-            s.core_clock_khz = clocks.graphics_khz;
-            s.memory_clock_khz = clocks.memory_khz;
-        }
-        let voltage = plausible(via(&gpu, |g| g.core_voltage_uv()), "core voltage");
-        s.core_voltage_uv = keep(e, C::Voltage, voltage);
-        if let Some(u) = keep(e, C::Utilisation, via(&dev, |d| d.utilization())) {
-            s.gpu_util_percent = Some(u.gpu_percent);
-            s.memory_util_percent = Some(u.memory_percent);
-        }
-        if let Some(m) = keep(e, C::MemoryUse, via(&dev, |d| d.memory_info())) {
-            s.memory_used_bytes = Some(m.used_bytes);
-            s.memory_total_bytes = Some(m.total_bytes);
-        }
-        // Zero fans is a valid answer (the laptop drives them), not an error.
-        let count = keep(e, C::Fans, via(&dev, |d| d.fan_count())).unwrap_or(0);
-        for index in 0..count.min(16) {
-            let duty = keep(e, C::Fans, via(&dev, |d| d.fan_speed_percent(index)));
-            s.fans.push(FanReading { index, speed_rpm: None, duty_percent: duty });
-        }
-        let mask = keep(e, C::LimiterReasons, via(&dev, |d| d.clocks_event_reasons()));
-        s.limiter = mask.map(decode_limiter_mask);
-        Partial::with_errors(s, errors)
-    }
-
-    fn read_all_limits(&self) -> Partial<GpuLimits> {
-        use CapabilityId as C;
-        let libs = self.lock();
-        let dev = self.nvml_device(&libs);
-        let gpu = self.nvapi_gpu(&libs);
-        let mut errors = Vec::new();
-        let e = &mut errors;
-
-        let range = keep(e, C::PowerLimit, via(&dev, |d| d.power_limit_constraints_mw()));
-        let power = PowerLimits {
-            min_power_mw: range.map(|r| r.0),
-            default_power_mw: keep(e, C::PowerLimit, via(&dev, |d| d.power_limit_default_mw())),
-            max_power_mw: range.map(|r| r.1),
-            current_power_mw: keep(e, C::PowerLimit, via(&dev, |d| d.power_limit_mw())),
-        };
-        let info = keep(e, C::ThermalLimit, via(&gpu, |g| g.thermal_policy_info()));
-        let current = keep(e, C::ThermalLimit, via(&gpu, |g| g.thermal_policy_limit_mc()));
-        let thermal = ThermalLimits {
-            min_temp_mc: info.map(|i| i.min_mc),
-            default_temp_mc: info.map(|i| i.default_mc),
-            max_temp_mc: info.map(|i| i.max_mc),
-            current_temp_mc: current,
-        };
-        let mut limits = GpuLimits {
-            power: (power != PowerLimits::default()).then_some(power),
-            thermal: (thermal != ThermalLimits::default()).then_some(thermal),
-            ..GpuLimits::default()
-        };
-        // Only Ok(0) means "no fans". A failed count is recorded under Fans,
-        // so an empty list with a Fans error reads as unknown, not as none.
-        let fan_count: Option<u32> = keep(e, C::Fans, via(&dev, |d| d.fan_count()));
-        if let Some(fan_count) = fan_count.filter(|n| *n > 0) {
-            let range = keep(e, C::Fans, via(&dev, |d| d.fan_speed_range_percent()));
-            limits.fans.extend((0..fan_count.min(16)).map(|index| FanRange {
-                index,
-                min_percent: range.map(|r| r.0),
-                max_percent: range.map(|r| r.1),
-                min_rpm: None,
-                max_rpm: None,
-            }));
-        }
-        Partial::with_errors(limits, errors)
-    }
-}
-
 /// Describes `romOverride*` values as one modification. The evidence holds
 /// the value names and their count only, never the value data.
 pub fn rom_override_modification(names: &[String]) -> Option<ExternalModification> {
@@ -470,57 +368,6 @@ impl NvidiaBackend {
             }
             Err(e) => Partial::failed(item, GpuError::other(e.to_string())),
         }
-    }
-
-    fn read_capabilities(&self) -> CapabilitySet {
-        use CapabilityId as C;
-        let read_only_if = |ok: bool, reason: String| {
-            if ok {
-                CapabilityState::ReadOnly
-            } else {
-                CapabilityState::unavailable(reason)
-            }
-        };
-        let mut set = CapabilitySet::new();
-        let identity = self.identity().value;
-        let known = identity.name.is_some() || identity.vbios_version.is_some();
-        set.set(C::Identity, read_only_if(known, "neither NVAPI nor NVML answered".into()));
-
-        let sample = self.read_sample(0);
-        let limits = self.read_all_limits();
-        for id in [C::PowerDraw, C::TempCore, C::TempHotspot, C::Clocks, C::Voltage] {
-            let err = sample.error_for(id.as_str());
-            set.set(id, read_only_if(err.is_none(), err.map(ToString::to_string).unwrap_or_default()));
-        }
-        for id in [C::Utilisation, C::MemoryUse, C::LimiterReasons] {
-            let err = sample.error_for(id.as_str());
-            set.set(id, read_only_if(err.is_none(), err.map(ToString::to_string).unwrap_or_default()));
-        }
-        // A limit counts as readable only when the whole range could be read.
-        for id in [C::PowerLimit, C::ThermalLimit] {
-            let err = sample.error_for(id.as_str()).or(limits.error_for(id.as_str()));
-            set.set(id, read_only_if(err.is_none(), err.map(ToString::to_string).unwrap_or_default()));
-        }
-        let fans = match sample.error_for(C::Fans.as_str()) {
-            Some(e) => CapabilityState::unavailable(e.to_string()),
-            None if sample.value.fans.is_empty() => CapabilityState::unavailable(FANS_BY_LAPTOP),
-            None => CapabilityState::ReadOnly,
-        };
-        set.set(C::Fans, fans);
-        set.set(C::TempMemory, CapabilityState::unavailable("no memory temperature query is used"));
-        set.set(C::PlatformPowerBudget, CapabilityState::unavailable(NEEDS_POWER_BUDGET_MODULE));
-        let curve = match self.read_vf_curve() {
-            Ok(c) if c.is_empty() => {
-                CapabilityState::unavailable("the driver returned no usable curve points")
-            }
-            Ok(_) => CapabilityState::ReadOnly,
-            Err(e) => CapabilityState::unavailable(e.to_string()),
-        };
-        set.set(C::VfCurve, curve);
-        let mods = self.read_modifications();
-        let reason = mods.errors.first().map(|e| e.error.to_string()).unwrap_or_default();
-        set.set(C::ExternalModifications, read_only_if(mods.is_complete(), reason));
-        set
     }
 }
 
@@ -578,10 +425,15 @@ impl GpuBackend for NvidiaBackend {
         }
     }
 
-    fn read_power_policies(&self, gpu: &GpuId) -> Partial<Vec<PowerPolicyEntry>> {
-        let reason = self.check(gpu).err();
-        let reason = reason.unwrap_or_else(|| GpuError::not_supported(NEEDS_POWER_BUDGET_MODULE));
-        Partial::failed(CapabilityId::PlatformPowerBudget.as_str(), reason)
+    /// The driver's power policies with their roles and limits, the
+    /// platform controller's values, the power limit in force with its
+    /// source, and the enforced limit. Read-only; it reads megabytes, so it
+    /// is not for the sampling loop.
+    fn read_power(&self, gpu: &GpuId) -> Partial<PowerReading> {
+        match self.check(gpu) {
+            Ok(()) => self.read_power_reading(),
+            Err(e) => Partial::failed("power", e),
+        }
     }
 
     fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>> {

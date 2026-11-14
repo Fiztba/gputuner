@@ -1,11 +1,14 @@
-//! NVAPI access: identity queries here, sensor queries in [`sensors`], and
-//! the one call that writes in [`tuning`].
+//! NVAPI access: identity queries here, sensor queries in [`sensors`], the
+//! power policy queries in [`power`], the platform power controller's client
+//! in [`platform`], and the one call that writes in [`tuning`].
 //!
 //! `nvapi64.dll` is loaded at runtime from the System32 directory by full path;
 //! it is never linked. Functions are resolved through the exported
 //! `nvapi_QueryInterface` using ids from the project's verified table. Only
-//! get/query entries are resolved here and in [`sensors`]: nothing in them
-//! changes device or driver state. The single entry that does (the GPU
+//! get/query entries are resolved here, in [`sensors`] and in [`power`]:
+//! nothing in them changes device or driver state. [`platform`] opens and
+//! closes the library's platform-controller client and reads through it; it
+//! sets nothing either. The single entry that changes driver state (the GPU
 //! temperature limit) is resolved and called in [`tuning`] and nowhere else.
 //!
 //! The library is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: whatever it
@@ -64,6 +67,11 @@ pub enum NvapiError {
     /// NVAPI reported success but returned data that failed validation.
     #[error("NVAPI returned malformed data")]
     MalformedData,
+    /// The driver refused the version word of the named buffer: it does not
+    /// know that buffer in the version this build does. Asking again gives
+    /// the same answer until the driver changes.
+    #[error("this driver refused the version of the `{0}` buffer that this build knows")]
+    VersionRefused(&'static str),
     /// A temperature to write has no exact form in the driver's fixed-point
     /// format. Nothing was called.
     #[error("{0} milli-degrees C cannot be written exactly in the driver's fixed-point format")]
@@ -224,7 +232,8 @@ impl Nvapi {
     }
 
     /// Resolves a function id; null means the function is unavailable.
-    fn resolve(&self, id: u32, name: &'static str) -> NvapiResult<*mut c_void> {
+    /// `name` is only what the error calls the function.
+    pub(crate) fn resolve(&self, id: u32, name: &'static str) -> NvapiResult<*mut c_void> {
         // SAFETY: `query` is the library's query entry point; it only looks
         // the id up and returns a pointer or null.
         let p = unsafe { (self.query)(id) };
@@ -326,6 +335,14 @@ impl PhysicalGpu<'_> {
 /// Read-only sensor queries on a [`PhysicalGpu`].
 #[path = "nvapi_sensors.rs"]
 pub mod sensors;
+
+/// Read-only power policy queries on a [`PhysicalGpu`].
+#[path = "nvapi_power.rs"]
+pub mod power;
+
+/// The platform power controller's client: opening it and reading its packet.
+#[path = "nvapi_platform.rs"]
+pub mod platform;
 
 /// The one NVAPI call that writes: the GPU temperature limit.
 #[path = "nvapi_tuning.rs"]

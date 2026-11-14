@@ -773,8 +773,8 @@ milestone 4 question, listed with the other open ones.
 
 ## Milestones 4 and 6: power limits, the laptop power budget and the power-ceiling override
 
-Design proposed 2026-11-14 and gone through with the owner the same day. Nothing in this
-section is built. The owner's decisions are listed at its end.
+Design proposed 2026-11-14 and gone through with the owner the same day. Of its six slices
+the first is built; see "Slices". The owner's decisions are listed at its end.
 
 It covers three things that depend on each other: setting the GPU's power and current
 limits at run time, the laptop's platform power budget (milestone 4), and raising power and
@@ -834,17 +834,43 @@ quantity, a power in mW or a current in mA, and has a minimum, a default, a maxi
 limit in force. Three calls read it: policy info (2 727 984 bytes), monitor info
 (3 240 bytes: what each policy's channel measures) and policy control (2 393 824 bytes: the
 limits in force, for the policies named in a 256-bit mask). They are read at discovery,
-after an apply and by the watch. Whether a one-policy read is cheap enough for the
-one-second sample is measured first; until then the sample does not include it.
+on request, after an apply and by the watch. The one-second sample does not read them: it
+has cheaper sources for the limit in force (below).
 
 A policy gets a *role* (`total_board_power`, `board_input_current`, `core_rail`,
 `memory_rail`) from its unit and from what its channel measures, and only when exactly one
 real policy fits. Two candidates mean no role, and a policy without a role is never a
 control. A *placeholder* is a policy whose default equals its maximum at 2 000 000 or more
 (5 001 000 in the laptop's firmware): it means "no limit" and is never a control either.
+The table has 255 places, so index 255 is never a policy. A limit in force of 0xFFFFFFFF
+means that the driver holds no limit of its own for that policy: it is reported as none,
+never as a number.
 
-Where NVML reports no power limit, as on the laptop, the limit in force and its range are
-the `total_board_power` policy's, so the `power_limit` capability no longer depends on NVML.
+*The power limit in force* is the first of these that answers, and the answer names its
+source: NVML's power management limit; the platform controller's GPU target, on a machine
+that has that controller; the `total_board_power` policy's own limit, when it holds one;
+and last the limit NVML reports as enforced, which counts every limiter. The range is
+NVML's, and the `total_board_power` policy's where NVML reports none. So the `power_limit`
+capability no longer depends on NVML's management limit, which laptops do not have. The
+enforced limit is also reported by itself: it is what shows whether a raised limit has
+taken effect.
+
+On the development laptop (probe of 2026-11-14, driver 621.14, reads only) the driver
+accepts all three buffers as the spec describes them. It reports 13 policies:
+
+- Exactly one fits each of three roles: policy 2 is `total_board_power` (5, 150 and 175 W),
+  policy 9 is `board_input_current` (12.434 A) and policy 13 is `core_rail` (189 A).
+  Nothing fits `memory_rail`.
+- Seven are placeholders at 5 001 000. Three more are real limits without a role: 1 001 W on
+  another power channel, 76 W on an input channel, and a power limit on the core rail
+  (10 to 400 W, default 267 W).
+- Policy 2 holds no limit of its own. NVML reports no management limit either; the platform
+  controller's GPU target reads 175 W, and NVML reports 175 W as enforced. Every other
+  policy's limit equals its default.
+- Policy info took 1.2 ms to read, the limits 0.6 ms whether one policy was asked for or
+  all, and the platform controller's packet 0.03 ms.
+- The driver's "client power policies" (a limit in percent, which desktop cards offer)
+  answer with no entry, so that is not a lever here.
 
 **Controls.** They join the milestone 2 control model. Their values live in the driver or
 in the platform controller and are gone when Windows or the driver restarts.
@@ -890,11 +916,9 @@ packet take no GPU handle, so they are used only on a machine with exactly one N
 
 - *Reaching it.* The two calls answer only once the library's platform-controller client is
   open. It is opened with a function id (see "Opening the platform controller"); the old
-  app's way of getting there is not used. Until this is built, `platform_power_budget` stays
-  `unavailable` and says why.
-- *Read.* Envelope and target join the telemetry sample as `platform_power_budget`. The
-  type's present comments describe the envelope as the GPU's own maximum; they are corrected
-  when this is built.
+  app's way of getting there is not used. Where it cannot be opened, `platform_power_budget`
+  is `unavailable` and says why.
+- *Read.* Envelope and target are in every telemetry sample as `platform_power_budget`.
 - *No factory value.* What is read at the baseline is recorded as observed, never as
   factory: another program may have set it since Windows started. On the development laptop
   the envelope still read 305 W on 2026-11-14, days after the old app last set it and with
@@ -1167,7 +1191,8 @@ together.
 
 - *Capabilities:* `power_policies` (the table can be read) and `power_ceiling_override` are
   new; `power_limit` and `platform_power_budget` exist. Each carries its state and reason.
-- *IPC.* With `read`: `get_power_policies` (the table, with roles), `get_override` (the
+- *IPC.* With `read`: `get_power_policies` (the table with roles, the platform controller's
+  values, the power limit in force with its source, and the enforced limit), `get_override` (the
   state, the map's factory values and whether each is confirmed, what is in the key and
   whose it is, the soft limits, and the steps for a machine that does not come back) and
   `plan_override` (checks a request and returns what would be written and every warning;
@@ -1214,6 +1239,46 @@ together.
 The total draw limit belongs to the adapter budget and is built with it in milestone 4. Its
 setting, and the soft limit that uses it, come with slice 6.
 
+Slice 1 is built (2026-11-14), and it only reads: the three policy reads with roles and
+placeholders, the platform controller's client and its packet, NVML's enforced limit, the
+power limit in force with its source, `get_power_policies`, `gputuner policies`, a "Power
+limits" card in the window, the capabilities `power_policies` and `power_ceiling_override`
+(the second is `unavailable`: not built yet), and the power reading in the compatibility
+report. No call that sets anything was added. Read in-process on the development laptop the
+same day, from an ordinary terminal, it gives what the probe gave: 13 policies with the three
+roles, 175 W in force from the platform controller's GPU target, 175 W enforced, an envelope
+of 305 W. `power_limit`, `platform_power_budget` and `power_policies` are `read_only` there.
+The owner then upgraded the installed service, and the same reading came through it: as
+LocalSystem the service opens the platform controller, answers `get_power_policies`, and
+carries the envelope and the target in every sample. Not yet seen: the controller being
+opened when the service starts with Windows, before anyone has logged in; a machine without
+a platform controller; another machine's policies.
+
+As built, where the text above does not say:
+
+- A version word the driver refuses is "not supported", not a failure. The laptop's driver
+  answers -9 to a version word it does not know and leaves the buffer untouched. A driver
+  with other buffer versions therefore has no power policies, and nothing else is held back.
+- The platform controller is asked only when the backend serves exactly one NVIDIA GPU and
+  the vendor's library lists exactly one.
+- Its client is opened once per discovery and closed when that discovery's backend goes.
+  One call to it runs at a time in the process. A failed open is not tried again until the
+  next discovery, and it does not make the backend degraded.
+- The one-second sample reads the platform controller's packet. It asks for the enforced
+  limit only when neither the management limit nor the platform target answered.
+- The limits read (`get_system`, the baseline, the report) now reads the policy table too.
+- The service logs one line about each GPU's power when discovery finishes.
+- A policy's values are shown exactly, to the thousandth: a minimum of 1 mW is not zero.
+- The window does not poll this reading. It reads when a GPU is selected, when the
+  connection comes up, and on request.
+
+Left open by slice 1:
+
+- The window refuses a capability id it does not know, and with it the whole answer. A
+  window older than the service therefore stops working when the service gains a
+  capability. It has to show an unknown id by its name. Owed before any public release.
+- The window shows the kind of an error item where the command line shows its sentence.
+
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that
 writes a `romOverride` value, the proof included, or that raises any limit or ceiling, the
@@ -1222,8 +1287,10 @@ does not come back, and agrees first.
 
 **Not known until it is tried on hardware.**
 
-- Whether the driver accepts the three policy buffers as the spec describes them, what a
-  one-policy read costs, and whether the driver rounds limits.
+- Whether the driver rounds limits. (That it accepts the three policy buffers as the spec
+  describes them, and what a read costs, is known since 2026-11-14; see "Power policies".)
+- Whether other machines number and describe their policies in a way the roles fit. The
+  compatibility report carries the table so that this can be seen.
 - Whether every policy the driver reports appears unchanged in the firmware image. The
   reconciliation is strict. If real hardware has honest exceptions, the rule is changed
   here, with the evidence.
@@ -1245,8 +1312,8 @@ does not come back, and agrees first.
   driver does not load again, so a ceiling written before it stays `written`).
 - What the rest of the platform controller's packet means, the values at 0x30 and 0x34
   included; whether the envelope goes back to the platform's own value at a restart; and
-  whether opening the controller works for LocalSystem at start-up as it did from an
-  ordinary process.
+  whether opening the controller works when the service starts with Windows. (It works for
+  LocalSystem when the service is started in a running Windows: seen on 2026-11-14.)
 
 **The owner's decisions** (2026-11-14).
 
@@ -1325,8 +1392,8 @@ Open questions that block later milestones:
   manufacturer documentation, or a description of the interface written by the owner.
 - The laptop power-budget module and the power-ceiling override. Their design is in
   "Milestones 4 and 6" above (2026-11-14, from requirements; spec pages 9 to 18 were read
-  for behaviour and interface facts only). Nothing of it is built yet; it follows
-  milestone 2 slice 2 (owner, 2026-11-14).
+  for behaviour and interface facts only). Its first slice, which only reads, is built
+  (2026-11-14); the slices that write follow, each with its own live test.
 
 First run as LocalSystem (2026-11-11, installed from an administrator terminal on the
 laptop while a user was logged in). Checked afterwards from an unelevated terminal:

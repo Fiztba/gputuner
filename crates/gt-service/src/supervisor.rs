@@ -37,10 +37,12 @@ use crate::stop::Stop;
 use crate::watchdog::STALL_FLOOR;
 
 mod at_start;
+mod power;
 mod quality;
 
 pub use at_start::recover_tuning;
 use at_start::{start_up_apply, Found, FoundEngine};
+use power::power_lines;
 pub use quality::{is_better, quality_of, Quality};
 
 /// How long one hardware discovery may take.
@@ -127,14 +129,19 @@ struct Notes {
     logged: Vec<String>,
     /// The last "nothing better was found" line, logged once per wording.
     unchanged: Option<String>,
+    /// The lines about each GPU's power of the engine in use, read once
+    /// when its discovery finished (see `power`).
+    power: Vec<String>,
 }
 
 /// The lines the log gets about an engine: what discovery found, where each
-/// baseline stands, what went wrong with the stores and the settings, and
+/// baseline stands, then `power` (one line per GPU about its power, read at
+/// discovery), what went wrong with the stores and the settings, and
 /// whether discovery will be repeated.
-fn discovery_report(engine: &Engine) -> Vec<String> {
+fn discovery_report(engine: &Engine, power: &[String]) -> Vec<String> {
     let mut lines: Vec<String> =
         engine.discovery_lines().into_iter().map(|line| format!("discovery: {line}")).collect();
+    lines.extend(power.iter().map(|line| format!("discovery: {line}")));
     lines.extend(engine.settings_failures().iter().map(|f| format!("machine settings: {f}")));
     if let Some(reason) = engine.degraded() {
         lines.push(format!("discovery will be repeated: {reason}"));
@@ -145,7 +152,7 @@ fn discovery_report(engine: &Engine) -> Vec<String> {
 impl Notes {
     /// Logs every line about `engine` that was not logged the last time.
     fn log_changes(&mut self, engine: &Engine) {
-        let lines = discovery_report(engine);
+        let lines = discovery_report(engine, &self.power);
         for line in lines.iter().filter(|line| !self.logged.contains(line)) {
             log::line(line);
         }
@@ -230,6 +237,10 @@ impl Supervisor {
                     // Only an engine that is taken into use is worked with:
                     // the first, or one that is better than the one in use.
                     let wanted = current.is_none_or(|current| is_better(&current, &quality));
+                    // Once per discovery, here so that the discovery limit
+                    // covers it, and before anything is put back or applied:
+                    // what discovery found.
+                    let power = if wanted { power_lines(&engine) } else { Vec::new() };
                     // Here rather than after the engine is in use: on the
                     // first engine no client can apply anything before the
                     // old journal is sorted out, and a driver call that
@@ -247,7 +258,7 @@ impl Supervisor {
                     } else {
                         (FoundEngine::Fresh(engine), Vec::new())
                     };
-                    Found { engine, quality, recovery, start_up }
+                    Found { engine, quality, power, recovery, start_up }
                 });
                 if let Err(mpsc::SendError(Ok(unwanted))) = sender.send(found) {
                     // Nobody waits for this engine any more.
@@ -288,7 +299,7 @@ impl Supervisor {
             if waited >= self.timing.discovery_limit {
                 let doing = match phase.load(Ordering::SeqCst) {
                     0 => "finding the GPUs and building their baselines",
-                    1 => "reading the capabilities of the GPUs it found",
+                    1 => "reading the capabilities and the power of the GPUs it found",
                     2 => "sorting out what a previous run left applied",
                     _ => "applying the profile that is marked to be applied at start",
                 };
@@ -320,7 +331,7 @@ impl Supervisor {
     /// Takes the engine of a finished discovery into use, or drops it when
     /// it is no better than the one in use.
     fn adopt(&self, found: Found, notes: &mut Notes) {
-        let Found { engine, quality, recovery, start_up } = found;
+        let Found { engine, quality, power, recovery, start_up } = found;
         let engine = match (notes.current, engine) {
             (None, found) => {
                 let engine = match found {
@@ -333,6 +344,7 @@ impl Supervisor {
                     FoundEngine::Fresh(engine) => self.slot.install(engine).0,
                 };
                 log::line(&format!("hardware discovery finished: {}", quality.summary()));
+                notes.power = power;
                 notes.log_changes(&engine);
                 // What the journal of a previous run came to, and then every
                 // decision of the start-up apply.
@@ -361,6 +373,7 @@ impl Supervisor {
             ));
             notes.logged.clear();
             notes.unchanged = None;
+            notes.power = power;
             notes.log_changes(&engine);
             // What the journal of a previous run came to on this engine: an
             // entry the engine before it could not look at is settled now.

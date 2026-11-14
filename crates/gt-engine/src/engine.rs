@@ -37,6 +37,7 @@ use crate::settings_store::{SettingsStoreError, Trust};
 use crate::tuning::Tuning;
 
 mod health;
+mod power;
 mod profiles;
 mod report;
 mod settings;

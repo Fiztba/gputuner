@@ -123,6 +123,65 @@ fn report_describes_a_clean_gpu() {
     assert!(g.errors.is_empty() && !report.any_modified());
 }
 
+/// A power reading as a laptop gives it: one policy with a role and no
+/// limit of its own, and the platform controller's target in force.
+fn laptop_power() -> gt_core::PowerReading {
+    use gt_core::{PlatformPowerReading, PowerLimitSource, PowerPolicyEntry, PowerPolicyRole};
+    gt_core::PowerReading {
+        policies: vec![PowerPolicyEntry {
+            index: 2,
+            policy_type: 0,
+            unit: gt_core::PowerPolicyUnit::Milliwatt,
+            min_raw: Some(5_000),
+            default_raw: Some(150_000),
+            max_raw: Some(175_000),
+            current_raw: None,
+            channel: Some(0),
+            monitor_kind: Some(1),
+            monitor_id: Some(0xF5),
+            role: PowerPolicyRole::TotalBoardPower,
+            placeholder: false,
+        }],
+        platform: Some(PlatformPowerReading {
+            envelope_mw: Some(230_000),
+            target_mw: Some(175_000),
+            target_low_mw: Some(150_000),
+            target_high_mw: Some(175_000),
+        }),
+        limit_mw: Some(175_000),
+        limit_source: Some(PowerLimitSource::PlatformController),
+        enforced_limit_mw: Some(175_000),
+    }
+}
+
+#[test]
+fn the_power_reading_is_the_backends_and_is_read_when_asked() {
+    let mut partial = gt_core::Partial::complete(laptop_power());
+    partial.push_error("monitor_info", GpuError::other("could not be read"));
+    let reading = Fake { name: "fake", power: Some(partial.clone()), ..Fake::default() };
+    let plain = Fake { name: "fake", ..Fake::default() };
+    let broken = Fake { name: "broken", panics: true, ..Fake::default() };
+    let engine = engine(vec![gpu("g0", reading), gpu("g1", plain), gpu("g2", broken)], false);
+
+    assert_eq!(engine.power(&GpuId::new("g0")), Some(partial));
+    // A backend with nothing to report gives an empty reading and no error.
+    let nothing = engine.power(&GpuId::new("g1")).unwrap();
+    assert!(nothing.value.is_empty() && nothing.is_complete());
+    // A backend that panics is an error, never a crash.
+    let failed = engine.power(&GpuId::new("g2")).unwrap();
+    assert!(failed.value.is_empty());
+    assert!(failed.error_for("power").is_some_and(|e| e.to_string().contains("panicked")));
+    assert_eq!(engine.power(&GpuId::new("nobody")), None);
+
+    // The report carries the same reading, and its errors with the others.
+    let report = engine.report("0.1.0");
+    assert_eq!(report.gpus[0].power, laptop_power());
+    assert!(report.gpus[0].errors.iter().any(|e| e.item == "monitor_info"));
+    assert!(report.gpus[1].power.is_empty());
+    let text = serde_json::to_string(&report).unwrap();
+    assert_eq!(serde_json::from_str::<gt_core::CompatibilityReport>(&text).unwrap(), report);
+}
+
 #[test]
 fn report_flags_modifications_and_survives_a_panicking_backend() {
     let modified = Fake { name: "fake", modifications: vec![modification()], ..Fake::default() };

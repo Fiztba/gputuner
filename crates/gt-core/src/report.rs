@@ -12,6 +12,7 @@ use crate::baseline::{Baseline, ExternalModification};
 use crate::capability::CapabilitySet;
 use crate::identity::{CpuInfo, GpuIdentity, MachineInfo};
 use crate::limits::GpuLimits;
+use crate::power_policy::PowerReading;
 
 /// Version of the report JSON layout. Raised on any breaking change.
 pub const REPORT_FORMAT_VERSION: u32 = 1;
@@ -27,6 +28,11 @@ pub struct GpuReport {
     pub capabilities: CapabilitySet,
     /// Limits and ranges the hardware reported.
     pub limits: GpuLimits,
+    /// What decides the GPU's power limit: the driver's power policies, the
+    /// platform controller's values and the limit in force. Empty in reports
+    /// written before it existed.
+    #[serde(default)]
+    pub power: PowerReading,
     /// Whether the recorded baseline is trusted; `None` when none is recorded.
     pub baseline_trusted: Option<bool>,
     /// Findings showing the machine is not at factory state.
@@ -43,6 +49,7 @@ impl GpuReport {
             backend: None,
             capabilities: CapabilitySet::new(),
             limits: GpuLimits::default(),
+            power: PowerReading::default(),
             baseline_trusted: None,
             modifications: Vec::new(),
             errors: Vec::new(),

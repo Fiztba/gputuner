@@ -15,11 +15,16 @@ public sealed record ItemError(string Item, GpuErrorInfo Error);
 public sealed record BackendDescription(
     string Name, GpuVendor Vendor, string? LibraryVersion, GpuErrorInfo? Unavailable);
 
+/// <summary>
+/// One GPU in the compatibility report. <see cref="Power"/> is what decides its power limit,
+/// the same reading <c>get_power_policies</c> gives; null from a service older than this client.
+/// </summary>
 public sealed record GpuReport(
     GpuIdentity Identity,
     string? Backend,
     IReadOnlyList<Capability> Capabilities,
     GpuLimits Limits,
+    PowerReading? Power,
     bool? BaselineTrusted,
     IReadOnlyList<ExternalModification> Modifications,
     IReadOnlyList<ItemError> Errors);
