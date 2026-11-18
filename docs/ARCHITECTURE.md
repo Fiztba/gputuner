@@ -905,7 +905,7 @@ in the platform controller and are gone when Windows or the driver restarts.
 | `core_rail_current_limit` | mA | Its policy | Factory: 189 A, default and maximum alike |
 | `input_current_limit` | mA | Its policy | Factory: 12.434 A, default and maximum alike |
 | `memory_rail_current_limit` | mA | Its policy | To be read |
-| `platform_envelope` | mW | The platform controller | 305 W on 2026-11-14, left by the old app's last start; the platform's own value has not been seen |
+| `platform_envelope` | mW | The platform controller | 350 W is the platform's own value, read on 2026-11-18 after a restart of Windows; 305 W before that, left by an earlier write |
 
 - *Range.* From the reported minimum up to the **factory maximum** with `tune`, and up to
   the ceiling in force with `override`. The factory maximum comes from the map when there
@@ -1062,9 +1062,9 @@ digits count in tens or in sixteens has not been seen (the old app left seven va
 to 06), and up to 09 the two agree.
 
 The five version bytes are the firmware version as it is written, pair by pair
-("95.03.40.00.12" is `95 03 40 00 12`). That order is the spec's claim (page 17): the
-values the old app left on the development laptop all held zeros there, so a value that
-names a version has not been seen to work. The proof is what confirms it.
+("95.03.40.00.12" is `95 03 40 00 12`). That order was the spec's claim (page 17), and
+the values the old app left on the development laptop all held zeros there. The proof of
+2026-11-18 confirmed it: the driver took a value that names the version in that order.
 
 These are new kinds of write, and the only ones this section adds:
 
@@ -1212,8 +1212,12 @@ ceiling is in force as soon as the driver has loaded. The service then holds the
 the factory maximum through the `total_board_power` policy from its start, unless a kept
 profile asks for more. The time before the service starts is not covered by that: the boot
 guard, the record of an unclean shutdown, the removal in Safe Mode and the offline removal
-are what cover it. The wording is settled when the proof has shown what the controller
-does; where it does not follow, the first rule stays.
+are what cover it. Where the controller does not follow, the first rule stays.
+
+The proof of 2026-11-18 showed that the development laptop's controller follows: with the
+maximum at 174 W and nothing applied, its GPU target read 174 W after the restart and the
+driver enforced 174 W, while the policy held no limit of its own. So on this laptop a
+raised ceiling is in force from the driver's load, and the service holds it down.
 
 *The limit.* Raising a limit above the factory maximum is then an ordinary `apply` of
 `power_limit` or of a current limit, one that needs the `override` level. Everything
@@ -1657,6 +1661,58 @@ As built, where the text above does not say:
 
 Open: removing in the state `removed_externally` closes the journal and deletes nothing,
 so a value of the app's that somebody else left in place becomes a foreign one.
+
+The second step of part (b) is built in two halves. The first is built (2026-11-18): what
+the service does in the runs of Windows after a write, as "At start" and "In force" say,
+without the Safe Mode row. At start and on the watch's tick a `written` journal is judged;
+the first run under the values is recorded as in progress; two minutes into it the
+driver's policies are compared with the journal's snapshot; the proof's verdict is kept
+for the GPU model, firmware version and driver branch, and a failed proof blocks every
+plan there (`proof_failed`). Ceilings stay blocked: the machine switch, `keep_override`,
+the hold at the factory maximum, the replacement of a passed proof by a ceiling and the
+`override` event are the second half.
+
+**The proof (2026-11-18).** The owner agreed to it, wrote the proof value from an
+administrator terminal and restarted Windows. Read from an ordinary terminal afterwards:
+
+- *It passed.* Three minutes after the write's restart the status was `on_trial`. The
+  driver reported the board power maximum at 174 W, as written, and every other minimum,
+  default and maximum of the 13 policies as before. The proof is recorded as passed for
+  this GPU model, firmware version and driver.
+- *What that confirms:* the registry write and its key, the name `romOverride00`, the
+  five version bytes in the order they are written, the offset arithmetic for the very
+  field a ceiling uses, and that the driver applies a value that names a version.
+- *The platform controller follows the maximum.* Its GPU target read 174 W and the driver
+  enforced 174 W, with nothing applied and the policy holding no limit of its own.
+- *The controller's own values were seen for the first time,* in a run of Windows in
+  which nothing had written them: an envelope of 350 W, and 150 W in both values beside
+  the target. The 305 W and the 150 and 175 W read before were what earlier writes had
+  left in a run that had lasted since. So the two values beside the target do not bound
+  it: the target stood at 174 W above both.
+- *The removal.* `override remove` and a second restart brought the machine back: the key
+  empty, the status `none`, the maximum, the controller's target and the enforced limit at
+  175 W. The proof's record and its check stayed, and a ceiling's plan is now held back by
+  one thing only, the machine switch.
+
+As built, where the text above does not say:
+
+- `on_trial` is not stored: the journal stays `written` and holds a check that passed.
+- After a deletion in a run in which the driver may have loaded the values, the state is
+  `removal_pending` for the rest of that run; the closure (`ineffective`, `unexpected`,
+  `removed_at_start`, `identity_changed`) shows from the next run until the next apply.
+- A deletion that cannot be made yet (the GPU is missing, the key cannot be read) is
+  recorded as owed and made at a later start. The journal records it before the key is
+  touched.
+- A run of Windows that cannot be told from the last has the values deleted at start: the
+  first run could not be watched.
+- A check that cannot read the policies is no verdict and is tried again.
+- A missing or degraded GPU has the values deleted only before a check has passed.
+
+Left open: a shutdown of Windows within the two minutes is not settled as an orderly
+stop, so the next start deletes the values as `removed_at_start`; "its device reports a
+problem" is not looked at; a proof store that cannot be read counts as no record; with
+the proof in force the power limit's range still ends at the map's factory maximum,
+1 W above what the driver now takes.
 
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that
