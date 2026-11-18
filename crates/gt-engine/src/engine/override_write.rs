@@ -68,28 +68,35 @@ impl Engine {
     ///    ([`OverrideError::StateUnknown`]): without a journal that can be
     ///    read, the plan could not tell the app's own values from anybody
     ///    else's.
-    /// 2. The plan, fresh ([`Engine::plan_override`]'s rules). Anything in
-    ///    the way refuses the apply ([`OverrideError::Blocked`]): the error
-    ///    names every blocker, and its kind is that of the first. In this
-    ///    build every ceiling stays blocked; only the proof can pass.
+    /// 2. The plan, fresh ([`Engine::plan_override`]'s rules): a request
+    ///    that cannot be worked out is refused here.
     /// 3. The status must be `none` or one of a closed journal
     ///    (`ineffective`, `unexpected`, `removed_at_start`,
-    ///    `identity_changed`); a proof that failed on this GPU has already
-    ///    refused it in the plan (`proof_failed`). While `written` or
-    ///    `on_trial` it is [`OverrideError::AlreadyWritten`] ("remove it
-    ///    first"), while `removal_pending` [`OverrideError::RestartNeeded`].
-    /// 4. An engine without a data folder it may write (direct mode)
+    ///    `identity_changed`), whatever the plan found. While the proof or
+    ///    any override is `written`, `on_trial` or `kept` it is
+    ///    [`OverrideError::AlreadyWritten`] ("remove it first"), while
+    ///    `removal_pending` [`OverrideError::RestartNeeded`]. So a ceiling
+    ///    takes the proof's place only after the proof was removed and
+    ///    Windows restarted.
+    /// 4. Anything in the plan's way refuses the apply
+    ///    ([`OverrideError::Blocked`]): the error names every blocker, and
+    ///    its kind is that of the first. A ceiling needs a proof that passed
+    ///    on this GPU model, firmware version and driver (`proof_needed`)
+    ///    and "allow unvalidated overrides" switched on
+    ///    (`unvalidated_not_allowed`), both read now; a proof that failed
+    ///    refuses every request (`proof_failed`).
+    /// 5. An engine without a data folder it may write (direct mode)
     ///    refuses: it could keep no journal ([`OverrideError::NoJournal`]).
-    /// 5. The power policies are read for the journal's snapshot; without
+    /// 6. The power policies are read for the journal's snapshot; without
     ///    them nothing is written ([`OverrideError::NoSnapshot`]).
-    /// 6. Journal first: the GPU's identity, whether it is the proof, the
+    /// 7. Journal first: the GPU's identity, whether it is the proof, the
     ///    request, the exact names and bytes about to be written, what was
     ///    in the key, the factory value of every field touched, the
     ///    snapshot of every power policy and of the platform controller, the
     ///    run of Windows, the time and `who`, with the status `written`. It
     ///    is written and flushed; if that fails nothing is written
     ///    ([`OverrideError::NotSaved`]).
-    /// 7. The backend writes the values, and the key is read back: it must
+    /// 8. The backend writes the values, and the key is read back: it must
     ///    hold exactly the values planned, byte for byte, and no other. If
     ///    the write fails or the read-back differs, the names that were to
     ///    be written are deleted, the key is read again, and the error
@@ -98,7 +105,7 @@ impl Engine {
     ///    with what happened, unless a value it names is still in the key
     ///    byte for byte: it then stays open, so that the value is the app's
     ///    own and can be removed.
-    /// 8. The answer is the state, as [`Engine::override_state`] gives it.
+    /// 9. The answer is the state, as [`Engine::override_state`] gives it.
     pub fn apply_override(
         &self,
         gpu: &GpuId,
@@ -129,11 +136,11 @@ impl Engine {
             |map: &_, changes: &[(u32, u32)]| backend.encode_override_values(gpu, map, changes);
         let (plan, encoded) =
             plan::plan_encoded(&view.state, request, gates, encode).map_err(from_plan)?;
-        if let Some(blocked) = OverrideError::blocked(&plan.blockers) {
-            return Err(blocked);
-        }
+        // Only from `none` or a closed journal, before anything the plan
+        // finds: a ceiling in place of the proof needs the proof removed and
+        // Windows restarted, whatever else stands in the way.
         match view.state.status {
-            OverrideStatus::Written | OverrideStatus::OnTrial => {
+            OverrideStatus::Written | OverrideStatus::OnTrial | OverrideStatus::Kept => {
                 return Err(OverrideError::AlreadyWritten)
             }
             OverrideStatus::RemovalPending => return Err(OverrideError::RestartNeeded),
@@ -144,6 +151,9 @@ impl Engine {
             | OverrideStatus::IdentityChanged
             | OverrideStatus::RemovedExternally
             | OverrideStatus::Unknown => {}
+        }
+        if let Some(blocked) = OverrideError::blocked(&plan.blockers) {
+            return Err(blocked);
         }
         let (dir, trust) = self.override_home()?;
         let (Some(map), false) = (view.state.map.as_ref(), encoded.is_empty()) else {
@@ -183,6 +193,7 @@ impl Engine {
             check: None,
             owed: None,
             deleted_after_load: None,
+            kept: None,
         };
         journal::save(dir, trust, &entry).map_err(|error| {
             OverrideError::NotSaved(format!(

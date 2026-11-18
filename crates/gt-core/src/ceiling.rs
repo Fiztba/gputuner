@@ -229,6 +229,8 @@ pub enum OverrideStatus {
     /// load found exactly the change that was planned and no other. For the
     /// proof this is a proof that passed.
     OnTrial,
+    /// On trial, and the user has said to keep it.
+    Kept,
     /// The driver loaded and the touched maximum did not move: the override
     /// does not work on this machine. This app deleted its values.
     Ineffective,

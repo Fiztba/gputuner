@@ -2,9 +2,12 @@
 //! registry: **they write the GPU's driver key**, through the engine in use
 //! and nowhere else ([`gt_engine::Engine::apply_override`],
 //! [`gt_engine::Engine::remove_override`]), which keeps the override
-//! journal first and reads the key back. Both need `override`, and both
-//! pass through the gate for changes ([`crate::slot::EngineSlot::tune`]):
-//! once the service has begun to stop, they change nothing.
+//! journal first and reads the key back; and `keep_override`, which keeps
+//! an override on trial and writes the override journal only
+//! ([`gt_engine::Engine::keep_override`]). All three need `override`, and
+//! all three pass through the gate for changes
+//! ([`crate::slot::EngineSlot::tune`]): once the service has begun to stop,
+//! they change nothing.
 //!
 //! The service adds no rule of its own. It hands the request to the engine
 //! with the client's account, turns the engine's answer into the wire's
@@ -49,6 +52,8 @@ pub const OVERRIDE_TEXT_CHARS: usize = 2_000;
 /// - A removal that is still pending is `restart_needed`.
 /// - A write or a deletion that failed or did not read back is
 ///   `readback_mismatch`.
+/// - An override that cannot be kept (it is not on trial, or it is the
+///   proof) is `not_available`, with the sentence that says why.
 /// - Everything else that keeps the engine from writing (an override that
 ///   is already written, a state that is not known, no data folder, a
 ///   journal that cannot be saved, no snapshot, a key that cannot be read)
@@ -76,7 +81,8 @@ pub fn override_failure(error: &OverrideError) -> Failure {
         | OverrideError::NoJournal(_)
         | OverrideError::NotSaved(_)
         | OverrideError::NoSnapshot(_)
-        | OverrideError::KeyUnreadable(_) => ErrorCode::NotAvailable,
+        | OverrideError::KeyUnreadable(_)
+        | OverrideError::NotKept(_) => ErrorCode::NotAvailable,
     };
     (code, error.to_string())
 }
@@ -156,10 +162,11 @@ fn refused(asked: &str, outcome: &str, error: &OverrideError) -> (String, Failur
 type Changed = Result<(Vec<String>, Value), (String, Failure)>;
 
 impl Session {
-    /// Answers `apply_override` or `remove_override`. Reached only by a
-    /// client found to hold `override`. **Writes the registry**, through the
-    /// engine in use. Every request leaves its lines in the log, whatever
-    /// comes of it, before the answer is sent.
+    /// Answers `apply_override`, `remove_override` or `keep_override`.
+    /// Reached only by a client found to hold `override`. The first two
+    /// **write the registry**, through the engine in use; the third writes
+    /// the override journal only. Every request leaves its lines in the log,
+    /// whatever comes of it, before the answer is sent.
     pub(in super::super) fn override_write(
         &self,
         method: Method,
@@ -173,6 +180,7 @@ impl Session {
         let outcome = logged_on_panic(&call, || match method {
             Method::ApplyOverride => self.apply_override(&engine, &call, params),
             Method::RemoveOverride => self.remove_override(&engine, &call, params),
+            Method::KeepOverride => self.keep_override(&engine, &call, params),
             // `dispatch` sends no other method here.
             _ => Err((
                 format!("{call}: not attempted: this method does not change the override"),
@@ -260,6 +268,26 @@ impl Session {
         let result = m::RemoveOverrideResult { state, left };
         let answer =
             reply::<m::RemoveOverride>(result).map_err(|failure| unsent(&asked, failure))?;
+        Ok((lines, answer))
+    }
+}
+
+impl Session {
+    /// Keeps the override on trial a client asked to keep. Writes the
+    /// override journal only.
+    fn keep_override(&self, engine: &Engine, call: &str, params: Value) -> Changed {
+        let p = parse::<m::KeepOverride>(params).map_err(|failure| unread(call, failure))?;
+        let asked = format!("{call} on GPU {}", shown(p.gpu.as_str(), SHOWN_ID_CHARS));
+        let who = self.who().to_owned();
+        let state = self
+            .ctx
+            .slot
+            .tune(|| engine.keep_override(&p.gpu, &who))
+            .ok_or_else(|| stopping(&asked))?
+            .map_err(|error| refused(&asked, "not kept", &error))?;
+        let lines = vec![format!("{asked}: kept; {}", state_text(&state))];
+        let result = m::KeepOverrideResult { state };
+        let answer = reply::<m::KeepOverride>(result).map_err(|failure| unsent(&asked, failure))?;
         Ok((lines, answer))
     }
 }

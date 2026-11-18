@@ -93,6 +93,11 @@ pub(super) const RECOVERY_LEFT_FOR_LATER: &str = "tuning recovery: the service i
 /// degraded waits, and the watch makes it once the minute has passed
 /// ([`crate::applied::override_tick`]). That may **delete values from the
 /// registry**; every decision, and every value deleted, is in the lines.
+///
+/// Then, under the same gate, the hold ([`Engine::hold_ceilings`]): while a
+/// power ceiling of this app's is in force and nothing holds the power
+/// limit, it is written at the factory maximum, which **writes to
+/// hardware**, so that the start-up apply after it finds that value there.
 pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<String> {
     if stop.is_set() {
         return vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()];
@@ -100,6 +105,9 @@ pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<St
     slot.tune(|| {
         let mut lines = engine.recover_tuning_at_start();
         lines.extend(engine.override_at_start(false));
+        // As soon as the GPU answers, before the check is due and before
+        // anything is applied at start.
+        lines.extend(engine.hold_ceilings());
         lines
     })
     .unwrap_or_else(|| vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()])

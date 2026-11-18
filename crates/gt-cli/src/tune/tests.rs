@@ -64,6 +64,7 @@ impl Fake {
             Method::GetTuningState,
             Method::Apply,
             Method::Revert,
+            Method::GetSettings,
         ] {
             let result = example(&format!("{}.response.json", method.name()))["result"].clone();
             fake.answer(method, Answer::Result(result));

@@ -148,7 +148,7 @@ impl Engine {
                 lines.push(line);
                 return false;
             }
-            OverrideStatus::Written | OverrideStatus::OnTrial => {}
+            OverrideStatus::Written | OverrideStatus::OnTrial | OverrideStatus::Kept => {}
             _ => return false,
         }
         let Some(journal) = view.journal else { return false };

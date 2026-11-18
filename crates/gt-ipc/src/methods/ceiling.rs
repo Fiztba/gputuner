@@ -18,7 +18,7 @@
 //! checks the size and the hash, takes the image, and answers with the
 //! override's state.
 
-use gt_core::{GpuId, KeyValue, OverridePlan, OverrideRequest, OverrideState};
+use gt_core::{GpuId, KeyValue, MachineSettings, OverridePlan, OverrideRequest, OverrideState};
 use serde::{Deserialize, Serialize};
 
 use super::{Method, MethodSpec};
@@ -107,6 +107,50 @@ pub struct RemoveOverrideResult {
     /// Values the journal names that were left alone because somebody else
     /// had changed them. Empty when everything this app wrote was deleted.
     pub left: Vec<KeyValue>,
+}
+
+method_spec!(
+    /** `keep_override`. */
+    KeepOverride,
+    "keep_override",
+    KeepOverrideParams,
+    KeepOverrideResult
+);
+method_spec!(
+    /** `set_allow_unvalidated_overrides`. */
+    SetAllowUnvalidatedOverrides,
+    "set_allow_unvalidated_overrides",
+    SetAllowUnvalidatedOverridesParams,
+    SetAllowUnvalidatedOverridesResult
+);
+
+/// Parameters of `keep_override`. Needs the `override` level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeepOverrideParams {
+    /// The GPU.
+    pub gpu: GpuId,
+}
+
+/// Result of `keep_override`: the override's state afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeepOverrideResult {
+    /// The state, as `get_override` gives it.
+    pub state: OverrideState,
+}
+
+/// Parameters of `set_allow_unvalidated_overrides`. Needs the `override`
+/// level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAllowUnvalidatedOverridesParams {
+    /// True to switch it on, false to switch it off.
+    pub allow: bool,
+}
+
+/// Result of `set_allow_unvalidated_overrides`: the settings afterwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAllowUnvalidatedOverridesResult {
+    /// The machine settings as they are stored now.
+    pub settings: MachineSettings,
 }
 
 /// Parameters of `get_override`.

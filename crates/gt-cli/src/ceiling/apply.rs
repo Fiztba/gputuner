@@ -49,8 +49,9 @@ const REFUSALS: [&str; 9] = [
     "not_found",
 ];
 
-/// What the user is told when the service refuses `apply_override` or
-/// `remove_override` (`command` says which, as the user typed it).
+/// What the user is told when the service refuses `apply_override`,
+/// `remove_override` or `keep_override` (`command` says which, as the user
+/// typed it).
 ///
 /// - A refusal ([`REFUSALS`]): the service's sentence, as it is.
 /// - `access_denied`: this account does not hold `override`; reported as a
@@ -73,10 +74,17 @@ pub(crate) fn explain_change(command: &'static str, error: CliError) -> CliError
         CliError::Service { code, message, .. } => {
             CliError::OverrideChangeFailed { command, code, message }
         }
-        CliError::Pipe(reason) => CliError::Pipe(format!(
-            "{reason}. Whether 'gputuner {command}' changed the GPU's driver key is not known: \
-             'gputuner override' shows it"
-        )),
+        CliError::Pipe(reason) => {
+            let what = if command == super::keep::KEEP_COMMAND {
+                "kept the override"
+            } else {
+                "changed the GPU's driver key"
+            };
+            CliError::Pipe(format!(
+                "{reason}. Whether 'gputuner {command}' {what} is not known: 'gputuner override' \
+                 shows it"
+            ))
+        }
         other => other,
     }
 }

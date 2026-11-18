@@ -34,6 +34,7 @@ public enum OverrideStatus
     Written,
     RemovalPending,
     OnTrial,
+    Kept,
     Ineffective,
     Unexpected,
     RemovedAtStart,
@@ -148,6 +149,21 @@ public sealed record ApplyOverrideParams(string Gpu, OverrideRequest Request);
 
 /// <summary>The answer to <c>apply_override</c>: the state after the write.</summary>
 public sealed record ApplyOverrideResult(OverrideState? State);
+
+/// <summary>Parameters of <c>keep_override</c>. The window does not send it yet.</summary>
+public sealed record KeepOverrideParams(string Gpu);
+
+/// <summary>The answer to <c>keep_override</c>: the state afterwards.</summary>
+public sealed record KeepOverrideResult(OverrideState? State);
+
+/// <summary>
+/// Parameters of <c>set_allow_unvalidated_overrides</c>: the machine switch that lets a power
+/// ceiling be raised although no validation of it exists yet. The window does not send it yet.
+/// </summary>
+public sealed record SetAllowUnvalidatedOverridesParams(bool Allow);
+
+/// <summary>The answer to <c>set_allow_unvalidated_overrides</c>: the settings afterwards.</summary>
+public sealed record SetAllowUnvalidatedOverridesResult(MachineSettings? Settings);
 
 /// <summary>Parameters of <c>remove_override</c>. The window does not send it yet.</summary>
 public sealed record RemoveOverrideParams(string Gpu);

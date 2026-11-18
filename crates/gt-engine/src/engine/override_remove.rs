@@ -85,7 +85,7 @@ impl Engine {
     /// `who` is the client's account, for the journal and the log. One
     /// apply or removal of an override runs at a time.
     ///
-    /// - `written` and `on_trial`: the key is read; the values that still equal the
+    /// - `written`, `on_trial` and `kept`: the key is read; the values that still equal the
     ///   journal byte for byte are deleted, and a value under one of its
     ///   names that somebody else changed is left alone and returned; the
     ///   key is read back, and the deleted ones must be gone (otherwise
@@ -93,8 +93,8 @@ impl Engine {
     ///   In the run of Windows the values were written in the driver never
     ///   loaded them: the journal is closed and the status is `none`. In a
     ///   later run, or one that cannot be told, it is `removal_pending`
-    ///   until Windows starts again; an override `on_trial` is always in a
-    ///   later run.
+    ///   until Windows starts again; an override `on_trial` or `kept` is
+    ///   always in a later run.
     /// - `none`, `removal_pending` and the statuses of a closed journal
     ///   (`ineffective`, `unexpected`, `removed_at_start`,
     ///   `identity_changed`): nothing to do; the state is the answer.
@@ -128,7 +128,7 @@ impl Engine {
                 self.close_removed_externally(dir, trust, &view, who)?;
                 return Ok((self.override_view(found).state, left));
             }
-            OverrideStatus::Written | OverrideStatus::OnTrial => {}
+            OverrideStatus::Written | OverrideStatus::OnTrial | OverrideStatus::Kept => {}
         }
         let (dir, trust) = self.override_home()?;
         let Some(mut entry) = view.journal.clone() else {

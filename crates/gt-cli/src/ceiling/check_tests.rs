@@ -9,7 +9,7 @@ use gt_core::{
 };
 
 use super::apply::tests::written_state;
-use super::check::PROOF_DONE;
+use super::check::{HOW_TO_KEEP, PROOF_DONE, TAKE_BACK_IN_FORCE};
 use super::remove::{removed, PENDING};
 use super::text::{JSON_NOTE, OWN_MARK};
 use super::text_tests::{bare, has, shown};
@@ -120,33 +120,77 @@ factory value is 140.0 W (only for the firmware version whose bytes are 95062500
 }
 
 #[test]
-fn the_proof_on_trial_is_known_from_its_record_when_the_state_does_not_say_what_was_written() {
+fn an_override_on_trial_is_not_taken_for_the_proof_when_the_state_does_not_say_what_was_written() {
+    // Ceilings can be written now, so a proof that passed here does not
+    // make the override on trial the proof.
     let mut state = proof_on_trial();
     state.own = None;
-    let text = shown(state.clone());
-    has(&text, "on trial: the proof passed: the driver loaded the value");
-    has(&text, PROOF_DONE);
-    // Without a record that passed, nothing says it is the proof.
-    state.proof = None;
     let text = shown(state);
     has(
         &text,
         "on trial: the driver loaded its override values and reported exactly what was planned, \
          and no other change (on_trial)\n",
     );
-    assert!(!text.contains(PROOF_DONE) && !text.contains("in force:"), "{text}");
+    has(
+        &text,
+        &format!(
+            "\n  in force: GPUTuner's override (the state does not say what was written), on \
+             trial\n    {HOW_TO_KEEP} {TAKE_BACK_IN_FORCE}\n"
+        ),
+    );
+    assert!(!text.contains(PROOF_DONE), "{text}");
+}
+
+/// Ceilings, loaded by the driver and found as planned: on trial.
+fn ceilings_on_trial() -> OverrideState {
+    let mut state = proof_on_trial();
+    state.own.as_mut().unwrap().proof = false;
+    state
 }
 
 #[test]
-fn ceilings_on_trial_are_not_said_to_be_the_proof() {
-    let mut state = proof_on_trial();
-    state.own.as_mut().unwrap().proof = false;
-    let text = shown(state);
+fn ceilings_on_trial_say_how_to_keep_them_and_how_to_take_them_back() {
+    let text = shown(ceilings_on_trial());
     has(&text, "what this app has done: on trial: the driver loaded its override values");
     has(&text, "  what was written: raised ceilings, at ");
     // The record of the proof is still shown: it is the GPU's.
     has(&text, "  proof on this GPU model, firmware version and driver: passed, at ");
-    assert!(!text.contains(PROOF_DONE) && !text.contains("in force:"), "{text}");
+    has(
+        &text,
+        "\n    The proof passed: the total board power maximum moved from 140.0 W to 139.0 W and \
+         nothing else moved.\n  in force: raised ceilings, on trial\n    To keep it, run \
+         'gputuner override keep' from an elevated administrator terminal. To take it back, run \
+         'gputuner override remove' from an elevated administrator terminal, then restart \
+         Windows.\n  firmware image: ",
+    );
+    assert!(!text.contains(PROOF_DONE), "{text}");
+}
+
+#[test]
+fn a_kept_override_is_said_in_words_and_says_how_to_take_it_back() {
+    let mut state = ceilings_on_trial();
+    state.status = OverrideStatus::Kept;
+    let text = shown(state.clone());
+    has(
+        &text,
+        "\n  what this app has done: kept: the driver loaded its override values and reported \
+         exactly what was planned, and the override was kept after its trial (kept)\n",
+    );
+    has(&text, &format!("\n  in force: raised ceilings, kept\n    {TAKE_BACK_IN_FORCE}\n"));
+    assert!(!text.contains(HOW_TO_KEEP) && !text.contains(PROOF_DONE), "{text}");
+    // The kept override of the wire example.
+    let example = crate::tune::tests::example("keep_override.response.json");
+    let kept: OverrideState = serde_json::from_value(example["result"]["state"].clone()).unwrap();
+    assert_eq!(kept.status, OverrideStatus::Kept);
+    let text = shown(kept);
+    has(&text, "what this app has done: kept: ");
+    has(&text, "\n  in force: raised ceilings, kept\n");
+    // A removal of a kept override that deleted nothing says it is in force.
+    let text = removed("service", NVIDIA_LABEL, &state, &[]);
+    assert_eq!(
+        text.lines().nth(1).unwrap(),
+        "GPUTuner's override is still in force: the service deleted none of its values."
+    );
 }
 
 #[test]

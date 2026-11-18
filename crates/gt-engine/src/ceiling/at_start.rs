@@ -12,12 +12,13 @@
 //! 1. This is the run of Windows of the write: nothing; it still waits for
 //!    a restart.
 //! 2. A deletion decided earlier that could not be made: it is made now.
-//! 3. Before a check has passed, the GPU is missing or its backend is
-//!    degraded: once discovery has had a minute the values are deleted
-//!    (`removed_at_start`); until then the decision waits.
+//! 3. The override is not kept (before a check has passed, or on trial),
+//!    and the GPU is missing or its backend is degraded: once discovery has
+//!    had a minute the values are deleted (`removed_at_start`); until then
+//!    the decision waits. A kept override stays.
 //! 4. The firmware version or the GPU is not the one of the journal: the
 //!    values are deleted (`identity_changed`).
-//! 5. On trial (a check has passed): nothing.
+//! 5. Kept, or on trial (a check has passed): nothing.
 //! 6. This run of Windows cannot be told: the first run could not be told
 //!    from a later one, so the values are deleted (`removed_at_start`).
 //! 7. No first run is recorded: this is the first run under the values; it
@@ -103,23 +104,25 @@ pub fn decide(
         }
         Some(_) => None,
     };
-    if let (Some(why), false) = (&unwell, journal.on_trial()) {
+    if let (Some(why), false) = (&unwell, journal.is_kept()) {
         if !discovery_had_a_minute {
             return Decision::Wait(format!(
                 "{why}; the decision waits until discovery has had a minute"
             ));
         }
+        let not_yet = if journal.on_trial() {
+            "the override on trial had not been kept"
+        } else {
+            "no check after the driver loaded had passed yet"
+        };
         return Decision::Delete {
             how: Closing::RemovedAtStart,
-            reason: format!(
-                "{why} once discovery had had a minute, and no check after the driver loaded had \
-                 passed yet"
-            ),
+            reason: format!("{why} once discovery had had a minute, and {not_yet}"),
         };
     }
     let Some(gpu) = gpu else {
         return Decision::Nothing(
-            "the GPU was not found; the override is on trial, so its values stay".to_owned(),
+            "the GPU was not found; the override is kept, so its values stay".to_owned(),
         );
     };
     if let Some(version) = &gpu.firmware_version {
@@ -146,6 +149,9 @@ pub fn decide(
                 ),
             };
         }
+    }
+    if journal.is_kept() {
+        return Decision::Nothing("the override is kept".to_owned());
     }
     if journal.on_trial() {
         return Decision::Nothing(

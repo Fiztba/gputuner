@@ -1,6 +1,7 @@
 //! What the engines of one data folder remember, in this process, about
-//! the first runs under an override that wait for their check, and about
-//! decisions at start that wait for discovery to have had a minute. In
+//! the first runs under an override that wait for their check, about
+//! decisions at start that wait for discovery to have had a minute, and
+//! about how many times in a row the hold has failed on each GPU. In
 //! memory only: what matters after a restart is in the override journal.
 //!
 //! The two minutes are counted in the waits the service reports on its
@@ -30,6 +31,8 @@ struct Mem {
     /// True while a decision at start waits for discovery to have had a
     /// minute.
     decision_waits: bool,
+    /// For each GPU whose hold has failed, how many times in a row.
+    hold_failures: Vec<(GpuId, u32)>,
 }
 
 /// The first runs waiting for their check, and whether a decision at start
@@ -93,6 +96,23 @@ impl Watched {
     pub(crate) fn decision_waits(&self) -> bool {
         self.mem().decision_waits
     }
+
+    /// Counts one more failure of the hold on `gpu` in a row, and returns
+    /// how many there are now.
+    pub(crate) fn hold_failed(&self, gpu: &GpuId) -> u32 {
+        let mut mem = self.mem();
+        if let Some((_, count)) = mem.hold_failures.iter_mut().find(|(one, _)| one == gpu) {
+            *count = count.saturating_add(1);
+            return *count;
+        }
+        mem.hold_failures.push((gpu.clone(), 1));
+        1
+    }
+
+    /// Starts the count of failures of the hold on `gpu` again.
+    pub(crate) fn hold_cleared(&self, gpu: &GpuId) {
+        self.mem().hold_failures.retain(|(one, _)| one != gpu);
+    }
 }
 
 #[cfg(test)]
@@ -118,5 +138,17 @@ mod tests {
         assert!(!watched.decision_waits());
         watched.set_decision_waits(true);
         assert!(watched.decision_waits());
+    }
+
+    #[test]
+    fn the_failures_of_the_hold_are_counted_per_gpu_until_cleared() {
+        let watched = Watched::default();
+        let (g0, g1) = (GpuId::new("g0"), GpuId::new("g1"));
+        assert_eq!(watched.hold_failed(&g0), 1);
+        assert_eq!(watched.hold_failed(&g0), 2);
+        assert_eq!(watched.hold_failed(&g1), 1);
+        watched.hold_cleared(&g0);
+        assert_eq!(watched.hold_failed(&g0), 1);
+        assert_eq!(watched.hold_failed(&g1), 2);
     }
 }

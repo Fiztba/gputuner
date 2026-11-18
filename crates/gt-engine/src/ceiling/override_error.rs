@@ -4,8 +4,8 @@
 
 use gt_core::{GpuId, PlanBlocker, PlanBlockerId};
 
-/// Why [`crate::Engine::apply_override`] or
-/// [`crate::Engine::remove_override`] did not do what was asked. Unless the
+/// Why [`crate::Engine::apply_override`], [`crate::Engine::remove_override`]
+/// or [`crate::Engine::keep_override`] did not do what was asked. Unless the
 /// text says otherwise, nothing was written to the registry.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OverrideError {
@@ -75,6 +75,11 @@ pub enum OverrideError {
     /// was done about it.
     #[error("{0}")]
     ReadbackMismatch(String),
+    /// [`crate::Engine::keep_override`] kept nothing: the override is not
+    /// on trial, or it is the proof. The text says why. Nothing was
+    /// written.
+    #[error("{0}")]
+    NotKept(String),
 }
 
 impl OverrideError {

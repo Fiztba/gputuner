@@ -7,8 +7,9 @@
 //!
 //! The four tuning methods are answered in `tuning`, the profile methods in
 //! `profiles`, `get_power_policies` in `power`, and `get_override`,
-//! `plan_override`, `put_firmware_image`, `apply_override` and
-//! `remove_override` in `ceiling`.
+//! `plan_override`, `put_firmware_image`, `apply_override`,
+//! `remove_override`, `keep_override` and `set_allow_unvalidated_overrides`
+//! in `ceiling`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -139,6 +140,13 @@ impl Session {
             // the registry**: the GPU's driver key, through the engine in
             // use and nowhere else, override journal first.
             Method::ApplyOverride | Method::RemoveOverride => self.override_write(method, params),
+            // Reached only by a client found to hold `override`. Writes the
+            // override journal and nothing else.
+            Method::KeepOverride => self.override_write(method, params),
+            // Reached only by a client found to hold `override`. Writes the
+            // service's own settings file and nothing else, like
+            // `set_adapter_rating`.
+            Method::SetAllowUnvalidatedOverrides => self.set_allow_unvalidated(params),
             _ => {
                 let engine = self.ctx.slot.get().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -280,7 +288,9 @@ impl Session {
             | Method::Keep
             | Method::PutFirmwareImage
             | Method::ApplyOverride
-            | Method::RemoveOverride => {
+            | Method::RemoveOverride
+            | Method::KeepOverride
+            | Method::SetAllowUnvalidatedOverrides => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

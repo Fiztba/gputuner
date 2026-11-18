@@ -209,8 +209,8 @@ fn each_usage_error_is_refused_with_exit_code_2() {
         "--power-limit applies only to 'profile save'"
     );
     assert_eq!(
-        usage_error(&["override", "keep"]),
-        "unknown override action 'keep' (use: image <file>, plan, apply, remove)"
+        usage_error(&["override", "keep", "--power", "200"]),
+        "--power applies only to 'override plan' and 'override apply'"
     );
     // `--yes` belongs to `override apply` alone.
     assert_eq!(

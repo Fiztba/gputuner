@@ -48,7 +48,7 @@ impl Engine {
     /// - `status` and `own` come from the override journal of the GPU (in
     ///   the data folder; an engine without one has none) and the key: see
     ///   [`crate::ceiling::state`]. `own` is there exactly while the status
-    ///   is `written` or `on_trial`, with `restart_needed` true while this is the run of
+    ///   is `written`, `on_trial` or `kept`, with `restart_needed` true while this is the run of
     ///   Windows the values were written in.
     /// - `image` is the firmware image held for the GPU's model, or `None`.
     ///   A stored image is read through the trust gate and checked against
@@ -251,10 +251,10 @@ impl Engine {
     }
 
     /// Whether "allow unvalidated overrides" is switched on for this
-    /// machine. Always no in this build, also on a GPU whose proof has
-    /// passed: the switch comes with the next build, so every ceiling stays
-    /// blocked (`unvalidated_not_allowed`) after a proof has passed.
+    /// machine: the machine settings as they stand now
+    /// ([`Engine::set_allow_unvalidated_overrides`]). Off, every ceiling is
+    /// blocked by `unvalidated_not_allowed`; the proof needs no switch.
     pub(super) fn unvalidated_overrides_allowed(&self) -> bool {
-        false
+        self.settings().allow_unvalidated_overrides
     }
 }

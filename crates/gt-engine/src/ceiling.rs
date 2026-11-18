@@ -44,6 +44,7 @@ use crate::tuning::{unix_now, TuningStoreError};
 pub mod at_start;
 pub mod check;
 pub mod files;
+pub mod hold;
 pub mod journal;
 mod override_error;
 pub mod plan;
@@ -56,9 +57,10 @@ pub use files::{
     MAX_IMAGE_RECORD_BYTES,
 };
 pub use journal::{
-    journal_file_name, Closing, DeletedAfterLoad, FirstRun, JournalIdentity, JournalStatus, Owed,
-    OverrideFile, OverrideJournal, OVERRIDE_FILE_PREFIX,
+    journal_file_name, Closing, DeletedAfterLoad, FirstRun, JournalIdentity, JournalStatus,
+    KeptBy, Owed, OverrideFile, OverrideJournal, OVERRIDE_FILE_PREFIX,
 };
+pub use hold::{decide_hold, Hold, HoldInputs, HOLD_FAILURES};
 pub use proofs::{ProofKey, PROOFS_FILE};
 pub use override_error::OverrideError;
 pub use plan::{Gates, PlanError};

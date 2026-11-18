@@ -55,7 +55,7 @@ fn outcome(status: OverrideStatus) -> &'static str {
         OverrideStatus::Written => {
             "GPUTuner's override is still written: the service deleted none of its values."
         }
-        OverrideStatus::OnTrial => {
+        OverrideStatus::OnTrial | OverrideStatus::Kept => {
             "GPUTuner's override is still in force: the service deleted none of its values."
         }
         OverrideStatus::Ineffective

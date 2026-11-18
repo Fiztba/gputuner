@@ -5,9 +5,12 @@
 //! its own settings file, `tune set` and `tune revert` ask it to change a
 //! GPU's settings, and every `profile` command but the list asks it to
 //! change the stored profiles or to apply or keep one, `override image`
-//! hands it a firmware image file to keep, and `override apply --yes` and
+//! hands it a firmware image file to keep, `override apply --yes` and
 //! `override remove` ask it to write or delete this app's power-ceiling
-//! override values in a GPU's driver key. The in-process engine never
+//! override values in a GPU's driver key, `override keep` asks it to keep
+//! the override on trial, and `override allow-unvalidated` asks it to
+//! switch "allow unvalidated overrides" in its settings file. The
+//! in-process engine never
 //! changes anything: given a firmware image it holds it in memory only.
 //!
 //! `gputuner service ...` installs and manages the Windows service. Those
@@ -85,7 +88,8 @@ Commands:
                      the driver's power policies; --gpu <id> shows one GPU
   override           the power-ceiling override of every GPU: what this app has done, the
                      firmware image, the factory values it gives, and the values in the
-                     GPU's driver key; --gpu <id> shows one GPU. It only reads
+                     GPU's driver key, and whether \"allow unvalidated overrides\" is on for
+                     this machine; --gpu <id> shows one GPU. It only reads
   override image <file>
                      hand a firmware image file to the service, which keeps it and builds
                      the map of factory values from it (needs the service and an elevated
@@ -114,6 +118,15 @@ Commands:
   override remove    delete this app's override values from the GPU's driver key; a value
                      somebody else has changed is left alone (needs the service and an
                      elevated administrator terminal; with several GPUs, --gpu <id>)
+  override keep      keep raised ceilings that are on trial, once the machine has run well
+                     with them; the proof cannot be kept (needs the service and an elevated
+                     administrator terminal; with several GPUs, --gpu <id>)
+  override allow-unvalidated <on|off>
+                     switch \"allow unvalidated overrides\" for this machine. While it is on, a
+                     power ceiling may be raised here although no validation of it exists
+                     yet; it stays on until it is switched off. Switching it off leaves an
+                     override already written alone (needs the service and an elevated
+                     administrator terminal)
 
 The Windows service (install, uninstall, start and stop need an administrator terminal):
   service status     the registration, the state, who serves the pipe, and whether the
@@ -380,9 +393,13 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     };
     if let (true, Command::Override(chosen)) = (direct, &command) {
         if let Some(name) = chosen.service_only() {
+            let only = match chosen.action {
+                ceiling::Action::Keep => "keeps a power-ceiling override",
+                ceiling::Action::AllowUnvalidated(_) => "stores the machine settings",
+                _ => "writes or removes a power-ceiling override",
+            };
             return Err(usage(format!(
-                "--direct does not apply to '{name}': only the installed service writes or \
-                 removes a power-ceiling override"
+                "--direct does not apply to '{name}': only the installed service {only}"
             )));
         }
     }
@@ -414,7 +431,8 @@ fn check_rights(
 /// commands fall back to the in-process engine, which only reads. A command
 /// that only the service can carry out (`adapter set`, `adapter clear`,
 /// `tune set`, `tune revert`, the `profile` commands but the list,
-/// `override image`, `override apply`, `override remove`) never falls back:
+/// `override image`, `override apply`, `override remove`, `override keep`,
+/// `override allow-unvalidated`) never falls back:
 /// without the service it is refused before any hardware is read
 /// in-process. The pipe is opened at the identification level, and at the
 /// impersonation level only for such a command, which needs `configure`,

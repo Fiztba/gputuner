@@ -16,7 +16,7 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn rated(rating_mw: u32) -> MachineSettings {
-    MachineSettings { adapter_rating_mw: Some(rating_mw) }
+    MachineSettings { adapter_rating_mw: Some(rating_mw), ..MachineSettings::default() }
 }
 
 fn names(dir: &Path) -> Vec<String> {

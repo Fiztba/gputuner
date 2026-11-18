@@ -222,23 +222,34 @@ pub enum CliError {
     /// itself.
     #[error("{}", needs_service(command))]
     OverrideNeedsService { command: &'static str },
-    /// The service answered `unknown_method` to `apply_override` or
-    /// `remove_override`: it was built before they existed.
+    /// The service answered `unknown_method` to `apply_override`,
+    /// `remove_override`, `keep_override` or `set_allow_unvalidated_overrides`:
+    /// it was built before that method existed.
     #[error(
         "the GPUTuner service that answered is an older version than this program: it does not \
-         know '{method}' and cannot write or remove a power-ceiling override. Nothing was \
-         changed. To replace it with this version, run 'gputuner service install' again from an \
-         administrator terminal"
+         know '{method}' and cannot {}. Nothing was changed. To replace it with this version, \
+         run 'gputuner service install' again from an administrator terminal",
+        too_old_work(method)
     )]
     OverrideWriteServiceTooOld { method: String },
-    /// Any other failure of `apply_override` or `remove_override`
-    /// (`command` says which). What the key holds afterwards is for
-    /// `gputuner override` to say.
+    /// Any other failure of `apply_override`, `remove_override`,
+    /// `keep_override` or `set_allow_unvalidated_overrides` (`command` says
+    /// which). What holds afterwards is for `gputuner override` to say.
     #[error(
         "the service could not complete 'gputuner {command}': {message} ({code}). 'gputuner \
-         override' shows what is in the GPU's driver key now"
+         override' shows {}",
+        shows_now(command)
     )]
     OverrideChangeFailed { command: &'static str, code: String, message: String },
+    /// The service answered `service_not_elevated` to
+    /// `set_allow_unvalidated_overrides`: it runs without administrator
+    /// rights, so it cannot store the machine settings.
+    #[error(
+        "The GPUTuner service that answered runs without administrator rights, so it cannot \
+         store the machine settings, and nothing was changed. Install the service: run 'gputuner \
+         service install' from an administrator terminal"
+    )]
+    SwitchServiceNotElevated,
     /// A firmware image file that was refused before anything was sent, or
     /// an image the in-process engine did not take. The field says why.
     #[error("{0}")]
@@ -248,6 +259,13 @@ pub enum CliError {
 /// The command that takes a firmware image, as typed after `gputuner`.
 const IMAGE: &str = "override image";
 
+/// The command that keeps an override, as typed after `gputuner`.
+const KEEP: &str = "override keep";
+
+/// The command that switches "allow unvalidated overrides", as typed after
+/// `gputuner`.
+const SWITCH: &str = "override allow-unvalidated";
+
 /// What the service does for `command` only at the `override` level, in a
 /// sentence's words.
 fn override_work(command: &str) -> &'static str {
@@ -255,7 +273,29 @@ fn override_work(command: &str) -> &'static str {
         IMAGE => "takes a firmware image",
         "override apply" => "writes a power-ceiling override",
         "override remove" => "removes a power-ceiling override",
+        KEEP => "keeps a power-ceiling override",
+        SWITCH => "switches \"allow unvalidated overrides\"",
         _ => "does this",
+    }
+}
+
+/// What a service that does not know `method` cannot do, in a sentence's
+/// words.
+fn too_old_work(method: &str) -> &'static str {
+    match method {
+        "keep_override" => "keep a power-ceiling override",
+        "set_allow_unvalidated_overrides" => "switch \"allow unvalidated overrides\"",
+        _ => "write or remove a power-ceiling override",
+    }
+}
+
+/// What `gputuner override` shows after a change `command` could not
+/// complete, in a sentence's words.
+fn shows_now(command: &str) -> &'static str {
+    match command {
+        KEEP => "the override's state now",
+        SWITCH => "whether \"allow unvalidated overrides\" is on now",
+        _ => "what is in the GPU's driver key now",
     }
 }
 
@@ -279,10 +319,16 @@ fn needs_elevation(command: &str, said: Option<&str>) -> String {
 
 /// The message of [`CliError::OverrideNeedsService`].
 fn needs_service(command: &str) -> String {
-    let what = if command == IMAGE {
-        "only the service keeps a firmware image"
-    } else {
-        "only the service writes and removes a power-ceiling override, and it has no --direct form"
+    let what = match command {
+        IMAGE => "only the service keeps a firmware image",
+        KEEP => "only the service keeps a power-ceiling override, and it has no --direct form",
+        SWITCH => {
+            "only the service stores the machine settings, and the command has no --direct form"
+        }
+        _ => {
+            "only the service writes and removes a power-ceiling override, and it has no --direct \
+             form"
+        }
     };
     let direct = if command == IMAGE {
         ". Without the service, 'gputuner --direct override image <file>' shows what the image \

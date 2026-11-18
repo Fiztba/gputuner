@@ -194,6 +194,20 @@ impl FakeCeiling {
         self.lock().power_error = error;
     }
 
+    /// The maximum of the `total_board_power` policy as the driver reports
+    /// it now ([`FakeCeiling::set_power`]); `None` while the power side
+    /// does not answer or reports no such policy.
+    pub fn board_max(&self) -> Option<i64> {
+        let state = self.lock();
+        if state.power_error.is_some() {
+            return None;
+        }
+        let board = state.power.as_ref()?.policies.iter().find(|policy| {
+            policy.role == PowerPolicyRole::TotalBoardPower
+        })?;
+        board.max_raw.map(i64::from)
+    }
+
     pub(super) fn power(&self) -> Option<gt_core::Partial<PowerReading>> {
         let state = self.lock();
         if let Some(error) = &state.power_error {

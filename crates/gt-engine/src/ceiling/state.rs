@@ -16,7 +16,7 @@
 //! - A journal that says `written`, and every value it names is in the key
 //!   byte for byte: `written`, restart needed while this is the run of
 //!   Windows it was written in; `on_trial` once a check after the driver
-//!   loaded has passed.
+//!   loaded has passed; `kept` once the user has kept it.
 //! - A journal that says `written`, and a value is missing or different:
 //!   `removed_externally`.
 //! - A removal in a later run of Windows than the write: `removal_pending`,
@@ -123,7 +123,9 @@ pub(crate) fn judge(
                     written_at_unix_s: journal.written_at_unix_s,
                     restart_needed: same_session(journal.boot_session, now),
                 };
-                let status = if journal.on_trial() {
+                let status = if journal.is_kept() {
+                    OverrideStatus::Kept
+                } else if journal.on_trial() {
                     OverrideStatus::OnTrial
                 } else {
                     OverrideStatus::Written

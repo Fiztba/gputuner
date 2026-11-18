@@ -78,8 +78,9 @@ fn the_command_line_is_read() {
     };
     assert!(error(&["override", "image"]).starts_with("override image needs the firmware image"));
     assert_eq!(error(&["override", "image", "a", "b"]), "too many arguments for 'override image'");
-    let unknown = "unknown override action 'keep' (use: image <file>, plan, apply, remove)";
-    assert_eq!(error(&["override", "keep"]), unknown);
+    let unknown = "unknown override action 'nope' (use: image <file>, plan, apply, remove, keep, \
+                   allow-unvalidated <on|off>)";
+    assert_eq!(error(&["override", "nope"]), unknown);
     assert_eq!(
         error(&["status", "--gpu", "g1"]),
         "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands"
@@ -118,8 +119,9 @@ fn showing_asks_get_override_for_the_gpu_and_prints_its_state() {
     let text = run(&mut fake, &show_command(None), false).unwrap();
     assert!(text.starts_with("GPUTuner power-ceiling override (source: service)\n"), "{text}");
     assert!(text.contains(&format!("\nGPU {NVIDIA_LABEL}\n")), "{text}");
-    assert_eq!(fake.methods(), [Method::GetSystem, Method::GetOverride]);
+    assert_eq!(fake.methods(), [Method::GetSystem, Method::GetOverride, Method::GetSettings]);
     assert_eq!(fake.calls[1].1, json!({ "gpu": NVIDIA }));
+    assert_eq!(fake.calls[2].1, json!({}));
 }
 
 #[test]
@@ -166,7 +168,10 @@ fn json_is_one_get_override_state_per_gpu_as_the_wire_carries_it() {
     assert_eq!(gpus[0], json!(state_for(NVIDIA)));
     assert_eq!(gpus[1]["gpu"], INTEL);
     assert_eq!(gpus[0]["key_values"][1]["record"]["offset"], 566_337);
-    assert_eq!(out.as_object().unwrap().len(), 1, "{out}");
+    // The machine settings as `get_settings` carries them.
+    assert_eq!(out["settings"], example("get_settings.response.json")["result"]["settings"]);
+    assert_eq!(out["settings_error"], Value::Null);
+    assert_eq!(out.as_object().unwrap().len(), 3, "{out}");
 }
 
 #[test]

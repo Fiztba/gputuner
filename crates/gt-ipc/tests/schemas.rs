@@ -299,6 +299,15 @@ fn every_schema_file_round_trips_through_its_type() {
     }
     assert_eq!(removed.state.status, OverrideStatus::None);
     assert!(removed.state.own.is_none() && removed.state.key_values.is_empty() && removed.left.is_empty());
+    let kept_override = check_method::<gt_ipc::methods::KeepOverride>(&mut seen).state;
+    assert_eq!(kept_override.status, OverrideStatus::Kept);
+    assert!(kept_override.check.as_ref().is_some_and(|check| check.passed));
+    assert!(kept_override.proof.as_ref().is_some_and(|proof| proof.passed));
+    let own = kept_override.own.as_ref().expect("a kept override says what was written");
+    assert!(!own.proof && !own.restart_needed);
+    assert!(own.values.iter().all(|value| value.value > value.touches.factory));
+    let switched = check_method::<gt_ipc::methods::SetAllowUnvalidatedOverrides>(&mut seen);
+    assert!(switched.settings.allow_unvalidated_overrides);
     let plan = check_method::<gt_ipc::methods::PlanOverride>(&mut seen).plan;
     // The plan's example obeys the rules: what it would write lies above
     // the factory value of the field it touches, and it cannot be applied
@@ -483,9 +492,11 @@ fn access_levels_follow_the_contract() {
             | Method::DeleteProfile
             | Method::Keep => Access::Tune,
             // The first step towards a change beyond factory limits.
-            Method::PutFirmwareImage | Method::ApplyOverride | Method::RemoveOverride => {
-                Access::Override
-            }
+            Method::PutFirmwareImage
+            | Method::ApplyOverride
+            | Method::RemoveOverride
+            | Method::KeepOverride
+            | Method::SetAllowUnvalidatedOverrides => Access::Override,
             _ => Access::Read,
         };
         assert_eq!(method.access(), expected, "{}", method.name());
@@ -501,7 +512,14 @@ fn access_levels_follow_the_contract() {
     // state and planning are open to every client.
     let beyond: Vec<Method> =
         Method::ALL.into_iter().filter(|m| m.access() == Access::Override).collect();
-    assert_eq!(beyond, [Method::PutFirmwareImage, Method::ApplyOverride, Method::RemoveOverride]);
+    let expected = [
+        Method::PutFirmwareImage,
+        Method::ApplyOverride,
+        Method::RemoveOverride,
+        Method::KeepOverride,
+        Method::SetAllowUnvalidatedOverrides,
+    ];
+    assert_eq!(beyond, expected);
     assert_eq!(Method::PlanOverride.access(), Access::Read);
     assert_eq!(Method::GetOverride.access(), Access::Read);
     assert_eq!(Access::ALL, [Access::Read, Access::Configure, Access::Tune, Access::Override]);

@@ -75,6 +75,10 @@ public sealed class SchemaRoundTripTests
         ["apply_override.response.json"] = typeof(Response<ApplyOverrideResult>),
         ["remove_override.request.json"] = typeof(Request<RemoveOverrideParams>),
         ["remove_override.response.json"] = typeof(Response<RemoveOverrideResult>),
+        ["keep_override.request.json"] = typeof(Request<KeepOverrideParams>),
+        ["keep_override.response.json"] = typeof(Response<KeepOverrideResult>),
+        ["set_allow_unvalidated_overrides.request.json"] = typeof(Request<SetAllowUnvalidatedOverridesParams>),
+        ["set_allow_unvalidated_overrides.response.json"] = typeof(Response<SetAllowUnvalidatedOverridesResult>),
     };
 
     internal static string SchemaDirectory()

@@ -1,4 +1,5 @@
-//! The engine's machine settings (the adapter rating).
+//! The engine's machine settings (the adapter rating and "allow unvalidated
+//! overrides").
 //!
 //! They live in `settings.json` in the data folder and nowhere else. A
 //! change is written there first and only then taken into use, so the engine
@@ -75,10 +76,39 @@ impl Engine {
         &self,
         rating_mw: Option<u32>,
     ) -> Result<MachineSettings, SetAdapterRatingError> {
+        self.change_settings(|next| next.set_adapter_rating_mw(rating_mw))
+    }
+
+    /// Switches "allow unvalidated overrides" on (`true`) or off (`false`)
+    /// for this machine and returns the settings now in force. It is stored
+    /// the way the adapter rating is, in the same file, and refused the
+    /// same way when there is no folder it may go to
+    /// ([`SetAdapterRatingError::NotSaved`]): a switch that would be gone
+    /// after a restart is never taken into use. This changes the app's own
+    /// settings file and nothing else. Switching it off leaves an override
+    /// that is written as it is: it only decides whether a ceiling may be
+    /// written from now on.
+    pub fn set_allow_unvalidated_overrides(
+        &self,
+        allow: bool,
+    ) -> Result<MachineSettings, SetAdapterRatingError> {
+        self.change_settings(|next| {
+            next.allow_unvalidated_overrides = allow;
+            Ok(())
+        })
+    }
+
+    /// Changes the settings with `change`, writes them to the settings file
+    /// and only then takes them into use. A refused change, or one that
+    /// could not be saved, leaves both the file and the engine as they were.
+    fn change_settings(
+        &self,
+        change: impl FnOnce(&mut MachineSettings) -> Result<(), gt_core::SettingsError>,
+    ) -> Result<MachineSettings, SetAdapterRatingError> {
         // Held across the write so two callers cannot interleave their saves.
         let mut current = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = *current;
-        next.set_adapter_rating_mw(rating_mw)?;
+        change(&mut next)?;
         match &self.settings_home {
             SettingsHome::Memory => {}
             SettingsHome::Dir(dir, trust) => {

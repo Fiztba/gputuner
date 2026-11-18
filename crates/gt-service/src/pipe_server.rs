@@ -15,19 +15,23 @@
 //! - `power`: `get_power_policies`, which reads the power policies afresh.
 //! - `ceiling`: `get_override`, `plan_override`, `put_firmware_image`,
 //!   which takes a firmware image in pieces (put together in `image`) and
-//!   hands it to the engine, and `apply_override` and `remove_override`,
-//!   which write the GPU's driver key through the engine.
+//!   hands it to the engine, `apply_override` and `remove_override`,
+//!   which write the GPU's driver key through the engine, `keep_override`
+//!   and `set_allow_unvalidated_overrides`.
 //! - `history`: fitting history results into one frame, and turning what
 //!   the engine publishes into events.
 //!
 //! Two methods change hardware, `apply` and `revert`, and two the registry,
 //! `apply_override` and `remove_override` (the GPU's driver key, for
 //! `override` clients only), and only through the engine in use, which
-//! validates, journals first and reads back. Five
+//! validates, journals first and reads back. Seven
 //! change the service's own files and nothing else: `set_adapter_rating`
 //! (the settings), `put_profile`, `delete_profile` and `keep` (the
-//! profiles), and `put_firmware_image` (the app's copy of a firmware image,
-//! for `override` clients only). Every other method only reads. Before a
+//! profiles), and, for `override` clients only, `put_firmware_image` (the
+//! app's copy of a firmware image), `keep_override` (the override journal)
+//! and `set_allow_unvalidated_overrides` (the settings). The service's own
+//! watch also writes the power limit while a power ceiling is in force
+//! (the hold, see [`crate::applied`]). Every other method only reads. Before a
 //! connection's first request is answered the client's token is read (see
 //! [`crate::access`]); each method is then allowed or refused by the access
 //! level it needs.

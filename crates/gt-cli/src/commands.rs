@@ -209,7 +209,7 @@ fn battery_state(power: &Value) -> String {
 
 /// The adapter rating as shown to people: the rating, "not set" with the
 /// command that sets it, or "n/a" with the reason it could not be read.
-fn rating_text(rating: &Value, error: &Value) -> String {
+pub(crate) fn rating_text(rating: &Value, error: &Value) -> String {
     match (rating.is_null(), error.as_str()) {
         (false, _) => scalar("adapter_rating_mw", rating),
         (true, Some(reason)) => format!("{NA} ({reason})"),

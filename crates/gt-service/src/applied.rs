@@ -18,6 +18,12 @@
 //!   decision at start that waited for a GPU that was missing or degraded.
 //!   Either may delete the values from the registry, through the gate for
 //!   changes, and every line is logged.
+//! - **The hold.** At the pace of the watch the same thread asks the engine
+//!   to hold the power limit at the factory maximum while a power ceiling
+//!   of this app's is in force ([`hold`]), which **writes the power limit**
+//!   when it reads above that maximum, through the gate for changes. Every
+//!   write and every failure is logged; a look with nothing to do logs
+//!   nothing.
 //! - **Stopping.** When the service is asked to stop, it first puts back
 //!   what it applied ([`settle_at_stop`]), so that the GPU is never left
 //!   tuned with nobody watching. At a Windows shutdown it writes nothing to
@@ -189,10 +195,26 @@ pub fn override_tick(
     }
 }
 
+/// Gives the engine in use the hold ([`gt_engine::Engine::hold_ceilings`])
+/// and logs every line it answers: every write of the power limit with both
+/// numbers, every failure, and the removal of an override that could not
+/// be held three times in a row. It may **write the power limit**, and
+/// delete values from the registry, so it passes through the gate for
+/// changes to hardware: once the service is stopping it does nothing.
+///
+/// A panic in it is this look's loss only; the panic is in the log.
+pub fn hold(engine: &Engine, slot: &EngineSlot) {
+    let lines = catch_unwind(AssertUnwindSafe(|| slot.tune(|| engine.hold_ceilings())));
+    for line in lines.ok().flatten().unwrap_or_default() {
+        log::line(&line);
+    }
+}
+
 /// The watch over what is applied: a thread that looks at the engine in use
-/// at a fixed pace until the service stops, settles a start-up apply that
-/// has lasted its two minutes, and gives the power-ceiling override its
-/// tick on every wait ([`override_tick`]).
+/// at a fixed pace until the service stops, holding the power limit at the
+/// factory maximum while a ceiling is in force ([`hold`]) at the same pace,
+/// settles a start-up apply that has lasted its two minutes, and gives the
+/// power-ceiling override its tick on every wait ([`override_tick`]).
 pub struct Watch {
     /// Where the engine in use is found.
     pub slot: Arc<EngineSlot>,
@@ -233,6 +255,11 @@ impl Watch {
                 // With nothing applied this is one look at memory.
                 if let Some(engine) = self.slot.get() {
                     look(&engine);
+                    // After the look: a power limit that was found dropped
+                    // is no longer applied, and the hold may be needed.
+                    if !self.stop.is_set() {
+                        hold(&engine, &self.slot);
+                    }
                 }
                 next = Instant::now() + self.every;
             }
@@ -409,6 +436,8 @@ pub fn note_left_applied(slot: &EngineSlot) {
     }
 }
 
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod override_tests;
 #[cfg(test)]

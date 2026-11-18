@@ -5,7 +5,9 @@
 //! wrote is marked as its own; while an override is written, what was
 //! written, when, and whether Windows still has to be restarted; after the
 //! driver has loaded the values, the check, the proof's record and, while
-//! the proof is in force, how to take it back (`check.rs`).
+//! an override is in force, how to keep it or take it back (`check.rs`).
+//! Above the GPUs, whether "allow unvalidated overrides" is on for the
+//! machine (`switch.rs`).
 
 use std::fmt::Write as _;
 
@@ -67,6 +69,10 @@ pub(crate) fn status_words(state: &OverrideState) -> &'static str {
         OverrideStatus::OnTrial => {
             "on trial: the driver loaded its override values and reported exactly what was \
              planned, and no other change (on_trial)"
+        }
+        OverrideStatus::Kept => {
+            "kept: the driver loaded its override values and reported exactly what was planned, \
+             and the override was kept after its trial (kept)"
         }
         OverrideStatus::Ineffective => {
             "ineffective: the driver loaded its override values, but the maximum they set did not \
@@ -329,14 +335,19 @@ pub(crate) fn state_lines(out: &mut String, label: &str, state: &OverrideState) 
     key_lines(out, state);
 }
 
-/// `override`: every GPU in `gpus`, read through `source`, then where the
-/// offsets are.
-pub fn show(source: &str, gpus: &[Shown]) -> String {
+/// `override`: whether "allow unvalidated overrides" is on for the machine
+/// (`switch`: on, off, or why the settings could not be read; `None` when
+/// they were not asked for), every GPU in `gpus`, read through `source`,
+/// then where the offsets are.
+pub fn show(source: &str, switch: Option<&Result<bool, String>>, gpus: &[Shown]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "GPUTuner power-ceiling override (source: {source})");
     if gpus.is_empty() {
         let _ = writeln!(out, "No GPUs found.");
         return out;
+    }
+    if let Some(switch) = switch {
+        super::switch::state_line(&mut out, switch);
     }
     for gpu in gpus {
         state_lines(&mut out, &gpu.label, &gpu.state);

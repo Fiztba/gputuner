@@ -11,6 +11,10 @@
 //! file that is flushed and moved over the old one. A file that cannot be
 //! read is never rewritten.
 //!
+//! A journal that is open says `written`; a passed check after the driver
+//! loaded makes the override on trial, and keeping it adds who kept it and
+//! when ([`KeptBy`]): neither is a status of its own in the file.
+//!
 //! An apply writes the journal, with the status [`JournalStatus::Written`],
 //! and flushes it **before** the registry is touched (hard rule 3). A
 //! journal that is closed stays in the file, with how it was closed, until
@@ -236,25 +240,53 @@ pub struct OverrideJournal {
     /// driver may have loaded them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_after_load: Option<DeletedAfterLoad>,
+    /// Set when the user said to keep the override while it was on trial
+    /// ([`crate::Engine::keep_override`]). Never set for the proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<KeptBy>,
+}
+
+/// When an override on trial was kept, and who said so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptBy {
+    /// When, in seconds since the Unix epoch.
+    pub at_unix_s: u64,
+    /// The account of the client that asked.
+    pub by: String,
 }
 
 impl OverrideJournal {
     /// True while the journal says the values are meant to be in the key
-    /// (`written`, and `on_trial` once a check has passed).
+    /// (`written`, `on_trial` once a check has passed, and `kept`).
     pub fn is_written(&self) -> bool {
         self.status == JournalStatus::Written
     }
 
     /// True while the values are meant to be in the key and a check after
-    /// the driver loaded them has passed: the override is on trial.
+    /// the driver loaded them has passed: the override is on trial, or kept.
     pub fn on_trial(&self) -> bool {
         self.is_written() && self.check.as_ref().is_some_and(|check| check.passed)
+    }
+
+    /// True while the override is on trial and the user has said to keep
+    /// it: the override is `kept`.
+    pub fn is_kept(&self) -> bool {
+        self.on_trial() && self.kept.is_some()
     }
 
     /// True while the first run of Windows under the values is recorded
     /// and no check has been made yet.
     pub fn first_run_in_progress(&self) -> bool {
         self.is_written() && self.first_run.is_some() && self.check.is_none()
+    }
+
+    /// Whether `key` holds every value this journal says was written, byte
+    /// for byte. Pure.
+    pub fn all_in(&self, key: &[OverrideValue]) -> bool {
+        let held = |name: &str, data: &str| {
+            key.iter().any(|value| value.name == name && same_bytes(&value.data_hex, data))
+        };
+        self.written.iter().all(|value| held(&value.name, &value.data_hex))
     }
 
     /// Whether `name` with the bytes `data_hex` is, byte for byte, a value

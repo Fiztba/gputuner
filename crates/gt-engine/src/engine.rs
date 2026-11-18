@@ -28,6 +28,9 @@
 //!   `override_after` decides at the start of the service in the runs of
 //!   Windows after the write, and `override_check` makes the check two
 //!   minutes into the first of them; both delete the values when they go.
+//!   `override_keep` keeps an override on trial; `override_hold` holds the
+//!   power limit at the factory maximum while a ceiling is in force, which
+//!   writes the `power_limit` control.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -54,6 +57,8 @@ mod ceiling;
 mod health;
 mod override_after;
 mod override_check;
+mod override_hold;
+mod override_keep;
 mod override_remove;
 mod override_write;
 mod power;
@@ -64,6 +69,7 @@ mod start;
 mod tuning;
 
 pub use override_after::{OverrideTick, OVERRIDE_CHECK_AFTER};
+pub use override_keep::PROOF_NOT_KEPT;
 pub use profiles::BootSessionSource;
 
 /// The reason both system capabilities carry on a machine with no battery.
@@ -398,7 +404,11 @@ mod tests;
 #[cfg(test)]
 mod tests_ceiling;
 #[cfg(test)]
+mod tests_ceiling_path;
+#[cfg(test)]
 mod tests_ceiling_store;
+#[cfg(test)]
+mod tests_hold;
 #[cfg(test)]
 mod tests_current;
 #[cfg(test)]

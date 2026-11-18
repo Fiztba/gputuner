@@ -51,9 +51,10 @@ pub enum PlanError {
     OutOfRange(String),
 }
 
-/// The two questions a plan asks besides the state. In this build both
-/// are always answered "no" by the engine; they are parameters so that the
-/// rules can be tested either way.
+/// The two questions a plan asks besides the state. The engine answers
+/// them from the record of proofs and from the machine settings, both read
+/// for each plan; they are parameters so that the rules can be tested
+/// either way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Gates {
     /// Whether a proof has passed for this GPU.

@@ -72,12 +72,21 @@ fn a_missing_or_degraded_gpu_waits_a_minute_and_is_then_removed_before_a_check_p
     }
     let Decision::Delete { reason, .. } = decide(&journal(), Some(8), Some(&degraded), true) else { panic!() };
     assert_eq!(reason, "its backend was degraded (nvml.dll could not be loaded) once discovery had had a minute, and no check after the driver loaded had passed yet");
-    // On trial, the values stay.
+    // On trial and not kept, the same: the rule holds until it is kept.
     let mut on_trial = journal();
     on_trial.first_run = Some(FirstRun { boot_session: 8, began_at_unix_s: 1 });
     on_trial.check = Some(passed());
-    assert!(matches!(decide(&on_trial, Some(9), None, true), Decision::Nothing(_)));
-    assert!(matches!(decide(&on_trial, Some(9), Some(&degraded), true), Decision::Nothing(_)));
+    assert!(matches!(decide(&on_trial, Some(9), None, false), Decision::Wait(_)));
+    let Decision::Delete { how: closed, reason } = decide(&on_trial, Some(9), None, true) else { panic!() };
+    assert_eq!(closed, Closing::RemovedAtStart);
+    assert_eq!(reason, "the GPU was not found once discovery had had a minute, and the override on trial had not been kept");
+    assert_eq!(how(&decide(&on_trial, Some(9), Some(&degraded), true)), Some(Closing::RemovedAtStart));
+    // Kept, the values stay.
+    let mut kept = on_trial;
+    kept.kept = Some(crate::ceiling::KeptBy { at_unix_s: 2, by: "MACHINE\\owner".into() });
+    assert_eq!(decide(&kept, Some(9), None, true), Decision::Nothing("the GPU was not found; the override is kept, so its values stay".into()));
+    assert!(matches!(decide(&kept, Some(9), Some(&degraded), true), Decision::Nothing(_)));
+    assert_eq!(decide(&kept, Some(9), Some(&well()), false), Decision::Nothing("the override is kept".into()));
 }
 
 #[test]

@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use gt_core::limits::{PowerLimits, ThermalLimits};
 use gt_core::{ControlId, ControlReading, GpuError, Partial};
 
+use super::FakeCeiling;
+
 /// What a test wants to happen when the fake limit is written.
 type WriteHook = Box<dyn FnMut(i64) + Send>;
 
@@ -24,6 +26,10 @@ struct LimitState {
     after_hook: Option<WriteHook>,
     reads: usize,
     writes: Vec<i64>,
+    /// For a power limit that is the board power policy's own limit: the
+    /// driver whose board power maximum it reads, and the top of its range,
+    /// while it holds no limit of its own (`current` is then `None`).
+    follows: Option<FakeCeiling>,
 }
 
 /// A limit that lives in memory, for a [`super::Fake`] backend: one control
@@ -77,8 +83,53 @@ impl FakeLimit {
             after_hook: None,
             reads: 0,
             writes: Vec::new(),
+            follows: None,
         };
         Self { state: Arc::new(Mutex::new(state)) }
+    }
+
+    /// A power limit, in milliwatts, that is the `total_board_power`
+    /// policy's own limit, as on a laptop whose platform controller follows
+    /// the board power maximum: the driver reports `min_mw..=` the board
+    /// power maximum that `driver` reports now, with the default
+    /// `default_mw`. It holds no limit of its own to begin with, and then
+    /// reads as that maximum, so after a "restart" with a raised maximum it
+    /// reads the raised one. A write gives it a limit of its own; a driver
+    /// reset takes it away again ([`FakeLimit::drop_own_limit`]).
+    pub fn following(driver: &FakeCeiling, min_mw: i64, default_mw: i64) -> Self {
+        let limit = Self::of(ControlId::PowerLimit, (Some(min_mw), Some(default_mw), None), 0);
+        {
+            let mut state = limit.lock();
+            state.current = None;
+            state.follows = Some(driver.clone());
+        }
+        limit
+    }
+
+    /// A driver reset: a power limit made with [`FakeLimit::following`]
+    /// loses the limit of its own, and reads as the maximum again.
+    pub fn drop_own_limit(&self) {
+        self.lock().current = None;
+    }
+
+    /// The limit of its own a power limit made with
+    /// [`FakeLimit::following`] holds; `None` while it holds none.
+    pub fn own_limit(&self) -> Option<i64> {
+        let state = self.lock();
+        state.follows.as_ref().and(state.current)
+    }
+
+    /// The maximum and the value in force as they read now: for a limit
+    /// made with [`FakeLimit::following`], the driver's board power maximum,
+    /// and the limit of its own or else that maximum.
+    fn now(state: &LimitState) -> (Option<i64>, Option<i64>) {
+        match &state.follows {
+            None => (state.max, state.current),
+            Some(driver) => {
+                let max = driver.board_max();
+                (max, state.current.or(max))
+            }
+        }
     }
 
     /// A power limit, in milliwatts: the driver reports `min_mw..=max_mw`
@@ -150,9 +201,9 @@ impl FakeLimit {
         self.lock().current = Some(mc);
     }
 
-    /// The value the hardware holds now.
+    /// The value the hardware holds now, as it reads.
     pub fn current(&self) -> Option<i64> {
-        self.lock().current
+        Self::now(&self.lock()).1
     }
 
     /// Changes what the driver reports as range and default; `None` is a
@@ -230,12 +281,13 @@ impl FakeLimit {
             };
             return (unread, Some(error.clone()));
         }
+        let (max, current) = Self::now(&state);
         let reading = ControlReading {
             id,
             min: state.min,
             default: state.default,
-            max: state.max,
-            current: state.current,
+            max,
+            current,
             writable: state.writable,
         };
         (reading, None)
@@ -299,11 +351,12 @@ impl FakeLimit {
     pub(super) fn power_limits(&self) -> PowerLimits {
         let state = self.lock();
         let mw = |value: Option<i64>| value.and_then(|v| u32::try_from(v).ok());
+        let (max, current) = Self::now(&state);
         PowerLimits {
             min_power_mw: mw(state.min),
             default_power_mw: mw(state.default),
-            max_power_mw: mw(state.max),
-            current_power_mw: mw(state.current),
+            max_power_mw: mw(max),
+            current_power_mw: mw(current),
         }
     }
 }

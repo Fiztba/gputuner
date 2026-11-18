@@ -9,7 +9,7 @@ use super::Shown;
 use crate::tune::tests::NVIDIA_LABEL;
 
 pub(crate) fn shown(state: OverrideState) -> String {
-    text::show("service", &[Shown { label: NVIDIA_LABEL.into(), state }])
+    text::show("service", None, &[Shown { label: NVIDIA_LABEL.into(), state }])
 }
 
 pub(crate) fn has(text: &str, part: &str) {
@@ -171,7 +171,7 @@ fn values_without_a_map_and_a_key_that_could_not_be_read() {
 #[test]
 fn no_gpus_and_what_an_image_handed_over_came_to() {
     assert_eq!(
-        text::show("direct", &[]),
+        text::show("direct", Some(&Ok(true)), &[]),
         "GPUTuner power-ceiling override (source: direct)\nNo GPUs found.\n"
     );
     let taken = text::taken(false, NVIDIA_LABEL, &example_state());

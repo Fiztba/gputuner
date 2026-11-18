@@ -287,6 +287,15 @@ impl Source for Direct {
             Method::RemoveOverride => {
                 return Err(CliError::OverrideNeedsService { command: "override remove" })
             }
+            Method::KeepOverride => {
+                return Err(CliError::OverrideNeedsService { command: "override keep" })
+            }
+            // The machine settings are stored by the service alone.
+            Method::SetAllowUnvalidatedOverrides => {
+                return Err(CliError::OverrideNeedsService {
+                    command: "override allow-unvalidated",
+                })
+            }
             Method::PutFirmwareImage => {
                 return Err(CliError::Data(
                     "direct mode takes a firmware image whole, not in pieces".into(),

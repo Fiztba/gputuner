@@ -1219,6 +1219,24 @@ maximum at 174 W and nothing applied, its GPU target read 174 W after the restar
 driver enforced 174 W, while the policy held no limit of its own. So on this laptop a
 raised ceiling is in force from the driver's load, and the service holds it down.
 
+*The hold.* While a ceiling of this app's is in the key and Windows has started since it
+was written, the service keeps the `total_board_power` policy's own limit at the factory
+maximum, whenever this app has no power limit applied and that policy holds no limit of
+its own or one above the factory maximum. It does so as soon as the GPU answers after the
+service's start, before the check, and it looks again at every tick of the watch, because
+a driver reset drops the policy's limit. The hold is not an apply: it is not journalled
+and nothing reverts it. It makes the factory maximum the value that an apply finds there
+and that a revert puts back. Every write of it is logged. A hold that cannot be written
+three ticks in a row has the override removed, closed as `unexpected`, with that as the
+reason: a ceiling this app cannot hold down is not left in force. The proof needs no hold:
+it lowers. The current limits need none either: their policies hold limits of their own,
+which a raised maximum does not move.
+
+*A ceiling in place of the proof.* A ceiling is written only from the state `none`: a
+proof that is in force is removed first and Windows restarted, so that the driver itself
+reports the factory value of every field the ceiling touches. `keep_override` makes an
+override that is on trial `kept`; the proof cannot be kept.
+
 *The limit.* Raising a limit above the factory maximum is then an ordinary `apply` of
 `power_limit` or of a current limit, one that needs the `override` level. Everything
 milestone 2 says about apply, watch, revert, crashes and start-up holds for it.
@@ -1706,13 +1724,36 @@ As built, where the text above does not say:
 - A run of Windows that cannot be told from the last has the values deleted at start: the
   first run could not be watched.
 - A check that cannot read the policies is no verdict and is tried again.
-- A missing or degraded GPU has the values deleted only before a check has passed.
+- A missing or degraded GPU has the values deleted while the override is not kept.
 
 Left open: a shutdown of Windows within the two minutes is not settled as an orderly
 stop, so the next start deletes the values as `removed_at_start`; "its device reports a
 problem" is not looked at; a proof store that cannot be read counts as no record; with
 the proof in force the power limit's range still ends at the map's factory maximum,
 1 W above what the driver now takes.
+
+The second half is built (2026-11-18): the machine switch
+(`set_allow_unvalidated_overrides`, `gputuner override allow-unvalidated on|off`),
+`keep_override` (`gputuner override keep`), a ceiling written from the state `none`, and
+the hold. With a proof passed and the switch on a ceiling can be written; the service
+holds the limit at the factory maximum, and no level can apply a limit above it yet: that
+is slice 6. Tested against fakes only, as far as this record goes; the first ceiling on
+the development laptop is recorded below when it has been made.
+
+As built, where the text above does not say:
+
+- The hold looks every five seconds, with the watch's look, not on its faster poll, and
+  at the service's start before the start-up apply. Three failures in a row are therefore
+  about fifteen seconds.
+- It writes nothing while this app has a power limit applied, and nothing while the GPU
+  does not answer; neither counts as a failure. No map, no board power policy in watts,
+  and an applied state that is not known do count.
+- A ceiling of currents only is looked at as well; it never needs a write.
+- The count of failures is kept in memory, not in the journal.
+
+Left open: the hold stops when the values are removed, although the driver keeps the
+raised maximum until Windows restarts, so a driver reset in that time is not held down;
+the `override` event is still not built.
 
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that

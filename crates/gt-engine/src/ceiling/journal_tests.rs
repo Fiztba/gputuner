@@ -61,7 +61,19 @@ pub(crate) fn proof_journal(gpu: &str) -> OverrideJournal {
         check: None,
         owed: None,
         deleted_after_load: None,
+        kept: None,
     }
+}
+
+/// A journal of a power ceiling of 200 W on `gpu` (the board power maximum
+/// from 175 W), written in the run of Windows 7, made up in memory.
+pub(crate) fn ceiling_journal(gpu: &str) -> OverrideJournal {
+    let mut journal = proof_journal(gpu);
+    journal.proof = false;
+    journal.request = OverrideRequest { power_ceiling_mw: Some(200_000), ..OverrideRequest::default() };
+    journal.written[0].value = 200_000;
+    journal.written[0].data_hex = "01000000000a10000004400d0300".into();
+    journal
 }
 
 #[test]

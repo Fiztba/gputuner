@@ -6,7 +6,9 @@
 //! only, writing and removing the override, which writes the GPU's driver
 //! key, the override journal first, and what the service decides in the
 //! runs of Windows after the write: the decisions at start, the check after
-//! the driver loaded, and the record of proofs).
+//! the driver loaded, the record of proofs, keeping an override on trial,
+//! and the hold of the power limit at the factory maximum while a ceiling
+//! is in force).
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -28,7 +30,7 @@ pub use baseline_store::{BaselineStore, JournalFinding, StoreError};
 pub use ceiling::{CeilingError, CeilingFault, OverrideError, PlanError};
 pub use engine::{
     power_source_from, BootSessionSource, Engine, OverrideTick, SetAdapterRatingError,
-    SystemHistory, OVERRIDE_CHECK_AFTER,
+    SystemHistory, OVERRIDE_CHECK_AFTER, PROOF_NOT_KEPT,
 };
 pub use events::EngineEvent;
 pub use profiles::{ProfileError, ProfilesUnreadable, Settle};

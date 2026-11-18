@@ -116,11 +116,15 @@ pub enum Method {
     ApplyOverride,
     /// Delete this app's override values from one GPU's driver key.
     RemoveOverride,
+    /// Keep the override that is on trial on one GPU.
+    KeepOverride,
+    /// Switch "allow unvalidated overrides" for this machine on or off.
+    SetAllowUnvalidatedOverrides,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 25] = [
+    pub const ALL: [Method; 27] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -146,6 +150,8 @@ impl Method {
         Method::PlanOverride,
         Method::ApplyOverride,
         Method::RemoveOverride,
+        Method::KeepOverride,
+        Method::SetAllowUnvalidatedOverrides,
     ];
 
     /// The name used in the request's `method` field.
@@ -176,6 +182,8 @@ impl Method {
             Method::PlanOverride => PlanOverride::NAME,
             Method::ApplyOverride => ApplyOverride::NAME,
             Method::RemoveOverride => RemoveOverride::NAME,
+            Method::KeepOverride => KeepOverride::NAME,
+            Method::SetAllowUnvalidatedOverrides => SetAllowUnvalidatedOverrides::NAME,
         }
     }
 
@@ -205,9 +213,11 @@ impl Method {
             | Method::PutProfile
             | Method::DeleteProfile
             | Method::Keep => Access::Tune,
-            Method::PutFirmwareImage | Method::ApplyOverride | Method::RemoveOverride => {
-                Access::Override
-            }
+            Method::PutFirmwareImage
+            | Method::ApplyOverride
+            | Method::RemoveOverride
+            | Method::KeepOverride
+            | Method::SetAllowUnvalidatedOverrides => Access::Override,
         }
     }
 
@@ -263,7 +273,9 @@ mod tuning;
 
 pub use ceiling::{
     ApplyOverride, ApplyOverrideParams, ApplyOverrideResult, GetOverride, GetOverrideParams,
-    GetOverrideResult, PlanOverride, PlanOverrideParams, PlanOverrideResult, PutFirmwareImage,
+    GetOverrideResult, KeepOverride, KeepOverrideParams, KeepOverrideResult,
+    SetAllowUnvalidatedOverrides, SetAllowUnvalidatedOverridesParams,
+    SetAllowUnvalidatedOverridesResult, PlanOverride, PlanOverrideParams, PlanOverrideResult, PutFirmwareImage,
     PutFirmwareImageParams, PutFirmwareImageResult, RemoveOverride, RemoveOverrideParams,
     RemoveOverrideResult, FIRMWARE_PIECE_MAX_BYTES,
 };
