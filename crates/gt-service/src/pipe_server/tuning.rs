@@ -33,6 +33,8 @@ use super::STARTING_MESSAGE;
 use crate::access::{self, Refusal};
 use crate::applied::values_text;
 use crate::log::{self, Throttle};
+use crate::safe_mode::SAFE_MODE_MESSAGE;
+use crate::slot::Refused;
 
 /// What a client is told when the service cannot read its tuning journal
 /// because the service process itself lacks administrator rights (sent with
@@ -284,11 +286,11 @@ impl Session {
         let applied = self
             .ctx
             .slot
-            .tune(|| match &p.what {
+            .change_hardware(|| match &p.what {
                 m::ApplyWhat::Values(values) => engine.apply(&p.gpu, values),
                 m::ApplyWhat::Profile(id) => engine.apply_profile(&p.gpu, id),
             })
-            .ok_or_else(|| stopping(&asked))?
+            .map_err(|why| not_made(&asked, why))?
             .map_err(|error| failed(&asked, "not applied", &error))?;
         let (before, first) =
             (before_text(&applied.state), first_confirmed_text(&applied.first_confirmed));
@@ -312,8 +314,8 @@ impl Session {
         let reverted = self
             .ctx
             .slot
-            .tune(|| engine.revert(&p.gpu))
-            .ok_or_else(|| stopping(&asked))?
+            .change_hardware(|| engine.revert(&p.gpu))
+            .map_err(|why| not_made(&asked, why))?
             .map_err(|error| failed(&asked, "not put back", &error))?;
         let line = if reverted.restored.is_empty() {
             format!("{asked}: nothing was applied, so nothing was written")
@@ -360,6 +362,19 @@ pub(super) fn unread(call: &str, failure: Failure) -> (String, Failure) {
 pub(super) fn stopping(asked: &str) -> (String, Failure) {
     let line = format!("{asked}: not attempted: the service is stopping");
     (line, (ErrorCode::Unavailable, STOPPING_MESSAGE.to_owned()))
+}
+
+/// A change to hardware that the gate refused
+/// ([`crate::slot::EngineSlot::change_hardware`]):
+/// the service is stopping, or Windows is running in Safe Mode.
+pub(super) fn not_made(asked: &str, why: Refused) -> (String, Failure) {
+    match why {
+        Refused::Stopping => stopping(asked),
+        Refused::SafeMode => {
+            let line = format!("{asked}: refused: Windows is running in Safe Mode");
+            (line, (ErrorCode::NotAvailable, SAFE_MODE_MESSAGE.to_owned()))
+        }
+    }
 }
 
 /// A request the engine refused or could not carry out; `outcome` says

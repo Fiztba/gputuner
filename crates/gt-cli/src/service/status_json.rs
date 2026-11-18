@@ -144,6 +144,10 @@ pub fn to_json(report: &StatusReport) -> Value {
         }
         LogTail::Refused(reason) => (Value::Null, json!([]), json!(reason)),
     };
+    let (safe_mode, safe_mode_problem) = match &report.safe_mode {
+        Ok(registered) => (json!(registered), Value::Null),
+        Err(reason) => (Value::Null, json!(reason)),
+    };
     json!({
         "service_name": SERVICE_NAME,
         "administrator_rights": report.administrator_rights,
@@ -151,6 +155,8 @@ pub fn to_json(report: &StatusReport) -> Value {
         "query_error": query_error,
         "registration": registration,
         "differences": differences,
+        "registered_for_safe_mode": safe_mode,
+        "safe_mode_problem": safe_mode_problem,
         "state": state,
         "pipe": {
             "name": PIPE_NAME,

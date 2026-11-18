@@ -72,7 +72,7 @@ impl Engine {
     ///    that cannot be worked out is refused here.
     /// 3. The status must be `none` or one of a closed journal
     ///    (`ineffective`, `unexpected`, `removed_at_start`,
-    ///    `identity_changed`), whatever the plan found. While the proof or
+    ///    `identity_changed`, `removed_in_safe_mode`), whatever the plan found. While the proof or
     ///    any override is `written`, `on_trial` or `kept` it is
     ///    [`OverrideError::AlreadyWritten`] ("remove it first"), while
     ///    `removal_pending` [`OverrideError::RestartNeeded`]. So a ceiling
@@ -149,6 +149,7 @@ impl Engine {
             | OverrideStatus::Unexpected
             | OverrideStatus::RemovedAtStart
             | OverrideStatus::IdentityChanged
+            | OverrideStatus::RemovedInSafeMode
             | OverrideStatus::RemovedExternally
             | OverrideStatus::Unknown => {}
         }

@@ -95,6 +95,11 @@ pub(crate) fn status_words(state: &OverrideState) -> &'static str {
              values were written for; it deleted its values, and a restart of Windows after that \
              brings the factory values back (identity_changed)"
         }
+        OverrideStatus::RemovedInSafeMode => {
+            "removed in Safe Mode: Windows was started in Safe Mode, where the NVIDIA driver is \
+             not loaded, and the service deleted its values there without being asked; the next \
+             normal start of Windows brings the factory values back (removed_in_safe_mode)"
+        }
         OverrideStatus::RemovedExternally => {
             "removed externally: the values it wrote are gone from the GPU's driver key, or \
              somebody else changed them; it does not write them again by itself \

@@ -46,6 +46,7 @@ pub mod check;
 pub mod files;
 pub mod hold;
 pub mod journal;
+pub mod offline;
 mod override_error;
 pub mod plan;
 pub mod proofs;
@@ -61,6 +62,10 @@ pub use journal::{
     KeptBy, Owed, OverrideFile, OverrideJournal, OVERRIDE_FILE_PREFIX,
 };
 pub use hold::{decide_hold, Hold, HoldInputs, HOLD_FAILURES};
+pub use offline::{
+    remove_overrides_in_safe_mode, remove_overrides_offline, remove_overrides_offline_with,
+    OfflineMode, OfflineRegistry, OfflineReport, OfflineValue, PlatformRegistry,
+};
 pub use proofs::{ProofKey, PROOFS_FILE};
 pub use override_error::OverrideError;
 pub use plan::{Gates, PlanError};

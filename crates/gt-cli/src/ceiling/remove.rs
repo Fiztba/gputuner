@@ -61,7 +61,8 @@ fn outcome(status: OverrideStatus) -> &'static str {
         OverrideStatus::Ineffective
         | OverrideStatus::Unexpected
         | OverrideStatus::RemovedAtStart
-        | OverrideStatus::IdentityChanged => {
+        | OverrideStatus::IdentityChanged
+        | OverrideStatus::RemovedInSafeMode => {
             "Nothing was left to delete: the service had already deleted GPUTuner's values when it \
              closed the override, as said below."
         }

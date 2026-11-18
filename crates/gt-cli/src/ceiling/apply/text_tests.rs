@@ -102,14 +102,20 @@ Nothing was written. To write it, run from this terminal:
 #[test]
 fn the_steps_name_safe_mode_the_removal_and_the_registry_editor() {
     for part in [
-        "Safe Mode",
-        "The\n     NVIDIA driver is not loaded there",
-        "from an administrator terminal: gputuner override remove",
-        "in the registry editor: delete the romOverride values under the display\n     adapter's \
-         class key",
+        "  1. Start Windows in Safe Mode",
+        "The\n     NVIDIA driver is not loaded there.",
+        "The GPUTuner service, when it is registered for Safe\n     Mode",
+        "removes the override there by itself",
+        "  2. Where the service does not run, from an administrator terminal, in Safe Mode or \
+         not:\n       gputuner override remove --offline --yes\n",
+        "  3. Or by hand, in the registry editor: delete the romOverride values under the \
+         display\n     adapter's class key",
     ] {
         assert!(RECOVERY.contains(part), "{part:?} missing from:\n{RECOVERY}");
     }
+    // The registry editor stays the last step.
+    let last = RECOVERY.lines().filter(|line| line.starts_with("  ") && !line.starts_with("   "));
+    assert!(last.last().unwrap().starts_with("  3. Or by hand, in the registry editor"));
     // The class key is the display adapters' class, as the platform knows it.
     let class = gt_platform::devices::DISPLAY_CLASS_GUID.to_u128();
     assert!(RECOVERY.contains(&format!(

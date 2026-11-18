@@ -103,6 +103,10 @@ pub enum Closing {
     /// The firmware version or the GPU is not the one the values were
     /// written for. This app deleted its values.
     IdentityChanged,
+    /// Windows was started in Safe Mode, where the graphics driver is not
+    /// loaded, and the service deleted this app's values there without
+    /// being asked ([`crate::ceiling::offline`]).
+    RemovedInSafeMode,
 }
 
 impl Closing {
@@ -116,6 +120,7 @@ impl Closing {
             Self::Unexpected => Some(S::Unexpected),
             Self::RemovedAtStart => Some(S::RemovedAtStart),
             Self::IdentityChanged => Some(S::IdentityChanged),
+            Self::RemovedInSafeMode => Some(S::RemovedInSafeMode),
         }
     }
 
@@ -129,6 +134,7 @@ impl Closing {
             Self::Unexpected => "unexpected",
             Self::RemovedAtStart => "removed at start",
             Self::IdentityChanged => "identity changed",
+            Self::RemovedInSafeMode => "removed in Safe Mode",
         }
     }
 }

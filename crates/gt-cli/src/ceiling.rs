@@ -17,6 +17,10 @@
 //!   (`apply_override`; see [`apply`]). Needs the `override` level.
 //! - `override remove [--gpu <id>]` asks the service to delete this app's
 //!   values (`remove_override`; see [`remove`]). Needs the `override` level.
+//! - `override remove --offline [--all] [--yes]` deletes them without the
+//!   service, from an elevated administrator terminal (see [`offline`]). It
+//!   never goes through a [`Source`]: `main` sends it to [`offline::run`]
+//!   before any is opened. Without `--yes` it only reads.
 //! - `override keep [--gpu <id>]` asks the service to keep the override
 //!   that is on trial (`keep_override`; see [`keep`]). Needs the `override`
 //!   level.
@@ -36,9 +40,10 @@
 //! and `override allow-unvalidated`, the service's result as it came.
 //!
 //! This program writes nothing to hardware, the driver, the registry or the
-//! settings itself: only the service writes, when `override apply --yes`,
-//! `override remove`, `override keep` or `override allow-unvalidated` asks it
-//! to. Nothing here knows a firmware format: what
+//! settings itself, but for `override remove --offline --yes`: otherwise
+//! only the service writes, when `override apply --yes`, `override remove`,
+//! `override keep` or `override allow-unvalidated` asks it to. Nothing here
+//! knows a firmware format: what
 //! an image gives is the backend's answer, printed as it came.
 
 use std::path::PathBuf;
@@ -56,6 +61,7 @@ pub(crate) mod apply;
 pub(crate) mod check;
 pub(crate) mod image;
 pub(crate) mod keep;
+pub(crate) mod offline;
 pub(crate) mod plan;
 pub(crate) mod remove;
 pub(crate) mod switch;
@@ -85,6 +91,15 @@ pub enum Action {
     },
     /// Delete this app's override values.
     Remove,
+    /// Delete override values without the service (`--offline`): this
+    /// app's, or with `all` (`--all`) every one of every NVIDIA adapter;
+    /// only with `delete` (`--yes`), and otherwise only look.
+    RemoveOffline {
+        /// `--all` was given.
+        all: bool,
+        /// `--yes` was given.
+        delete: bool,
+    },
     /// Keep the override that is on trial.
     Keep,
     /// Switch "allow unvalidated overrides" for this machine on (`true`) or
@@ -109,7 +124,8 @@ impl Override {
     /// `override apply` (also without `--yes`: it is the same command, run
     /// from the terminal that would write it), `override remove`, `override
     /// keep` and `override allow-unvalidated`. `None` for a command that
-    /// only reads.
+    /// only reads, and for `override remove --offline`, which goes to no
+    /// service and checks the terminal's rights itself.
     pub fn override_command(&self) -> Option<&'static str> {
         match self.action {
             Action::Image(_) => Some(IMAGE_COMMAND),
@@ -117,7 +133,16 @@ impl Override {
             Action::Remove => Some(remove::REMOVE_COMMAND),
             Action::Keep => Some(keep::KEEP_COMMAND),
             Action::AllowUnvalidated(_) => Some(switch::SWITCH_COMMAND),
-            Action::Show | Action::Plan(_) => None,
+            Action::Show | Action::Plan(_) | Action::RemoveOffline { .. } => None,
+        }
+    }
+
+    /// `(all, delete)` for `override remove --offline`, which `main` runs
+    /// without any source; `None` for every other command.
+    pub fn offline(&self) -> Option<(bool, bool)> {
+        match self.action {
+            Action::RemoveOffline { all, delete } => Some((all, delete)),
+            _ => None,
         }
     }
 
@@ -160,7 +185,7 @@ pub fn parse(
             write: options.yes(),
         },
         ["apply", ..] => return Err(usage("too many arguments for 'override apply'")),
-        ["remove"] => Action::Remove,
+        ["remove"] => remove_action(gpu, options)?,
         ["remove", ..] => return Err(usage("too many arguments for 'override remove'")),
         ["keep"] => Action::Keep,
         ["keep", ..] => return Err(usage("too many arguments for 'override keep'")),
@@ -205,6 +230,33 @@ pub fn parse(
         )));
     }
     Ok(Override { action, gpu: gpu.map(str::to_owned) })
+}
+
+/// `override remove`, with `--offline`, `--all` and `--yes` as given:
+/// `--all` and `--yes` go only with `--offline`, and `--offline` takes no
+/// `--gpu`, because it looks at every NVIDIA adapter in the registry.
+fn remove_action(gpu: Option<&str>, options: &PlanOptions<'_>) -> Result<Action, CliError> {
+    if !options.offline() {
+        if options.all() {
+            return Err(usage(
+                "--all goes only with --offline: gputuner override remove --offline --all",
+            ));
+        }
+        if options.yes() {
+            return Err(usage(
+                "--yes goes with 'override remove' only together with --offline; the service's \
+                 removal asks for no --yes",
+            ));
+        }
+        return Ok(Action::Remove);
+    }
+    if gpu.is_some() {
+        return Err(usage(format!(
+            "--gpu does not apply to '{}': it looks at every NVIDIA adapter in the registry",
+            offline::OFFLINE_COMMAND
+        )));
+    }
+    Ok(Action::RemoveOffline { all: options.all(), delete: options.yes() })
 }
 
 /// What the user is told when the service refuses `get_override`. A service
@@ -268,6 +320,11 @@ pub fn run(source: &mut dyn Source, command: &Override, json: bool) -> Result<St
             keep::run(source, &gpu, json)
         }
         Action::AllowUnvalidated(allow) => switch::run(source, *allow, json),
+        // `main` runs it before any source is opened; it never gets here.
+        Action::RemoveOffline { .. } => Err(CliError::Data(format!(
+            "'{}' does not go through the service or the in-process engine",
+            offline::OFFLINE_COMMAND
+        ))),
     }
 }
 

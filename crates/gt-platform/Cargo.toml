@@ -27,6 +27,7 @@ windows = { workspace = true, features = [
     "Win32_System_EventLog",
     "Win32_System_Pipes",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

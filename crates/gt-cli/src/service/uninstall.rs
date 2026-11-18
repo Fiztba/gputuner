@@ -1,7 +1,14 @@
-//! `gputuner service uninstall`: stops the service, removes the
-//! registration and the installed programs. Keeps the data folder: the
-//! baseline in it is the record of the machine before anything was changed.
-//! Safe to repeat, also when the registration is already gone.
+//! `gputuner service uninstall`: stops the service, removes this app's
+//! power-ceiling override values (the offline removal without `all`, once
+//! the service is stopped and before it is deleted), the registration, the
+//! Safe Mode registration and the installed programs. Keeps the data folder:
+//! the baseline in it is the record of the machine before anything was
+//! changed. Safe to repeat, also when the registration is already gone.
+//!
+//! When the removal of the override values does not finish while the
+//! service is registered, uninstall stops before the service is deleted and
+//! puts it back as install does, so that it makes the deletion that is owed
+//! at its next start.
 
 use std::path::{Path, PathBuf};
 
@@ -11,16 +18,49 @@ use gt_svcctl::SvcError;
 
 use super::env::Env;
 use super::programs::PROGRAM_NAMES;
-use super::{checks, folders, stop, ActionError, Progress, Report};
+use super::{checks, folders, safe_mode, stop, verify, ActionError, Progress, Report};
+use crate::ceiling::offline::Removal;
 
 /// The names of the stages in messages.
 const STEP_SERVICE: &str = "Removing the service";
 const STEP_LOCK: &str = "Taking the lock in the program folder";
 
-/// Stops the service and deletes its registration. Returns whether Windows
-/// still lists the service afterwards (it is then only marked for
-/// deletion).
-fn remove_registration(env: &Env<'_>, progress: &mut Progress<'_>) -> Result<bool, String> {
+/// What the removal of the service came to.
+struct Removed {
+    /// Whether Windows still lists the service (it is then only marked for
+    /// deletion).
+    still_listed: bool,
+    /// What the removal of this app's override values did.
+    overrides: Removal,
+}
+
+/// A failure of the removal of the service, with nothing to say about the
+/// aftermath.
+fn service_failure(message: String) -> ActionError {
+    ActionError::failed(STEP_SERVICE, message)
+}
+
+/// The failure when this app's override values were not all removed while
+/// the service is registered: it is put back, so that it makes the deletion
+/// that is owed at its next start.
+fn overrides_left(env: &Env<'_>, data_dir: &Path) -> ActionError {
+    let message = "GPUTuner's override values were not all removed (the report is above), so the \
+                   service was not removed: while it is installed it makes a deletion that is \
+                   owed at its next start. Once the cause is put right, run 'gputuner service \
+                   uninstall' again; 'gputuner override remove --offline' shows what is in the \
+                   keys."
+        .to_owned();
+    let aftermath = verify::put_back(env, data_dir, true);
+    ActionError::Failed { step: safe_mode::STEP_REMOVAL, message, aftermath }
+}
+
+/// Stops the service, removes this app's override values from the data
+/// folder `data_dir` and deletes the registration.
+fn remove_registration(
+    env: &Env<'_>,
+    data_dir: &Path,
+    progress: &mut Progress<'_>,
+) -> Result<Removed, ActionError> {
     let marked = "Windows has only marked it for deletion: another program still has the service \
                   open. Closing that program (the Services console, Task Manager, a monitoring \
                   tool) or restarting Windows completes the removal.";
@@ -29,49 +69,58 @@ fn remove_registration(env: &Env<'_>, progress: &mut Progress<'_>) -> Result<boo
         Ok(()) => false,
         Err(SvcError::MarkedForDeletion) => true,
         Err(error) => {
-            return Err(format!(
+            return Err(service_failure(format!(
                 "The service control manager will not let this process change the service \
                  {SERVICE_NAME}: {error} Nothing was changed."
-            ))
+            )))
         }
     };
-    let existing = env
-        .control
-        .query()
-        .map_err(|e| format!("The registration of {SERVICE_NAME} could not be read: {e}"))?;
+    let existing = env.control.query().map_err(|e| {
+        service_failure(format!("The registration of {SERVICE_NAME} could not be read: {e}"))
+    })?;
     let Some((registration, _)) = &existing else {
         progress.say(format!("The service {SERVICE_NAME} is not registered."));
-        return Ok(false);
+        let overrides = safe_mode::remove_overrides(env, data_dir, progress);
+        return Ok(Removed { still_listed: false, overrides });
     };
     // The same refusal as install's: such a service is not this app's.
     if !registration.own_process {
-        return Err(format!(
+        return Err(service_failure(format!(
             "{} and is not removed. If it is not wanted, an administrator has to remove it \
              (sc.exe delete {SERVICE_NAME}). Nothing was changed.",
             checks::not_this_apps_service(registration)
-        ));
+        )));
     }
     if already_marked {
         // Its settings can no longer be changed; it can still be stopped.
-        let stopped = stop::stop_and_wait(env)?;
+        let stopped = stop::stop_and_wait(env).map_err(service_failure)?;
         let was = if stopped.was_active { "It was stopped. " } else { "" };
         progress.say(format!("The service {SERVICE_NAME} was removed earlier. {was}{marked}"));
-        return Ok(true);
+        let overrides = safe_mode::remove_overrides(env, data_dir, progress);
+        return Ok(Removed { still_listed: true, overrides });
     }
     // Disabled first: a restart Windows has already queued cannot be
     // cancelled in any other way.
     const AGAIN: &str = "run uninstall again, or 'gputuner service install' to put it back.";
     stop::disable(env).map_err(|reason| {
-        format!("{reason} The service is still registered and may be left disabled; {AGAIN}")
+        service_failure(format!(
+            "{reason} The service is still registered and may be left disabled; {AGAIN}"
+        ))
     })?;
     let stopped = stop::stop_and_wait(env).map_err(|reason| {
-        format!("{reason} The service is left disabled and registered; {AGAIN}")
+        service_failure(format!("{reason} The service is left disabled and registered; {AGAIN}"))
     })?;
+    // The service is stopped, so nothing else touches the journals now; it
+    // is still registered, so it can be put back if this does not finish.
+    let overrides = safe_mode::remove_overrides(env, data_dir, progress);
+    if !overrides.complete {
+        return Err(overrides_left(env, data_dir));
+    }
     env.control.delete().map_err(|e| {
-        format!(
+        service_failure(format!(
             "The registration of {SERVICE_NAME} could not be deleted: {e} The service is \
              stopped and disabled."
-        )
+        ))
     })?;
     // Every handle of this program on the service is closed by now. Look
     // again: is it really gone?
@@ -79,7 +128,9 @@ fn remove_registration(env: &Env<'_>, progress: &mut Progress<'_>) -> Result<boo
         .control
         .query()
         .map_err(|e| {
-            format!("After deleting {SERVICE_NAME} its registration could not be read: {e}")
+            service_failure(format!(
+                "After deleting {SERVICE_NAME} its registration could not be read: {e}"
+            ))
         })?
         .is_some();
     let what = match stopped.process_id {
@@ -92,7 +143,7 @@ fn remove_registration(env: &Env<'_>, progress: &mut Progress<'_>) -> Result<boo
     } else {
         progress.say(format!("{what} the registration of {SERVICE_NAME}."));
     }
-    Ok(still_listed)
+    Ok(Removed { still_listed, overrides })
 }
 
 /// Removes the two programs and install's leftovers from the program
@@ -186,8 +237,9 @@ pub fn uninstall(env: &Env<'_>) -> Result<Report, ActionError> {
         _ => None,
     };
 
-    let still_listed = remove_registration(env, &mut progress)
-        .map_err(|message| ActionError::failed(STEP_SERVICE, message))?;
+    let removed = remove_registration(env, &checked.data_dir, &mut progress)?;
+    let still_listed = removed.still_listed;
+    let safe_mode_gone = safe_mode::unregister(env, &mut progress);
 
     // Judged again, now that the service has been stopped: the folder is
     // checked right before what is in it is removed, not only at the start.
@@ -224,10 +276,28 @@ pub fn uninstall(env: &Env<'_>) -> Result<Report, ActionError> {
         "part of the program folder is still there (see above)"
     };
     progress.say(format!("{service}; {programs}."));
+    if !safe_mode_gone {
+        progress.say("The Safe Mode registration is still there (see above).");
+    }
+    let overrides = &removed.overrides;
+    if !overrides.complete {
+        progress.say(
+            "GPUTuner's override values were not all removed (see above): from an administrator \
+             terminal, 'gputuner override remove --offline' shows what is left and 'gputuner \
+             override remove --offline --yes' removes it.",
+        );
+    }
     progress.say(format!(
         "The data folder {} was kept: the baseline in it is the record of this machine before \
          anything was changed.",
         checked.data_dir.display()
     ));
+    // Last, so that it is not missed.
+    if overrides.restart_needed {
+        progress.say(
+            "Restart Windows: the graphics driver may still hold the override values it loaded \
+             until it loads again.",
+        );
+    }
     Ok(progress.into_report())
 }

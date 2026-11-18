@@ -15,6 +15,7 @@ use gt_platform::{SERVICE_DESCRIPTION, SERVICE_DISPLAY_NAME, SERVICE_EXE_NAME, S
 use gt_svcctl::{Clock, Desired, FailureAction, FailureActions, ServiceControl};
 
 use super::text;
+use crate::ceiling::offline::Removal;
 
 /// Name of the file install holds open in the program folder while it runs,
 /// so that two installs cannot interleave. `uninstall`, `start` and `stop`
@@ -128,12 +129,34 @@ pub trait Hooks {
     fn connect(&self) -> Result<Box<dyn Session>, ConnectError>;
 }
 
+/// The two ways out of a power-ceiling override that install and uninstall
+/// touch besides the service itself: the service's registration for Safe
+/// Mode (so that it also starts there, where it deletes this app's override
+/// values by itself) and the offline removal of those values. The real one
+/// (`real.rs`) goes through `gt-platform` and the engine; the methods that
+/// say so **WRITE THE REGISTRY**. Tests use a fake.
+pub trait WaysOut {
+    /// Whether the service is registered for Safe Mode. Read-only.
+    fn registered_for_safe_mode(&self) -> Result<bool, String>;
+    /// Registers the service for Safe Mode. **WRITES THE REGISTRY.**
+    fn register_for_safe_mode(&self) -> Result<(), String>;
+    /// Removes the service's Safe Mode registration; one that is not there
+    /// is success. **WRITES THE REGISTRY.**
+    fn unregister_for_safe_mode(&self) -> Result<(), String>;
+    /// The offline removal of this app's own override values (without
+    /// `all`) on the data folder `data_dir`, as the engine reports it.
+    /// **WRITES THE REGISTRY** and the journals.
+    fn remove_own_overrides(&self, data_dir: &Path) -> Removal;
+}
+
 /// Everything an action works with.
 pub struct Env<'a> {
     /// The service control manager's view of the one service.
     pub control: &'a dyn ServiceControl,
     /// The pipe, processes, time of day and output.
     pub hooks: &'a dyn Hooks,
+    /// The Safe Mode registration and the offline removal.
+    pub ways_out: &'a dyn WaysOut,
     /// The clock every wait is measured on.
     pub clock: &'a dyn Clock,
     /// The program folder, or why its path could not be worked out.

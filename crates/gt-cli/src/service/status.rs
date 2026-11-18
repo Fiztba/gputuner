@@ -119,6 +119,9 @@ pub struct StatusReport {
     pub administrator_rights: bool,
     /// The registration and the state.
     pub service: ServiceView,
+    /// Whether the service is registered for Safe Mode, or why that could
+    /// not be read.
+    pub safe_mode: Result<bool, String>,
     /// The pipe.
     pub pipe: PipeView,
     /// The program folder.
@@ -219,7 +222,8 @@ fn pipe_view(env: &Env<'_>, service: &ServiceView) -> PipeView {
 }
 
 /// Gathers the report. Read-only: the service control manager is only
-/// queried, the folders and files are only judged, the pipe is opened at
+/// queried, the Safe Mode registration only read, the folders and files are
+/// only judged, the pipe is opened at
 /// the identification level and nothing is written to it.
 pub fn status(env: &Env<'_>) -> StatusReport {
     let service = service_view(env);
@@ -246,6 +250,7 @@ pub fn status(env: &Env<'_>) -> StatusReport {
     };
     StatusReport {
         administrator_rights: env.has_administrator_rights(),
+        safe_mode: env.ways_out.registered_for_safe_mode(),
         service,
         pipe,
         program_folder,

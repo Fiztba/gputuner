@@ -11,7 +11,7 @@ use gt_engine::profiles::store::load_profiles;
 use gt_engine::testing::FakeLimit;
 use gt_engine::Settle;
 
-use super::at_start::{START_UP_LEFT_OUT, START_UP_NO_GPU};
+use super::at_start::{START_UP_IN_SAFE_MODE, START_UP_LEFT_OUT, START_UP_NO_GPU};
 use super::tests::{fast, left_applied, Rig};
 use super::*;
 use crate::testing::{
@@ -231,5 +231,33 @@ fn a_start_up_apply_that_hangs_in_the_driver_is_caught_by_the_discovery_limit() 
     if let Some(engine) = rig.slot.take() {
         assert!(engine.shutdown_within(Duration::from_secs(5)));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn in_safe_mode_a_profile_marked_for_start_is_not_applied_and_the_engine_is_in_use() {
+    let dir = temp_dir("supervisor-start-safe-mode");
+    let (gpu, limit) = (unique_gpu("start-safe-mode"), FakeLimit::laptop());
+    let id = GpuId::new(gpu.as_str());
+    kept_and_marked(&dir, &gpu, &limit);
+    let made = limit.writes();
+    let engine = in_session(tuning_engine(&dir, &gpu, &limit), Some(MONDAY));
+    let reads = limit.reads();
+    let slot = EngineSlot::new().with_safe_mode(true);
+    let (found, lines) = start_up_apply(engine, &slot, &Stop::new());
+    assert_eq!(lines, [START_UP_IN_SAFE_MODE]);
+    let FoundEngine::InUse(engine) = found else { panic!("the engine was not taken into use") };
+    assert!(Arc::ptr_eq(&slot.get().unwrap(), &engine), "clients can read");
+    assert_eq!((limit.reads(), limit.writes()), (reads, made), "the driver was not asked");
+    assert_eq!(start_record(&dir, &gpu), None, "no record was started");
+    assert_eq!(engine.tuning_state(&id).status, TuningStatus::None);
+    assert_eq!(engine.start_up_applies_pending(), 0);
+    // Nor is anything recovered, decided or held at start.
+    let lines = recover_tuning(&engine, &slot, &Stop::new());
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("tuning recovery: Windows is running in Safe Mode, so nothing is put back or written"), "{lines:?}");
+    assert!(lines[1].starts_with("override: Windows is running in Safe Mode, so nothing is decided about the override"), "{lines:?}");
+    assert!(engine.shutdown_within(Duration::from_secs(5)));
+    drop((slot.take(), engine));
     let _ = std::fs::remove_dir_all(&dir);
 }

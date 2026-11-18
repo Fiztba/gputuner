@@ -424,6 +424,8 @@ mod tests_override_remove;
 #[cfg(test)]
 mod tests_plan;
 #[cfg(test)]
+mod tests_safe_mode;
+#[cfg(test)]
 mod tests_power;
 #[cfg(test)]
 mod tests_power_faults;

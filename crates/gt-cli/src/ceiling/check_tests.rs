@@ -221,6 +221,12 @@ fn each_closed_status_is_said_in_words_with_its_wire_name() {
              values were written for; it deleted its values, and a restart of Windows after that \
              brings the factory values back (identity_changed)\n",
         ),
+        (
+            OverrideStatus::RemovedInSafeMode,
+            "removed in Safe Mode: Windows was started in Safe Mode, where the NVIDIA driver is \
+             not loaded, and the service deleted its values there without being asked; the next \
+             normal start of Windows brings the factory values back (removed_in_safe_mode)\n",
+        ),
     ] {
         let mut state = bare();
         state.status = status;
@@ -328,6 +334,7 @@ fn a_removal_that_deleted_nothing_or_found_the_override_closed_says_so() {
         OverrideStatus::Unexpected,
         OverrideStatus::RemovedAtStart,
         OverrideStatus::IdentityChanged,
+        OverrideStatus::RemovedInSafeMode,
     ] {
         state.status = status;
         state.own = None;

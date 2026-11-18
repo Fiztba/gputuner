@@ -39,6 +39,7 @@ public enum OverrideStatus
     Unexpected,
     RemovedAtStart,
     IdentityChanged,
+    RemovedInSafeMode,
     RemovedExternally,
     Unknown,
     Other,

@@ -13,6 +13,8 @@
 //! and which the backend's two writing calls change (with faults on
 //! request), builds the map a test chose for each firmware image, and
 //! encodes override values in the driver's form (or refuses to, when told).
+//! A [`CeilingRegistry`] is a display class key over that driver key, for
+//! the offline removal and the removal in Safe Mode.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -30,6 +32,7 @@ use crate::sampler::SystemSource;
 mod ceiling;
 mod controls;
 mod limit;
+mod offline;
 
 pub use ceiling::{
     fake_current_map, fake_key_value, fake_map, fake_policies, fake_version_bytes, DeleteFault,
@@ -37,6 +40,7 @@ pub use ceiling::{
 };
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use limit::FakeLimit;
+pub use offline::{CeilingRegistry, FAKE_SUBKEY};
 
 /// A system source whose answer the test chooses and can change while the
 /// sampler runs. The default is a machine with no battery, on mains power.

@@ -149,8 +149,8 @@ fn an_unexpected_file_in_the_program_folder_stops_install_with_the_list() {
         aftermath,
         [
             "Install stopped before: step 3 (data folder), step 4 (stop the old service), step 5 \
-             (programs), step 6 (registration), step 7 (start and verify), step 8 (failure \
-             actions).",
+             (programs), step 6 (registration), step 6b (Safe Mode registration), step 7 (start \
+             and verify), step 8 (failure actions).",
             "The service, its registration and the installed programs are as they were.",
         ]
     );
@@ -197,7 +197,8 @@ fn a_program_file_that_cannot_even_be_renamed_stops_step_5_with_the_old_pair_int
     // The old service was stopped for this; it is put back and running.
     assert_eq!(
         aftermath[0],
-        "Install stopped before: step 6 (registration), step 7 (start and verify), step 8 \
+        "Install stopped before: step 6 (registration), step 6b (Safe Mode registration), step 7 \
+         (start and verify), step 8 \
          (failure actions)."
     );
     let report = aftermath.join("\n");
@@ -310,7 +311,17 @@ fn step_7_refuses_a_pipe_with_the_wrong_owner_or_the_wrong_server_process() {
         // Connected, looked, and left: no hello, and no failure actions for
         // a service that was never confirmed.
         let events = machine.events();
-        assert_eq!(events[..4], ["probe", "create_or_rewrite", "start", "connect"], "{name}");
+        assert_eq!(
+            events[..5],
+            ["probe", "create_or_rewrite", "register_for_safe_mode", "start", "connect"],
+            "{name}"
+        );
+        // The Safe Mode registration this install made is removed again.
+        assert!(events.contains(&"unregister_for_safe_mode".to_owned()), "{name}: {events:?}");
+        assert!(aftermath.contains(
+            &"Put back: the Safe Mode registration this install made was removed again.".to_owned()
+        ));
+        assert_eq!(machine.ways_out.registered.get(), Some(false));
         assert!(!events.contains(&"hello".to_owned()), "{name}: {events:?}");
         assert!(!events.iter().any(|e| e.starts_with("set_failure_actions")), "{name}: {events:?}");
         assert!(machine

@@ -34,6 +34,7 @@ use crate::applied::{self, Stopping, Watch};
 use crate::exit::{self, ServiceExit};
 use crate::log;
 use crate::pipe_server::{self, ClaimError, Context, Identify, Limits, Listener, Sessions};
+use crate::safe_mode::{self, SafeMode};
 use crate::slot::{self, EngineSlot};
 use crate::stop::{Outcome, Stop};
 use crate::supervisor::{StartEngine, Supervisor, Timing};
@@ -388,26 +389,48 @@ fn finish(ctx: &Context, threads: Threads, discovering: &AtomicBool, timing: Tim
     outcome
 }
 
+/// Runs the service until it is told to stop or something fails, outside
+/// Safe Mode: [`serve_in`] with `None`. For the tests; the installed service
+/// decides about Safe Mode and calls [`serve_in`].
+#[cfg(test)]
+pub fn serve(service: Service, on_ready: impl FnOnce()) -> Outcome {
+    serve_in(service, None, on_ready)
+}
+
 /// Runs the service until it is told to stop or something fails.
 ///
 /// `on_ready` runs once the service owns its pipe, before any hardware is
 /// touched; under the service control manager it reports "running". It is
 /// not called when the pipe name could not be claimed.
 ///
+/// `safe_mode` is `Some` when Windows runs in Safe Mode
+/// ([`crate::safe_mode`]): the gate for changes to hardware is then shut
+/// for the whole run, and right after `on_ready`, before the hardware is
+/// looked for and before any client is served, this app's override values
+/// are deleted, which **writes the registry**, with every step logged.
+///
 /// The caller reports "stopped" with [`Outcome::exit_code`] and, when
 /// [`Outcome::abandon`] is set, ends the process at once.
-pub fn serve(service: Service, on_ready: impl FnOnce()) -> Outcome {
+pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl FnOnce()) -> Outcome {
     let Service { pipe_name, stop, start_engine, reload_settings, identify, limits, timing } =
         service;
     log_start();
     let ctx = Arc::new(Context {
-        slot: Arc::new(EngineSlot::reloading(reload_settings)),
+        slot: Arc::new(EngineSlot::reloading(reload_settings).with_safe_mode(safe_mode.is_some())),
         stop,
         sessions: Arc::new(Sessions::new()),
         identify,
         limits,
     });
     let claimed = pipe_server::claim(&pipe_name, &ctx);
+    let on_ready = move || {
+        on_ready();
+        if let Some(safe) = &safe_mode {
+            for line in safe_mode::remove_at_start(safe) {
+                log::line(&line);
+            }
+        }
+    };
     serve_claimed(claimed, &pipe_name, &ctx, start_engine, timing, on_ready)
 }
 
@@ -499,6 +522,8 @@ fn serve_claimed(
     finish(ctx, threads, &discovering, timing)
 }
 
+#[cfg(test)]
+mod safe_mode_tests;
 #[cfg(test)]
 mod start_up_tests;
 #[cfg(test)]

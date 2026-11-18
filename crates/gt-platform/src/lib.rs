@@ -2,12 +2,23 @@
 //! app's two folders and their access control, pipe peer checks, process
 //! helpers, the event log and SHA-256 hashing.
 //!
-//! Towards hardware this crate only reads. In the registry it writes one
-//! thing: the power-ceiling override's values, `romOverride00` to
-//! `romOverride09`, in a display adapter's driver key, created and deleted
-//! through [`adapter_registry`] alone, for the NVIDIA backend. Apart from
-//! that it writes nothing outside the app's own two folders (see [`dirs`]),
-//! and every read and write under them goes through [`secure_dir`].
+//! Towards hardware this crate only reads. In the registry it writes two
+//! things, and no test calls any function that does:
+//!
+//! - The power-ceiling override's values in a display adapter's driver key:
+//!   `romOverride00` to `romOverride09` created and deleted through
+//!   [`adapter_registry`], for the NVIDIA backend; and `romOverride` values
+//!   (this app's or another tool's) deleted through [`class_key`], for the
+//!   engine's offline removal and removal in Safe Mode and for the command
+//!   line's offline removal and uninstall.
+//! - The service's Safe Mode registration, a key named after the service
+//!   under `SafeBoot\Minimal` and `SafeBoot\Network`, created and deleted
+//!   through [`safe_mode`], for the command line's `service install` and
+//!   `service uninstall`.
+//!
+//! Apart from that it writes nothing outside the app's own two folders (see
+//! [`dirs`]), and every read and write under them goes through
+//! [`secure_dir`].
 
 pub use gt_core as core;
 
@@ -44,6 +55,7 @@ pub const PIPE_NAME: &str = r"\\.\pipe\GPUTuner2.Service";
 
 pub mod adapter_registry;
 pub mod battery;
+pub mod class_key;
 pub mod devices;
 pub mod dirs;
 pub mod elevation;
@@ -54,5 +66,13 @@ pub mod machine;
 pub mod pipe_peer;
 pub mod power;
 pub mod process;
+pub mod safe_mode;
 pub mod secure_dir;
 pub mod token;
+
+pub use class_key::{
+    class_key_adapters, delete_class_key_override_value, is_nvidia, ClassKeyAdapter,
+};
+pub use safe_mode::{
+    is_safe_mode, register_for_safe_mode, registered_for_safe_mode, unregister_for_safe_mode,
+};

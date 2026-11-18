@@ -97,7 +97,8 @@ impl Engine {
     ///   always in a later run.
     /// - `none`, `removal_pending` and the statuses of a closed journal
     ///   (`ineffective`, `unexpected`, `removed_at_start`,
-    ///   `identity_changed`): nothing to do; the state is the answer.
+    ///   `identity_changed`, `removed_in_safe_mode`): nothing to do; the
+    ///   state is the answer.
     /// - `removed_externally`: the journal is closed and nothing is deleted;
     ///   the values under its names that hold other bytes are returned.
     /// - `unknown`: refused ([`OverrideError::StateUnknown`]).
@@ -118,7 +119,8 @@ impl Engine {
             | OverrideStatus::Ineffective
             | OverrideStatus::Unexpected
             | OverrideStatus::RemovedAtStart
-            | OverrideStatus::IdentityChanged => return Ok((view.state, Vec::new())),
+            | OverrideStatus::IdentityChanged
+            | OverrideStatus::RemovedInSafeMode => return Ok((view.state, Vec::new())),
             OverrideStatus::Unknown => {
                 return Err(OverrideError::StateUnknown(view.unknown.unwrap_or_default()))
             }

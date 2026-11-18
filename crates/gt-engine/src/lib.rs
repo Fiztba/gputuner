@@ -27,7 +27,11 @@ mod trusted;
 pub mod tuning;
 
 pub use baseline_store::{BaselineStore, JournalFinding, StoreError};
-pub use ceiling::{CeilingError, CeilingFault, OverrideError, PlanError};
+pub use ceiling::{
+    remove_overrides_in_safe_mode, remove_overrides_offline, remove_overrides_offline_with,
+    CeilingError, CeilingFault, OfflineMode, OfflineRegistry, OfflineReport, OfflineValue,
+    OverrideError, PlanError, PlatformRegistry,
+};
 pub use engine::{
     power_source_from, BootSessionSource, Engine, OverrideTick, SetAdapterRatingError,
     SystemHistory, OVERRIDE_CHECK_AFTER, PROOF_NOT_KEPT,

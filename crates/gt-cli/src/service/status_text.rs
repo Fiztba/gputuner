@@ -127,6 +127,47 @@ fn pipe_text(out: &mut String, pipe: &PipeView) {
     let _ = writeln!(out, "  {relation}");
 }
 
+/// The Safe Mode line of an installed service that is registered for it.
+pub(crate) const SAFE_MODE_REGISTERED: &str = "registered: the service also starts in Safe Mode, \
+                                               and removes GPUTuner's override values there by \
+                                               itself";
+
+/// The Safe Mode line of a registration left without a service.
+pub(crate) const SAFE_MODE_LEFT_OVER: &str = "registered, but the service is not installed; \
+                                              'gputuner service uninstall' from an administrator \
+                                              terminal removes the registration";
+
+/// The Safe Mode line of an installed service that is not registered for it.
+pub(crate) const SAFE_MODE_MISSING: &str = "NOT registered: the service does not start in Safe \
+                                            Mode, so it cannot remove an override there; \
+                                            'gputuner service install' from an administrator \
+                                            terminal registers it";
+
+/// The line about the Safe Mode registration: whether the service also
+/// starts in Safe Mode, where it removes GPUTuner's override values by
+/// itself.
+fn safe_mode_text(out: &mut String, report: &StatusReport) {
+    // Whether the service is installed; `None` when its registration could
+    // not be read.
+    let installed = match report.service {
+        ServiceView::Installed { .. } => Some(true),
+        ServiceView::NotInstalled => Some(false),
+        ServiceView::Unknown(_) => None,
+    };
+    let line = match (&report.safe_mode, installed) {
+        (Ok(true), Some(true)) => SAFE_MODE_REGISTERED,
+        (Ok(true), Some(false)) => SAFE_MODE_LEFT_OVER,
+        (Ok(true), None) => "registered",
+        (Ok(false), Some(true)) => SAFE_MODE_MISSING,
+        (Ok(false), _) => "not registered",
+        (Err(reason), _) => {
+            let _ = writeln!(out, "Safe Mode: could not be read ({})", printable(reason));
+            return;
+        }
+    };
+    let _ = writeln!(out, "Safe Mode: {line}");
+}
+
 /// The report as text for people.
 pub fn to_text(report: &StatusReport) -> String {
     let mut out = String::new();
@@ -146,6 +187,7 @@ pub fn to_text(report: &StatusReport) -> String {
             installed_text(&mut out, registration, status, differences);
         }
     }
+    safe_mode_text(&mut out, report);
     pipe_text(&mut out, &report.pipe);
     let folder = &report.program_folder;
     let _ = writeln!(

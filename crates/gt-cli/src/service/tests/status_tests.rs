@@ -35,6 +35,7 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
         "GPUTuner service status\n\
          Service GPUTuner2Service: not installed\n  \
          To install it, run 'gputuner service install' from an administrator terminal.\n\
+         Safe Mode: not registered\n\
          Pipe \\\\.\\pipe\\GPUTuner2.Service: nothing serves it\n\
          Program folder {}: does not exist\n  \
          gputuner-service.exe: not there\n  \
@@ -52,6 +53,8 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
     assert_eq!(json["registration"], Value::Null);
     assert_eq!(json["state"], Value::Null);
     assert_eq!(json["differences"], json!([]));
+    assert_eq!(json["registered_for_safe_mode"], json!(false));
+    assert_eq!(json["safe_mode_problem"], Value::Null);
     assert_eq!(json["administrator_rights"], json!(false));
     assert_eq!(json["pipe"]["in_use"], json!(false));
     assert_eq!(json["pipe"]["name"], r"\\.\pipe\GPUTuner2.Service");
@@ -350,6 +353,28 @@ fn a_registration_that_cannot_be_read_is_reported_and_not_mistaken_for_not_insta
     assert!(json["query_error"].as_str().unwrap().contains("refused access"));
 }
 
+/// The ways out for the live test: the Safe Mode registration is read on
+/// this machine; anything that would write panics before it is made.
+struct ReadOnlyWaysOut;
+
+impl super::super::env::WaysOut for ReadOnlyWaysOut {
+    fn registered_for_safe_mode(&self) -> Result<bool, String> {
+        gt_platform::registered_for_safe_mode(SERVICE_NAME).map_err(|e| e.to_string())
+    }
+
+    fn register_for_safe_mode(&self) -> Result<(), String> {
+        panic!("status must never register anything")
+    }
+
+    fn unregister_for_safe_mode(&self) -> Result<(), String> {
+        panic!("status must never unregister anything")
+    }
+
+    fn remove_own_overrides(&self, _: &std::path::Path) -> crate::ceiling::offline::Removal {
+        panic!("status must never remove anything")
+    }
+}
+
 /// The one test that asks the real service control manager, and only asks:
 /// `status` against this machine. On a machine where the service is not
 /// installed (the build machine) it must say so.
@@ -358,10 +383,15 @@ fn live_status_agrees_with_the_real_service_control_manager_and_changes_nothing(
     let control = gt_svcctl::Scm::new(SERVICE_NAME);
     let clock = gt_svcctl::SystemClock::new();
     let hooks = super::super::real::RealHooks::machine();
-    let env = super::super::real::env(&control, &hooks, &clock);
+    // Only the read of the Safe Mode registration is real; the rest panics.
+    let ways_out = ReadOnlyWaysOut;
+    let env = super::super::real::env(&control, &hooks, &ways_out, &clock);
     let report = status(&env);
     let text = to_text(&report);
     eprintln!("{text}");
+    // Whether the service is registered for Safe Mode is read without rights.
+    let safe_mode = gt_platform::registered_for_safe_mode(SERVICE_NAME);
+    assert_eq!(report.safe_mode, safe_mode.map_err(|e| e.to_string()));
     let registered = control.query().expect("querying needs no rights").is_some();
     match &report.service {
         ServiceView::NotInstalled => {

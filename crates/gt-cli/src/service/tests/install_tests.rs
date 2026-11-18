@@ -24,6 +24,7 @@ fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
         [
             "probe",
             "create_or_rewrite",
+            "register_for_safe_mode",
             "start",
             "connect",
             "hello",
@@ -31,6 +32,7 @@ fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
             "set_failure_actions(3 steps)",
         ]
     );
+    assert_eq!(machine.ways_out.registered.get(), Some(true));
     // The programs are in place, byte for byte, and nothing else is.
     let installed = |name: &str| std::fs::read(machine.program_dir.join(name)).unwrap();
     assert_eq!(installed(SERVICE_EXE_NAME), NEW_SERVICE_BYTES);
@@ -67,6 +69,8 @@ fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
         "No service is registered yet",
         "Copied gputuner-service.exe and gputuner.exe",
         "Registered the service GPUTuner2Service",
+        "Registered the service for Safe Mode: it also starts in Safe Mode, where it removes \
+         GPUTuner's override values by itself.",
         &format!("process id {NEW_PID}, version 9.9.9"),
         "Hardware discovery finished: Example GPU",
         "Set the failure actions: restart after 5 s, then after 30 s, then every 5 minutes",
@@ -130,10 +134,35 @@ fn an_upgrade_disables_stops_waits_replaces_rewrites_and_starts() {
         "passes the trust check",
         "Stopped the old service (process id 1000); the pipe name is free.",
         "Rewrote the registration of GPUTuner2Service",
+        "The service is already registered for Safe Mode: it also starts in Safe Mode",
         "is installed (the registration was rewritten) and running",
     ] {
         assert!(said.contains(part), "{part:?} missing from:\n{said}");
     }
+}
+
+#[test]
+fn an_upgrade_registers_the_service_for_safe_mode_when_it_is_missing() {
+    let machine = Machine::new("upgradesafe").with_old_install(State::Running);
+    // Installed by a build that did not register it.
+    machine.ways_out.registered.set(Some(false));
+    install(&machine.env()).unwrap();
+    let events = machine.events();
+    let at = |event: &str| events.iter().position(|e| e == event).unwrap();
+    // After the registration is rewritten and before the start.
+    assert!(at("create_or_rewrite") < at("register_for_safe_mode"), "{events:?}");
+    assert!(at("register_for_safe_mode") < at("start"), "{events:?}");
+    assert_eq!(machine.ways_out.registered.get(), Some(true));
+    assert!(machine.said().contains("\nRegistered the service for Safe Mode: "));
+}
+
+#[test]
+fn a_safe_mode_registration_that_cannot_be_read_is_made_all_the_same() {
+    let machine = Machine::new("safeunread");
+    machine.ways_out.registered.set(None);
+    install(&machine.env()).unwrap();
+    assert!(machine.events().contains(&"register_for_safe_mode".to_owned()));
+    assert!(machine.said().contains("Registered the service for Safe Mode: "));
 }
 
 #[test]

@@ -47,12 +47,25 @@ const PROOF: &str = "--proof";
 /// The option of `override apply` that writes what it plans.
 const YES: &str = "--yes";
 
+/// The option of `override remove` that deletes without the service.
+pub(crate) const OFFLINE: &str = "--offline";
+
+/// The option of `override remove --offline` that deletes every
+/// `romOverride` value of every NVIDIA adapter.
+pub(crate) const ALL: &str = "--all";
+
 /// The options of `override plan` and `override apply` as they were typed,
 /// before they are read: the request, and `--yes`, which belongs to
-/// `override apply` alone. They are gathered wherever they stand on the
-/// command line and read once the command is known.
+/// `override apply` and `override remove --offline` alone; also `--offline`
+/// and `--all`, which belong to `override remove`. They are gathered
+/// wherever they stand on the command line and read once the command is
+/// known.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PlanOptions<'a> {
+    /// `--offline` was given.
+    offline: bool,
+    /// `--all` was given.
+    all: bool,
     /// `--proof` was given.
     proof: bool,
     /// The text given for each of [`VALUE_OPTIONS`], in its order.
@@ -82,12 +95,15 @@ impl<'a> PlanOptions<'a> {
             Some((name, value)) => (name, Some(value)),
             None => (arg, None),
         };
-        if name == YES {
-            if written.is_some() {
-                return Err(usage("--yes takes no value"));
+        for (flag, set) in [(YES, &mut self.yes), (OFFLINE, &mut self.offline), (ALL, &mut self.all)]
+        {
+            if name == flag {
+                if written.is_some() {
+                    return Err(usage(format!("{flag} takes no value")));
+                }
+                *set = true;
+                return Ok(true);
             }
-            self.yes = true;
-            return Ok(true);
         }
         if name == PROOF {
             if written.is_some() {
@@ -139,9 +155,21 @@ impl<'a> PlanOptions<'a> {
         self.yes
     }
 
+    /// Whether `--offline` was given.
+    pub fn offline(&self) -> bool {
+        self.offline
+    }
+
+    /// Whether `--all` was given.
+    pub fn all(&self) -> bool {
+        self.all
+    }
+
     /// What is wrong when these options were given to a command they do not
     /// belong to: the request's options belong to `override plan` and
-    /// `override apply`, and `--yes` to `override apply`. `action` is the
+    /// `override apply`, `--yes` to `override apply` and `override remove`
+    /// (which takes it only with `--offline`, as [`super::parse`] says),
+    /// and `--offline` and `--all` to `override remove`. `action` is the
     /// word after `override`, and `None` for any other command or for
     /// `override` alone. `None` when nothing is out of place.
     pub fn misplaced(&self, action: Option<&str>) -> Option<String> {
@@ -149,8 +177,17 @@ impl<'a> PlanOptions<'a> {
         if let (Some(option), false) = (self.first, takes_request) {
             return Some(format!("{option} applies only to 'override plan' and 'override apply'"));
         }
-        if self.yes && action != Some("apply") {
-            return Some(format!("{YES} applies only to 'override apply'"));
+        let remove = action == Some("remove");
+        if self.offline && !remove {
+            return Some(format!("{OFFLINE} applies only to 'override remove'"));
+        }
+        if self.all && !remove {
+            return Some(format!("{ALL} applies only to 'override remove --offline'"));
+        }
+        if self.yes && !matches!(action, Some("apply" | "remove")) {
+            return Some(format!(
+                "{YES} applies only to 'override apply' and 'override remove --offline'"
+            ));
         }
         None
     }

@@ -82,7 +82,7 @@ pub(crate) fn read_string_value(key: &KeyGuard, name: PCWSTR) -> Option<String> 
 }
 
 /// Enumerates every `REG_BINARY` value of an open key whose name passes `keep`.
-fn binary_values(
+pub(crate) fn binary_values(
     key: &KeyGuard,
     keep: impl Fn(&str) -> bool,
 ) -> Result<Vec<BinaryValue>, DeviceError> {
@@ -206,7 +206,7 @@ pub fn check_override_value(name: &str, data: &[u8]) -> Result<(), DeviceError> 
 }
 
 /// A value name as a NUL-terminated UTF-16 string.
-fn wide_name(name: &str) -> Vec<u16> {
+pub(crate) fn wide_name(name: &str) -> Vec<u16> {
     name.encode_utf16().chain(std::iter::once(0)).collect()
 }
 

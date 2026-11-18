@@ -209,3 +209,22 @@ fn a_hold_that_fails_three_times_in_a_row_removes_the_override_and_says_so() {
     engine.shutdown_within(Duration::from_secs(5));
     raised.finish();
 }
+
+#[test]
+fn in_safe_mode_neither_the_start_nor_the_watch_holds_or_decides_anything() {
+    let raised = Raised::new("svc-hold-safe-mode");
+    let slot = EngineSlot::new().with_safe_mode(true);
+    let engine = raised.engine();
+    let lines = recover_tuning(&engine, &slot, &Stop::new());
+    assert!(lines.iter().all(|line| line.contains("Windows is running in Safe Mode")), "{lines:?}");
+    hold(&engine, &slot);
+    override_tick(&engine, &slot, Duration::from_secs(600), gt_engine::OVERRIDE_CHECK_AFTER, true);
+    assert_eq!(raised.limit.own_limit(), None, "the hold wrote nothing");
+    assert!(raised.limit.writes().is_empty());
+    assert!(raised.lines("power limit").is_empty());
+    let entry = journal::load(&raised.dir, &test_trust(), &GpuId::new(raised.gpu.as_str())).unwrap().unwrap();
+    assert_eq!(entry.first_run, None, "nothing was decided at start");
+    assert_eq!(raised.ceiling.key_now().len(), 1, "nothing was deleted by the engine");
+    engine.shutdown_within(Duration::from_secs(5));
+    raised.finish();
+}

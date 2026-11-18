@@ -17,7 +17,8 @@
 //! two are the only writes to hardware made here. Beside the recovery, on
 //! every engine taken into use, the power-ceiling override's journals are
 //! decided on, which may delete the app's own override values from the
-//! registry.
+//! registry. In Safe Mode none of these is made: the gate for changes to
+//! hardware refuses them, and the engine is taken into use for reading only.
 //!
 //! A thread stuck in a vendor call cannot be cancelled. So nothing here
 //! waits without a limit, and when a limit passes the service is told to

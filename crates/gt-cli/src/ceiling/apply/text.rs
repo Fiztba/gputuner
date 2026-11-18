@@ -18,9 +18,14 @@ use crate::tune::{when, Gpu};
 pub(crate) const RECOVERY: &str = "\
 If Windows does not come back after the restart:
   1. Start Windows in Safe Mode (Windows offers it by itself after starts that failed). The
-     NVIDIA driver is not loaded there, so the override values are not read.
-  2. There, from an administrator terminal: gputuner override remove
-     (it needs the GPUTuner service; where the service does not run, use step 3)
+     NVIDIA driver is not loaded there. The GPUTuner service, when it is registered for Safe
+     Mode ('gputuner service install' registers it; 'gputuner service status' says whether
+     it is), removes the override there by itself. The next normal start is at the factory
+     values.
+  2. Where the service does not run, from an administrator terminal, in Safe Mode or not:
+       gputuner override remove --offline --yes
+     It needs neither the service nor the NVIDIA driver, and deletes the values GPUTuner
+     wrote.
   3. Or by hand, in the registry editor: delete the romOverride values under the display
      adapter's class key, in its subkey (0000, 0001, ...) whose DriverDesc names the GPU. The
      class key is HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Class\\

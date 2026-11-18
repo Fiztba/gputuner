@@ -36,10 +36,14 @@ fn uninstall_stops_deletes_removes_the_programs_and_keeps_the_data_folder() {
             "set_failure_actions(none)",
             "request_stop",
             format!("wait_exit({OLD_PID})").as_str(),
+            // Stopped first; the override values go before the service.
+            "remove_own_overrides(GPUTuner2)",
             "delete",
+            "unregister_for_safe_mode",
         ]
     );
     assert_eq!(machine.hooks.opened.borrow()[0], (OLD_PID, 3), "opened before the stop was sent");
+    assert_eq!(machine.ways_out.registered.get(), Some(false));
     assert!(machine.control.registration().is_none());
     // The programs, the leftovers, the lock and the folder itself are gone.
     assert!(!machine.program_dir.exists());
@@ -54,15 +58,22 @@ fn uninstall_stops_deletes_removes_the_programs_and_keeps_the_data_folder() {
         "then the folder",
         "The GPUTuner service is removed; the installed programs are gone.",
         &format!("The data folder {} was kept", machine.data_dir.display()),
+        "Removing GPUTuner's override values from the display adapters' registry keys:\n  No \
+         override journal is open.\n  No restart of Windows is needed, because nothing was \
+         deleted.\n",
+        "Removed the service's Safe Mode registration.",
     ] {
         assert!(said.contains(part), "{part:?} missing from:\n{said}");
     }
+    assert!(!said.contains("Restart Windows:"), "{said}");
     assert_eq!(report.lines, *machine.hooks.said.borrow());
 
-    // Safe to repeat: nothing is registered and nothing is left to remove.
+    // Safe to repeat: nothing is registered and nothing is left to remove;
+    // the removal of the override values is made again all the same.
     machine.events.borrow_mut().clear();
     uninstall(&machine.env()).unwrap();
-    assert_eq!(machine.events(), ["probe"]);
+    assert_eq!(machine.events(), ["probe", "remove_own_overrides(GPUTuner2)"]);
+    assert!(machine.said().contains("The service is not registered for Safe Mode."));
     let said = machine.said();
     assert!(said.contains("The service GPUTuner2Service is not registered."), "{said}");
     assert!(said.contains("There is no program folder"), "{said}");
@@ -157,7 +168,10 @@ fn a_registration_that_is_only_marked_for_deletion_is_explained() {
     let machine = Machine::new("marked2").with_old_install(State::Stopped);
     *machine.control.probe.borrow_mut() = Err(SvcError::MarkedForDeletion);
     uninstall(&machine.env()).unwrap();
-    assert_eq!(machine.events(), ["probe"]);
+    assert_eq!(
+        machine.events(),
+        ["probe", "remove_own_overrides(GPUTuner2)", "unregister_for_safe_mode"]
+    );
     assert!(machine.said().contains("was removed earlier."), "{}", machine.said());
     assert!(machine.said().contains("only marked it for deletion"), "{}", machine.said());
     assert!(!machine.program_dir.exists());

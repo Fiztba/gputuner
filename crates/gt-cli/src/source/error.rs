@@ -254,6 +254,23 @@ pub enum CliError {
     /// an image the in-process engine did not take. The field says why.
     #[error("{0}")]
     Image(String),
+    /// `override remove --offline` from a terminal that is not elevated, or
+    /// one Windows would not say is elevated. It deletes registry values
+    /// itself, which only an elevated administrator may. Exit code 3.
+    #[error(
+        "'gputuner override remove --offline' needs an elevated administrator terminal: it reads \
+         and deletes the override values in the display adapters' registry keys itself, without \
+         the service, which only an elevated administrator may. Nothing was read or changed. Open \
+         a terminal as administrator and run the same command there"
+    )]
+    OfflineNeedsElevation,
+    /// `override remove --offline --yes` ran and did not finish everything
+    /// it set out to do: its report, already printed, says what is left.
+    #[error(
+        "the offline removal did not finish: what is left is said above. 'gputuner override \
+         remove --offline' shows what is in the keys now"
+    )]
+    OfflineIncomplete,
 }
 
 /// The command that takes a firmware image, as typed after `gputuner`.

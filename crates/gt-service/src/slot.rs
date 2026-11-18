@@ -19,6 +19,12 @@
 //! ([`EngineSlot::end_tuning`]) before it puts back what was applied, so
 //! that nothing is applied behind its back and left on the GPU with nobody
 //! watching.
+//!
+//! In Safe Mode the gate for changes to hardware stays shut for the whole
+//! run ([`EngineSlot::change_hardware`] refuses with [`Refused::SafeMode`]):
+//! nothing is applied, put back or held, at start, on the watch or for a
+//! client. Whether the run is in Safe Mode is a value given to the slot
+//! ([`EngineSlot::with_safe_mode`]), so that it is tested outside Safe Mode.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -43,6 +49,17 @@ pub struct EngineSlot {
     /// `true` once the service has begun to stop: no change is made after
     /// that.
     tuning_gate: Mutex<bool>,
+    /// Set for a run in Safe Mode: no change to hardware is made at all.
+    safe_mode: bool,
+}
+
+/// Why a change to hardware was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The service has begun to stop.
+    Stopping,
+    /// Windows is running in Safe Mode, where the service changes nothing.
+    SafeMode,
 }
 
 /// Reads the machine settings again into an engine of the service. Such an
@@ -68,6 +85,18 @@ impl EngineSlot {
         let mut slot = Self::default();
         slot.reload = Some(reload);
         slot
+    }
+
+    /// The same slot, for a run in Safe Mode when `safe_mode` is true:
+    /// [`EngineSlot::change_hardware`] then refuses every change.
+    pub fn with_safe_mode(mut self, safe_mode: bool) -> Self {
+        self.safe_mode = safe_mode;
+        self
+    }
+
+    /// Whether this run is in Safe Mode.
+    pub fn in_safe_mode(&self) -> bool {
+        self.safe_mode
     }
 
     /// The engine in use; `None` until the first discovery has finished and
@@ -135,6 +164,25 @@ impl EngineSlot {
             return None;
         }
         Some(change())
+    }
+
+    /// Runs `change`, which writes to hardware or to the registry, through
+    /// the gate for changes: an apply, a revert or an override's change for
+    /// a client, the recovery and the decisions at start, the watch's tick
+    /// and the hold. This is the one place where the service decides
+    /// whether such a change may be made at all. One such change runs at a
+    /// time, as with [`EngineSlot::tune`]. Refused, and `change` not run,
+    /// once the service has begun to stop ([`Refused::Stopping`]) and
+    /// throughout a run in Safe Mode ([`Refused::SafeMode`]).
+    pub fn change_hardware<R>(&self, change: impl FnOnce() -> R) -> Result<R, Refused> {
+        let ended = self.tuning_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if *ended {
+            return Err(Refused::Stopping);
+        }
+        if self.safe_mode {
+            return Err(Refused::SafeMode);
+        }
+        Ok(change())
     }
 
     /// Runs `at_start` on the first engine of a run and then takes the
@@ -370,5 +418,22 @@ mod tests {
         reload_machine_settings(&mut engine);
         assert!(engine.settings_failures().is_empty());
         assert!(engine.shutdown_within(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn in_safe_mode_the_gate_refuses_every_change_to_hardware_and_says_why() {
+        let slot = EngineSlot::new();
+        assert!(!slot.in_safe_mode());
+        assert_eq!(slot.change_hardware(|| 7), Ok(7));
+        let safe = EngineSlot::new().with_safe_mode(true);
+        assert!(safe.in_safe_mode());
+        let mut ran = false;
+        assert_eq!(safe.change_hardware(|| ran = true), Err(Refused::SafeMode));
+        assert!(!ran, "a change ran in Safe Mode");
+        // A stop is said as a stop, in Safe Mode too.
+        safe.end_tuning();
+        assert_eq!(safe.change_hardware(|| ()), Err(Refused::Stopping));
+        slot.end_tuning();
+        assert_eq!(slot.change_hardware(|| ()), Err(Refused::Stopping));
     }
 }

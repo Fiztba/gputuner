@@ -4,7 +4,10 @@
 //!
 //! A failed step stops the install and says what was and was not done.
 //! Steps 1 to 3 leave the service as it was. When a later step fails,
-//! install puts back what it can and reports what is now true.
+//! install puts back what it can and reports what is now true. Between the
+//! registration (step 6) and the start (step 7) the service is registered
+//! for Safe Mode (step 6b, `safe_mode.rs`); a later failure removes a Safe
+//! Mode registration this install made.
 
 use std::path::Path;
 
@@ -13,15 +16,16 @@ use gt_svcctl::{Registration, StartType, Status};
 
 use super::checks::{self, Checked, Source};
 use super::env::{Env, HelloInfo};
-use super::{folders, programs, stop, verify, InstallError, Progress, Report};
+use super::{folders, programs, safe_mode, stop, verify, InstallError, Progress, Report};
 
 /// The steps after the checks, in order, as messages name them.
-const LATER_STEPS: [&str; 7] = [
+const LATER_STEPS: [&str; 8] = [
     folders::STEP_PROGRAM,
     folders::STEP_DATA,
     stop::STEP,
     programs::STEP,
     verify::STEP_REGISTER,
+    safe_mode::STEP,
     verify::STEP_START,
     verify::STEP_FAILURE_ACTIONS,
 ];
@@ -52,12 +56,15 @@ fn version_text(hello: &HelloInfo) -> String {
     }
 }
 
-/// Steps 4 to 8. The first failure is returned with the name of its step.
+/// Steps 4 to 8, with 6b. The first failure is returned with the name of
+/// its step. `made_safe_mode` is set once step 6b has made a Safe Mode
+/// registration that was not there before, which a later failure undoes.
 fn later_steps(
     env: &Env<'_>,
     checked: &Checked,
     source: &Source,
     existing: Option<&(Registration, Status)>,
+    made_safe_mode: &mut bool,
     progress: &mut Progress<'_>,
 ) -> Result<Done, StepFailure> {
     let program_dir = checked.program_dir.as_path();
@@ -111,6 +118,9 @@ fn later_steps(
         line.push_str(" The service was disabled before; it now starts with Windows.");
     }
     progress.say(line);
+
+    // Step 6b: the registration for Safe Mode, when it is missing.
+    *made_safe_mode = safe_mode::register(env, progress).map_err(|m| (safe_mode::STEP, m))?;
 
     // Step 7: start, and check that this service is the one answering.
     let verified = verify::start_and_verify(env).map_err(|m| (verify::STEP_START, m))?;
@@ -189,7 +199,10 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
     folders::prepare_data_folder(env, &checked.data_dir, &mut progress)
         .map_err(|message| early_failure(folders::STEP_DATA, message))?;
 
-    match later_steps(env, &checked, &source, existing.as_ref(), &mut progress) {
+    let mut made_safe_mode = false;
+    let done =
+        later_steps(env, &checked, &source, existing.as_ref(), &mut made_safe_mode, &mut progress);
+    match done {
         Ok(done) => {
             for line in summary(&done, &checked.program_dir, &checked.data_dir) {
                 progress.say(line);
@@ -198,6 +211,9 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
         }
         Err((step, message)) => {
             let mut aftermath: Vec<String> = not_reached(step).into_iter().collect();
+            if made_safe_mode {
+                aftermath.push(safe_mode::undo(env));
+            }
             aftermath.extend(verify::put_back(env, &checked.data_dir, existing.is_some()));
             Err(InstallError::Failed { step, message, aftermath })
         }
@@ -213,7 +229,13 @@ mod tests {
         assert_eq!(
             not_reached(folders::STEP_DATA).unwrap(),
             "Install stopped before: step 4 (stop the old service), step 5 (programs), step 6 \
-             (registration), step 7 (start and verify), step 8 (failure actions)."
+             (registration), step 6b (Safe Mode registration), step 7 (start and verify), step 8 \
+             (failure actions)."
+        );
+        assert_eq!(
+            not_reached(verify::STEP_REGISTER).unwrap(),
+            "Install stopped before: step 6b (Safe Mode registration), step 7 (start and verify), \
+             step 8 (failure actions)."
         );
         assert_eq!(
             not_reached(verify::STEP_START).unwrap(),

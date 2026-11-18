@@ -16,6 +16,7 @@ mod install_tests;
 mod other_actions;
 mod status_tests;
 mod waits;
+mod ways_out;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -28,8 +29,11 @@ use gt_platform::token::{self, TokenFacts, LOCAL_SYSTEM_SID};
 use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{Clock, State};
 
-use super::env::{ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session};
+use super::env::{
+    ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session, WaysOut,
+};
 use super::ActionError;
+use crate::ceiling::offline::Removal;
 
 pub use fake_control::{status, FakeControl, OnStart, OnStop};
 
@@ -251,6 +255,71 @@ impl Hooks for FakeHooks {
     }
 }
 
+/// The Safe Mode registration and the offline removal, both fake: nothing
+/// here touches the registry. Each change is noted in the events, with the
+/// data folder for a removal.
+pub struct FakeWaysOut {
+    events: Events,
+    /// Whether the service is registered for Safe Mode; `None` for "cannot
+    /// be read".
+    pub registered: Cell<Option<bool>>,
+    /// When set, registering fails with this.
+    pub register_fails: RefCell<Option<String>>,
+    /// When set, unregistering fails with this.
+    pub unregister_fails: RefCell<Option<String>>,
+    /// What the removal reports.
+    pub removal: RefCell<Removal>,
+}
+
+impl FakeWaysOut {
+    fn new(events: Events) -> Self {
+        Self {
+            events,
+            registered: Cell::new(Some(false)),
+            register_fails: RefCell::new(None),
+            unregister_fails: RefCell::new(None),
+            removal: RefCell::new(Removal {
+                lines: vec![
+                    "No override journal is open.".to_owned(),
+                    "No restart of Windows is needed, because nothing was deleted.".to_owned(),
+                ],
+                restart_needed: false,
+                complete: true,
+            }),
+        }
+    }
+}
+
+impl WaysOut for FakeWaysOut {
+    fn registered_for_safe_mode(&self) -> Result<bool, String> {
+        self.registered.get().ok_or_else(|| "the SafeBoot key cannot be read".to_owned())
+    }
+
+    fn register_for_safe_mode(&self) -> Result<(), String> {
+        self.events.borrow_mut().push("register_for_safe_mode".to_owned());
+        if let Some(why) = self.register_fails.borrow().clone() {
+            return Err(why);
+        }
+        self.registered.set(Some(true));
+        Ok(())
+    }
+
+    fn unregister_for_safe_mode(&self) -> Result<(), String> {
+        self.events.borrow_mut().push("unregister_for_safe_mode".to_owned());
+        if let Some(why) = self.unregister_fails.borrow().clone() {
+            return Err(why);
+        }
+        self.registered.set(Some(false));
+        Ok(())
+    }
+
+    fn remove_own_overrides(&self, data_dir: &Path) -> Removal {
+        let name = data_dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.events.borrow_mut().push(format!("remove_own_overrides({})", name.unwrap_or_default()));
+        self.removal.borrow().clone()
+    }
+}
+
 /// A machine for one test: folders under the temp directory, removed when
 /// the test ends, and the fakes.
 pub struct Machine {
@@ -259,6 +328,7 @@ pub struct Machine {
     pub clock: FakeClock,
     pub control: Rc<FakeControl>,
     pub hooks: FakeHooks,
+    pub ways_out: FakeWaysOut,
     pub trust: Trust,
     pub token: Option<TokenFacts>,
     /// The folder install runs from, holding both programs.
@@ -298,11 +368,13 @@ impl Machine {
         let events: Events = Rc::default();
         let control = Rc::new(FakeControl::new(Rc::clone(&events)));
         let hooks = FakeHooks::new(Rc::clone(&events), Rc::clone(&control));
+        let ways_out = FakeWaysOut::new(Rc::clone(&events));
         Self {
             events,
             clock: FakeClock::default(),
             control,
             hooks,
+            ways_out,
             trust,
             // An elevated administrator, with the tests' real account, so
             // that what they own counts as the caller's.
@@ -335,6 +407,7 @@ impl Machine {
         Env {
             control: &*self.control,
             hooks: &self.hooks,
+            ways_out: &self.ways_out,
             clock: &self.clock,
             program_dir: Ok(self.program_dir.clone()),
             data_dir: Ok(self.data_dir.clone()),
@@ -367,6 +440,8 @@ impl Machine {
         secure_dir::ensure_dir(&self.data_dir, &self.trust, Kind::Data).unwrap();
         let pid = (state != State::Stopped).then_some(OLD_PID);
         self.control.install_as_written(&self.program_dir, state, pid);
+        // An earlier install of this build registered it for Safe Mode.
+        self.ways_out.registered.set(Some(true));
         self
     }
 

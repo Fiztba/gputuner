@@ -177,8 +177,8 @@ pub fn settle_survived(engine: &Engine) {
 /// it answers: every decision, every value deleted (name and bytes), and
 /// every check with its sentences. It may **delete values from the
 /// registry**, so it passes through the gate for changes to hardware: once
-/// the service is stopping it does nothing. With nothing to watch it costs
-/// one look at memory.
+/// the service is stopping, and in Safe Mode, it does nothing. With nothing
+/// to watch it costs one look at memory.
 ///
 /// A panic in it is this tick's loss only; the panic is in the log.
 pub fn override_tick(
@@ -189,7 +189,8 @@ pub fn override_tick(
     discovery_had_a_minute: bool,
 ) {
     let tick = OverrideTick { waited, check_after, discovery_had_a_minute };
-    let lines = catch_unwind(AssertUnwindSafe(|| slot.tune(|| engine.override_tick(tick))));
+    let run = || slot.change_hardware(|| engine.override_tick(tick)).ok();
+    let lines = catch_unwind(AssertUnwindSafe(run));
     for line in lines.ok().flatten().unwrap_or_default() {
         log::line(&line);
     }
@@ -200,11 +201,13 @@ pub fn override_tick(
 /// numbers, every failure, and the removal of an override that could not
 /// be held three times in a row. It may **write the power limit**, and
 /// delete values from the registry, so it passes through the gate for
-/// changes to hardware: once the service is stopping it does nothing.
+/// changes to hardware: once the service is stopping, and in Safe Mode, it
+/// does nothing.
 ///
 /// A panic in it is this look's loss only; the panic is in the log.
 pub fn hold(engine: &Engine, slot: &EngineSlot) {
-    let lines = catch_unwind(AssertUnwindSafe(|| slot.tune(|| engine.hold_ceilings())));
+    let hold = || slot.change_hardware(|| engine.hold_ceilings()).ok();
+    let lines = catch_unwind(AssertUnwindSafe(hold));
     for line in lines.ok().flatten().unwrap_or_default() {
         log::line(&line);
     }

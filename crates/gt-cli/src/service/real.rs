@@ -18,8 +18,11 @@ use gt_platform::{dirs, token};
 use gt_svcctl::{Clock, ServiceControl};
 use serde_json::{json, Value};
 
-use super::env::{ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session};
+use super::env::{
+    ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session, WaysOut,
+};
 use super::text;
+use crate::ceiling::offline::{real::remove_own_overrides, Removal};
 use crate::pipe;
 
 /// How long an answer on the pipe is waited for.
@@ -30,11 +33,13 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(5);
 pub fn env<'a>(
     control: &'a dyn ServiceControl,
     hooks: &'a dyn Hooks,
+    ways_out: &'a dyn WaysOut,
     clock: &'a dyn Clock,
 ) -> Env<'a> {
     Env {
         control,
         hooks,
+        ways_out,
         clock,
         program_dir: dirs::program_dir().map_err(|e| e.to_string()),
         data_dir: dirs::machine_data_dir().map_err(|e| e.to_string()),
@@ -42,6 +47,29 @@ pub fn env<'a>(
         trust: Trust::machine(),
         token: token::current_process_token_facts().ok(),
         limits: Limits::default(),
+    }
+}
+
+/// The Safe Mode registration of the service `GPUTuner2Service` through
+/// `gt-platform`, and the engine's offline removal. Registering,
+/// unregistering and the removal **WRITE THE REGISTRY**; no test uses this.
+pub struct RealWaysOut;
+
+impl WaysOut for RealWaysOut {
+    fn registered_for_safe_mode(&self) -> Result<bool, String> {
+        gt_platform::registered_for_safe_mode(gt_platform::SERVICE_NAME).map_err(|e| e.to_string())
+    }
+
+    fn register_for_safe_mode(&self) -> Result<(), String> {
+        gt_platform::register_for_safe_mode(gt_platform::SERVICE_NAME).map_err(|e| e.to_string())
+    }
+
+    fn unregister_for_safe_mode(&self) -> Result<(), String> {
+        gt_platform::unregister_for_safe_mode(gt_platform::SERVICE_NAME).map_err(|e| e.to_string())
+    }
+
+    fn remove_own_overrides(&self, data_dir: &std::path::Path) -> Removal {
+        remove_own_overrides(data_dir)
     }
 }
 

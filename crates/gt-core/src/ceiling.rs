@@ -244,6 +244,9 @@ pub enum OverrideStatus {
     /// The firmware version or the GPU is no longer the one the values were
     /// written for. This app deleted its values.
     IdentityChanged,
+    /// Windows was started in Safe Mode, and the service deleted this app's
+    /// values there without being asked.
+    RemovedInSafeMode,
     /// The values this app wrote are gone from the key, or somebody else
     /// changed them. This app never writes them again by itself.
     RemovedExternally,

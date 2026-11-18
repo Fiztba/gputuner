@@ -15,8 +15,10 @@
 //! folders under the temp directory and fake hooks. The steps live in their
 //! own files: `checks` (step 1), `folders` (steps 2 and 3), `stop` (step 4),
 //! `programs` (step 5), `verify` (steps 6 to 8 and the putting back),
-//! `install`, `uninstall`, `startstop` and `status` (with `status_text` and
-//! `status_json`). `text` holds the wording they share. `real` builds the
+//! `safe_mode` (the registration for Safe Mode, a step of install between 6
+//! and 7, and the removal of this app's override values and of that
+//! registration in uninstall), `install`, `uninstall`, `startstop` and
+//! `status` (with `status_text` and `status_json`). `text` holds the wording they share. `real` builds the
 //! one real `Env`; `winfile` holds the two file calls that need the Windows
 //! API directly.
 
@@ -26,6 +28,7 @@ mod folders;
 mod install;
 mod programs;
 mod real;
+mod safe_mode;
 mod startstop;
 mod status;
 mod status_json;
@@ -165,7 +168,8 @@ pub fn run(action: &Action) -> u8 {
     let control = gt_svcctl::Scm::new(gt_platform::SERVICE_NAME);
     let clock = gt_svcctl::SystemClock::new();
     let hooks = real::RealHooks::machine();
-    let env = real::env(&control, &hooks, &clock);
+    let ways_out = real::RealWaysOut;
+    let env = real::env(&control, &hooks, &ways_out, &clock);
     let result = match action {
         Action::Status { json } => {
             let report = status::status(&env);

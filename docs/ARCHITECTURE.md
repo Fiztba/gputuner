@@ -1773,6 +1773,47 @@ Left open: the hold stops when the values are removed, although the driver keeps
 raised maximum until Windows restarts, so a driver reset in that time is not held down;
 the `override` event is still not built.
 
+Part (c), the ways out, is built (2026-11-18), tested against fakes; the checks on the
+development laptop are recorded below when they have been made.
+
+- *Offline removal:* `gputuner override remove --offline [--all] [--yes]`, from an
+  elevated terminal, without the service and without the vendor's libraries. It finds the
+  adapters by walking the display class key in the registry itself, so it works when the
+  NVIDIA driver is not loaded. Without `--yes` it only reads and shows what it found.
+  Without `--all` it deletes the values an open journal names, where they are byte for
+  byte as written, in the NVIDIA adapters with the journal's vendor and device id. With
+  `--all` it first saves every `romOverride` value of every NVIDIA adapter to
+  `saved-overrides-<time>.json` in the data folder, and deletes nothing unless that file
+  was written.
+- *Safe Mode:* `service install` registers the service under `SafeBoot\Minimal` and
+  `SafeBoot\Network`, and `service status` says whether it is registered. Started in Safe
+  Mode, the service deletes the app's values by the offline removal's code before it does
+  anything else, closes each journal as `removed_in_safe_mode`, and applies nothing:
+  no tuning recovery that writes, no decision about the override, no hold, no start-up
+  apply, and a client's apply, revert or change to the override is refused.
+- *Uninstall:* `service uninstall` stops the service, removes the app's own override
+  values by the offline removal, then deletes the registration and the Safe Mode
+  registration, and asks for a restart when the driver may still hold the values. When
+  the removal does not finish it stops there and puts the service back.
+
+As built, where the text above does not say:
+
+- Every journal records that its values are to be deleted before the first one is
+  deleted. In the run of the write the journal is closed; in a later run it is
+  `removal_pending`; in Safe Mode it is closed as `removed_in_safe_mode`.
+- The offline removal refuses a data folder that does not pass its check, `--all`
+  included: without journals and a place for the backup it does nothing.
+- In Safe Mode, changes that only write the app's own files (profiles, settings, a
+  firmware image) are not refused.
+- `remove_foreign_override` is not built: `--offline --all` covers another tool's values
+  from the command line, and the method comes with the window's page.
+
+Left open: after a removal that failed part-way the next start of the service judges the
+journal `removed_externally` before it looks at what is owed, so the values that are left
+become somebody else's; with `--all`, a journal whose adapter cannot be matched is left
+unmarked although its values may be deleted; whether the Safe Mode detection and the
+class key walk behave as expected in a real Safe Mode has not been seen.
+
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that
 writes a `romOverride` value, the proof included, or that raises any limit or ceiling, the

@@ -42,6 +42,7 @@ fn not_kept(status: OverrideStatus, restart_needed: bool) -> String {
         OverrideStatus::Unexpected => closed("unexpected"),
         OverrideStatus::RemovedAtStart => closed("removed at start"),
         OverrideStatus::IdentityChanged => closed("identity changed"),
+        OverrideStatus::RemovedInSafeMode => closed("removed in Safe Mode"),
         // The caller answers these two itself.
         OverrideStatus::OnTrial | OverrideStatus::Unknown => String::new(),
     }

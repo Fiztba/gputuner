@@ -29,7 +29,7 @@ use serde_json::Value;
 use super::super::dispatch::{parse, reply, starting};
 use super::super::session::{Failure, Session};
 use super::super::tuning::{
-    code_name, failure_for, logged_on_panic, shown, stopping, unread, unsent, SHOWN_ID_CHARS,
+    code_name, failure_for, logged_on_panic, not_made, shown, unread, unsent, SHOWN_ID_CHARS,
 };
 use super::super::STARTING_MESSAGE;
 use crate::log;
@@ -210,8 +210,8 @@ impl Session {
         let state = self
             .ctx
             .slot
-            .tune(|| engine.apply_override(&p.gpu, &p.request, &who))
-            .ok_or_else(|| stopping(&asked))?
+            .change_hardware(|| engine.apply_override(&p.gpu, &p.request, &who))
+            .map_err(|why| not_made(&asked, why))?
             .map_err(|error| refused(&asked, "not written", &error))?;
         let own = state.own.iter().flat_map(|own| own.values.iter());
         let mut lines: Vec<String> =
@@ -234,8 +234,10 @@ impl Session {
         let (before, removed) = self
             .ctx
             .slot
-            .tune(|| (engine.override_state(&p.gpu).ok(), engine.remove_override(&p.gpu, &who)))
-            .ok_or_else(|| stopping(&asked))?;
+            .change_hardware(|| {
+                (engine.override_state(&p.gpu).ok(), engine.remove_override(&p.gpu, &who))
+            })
+            .map_err(|why| not_made(&asked, why))?;
         let (state, left) = removed.map_err(|error| refused(&asked, "not removed", &error))?;
         let still = |value: &PlannedValue| {
             let same = |held: &KeyValue| held.name == value.name && held.data_hex == value.data_hex;
@@ -282,8 +284,8 @@ impl Session {
         let state = self
             .ctx
             .slot
-            .tune(|| engine.keep_override(&p.gpu, &who))
-            .ok_or_else(|| stopping(&asked))?
+            .change_hardware(|| engine.keep_override(&p.gpu, &who))
+            .map_err(|why| not_made(&asked, why))?
             .map_err(|error| refused(&asked, "not kept", &error))?;
         let lines = vec![format!("{asked}: kept; {}", state_text(&state))];
         let result = m::KeepOverrideResult { state };

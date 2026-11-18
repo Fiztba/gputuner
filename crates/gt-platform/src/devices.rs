@@ -1,5 +1,7 @@
-//! Enumeration of present display adapters through SetupAPI. Read-only; the
-//! one way a driver key is opened for writing is [`crate::adapter_registry`].
+//! Enumeration of present display adapters through SetupAPI. Read-only; a
+//! driver key is opened for writing only by [`crate::adapter_registry`]
+//! (found through SetupAPI) and [`crate::class_key`] (found under the
+//! display class key).
 
 use gt_core::{BusLocation, PciIds};
 use windows::core::GUID;
@@ -31,10 +33,15 @@ pub enum DeviceError {
     /// No present display adapter has this instance id.
     #[error("display adapter not found: {0}")]
     NotFound(String),
-    /// A write to a driver key was refused before the key was opened. The
-    /// text is the whole sentence.
+    /// A registry write was refused before any key was opened. The text is
+    /// the whole sentence.
     #[error("{0}")]
     Refused(String),
+    /// A registry change of more than one step failed part way (the Safe
+    /// Mode registration). The text is the whole sentence, with what was
+    /// undone and what was left.
+    #[error("{0}")]
+    Failed(String),
 }
 
 pub(crate) fn api_err(call: &'static str, e: &windows::core::Error) -> DeviceError {

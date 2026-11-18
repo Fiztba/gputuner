@@ -12,7 +12,7 @@ use gt_engine::Engine;
 
 use super::Quality;
 use crate::log;
-use crate::slot::EngineSlot;
+use crate::slot::{EngineSlot, Refused};
 use crate::stop::Stop;
 
 /// The engine of a finished discovery.
@@ -98,20 +98,47 @@ pub(super) const RECOVERY_LEFT_FOR_LATER: &str = "tuning recovery: the service i
 /// power ceiling of this app's is in force and nothing holds the power
 /// limit, it is written at the factory maximum, which **writes to
 /// hardware**, so that the start-up apply after it finds that value there.
+///
+/// In Safe Mode none of the three is made (the gate refuses them): the
+/// lines say so. The override's values were deleted at the service's start
+/// ([`crate::safe_mode`]).
 pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<String> {
     if stop.is_set() {
         return vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()];
     }
-    slot.tune(|| {
+    let done = slot.change_hardware(|| {
         let mut lines = engine.recover_tuning_at_start();
         lines.extend(engine.override_at_start(false));
         // As soon as the GPU answers, before the check is due and before
         // anything is applied at start.
         lines.extend(engine.hold_ceilings());
         lines
-    })
-    .unwrap_or_else(|| vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()])
+    });
+    match done {
+        Ok(lines) => lines,
+        Err(Refused::Stopping) => {
+            vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()]
+        }
+        Err(Refused::SafeMode) => {
+            vec![RECOVERY_IN_SAFE_MODE.to_owned(), OVERRIDE_IN_SAFE_MODE.to_owned()]
+        }
+    }
 }
+
+/// What the log says about the tuning journal in Safe Mode.
+pub(super) const RECOVERY_IN_SAFE_MODE: &str = "tuning recovery: Windows is running in Safe \
+    Mode, so nothing is put back or written; what a previous run left in the tuning journal is \
+    looked at when the service starts next outside Safe Mode";
+
+/// What the log says about the override's decisions and the hold in Safe
+/// Mode.
+pub(super) const OVERRIDE_IN_SAFE_MODE: &str = "override: Windows is running in Safe Mode, so \
+    nothing is decided about the override at start or on the watch and the power limit is not \
+    held; GPUTuner's own override values were deleted at the service's start";
+
+/// What the log says when nothing is applied at start in Safe Mode.
+pub(super) const START_UP_IN_SAFE_MODE: &str = "start-up apply: Windows is running in Safe \
+    Mode, so nothing is applied at start";
 
 /// What the log says when the override's journals are not decided on
 /// because the service is already stopping.
@@ -152,6 +179,12 @@ pub(super) fn start_up_apply(
 ) -> (FoundEngine, Vec<String>) {
     if stop.is_set() {
         return (FoundEngine::Fresh(engine), vec![START_UP_LEFT_OUT.to_owned()]);
+    }
+    // The engine is taken into use, so that clients can read; nothing is
+    // applied.
+    if slot.in_safe_mode() {
+        let (engine, _) = slot.install(engine);
+        return (FoundEngine::InUse(engine), vec![START_UP_IN_SAFE_MODE.to_owned()]);
     }
     match slot.install_and(engine, Engine::start_up_apply) {
         // The engine names no decision when a profile is marked, but for

@@ -8,8 +8,8 @@
 //!
 //! - No journal, or one closed as not written, removed or removed
 //!   externally: `none`.
-//! - A journal closed as `ineffective`, `unexpected`, `removed_at_start` or
-//!   `identity_changed`: that status, with no `own`, until the next apply.
+//! - A journal closed as `ineffective`, `unexpected`, `removed_at_start`,
+//!   `identity_changed` or `removed_in_safe_mode`: that status, with no `own`, until the next apply.
 //!   While the values were deleted in this run of Windows and the driver
 //!   may have loaded them, it is `removal_pending` instead: that is how a
 //!   client learns that a restart of Windows is needed, after any deletion.

@@ -120,10 +120,9 @@ fn each_usage_error_is_refused_with_exit_code_2() {
         "too many arguments for 'override apply'"
     );
     assert_eq!(usage_error(&["override", "apply", "--proof", "--yes=1"]), "--yes takes no value");
-    let yes_only = "--yes applies only to 'override apply'";
+    let yes_only = "--yes applies only to 'override apply' and 'override remove --offline'";
     for line in [
         &["override", "--yes"][..],
-        &["override", "remove", "--yes"],
         &["override", "image", "a.rom", "--yes"],
         &["override", "plan", "--power", "200", "--yes"],
         &["tune", "--yes"],
@@ -152,8 +151,10 @@ fn each_usage_error_is_refused_with_exit_code_2() {
         "--direct does not apply to 'override remove': only the installed service writes or \
          removes a power-ceiling override"
     );
-    // The options of `override remove --offline` are not built: unknown.
-    assert_eq!(usage_error(&["override", "remove", "--offline"]), "unknown option '--offline'");
+    // The service's removal takes neither --yes nor --all; they go with
+    // --offline (whose own tests are in `ceiling/offline/parse_tests.rs`).
+    assert!(usage_error(&["override", "remove", "--yes"]).starts_with("--yes goes with"));
+    assert!(usage_error(&["override", "remove", "--all"]).starts_with("--all goes only with"));
 }
 
 #[test]

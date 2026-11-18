@@ -18,6 +18,8 @@
 //!   service stops.
 //! - `pipe_server`: the pipe, its clients and what each method answers;
 //!   `access`: which client may call what.
+//! - `safe_mode`: the run in Safe Mode, which deletes this app's override
+//!   values and applies nothing.
 //! - `stop`: why and when the service stops; `exit`: its exit codes.
 //! - `log`: the one log.
 //!
@@ -27,13 +29,16 @@
 //! left applied is put back; at start, once per run of Windows and behind
 //! the boot guard, the kept profile marked "apply at start" is applied; and
 //! when the service stops, what is applied is put back (not at a Windows
-//! shutdown).
+//! shutdown). In Safe Mode none of these is made: the service deletes this
+//! app's override values from the registry at its start and changes
+//! nothing else (`safe_mode`).
 
 mod access;
 mod applied;
 mod exit;
 mod log;
 mod pipe_server;
+mod safe_mode;
 mod scm;
 mod serve;
 mod slot;
@@ -56,6 +61,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 
 use crate::exit::ServiceExit;
+use crate::safe_mode::SafeMode;
 use crate::serve::Service;
 use crate::stop::{Outcome, Stop};
 
@@ -97,7 +103,10 @@ fn note_dll_search(restricted: &windows::core::Result<()>) {
 /// and location were logged by the panic hook.
 pub fn run_service(on_ready: impl FnOnce()) -> Outcome {
     let stop = process_stop();
-    let run = || serve::serve(Service::real(Arc::clone(&stop)), on_ready);
+    // Decided once, at the start of the run: in Safe Mode the service
+    // removes the override and applies nothing (`safe_mode`).
+    let safe_mode = gt_platform::is_safe_mode().then(SafeMode::real);
+    let run = || serve::serve_in(Service::real(Arc::clone(&stop)), safe_mode, on_ready);
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| {
         let outcome = Outcome::after_panic(stop.was_requested());
         let text = format!(
