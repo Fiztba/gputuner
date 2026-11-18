@@ -93,7 +93,9 @@ fn bad_tune_arguments_are_usage_errors() {
         assert!(message.contains(part), "{words:?}: {message}");
     };
     said(&["tune", "set"], "tune set needs a control and its value");
-    said(&["tune", "set"], "temp-limit <degrees C>, power-limit <watts>, platform-budget <watts>");
+    let controls = "temp-limit <degrees C>, power-limit <watts>, core-current <amperes>, \
+                    input-current <amperes>, memory-current <amperes>, platform-budget <watts>";
+    said(&["tune", "set"], controls);
     said(&["tune", "set", "temp-limit"], "tune set temp-limit needs the limit in whole degrees C");
     for degrees in ["80.5", "80.0", "80C", "+80", "eighty", "99999999999"] {
         let part = format!("'{degrees}' is not a temperature limit in whole degrees C");
@@ -129,10 +131,16 @@ fn the_usage_text_lists_the_tune_commands_and_the_gpu_option() {
         "\n  tune set temp-limit <degrees C>\n",
         "whole degrees C",
         "\n  tune set power-limit <watts>\n",
+        "\n  tune set core-current <amperes>\n",
+        "set the core rail current limit, in amperes (up to three decimals: 180,",
+        "\n  tune set input-current <amperes>\n",
+        "set the input current limit, in amperes",
+        "\n  tune set memory-current <amperes>\n",
+        "set the memory rail current limit, in amperes",
         "\n  tune set platform-budget <watts>\n",
         "up to three decimals",
         "Several go in one command, in any order, and are checked and applied",
-        "tune set power-limit 150 platform-budget 250",
+        "\n                     tune set power-limit 150 core-current 180 input-current 12\n",
         "\n  tune revert        put back what was there before",
         "needs the service",
         "\n  --gpu <id> the GPU a tune, profile, policies or override command is about",

@@ -28,8 +28,9 @@ struct LimitState {
 
 /// A limit that lives in memory, for a [`super::Fake`] backend: one control
 /// that holds one number. [`FakeLimit::new`] and [`FakeLimit::laptop`] give
-/// a GPU temperature limit, in milli-degrees C; [`FakeLimit::of`] gives any
-/// control, in that control's unit. It can be read, written, made to fail,
+/// a GPU temperature limit, in milli-degrees C; [`FakeLimit::power`] a
+/// power limit and [`FakeLimit::current_limit`] a current limit; [`FakeLimit::of`]
+/// gives any control, in that control's unit. It can be read, written, made to fail,
 /// made to read back a different value, and changed behind the engine's
 /// back. Clones share one limit, so a test keeps a handle to the limit of a
 /// backend it has handed to an engine.
@@ -91,6 +92,33 @@ impl FakeLimit {
     /// of 150 W, and 175 W in force.
     pub fn laptop_power() -> Self {
         Self::power(5_000, 150_000, 175_000, 175_000)
+    }
+
+    /// A current limit `id` (one of the three), in milliamperes: the driver
+    /// reports `min_ma..=max_ma` with the default `default_ma`, and
+    /// `current_ma` is in force.
+    pub fn current_limit(
+        id: ControlId,
+        min_ma: i64,
+        default_ma: i64,
+        max_ma: i64,
+        current_ma: i64,
+    ) -> Self {
+        Self::of(id, (Some(min_ma), Some(default_ma), Some(max_ma)), current_ma)
+    }
+
+    /// The core rail current limit of the development laptop: 189 A as
+    /// default, maximum and value in force. The minimum, 1 mA, is the
+    /// fake's own: the laptop's has not been written down.
+    pub fn laptop_core_rail() -> Self {
+        Self::current_limit(ControlId::CoreRailCurrentLimit, 1, 189_000, 189_000, 189_000)
+    }
+
+    /// The input current limit of the development laptop: 12.434 A as
+    /// default, maximum and value in force, with the fake's own minimum of
+    /// 1 A.
+    pub fn laptop_input_current() -> Self {
+        Self::current_limit(ControlId::InputCurrentLimit, 1_000, 12_434, 12_434, 12_434)
     }
 
     /// A platform power budget of `mw` milliwatts whose minimum is not

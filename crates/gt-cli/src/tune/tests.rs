@@ -163,6 +163,12 @@ a test that is read back and can be put back)
       applied by GPUTuner: nothing
       range: 35.0 W to 140.0 W
       step: 1.0 W
+    core rail current limit:
+      state: available
+      now: 120.0 A
+      applied by GPUTuner: nothing
+      range: 0.001 A to 120.0 A
+      step: 0.1 A
     platform power budget:
       state: unavailable (this machine has no platform power controller)
 ";
@@ -212,7 +218,9 @@ fn the_json_carries_the_examples_unchanged_in_the_units_of_the_wire() {
     assert_eq!(shown["gpus"][0]["controls"][0]["max"], json!(87_000));
     assert_eq!(shown["gpus"][0]["controls"][1]["current"], json!(115_000));
     assert_eq!(shown["gpus"][0]["controls"][1]["max"], json!(140_000));
-    assert_eq!(shown["gpus"][0]["controls"][2]["current"], Value::Null);
+    assert_eq!(shown["gpus"][0]["controls"][2]["unit"], json!("milliamperes"));
+    assert_eq!(shown["gpus"][0]["controls"][2]["current"], json!(120_000));
+    assert_eq!(shown["gpus"][0]["controls"][3]["current"], Value::Null);
 }
 
 #[test]
@@ -239,6 +247,9 @@ fn what_is_applied_is_shown_with_what_was_there_before_since_when_and_who_asked(
          the first change is a test that is read back and can be put back)\n      \
          now: 115.0 W\n      applied by GPUTuner: nothing\n      range: 35.0 W to 140.0 W\n      \
          step: 1.0 W\n    \
+         core rail current limit:\n      state: available\n      now: 120.0 A\n      \
+         applied by GPUTuner: nothing\n      range: 0.001 A to 120.0 A\n      \
+         step: 0.1 A\n    \
          platform power budget:\n      \
          state: unavailable (this machine has no platform power controller)\n  \
          applied: GPU temperature limit 80.0 C\n    \

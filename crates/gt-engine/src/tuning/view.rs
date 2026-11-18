@@ -10,8 +10,8 @@
 //! `available`. What differs from control to control is the range:
 //!
 //! - the GPU temperature limit ([`temp_limit_info`]), here;
-//! - the limits with a factory maximum, and the platform power budget, in
-//!   `limits`.
+//! - the limits with a factory maximum (the power limit and the three
+//!   current limits), and the platform power budget, in `limits`.
 
 use gt_core::baseline::BaselineValueId;
 use gt_core::{
@@ -237,10 +237,10 @@ pub(crate) fn temp_limit_info(
 /// one read (`read`).
 ///
 /// The GPU temperature limit is always there, `unavailable` when the
-/// backend has nothing to say about it. The power limit and the platform
-/// power budget are there when the backend reported a reading for them, or
-/// an error under their wire name; a backend that says nothing about them
-/// has no such control.
+/// backend has nothing to say about it. The power limit, the three current
+/// limits and the platform power budget are each there when the backend
+/// reported a reading for it, or an error under its wire name; a backend
+/// that says nothing about one has no such control.
 ///
 /// `known` gives what the engine knows about each control. `map` is the map
 /// of the firmware image held for the GPU, built now; the caller builds it

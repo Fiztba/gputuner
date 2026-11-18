@@ -97,23 +97,29 @@ impl Engine {
     /// - The power limit, in whole watts, from the minimum the hardware
     ///   reports up to the factory maximum. That is the first of these that
     ///   is known: the factory maximum in the map of the firmware image the
-    ///   engine holds for the GPU (built now, and only when the backend can
-    ///   write the control); the maximum the hardware reports, when the
-    ///   baseline is trusted, and not above the maximum that baseline
-    ///   recorded; the value that was there before this app's first change.
+    ///   engine holds for the GPU (built now, at most once, and only when
+    ///   the backend can write a control that uses it); the maximum the
+    ///   hardware reports, when the baseline is trusted, and not above the
+    ///   maximum that baseline recorded; the value that was there before
+    ///   this app's first change.
+    /// - The core rail, input and memory rail current limits, in tenths of
+    ///   an ampere, by the same rule, each with the factory maximum of its
+    ///   own policy in the map. Baselines record no maximum for them, so a
+    ///   trusted baseline makes the reported maximum the factory maximum.
     /// - The platform power budget, in whole watts, from the minimum the
     ///   backend reports for it (the platform controller's GPU target, the
     ///   lowest envelope the controller keeps) up to the value that was
     ///   there before this app's first change. Without a reported minimum
     ///   it is `read_only`.
     ///
-    /// The two power controls do not depend on each other: neither range
-    /// takes anything from the other.
+    /// No control depends on another: no range takes anything from another
+    /// control. The minimum, default and maximum the hardware reports for a
+    /// limit are accepted whatever the step.
     ///
-    /// The last two are listed when the GPU's backend reports them: a
-    /// reading, or the reason there is none. A machine without a platform
-    /// power controller shows the budget as `unavailable` with the
-    /// backend's own sentence.
+    /// All but the temperature limit are listed when the GPU's backend
+    /// reports them: a reading, or the reason there is none. A control the
+    /// machine does not have (no platform power controller, no policy for
+    /// a current) is `unavailable` with the backend's own sentence.
     pub fn controls(&self, gpu: &GpuId) -> Result<Vec<ControlInfo>, TuningError> {
         let target = self.tuning_target(self.tuning_gpu(gpu)?);
         Ok(self.tuning.controls(&self.tuning_home(), &target))
@@ -134,9 +140,9 @@ impl Engine {
     ///    written to hardware.
     /// 4. The backend writes control by control, and each is read back
     ///    before the next is written: the temperature limit, the power
-    ///    limit, the platform power budget (the order of
-    ///    [`gt_core::ControlId::ALL`], which a put-back keeps as well). A
-    ///    call that fails, or a value
+    ///    limit, the core rail, input and memory rail current limits, the
+    ///    platform power budget (the order of [`gt_core::ControlId::ALL`],
+    ///    which a put-back keeps as well). A call that fails, or a value
     ///    that does not read back exactly as written, is undone: what was
     ///    there before is put back for every control, the journal entry is
     ///    closed, nothing stays applied, the control is read-only for the

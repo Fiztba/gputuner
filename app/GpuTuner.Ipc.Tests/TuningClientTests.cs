@@ -43,7 +43,12 @@ public sealed class TuningClientTests
 
         Assert.Equal(Gpu, result.Gpu);
         Assert.Equal(
-            [ControlId.GpuTempLimit, ControlId.PowerLimit, ControlId.PlatformEnvelope],
+            [
+                ControlId.GpuTempLimit,
+                ControlId.PowerLimit,
+                ControlId.CoreRailCurrentLimit,
+                ControlId.PlatformEnvelope,
+            ],
             result.Controls.Select(c => c.Id));
 
         var limit = result.Controls[0];
@@ -69,8 +74,22 @@ public sealed class TuningClientTests
         Assert.Null(power.Applied);
         Assert.False(power.ReduceOnly);
 
+        // A current limit comes in milliamperes. Its lowest value is the machine's own and
+        // need not lie on the step.
+        var rail = result.Controls[2];
+        Assert.Equal(CapabilityState.Available, rail.State);
+        Assert.Equal(ControlUnits.Milliamperes, rail.Unit);
+        Assert.Equal(1, rail.Min);
+        Assert.Equal(120000, rail.Max);
+        Assert.Equal(100, rail.Step);
+        Assert.Equal(120000, rail.Current);
+        Assert.Null(rail.Applied);
+        Assert.False(rail.ReduceOnly);
+        Assert.Null(rail.Reason);
+        Assert.Null(rail.Note);
+
         // A control that cannot be used has a reason and no numbers: null, never zero.
-        var budget = result.Controls[2];
+        var budget = result.Controls[3];
         Assert.Equal(CapabilityState.Unavailable, budget.State);
         Assert.Equal(ControlUnits.Milliwatts, budget.Unit);
         Assert.Contains("no platform power controller", budget.Reason);
@@ -281,6 +300,15 @@ public sealed class TuningClientTests
     public void WhatANewerServiceAddsReadsAsOtherAndIsNotLost()
     {
         Assert.Equal(ControlId.Other, JsonSerializer.Deserialize<ControlId>("\"cpu_temp_limit\"", JsonOptions.Wire));
+        Assert.Equal(
+            ControlId.CoreRailCurrentLimit,
+            JsonSerializer.Deserialize<ControlId>("\"core_rail_current_limit\"", JsonOptions.Wire));
+        Assert.Equal(
+            ControlId.InputCurrentLimit,
+            JsonSerializer.Deserialize<ControlId>("\"input_current_limit\"", JsonOptions.Wire));
+        Assert.Equal(
+            ControlId.MemoryRailCurrentLimit,
+            JsonSerializer.Deserialize<ControlId>("\"memory_rail_current_limit\"", JsonOptions.Wire));
         Assert.Equal(ControlId.MemClockOffset,
             JsonSerializer.Deserialize<ControlId>("\"mem_clock_offset\"", JsonOptions.Wire));
         Assert.Equal("\"vf_curve\"", JsonSerializer.Serialize(ControlId.VfCurve, JsonOptions.Wire));

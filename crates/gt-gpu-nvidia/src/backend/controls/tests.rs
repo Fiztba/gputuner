@@ -39,6 +39,16 @@ fn power_limit(power_limit_mw: u32) -> TuningValues {
     TuningValues { power_limit_mw: Some(power_limit_mw), ..TuningValues::default() }
 }
 
+/// Each current limit alone, at `limit_ma`.
+fn each_current(limit_ma: u32) -> [TuningValues; 3] {
+    let none = TuningValues::default();
+    [
+        TuningValues { core_rail_current_limit_ma: Some(limit_ma), ..none },
+        TuningValues { input_current_limit_ma: Some(limit_ma), ..none },
+        TuningValues { memory_rail_current_limit_ma: Some(limit_ma), ..none },
+    ]
+}
+
 fn budget(platform_envelope_mw: u32) -> TuningValues {
     TuningValues { platform_envelope_mw: Some(platform_envelope_mw), ..TuningValues::default() }
 }
@@ -87,8 +97,9 @@ fn reading_the_controls_of_this_machine_is_consistent() {
         let read = b.read_controls(b.id());
         let said = |id: ControlId| read.error_for(id.as_str());
         // In the order they are written in. The temperature limit and the
-        // power limit always have a reading; the platform power budget has
-        // one only where a platform controller answers.
+        // power limit always have a reading; a current limit has one only
+        // where its policy is reported, and the platform power budget only
+        // where a platform controller answers.
         let [temp, power, rest @ ..] = &read.value[..] else {
             panic!("two controls at least: {:?}", read.value)
         };
@@ -117,6 +128,34 @@ fn reading_the_controls_of_this_machine_is_consistent() {
             assert!(said(ControlId::PowerLimit).is_some());
         }
 
+        // Then each current limit whose policy the driver reports, in the
+        // order they are written in. Each is writable only through a
+        // policy whose set call the driver offers, and then reads its own
+        // limit within its range. One that has no reading says why.
+        let currents = [
+            ControlId::CoreRailCurrentLimit,
+            ControlId::InputCurrentLimit,
+            ControlId::MemoryRailCurrentLimit,
+        ];
+        let split = rest.iter().take_while(|r| currents.contains(&r.id)).count();
+        let (current_readings, rest) = rest.split_at(split);
+        let read_ids: Vec<ControlId> = current_readings.iter().map(|r| r.id).collect();
+        let expected: Vec<ControlId> =
+            currents.into_iter().filter(|id| read_ids.contains(id)).collect();
+        assert_eq!(read_ids, expected);
+        for id in currents {
+            match current_readings.iter().find(|r| r.id == id) {
+                Some(reading) => {
+                    assert!(!reading.writable || (offers_policy_set && reading.current.is_some()));
+                    assert!(reading.min.is_some() && reading.max.is_some(), "{reading:?}");
+                    if reading.writable {
+                        assert!(reading.min <= reading.current && reading.current <= reading.max);
+                    }
+                }
+                None => assert!(said(id).is_some(), "{id}"),
+            }
+        }
+
         let can_write = b.lock().platform.as_ref().is_ok_and(PlatformClient::can_write);
         match rest {
             [] => assert!(said(ControlId::PlatformEnvelope).is_some()),
@@ -129,7 +168,7 @@ fn reading_the_controls_of_this_machine_is_consistent() {
                 assert_eq!(budget.writable, can_write);
                 assert!(said(ControlId::PlatformEnvelope).is_none());
             }
-            more => panic!("no fourth control: {more:?}"),
+            more => panic!("nothing after the platform power budget: {more:?}"),
         }
 
         // The capability list still says read-only: controls carry the
@@ -172,7 +211,11 @@ fn a_backend_without_its_libraries_explains_every_control_and_shows_no_zero() {
     // Each source that failed is named once, the platform controller too.
     assert_eq!(said("power_limit"), [&nvml, &nvapi]);
     assert_eq!(said("platform_envelope"), [&nvapi]);
-    assert_eq!(read.errors.len(), 5);
+    // The policy table could not be read: said once for each current limit.
+    for item in ["core_rail_current_limit", "input_current_limit", "memory_rail_current_limit"] {
+        assert_eq!(said(item), [&nvapi], "{item}");
+    }
+    assert_eq!(read.errors.len(), 8);
 
     // A machine that simply has no platform controller: that is an answer,
     // given in the sentence the capability gives, and said for the budget
@@ -238,6 +281,31 @@ fn a_power_limit_needs_the_policy_and_not_the_platform_controller() {
     for why in [PlatformUnavailable::NoController, PlatformUnavailable::NotOffered] {
         let b = without_libraries(why);
         assert_eq!(b.write_control(b.id(), &power_limit(150_000)), Err(no_nvapi.clone()));
+    }
+}
+
+#[test]
+fn a_current_limit_without_vendor_libraries_is_refused_for_each_of_the_three() {
+    // There is no GPU to read the policies of, so no lever: the refusal
+    // names the library, and nothing was called. Which refusals the policy
+    // lever gives is tried from pure inputs in `backend::currents`.
+    let no_nvapi = GpuError::LibraryUnavailable { library: "nvapi64.dll".into() };
+    let b = without_libraries(PlatformUnavailable::NoController);
+    for values in each_current(10_000) {
+        assert_eq!(b.write_control(b.id(), &values), Err(no_nvapi.clone()), "{values:?}");
+        // Named together with the power limit and the temperature limit,
+        // the same: nothing comes before it.
+        let more = TuningValues { gpu_temp_limit_mc: Some(80_000), ..power_limit(150_000) };
+        let more = more.overlaid_with(&values);
+        assert_eq!(b.write_control(b.id(), &more), Err(no_nvapi.clone()), "{more:?}");
+        // Named together with a budget that has no lever, the budget's
+        // refusal comes first, because it needs no call at all.
+        let with_budget = budget(250_000).overlaid_with(&values);
+        let no_lever = GpuError::not_supported("this machine has no platform power controller");
+        assert_eq!(b.write_control(b.id(), &with_budget), Err(no_lever));
+        // Another GPU's id is refused before the values are looked at.
+        let other = GpuId::new("someone-else");
+        assert_eq!(b.write_control(&other, &values), Err(GpuError::DeviceNotFound));
     }
 }
 

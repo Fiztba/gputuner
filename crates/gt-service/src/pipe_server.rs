@@ -254,6 +254,8 @@ mod system_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
+mod tuning_current_tests;
+#[cfg(test)]
 mod tuning_fault_tests;
 #[cfg(test)]
 mod tuning_power_tests;

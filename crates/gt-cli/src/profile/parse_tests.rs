@@ -87,7 +87,9 @@ fn bad_profile_arguments_are_usage_errors() {
         assert!(message.contains(part), "{words:?}: {message}");
     };
     said(&["profile", "save"], "profile save needs a name and one or more of --temp-limit");
-    let options = "--temp-limit <degrees C>, --power-limit <watts> or --platform-budget <watts>";
+    let options = "--temp-limit <degrees C>, --power-limit <watts>, --core-current <amperes>, \
+                   --input-current <amperes>, --memory-current <amperes> or --platform-budget \
+                   <watts>";
     said(&["profile", "save"], options);
     said(&["profile", "save", "Quiet"], "profile save needs the values to store: one or more");
     said(&["profile", "save", "Quiet"], options);
@@ -121,7 +123,8 @@ fn the_usage_text_lists_the_profile_commands() {
     for part in [
         "\n  profile            the stored profiles",
         "\n  profile save <name> [--temp-limit <degrees C>] [--power-limit <watts>]\n",
-        "\n                     [--platform-budget <watts>]\n",
+        "\n                     [--core-current <amperes>] [--input-current <amperes>]\n",
+        "\n                     [--memory-current <amperes>] [--platform-budget <watts>]\n",
         "with one or more of these values",
         "\n  profile apply <name>\n",
         "\n  profile keep ",
@@ -233,6 +236,7 @@ fn values(temp_mc: Option<i32>, power_mw: Option<u32>, budget_mw: Option<u32>) -
         gpu_temp_limit_mc: temp_mc,
         power_limit_mw: power_mw,
         platform_envelope_mw: budget_mw,
+        ..TuningValues::default()
     }
 }
 

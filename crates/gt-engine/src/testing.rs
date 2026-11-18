@@ -5,7 +5,8 @@
 //! memory: it can be read, written, made to fail, made to read back a
 //! different value, and changed behind the engine's back. With
 //! [`FakeControls`] it has several such controls at once (the temperature
-//! limit, the power limit, the platform power budget), one record of every
+//! limit, the power limit, the three current limits, the platform power
+//! budget), one record of every
 //! write across them, and on request the real platform controller's floor
 //! under the budget. With a [`FakeCeiling`] it
 //! has a driver key whose override values a test chooses, and builds the
@@ -28,8 +29,8 @@ mod ceiling;
 mod controls;
 mod limit;
 
-pub use ceiling::{fake_key_value, fake_map, FakeCeiling, UNKNOWN_IMAGE};
-pub use controls::FakeControls;
+pub use ceiling::{fake_current_map, fake_key_value, fake_map, FakeCeiling, UNKNOWN_IMAGE};
+pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use limit::FakeLimit;
 
 /// A system source whose answer the test chooses and can change while the

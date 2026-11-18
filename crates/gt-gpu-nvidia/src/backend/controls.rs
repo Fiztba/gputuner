@@ -10,6 +10,10 @@
 //!   management limit (that lever is not built, so the control is then read
 //!   and never written), otherwise the `total_board_power` policy's own
 //!   limit, written through [`crate::nvapi::power::write`].
+//! - *The current limits* of the core rail, the board input and the video
+//!   memory rail. Each is read from, and written through, its own power
+//!   policy's limit ([`super::currents`]), with the same set call as the
+//!   power limit and from the same read of the policy table.
 //! - *The platform power budget.* The envelope of the platform controller's
 //!   packet, on a machine whose controller answers, written through the
 //!   platform controller's client ([`crate::nvapi::platform`]). Its
@@ -24,6 +28,7 @@ use gt_core::backend::{ItemError, Partial};
 use gt_core::control::{ControlId, ControlReading, TuningValues};
 use gt_core::error::GpuError;
 
+use super::currents::{current_limit_readings, names_a_current, plan_current_writes};
 use super::lever::{plan_policy_write, power_limit_state, PolicyWrite};
 use super::power::{
     power_inputs, power_limits, read_platform, read_policies, PlatformUnavailable, PowerInputs,
@@ -213,36 +218,56 @@ impl NvidiaBackend {
             packet: libs.platform.as_ref().is_ok_and(PlatformClient::can_write),
         };
         let power = power_control_readings(range, default, &inputs, set_calls);
+        // The same read of the policy table as the power limit's.
+        let currents = current_limit_readings(&inputs.policies, set_calls.policy);
         read.value.extend(power.value);
+        read.value.extend(currents.value);
+        // In the order they are written in: the current limits come between
+        // the power limit and the platform power budget. The sort is stable
+        // and every control has one reading at most.
+        read.value.sort_by_key(|reading| reading.id);
         read.errors.extend(power.errors);
+        read.errors.extend(currents.errors);
         read
     }
 
-    /// Writes the controls `values` names, in the fixed order: the GPU
-    /// temperature limit, the power limit, the platform power budget.
-    /// **Writes to the driver and to the platform controller.** Only
+    /// Writes the controls `values` names, in the fixed order of
+    /// `ControlId::ALL`: the GPU temperature limit, the power limit, the
+    /// core rail, input and memory rail current limits, the platform power
+    /// budget. **Writes to the driver and to the platform controller.** Only
     /// `write_control` calls this, for the engine's apply.
     ///
-    /// The power limit goes to the `total_board_power` policy's own limit:
-    /// the policies are read at that moment, the write is planned from them
-    /// ([`plan_policy_write`]), and the policy's limits buffer is read again
-    /// for that one policy right before its set call. The platform power
-    /// budget goes to the platform controller's envelope, and nothing else
-    /// in its packet is changed.
+    /// The power limit and each current limit go to their policy's own
+    /// limit: the policies are read once, at that moment, for all of them,
+    /// each write is planned from that read ([`plan_policy_write`],
+    /// [`plan_current_writes`]), and the policy's limits buffer is read
+    /// again for that one policy right before its set call. The platform
+    /// power budget goes to the platform controller's envelope, and nothing
+    /// else in its packet is changed.
     ///
-    /// Every refusal that can be known beforehand comes before the first
-    /// write: no lever for the power limit, or a value outside the range
-    /// its policy reports now; no client that can write the envelope, or an
-    /// envelope the packet read now refuses (zero, below the GPU target, or
-    /// a packet that holds no value). The library lock is held from the
-    /// first read to the last set call, so no other call of this backend
-    /// comes between a read and its write.
+    /// Every refusal that can be known beforehand, for every named control,
+    /// comes before the first write: no lever for the power limit or for a
+    /// current limit, or a value outside the range its policy reports now;
+    /// no client that can write the envelope, or an envelope the packet read
+    /// now refuses (zero, below the GPU target, or a packet that holds no
+    /// value). The library lock is held from the first read to the last set
+    /// call, so no other call of this backend comes between a read and its
+    /// write.
     pub(super) fn write_controls(&self, values: &TuningValues) -> Result<(), GpuError> {
         // Taken apart field by field, so that a control added to the set
-        // later cannot be passed over here without a decision.
-        let TuningValues { gpu_temp_limit_mc, power_limit_mw, platform_envelope_mw } = *values;
-        if gpu_temp_limit_mc.is_none() && power_limit_mw.is_none() && platform_envelope_mw.is_none()
-        {
+        // later cannot be passed over here without a decision. The current
+        // limits are taken apart by `plan_current_writes`.
+        let TuningValues {
+            gpu_temp_limit_mc,
+            power_limit_mw,
+            core_rail_current_limit_ma: _,
+            input_current_limit_ma: _,
+            memory_rail_current_limit_ma: _,
+            platform_envelope_mw,
+        } = *values;
+        let currents_named = names_a_current(values);
+        let through_policies = power_limit_mw.is_some() || currents_named;
+        if gpu_temp_limit_mc.is_none() && !through_policies && platform_envelope_mw.is_none() {
             return Ok(());
         }
         let libs = self.lock();
@@ -253,20 +278,27 @@ impl NvidiaBackend {
             Some(_) => Some(writable_client(libs.platform.as_ref(), |client| client.can_write())?),
             None => None,
         };
-        let gpu = if gpu_temp_limit_mc.is_some() || power_limit_mw.is_some() {
+        let gpu = if gpu_temp_limit_mc.is_some() || through_policies {
             Some(self.nvapi_gpu(&libs)?)
         } else {
             None
         };
-        let policy_write: Option<PolicyWrite> = match (power_limit_mw, &gpu) {
-            (Some(limit_mw), Some(gpu)) => {
+        // One read of the policy table for every policy write of this call.
+        let policies = match (&gpu, through_policies) {
+            (Some(gpu), true) => Some((read_policies(&Ok(*gpu)), gpu.can_set_power_policy_limit())),
+            _ => None,
+        };
+        let policy_write: Option<PolicyWrite> = match (power_limit_mw, &policies) {
+            (Some(limit_mw), Some((policies, offered))) => {
                 let management = via(&self.nvml_device(&libs), |d| d.power_limit_mw());
-                let policies = read_policies(&Ok(*gpu));
-                let offered = gpu.can_set_power_policy_limit();
                 let target_mw = read_platform(&libs).ok().and_then(|packet| packet.target_mw);
-                Some(plan_policy_write(limit_mw, &management, &policies, offered, target_mw)?)
+                Some(plan_policy_write(limit_mw, &management, policies, *offered, target_mw)?)
             }
             _ => None,
+        };
+        let current_writes = match &policies {
+            Some((policies, offered)) => plan_current_writes(values, policies, *offered)?,
+            None => Vec::new(),
         };
         let envelope = match (platform_envelope_mw, client) {
             (Some(envelope_mw), Some(client)) => {
@@ -283,10 +315,14 @@ impl NvidiaBackend {
         if let (Some(limit_mc), Some(gpu)) = (gpu_temp_limit_mc, &gpu) {
             gpu.set_thermal_policy_limit_mc(limit_mc)?;
         }
-        if let (Some(write), Some(gpu)) = (policy_write, &gpu) {
-            let PolicyWrite { index, policy_type, limit_mw } = write;
-            let set = gpu.set_power_policy_limit(index, policy_type, limit_mw);
-            set.map_err(|error| write_error(ControlId::PowerLimit, error))?;
+        // The power limit, then the current limits, in the order they are
+        // written in.
+        if let Some(gpu) = &gpu {
+            for write in policy_write.into_iter().chain(current_writes) {
+                let PolicyWrite { control, index, policy_type, limit } = write;
+                let set = gpu.set_power_policy_limit(index, policy_type, limit);
+                set.map_err(|error| write_error(control, error))?;
+            }
         }
         if let Some((client, envelope_mw)) = envelope {
             let set = client.write(envelope_mw);

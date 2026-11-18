@@ -30,7 +30,7 @@ impl PowerRig {
     }
 
     /// The one line recovery returns for the one entry.
-    fn recover(&self) -> String {
+    pub(super) fn recover(&self) -> String {
         let mut lines = self.engine.recover_tuning_at_start();
         assert_eq!(lines.len(), 1, "{lines:?}");
         lines.remove(0)
@@ -38,7 +38,7 @@ impl PowerRig {
 
     /// Checks that the entry is closed, nothing is applied and `kind` is the
     /// newest incident, in memory and on disk; returns its detail.
-    fn closed_with(&self, kind: IncidentKind) -> String {
+    pub(super) fn closed_with(&self, kind: IncidentKind) -> String {
         let state = self.state();
         assert_eq!(state.status, TuningStatus::None);
         assert!(state.applied.is_none() && state.before.is_none());

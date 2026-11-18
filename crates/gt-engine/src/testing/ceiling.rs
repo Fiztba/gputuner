@@ -139,6 +139,25 @@ pub fn fake_map() -> PowerMap {
     }
 }
 
+/// [`fake_map`] with two more current policies: the board input current
+/// (12.434 A, from 1 A) and the memory rail (30 A, from 1 A). Every field is
+/// confirmed.
+pub fn fake_current_map() -> PowerMap {
+    let field = |offset, factory| MapField { offset, factory, confirmed: true };
+    let mut map = fake_map();
+    let policy = |index: u32, role, base: u32, max| MapPolicy {
+        index,
+        role,
+        unit: PowerPolicyUnit::Milliampere,
+        min: field(base + 2, 1_000),
+        default: field(base + 6, max),
+        max: field(base + 10, max),
+    };
+    map.policies.push(policy(2, PowerPolicyRole::BoardInputCurrent, 0x1080, 12_434));
+    map.policies.push(policy(3, PowerPolicyRole::MemoryRail, 0x10C0, 30_000));
+    map
+}
+
 /// A value in the key, in the form this build knows, that puts `value` at
 /// `offset` for any firmware version.
 pub fn fake_key_value(name: &str, offset: u32, value: u32) -> OverrideValue {

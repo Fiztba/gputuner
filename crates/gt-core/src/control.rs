@@ -8,7 +8,7 @@
 //! The rules here are pure: the reduce-only upper bound
 //! ([`reduce_only_upper_bound`]), the check of a requested temperature
 //! limit ([`validate_gpu_temp_limit`]) and the check of a requested power
-//! value ([`validate_value`]).
+//! or current value ([`validate_value`]).
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -25,6 +25,12 @@ pub const GPU_TEMP_LIMIT_STEP_MC: i64 = 1_000;
 /// hardware itself reports for the control is accepted off the grid.
 pub const POWER_STEP_MW: i64 = 1_000;
 
+/// The step of a current limit, in milliamperes: tenths of an ampere. The
+/// app's own grid, like [`POWER_STEP_MW`]: the driver keeps a limit to the
+/// milliampere, and a value the hardware itself reports is accepted off the
+/// grid.
+pub const CURRENT_STEP_MA: i64 = 100;
+
 /// Identifier of one control. Serialised as a plain `snake_case` string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +43,12 @@ pub enum ControlId {
     MemClockOffset,
     /// The board power limit.
     PowerLimit,
+    /// The limit of the current on the GPU core supply rail.
+    CoreRailCurrentLimit,
+    /// The limit of the current drawn at the board input.
+    InputCurrentLimit,
+    /// The limit of the current on the video memory supply rail.
+    MemoryRailCurrentLimit,
     /// The budget a laptop's platform controller shares between CPU and
     /// GPU.
     PlatformEnvelope,
@@ -46,11 +58,14 @@ pub enum ControlId {
 
 impl ControlId {
     /// Every control, in the fixed order they are written in.
-    pub const ALL: [ControlId; 6] = [
+    pub const ALL: [ControlId; 9] = [
         ControlId::GpuTempLimit,
         ControlId::VfCurve,
         ControlId::MemClockOffset,
         ControlId::PowerLimit,
+        ControlId::CoreRailCurrentLimit,
+        ControlId::InputCurrentLimit,
+        ControlId::MemoryRailCurrentLimit,
         ControlId::PlatformEnvelope,
         ControlId::Fans,
     ];
@@ -62,6 +77,9 @@ impl ControlId {
             ControlId::VfCurve => "vf_curve",
             ControlId::MemClockOffset => "mem_clock_offset",
             ControlId::PowerLimit => "power_limit",
+            ControlId::CoreRailCurrentLimit => "core_rail_current_limit",
+            ControlId::InputCurrentLimit => "input_current_limit",
+            ControlId::MemoryRailCurrentLimit => "memory_rail_current_limit",
             ControlId::PlatformEnvelope => "platform_envelope",
             ControlId::Fans => "fans",
         }
@@ -74,6 +92,9 @@ impl ControlId {
             ControlId::VfCurve => "the voltage/frequency curve",
             ControlId::MemClockOffset => "the memory clock offset",
             ControlId::PowerLimit => "the power limit",
+            ControlId::CoreRailCurrentLimit => "the core rail current limit",
+            ControlId::InputCurrentLimit => "the input current limit",
+            ControlId::MemoryRailCurrentLimit => "the memory rail current limit",
             ControlId::PlatformEnvelope => "the platform power budget",
             ControlId::Fans => "fan control",
         }
@@ -85,6 +106,9 @@ impl ControlId {
             ControlId::GpuTempLimit => ControlUnit::MillidegreesC,
             ControlId::VfCurve | ControlId::MemClockOffset => ControlUnit::Kilohertz,
             ControlId::PowerLimit | ControlId::PlatformEnvelope => ControlUnit::Milliwatts,
+            ControlId::CoreRailCurrentLimit
+            | ControlId::InputCurrentLimit
+            | ControlId::MemoryRailCurrentLimit => ControlUnit::Milliamperes,
             ControlId::Fans => ControlUnit::Percent,
         }
     }
@@ -98,13 +122,18 @@ impl ControlId {
     /// Whether a value of this control is of the kind that cannot make the
     /// GPU unstable, so that a profile holding it may be applied when the
     /// service starts. That is the GPU temperature limit, which can only be
-    /// lowered, and the power limit and the platform power budget, which
-    /// this build applies within the machine's own factory range only. Fan
-    /// settings join them when they can be set; clocks and voltage only
-    /// once validation exists.
+    /// lowered, and the power limit, the current limits and the platform
+    /// power budget, which this build applies within the machine's own
+    /// factory range only. Fan settings join them when they can be set;
+    /// clocks and voltage only once validation exists.
     pub const fn safe_for_start_up(self) -> bool {
         match self {
-            ControlId::GpuTempLimit | ControlId::PowerLimit | ControlId::PlatformEnvelope => true,
+            ControlId::GpuTempLimit
+            | ControlId::PowerLimit
+            | ControlId::CoreRailCurrentLimit
+            | ControlId::InputCurrentLimit
+            | ControlId::MemoryRailCurrentLimit
+            | ControlId::PlatformEnvelope => true,
             ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => false,
         }
     }
@@ -124,6 +153,8 @@ pub enum ControlUnit {
     MillidegreesC,
     /// Milliwatts.
     Milliwatts,
+    /// Milliamperes.
+    Milliamperes,
     /// Kilohertz.
     Kilohertz,
     /// Percent.
@@ -132,11 +163,12 @@ pub enum ControlUnit {
 
 impl ControlUnit {
     /// A value in this unit as text for a message, in the unit people use:
-    /// `87.0 C`, `150.0 W`, `0.001 W`, `2235000 kHz`, `40 %`.
+    /// `87.0 C`, `150.0 W`, `0.001 W`, `12.434 A`, `2235000 kHz`, `40 %`.
     pub fn format(self, value: i64) -> String {
         match self {
             ControlUnit::MillidegreesC => format_temp_mc(value),
             ControlUnit::Milliwatts => format!("{} W", format_thousandths(value)),
+            ControlUnit::Milliamperes => format!("{} A", format_thousandths(value)),
             ControlUnit::Kilohertz => format!("{value} kHz"),
             ControlUnit::Percent => format!("{value} %"),
         }
@@ -156,6 +188,15 @@ pub struct TuningValues {
     /// The power limit, in milliwatts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power_limit_mw: Option<u32>,
+    /// The limit of the current on the GPU core rail, in milliamperes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_rail_current_limit_ma: Option<u32>,
+    /// The limit of the current drawn at the board input, in milliamperes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_current_limit_ma: Option<u32>,
+    /// The limit of the current on the video memory rail, in milliamperes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_rail_current_limit_ma: Option<u32>,
     /// The platform power budget for CPU and GPU together, in milliwatts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_envelope_mw: Option<u32>,
@@ -167,31 +208,52 @@ impl TuningValues {
         self.controls().is_empty()
     }
 
+    /// Every value with the control it belongs to, in the order the controls
+    /// are written in. Taken apart field by field, so that a field added to
+    /// the set later cannot be left out of anything that goes by control.
+    fn fields(&self) -> [(ControlId, Option<i64>); 6] {
+        let Self {
+            gpu_temp_limit_mc,
+            power_limit_mw,
+            core_rail_current_limit_ma,
+            input_current_limit_ma,
+            memory_rail_current_limit_ma,
+            platform_envelope_mw,
+        } = *self;
+        [
+            (ControlId::GpuTempLimit, gpu_temp_limit_mc.map(i64::from)),
+            (ControlId::PowerLimit, power_limit_mw.map(i64::from)),
+            (ControlId::CoreRailCurrentLimit, core_rail_current_limit_ma.map(i64::from)),
+            (ControlId::InputCurrentLimit, input_current_limit_ma.map(i64::from)),
+            (ControlId::MemoryRailCurrentLimit, memory_rail_current_limit_ma.map(i64::from)),
+            (ControlId::PlatformEnvelope, platform_envelope_mw.map(i64::from)),
+        ]
+    }
+
     /// The controls that are named, in the order they are written in.
     pub fn controls(&self) -> Vec<ControlId> {
-        ControlId::ALL.into_iter().filter(|id| self.value(*id).is_some()).collect()
+        self.fields().into_iter().filter_map(|(id, value)| value.map(|_| id)).collect()
     }
 
     /// The value named for a control that holds one number; `None` when the
-    /// control is not named.
+    /// control is not named, or holds no single number.
     pub fn value(&self, id: ControlId) -> Option<i64> {
-        match id {
-            ControlId::GpuTempLimit => self.gpu_temp_limit_mc.map(i64::from),
-            ControlId::PowerLimit => self.power_limit_mw.map(i64::from),
-            ControlId::PlatformEnvelope => self.platform_envelope_mw.map(i64::from),
-            ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => None,
-        }
+        self.fields().into_iter().find(|(field, _)| *field == id).and_then(|(_, value)| value)
     }
 
     /// These values with the value of `id` set to `value`. `None` when the
     /// control holds no single number, or `value` does not fit its type.
     pub fn with(mut self, id: ControlId, value: i64) -> Option<TuningValues> {
+        let unsigned = u32::try_from(value).ok();
         match id {
             ControlId::GpuTempLimit => self.gpu_temp_limit_mc = Some(i32::try_from(value).ok()?),
-            ControlId::PowerLimit => self.power_limit_mw = Some(u32::try_from(value).ok()?),
-            ControlId::PlatformEnvelope => {
-                self.platform_envelope_mw = Some(u32::try_from(value).ok()?);
+            ControlId::PowerLimit => self.power_limit_mw = Some(unsigned?),
+            ControlId::CoreRailCurrentLimit => self.core_rail_current_limit_ma = Some(unsigned?),
+            ControlId::InputCurrentLimit => self.input_current_limit_ma = Some(unsigned?),
+            ControlId::MemoryRailCurrentLimit => {
+                self.memory_rail_current_limit_ma = Some(unsigned?);
             }
+            ControlId::PlatformEnvelope => self.platform_envelope_mw = Some(unsigned?),
             ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => return None,
         }
         Some(self)
@@ -203,41 +265,22 @@ impl TuningValues {
     /// be applied when the service starts. An empty set is not safe: there
     /// would be nothing to apply.
     pub fn safe_for_start_up(&self) -> bool {
-        // Taken apart field by field, so that a control added to the set
-        // later cannot be left out of this rule.
-        let Self { gpu_temp_limit_mc, power_limit_mw, platform_envelope_mw } = *self;
-        let named = [
-            (ControlId::GpuTempLimit, gpu_temp_limit_mc.is_some()),
-            (ControlId::PowerLimit, power_limit_mw.is_some()),
-            (ControlId::PlatformEnvelope, platform_envelope_mw.is_some()),
-        ];
-        named.iter().any(|(_, is_named)| *is_named)
-            && named.iter().all(|(id, is_named)| !*is_named || id.safe_for_start_up())
+        let named = self.controls();
+        !named.is_empty() && named.into_iter().all(ControlId::safe_for_start_up)
     }
 
     /// These values with every control `newer` names replaced by its value.
     pub fn overlaid_with(&self, newer: &TuningValues) -> TuningValues {
-        TuningValues {
-            gpu_temp_limit_mc: newer.gpu_temp_limit_mc.or(self.gpu_temp_limit_mc),
-            power_limit_mw: newer.power_limit_mw.or(self.power_limit_mw),
-            platform_envelope_mw: newer.platform_envelope_mw.or(self.platform_envelope_mw),
-        }
+        let named = newer.fields().into_iter().filter_map(|(id, value)| Some((id, value?)));
+        // A value that came out of a field fits that field again.
+        named.fold(*self, |merged, (id, value)| merged.with(id, value).unwrap_or(merged))
     }
 
     /// Only the value of `id`: what one write of that control carries.
     /// Empty when these values do not name it.
     pub fn only(&self, id: ControlId) -> TuningValues {
         let none = TuningValues::default();
-        match id {
-            ControlId::GpuTempLimit => {
-                TuningValues { gpu_temp_limit_mc: self.gpu_temp_limit_mc, ..none }
-            }
-            ControlId::PowerLimit => TuningValues { power_limit_mw: self.power_limit_mw, ..none },
-            ControlId::PlatformEnvelope => {
-                TuningValues { platform_envelope_mw: self.platform_envelope_mw, ..none }
-            }
-            ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => none,
-        }
+        self.value(id).and_then(|value| none.with(id, value)).unwrap_or(none)
     }
 }
 

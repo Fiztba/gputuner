@@ -29,6 +29,18 @@
         "note": "not yet confirmed on this GPU model and driver: the first change is a test that is read back and can be put back"
       },
       {
+        "id": "core_rail_current_limit",
+        "state": "available",
+        "unit": "milliamperes",
+        "min": 1,
+        "max": 120000,
+        "step": 100,
+        "current": 120000,
+        "applied": null,
+        "reduce_only": false,
+        "note": null
+      },
+      {
         "id": "platform_envelope",
         "state": "unavailable",
         "reason": "this machine has no platform power controller",

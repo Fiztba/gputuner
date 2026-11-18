@@ -1,29 +1,32 @@
-//! The power limit's one lever (rule 5 of `docs/ARCHITECTURE.md`): what the
-//! `power_limit` control reads, whether it can be written, and what a write
-//! of it would send. Everything here is pure; it works on what the reads of
-//! the power side returned.
+//! The controls that are written through a power policy's own limit, each
+//! through its one lever (rule 5 of `docs/ARCHITECTURE.md`): what such a
+//! control reads, whether it can be written, and what a write of it would
+//! send. Everything here is pure; it works on what the reads of the power
+//! side returned.
 //!
-//! The lever is chosen as "Controls" in the contract says. Where NVML
-//! reports a power management limit, NVML is the lever, and that lever is
-//! not built: the control is read and never written. Otherwise it is the
-//! `total_board_power` policy's own limit, when that policy is in
-//! milliwatts, is no placeholder, reports a minimum and a maximum, and the
-//! driver offers the call that sets a policy's limit. The platform
+//! *A policy as a lever* is one rule, described once by role and unit
+//! ([`PolicyControl`]): the policy with the control's role, when it is in
+//! the control's unit, is no placeholder, reports a minimum and a maximum,
+//! holds a limit of its own that was read, and the driver offers the call
+//! that sets a policy's limit ([`policy_lever`]). The power limit and the
+//! three current limits all go by it.
+//!
+//! The power limit has rules of its own on top, as "Controls" in the
+//! contract says. Where NVML reports a power management limit, NVML is the
+//! lever, and that lever is not built: the control is read and never
+//! written. A `total_board_power` policy that holds no limit of its own is
+//! still its lever beside a platform controller's GPU target. The platform
 //! controller is never the lever of this control: its GPU target is not
-//! written by this app.
+//! written by this app. NVML and the platform controller play no part in
+//! the current limits.
 
 use gt_core::backend::Partial;
-use gt_core::control::ControlUnit;
+use gt_core::control::ControlId;
 use gt_core::error::GpuError;
 use gt_core::power_policy::{PowerPolicyEntry, PowerPolicyRole, PowerPolicyUnit};
 
 use super::policies::{policy_item, MONITOR_INFO_ITEM, POLICY_INFO_ITEM, POLICY_LIMITS_ITEM};
 use super::power::{is_not_supported, PowerInputs};
-
-/// Milliwatts as text for a message: `175.0 W`.
-fn watts(milliwatts: u32) -> String {
-    ControlUnit::Milliwatts.format(i64::from(milliwatts))
-}
 
 /// Why the power limit is not written where NVML is the lever.
 pub(super) const NVML_LEVER: &str = "NVML reports a power management limit for this GPU, and \
@@ -32,7 +35,8 @@ pub(super) const NVML_LEVER: &str = "NVML reports a power management limit for t
 /// for the total power of the board.
 pub(super) const NO_BOARD_POLICY: &str =
     "the graphics driver reports no power policy for the total power of the board";
-/// Why the power limit is not written where the driver lacks the set call.
+/// Why a control is not written through a policy where the driver lacks the
+/// set call.
 pub(super) const NO_POLICY_SET_CALL: &str =
     "this graphics driver does not offer the call that sets a power policy's limit";
 /// Why the power limit is not written through a policy that is no real
@@ -45,40 +49,137 @@ pub(super) const NOT_A_POWER_LIMIT: &str = "the graphics driver's power policy f
 pub(super) const NO_LIMIT_UNTESTED: &str = "this GPU's power policy holds no limit of its own, \
      and setting one has only been tested on a machine with a platform power controller";
 
-/// The `total_board_power` policy as the power limit's lever: where it is
-/// in the table, its type, and the range it reports.
+/// A control that is written through the own limit of the power policy with
+/// one role, in one unit, and the sentences that say why it cannot be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct BoardLever {
+pub(super) struct PolicyControl {
+    /// The control.
+    pub id: ControlId,
+    /// The role of its policy.
+    pub role: PowerPolicyRole,
+    /// The unit its policy has to be in.
+    pub unit: PowerPolicyUnit,
+    /// Why there is no lever when no policy holds the role.
+    pub no_policy: &'static str,
+    /// Why there is no lever when the policy with the role is not a limit
+    /// in that unit with a minimum and a maximum.
+    pub not_a_limit: &'static str,
+    /// Why there is no lever when the policy holds no limit of its own.
+    pub no_own_limit: &'static str,
+}
+
+/// The power limit, through the `total_board_power` policy.
+pub(super) const POWER_LIMIT: PolicyControl = PolicyControl {
+    id: ControlId::PowerLimit,
+    role: PowerPolicyRole::TotalBoardPower,
+    unit: PowerPolicyUnit::Milliwatt,
+    no_policy: NO_BOARD_POLICY,
+    not_a_limit: NOT_A_POWER_LIMIT,
+    no_own_limit: NO_LIMIT_UNTESTED,
+};
+
+/// The three current limits, each through its own policy, in the order
+/// they are written in.
+pub(super) const CURRENT_LIMITS: [PolicyControl; 3] = [
+    PolicyControl {
+        id: ControlId::CoreRailCurrentLimit,
+        role: PowerPolicyRole::CoreRail,
+        unit: PowerPolicyUnit::Milliampere,
+        no_policy: "the graphics driver reports no limit for the current of the GPU core rail",
+        not_a_limit: "the graphics driver's power policy for the current of the GPU core rail \
+             is not a current limit in milliamperes with a minimum and a maximum",
+        no_own_limit: "the graphics driver holds no limit of its own for the current of the \
+             GPU core rail, and setting one where there is none has not been tested",
+    },
+    PolicyControl {
+        id: ControlId::InputCurrentLimit,
+        role: PowerPolicyRole::BoardInputCurrent,
+        unit: PowerPolicyUnit::Milliampere,
+        no_policy: "the graphics driver reports no limit for the current drawn at the board input",
+        not_a_limit: "the graphics driver's power policy for the current drawn at the board \
+             input is not a current limit in milliamperes with a minimum and a maximum",
+        no_own_limit: "the graphics driver holds no limit of its own for the current drawn at \
+             the board input, and setting one where there is none has not been tested",
+    },
+    PolicyControl {
+        id: ControlId::MemoryRailCurrentLimit,
+        role: PowerPolicyRole::MemoryRail,
+        unit: PowerPolicyUnit::Milliampere,
+        no_policy: "the graphics driver reports no limit for the current of the video memory rail",
+        not_a_limit: "the graphics driver's power policy for the current of the video memory \
+             rail is not a current limit in milliamperes with a minimum and a maximum",
+        no_own_limit: "the graphics driver holds no limit of its own for the current of the \
+             video memory rail, and setting one where there is none has not been tested",
+    },
+];
+
+impl PolicyControl {
+    /// The policy that holds this control's role, if one does.
+    pub fn policy<'a>(&self, policies: &'a [PowerPolicyEntry]) -> Option<&'a PowerPolicyEntry> {
+        policies.iter().find(|policy| policy.role == self.role)
+    }
+
+    /// The policy as this control's lever, as far as the policy alone can
+    /// say: it holds the role, is in the unit, is no placeholder, and
+    /// reports a minimum and a maximum. Whether it holds a limit of its own
+    /// and whether the driver offers the set call is asked by
+    /// [`policy_lever`].
+    pub fn lever(&self, policy: &PowerPolicyEntry) -> Option<PolicyLever> {
+        let fits = policy.role == self.role && policy.unit == self.unit && !policy.placeholder;
+        let (Some(min), Some(max)) = (policy.min_raw, policy.max_raw) else {
+            return None;
+        };
+        let (index, policy_type) = (policy.index, policy.policy_type);
+        fits.then_some(PolicyLever { index, policy_type, min, max })
+    }
+
+    /// Plans a write of `limit` through `lever`: refused with
+    /// [`GpuError::InvalidArgument`] when it lies outside the minimum and
+    /// maximum the policy reports now.
+    fn write(&self, lever: PolicyLever, limit: u32) -> Result<PolicyWrite, GpuError> {
+        if limit < lever.min || limit > lever.max {
+            let unit = self.id.unit();
+            let label = self.id.label();
+            let name = label.strip_prefix("the ").unwrap_or(label);
+            let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+            let what = format!(
+                "{article} {name} of {} is outside the range of {} to {} that the graphics \
+                 driver reports now",
+                unit.format(i64::from(limit)),
+                unit.format(i64::from(lever.min)),
+                unit.format(i64::from(lever.max))
+            );
+            return Err(GpuError::InvalidArgument { what });
+        }
+        let PolicyLever { index, policy_type, .. } = lever;
+        Ok(PolicyWrite { control: self.id, index, policy_type, limit })
+    }
+}
+
+/// A power policy as the lever of a control: where it is in the table, its
+/// type, and the range it reports, raw, in the policy's unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PolicyLever {
     /// The policy's place in the driver's table.
     pub index: u32,
     /// The policy type policy info reported.
     pub policy_type: u32,
-    /// The lowest limit it takes, in milliwatts.
-    pub min_mw: u32,
-    /// The highest limit it takes, in milliwatts.
-    pub max_mw: u32,
-}
-
-impl BoardLever {
-    /// The policy as a lever, when it can be one: it holds the role
-    /// `total_board_power`, is in milliwatts, is no placeholder, and reports
-    /// a minimum and a maximum. Whether the driver offers the set call is
-    /// asked elsewhere.
-    pub fn of(policy: &PowerPolicyEntry) -> Option<Self> {
-        let power = policy.role == PowerPolicyRole::TotalBoardPower
-            && policy.unit == PowerPolicyUnit::Milliwatt
-            && !policy.placeholder;
-        let (Some(min_mw), Some(max_mw)) = (policy.min_raw, policy.max_raw) else {
-            return None;
-        };
-        let (index, policy_type) = (policy.index, policy.policy_type);
-        power.then_some(Self { index, policy_type, min_mw, max_mw })
-    }
+    /// The lowest limit it takes.
+    pub min: u32,
+    /// The highest limit it takes.
+    pub max: u32,
 }
 
 /// The policy that holds the role `total_board_power`, if one does.
 pub(super) fn board_policy(policies: &[PowerPolicyEntry]) -> Option<&PowerPolicyEntry> {
-    policies.iter().find(|policy| policy.role == PowerPolicyRole::TotalBoardPower)
+    POWER_LIMIT.policy(policies)
+}
+
+/// The failed read of the policy table that kept every role from being
+/// given, if one did: policy info, or monitor info.
+pub(super) fn table_failure(policies: &Partial<Vec<PowerPolicyEntry>>) -> Option<GpuError> {
+    let failed = policies.error_for(POLICY_INFO_ITEM);
+    failed.or_else(|| policies.error_for(MONITOR_INFO_ITEM)).cloned()
 }
 
 /// Why the limit of the policy at `index` could not be read, when it could
@@ -86,9 +187,53 @@ pub(super) fn board_policy(policies: &[PowerPolicyEntry]) -> Option<&PowerPolicy
 /// was read, whether or not the policy holds a limit of its own. A policy
 /// with a role has a channel the driver describes, so an error under its
 /// own name is about its limit.
-fn limit_unread(policies: &Partial<Vec<PowerPolicyEntry>>, index: u32) -> Option<GpuError> {
+pub(super) fn limit_unread(
+    policies: &Partial<Vec<PowerPolicyEntry>>,
+    index: u32,
+) -> Option<GpuError> {
     let failed = policies.error_for(POLICY_LIMITS_ITEM);
     failed.or_else(|| policies.error_for(&policy_item(index))).cloned()
+}
+
+/// The lever of `control` in the policies read at that moment, or why
+/// there is none. Pure. The one rule of a policy as a lever, for a reading
+/// and for a write alike, refused in this order:
+///
+/// - no policy holds the role: the failed read of the table that kept it
+///   from being found, or else [`GpuError::NotSupported`] with the
+///   control's `no_policy` sentence;
+/// - the driver does not offer the set call;
+/// - the policy is not a limit in the control's unit with a minimum and a
+///   maximum ([`PolicyControl::lever`]);
+/// - its own limit could not be read: that read's error;
+/// - it holds no limit of its own, unless `none_of_its_own_will_do` (the
+///   power limit beside a platform controller's GPU target).
+pub(super) fn policy_lever(
+    control: &PolicyControl,
+    policies: &Partial<Vec<PowerPolicyEntry>>,
+    offers_set: bool,
+    none_of_its_own_will_do: bool,
+) -> Result<PolicyLever, GpuError> {
+    let Some(policy) = control.policy(&policies.value) else {
+        let reason = || GpuError::not_supported(control.no_policy);
+        return Err(table_failure(policies).unwrap_or_else(reason));
+    };
+    if !offers_set {
+        return Err(GpuError::not_supported(NO_POLICY_SET_CALL));
+    }
+    let not_a_limit = || GpuError::not_supported(control.not_a_limit);
+    let lever = control.lever(policy).ok_or_else(not_a_limit)?;
+    if policy.current_raw.is_none() {
+        // No value was read for the lever: either its read failed, or the
+        // policy holds no limit of its own.
+        if let Some(unread) = limit_unread(policies, policy.index) {
+            return Err(unread);
+        }
+        if !none_of_its_own_will_do {
+            return Err(GpuError::not_supported(control.no_own_limit));
+        }
+    }
+    Ok(lever)
 }
 
 /// Whether NVML stands in the way of the policy lever: `Some` with what to
@@ -127,7 +272,7 @@ pub(super) struct PowerLimitState {
 ///   lever unknown: the control then reads the limit in force and is not
 ///   writable either (fail closed).
 /// - Otherwise the `total_board_power` policy, where it is a lever
-///   ([`BoardLever::of`]) and the driver offers the set call:
+///   ([`PolicyControl::lever`]) and the driver offers the set call:
 ///   - it holds a limit of its own: the control reads it and is writable;
 ///   - it holds none, and the platform controller's packet gives a GPU
 ///     target: the control reads the policy's maximum (no limit of its own
@@ -149,7 +294,7 @@ pub(super) fn power_limit_state(inputs: &PowerInputs, offers_policy_set: bool) -
         Err(_) => {}
     }
     let board = board_policy(&inputs.policies.value);
-    let Some((policy, lever)) = board.and_then(|p| Some((p, BoardLever::of(p)?))) else {
+    let Some((policy, lever)) = board.and_then(|p| Some((p, POWER_LIMIT.lever(p)?))) else {
         return read_only(in_force);
     };
     if !offers_policy_set {
@@ -164,20 +309,22 @@ pub(super) fn power_limit_state(inputs: &PowerInputs, offers_policy_set: bool) -
     }
     let target = inputs.platform.as_ref().ok().and_then(|packet| packet.target_mw);
     match target {
-        Some(_) => writable(Some(lever.max_mw)),
+        Some(_) => writable(Some(lever.max)),
         None => read_only(in_force),
     }
 }
 
-/// One write of the power limit through the `total_board_power` policy.
+/// One write of a control through its policy's own limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PolicyWrite {
+    /// The control it is a write of.
+    pub control: ControlId,
     /// The policy's place in the driver's table.
     pub index: u32,
     /// The policy type policy info reported.
     pub policy_type: u32,
-    /// The new limit, in milliwatts.
-    pub limit_mw: u32,
+    /// The new limit, raw, in the policy's unit.
+    pub limit: u32,
 }
 
 /// Plans a write of the power limit `limit_mw` from the policies read at
@@ -188,14 +335,14 @@ pub(super) struct PolicyWrite {
 /// The lever is there exactly when [`power_limit_state`] says the control
 /// is writable. Without it the write is refused with
 /// [`GpuError::NotSupported`] and a sentence that says why: NVML is the
-/// lever, there is no `total_board_power` policy, the driver does not offer
-/// the call, that policy is no power limit in milliwatts with a range, or
-/// it holds no limit of its own on a machine without a controller's target
-/// (an arrangement that has not been tested). A read that failed is passed
-/// on as it is: the management limit (other than "not supported"), the
-/// policy table where it kept the policy from being found, or the policy's
-/// own limit. A value outside the minimum and maximum the policy reports
-/// now is [`GpuError::InvalidArgument`].
+/// lever, then the reasons of [`policy_lever`] (no `total_board_power`
+/// policy, the driver does not offer the call, that policy is no power
+/// limit in milliwatts with a range, or it holds no limit of its own on a
+/// machine without a controller's target, an arrangement that has not been
+/// tested). A read that failed is passed on as it is: the management limit
+/// (other than "not supported"), the policy table where it kept the policy
+/// from being found, or the policy's own limit. A value outside the minimum
+/// and maximum the policy reports now is [`GpuError::InvalidArgument`].
 pub(super) fn plan_policy_write(
     limit_mw: u32,
     management: &Result<u32, GpuError>,
@@ -206,37 +353,27 @@ pub(super) fn plan_policy_write(
     if let Some(refusal) = nvml_in_the_way(management) {
         return Err(refusal);
     }
-    let Some(policy) = board_policy(&policies.value) else {
-        let failed = policies.error_for(POLICY_INFO_ITEM);
-        let failed = failed.or_else(|| policies.error_for(MONITOR_INFO_ITEM));
-        return Err(failed.cloned().unwrap_or_else(|| GpuError::not_supported(NO_BOARD_POLICY)));
-    };
-    if !offers_policy_set {
-        return Err(GpuError::not_supported(NO_POLICY_SET_CALL));
-    }
-    let lever = BoardLever::of(policy).ok_or_else(|| GpuError::not_supported(NOT_A_POWER_LIMIT))?;
-    if policy.current_raw.is_none() {
-        // No value was read for the lever: either its read failed, or the
-        // policy holds no limit of its own. The second is a lever only
-        // beside a platform controller's target.
-        if let Some(unread) = limit_unread(policies, policy.index) {
-            return Err(unread);
-        }
-        if target_mw.is_none() {
-            return Err(GpuError::not_supported(NO_LIMIT_UNTESTED));
-        }
-    }
-    if limit_mw < lever.min_mw || limit_mw > lever.max_mw {
-        let what = format!(
-            "a power limit of {} is outside the range of {} to {} that the graphics driver \
-             reports now",
-            watts(limit_mw),
-            watts(lever.min_mw),
-            watts(lever.max_mw)
-        );
-        return Err(GpuError::InvalidArgument { what });
-    }
-    Ok(PolicyWrite { index: lever.index, policy_type: lever.policy_type, limit_mw })
+    let beside_target = target_mw.is_some();
+    let lever = policy_lever(&POWER_LIMIT, policies, offers_policy_set, beside_target)?;
+    POWER_LIMIT.write(lever, limit_mw)
+}
+
+/// Plans a write of the current limit `limit_ma` of `control` (one of
+/// [`CURRENT_LIMITS`]) from the policies read at that moment and whether
+/// the driver offers the set call. Pure.
+///
+/// It is planned exactly when the control's reading says it is writable:
+/// the lever is [`policy_lever`]'s, and a policy without a limit of its own
+/// is never one. A value outside the minimum and maximum the policy reports
+/// now is [`GpuError::InvalidArgument`].
+pub(super) fn plan_current_write(
+    control: &PolicyControl,
+    limit_ma: u32,
+    policies: &Partial<Vec<PowerPolicyEntry>>,
+    offers_policy_set: bool,
+) -> Result<PolicyWrite, GpuError> {
+    let lever = policy_lever(control, policies, offers_policy_set, false)?;
+    control.write(lever, limit_ma)
 }
 
 #[cfg(test)]

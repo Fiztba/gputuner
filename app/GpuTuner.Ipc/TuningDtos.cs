@@ -11,6 +11,8 @@ public static class ControlUnits
 
     public const string Milliwatts = "milliwatts";
 
+    public const string Milliamperes = "milliamperes";
+
     public const string Kilohertz = "kilohertz";
 
     public const string Percent = "percent";

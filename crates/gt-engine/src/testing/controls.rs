@@ -15,18 +15,25 @@ struct ControlsState {
     writes: Vec<(ControlId, i64)>,
 }
 
+/// The sentence a backend gives for a memory rail current limit on a GPU
+/// whose driver has no policy for that current, as on the development
+/// laptop.
+pub const NO_MEMORY_RAIL_POLICY: &str =
+    "the graphics driver reports no limit for the current of the video memory rail";
+
 /// The controls of a [`super::Fake`] backend that hold one number each, all
-/// in memory: any of the GPU temperature limit, the power limit and the
-/// platform power budget, each a [`FakeLimit`] that can be read, written,
-/// made to fail or to read back differently on its own.
+/// in memory: any of the GPU temperature limit, the power limit, the three
+/// current limits and the platform power budget, each a [`FakeLimit`] that
+/// can be read, written, made to fail or to read back differently on its
+/// own.
 ///
 /// It keeps one record of every write in the order the backend was asked
 /// ([`FakeControls::writes`]), across the controls, so that a test sees the
 /// order of an apply or a put-back. On request it keeps a floor under the
 /// platform power budget as the real platform controller does: a budget
 /// written below it reads back as the floor
-/// ([`FakeControls::keep_budget_floor`]). The power limit and the budget
-/// are otherwise written each on its own.
+/// ([`FakeControls::keep_budget_floor`]). Every control is otherwise
+/// written on its own.
 ///
 /// A control can also be one the backend knows and has no reading for
 /// ([`FakeControls::without`]): an error under the control's wire name, as
@@ -66,6 +73,19 @@ impl FakeControls {
             .with(FakeLimit::laptop())
             .with(FakeLimit::laptop_power())
             .with(FakeLimit::budget_over(175_000, 305_000))
+    }
+
+    /// [`FakeControls::laptop`] with the development laptop's current
+    /// limits as well: a core rail current limit of 189 A and an input
+    /// current limit of 12.434 A, each at its default and maximum, and no
+    /// policy for the memory rail, which the backend reports as "not
+    /// supported" with [`NO_MEMORY_RAIL_POLICY`].
+    pub fn laptop_with_currents() -> Self {
+        let none = GpuError::not_supported(NO_MEMORY_RAIL_POLICY);
+        Self::laptop()
+            .with(FakeLimit::laptop_core_rail())
+            .with(FakeLimit::laptop_input_current())
+            .without(ControlId::MemoryRailCurrentLimit, none)
     }
 
     fn lock(&self) -> MutexGuard<'_, ControlsState> {
@@ -116,6 +136,12 @@ impl FakeControls {
     /// The power limit; panics when these controls have none.
     pub fn power_limit(&self) -> FakeLimit {
         self.expect(ControlId::PowerLimit)
+    }
+
+    /// The current limit `id` (or any other control of these); panics when
+    /// these controls have none.
+    pub fn current_limit(&self, id: ControlId) -> FakeLimit {
+        self.expect(id)
     }
 
     /// The platform power budget; panics when these controls have none.

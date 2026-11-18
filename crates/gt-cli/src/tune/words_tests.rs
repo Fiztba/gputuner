@@ -22,6 +22,7 @@ fn values(temp_mc: Option<i32>, power_mw: Option<u32>, budget_mw: Option<u32>) -
         gpu_temp_limit_mc: temp_mc,
         power_limit_mw: power_mw,
         platform_envelope_mw: budget_mw,
+        ..TuningValues::default()
     }
 }
 

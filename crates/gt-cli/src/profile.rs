@@ -6,9 +6,10 @@
 //!   now (`get_tuning_state`). It only reads, so the in-process engine can
 //!   answer it as far as it can read the profiles file.
 //! - `profile save <name>` with one or more of `--temp-limit <degrees C>`,
-//!   `--power-limit <watts>` and `--platform-budget <watts>` creates a
-//!   profile for a GPU's model, or changes those values of the one with that
-//!   name (`put_profile`).
+//!   `--power-limit <watts>`, `--core-current <amperes>`, `--input-current
+//!   <amperes>`, `--memory-current <amperes>` and `--platform-budget <watts>`
+//!   creates a profile for a GPU's model, or changes those values of the one
+//!   with that name (`put_profile`).
 //! - `profile apply <name>` applies one (`apply` with its id), `profile keep`
 //!   marks the one applied to a GPU as kept (`keep`), `profile delete
 //!   <name>` deletes one (`delete_profile`), and `profile at-start <name>
@@ -93,8 +94,9 @@ fn name_of(typed: &str) -> Result<String, CliError> {
 }
 
 /// The value options of `profile save`, with what each takes, for messages.
-const VALUE_OPTIONS: &str =
-    "--temp-limit <degrees C>, --power-limit <watts> or --platform-budget <watts>";
+const VALUE_OPTIONS: &str = "--temp-limit <degrees C>, --power-limit <watts>, --core-current \
+                             <amperes>, --input-current <amperes>, --memory-current <amperes> \
+                             or --platform-budget <watts>";
 
 /// Parses what follows `profile`. `gpu` is the value of `--gpu` and
 /// `options` the value options, as they were given.
@@ -413,6 +415,8 @@ fn show(
     Ok(if json { pretty(&combined) } else { text::list(&combined) })
 }
 
+#[cfg(test)]
+mod current_tests;
 #[cfg(test)]
 mod parse_tests;
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! What the `tune` commands print for people. Each value of a control this
 //! build knows is shown in the control's unit as people read it
-//! ([`ControlUnit::format`]: `87.0 C`, `150.0 W`); the `--json` output keeps
-//! the units of the wire.
+//! ([`ControlUnit::format`]: `87.0 C`, `150.0 W`, `12.434 A`); the `--json`
+//! output keeps the units of the wire.
 //!
 //! Everything is rendered from the JSON the service or the engine answered.
 //! A control or a value this build does not know is still shown, by its wire
@@ -49,6 +49,7 @@ const fn suffix(unit: ControlUnit) -> &'static str {
     match unit {
         ControlUnit::MillidegreesC => "_mc",
         ControlUnit::Milliwatts => "_mw",
+        ControlUnit::Milliamperes => "_ma",
         ControlUnit::Kilohertz => "_khz",
         ControlUnit::Percent => "_percent",
     }

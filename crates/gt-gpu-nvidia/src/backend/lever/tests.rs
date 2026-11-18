@@ -79,6 +79,12 @@ fn laptop(board_limit: u32) -> PowerInputs {
 /// takes it.
 const TARGET: Option<u32> = Some(175_000);
 
+/// The write of the power limit `limit_mw` through the laptop's board
+/// policy (index 2, type 0).
+fn power_write(limit_mw: u32) -> PolicyWrite {
+    PolicyWrite { control: ControlId::PowerLimit, index: 2, policy_type: 0, limit: limit_mw }
+}
+
 fn state(current_mw: Option<u32>, writable: bool) -> PowerLimitState {
     PowerLimitState { current_mw, writable, unread: None }
 }
@@ -183,8 +189,8 @@ fn a_placeholder_or_a_policy_in_another_unit_is_no_lever() {
     // Whatever gave it the role: a lever is only ever a real power limit
     // with a range.
     let board = *board_policy(&laptop(170_000).policies.value).unwrap();
-    let lever = BoardLever { index: 2, policy_type: 0, min_mw: 5_000, max_mw: 175_000 };
-    assert_eq!(BoardLever::of(&board), Some(lever));
+    let lever = PolicyLever { index: 2, policy_type: 0, min: 5_000, max: 175_000 };
+    assert_eq!(POWER_LIMIT.lever(&board), Some(lever));
     let cases = [
         PowerPolicyEntry { unit: PowerPolicyUnit::Milliampere, ..board },
         PowerPolicyEntry { unit: PowerPolicyUnit::Other, ..board },
@@ -194,7 +200,7 @@ fn a_placeholder_or_a_policy_in_another_unit_is_no_lever() {
         PowerPolicyEntry { role: PowerPolicyRole::CoreRail, ..board },
     ];
     for entry in cases {
-        assert_eq!(BoardLever::of(&entry), None, "{entry:?}");
+        assert_eq!(POWER_LIMIT.lever(&entry), None, "{entry:?}");
     }
 }
 
@@ -212,7 +218,7 @@ fn a_write_within_the_policys_range_is_planned_with_its_index_and_type() {
     let none = Err(not_supported());
     for limit_mw in [5_000, 150_000, 170_000, 175_000] {
         let planned = plan_policy_write(limit_mw, &none, &policies, true, TARGET);
-        assert_eq!(planned, Ok(PolicyWrite { index: 2, policy_type: 0, limit_mw }));
+        assert_eq!(planned, Ok(power_write(limit_mw)));
     }
 }
 
@@ -295,7 +301,7 @@ fn a_policy_without_a_limit_of_its_own_is_written_only_beside_a_controller_targe
     let policies = laptop(NO_LIMIT).policies;
     // Beside the controller's target: the arrangement of the laptop.
     let planned = plan_policy_write(170_000, &none, &policies, true, TARGET);
-    assert_eq!(planned, Ok(PolicyWrite { index: 2, policy_type: 0, limit_mw: 170_000 }));
+    assert_eq!(planned, Ok(power_write(170_000)));
     // Without one, the write is refused, as the reading says it would be.
     let refused = plan_policy_write(170_000, &none, &policies, true, None).unwrap_err();
     assert_eq!(refused, GpuError::not_supported(NO_LIMIT_UNTESTED));
@@ -304,5 +310,5 @@ fn a_policy_without_a_limit_of_its_own_is_written_only_beside_a_controller_targe
     // A policy that holds a limit of its own needs no controller.
     let own = laptop(175_000).policies;
     let planned = plan_policy_write(170_000, &none, &own, true, None);
-    assert_eq!(planned, Ok(PolicyWrite { index: 2, policy_type: 0, limit_mw: 170_000 }));
+    assert_eq!(planned, Ok(power_write(170_000)));
 }

@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 
+use gt_core::ControlUnit;
 use serde_json::Value;
 
 /// Shown wherever a value is unknown.
@@ -17,6 +18,11 @@ pub fn scalar(key: &str, value: &Value) -> String {
             .filter(|_| key.ends_with(suffix))
             .map(|n| format!("{:.*} {label}", digits, n / divisor))
     };
+    // Milliamperes as amperes, exactly: a current limit is kept to the
+    // milliampere.
+    if let Some(ma) = value.as_i64().filter(|_| key.ends_with("_ma")) {
+        return ControlUnit::Milliamperes.format(ma);
+    }
     match value {
         Value::Null => NA.to_owned(),
         Value::Bool(b) => if *b { "yes" } else { "no" }.to_owned(),
@@ -80,7 +86,7 @@ fn leaf(key: &str, value: &Value) -> String {
 /// A field name without its unit suffix: `gpu_temp_limit_mc` is
 /// `gpu_temp_limit`. A name that carries no unit comes back as it is.
 pub fn without_unit(key: &str) -> &str {
-    let units = ["_mw", "_mc", "_khz", "_uv", "_bytes", "_percent", "_rpm"];
+    let units = ["_mw", "_ma", "_mc", "_khz", "_uv", "_bytes", "_percent", "_rpm"];
     units.iter().find_map(|u| key.strip_suffix(u)).unwrap_or(key)
 }
 
@@ -164,6 +170,9 @@ mod tests {
         assert_eq!(scalar("core_temp_mc", &json!(64300)), "64.3 C");
         assert_eq!(scalar("core_clock_khz", &json!(2_100_000)), "2100 MHz");
         assert_eq!(scalar("power_mw", &Value::Null), NA);
+        assert_eq!(scalar("input_current_limit_ma", &json!(12_434)), "12.434 A");
+        assert_eq!(scalar("core_rail_current_limit_ma", &json!(189_000)), "189.0 A");
+        assert_eq!(without_unit("core_rail_current_limit_ma"), "core_rail_current_limit");
         let mut out = String::new();
         tree(&mut out, 0, "sample", &json!({ "fans": [], "late": false, "x": { "y_mw": null } }));
         assert_eq!(out, "sample:\n  fans: none\n  late: no\n  x:\n    y: n/a\n");

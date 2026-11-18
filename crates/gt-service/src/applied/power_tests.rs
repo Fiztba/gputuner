@@ -1,5 +1,5 @@
-//! The watch and the stop over an applied power limit and platform power
-//! budget, on the engine crate's fake controls, which live in memory. No
+//! The watch and the stop over an applied power limit, current limits and
+//! platform power budget, on the engine crate's fake controls, which live in memory. No
 //! hardware is touched.
 
 use std::fs;
@@ -12,6 +12,8 @@ use super::*;
 use crate::testing::{controls_engine, limit_mc, power_mw, temp_dir, test_trust, unique_gpu};
 
 const LIMIT: ControlId = ControlId::PowerLimit;
+const CORE: ControlId = ControlId::CoreRailCurrentLimit;
+const INPUT: ControlId = ControlId::InputCurrentLimit;
 const BUDGET: ControlId = ControlId::PlatformEnvelope;
 
 /// The log lines about `gpu` that contain `part`.
@@ -44,6 +46,58 @@ fn every_value_reads_in_its_unit_in_the_log() {
     assert_eq!(values_text(&limit_mc(80_000)), "gpu_temp_limit 80.0 C", "as it always was");
     assert_eq!(value_text(BUDGET, 305_000), "305.0 W");
     assert_eq!(value_text(LIMIT, 1), "0.001 W", "a milliwatt is not shown as zero");
+    // The current limits, in amperes, between the power limit and the budget.
+    let currents = TuningValues {
+        core_rail_current_limit_ma: Some(188_000),
+        input_current_limit_ma: Some(12_000),
+        memory_rail_current_limit_ma: Some(30_500),
+        ..power_mw(150_000, 250_000)
+    };
+    assert_eq!(
+        values_text(&currents),
+        "power_limit 150.0 W, core_rail_current_limit 188.0 A, input_current_limit 12.0 A, \
+         memory_rail_current_limit 30.5 A, platform_envelope 250.0 W"
+    );
+    assert_eq!(value_text(ControlId::InputCurrentLimit, 12_434), "12.434 A");
+}
+
+#[test]
+fn a_stop_puts_current_limits_back_in_the_fixed_order() {
+    let dir = temp_dir("applied-current-stop");
+    let (gpu, controls) = (unique_gpu("current-settle"), FakeControls::laptop_with_currents());
+    let slot = EngineSlot::new();
+    let (engine, _) = slot.install(controls_engine(&dir, &gpu, &controls));
+    let id = GpuId::new(gpu.as_str());
+    let values = TuningValues {
+        core_rail_current_limit_ma: Some(188_000),
+        input_current_limit_ma: Some(12_000),
+        ..power_mw(100_000, 200_000)
+    };
+    engine.apply(&id, &values).unwrap();
+    controls.forget_writes();
+
+    settle_at_stop(&slot, Stopping::Requested);
+
+    assert_eq!(
+        controls.writes(),
+        [(LIMIT, 175_000), (CORE, 189_000), (INPUT, 12_434), (BUDGET, 305_000)]
+    );
+    assert_eq!(controls.current_limit(CORE).current(), Some(189_000));
+    assert!(!engine.tuning_state(&id).is_applied());
+    assert!(load_journal(&dir, &test_trust()).unwrap().entries.is_empty());
+    let put_back = lines(&gpu, "was put back");
+    assert_eq!(put_back.len(), 1, "{put_back:?}");
+    assert!(
+        put_back[0].ends_with(&format!(
+            "stopping: what was applied to GPU {gpu} (power_limit 100.0 W, \
+             core_rail_current_limit 188.0 A, input_current_limit 12.0 A, platform_envelope \
+             200.0 W) was put back: power_limit 175.0 W, core_rail_current_limit 189.0 A, \
+             input_current_limit 12.434 A, platform_envelope 305.0 W"
+        )),
+        "{put_back:?}"
+    );
+    drop(engine);
+    tidy(&slot, &dir);
 }
 
 #[test]

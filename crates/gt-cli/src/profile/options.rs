@@ -1,6 +1,8 @@
 //! The value options of `profile save`: `--temp-limit <degrees C>`,
-//! `--power-limit <watts>` and `--platform-budget <watts>`, as typed. Only
-//! their form is checked here; the service judges every value.
+//! `--power-limit <watts>`, `--core-current <amperes>`, `--input-current
+//! <amperes>`, `--memory-current <amperes>` and `--platform-budget <watts>`,
+//! as typed. Only their form is checked here; the service judges every
+//! value.
 
 use gt_core::{ControlId, TuningValues};
 
@@ -13,9 +15,12 @@ pub(super) const EXAMPLE: &str = "for example: gputuner profile save Quiet --tem
 
 /// The value options, with the control each sets, in the order the usage
 /// text lists them.
-const OPTIONS: [(&str, ControlId); 3] = [
+const OPTIONS: [(&str, ControlId); 6] = [
     ("--temp-limit", ControlId::GpuTempLimit),
     ("--power-limit", ControlId::PowerLimit),
+    ("--core-current", ControlId::CoreRailCurrentLimit),
+    ("--input-current", ControlId::InputCurrentLimit),
+    ("--memory-current", ControlId::MemoryRailCurrentLimit),
     ("--platform-budget", ControlId::PlatformEnvelope),
 ];
 
@@ -23,7 +28,7 @@ const OPTIONS: [(&str, ControlId); 3] = [
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ValueOptions<'a> {
     /// The text given for each of [`OPTIONS`], in its order.
-    typed: [Option<&'a str>; 3],
+    typed: [Option<&'a str>; OPTIONS.len()],
 }
 
 impl<'a> ValueOptions<'a> {

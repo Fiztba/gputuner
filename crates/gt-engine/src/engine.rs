@@ -377,6 +377,10 @@ mod tests_ceiling;
 #[cfg(test)]
 mod tests_ceiling_store;
 #[cfg(test)]
+mod tests_current;
+#[cfg(test)]
+mod tests_current_watch;
+#[cfg(test)]
 mod tests_health;
 #[cfg(test)]
 mod tests_power;

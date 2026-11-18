@@ -3,8 +3,17 @@ use super::*;
 #[test]
 fn control_ids_have_their_wire_names_in_write_order() {
     let names: Vec<&str> = ControlId::ALL.iter().map(|id| id.as_str()).collect();
-    let expected =
-        ["gpu_temp_limit", "vf_curve", "mem_clock_offset", "power_limit", "platform_envelope", "fans"];
+    let expected = [
+        "gpu_temp_limit",
+        "vf_curve",
+        "mem_clock_offset",
+        "power_limit",
+        "core_rail_current_limit",
+        "input_current_limit",
+        "memory_rail_current_limit",
+        "platform_envelope",
+        "fans",
+    ];
     assert_eq!(names, expected);
     for id in ControlId::ALL {
         assert_eq!(serde_json::to_string(&id).unwrap(), format!("\"{}\"", id.as_str()));
@@ -65,11 +74,18 @@ fn tuning_values_combine_by_control() {
 
 #[test]
 fn only_values_that_cannot_make_the_gpu_unstable_are_safe_for_start_up() {
-    // The temperature limit, and the two power values this build applies
-    // within the factory range only.
+    // The temperature limit, and the power and current values this build
+    // applies within the factory range only.
     let safe: Vec<ControlId> =
         ControlId::ALL.into_iter().filter(|id| id.safe_for_start_up()).collect();
-    let expected = [ControlId::GpuTempLimit, ControlId::PowerLimit, ControlId::PlatformEnvelope];
+    let expected = [
+        ControlId::GpuTempLimit,
+        ControlId::PowerLimit,
+        ControlId::CoreRailCurrentLimit,
+        ControlId::InputCurrentLimit,
+        ControlId::MemoryRailCurrentLimit,
+        ControlId::PlatformEnvelope,
+    ];
     assert_eq!(safe, expected);
     let none = TuningValues::default();
     assert!(TuningValues { gpu_temp_limit_mc: Some(80_000), ..none }.safe_for_start_up());
@@ -93,6 +109,7 @@ fn the_power_values_are_named_read_set_and_kept_apart_by_control() {
         gpu_temp_limit_mc: Some(85_000),
         power_limit_mw: Some(150_000),
         platform_envelope_mw: Some(230_000),
+        ..none
     };
     // Written in the fixed order: temperature, power limit, platform budget.
     let order = [ControlId::GpuTempLimit, ControlId::PowerLimit, ControlId::PlatformEnvelope];
@@ -125,6 +142,72 @@ fn the_power_values_are_named_read_set_and_kept_apart_by_control() {
     assert_eq!(none.with(ControlId::PowerLimit, -1), None);
     assert_eq!(none.with(ControlId::PowerLimit, i64::from(u32::MAX) + 1), None);
     assert_eq!(none.with(ControlId::Fans, 50), None);
+}
+
+#[test]
+fn the_current_limits_are_controls_in_milliamperes_between_power_limit_and_budget() {
+    let none = TuningValues::default();
+    let rails = [
+        (ControlId::CoreRailCurrentLimit, "core_rail_current_limit_ma", 189_000),
+        (ControlId::InputCurrentLimit, "input_current_limit_ma", 12_000),
+        (ControlId::MemoryRailCurrentLimit, "memory_rail_current_limit_ma", 30_000),
+    ];
+    for (id, field, value) in rails {
+        assert_eq!(id.unit(), ControlUnit::Milliamperes);
+        assert!(id.safe_for_start_up() && !id.reduce_only());
+        let one = none.with(id, value).unwrap();
+        assert_eq!(one.controls(), [id]);
+        assert_eq!(one.value(id), Some(value));
+        // On the wire the field carries its unit in its name.
+        let json = serde_json::to_string(&one).unwrap();
+        assert_eq!(json, format!("{{\"{field}\":{value}}}"));
+        assert_eq!(serde_json::from_str::<TuningValues>(&json).unwrap(), one);
+        assert_eq!(one.only(id), one);
+        assert_eq!(one.only(ControlId::PowerLimit), none);
+        assert_eq!(none.with(id, -1), None);
+    }
+    assert_eq!(serde_json::to_string(&ControlUnit::Milliamperes).unwrap(), r#""milliamperes""#);
+    assert_eq!(ControlId::CoreRailCurrentLimit.label(), "the core rail current limit");
+    assert_eq!(ControlId::InputCurrentLimit.label(), "the input current limit");
+    assert_eq!(ControlId::MemoryRailCurrentLimit.label(), "the memory rail current limit");
+
+    // Every field of the set belongs to one control, and they come in the
+    // fixed order: a field added later cannot be left out.
+    let mut all = none;
+    let numbers = ControlId::ALL.into_iter().filter(|id| none.with(*id, 1).is_some());
+    for (n, id) in numbers.enumerate() {
+        all = all.with(id, 1_000 * (n as i64 + 1)).unwrap();
+    }
+    let json: serde_json::Value = serde_json::to_value(all).unwrap();
+    assert_eq!(json.as_object().unwrap().len(), all.controls().len());
+    assert_eq!(all.controls().len(), 6);
+    let in_order: Vec<ControlId> =
+        ControlId::ALL.into_iter().filter(|id| all.value(*id).is_some()).collect();
+    assert_eq!(all.controls(), in_order);
+    assert!(all.safe_for_start_up());
+    // Newer values replace older ones control by control.
+    let newer = none.with(ControlId::InputCurrentLimit, 11_500).unwrap();
+    let merged = all.overlaid_with(&newer);
+    assert_eq!(merged.input_current_limit_ma, Some(11_500));
+    assert_eq!(merged.core_rail_current_limit_ma, all.core_rail_current_limit_ma);
+    assert_eq!(merged.platform_envelope_mw, all.platform_envelope_mw);
+
+    // A current limit: tenths of an ampere, or a value the GPU reports.
+    let id = ControlId::InputCurrentLimit;
+    let check = |value| validate_value(id, value, 1_000, 12_434, CURRENT_STEP_MA, &[1_000, 12_434]);
+    for good in [1_000, 1_100, 12_000, 12_400, 12_434] {
+        assert_eq!(check(good), Ok(()), "{good}");
+    }
+    assert_eq!(check(12_050), Err(ValueError::NotOnStep { control: id, value: 12_050, step: 100 }));
+    let out = check(12_500).unwrap_err();
+    let expected =
+        "12.5 A is outside the 1.0 A to 12.434 A this GPU allows for the input current limit";
+    assert_eq!(out.to_string(), expected);
+    let step = check(12_050).unwrap_err();
+    let expected = "12.05 A is not a whole multiple of 0.1 A, the step of the input current limit";
+    assert_eq!(step.to_string(), expected);
+    assert_eq!(ControlUnit::Milliamperes.format(189_000), "189.0 A");
+    assert_eq!(ControlUnit::Milliamperes.format(1), "0.001 A");
 }
 
 #[test]

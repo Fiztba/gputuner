@@ -47,17 +47,25 @@ Commands:
                      machine's own value
   tune set power-limit <watts>
                      set the power limit, in watts (up to three decimals: 150, 150.5)
+  tune set core-current <amperes>
+                     set the core rail current limit, in amperes (up to three decimals: 180,
+                     12.434)
+  tune set input-current <amperes>
+                     set the input current limit, in amperes
+  tune set memory-current <amperes>
+                     set the memory rail current limit, in amperes
   tune set platform-budget <watts>
                      set the platform power budget the CPU and GPU share, in watts
                      Several go in one command, in any order, and are checked and applied
-                     together: tune set power-limit 150 platform-budget 250. Needs the
-                     service; with several GPUs, --gpu <id>
+                     together (needs the service; with several GPUs, --gpu <id>):
+                     tune set power-limit 150 core-current 180 input-current 12
   tune revert        put back what was there before this app's first change (needs the
                      service; with several GPUs, --gpu <id>)
   profile            the stored profiles: what each sets, its state, whether it applies when
                      Windows starts, and which one is applied now
   profile save <name> [--temp-limit <degrees C>] [--power-limit <watts>]
-                     [--platform-budget <watts>]
+                     [--core-current <amperes>] [--input-current <amperes>]
+                     [--memory-current <amperes>] [--platform-budget <watts>]
                      store a profile for the GPU's model with one or more of these values,
                      or change those values of the one with that name
   profile apply <name>

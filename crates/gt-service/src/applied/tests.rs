@@ -33,6 +33,7 @@ fn values_and_dropped_states_read_plainly_in_the_log() {
     // Every unit a control can have.
     assert_eq!(value_text(ControlId::GpuTempLimit, 87_000), "87.0 C");
     assert_eq!(value_text(ControlId::PowerLimit, 150_000), "150.0 W");
+    assert_eq!(value_text(ControlId::CoreRailCurrentLimit, 189_000), "189.0 A");
     assert_eq!(value_text(ControlId::MemClockOffset, -500_000), "-500000 kHz");
     assert_eq!(value_text(ControlId::VfCurve, 15_000), "15000 kHz");
     assert_eq!(value_text(ControlId::Fans, 40), "40 %");

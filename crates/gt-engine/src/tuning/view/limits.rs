@@ -2,17 +2,26 @@
 //! in "Milestones 4 and 6" of the contract): the limits with a factory
 //! maximum, and the platform power budget. Pure, like the rest of `view`.
 //!
-//! **A limit with a factory maximum** (this build: the power limit) may be
-//! set from the minimum the hardware reports up to its factory maximum,
-//! which is the first of these that is known:
+//! **A limit with a factory maximum** is one of four: the power limit, in
+//! whole watts, and the three current limits (the core rail, the input
+//! current and the memory rail), in tenths of an ampere. Each may be set
+//! from the minimum the hardware reports up to its factory maximum, which
+//! is the first of these that is known:
 //!
 //! 1. the map of the firmware image held for the GPU: the factory maximum
-//!    of the policy with the limit's role;
-//! 2. the maximum the hardware reports, when the GPU's baseline is trusted,
-//!    and never above the maximum that baseline recorded;
+//!    of the policy with the limit's role, when that policy is in the
+//!    limit's unit;
+//! 2. the maximum the hardware reports, when the GPU's baseline is trusted.
+//!    For the power limit never above the maximum that baseline recorded;
+//!    baselines record no maximum for a current limit, so nothing caps it
+//!    there;
 //! 3. the value that was there before this app's first change: what the
 //!    journal recorded when this app has the control applied, and otherwise
 //!    the value in force. The control can then only be lowered.
+//!
+//! The minimum, default and maximum the hardware reports are accepted
+//! whatever the step. Each limit is judged on its own reading: no limit's
+//! range takes anything from another control.
 //!
 //! **The platform power budget** (the platform controller's envelope) may
 //! be set from the minimum the backend reports for it, which is the
@@ -22,8 +31,8 @@
 //! whatever the step. When the backend reports no minimum the control is
 //! `read_only`: the lowest value the controller takes is not known.
 //!
-//! The two controls do not depend on each other: neither range takes
-//! anything from the other control's reading.
+//! The budget and the power limit do not depend on each other: neither
+//! range takes anything from the other control's reading.
 //!
 //! A control of either kind is listed only when the backend says something
 //! about it: a reading, or an error under the control's wire name.
@@ -31,7 +40,7 @@
 use gt_core::baseline::BaselineValueId;
 use gt_core::{
     Baseline, ControlId, ControlInfo, ControlReading, GpuError, Partial, PowerMap,
-    PowerPolicyRole, PowerPolicyUnit, POWER_STEP_MW,
+    PowerPolicyRole, PowerPolicyUnit, CURRENT_STEP_MA, POWER_STEP_MW,
 };
 
 use super::super::write::{error_about, show};
@@ -86,9 +95,35 @@ const POWER_LIMIT: FactoryLimit = FactoryLimit {
     step: POWER_STEP_MW,
 };
 
+/// A current limit: the factory maximum of the policy with `role`, in
+/// milliamperes, applied in tenths of an ampere. Baselines record no
+/// maximum for a current limit.
+const fn current_limit(id: ControlId, role: PowerPolicyRole) -> FactoryLimit {
+    FactoryLimit {
+        id,
+        role,
+        unit: PowerPolicyUnit::Milliampere,
+        baseline_max: None,
+        step: CURRENT_STEP_MA,
+    }
+}
+
+/// The limit of the current on the GPU core rail.
+const CORE_RAIL_CURRENT_LIMIT: FactoryLimit =
+    current_limit(ControlId::CoreRailCurrentLimit, PowerPolicyRole::CoreRail);
+
+/// The limit of the current drawn at the board input.
+const INPUT_CURRENT_LIMIT: FactoryLimit =
+    current_limit(ControlId::InputCurrentLimit, PowerPolicyRole::BoardInputCurrent);
+
+/// The limit of the current on the video memory rail.
+const MEMORY_RAIL_CURRENT_LIMIT: FactoryLimit =
+    current_limit(ControlId::MemoryRailCurrentLimit, PowerPolicyRole::MemoryRail);
+
 /// Every limit with a factory maximum that this build knows. A further one
 /// is a further entry here.
-const FACTORY_LIMITS: [&FactoryLimit; 1] = [&POWER_LIMIT];
+const FACTORY_LIMITS: [&FactoryLimit; 4] =
+    [&POWER_LIMIT, &CORE_RAIL_CURRENT_LIMIT, &INPUT_CURRENT_LIMIT, &MEMORY_RAIL_CURRENT_LIMIT];
 
 fn reading_of(read: &Partial<Vec<ControlReading>>, id: ControlId) -> Option<&ControlReading> {
     read.value.iter().find(|reading| reading.id == id)
@@ -309,3 +344,7 @@ pub(super) fn platform_budget(
 #[cfg(test)]
 #[path = "limits_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "limits_current_tests.rs"]
+mod current_tests;

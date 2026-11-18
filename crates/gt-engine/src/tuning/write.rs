@@ -14,7 +14,7 @@ use gt_core::{ControlId, ControlReading, GpuError, Partial, TuningValues};
 use super::Target;
 
 /// A value of a control as text for a message, in the unit people use:
-/// `87.0 C`, `150.0 W`.
+/// `87.0 C`, `150.0 W`, `12.0 A`.
 pub(super) fn show(id: ControlId, value: i64) -> String {
     id.unit().format(value)
 }

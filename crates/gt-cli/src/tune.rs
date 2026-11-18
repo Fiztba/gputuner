@@ -6,14 +6,16 @@
 //!   in-process engine can answer it too.
 //! - `tune set <control> <value> [<control> <value> ...] [--gpu <id>]` asks
 //!   the service to `apply` one or more values together: `temp-limit
-//!   <degrees C>`, `power-limit <watts>` and `platform-budget <watts>`.
+//!   <degrees C>`, `power-limit <watts>`, `core-current <amperes>`,
+//!   `input-current <amperes>`, `memory-current <amperes>` and
+//!   `platform-budget <watts>`.
 //! - `tune revert [--gpu <id>]` asks the service to put back what was there
 //!   before this app's first change (`revert`).
 //!
 //! Nothing here knows a hardware value. Whether a value is allowed is the
 //! service's decision, from the range the GPU reports at that moment; this
 //! module only checks the form of what was typed ([`words`]): whole degrees
-//! C, or watts above 0 with at most three decimals.
+//! C, or watts or amperes above 0 with at most three decimals.
 //!
 //! The reply is the truth: what is printed after a change is what the
 //! service answered, never what was asked for.
@@ -372,6 +374,8 @@ fn revert(source: &mut dyn Source, gpu: &Gpu, json: bool) -> Result<String, CliE
     Ok(text::revert(source.name(), &gpu.label(), &reply))
 }
 
+#[cfg(test)]
+mod current_tests;
 #[cfg(test)]
 mod direct_tests;
 #[cfg(test)]

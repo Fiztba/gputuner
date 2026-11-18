@@ -3,7 +3,8 @@
 //! Every call made here is a get or query call, with one exception:
 //! [`GpuBackend::write_control`] sets the GPU temperature limit (see
 //! [`crate::nvapi::tuning`]), the power limit through the
-//! `total_board_power` policy's own limit (see [`crate::nvapi::power::write`]),
+//! `total_board_power` policy's own limit and the three current limits each
+//! through its own policy's limit (see [`crate::nvapi::power::write`]),
 //! and the platform power budget through the envelope of the platform power
 //! controller's packet (see [`crate::nvapi::platform`]); the `controls`
 //! submodule holds all three. Nothing else is written to the driver or the
@@ -38,6 +39,7 @@ use crate::nvml::{Device, Nvml, NvmlError};
 mod capabilities;
 pub mod ceiling;
 mod controls;
+mod currents;
 mod errors;
 mod lever;
 mod limiter;
@@ -137,8 +139,9 @@ fn keep<T>(errors: &mut Vec<ItemError>, item: CapabilityId, r: Result<T, GpuErro
 
 /// Backend for one NVIDIA GPU. It reads, and writes through
 /// [`GpuBackend::write_control`] alone: the GPU temperature limit, the
-/// power limit in the `total_board_power` policy, and the platform power
-/// budget in the platform controller's packet.
+/// power limit in the `total_board_power` policy, the current limits in
+/// their own policies, and the platform power budget in the platform
+/// controller's packet.
 pub struct NvidiaBackend {
     libs: Arc<Mutex<Libs>>,
     id: GpuId,
@@ -449,9 +452,10 @@ impl GpuBackend for NvidiaBackend {
     }
 
     /// One reading for each control this GPU has, in the order they are
-    /// written in: the GPU temperature limit, the power limit, and the
-    /// platform power budget on a machine whose platform controller answers
-    /// (see the `controls` submodule). Read-only.
+    /// written in: the GPU temperature limit, the power limit, each current
+    /// limit whose policy the driver reports, and the platform power budget
+    /// on a machine whose platform controller answers (see the `controls`
+    /// submodule). Read-only.
     fn read_controls(&self, gpu: &GpuId) -> Partial<Vec<ControlReading>> {
         match self.check(gpu) {
             Ok(()) => self.read_control_readings(),
@@ -460,8 +464,9 @@ impl GpuBackend for NvidiaBackend {
     }
 
     /// Sets what `values` names: the GPU temperature limit, the power limit
-    /// through the `total_board_power` policy, and the platform power budget
-    /// through the platform controller's envelope.
+    /// through the `total_board_power` policy, the current limits through
+    /// their own policies, and the platform power budget through the
+    /// platform controller's envelope.
     /// **Writes to the driver and to the platform controller.** Only the
     /// engine's apply calls this, after it has validated the values and
     /// written its journal.

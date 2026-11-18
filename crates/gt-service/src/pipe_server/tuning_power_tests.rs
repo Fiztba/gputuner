@@ -1,6 +1,8 @@
 //! The power limit and the platform power budget over a real pipe, on a
-//! private pipe name per test: what `get_controls` lists, what an `apply`
-//! with the two values answers, who may send one, and what the log says.
+//! private pipe name per test: what `get_controls` lists (the wire example,
+//! with a current limit beside them), what an `apply` with the two values
+//! answers, who may send one, and what the log says. The current limits
+//! have their own wire tests in `tuning_current_tests`.
 //!
 //! The engines have one GPU on the engine crate's fake controls, which live
 //! in memory: nothing here touches hardware, and every journal goes to a
@@ -14,7 +16,8 @@ use gt_core::{
     CapabilityState, ControlId, GpuError, GpuId, IncidentKind, ProfileState, TuningState,
     TuningStatus,
 };
-use gt_engine::testing::{FakeControls, FakeLimit};
+use gt_engine::testing::{identity, FakeControls, FakeLimit};
+use gt_engine::tuning::store::{self, Confirmed};
 use gt_engine::tuning::JOURNAL_FILE;
 use gt_ipc::methods as m;
 use gt_ipc::{Access, ErrorCode, Method};
@@ -27,19 +30,20 @@ use super::Identify;
 use crate::access::Refusal;
 use crate::log;
 use crate::testing::{
-    administrator, controls_engine, power_mw, standard_user, temp_dir, unique_gpu,
+    administrator, controls_engine, power_mw, standard_user, temp_dir, test_trust, unique_gpu,
 };
 
 const USER_SID: &str = "S-1-5-21-10-20-30-1001";
 const LIMIT: ControlId = ControlId::PowerLimit;
+const CORE: ControlId = ControlId::CoreRailCurrentLimit;
 const BUDGET: ControlId = ControlId::PlatformEnvelope;
 
 /// A server whose engine has one GPU with fake controls.
-struct Rig {
-    dir: PathBuf,
-    gpu: String,
-    controls: FakeControls,
-    server: Server,
+pub(super) struct Rig {
+    pub dir: PathBuf,
+    pub gpu: String,
+    pub controls: FakeControls,
+    pub server: Server,
 }
 
 impl Rig {
@@ -50,22 +54,44 @@ impl Rig {
         Self::over(tag, FakeControls::laptop(), identify)
     }
 
-    fn over(tag: &str, controls: FakeControls, identify: Arc<Identify>) -> Self {
+    pub(super) fn over(tag: &str, controls: FakeControls, identify: Arc<Identify>) -> Self {
+        Self::confirmed_over(tag, controls, &[], identify)
+    }
+
+    /// As [`Rig::over`], with a data folder in which a write of each of
+    /// `confirmed` is already recorded as confirmed on this GPU model and
+    /// driver: what an earlier run of the service left there.
+    pub(super) fn confirmed_over(
+        tag: &str,
+        controls: FakeControls,
+        confirmed: &[ControlId],
+        identify: Arc<Identify>,
+    ) -> Self {
         let (dir, gpu) = (temp_dir(tag), unique_gpu(tag));
+        if !confirmed.is_empty() {
+            let model = identity(&gpu, 0x10de, "1.0");
+            let (pci, branch) = (model.pci.as_ref(), model.driver.branch.as_deref());
+            let mut record = Confirmed::default();
+            for control in confirmed {
+                assert!(record.add(pci, branch, *control, 1_763_000_000));
+            }
+            store::ensure_dir(&dir, &test_trust()).unwrap();
+            store::save_confirmed(&dir, &test_trust(), &record).unwrap();
+        }
         let engine = controls_engine(&dir, &gpu, &controls);
         Self { dir, gpu, controls, server: Server::start(tag, Some(engine), identify) }
     }
 
-    fn id(&self) -> GpuId {
+    pub(super) fn id(&self) -> GpuId {
         GpuId::new(self.gpu.as_str())
     }
 
-    fn params(&self) -> Value {
+    pub(super) fn params(&self) -> Value {
         json!({ "gpu": self.gpu })
     }
 
     /// The params of an `apply` with `values` (as the wire has them).
-    fn apply(&self, values: Value) -> Value {
+    pub(super) fn apply(&self, values: Value) -> Value {
         json!({ "gpu": self.gpu, "values": values })
     }
 
@@ -80,11 +106,11 @@ impl Rig {
 
     /// The one log line about this rig's GPU that contains `part`, without
     /// its time stamp.
-    fn line(&self, part: &str) -> String {
+    pub(super) fn line(&self, part: &str) -> String {
         line_about(&self.gpu, part)
     }
 
-    fn finish(self) {
+    pub(super) fn finish(self) {
         self.server.stop();
         let _ = fs::remove_dir_all(&self.dir);
     }
@@ -92,7 +118,7 @@ impl Rig {
 
 /// The one log line that names `key` (a GPU's or a profile's id of this
 /// test's own) and contains `part`, without its time stamp.
-fn line_about(key: &str, part: &str) -> String {
+pub(super) fn line_about(key: &str, part: &str) -> String {
     let found: Vec<String> =
         log::capture::containing(key).into_iter().filter(|l| l.contains(part)).collect();
     assert_eq!(found.len(), 1, "`{part}`: {found:?}");
@@ -100,16 +126,19 @@ fn line_about(key: &str, part: &str) -> String {
 }
 
 #[test]
-fn any_client_reads_the_three_controls_as_the_wire_example_shows_them() {
-    // The machine of the example: a power limit of 35 to 140 W at 115 W,
-    // and no platform power controller.
+fn any_client_reads_the_controls_as_the_wire_example_shows_them() {
+    // The machine of the example: a power limit of 35 to 140 W at 115 W, a
+    // core rail current limit of 120 A whose writes an earlier run
+    // confirmed, and no platform power controller.
     let no_controller = GpuError::not_supported("this machine has no platform power controller");
+    let core_rail = FakeLimit::current_limit(CORE, 1, 120_000, 120_000, 120_000);
     let controls = FakeControls::new()
         .with(FakeLimit::laptop())
         .with(FakeLimit::power(35_000, 115_000, 140_000, 115_000))
+        .with(core_rail)
         .without(BUDGET, no_controller);
     // A standard user: read access and nothing more.
-    let rig = Rig::over("power-read", controls, standard_user(USER_SID));
+    let rig = Rig::confirmed_over("power-read", controls, &[CORE], standard_user(USER_SID));
     let mut client = rig.server.connect();
 
     let raw = client.call(m::GetControls::NAME, rig.params()).outcome.unwrap();
@@ -119,10 +148,11 @@ fn any_client_reads_the_three_controls_as_the_wire_example_shows_them() {
 
     let listed = client.ok::<m::GetControls>(rig.params()).controls;
     let ids: Vec<ControlId> = listed.iter().map(|control| control.id).collect();
-    assert_eq!(ids, [ControlId::GpuTempLimit, LIMIT, BUDGET]);
+    assert_eq!(ids, [ControlId::GpuTempLimit, LIMIT, CORE, BUDGET]);
     assert_eq!(listed[1].state, CapabilityState::Unverified);
+    assert_eq!(listed[2].state, CapabilityState::Available, "confirmed by the earlier run");
     assert_eq!(
-        listed[2].state.reason(),
+        listed[3].state.reason(),
         Some("this machine has no platform power controller"),
         "the reason as the backend gave it"
     );

@@ -930,6 +930,13 @@ in the platform controller and are gone when Windows or the driver restarts.
   maximum. This is offered only where a platform controller's target is read, the one
   arrangement it has been seen in. A policy with no limit of its own on a machine without
   that controller makes the control `read_only`, until such a machine has been tested.
+- *The current limits.* Each goes through its own policy: the one with the role
+  `core_rail`, `board_input_current` or `memory_rail`, when it is in milliamperes, is no
+  placeholder and reports a minimum and a maximum. The control's value is the policy's own
+  limit. A role that no policy holds makes the control `unavailable`, with that as the
+  reason. So does a policy that holds no limit of its own: that has not been seen, and
+  nothing stands in for the lever's value. On the command line they are
+  `core-current`, `input-current` and `memory-current`, in amperes.
 - *Envelope and target.* The platform controller keeps its envelope at or above its GPU
   target: an envelope written below the target reads back as the target (2026-11-18). So
   the target is the lowest value `platform_envelope` takes, and a request below it is
@@ -1535,6 +1542,29 @@ Left open by this build:
 - Not yet seen: the GPU under load at a lowered limit (what was read is the driver's
   enforced limit); a power limit applied at start; a machine without a platform
   controller, or with NVML's lever.
+
+The current limits are built (2026-11-18): `core_rail_current_limit`,
+`input_current_limit` and `memory_rail_current_limit`, each through its own policy with the
+call that sets the power limit's, with `tune`, through the engine's one apply. On the
+command line they are `core-current`, `input-current` and `memory-current`, and `profile
+save` has the matching options. With that, slices 3 and 4 are complete. The owner upgraded
+the installed service, and through it, the same day, each value lowered and put back:
+
+- The core rail at 188 A read back exactly, held, and went back to 189 A. The input current
+  at 12 A read back exactly and went back to 12.434 A, a value off the grid.
+- Five values in one request (temperature limit, power limit, both currents and the
+  budget) were applied together and put back together.
+- Refused before anything was written: 184.05 A (off the grid), 12.5 A for the input
+  current (above its range), and any value for the memory rail, which this laptop's driver
+  reports no limit for.
+- Both current limits are confirmed on this GPU model and driver.
+
+As built: the policy table is read once for all the policy writes of one call, and every
+refusal for every named control comes before the first write. The window knows the three
+controls and the unit, and has no controls for them yet.
+
+Not yet seen: what a lowered current limit does to a GPU under load; a machine whose
+driver reports a memory rail limit.
 
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that

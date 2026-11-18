@@ -82,8 +82,9 @@ fn blocked_by(error: &TuningStoreError) -> String {
 ///
 /// The GPU temperature limit is checked against exactly what clients are
 /// shown. Every other control holds one number with a range of its own
-/// (`view::Own`): for the power limit, from the minimum the driver reports
-/// up to the factory maximum; for the platform power budget, from the
+/// (`view::Own`): for the power limit and the current limits, from the
+/// minimum the driver reports up to the factory maximum, in whole watts or
+/// tenths of an ampere; for the platform power budget, from the
 /// lowest envelope the platform controller keeps up to the value that was
 /// there before this app's first change.
 fn check_value(seen: &Seen, value: i64) -> Result<(), TuningError> {
