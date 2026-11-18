@@ -1,4 +1,5 @@
-//! Enumeration of present display adapters through SetupAPI. Read-only.
+//! Enumeration of present display adapters through SetupAPI. Read-only; the
+//! one way a driver key is opened for writing is [`crate::adapter_registry`].
 
 use gt_core::{BusLocation, PciIds};
 use windows::core::GUID;
@@ -30,6 +31,10 @@ pub enum DeviceError {
     /// No present display adapter has this instance id.
     #[error("display adapter not found: {0}")]
     NotFound(String),
+    /// A write to a driver key was refused before the key was opened. The
+    /// text is the whole sentence.
+    #[error("{0}")]
+    Refused(String),
 }
 
 pub(crate) fn api_err(call: &'static str, e: &windows::core::Error) -> DeviceError {
@@ -168,14 +173,17 @@ impl DevInfoSet {
         Some(wide_to_string(&wide)).filter(|s| !s.is_empty())
     }
 
-    /// Opens the device's driver (software) key with the given read access.
+    /// Opens the device's driver (software) key with the given access. It
+    /// opens an existing key and never creates one. Every caller passes
+    /// `KEY_QUERY_VALUE`, except the two override writes in
+    /// [`crate::adapter_registry`], which pass `KEY_SET_VALUE`.
     pub(crate) fn open_driver_key(
         &self,
         dev: &SP_DEVINFO_DATA,
         access: u32,
     ) -> Result<KeyGuard, DeviceError> {
-        // SAFETY: `dev` belongs to this set; the access mask is read-only by
-        // construction at both call sites, so the key is never created.
+        // SAFETY: `dev` belongs to this set and the call takes plain values;
+        // `SetupDiOpenDevRegKey` opens the key and never creates it.
         let key: Result<HKEY, _> =
             unsafe { SetupDiOpenDevRegKey(self.0, dev, DICS_FLAG_GLOBAL.0, 0, DIREG_DRV, access) };
         key.map(KeyGuard).map_err(|e| api_err("SetupDiOpenDevRegKey", &e))

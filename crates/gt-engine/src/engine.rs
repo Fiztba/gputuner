@@ -3,9 +3,11 @@
 //! It owns the discovered GPUs, the baselines and the background sampler.
 //! Everything here reads, except tuning: `apply`, `apply_profile`, `revert`,
 //! recovery at start and start-up apply write to hardware, journal first
-//! (see [`crate::tuning`]). The only files it writes are the app's own
-//! baseline, settings, journal, confirmed-writes, profiles, start-apply and
-//! firmware image files in the data folder, through the trust gate in
+//! (see [`crate::tuning`]); and the override: `apply_override` and
+//! `remove_override` write the registry, the override journal first. The
+//! only files it writes are the app's own baseline, settings, journal,
+//! confirmed-writes, profiles, start-apply, firmware image and override
+//! journal files in the data folder, through the trust gate in
 //! `gt-platform`.
 //!
 //! - `start` builds an engine: for the service, for the command line's
@@ -20,8 +22,9 @@
 //! - `tuning` holds the controls, apply, revert and the watch on what is
 //!   applied.
 //! - `profiles` holds the stored profiles, keeping one, and start-up apply.
-//! - `ceiling` holds the power-ceiling override's state and takes a
-//!   firmware image.
+//! - `ceiling` holds the power-ceiling override's state, takes a firmware
+//!   image and plans an override; `override_write` writes one (the
+//!   registry, journal first) and `override_remove` removes it.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -36,7 +39,7 @@ use gt_core::{
 };
 
 use crate::baseline_store::{self, Book, Built, JournalFinding, StoreError};
-use crate::ceiling::Images;
+use crate::ceiling::{state, Images, OverrideJournal};
 use crate::discovery::{DiscoveredGpu, Guarded};
 use crate::events::Subscribers;
 use crate::sampler::{PassPanics, SampleEvent, Sampler, SamplerConfig, SystemSource};
@@ -46,6 +49,8 @@ use crate::tuning::Tuning;
 mod baselines;
 mod ceiling;
 mod health;
+mod override_remove;
+mod override_write;
 mod power;
 mod profiles;
 mod report;
@@ -108,11 +113,23 @@ impl EngineGpu {
 
     /// Builds this GPU's baseline for `identity` from what its backend
     /// reports now, with the old app's journal as a note when there is
-    /// one. Read-only.
-    fn build(&self, identity: &GpuIdentity, note: Option<&ExternalModification>) -> Built {
+    /// one, and the app's own override values taken out of what the backend
+    /// found (`journal` is the GPU's override journal, `now` the run of
+    /// Windows): see [`crate::ceiling::state::for_baseline`]. Read-only.
+    fn build(
+        &self,
+        identity: &GpuIdentity,
+        note: Option<&ExternalModification>,
+        journal: Option<&OverrideJournal>,
+        now: Option<u64>,
+    ) -> Built {
         let backend: &dyn GpuBackend = self.backend.as_ref();
         let reason = self.fallback_reason.as_ref();
-        baseline_store::build_baseline(backend, identity, reason, note, unix_now())
+        let id = &identity.id;
+        let filter = |found| {
+            state::for_baseline(found, journal, now, || backend.read_override_values(id))
+        };
+        baseline_store::build_baseline_with(backend, identity, reason, note, unix_now(), &filter)
     }
 }
 
@@ -382,6 +399,10 @@ mod tests_current;
 mod tests_current_watch;
 #[cfg(test)]
 mod tests_health;
+#[cfg(test)]
+mod tests_override;
+#[cfg(test)]
+mod tests_override_remove;
 #[cfg(test)]
 mod tests_plan;
 #[cfg(test)]

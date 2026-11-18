@@ -8,14 +8,17 @@
 //! and the platform power budget through the envelope of the platform power
 //! controller's packet (see [`crate::nvapi::platform`]); the `controls`
 //! submodule holds all three. Nothing else is written to the driver or the
-//! hardware, and nothing at all to the registry. The power side ([`power`],
+//! hardware. The registry is written in one place only: the power-ceiling
+//! override's values in this GPU's driver key, through
+//! [`GpuBackend::write_override_values`] and
+//! [`GpuBackend::delete_override_values`] (see [`ceiling`]). The power side ([`power`],
 //! [`policies`]) only reads: the
 //! driver's power policies, and the platform power controller's packet
 //! through a client that is opened when the libraries are loaded and closed
-//! when they are dropped. The power-ceiling override ([`ceiling`]) is only
-//! read as well: the values in the GPU's driver key, and the map of a
-//! firmware image the caller hands in; the values a plan would write are
-//! only encoded, never written.
+//! when they are dropped. Of the power-ceiling override ([`ceiling`]) this
+//! reads the values in the GPU's driver key and builds the map of a
+//! firmware image the caller hands in; it encodes the values a plan would
+//! write, and writes and deletes them only when the engine asks.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -48,7 +51,7 @@ pub mod policies;
 pub mod power;
 mod readings;
 
-pub use ceiling::{override_values, power_map, MapInputs};
+pub use ceiling::{override_deletions, override_values, override_writes, power_map, MapInputs};
 pub use limiter::decode_limiter_mask;
 pub use power::{PlatformUnavailable, OVERRIDE_NOT_BUILT};
 
@@ -138,11 +141,13 @@ fn keep<T>(errors: &mut Vec<ItemError>, item: CapabilityId, r: Result<T, GpuErro
     }
 }
 
-/// Backend for one NVIDIA GPU. It reads, and writes through
-/// [`GpuBackend::write_control`] alone: the GPU temperature limit, the
-/// power limit in the `total_board_power` policy, the current limits in
-/// their own policies, and the platform power budget in the platform
-/// controller's packet.
+/// Backend for one NVIDIA GPU. It reads, and writes to the driver and the
+/// hardware through [`GpuBackend::write_control`] alone: the GPU
+/// temperature limit, the power limit in the `total_board_power` policy,
+/// the current limits in their own policies, and the platform power budget
+/// in the platform controller's packet. To the registry it writes the
+/// override values in its own GPU's driver key alone, through the trait's
+/// two override writes.
 pub struct NvidiaBackend {
     libs: Arc<Mutex<Libs>>,
     id: GpuId,
@@ -454,6 +459,27 @@ impl GpuBackend for NvidiaBackend {
     ) -> Result<Vec<OverrideValue>, GpuError> {
         self.check(gpu)?;
         override_values(map, changes)
+    }
+
+    /// Writes `values` to this GPU's driver key. **Writes the registry.**
+    /// Another GPU's id is refused, then whatever [`override_writes`]
+    /// refuses, and only then is anything written (see [`ceiling`]).
+    fn write_override_values(
+        &self,
+        gpu: &GpuId,
+        values: &[OverrideValue],
+    ) -> Result<(), GpuError> {
+        self.check(gpu)?;
+        self.write_key_values(values)
+    }
+
+    /// Deletes the values named in `names` from this GPU's driver key.
+    /// **Writes the registry.** Another GPU's id is refused, then whatever
+    /// [`override_deletions`] refuses, and only then is anything deleted; a
+    /// value that is not there is not an error (see [`ceiling`]).
+    fn delete_override_values(&self, gpu: &GpuId, names: &[String]) -> Result<(), GpuError> {
+        self.check(gpu)?;
+        self.delete_key_values(names)
     }
 
     /// Degraded when either vendor library failed to load or start. The

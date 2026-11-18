@@ -1360,7 +1360,12 @@ built with slice 2 of this section.
    every warning and everything that stands in the way. (b) The journal, apply with the
    proof, the checks after a restart, keep, removal, and what the service decides at
    start. (c) The ways out: the offline removal, the registration for Safe Mode, and the
-   removal of another tool's values.
+   removal of another tool's values. Part (b) is built in two steps: first the journal,
+   apply and removal within one run of Windows, where only the proof can be written and
+   a removal in the same run leaves nothing pending, because the driver never loaded the
+   value; then everything that happens after a restart. On the command line `override
+   apply` writes only with `--yes`; without it it shows the plan and the steps for a
+   machine that does not come back.
 6. *Limits beyond the factory maximum:* start-up, the safeguard, the soft limits, the
    window's page and the safety warning.
 
@@ -1615,6 +1620,43 @@ is answered as `invalid_params`: the wire has no code of its own for it. Left op
 whose backend has no override at all is told that its key could not be read, which is true
 and reads oddly; when both current ceilings pass the proportion, the same sentence stands
 in the way twice.
+
+The first step of part (b) is built (2026-11-18): writing and removing within one run of
+Windows. The two registry writes in `gt-platform` (set and delete one value, for a name
+from `romOverride00` to `romOverride09` only, checked before the key is opened); the
+override journal, `override-<gpu>.json` in the data folder; `apply_override` and
+`remove_override` with the `override` level; `gputuner override apply` and `override
+remove`. Only the proof can be written: every ceiling stays `proof_needed`.
+
+The owner agreed to the first write and made it from an administrator terminal the same
+day, without a restart of Windows:
+
+- `override apply --proof --yes` wrote `romOverride00` as planned. Read from an ordinary
+  terminal afterwards: the status `written`, the value in the key byte for byte and marked
+  as the app's own, a restart still needed, the driver's numbers and the limit in force
+  unchanged, the baseline still trusted with no modification listed.
+- `override remove` deleted it. The key was empty again, the status `none`, with nothing
+  pending, and the same proof could be planned again.
+
+As built, where the text above does not say:
+
+- The states so far are `none`, `written`, `removal_pending`, `removed_externally` and
+  `unknown`. A key that cannot be read beside a journal that says `written` is `unknown`.
+- A run of Windows that cannot be told is never taken for the run of the write.
+- A write that fails or does not read back is undone by deleting the names again. The
+  journal is closed, unless a value it names is still in the key: then it stays `written`,
+  so that the value stays the app's own and can be removed.
+- An apply is refused when the power policies cannot be read for the journal's snapshot.
+- While the app's own value covers a field, the map shows that field as not confirmed:
+  only the image vouches for it. Replacing a passed proof by a ceiling therefore needs the
+  proof itself to count as the confirmation; that comes with the next step.
+- A baseline taken while the app's own values may have been loaded is untrusted and says
+  why. Recording the map's factory values in it instead is not built.
+- The `override` event, `keep_override`, `set_allow_unvalidated_overrides` and everything
+  the service decides at start come with the next step.
+
+Open: removing in the state `removed_externally` closes the journal and deletes nothing,
+so a value of the app's that somebody else left in place becomes a foreign one.
 
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that

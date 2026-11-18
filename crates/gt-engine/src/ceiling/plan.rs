@@ -78,6 +78,18 @@ pub fn plan(
     gates: Gates,
     encode: impl FnOnce(&PowerMap, &[(u32, u32)]) -> Result<Vec<OverrideValue>, GpuError>,
 ) -> Result<OverridePlan, PlanError> {
+    plan_encoded(state, request, gates, encode).map(|(plan, _)| plan)
+}
+
+/// As [`plan`], with the values as the backend encoded them, one for each
+/// of the plan's values and in the same order: what an apply hands to the
+/// backend to write. Pure.
+pub(crate) fn plan_encoded(
+    state: &OverrideState,
+    request: &OverrideRequest,
+    gates: Gates,
+    encode: impl FnOnce(&PowerMap, &[(u32, u32)]) -> Result<Vec<OverrideValue>, GpuError>,
+) -> Result<(OverridePlan, Vec<OverrideValue>), PlanError> {
     request.check_shape().map_err(|error| PlanError::Invalid(error.to_string()))?;
     let foreign = foreign_values(state);
     let ceiling_gates = |blockers: &mut Vec<PlanBlocker>| {
@@ -105,7 +117,7 @@ pub fn plan(
         let mut blockers = vec![blocker(PlanBlockerId::NoMap, why)];
         blockers.extend(foreign);
         ceiling_gates(&mut blockers);
-        return Ok(empty(blockers));
+        return Ok((empty(blockers), Vec::new()));
     };
 
     let touched = touched_fields(map, request)?;
@@ -120,11 +132,11 @@ pub fn plan(
         )));
     }
     let values = encoded
-        .into_iter()
+        .iter()
         .zip(&touched)
         .map(|(encoded, (policy, value))| PlannedValue {
-            name: encoded.name,
-            data_hex: encoded.data_hex,
+            name: encoded.name.clone(),
+            data_hex: encoded.data_hex.clone(),
             touches: maximum_of(policy),
             value: *value,
         })
@@ -140,7 +152,9 @@ pub fn plan(
         let text = format!("the request does not acknowledge the warning {}", warning.id.as_str());
         blockers.push(blocker(PlanBlockerId::UnacknowledgedWarning, text));
     }
-    Ok(OverridePlan { gpu: state.gpu.clone(), proof: request.proof, values, warnings, blockers })
+    let plan =
+        OverridePlan { gpu: state.gpu.clone(), proof: request.proof, values, warnings, blockers };
+    Ok((plan, encoded))
 }
 
 fn blocker(id: PlanBlockerId, text: String) -> PlanBlocker {
@@ -230,10 +244,11 @@ fn policy_name(role: PowerPolicyRole) -> &'static str {
 }
 
 /// The blocker `foreign_values`, when the key holds any override value
-/// (this build has written none, so every one is somebody else's), or when
-/// the key could not be read.
+/// that is not the app's own (`own` is false: no open override journal
+/// names it with exactly its bytes), or when the key could not be read.
 fn foreign_values(state: &OverrideState) -> Option<PlanBlocker> {
-    let text = match (&state.key_error, state.key_values.len()) {
+    let others = state.key_values.iter().filter(|value| !value.own).count();
+    let text = match (&state.key_error, others) {
         (Some(why), _) => format!(
             "the GPU's driver key could not be read ({why}), so it is not known whether it holds \
              override values that GPUTuner did not write; GPUTuner writes none until the key \

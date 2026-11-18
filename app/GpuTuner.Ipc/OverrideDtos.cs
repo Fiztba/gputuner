@@ -15,11 +15,15 @@ public enum MapFieldKind { Minimum, Default, Maximum, Other }
 public enum KeyEffect { NoValues, InEffect, NotInEffect, UnversionedOnly, Undecided, Other }
 
 /// <summary>
-/// What this app has done about the power-ceiling override on one GPU. The service that
-/// introduced the type writes no override, so <see cref="None"/> is its only answer;
-/// <see cref="Other"/> stands for the states a newer service adds.
+/// What this app has done about the power-ceiling override on one GPU.
+/// <see cref="Written"/>: its values are in the driver key as it wrote them, and nothing
+/// changes for the GPU until the driver next loads. <see cref="RemovalPending"/>: it deleted
+/// them, and the driver holds what it loaded until Windows is restarted.
+/// <see cref="RemovedExternally"/>: its values are gone or were changed by somebody else.
+/// <see cref="Unknown"/>: its journal cannot be read. <see cref="Other"/> stands for the
+/// states a newer service adds.
 /// </summary>
-public enum OverrideStatus { None, Other }
+public enum OverrideStatus { None, Written, RemovalPending, RemovedExternally, Unknown, Other }
 
 /// <summary>
 /// A decoded override value: when the driver loads, it puts <see cref="Value"/> (four bytes,
@@ -72,7 +76,12 @@ public sealed record TouchedField(
 /// One override value in the GPU's driver key: its name, its bytes as stored, the decoded form
 /// when the service knows it, and the policy field it replaces when the map can tell.
 /// </summary>
-public sealed record KeyValue(string Name, string DataHex, OverrideRecord? Record, TouchedField? Touches);
+public sealed record KeyValue(
+    string Name,
+    string DataHex,
+    OverrideRecord? Record,
+    bool Own,
+    TouchedField? Touches);
 
 /// <summary>
 /// The power-ceiling override's state on one GPU. There is a <see cref="Map"/> or a
@@ -85,7 +94,33 @@ public sealed record OverrideState(
     PowerMap? Map,
     string? NoMapReason,
     IReadOnlyList<KeyValue>? KeyValues,
-    string? KeyError);
+    string? KeyError,
+    OwnOverride? Own);
+
+/// <summary>
+/// What this app wrote to a GPU's driver key. While <see cref="RestartNeeded"/> is true,
+/// Windows has not been restarted since, and nothing has changed for the GPU.
+/// </summary>
+public sealed record OwnOverride(
+    bool Proof,
+    IReadOnlyList<PlannedValue>? Values,
+    long WrittenAtUnixS,
+    bool RestartNeeded);
+
+/// <summary>Parameters of <c>apply_override</c>. The window does not send it yet.</summary>
+public sealed record ApplyOverrideParams(string Gpu, OverrideRequest Request);
+
+/// <summary>The answer to <c>apply_override</c>: the state after the write.</summary>
+public sealed record ApplyOverrideResult(OverrideState? State);
+
+/// <summary>Parameters of <c>remove_override</c>. The window does not send it yet.</summary>
+public sealed record RemoveOverrideParams(string Gpu);
+
+/// <summary>
+/// The answer to <c>remove_override</c>: the state afterwards, and the values that were left
+/// alone because somebody else had changed them.
+/// </summary>
+public sealed record RemoveOverrideResult(OverrideState? State, IReadOnlyList<KeyValue>? Left);
 
 public sealed record GetOverrideParams(string Gpu);
 

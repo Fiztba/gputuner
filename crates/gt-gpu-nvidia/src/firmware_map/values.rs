@@ -9,8 +9,10 @@
 //! offset and a value it gives the 14 bytes a value holds, and it names the
 //! value at a position. It only makes bytes; nothing writes them.
 //!
-//! Pure. Nothing here reads the registry, and nothing anywhere in this
-//! crate writes it: the bytes are handed in by the caller.
+//! Pure. Nothing here reads or writes the registry: the bytes are handed in
+//! by the caller. The backend writes values to the key only through its
+//! override writes (`backend::ceiling`), which check them with this
+//! decoder first.
 
 use std::cmp::Ordering;
 

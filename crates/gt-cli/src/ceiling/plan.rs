@@ -44,9 +44,13 @@ const ACKNOWLEDGE: &str = "--acknowledge";
 /// The option that asks for the proof.
 const PROOF: &str = "--proof";
 
-/// The options of `override plan` as they were typed, before they are read.
-/// They are gathered wherever they stand on the command line and read once
-/// the command is known.
+/// The option of `override apply` that writes what it plans.
+const YES: &str = "--yes";
+
+/// The options of `override plan` and `override apply` as they were typed,
+/// before they are read: the request, and `--yes`, which belongs to
+/// `override apply` alone. They are gathered wherever they stand on the
+/// command line and read once the command is known.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PlanOptions<'a> {
     /// `--proof` was given.
@@ -55,17 +59,20 @@ pub struct PlanOptions<'a> {
     values: [Option<&'a str>; VALUE_OPTIONS.len()],
     /// The warnings named with `--acknowledge`, as typed, in order.
     acknowledged: Vec<&'a str>,
-    /// The first of these options that was given, for the message that says
-    /// they belong to `override plan` alone.
+    /// The first of the request's options that was given, for the message
+    /// that says they belong to `override plan` and `override apply`.
     first: Option<&'static str>,
+    /// `--yes` was given.
+    yes: bool,
 }
 
 impl<'a> PlanOptions<'a> {
-    /// Takes `arg` when it is an option of `override plan`, with its value
-    /// written after `=` or, when not, taken from `next`. Returns whether it
-    /// was one. A value option needs a value, which is never another option,
-    /// and may be given once; `--acknowledge` may be given several times;
-    /// `--proof` takes no value.
+    /// Takes `arg` when it is an option of `override plan` or `override
+    /// apply`, with its value written after `=` or, when not, taken from
+    /// `next`. Returns whether it was one. A value option needs a value,
+    /// which is never another option, and may be given once;
+    /// `--acknowledge` may be given several times; `--proof` and `--yes`
+    /// take no value.
     pub fn take(
         &mut self,
         arg: &'a str,
@@ -75,6 +82,13 @@ impl<'a> PlanOptions<'a> {
             Some((name, value)) => (name, Some(value)),
             None => (arg, None),
         };
+        if name == YES {
+            if written.is_some() {
+                return Err(usage("--yes takes no value"));
+            }
+            self.yes = true;
+            return Ok(true);
+        }
         if name == PROOF {
             if written.is_some() {
                 return Err(usage("--proof takes no value"));
@@ -120,16 +134,33 @@ impl<'a> PlanOptions<'a> {
         Ok(true)
     }
 
-    /// The first option of `override plan` that was given, if any.
-    pub fn first_given(&self) -> Option<&'static str> {
-        self.first
+    /// Whether `--yes` was given.
+    pub fn yes(&self) -> bool {
+        self.yes
     }
 
-    /// The request these options make. The proof, or at least one value;
+    /// What is wrong when these options were given to a command they do not
+    /// belong to: the request's options belong to `override plan` and
+    /// `override apply`, and `--yes` to `override apply`. `action` is the
+    /// word after `override`, and `None` for any other command or for
+    /// `override` alone. `None` when nothing is out of place.
+    pub fn misplaced(&self, action: Option<&str>) -> Option<String> {
+        let takes_request = matches!(action, Some("plan" | "apply"));
+        if let (Some(option), false) = (self.first, takes_request) {
+            return Some(format!("{option} applies only to 'override plan' and 'override apply'"));
+        }
+        if self.yes && action != Some("apply") {
+            return Some(format!("{YES} applies only to 'override apply'"));
+        }
+        None
+    }
+
+    /// The request these options make for `command` (`override plan` or
+    /// `override apply`, for the messages). The proof, or at least one value;
     /// never both. Every value must be of its form and every warning one
     /// this build knows; anything else is a usage error. Whether a value
     /// is one the GPU takes is for the service to say.
-    pub(crate) fn request(&self) -> Result<OverrideRequest, CliError> {
+    pub(crate) fn request(&self, command: &str) -> Result<OverrideRequest, CliError> {
         let given: Vec<&str> = VALUE_OPTIONS
             .iter()
             .zip(self.values)
@@ -153,8 +184,9 @@ impl<'a> PlanOptions<'a> {
         }
         if given.is_empty() {
             return Err(usage(format!(
-                "override plan needs --proof, or at least one of --power <watts>, --core-amps \
-                 <amperes> and --input-amps <amperes> ({EXAMPLE})"
+                "{command} needs --proof, or at least one of --power <watts>, --core-amps \
+                 <amperes> and --input-amps <amperes> (for example: gputuner {command} --power \
+                 200)"
             )));
         }
         let [power, core, input] = self.values;
@@ -270,6 +302,6 @@ pub(crate) fn run(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod text_tests;

@@ -18,7 +18,7 @@
 //! checks the size and the hash, takes the image, and answers with the
 //! override's state.
 
-use gt_core::{GpuId, OverridePlan, OverrideRequest, OverrideState};
+use gt_core::{GpuId, KeyValue, OverridePlan, OverrideRequest, OverrideState};
 use serde::{Deserialize, Serialize};
 
 use super::{Method, MethodSpec};
@@ -59,6 +59,54 @@ pub struct PlanOverrideParams {
 pub struct PlanOverrideResult {
     /// What would be written, and what stands in the way.
     pub plan: OverridePlan,
+}
+
+method_spec!(
+    /** `apply_override`. */
+    ApplyOverride,
+    "apply_override",
+    ApplyOverrideParams,
+    ApplyOverrideResult
+);
+method_spec!(
+    /** `remove_override`. */
+    RemoveOverride,
+    "remove_override",
+    RemoveOverrideParams,
+    RemoveOverrideResult
+);
+
+/// Parameters of `apply_override`. Needs the `override` level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyOverrideParams {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// What to write: the proof, or ceilings.
+    pub request: OverrideRequest,
+}
+
+/// Result of `apply_override`: the override's state after the write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyOverrideResult {
+    /// The state, as `get_override` gives it.
+    pub state: OverrideState,
+}
+
+/// Parameters of `remove_override`. Needs the `override` level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveOverrideParams {
+    /// The GPU.
+    pub gpu: GpuId,
+}
+
+/// Result of `remove_override`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveOverrideResult {
+    /// The state after the removal, as `get_override` gives it.
+    pub state: OverrideState,
+    /// Values the journal names that were left alone because somebody else
+    /// had changed them. Empty when everything this app wrote was deleted.
+    pub left: Vec<KeyValue>,
 }
 
 /// Parameters of `get_override`.

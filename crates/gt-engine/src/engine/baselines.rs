@@ -26,7 +26,7 @@ use gt_core::{Baseline, BaselineKey, ExternalModification, GpuBackend, GpuId, Gp
 use super::{start, BootSessionSource, Engine, EngineGpu, Live, HELD_BACK_RETRY, IDENTITY_RECHECK};
 use crate::baseline_store::retake::{self, Verdict};
 use crate::baseline_store::{Built, Kept};
-use crate::ceiling::{self, Images};
+use crate::ceiling::{self, journal, Images, OverrideJournal};
 use crate::settings_store::Trust;
 
 /// What a pass over the GPUs needs to know about the engine it is made for.
@@ -135,7 +135,9 @@ impl Lookout<'_> {
             if step == Step::Skip {
                 continue;
             }
-            let built = gpu.build(identity, self.journal_note);
+            let journal = self.override_journal(&identity.id);
+            let now = journal.as_ref().and_then(|_| (self.boot_session)());
+            let built = gpu.build(identity, self.journal_note, journal.as_ref(), now);
             live.build_errors[index].clone_from(&built.errors);
             if step == Step::Build {
                 live.book.offer(built);
@@ -146,6 +148,14 @@ impl Lookout<'_> {
             }
         }
         self.settle(live, looks) || changed
+    }
+
+    /// The override journal of `gpu` in the data folder, when one can be
+    /// read. One that cannot be read is none here: the app's own values are
+    /// then not told from anybody else's (fail closed). Read-only.
+    fn override_journal(&self, gpu: &GpuId) -> Option<OverrideJournal> {
+        let (dir, trust) = self.store?;
+        journal::load(dir, trust, gpu).ok().flatten()
     }
 
     /// Whether the firmware image held for a GPU proves, now, that the

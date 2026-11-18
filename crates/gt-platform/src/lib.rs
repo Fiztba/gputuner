@@ -2,9 +2,12 @@
 //! app's two folders and their access control, pipe peer checks, process
 //! helpers, the event log and SHA-256 hashing.
 //!
-//! Towards hardware and the registry this crate only reads. It writes
-//! nothing outside the app's own two folders (see [`dirs`]), and every read
-//! and write under them goes through [`secure_dir`].
+//! Towards hardware this crate only reads. In the registry it writes one
+//! thing: the power-ceiling override's values, `romOverride00` to
+//! `romOverride09`, in a display adapter's driver key, created and deleted
+//! through [`adapter_registry`] alone, for the NVIDIA backend. Apart from
+//! that it writes nothing outside the app's own two folders (see [`dirs`]),
+//! and every read and write under them goes through [`secure_dir`].
 
 pub use gt_core as core;
 

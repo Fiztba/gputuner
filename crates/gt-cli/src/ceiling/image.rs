@@ -77,7 +77,7 @@ pub(crate) fn explain_put(error: CliError) -> CliError {
             CliError::ImageServiceTooOld { method }
         }
         CliError::Service { code, message, .. } if code == "access_denied" => {
-            CliError::OverrideNeedsElevation { said: Some(message) }
+            CliError::OverrideNeedsElevation { command: super::IMAGE_COMMAND, said: Some(message) }
         }
         CliError::Service { code, message, .. } if code == "invalid_params" => {
             CliError::Refused(message)

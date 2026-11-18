@@ -85,7 +85,8 @@
       },
       "no_map_reason": null,
       "key_values": [],
-      "key_error": null
+      "key_error": null,
+      "own": null
     }
   }
 }

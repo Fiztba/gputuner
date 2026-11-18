@@ -100,6 +100,27 @@ public enum ErrorCode
     /// was written.
     /// </summary>
     GpuMismatch,
+
+    /// <summary>An override cannot be written without a map of a firmware image (<c>no_map</c>).</summary>
+    NoMap,
+
+    /// <summary>
+    /// The GPU's driver key holds override values this app did not write
+    /// (<c>foreign_values</c>). Nothing was written.
+    /// </summary>
+    ForeignValues,
+
+    /// <summary>No proof has passed on this GPU, so no ceiling is written (<c>proof_needed</c>).</summary>
+    ProofNeeded,
+
+    /// <summary>Windows has to be restarted first (<c>restart_needed</c>).</summary>
+    RestartNeeded,
+
+    /// <summary>
+    /// The request passes a soft limit it does not acknowledge
+    /// (<c>unacknowledged_warning</c>). The message is the warning. Nothing was written.
+    /// </summary>
+    UnacknowledgedWarning,
 }
 
 /// <summary>

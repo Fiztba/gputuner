@@ -287,6 +287,21 @@ pub struct OverridePlan {
     pub blockers: Vec<PlanBlocker>,
 }
 
+/// What this app wrote to a GPU's driver key, as its override journal holds
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnOverride {
+    /// True when what was written is the proof.
+    pub proof: bool,
+    /// The values, as they were planned and written.
+    pub values: Vec<PlannedValue>,
+    /// When they were written, in seconds since the Unix epoch.
+    pub written_at_unix_s: u64,
+    /// True while Windows has not been restarted since: the driver has not
+    /// loaded with the values, so nothing has changed for the GPU.
+    pub restart_needed: bool,
+}
+
 impl OverridePlan {
     /// True when nothing stands in the way.
     pub fn can_apply(&self) -> bool {

@@ -191,14 +191,17 @@ fn each_usage_error_is_refused_with_exit_code_2() {
         "too many arguments for 'override plan'"
     );
     // The options belong to `override plan` alone.
-    let only = "--power applies only to 'override plan'";
+    let only = "--power applies only to 'override plan' and 'override apply'";
     assert_eq!(usage_error(&["override", "--power", "200"]), only);
     assert_eq!(usage_error(&["override", "image", "a.rom", "--power", "200"]), only);
     assert_eq!(usage_error(&["tune", "--power", "200"]), only);
-    assert_eq!(usage_error(&["status", "--proof"]), "--proof applies only to 'override plan'");
+    assert_eq!(
+        usage_error(&["status", "--proof"]),
+        "--proof applies only to 'override plan' and 'override apply'"
+    );
     assert_eq!(
         usage_error(&["profile", "save", "Quiet", "--acknowledge", "far_above_factory"]),
-        "--acknowledge applies only to 'override plan'"
+        "--acknowledge applies only to 'override plan' and 'override apply'"
     );
     // And the options of `profile save` are not taken for them.
     assert_eq!(
@@ -206,8 +209,13 @@ fn each_usage_error_is_refused_with_exit_code_2() {
         "--power-limit applies only to 'profile save'"
     );
     assert_eq!(
-        usage_error(&["override", "apply"]),
-        "unknown override action 'apply' (use: image <file>, plan)"
+        usage_error(&["override", "keep"]),
+        "unknown override action 'keep' (use: image <file>, plan, apply, remove)"
+    );
+    // `--yes` belongs to `override apply` alone.
+    assert_eq!(
+        usage_error(&["override", "plan", "--proof", "--yes"]),
+        "--yes applies only to 'override apply'"
     );
 }
 

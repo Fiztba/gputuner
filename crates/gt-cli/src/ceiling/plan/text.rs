@@ -134,12 +134,22 @@ fn blocker_lines(out: &mut String, plan: &OverridePlan) {
 }
 
 /// The line that says whether the plan could be applied now.
-fn verdict(plan: &OverridePlan) -> String {
+pub(crate) fn verdict(plan: &OverridePlan) -> String {
     match plan.blockers.len() {
         0 => "This plan could be applied now: nothing stands in the way.".to_owned(),
         1 => "This plan could not be applied now: one thing stands in the way.".to_owned(),
         count => format!("This plan could not be applied now: {count} things stand in the way."),
     }
+}
+
+/// The GPU's heading, then what kind of plan it is, the values, the
+/// warnings and what stands in the way.
+pub(crate) fn body(out: &mut String, label: &str, request: &OverrideRequest, plan: &OverridePlan) {
+    let _ = writeln!(out, "\nGPU {label}");
+    let _ = writeln!(out, "  plan: {}", kind_words(plan, request));
+    value_lines(out, plan);
+    warning_lines(out, plan);
+    blocker_lines(out, plan);
 }
 
 /// The plan of `request` on the GPU `label`, read through `source`.
@@ -154,11 +164,7 @@ pub fn plan(
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "GPUTuner power-ceiling override plan (source: {source})");
-    let _ = writeln!(out, "\nGPU {label}");
-    let _ = writeln!(out, "  plan: {}", kind_words(plan, request));
-    value_lines(&mut out, plan);
-    warning_lines(&mut out, plan);
-    blocker_lines(&mut out, plan);
+    body(&mut out, label, request, plan);
     if let Some(missing) = missing {
         let _ = writeln!(out, "  direct mode: {missing}");
     }

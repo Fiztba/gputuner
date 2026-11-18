@@ -1,37 +1,53 @@
-//! The engine's calls for the power-ceiling override: its state, taking a
-//! firmware image, and the plan of a request.
+//! The engine's calls for the power-ceiling override that write nothing to
+//! the registry: its state, taking a firmware image, and the plan of a
+//! request. Apply and removal are in `override_write`.
 //!
 //! These are thin: the rules about keeping an image are in
-//! [`crate::ceiling`], those of a plan in [`crate::ceiling::plan`], and what
-//! an image holds is the backend's business. No call writes to hardware,
-//! the driver or the registry; taking an image writes the app's own copy of
-//! it and nothing else, and the other two write nothing.
+//! [`crate::ceiling`], those of a plan in [`crate::ceiling::plan`], those
+//! of the state in `crate::ceiling::state`, and what an image holds is the
+//! backend's business. No call here writes to hardware, the driver or the
+//! registry; taking an image writes the app's own copy of it and nothing
+//! else, and the other two write nothing.
 
 use gt_core::{
     GpuBackend, GpuId, KeyValue, MapError, OverridePlan, OverrideRequest, OverrideState,
-    OverrideStatus, FIRMWARE_IMAGE_MAX_BYTES,
+    OverrideValue, FIRMWARE_IMAGE_MAX_BYTES,
 };
 
 use super::{Engine, EngineGpu};
 use crate::ceiling::plan::{self, Gates, PlanError};
-use crate::ceiling::{CeilingError, Held, NO_IMAGE};
+use crate::ceiling::{journal, state, CeilingError, Held, OverrideJournal, NO_IMAGE};
+
+/// The override's state with what it was worked out from: the journal as
+/// it was read (`None` when there is none, or it could not be read), the
+/// key as it was read, and why the status is `unknown`, when it is.
+pub(super) struct OverrideView {
+    pub state: OverrideState,
+    pub journal: Option<OverrideJournal>,
+    pub key: Result<Vec<OverrideValue>, String>,
+    pub unknown: Option<String>,
+}
 
 /// What is said when a backend gave no map and no reason either.
 const NO_REASON: &str = "the GPU's backend built no map and gave no reason";
 
 impl Engine {
-    fn ceiling_gpu(&self, gpu: &GpuId) -> Result<&EngineGpu, CeilingError> {
+    pub(super) fn ceiling_gpu(&self, gpu: &GpuId) -> Result<&EngineGpu, CeilingError> {
         let found = self.gpus.iter().find(|candidate| &candidate.identity.id == gpu);
         found.ok_or_else(|| CeilingError::UnknownGpu(gpu.clone()))
     }
 
     /// The state of the power-ceiling override on a GPU, from a fresh read
     /// for this call. Read-only: it reads the firmware image the app keeps,
-    /// and asks the GPU's backend. For a GPU the engine does not know it
-    /// fails with [`CeilingError::UnknownGpu`]; otherwise it always answers:
+    /// the override journal, and asks the GPU's backend. For a GPU the
+    /// engine does not know it fails with [`CeilingError::UnknownGpu`];
+    /// otherwise it always answers:
     ///
-    /// - `status` is [`OverrideStatus::None`]: this build writes no
-    ///   override.
+    /// - `status` and `own` come from the override journal of the GPU (in
+    ///   the data folder; an engine without one has none) and the key: see
+    ///   [`crate::ceiling::state`]. `own` is there exactly while the status
+    ///   is `written`, with `restart_needed` true while this is the run of
+    ///   Windows the values were written in.
     /// - `image` is the firmware image held for the GPU's model, or `None`.
     ///   A stored image is read through the trust gate and checked against
     ///   its record (size and SHA-256) now; one that cannot be read, or no
@@ -44,11 +60,28 @@ impl Engine {
     ///   given yet, or why the stored one is not used.
     /// - `key_values` are the values in the GPU's driver key
     ///   ([`gt_core::GpuBackend::read_override_values`]), each explained by
-    ///   the map when there is one. When they cannot be read (a backend
-    ///   with no such key answers "not supported") there are none, and
-    ///   `key_error` is the backend's sentence.
+    ///   the map when there is one, and marked `own` when an open override
+    ///   journal names it with exactly those bytes. When they cannot be read
+    ///   (a backend with no such key answers "not supported") there are
+    ///   none, and `key_error` is the backend's sentence.
     pub fn override_state(&self, gpu: &GpuId) -> Result<OverrideState, CeilingError> {
         let found = self.ceiling_gpu(gpu)?;
+        Ok(self.override_view(found).state)
+    }
+
+    /// The override journal of `gpu`, read now: `None` when the engine has
+    /// no data folder, or the folder holds none for the GPU. Read-only.
+    pub(super) fn override_journal(&self, gpu: &GpuId) -> Result<Option<OverrideJournal>, String> {
+        match &self.store {
+            None => Ok(None),
+            Some((dir, trust)) => journal::load(dir, trust, gpu).map_err(|error| error.to_string()),
+        }
+    }
+
+    /// The override's state on `found` with what it was worked out from,
+    /// from a fresh read. Read-only.
+    pub(super) fn override_view(&self, found: &EngineGpu) -> OverrideView {
+        let gpu = &found.identity.id;
         let backend: &dyn GpuBackend = found.backend.as_ref();
         let held = self.images.held(self.store.as_ref(), found.identity.pci.as_ref());
         let (image, map, no_map_reason) = match held {
@@ -62,22 +95,25 @@ impl Engine {
                 }
             },
         };
-        let (key_values, key_error) = match backend.read_override_values(gpu) {
-            Ok(values) => {
-                let explain = |value| KeyValue::explain(value, map.as_ref());
-                (values.into_iter().map(explain).collect(), None)
-            }
-            Err(error) => (Vec::new(), Some(error.to_string())),
-        };
-        Ok(OverrideState {
+        let key = backend.read_override_values(gpu).map_err(|error| error.to_string());
+        let journal = self.override_journal(gpu);
+        let judged = state::judge(&journal, &key, (self.boot_session)());
+        let journal = journal.ok().flatten();
+        let explain = |value: &OverrideValue| KeyValue::explain(value.clone(), map.as_ref());
+        let mut key_values: Vec<KeyValue> =
+            key.as_ref().map(|values| values.iter().map(explain).collect()).unwrap_or_default();
+        state::mark_own(&mut key_values, journal.as_ref());
+        let state = OverrideState {
             gpu: gpu.clone(),
-            status: OverrideStatus::None,
+            status: judged.status,
             image,
             map,
             no_map_reason,
             key_values,
-            key_error,
-        })
+            key_error: key.as_ref().err().cloned(),
+            own: judged.own,
+        };
+        OverrideView { state, journal, key, unknown: judged.unknown }
     }
 
     /// Takes `image`, a firmware image file a user gave, for a GPU, and
@@ -175,7 +211,7 @@ impl Engine {
     /// Whether a proof has passed for `gpu`: its model, firmware version and
     /// driver branch. Always no in this build: the record of passed proofs
     /// comes with the part that writes.
-    fn proof_passed(&self, gpu: &GpuId) -> bool {
+    pub(super) fn proof_passed(&self, gpu: &GpuId) -> bool {
         let _ = gpu;
         false
     }
@@ -183,7 +219,7 @@ impl Engine {
     /// Whether "allow unvalidated overrides" is switched on for this
     /// machine. Always no in this build: the switch comes with the part
     /// that writes.
-    fn unvalidated_overrides_allowed(&self) -> bool {
+    pub(super) fn unvalidated_overrides_allowed(&self) -> bool {
         false
     }
 }

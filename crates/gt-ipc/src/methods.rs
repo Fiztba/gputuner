@@ -112,11 +112,15 @@ pub enum Method {
     /// Work out what an override request would write on one GPU, with every
     /// warning and everything that stands in the way. Writes nothing.
     PlanOverride,
+    /// Write an override to one GPU's driver key: the proof, or ceilings.
+    ApplyOverride,
+    /// Delete this app's override values from one GPU's driver key.
+    RemoveOverride,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 23] = [
+    pub const ALL: [Method; 25] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -140,6 +144,8 @@ impl Method {
         Method::GetOverride,
         Method::PutFirmwareImage,
         Method::PlanOverride,
+        Method::ApplyOverride,
+        Method::RemoveOverride,
     ];
 
     /// The name used in the request's `method` field.
@@ -168,6 +174,8 @@ impl Method {
             Method::GetOverride => GetOverride::NAME,
             Method::PutFirmwareImage => PutFirmwareImage::NAME,
             Method::PlanOverride => PlanOverride::NAME,
+            Method::ApplyOverride => ApplyOverride::NAME,
+            Method::RemoveOverride => RemoveOverride::NAME,
         }
     }
 
@@ -197,7 +205,9 @@ impl Method {
             | Method::PutProfile
             | Method::DeleteProfile
             | Method::Keep => Access::Tune,
-            Method::PutFirmwareImage => Access::Override,
+            Method::PutFirmwareImage | Method::ApplyOverride | Method::RemoveOverride => {
+                Access::Override
+            }
         }
     }
 
@@ -252,9 +262,10 @@ mod profiles;
 mod tuning;
 
 pub use ceiling::{
-    GetOverride, GetOverrideParams, GetOverrideResult, PlanOverride, PlanOverrideParams,
-    PlanOverrideResult, PutFirmwareImage, PutFirmwareImageParams, PutFirmwareImageResult,
-    FIRMWARE_PIECE_MAX_BYTES,
+    ApplyOverride, ApplyOverrideParams, ApplyOverrideResult, GetOverride, GetOverrideParams,
+    GetOverrideResult, PlanOverride, PlanOverrideParams, PlanOverrideResult, PutFirmwareImage,
+    PutFirmwareImageParams, PutFirmwareImageResult, RemoveOverride, RemoveOverrideParams,
+    RemoveOverrideResult, FIRMWARE_PIECE_MAX_BYTES,
 };
 
 pub use power::{GetPowerPolicies, GetPowerPoliciesParams, GetPowerPoliciesResult};

@@ -1,0 +1,207 @@
+//! What the override journal and the key come to together: the override's
+//! status, what is the app's own, and what is somebody else's. Pure: the
+//! caller reads the journal, the key and the run of Windows, and nothing
+//! here reads or writes anything.
+//!
+//! The rules ("The state" in brief P8-E, "Removal" and "Baseline" in "The
+//! power-ceiling override" of `docs/ARCHITECTURE.md`):
+//!
+//! - No journal, or a closed one: `none`.
+//! - A journal that says `written`, and every value it names is in the key
+//!   byte for byte: `written`, restart needed while this is the run of
+//!   Windows it was written in.
+//! - A journal that says `written`, and a value is missing or different:
+//!   `removed_externally`.
+//! - A removal in a later run of Windows than the write: `removal_pending`,
+//!   and `none` from the next run of Windows on.
+//! - A journal that cannot be read: `unknown`. So is a journal that says
+//!   `written` beside a key that cannot be read: nobody can say whether
+//!   the values are there.
+//!
+//! A run of Windows that cannot be told is never taken for the one a value
+//! was written or deleted in.
+//!
+//! A value is the app's own when an open journal (`written`) names it with
+//! exactly those bytes. An own value is not somebody else's: it is not
+//! foreign to a plan and not an external modification.
+
+use gt_core::{
+    ExternalModification, GpuError, KeyValue, ModificationKind, OverrideStatus, OverrideValue,
+    OwnOverride, Partial,
+};
+
+use super::journal::{JournalStatus, OverrideJournal};
+
+/// Whether two markers name one run of Windows: both are known, and equal.
+pub(crate) fn same_session(a: Option<u64>, b: Option<u64>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a == b)
+}
+
+/// What the journal and the key come to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Judged {
+    /// The status.
+    pub status: OverrideStatus,
+    /// What this app wrote, while the status is `written`.
+    pub own: Option<OwnOverride>,
+    /// Why the status is `unknown`, when it is.
+    pub unknown: Option<String>,
+}
+
+/// Judges the override's status from the journal as it was read (`Err` is
+/// why it could not be), the key as it was read (`Err` is why it could not
+/// be), and the run of Windows this is (`None` when it cannot be told).
+pub(crate) fn judge(
+    journal: &Result<Option<OverrideJournal>, String>,
+    key: &Result<Vec<OverrideValue>, String>,
+    now: Option<u64>,
+) -> Judged {
+    let plain = |status| Judged { status, own: None, unknown: None };
+    let journal = match journal {
+        Err(why) => {
+            let why = format!("the override journal cannot be used: {why}");
+            return Judged { status: OverrideStatus::Unknown, own: None, unknown: Some(why) };
+        }
+        Ok(None) => return plain(OverrideStatus::None),
+        Ok(Some(journal)) => journal,
+    };
+    match &journal.status {
+        JournalStatus::Closed { .. } => plain(OverrideStatus::None),
+        JournalStatus::RemovalPending { removed_in_session: boot_session, .. } => {
+            if now.is_some() && boot_session.is_some() && !same_session(*boot_session, now) {
+                plain(OverrideStatus::None)
+            } else {
+                plain(OverrideStatus::RemovalPending)
+            }
+        }
+        JournalStatus::Written => {
+            let key = match key {
+                Ok(key) => key,
+                Err(why) => {
+                    let why = format!(
+                        "the override journal says that this app wrote values to the GPU's \
+                         driver key, and the key cannot be read to see whether they are there: \
+                         {why}"
+                    );
+                    let unknown = Some(why);
+                    return Judged { status: OverrideStatus::Unknown, own: None, unknown };
+                }
+            };
+            let present = |name: &str, data: &str| {
+                let same = |value: &OverrideValue| {
+                    value.name == name && super::journal::same_bytes(&value.data_hex, data)
+                };
+                key.iter().any(same)
+            };
+            if journal.written.iter().all(|value| present(&value.name, &value.data_hex)) {
+                let own = OwnOverride {
+                    proof: journal.proof,
+                    values: journal.written.clone(),
+                    written_at_unix_s: journal.written_at_unix_s,
+                    restart_needed: same_session(journal.boot_session, now),
+                };
+                Judged { status: OverrideStatus::Written, own: Some(own), unknown: None }
+            } else {
+                plain(OverrideStatus::RemovedExternally)
+            }
+        }
+    }
+}
+
+/// Marks the values in `key` that `journal` says this app wrote, byte for
+/// byte, while the journal is open. With no open journal nothing is the
+/// app's own.
+pub(crate) fn mark_own(key: &mut [KeyValue], journal: Option<&OverrideJournal>) {
+    let Some(journal) = journal.filter(|journal| journal.is_written()) else { return };
+    for value in key {
+        value.own = journal.wrote(&value.name, &value.data_hex);
+    }
+}
+
+/// The values in `key` that are not the app's own: an open `journal` does
+/// not name them with exactly those bytes.
+pub(crate) fn foreign<'k>(
+    key: &'k [OverrideValue],
+    journal: Option<&OverrideJournal>,
+) -> Vec<&'k OverrideValue> {
+    let open = journal.filter(|journal| journal.is_written());
+    let own = |value: &OverrideValue| open.is_some_and(|j| j.wrote(&value.name, &value.data_hex));
+    key.iter().filter(|value| !own(value)).collect()
+}
+
+/// The evidence of a finding of override values: their count and names,
+/// never their bytes, as the backends write it.
+fn evidence(names: &[&str]) -> String {
+    format!("{} value(s): {}", names.len(), names.join(", "))
+}
+
+/// `found` without the app's own values: a finding of override values in
+/// the key is dropped when every value in the key is the app's own, and
+/// otherwise names only the others. With no open journal, or a key that
+/// cannot be read now, `found` stays as it is (fail closed).
+pub(crate) fn without_own(
+    mut found: Partial<Vec<ExternalModification>>,
+    journal: Option<&OverrideJournal>,
+    key: impl FnOnce() -> Result<Vec<OverrideValue>, GpuError>,
+) -> Partial<Vec<ExternalModification>> {
+    let is_values = |m: &ExternalModification| m.kind == ModificationKind::RomOverridePresent;
+    let open = journal.filter(|journal| journal.is_written());
+    if open.is_none() || !found.value.iter().any(is_values) {
+        return found;
+    }
+    let Ok(key) = key() else { return found };
+    let others = foreign(&key, open);
+    if others.is_empty() {
+        found.value.retain(|m| !is_values(m));
+        return found;
+    }
+    let names: Vec<&str> = others.iter().map(|value| value.name.as_str()).collect();
+    for modification in found.value.iter_mut().filter(|m| is_values(m)) {
+        modification.evidence = evidence(&names);
+    }
+    found
+}
+
+/// The description of the finding a baseline gets while the app's own
+/// values are in the key and the driver may have loaded them.
+pub const OWN_MAY_BE_IN_EFFECT: &str = "This app's own power-ceiling override values are in this \
+    GPU's driver key, and Windows may have started since they were written, so the limits the \
+    driver reports may not be factory values.";
+
+/// What a baseline built now must say about the app's own values: nothing
+/// while they cannot have been loaded (this is the run of Windows they were
+/// written in), and otherwise that the driver may hold them. Pure.
+pub(crate) fn own_in_effect(
+    journal: Option<&OverrideJournal>,
+    now: Option<u64>,
+) -> Option<ExternalModification> {
+    let open = journal.filter(|journal| journal.is_written())?;
+    if same_session(open.boot_session, now) {
+        return None;
+    }
+    let names: Vec<&str> = open.written.iter().map(|value| value.name.as_str()).collect();
+    Some(ExternalModification {
+        kind: ModificationKind::Other,
+        description: OWN_MAY_BE_IN_EFFECT.to_owned(),
+        evidence: evidence(&names),
+    })
+}
+
+/// What a baseline built now makes of `found`, what the backend found: the
+/// app's own values taken out ([`without_own`]), and, when the driver may
+/// have loaded them, the finding that says so ([`own_in_effect`]), which
+/// keeps such a baseline untrusted.
+pub(crate) fn for_baseline(
+    found: Partial<Vec<ExternalModification>>,
+    journal: Option<&OverrideJournal>,
+    now: Option<u64>,
+    key: impl FnOnce() -> Result<Vec<OverrideValue>, GpuError>,
+) -> Partial<Vec<ExternalModification>> {
+    let mut found = without_own(found, journal, key);
+    found.value.extend(own_in_effect(journal, now));
+    found
+}
+
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;

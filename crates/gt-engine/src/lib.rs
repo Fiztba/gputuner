@@ -1,9 +1,10 @@
 //! Ties backends together: discovery, sampling, baseline, reports, tuning
 //! (the controls of a GPU, and applying values to them crash-safe),
 //! profiles (named sets of values, on trial and kept, and the one applied
-//! when the service starts) and the power-ceiling override as far as it is
-//! read (keeping a firmware image, the override's state, and the plan of a
-//! request, which reads only).
+//! when the service starts) and the power-ceiling override (keeping a
+//! firmware image, the override's state, the plan of a request, which reads
+//! only, and writing and removing the override within one run of Windows,
+//! which writes the GPU's driver key, the override journal first).
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -22,7 +23,7 @@ mod trusted;
 pub mod tuning;
 
 pub use baseline_store::{BaselineStore, JournalFinding, StoreError};
-pub use ceiling::{CeilingError, CeilingFault, PlanError};
+pub use ceiling::{CeilingError, CeilingFault, OverrideError, PlanError};
 pub use engine::{
     power_source_from, BootSessionSource, Engine, SetAdapterRatingError, SystemHistory,
 };

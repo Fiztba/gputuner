@@ -1,20 +1,58 @@
 //! The power-ceiling side of the fake backend: what is in the GPU's driver
 //! key, what map a firmware image gets, and how override values are
-//! encoded. Nothing here touches hardware,
-//! the registry or a real firmware image.
+//! encoded. Nothing here touches hardware, the registry or a real firmware
+//! image: the driver key is a list held in memory, which the backend's two
+//! writing calls change, with faults on request ([`WriteFault`],
+//! [`DeleteFault`], [`FakeCeiling::interfere_after_next_change`]).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gt_core::{
     GpuError, KeyEffect, MapError, MapField, MapPolicy, OverrideRecord, OverrideValue, PowerMap,
-    PowerPolicyRole, PowerPolicyUnit,
+    PowerPolicyEntry, PowerPolicyRole, PowerPolicyUnit, PowerReading,
 };
 
 /// What the fake answers for an image it was not told about.
 pub const UNKNOWN_IMAGE: &str = "the fake backend was not told about this image";
 
+/// What a write to the fake key does wrong, when it is told to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WriteFault {
+    /// The call fails and nothing is written.
+    Fails(GpuError),
+    /// The first `n` values are written and the call then fails, as a
+    /// registry write can stop half way.
+    FailsAfter(usize, GpuError),
+    /// The call succeeds, but every value is stored with its last digit
+    /// changed, so that it reads back differently.
+    ReadsBackDifferently,
+}
+
+/// What a deletion from the fake key does wrong, when it is told to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeleteFault {
+    /// The call fails and nothing is deleted.
+    Fails(GpuError),
+    /// The call succeeds and nothing is deleted.
+    Ignored,
+}
+
+/// A check the fake makes before every change of its key; it remembers
+/// whether the check held. Tests use it to see that a journal is on disk
+/// before the key changes.
+pub type KeyCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
 struct CeilingState {
-    key: Result<Vec<OverrideValue>, GpuError>,
+    key: Vec<OverrideValue>,
+    key_error: Option<GpuError>,
+    write_fault: Option<WriteFault>,
+    delete_fault: Option<DeleteFault>,
+    interference: Option<Vec<OverrideValue>>,
+    check: Option<KeyCheck>,
+    checked: Vec<bool>,
+    writes: Vec<Vec<OverrideValue>>,
+    deletes: Vec<Vec<String>>,
+    power: Option<PowerReading>,
     maps: Vec<(Vec<u8>, Result<PowerMap, MapError>)>,
     other_images: Result<PowerMap, MapError>,
     handed: Vec<Vec<u8>>,
@@ -23,11 +61,20 @@ struct CeilingState {
     encoded: Vec<Vec<(u32, u32)>>,
 }
 
+impl CeilingState {
+    /// What somebody else does right after a change, when a test asked.
+    fn interfere(&mut self) {
+        for value in self.interference.take().unwrap_or_default() {
+            upsert(&mut self.key, value);
+        }
+    }
+}
+
 /// The power-ceiling override as a [`super::Fake`] backend sees it: the
 /// values in the GPU's driver key, and the map each firmware image gets.
 /// Clones share one state, so a test keeps a handle to what it has handed
 /// to an engine, changes the answers while the engine runs, and sees which
-/// bytes the backend was handed.
+/// bytes the backend was handed and what it was asked to write.
 #[derive(Clone)]
 pub struct FakeCeiling {
     state: Arc<Mutex<CeilingState>>,
@@ -45,7 +92,16 @@ impl FakeCeiling {
     /// it is told otherwise.
     pub fn new() -> Self {
         let state = CeilingState {
-            key: Ok(Vec::new()),
+            key: Vec::new(),
+            key_error: None,
+            write_fault: None,
+            delete_fault: None,
+            interference: None,
+            check: None,
+            checked: Vec::new(),
+            writes: Vec::new(),
+            deletes: Vec::new(),
+            power: None,
             maps: Vec::new(),
             other_images: Err(MapError::NotThisGpu(UNKNOWN_IMAGE.to_owned())),
             handed: Vec::new(),
@@ -60,15 +116,76 @@ impl FakeCeiling {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Changes the values the key holds, as another tool would.
+    /// Changes the values the key holds, as another tool would, and makes
+    /// the key readable again.
     pub fn set_key_values(&self, values: Vec<OverrideValue>) {
-        self.lock().key = Ok(values);
+        let mut state = self.lock();
+        state.key = values;
+        sort(&mut state.key);
+        state.key_error = None;
     }
 
     /// Makes every read of the key fail with `error`, until values are set
-    /// again.
+    /// again. What the key holds stays as it is, and writes still change it.
     pub fn fail_key(&self, error: GpuError) {
-        self.lock().key = Err(error);
+        self.lock().key_error = Some(error);
+    }
+
+    /// What the key holds now, sorted by name, whether reads fail or not.
+    /// Not counted as a read.
+    pub fn key_now(&self) -> Vec<OverrideValue> {
+        self.lock().key.clone()
+    }
+
+    /// Makes every write from now on go wrong as `fault` says, or, with
+    /// `None`, work again.
+    pub fn set_write_fault(&self, fault: Option<WriteFault>) {
+        self.lock().write_fault = fault;
+    }
+
+    /// Makes every deletion from now on go wrong as `fault` says, or, with
+    /// `None`, work again.
+    pub fn set_delete_fault(&self, fault: Option<DeleteFault>) {
+        self.lock().delete_fault = fault;
+    }
+
+    /// Somebody else puts `values` into the key (each in place of the value
+    /// of its name) right after the next write or deletion, before anything
+    /// can read the key again. Once.
+    pub fn interfere_after_next_change(&self, values: Vec<OverrideValue>) {
+        self.lock().interference = Some(values);
+    }
+
+    /// Makes the fake ask `check` before every change of its key, and
+    /// remember the answer ([`FakeCeiling::checks`]). The change is made
+    /// either way.
+    pub fn check_before_change(&self, check: KeyCheck) {
+        self.lock().check = Some(check);
+    }
+
+    /// The answers of the check before each change of the key, in order.
+    pub fn checks(&self) -> Vec<bool> {
+        self.lock().checked.clone()
+    }
+
+    /// Every list of values the backend was asked to write, in order.
+    pub fn writes(&self) -> Vec<Vec<OverrideValue>> {
+        self.lock().writes.clone()
+    }
+
+    /// Every list of names the backend was asked to delete, in order.
+    pub fn deletes(&self) -> Vec<Vec<String>> {
+        self.lock().deletes.clone()
+    }
+
+    /// Says what a read of the power side returns when the backend is given
+    /// no power reading of its own (`Fake::power`); `None` is nothing.
+    pub fn set_power(&self, power: Option<PowerReading>) {
+        self.lock().power = power;
+    }
+
+    pub(super) fn power(&self) -> Option<PowerReading> {
+        self.lock().power.clone()
     }
 
     /// Says what building the map of exactly `image` comes to from now on:
@@ -135,7 +252,59 @@ impl FakeCeiling {
     pub(super) fn read_key(&self) -> Result<Vec<OverrideValue>, GpuError> {
         let mut state = self.lock();
         state.key_reads += 1;
-        state.key.clone()
+        match &state.key_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(state.key.clone()),
+        }
+    }
+
+    /// Runs the check before a change of the key, when one is set. The
+    /// lock is not held meanwhile: the check may read anything.
+    fn run_check(&self) {
+        let check = self.lock().check.clone();
+        if let Some(check) = check {
+            let held = check();
+            self.lock().checked.push(held);
+        }
+    }
+
+    /// The fake's `write_override_values`: changes the key held in memory,
+    /// with the fault a test asked for.
+    pub(super) fn write(&self, values: &[OverrideValue]) -> Result<(), GpuError> {
+        self.run_check();
+        let mut state = self.lock();
+        state.writes.push(values.to_vec());
+        let (count, failure, garble) = match state.write_fault.clone() {
+            None => (values.len(), None, false),
+            Some(WriteFault::Fails(error)) => (0, Some(error), false),
+            Some(WriteFault::FailsAfter(n, error)) => (n.min(values.len()), Some(error), false),
+            Some(WriteFault::ReadsBackDifferently) => (values.len(), None, true),
+        };
+        for value in &values[..count] {
+            let mut stored = value.clone();
+            if garble {
+                stored.data_hex = changed_last_digit(&stored.data_hex);
+            }
+            upsert(&mut state.key, stored);
+        }
+        state.interfere();
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// The fake's `delete_override_values`: changes the key held in memory,
+    /// with the fault a test asked for. A name that is not there is no
+    /// error.
+    pub(super) fn delete(&self, names: &[String]) -> Result<(), GpuError> {
+        self.run_check();
+        let mut state = self.lock();
+        state.deletes.push(names.to_vec());
+        match state.delete_fault.clone() {
+            Some(DeleteFault::Fails(error)) => return Err(error),
+            Some(DeleteFault::Ignored) => {}
+            None => state.key.retain(|value| !names.contains(&value.name)),
+        }
+        state.interfere();
+        Ok(())
     }
 
     pub(super) fn build_map(&self, image: &[u8]) -> Result<PowerMap, MapError> {
@@ -144,6 +313,24 @@ impl FakeCeiling {
         let known = state.maps.iter().find(|(known, _)| known == image);
         known.map_or_else(|| state.other_images.clone(), |(_, answer)| answer.clone())
     }
+}
+
+fn sort(key: &mut [OverrideValue]) {
+    key.sort_by(|a, b| a.name.cmp(&b.name));
+}
+
+/// Puts `value` into `key` in place of the value of its name.
+fn upsert(key: &mut Vec<OverrideValue>, value: OverrideValue) {
+    key.retain(|held| held.name != value.name);
+    key.push(value);
+    sort(key);
+}
+
+/// `hex` with its last digit changed.
+fn changed_last_digit(hex: &str) -> String {
+    let mut out: String = hex.chars().take(hex.chars().count().saturating_sub(1)).collect();
+    out.push(if hex.ends_with('0') { '1' } else { '0' });
+    out
 }
 
 /// The five version bytes the fake encodes for `version`: each part
@@ -199,6 +386,34 @@ pub fn fake_map() -> PowerMap {
             },
         ],
         key_effect: KeyEffect::NoValues,
+    }
+}
+
+/// The power policies the driver reports for [`fake_map`]: the board power
+/// at 5, 150 and 175 W with 150 W in force, and the core rail at 1 mA,
+/// 189 A and 189 A.
+pub fn fake_policies() -> PowerReading {
+    let entry = |index, role, unit, (min, default, max)| PowerPolicyEntry {
+        index,
+        policy_type: 0,
+        unit,
+        min_raw: Some(min),
+        default_raw: Some(default),
+        max_raw: Some(max),
+        current_raw: Some(default),
+        channel: None,
+        monitor_kind: None,
+        monitor_id: None,
+        role,
+        placeholder: false,
+    };
+    let (board, rail) = (PowerPolicyRole::TotalBoardPower, PowerPolicyRole::CoreRail);
+    PowerReading {
+        policies: vec![
+            entry(0, board, PowerPolicyUnit::Milliwatt, (5_000, 150_000, 175_000)),
+            entry(1, rail, PowerPolicyUnit::Milliampere, (1, 189_000, 189_000)),
+        ],
+        ..PowerReading::default()
     }
 }
 

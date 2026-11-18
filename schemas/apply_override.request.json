@@ -1,0 +1,10 @@
+{
+  "id": 43,
+  "method": "apply_override",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "request": {
+      "proof": true
+    }
+  }
+}

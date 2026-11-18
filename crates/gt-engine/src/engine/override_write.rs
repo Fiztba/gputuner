@@ -1,0 +1,275 @@
+//! Writing the power-ceiling override: [`Engine::apply_override`]. **The
+//! only call of the engine that creates values in the registry**, through
+//! the GPU's backend ([`gt_core::GpuBackend::write_override_values`]), and
+//! only after the override journal has been written and flushed. Removal,
+//! and the settling of a journal whose values somebody else removed, are in
+//! `override_remove`.
+
+use std::path::Path;
+
+use gt_core::{
+    GpuBackend, GpuId, OverrideRequest, OverrideState, OverrideStatus, OverrideValue,
+};
+use gt_platform::secure_dir::Trust;
+
+use super::{unix_now, Engine, EngineGpu};
+use crate::ceiling::journal::{self, Closing, JournalIdentity, JournalStatus, OverrideJournal};
+use crate::ceiling::plan::{self, Gates, PlanError};
+use crate::ceiling::OverrideError;
+
+/// The values of `values` as text for a sentence: each name with its
+/// bytes, or that there is none. Pure.
+pub(super) fn values_text(values: &[OverrideValue]) -> String {
+    if values.is_empty() {
+        return "no override value".to_owned();
+    }
+    let each: Vec<String> =
+        values.iter().map(|value| format!("{} = {}", value.name, value.data_hex)).collect();
+    each.join(", ")
+}
+
+/// Whether `key` holds exactly `values`, byte for byte, and no other
+/// value. Pure.
+pub(super) fn holds_exactly(key: &[OverrideValue], values: &[OverrideValue]) -> bool {
+    let has = |wanted: &OverrideValue| {
+        let same = |v: &OverrideValue| {
+            v.name == wanted.name && journal::same_bytes(&v.data_hex, &wanted.data_hex)
+        };
+        key.iter().any(same)
+    };
+    key.len() == values.len() && values.iter().all(has)
+}
+
+impl Engine {
+    /// The GPU `gpu`, or the error that says there is none.
+    pub(super) fn override_gpu(&self, gpu: &GpuId) -> Result<&EngineGpu, OverrideError> {
+        self.ceiling_gpu(gpu).map_err(|_| OverrideError::UnknownGpu(gpu.clone()))
+    }
+
+    /// The data folder the override journal is kept in, or why there is
+    /// none this engine may write.
+    pub(super) fn override_home(&self) -> Result<(&Path, &Trust), OverrideError> {
+        self.tuning_home()
+            .writable()
+            .ok_or_else(|| OverrideError::NoJournal(self.memory_reason.to_owned()))
+    }
+
+    /// Writes an override to the GPU's driver key. **Writes the registry.**
+    /// `who` is the client's account, for the journal and the log, as
+    /// `apply` takes it. One apply or removal of an override runs at a time.
+    ///
+    /// 1. A request that is neither the proof nor ceilings is refused
+    ///    before anything is read ([`OverrideError::Invalid`]). A journal
+    ///    whose values somebody else removed or changed is first closed as
+    ///    `removed_externally` (when the engine may write its folder), so
+    ///    that values of it that are still in the key count as somebody
+    ///    else's from then on.
+    ///    While the status is `unknown` it is refused here
+    ///    ([`OverrideError::StateUnknown`]): without a journal that can be
+    ///    read, the plan could not tell the app's own values from anybody
+    ///    else's.
+    /// 2. The plan, fresh ([`Engine::plan_override`]'s rules). Anything in
+    ///    the way refuses the apply ([`OverrideError::Blocked`]): the error
+    ///    names every blocker, and its kind is that of the first. In this
+    ///    build every ceiling stays blocked; only the proof can pass.
+    /// 3. The status must be `none` (a closed journal is `none`). While
+    ///    `written` it is [`OverrideError::AlreadyWritten`], while
+    ///    `removal_pending` [`OverrideError::RestartNeeded`].
+    /// 4. An engine without a data folder it may write (direct mode)
+    ///    refuses: it could keep no journal ([`OverrideError::NoJournal`]).
+    /// 5. The power policies are read for the journal's snapshot; without
+    ///    them nothing is written ([`OverrideError::NoSnapshot`]).
+    /// 6. Journal first: the GPU's identity, whether it is the proof, the
+    ///    request, the exact names and bytes about to be written, what was
+    ///    in the key, the factory value of every field touched, the
+    ///    snapshot of every power policy and of the platform controller, the
+    ///    run of Windows, the time and `who`, with the status `written`. It
+    ///    is written and flushed; if that fails nothing is written
+    ///    ([`OverrideError::NotSaved`]).
+    /// 7. The backend writes the values, and the key is read back: it must
+    ///    hold exactly the values planned, byte for byte, and no other. If
+    ///    the write fails or the read-back differs, the names that were to
+    ///    be written are deleted, the key is read again, and the error
+    ///    ([`OverrideError::ReadbackMismatch`]) says what was written, what
+    ///    was read and what is in the key now. The journal is then closed
+    ///    with what happened, unless a value it names is still in the key
+    ///    byte for byte: it then stays open, so that the value is the app's
+    ///    own and can be removed.
+    /// 8. The answer is the state, as [`Engine::override_state`] gives it.
+    pub fn apply_override(
+        &self,
+        gpu: &GpuId,
+        request: &OverrideRequest,
+        who: &str,
+    ) -> Result<OverrideState, OverrideError> {
+        let found = self.override_gpu(gpu)?;
+        request.check_shape().map_err(|error| OverrideError::Invalid(error.to_string()))?;
+        let _one = journal::lock();
+        let mut view = self.override_view(found);
+        if view.state.status == OverrideStatus::RemovedExternally {
+            if let Ok((dir, trust)) = self.override_home() {
+                self.close_removed_externally(dir, trust, &view, who)?;
+                view = self.override_view(found);
+            }
+        }
+        // Without a journal that can be read, the plan could not tell the
+        // app's own values from anybody else's: refused before it is made.
+        if view.state.status == OverrideStatus::Unknown {
+            return Err(OverrideError::StateUnknown(view.unknown.unwrap_or_default()));
+        }
+        let gates = Gates {
+            proof_passed: self.proof_passed(gpu),
+            unvalidated_allowed: self.unvalidated_overrides_allowed(),
+        };
+        let backend: &dyn GpuBackend = found.backend.as_ref();
+        let encode =
+            |map: &_, changes: &[(u32, u32)]| backend.encode_override_values(gpu, map, changes);
+        let (plan, encoded) =
+            plan::plan_encoded(&view.state, request, gates, encode).map_err(from_plan)?;
+        if let Some(blocked) = OverrideError::blocked(&plan.blockers) {
+            return Err(blocked);
+        }
+        match view.state.status {
+            OverrideStatus::Written => return Err(OverrideError::AlreadyWritten),
+            OverrideStatus::RemovalPending => return Err(OverrideError::RestartNeeded),
+            OverrideStatus::None
+            | OverrideStatus::RemovedExternally
+            | OverrideStatus::Unknown => {}
+        }
+        let (dir, trust) = self.override_home()?;
+        let (Some(map), false) = (view.state.map.as_ref(), encoded.is_empty()) else {
+            return Err(OverrideError::Invalid("the plan holds no value to write".to_owned()));
+        };
+        let power = backend.read_power(gpu);
+        if power.value.policies.is_empty() {
+            let errors: Vec<String> = power.errors.iter().map(ToString::to_string).collect();
+            let why = if errors.is_empty() {
+                "the driver reported none".to_owned()
+            } else {
+                errors.join("; ")
+            };
+            return Err(OverrideError::NoSnapshot(why));
+        }
+        let identity = self.identity(gpu).unwrap_or_else(|| found.identity.clone());
+        let entry = OverrideJournal {
+            gpu: gpu.clone(),
+            identity: JournalIdentity {
+                pci: identity.pci,
+                firmware_version: map.firmware_version.clone(),
+                vbios_version: identity.vbios_version,
+                driver_version: identity.driver.version,
+            },
+            proof: request.proof,
+            request: request.clone(),
+            factory: plan.values.iter().map(|value| value.touches).collect(),
+            written: plan.values,
+            key_before: view.key.clone().unwrap_or_default(),
+            policies: power.value.policies,
+            platform: power.value.platform,
+            boot_session: (self.boot_session)(),
+            written_at_unix_s: unix_now(),
+            who: who.to_owned(),
+            status: JournalStatus::Written,
+        };
+        journal::save(dir, trust, &entry).map_err(|error| {
+            OverrideError::NotSaved(format!(
+                "nothing was written, because the override journal could not be saved: {error}"
+            ))
+        })?;
+        let wrote = backend.write_override_values(gpu, &encoded);
+        let after = backend.read_override_values(gpu);
+        let problem = match (&wrote, &after) {
+            (Err(error), _) => Some(format!("the driver key could not be written ({error})")),
+            (Ok(()), Err(error)) => {
+                Some(format!("the driver key could not be read back ({error})"))
+            }
+            (Ok(()), Ok(after)) if !holds_exactly(after, &encoded) => {
+                Some("the driver key did not read back as it was written".to_owned())
+            }
+            (Ok(()), Ok(_)) => None,
+        };
+        if let Some(problem) = problem {
+            return Err(self.undo_write(dir, trust, found, entry, &encoded, &after, &problem));
+        }
+        Ok(self.override_view(found).state)
+    }
+
+    /// After a write that failed or did not read back: deletes the names
+    /// that were to be written, reads the key again, closes the journal
+    /// with what happened (or keeps it open while a value it names is
+    /// still in the key byte for byte), and returns the error that says all
+    /// of it. **Writes the registry.**
+    #[allow(clippy::too_many_arguments)]
+    fn undo_write(
+        &self,
+        dir: &Path,
+        trust: &Trust,
+        found: &EngineGpu,
+        mut entry: OverrideJournal,
+        encoded: &[OverrideValue],
+        after: &Result<Vec<OverrideValue>, gt_core::GpuError>,
+        problem: &str,
+    ) -> OverrideError {
+        let gpu = &found.identity.id;
+        let backend: &dyn GpuBackend = found.backend.as_ref();
+        let names: Vec<String> = encoded.iter().map(|value| value.name.clone()).collect();
+        let deleted = backend.delete_override_values(gpu, &names);
+        let now = backend.read_override_values(gpu);
+        let after_text = match after {
+            Ok(after) => values_text(after),
+            Err(error) => format!("nothing that could be read ({error})"),
+        };
+        let mut text = format!(
+            "the override was not written as planned: {problem}. What was to be written: {}. What \
+             the key held afterwards: {after_text}",
+            values_text(encoded)
+        );
+        let remains = match &now {
+            Ok(now) => now.iter().any(|value| entry.wrote(&value.name, &value.data_hex)),
+            Err(_) => true,
+        };
+        match (&deleted, &now) {
+            (Ok(()), Ok(now)) if !remains => text.push_str(&format!(
+                ". The values that were to be written were deleted again; the key now holds {}",
+                values_text(now)
+            )),
+            (Ok(()), Ok(now)) => text.push_str(&format!(
+                ". Deleting the values again did not take; the key now holds {}",
+                values_text(now)
+            )),
+            (Err(error), Ok(now)) => text.push_str(&format!(
+                ". Deleting the values again failed ({error}); the key now holds {}",
+                values_text(now)
+            )),
+            (_, Err(error)) => text.push_str(&format!(
+                ". The values that were to be written were deleted again{}, and the key could not \
+                 be read afterwards ({error})",
+                deleted.as_ref().err().map_or_else(String::new, |e| format!(" (which failed: {e})"))
+            )),
+        }
+        if remains {
+            text.push_str(
+                ". The override journal still names the values, so that they can be removed",
+            );
+        } else {
+            entry.status = JournalStatus::Closed {
+                closed_at_unix_s: unix_now(),
+                how: Closing::NotWritten,
+                detail: text.clone(),
+            };
+        }
+        if let Err(error) = journal::save(dir, trust, &entry) {
+            text.push_str(&format!("; the override journal could not be updated: {error}"));
+        }
+        OverrideError::ReadbackMismatch(text)
+    }
+}
+
+/// The override error for a request that could not be planned. Pure.
+fn from_plan(error: PlanError) -> OverrideError {
+    match error {
+        PlanError::UnknownGpu(gpu) => OverrideError::UnknownGpu(gpu),
+        PlanError::Invalid(why) => OverrideError::Invalid(why),
+        PlanError::OutOfRange(why) => OverrideError::OutOfRange(why),
+    }
+}

@@ -78,8 +78,8 @@ fn the_command_line_is_read() {
     };
     assert!(error(&["override", "image"]).starts_with("override image needs the firmware image"));
     assert_eq!(error(&["override", "image", "a", "b"]), "too many arguments for 'override image'");
-    let unknown = "unknown override action 'apply' (use: image <file>, plan)";
-    assert_eq!(error(&["override", "apply"]), unknown);
+    let unknown = "unknown override action 'keep' (use: image <file>, plan, apply, remove)";
+    assert_eq!(error(&["override", "keep"]), unknown);
     assert_eq!(
         error(&["status", "--gpu", "g1"]),
         "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands"
@@ -89,7 +89,10 @@ fn the_command_line_is_read() {
     let show = command(&["override"]);
     assert!(show.without_service().is_none() && !show.needs_override() && !show.direct_answers());
     let image = command(&["override", "image", "a.rom"]);
-    assert!(matches!(image.without_service(), Some(CliError::OverrideNeedsService)));
+    assert!(matches!(
+        image.without_service(),
+        Some(CliError::OverrideNeedsService { command: "override image" })
+    ));
     assert!(image.needs_override() && image.direct_answers() && !image.needs_configure());
 }
 
@@ -224,9 +227,9 @@ fn an_image_goes_at_the_impersonation_level_and_never_falls_back() {
         },
         || panic!("the in-process engine must not take over by itself"),
     );
-    assert!(matches!(opened, Err(CliError::OverrideNeedsService)));
+    assert!(matches!(opened, Err(CliError::OverrideNeedsService { .. })));
     assert_eq!(level.get(), Some(pipe::Level::Impersonation));
-    let text = CliError::OverrideNeedsService.to_string();
+    let text = CliError::OverrideNeedsService { command: IMAGE_COMMAND }.to_string();
     assert!(text.contains("gputuner service install") && text.contains("--direct override image"));
     // With --direct the engine takes it, and neither the service nor the
     // terminal's rights are asked about.
@@ -264,7 +267,10 @@ fn an_image_from_a_terminal_that_is_not_elevated_stops_with_exit_code_3_before_c
         || panic!("no engine may be started"),
     );
     let Err(error) = opened else { panic!("an unelevated terminal was let through") };
-    assert!(matches!(error, CliError::OverrideNeedsElevation { said: None }), "{error:?}");
+    assert!(
+        matches!(error, CliError::OverrideNeedsElevation { command: IMAGE_COMMAND, said: None }),
+        "{error:?}"
+    );
     assert_eq!(failure_code(&error), 3);
     let text = error.to_string();
     for part in [

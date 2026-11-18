@@ -286,6 +286,19 @@ fn every_schema_file_round_trips_through_its_type() {
     let power = check_method::<GetPowerPolicies>(&mut seen);
     let ceiling = check_method::<GetOverride>(&mut seen).state;
     let taken = check_method::<PutFirmwareImage>(&mut seen);
+    let written = check_method::<gt_ipc::methods::ApplyOverride>(&mut seen).state;
+    let removed = check_method::<gt_ipc::methods::RemoveOverride>(&mut seen);
+    // What was written is the app's own, and is in the key byte for byte.
+    assert_eq!(written.status, OverrideStatus::Written);
+    let own = written.own.as_ref().expect("a written override says what was written");
+    assert!(own.proof && own.restart_needed);
+    for value in &own.values {
+        let in_key = written.key_values.iter().find(|k| k.name == value.name).expect("in the key");
+        assert!(in_key.own && in_key.data_hex == value.data_hex, "{}", value.name);
+        assert!(value.value < value.touches.factory, "the proof raises nothing");
+    }
+    assert_eq!(removed.state.status, OverrideStatus::None);
+    assert!(removed.state.own.is_none() && removed.state.key_values.is_empty() && removed.left.is_empty());
     let plan = check_method::<gt_ipc::methods::PlanOverride>(&mut seen).plan;
     // The plan's example obeys the rules: what it would write lies above
     // the factory value of the field it touches, and it cannot be applied
@@ -470,7 +483,9 @@ fn access_levels_follow_the_contract() {
             | Method::DeleteProfile
             | Method::Keep => Access::Tune,
             // The first step towards a change beyond factory limits.
-            Method::PutFirmwareImage => Access::Override,
+            Method::PutFirmwareImage | Method::ApplyOverride | Method::RemoveOverride => {
+                Access::Override
+            }
             _ => Access::Read,
         };
         assert_eq!(method.access(), expected, "{}", method.name());
@@ -481,11 +496,13 @@ fn access_levels_follow_the_contract() {
     assert_eq!(Method::GetControls.access(), Access::Read);
     assert_eq!(Method::GetTuningState.access(), Access::Read);
     assert_eq!(Method::ListProfiles.access(), Access::Read);
-    // One method needs an elevated administrator: sending a firmware image.
-    // Reading the override's state is open to every client.
+    // Three methods need an elevated administrator: sending a firmware
+    // image, and writing and removing an override. Reading the override's
+    // state and planning are open to every client.
     let beyond: Vec<Method> =
         Method::ALL.into_iter().filter(|m| m.access() == Access::Override).collect();
-    assert_eq!(beyond, [Method::PutFirmwareImage]);
+    assert_eq!(beyond, [Method::PutFirmwareImage, Method::ApplyOverride, Method::RemoveOverride]);
+    assert_eq!(Method::PlanOverride.access(), Access::Read);
     assert_eq!(Method::GetOverride.access(), Access::Read);
     assert_eq!(Access::ALL, [Access::Read, Access::Configure, Access::Tune, Access::Override]);
     assert!(Access::ALL.windows(2).all(|pair| pair[0] < pair[1]));

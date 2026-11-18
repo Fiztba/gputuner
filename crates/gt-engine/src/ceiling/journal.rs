@@ -1,0 +1,221 @@
+//! The override journal: one file per GPU in the data folder, which says
+//! what this app wrote to that GPU's driver key, and what has become of it.
+//!
+//! The file is `override-<gpu>.json`, where `<gpu>` is the GPU's id with
+//! every character other than an ASCII letter, a digit or a hyphen written
+//! as `_` and two lowercase hexadecimal digits per byte (`nvidia:2860:0`
+//! is `override-nvidia_3a2860_3a0.json`). It is read and written exactly
+//! like the tuning journal ([`crate::tuning::store`]): only through
+//! [`gt_platform::secure_dir`], with the folder checked each time, the size
+//! capped before a byte is read, and a change written to a new protected
+//! file that is flushed and moved over the old one. A file that cannot be
+//! read is never rewritten.
+//!
+//! An apply writes the journal, with the status [`JournalStatus::Written`],
+//! and flushes it **before** the registry is touched (hard rule 3). A
+//! journal that is closed stays in the file, with how it was closed, until
+//! the next apply on the GPU takes its place.
+//!
+//! One apply or removal of an override at a time in this process
+//! ([`lock`]), whichever GPU and engine it is for.
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use gt_core::{
+    GpuId, OverrideRequest, OverrideValue, PciIds, PlannedValue, PlatformPowerReading,
+    PowerPolicyEntry, TouchedField,
+};
+use gt_platform::secure_dir::Trust;
+use serde::{Deserialize, Serialize};
+
+use crate::trusted;
+use crate::tuning::store::{self as tuning_store, TuningStoreError, Versioned, TUNING_FILE_VERSION};
+
+/// What the name of every override journal starts with.
+pub const OVERRIDE_FILE_PREFIX: &str = "override-";
+
+/// One apply or removal of an override at a time in this process.
+static OPERATION: Mutex<()> = Mutex::new(());
+
+/// Waits for the apply or removal of an override in progress, if any, and
+/// holds the next.
+pub(crate) fn lock() -> MutexGuard<'static, ()> {
+    OPERATION.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The name of the file the override journal of `gpu` is kept in. Pure.
+pub fn journal_file_name(gpu: &GpuId) -> String {
+    let mut name = OVERRIDE_FILE_PREFIX.to_owned();
+    for byte in gpu.as_str().bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            name.push(char::from(byte));
+        } else {
+            name.push_str(&format!("_{byte:02x}"));
+        }
+    }
+    name.push_str(".json");
+    name
+}
+
+/// Who the GPU was when its override was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalIdentity {
+    /// Its PCI ids, when they are known.
+    pub pci: Option<PciIds>,
+    /// The firmware version the values were computed for: the map's.
+    pub firmware_version: String,
+    /// The VBIOS version the driver reported.
+    pub vbios_version: Option<String>,
+    /// The driver version.
+    pub driver_version: Option<String>,
+}
+
+/// How a journal was closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Closing {
+    /// The write failed or did not read back; what was written was deleted
+    /// again.
+    NotWritten,
+    /// This app deleted its values in the run of Windows it wrote them in:
+    /// the driver never loaded them.
+    Removed,
+    /// The values were gone from the key, or somebody else had changed
+    /// them. This app never writes them again by itself.
+    RemovedExternally,
+}
+
+/// What has become of what a journal says was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum JournalStatus {
+    /// The values are meant to be in the key. Set before they are written.
+    Written,
+    /// This app deleted its values in a later run of Windows than the one
+    /// it wrote them in: the driver may still hold them until it next
+    /// loads.
+    RemovalPending {
+        /// When they were deleted, in seconds since the Unix epoch.
+        removed_at_unix_s: u64,
+        /// The run of Windows they were deleted in, when it could be told.
+        removed_in_session: Option<u64>,
+        /// The account of the client that asked.
+        removed_by: String,
+    },
+    /// Nothing of it is in the key any more, as far as this app is
+    /// concerned.
+    Closed {
+        /// When it was closed, in seconds since the Unix epoch.
+        closed_at_unix_s: u64,
+        /// How.
+        how: Closing,
+        /// What happened, in a sentence.
+        detail: String,
+    },
+}
+
+/// What this app wrote, or is about to write, to one GPU's driver key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverrideJournal {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// Who the GPU was.
+    pub identity: JournalIdentity,
+    /// True when what was written is the proof.
+    pub proof: bool,
+    /// The request, as the client made it.
+    pub request: OverrideRequest,
+    /// The exact names and bytes written, each with the field it replaces.
+    pub written: Vec<PlannedValue>,
+    /// Every override value the key held before, exactly as stored.
+    pub key_before: Vec<OverrideValue>,
+    /// The factory value of every field touched, from the map.
+    pub factory: Vec<TouchedField>,
+    /// Every power policy as the driver reported it just before the write:
+    /// its minimum, default and maximum among the rest.
+    pub policies: Vec<PowerPolicyEntry>,
+    /// The platform controller's values then, when the machine has one.
+    pub platform: Option<PlatformPowerReading>,
+    /// The run of Windows the values were written in, when it could be
+    /// told.
+    pub boot_session: Option<u64>,
+    /// When they were written, in seconds since the Unix epoch.
+    pub written_at_unix_s: u64,
+    /// The account of the client that asked.
+    pub who: String,
+    /// What has become of it.
+    #[serde(flatten)]
+    pub status: JournalStatus,
+}
+
+impl OverrideJournal {
+    /// True while the journal says the values are meant to be in the key.
+    pub fn is_written(&self) -> bool {
+        self.status == JournalStatus::Written
+    }
+
+    /// Whether `name` with the bytes `data_hex` is, byte for byte, a value
+    /// this journal says was written. Pure.
+    pub fn wrote(&self, name: &str, data_hex: &str) -> bool {
+        self.written.iter().any(|value| value.name == name && same_bytes(&value.data_hex, data_hex))
+    }
+}
+
+/// Whether two values' bytes, as hexadecimal text, are the same bytes.
+pub(crate) fn same_bytes(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// The contents of an override journal file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverrideFile {
+    /// The file version, [`TUNING_FILE_VERSION`].
+    pub version: u32,
+    /// The journal; `None` in a file that holds none.
+    pub journal: Option<OverrideJournal>,
+}
+
+impl Default for OverrideFile {
+    fn default() -> Self {
+        Self { version: TUNING_FILE_VERSION, journal: None }
+    }
+}
+
+impl Versioned for OverrideFile {
+    fn version(&self) -> u32 {
+        self.version
+    }
+}
+
+/// Reads the override journal of `gpu` from `dir`; `None` when the folder
+/// or the file is not there, or the file holds none. A journal that names
+/// another GPU is not used. Read-only.
+pub fn load(
+    dir: &Path,
+    trust: &Trust,
+    gpu: &GpuId,
+) -> Result<Option<OverrideJournal>, TuningStoreError> {
+    let name = journal_file_name(gpu);
+    let file: OverrideFile = tuning_store::load(dir, &name, trust)?;
+    match file.journal {
+        Some(journal) if &journal.gpu != gpu => Err(TuningStoreError::Unusable {
+            path: trusted::file_in(dir, &name),
+            reason: format!("it is the journal of the GPU `{}`", journal.gpu),
+        }),
+        journal => Ok(journal),
+    }
+}
+
+/// Writes `journal` to its GPU's file in `dir` and flushes it, in place of
+/// what the file held. The folder is created protected when it is missing
+/// and must pass the trust check either way; never the old app's folders.
+pub fn save(dir: &Path, trust: &Trust, journal: &OverrideJournal) -> Result<(), TuningStoreError> {
+    tuning_store::ensure_dir(dir, trust)?;
+    let file = OverrideFile { version: TUNING_FILE_VERSION, journal: Some(journal.clone()) };
+    tuning_store::save(dir, &journal_file_name(&journal.gpu), trust, &file)
+}
+
+#[cfg(test)]
+#[path = "journal_tests.rs"]
+pub(crate) mod tests;

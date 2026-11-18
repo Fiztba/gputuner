@@ -24,7 +24,7 @@ use std::sync::{Mutex, PoisonError};
 use gt_core::baseline::{BaselineValue, BaselineValueId, ModificationKind, Provenance};
 use gt_core::{
     Baseline, BaselineKey, ExternalModification, GpuBackend, GpuError, GpuIdentity, GpuLimits,
-    ItemError,
+    ItemError, Partial,
 };
 use gt_platform::dirs::DirsError;
 use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
@@ -160,8 +160,28 @@ pub fn build_baseline(
     journal_note: Option<&ExternalModification>,
     now_unix_s: u64,
 ) -> Built {
+    let unchanged = |found: Partial<Vec<ExternalModification>>| found;
+    build_baseline_with(backend, identity, fallback_reason, journal_note, now_unix_s, &unchanged)
+}
+
+/// What the engine makes of the modifications a backend found before a
+/// baseline is built from them: it takes out the app's own override values
+/// (see `crate::ceiling::state`).
+pub type ModificationFilter<'a> =
+    dyn Fn(Partial<Vec<ExternalModification>>) -> Partial<Vec<ExternalModification>> + 'a;
+
+/// As [`build_baseline`], with what the backend found passed through
+/// `filter` first.
+pub fn build_baseline_with(
+    backend: &dyn GpuBackend,
+    identity: &GpuIdentity,
+    fallback_reason: Option<&GpuError>,
+    journal_note: Option<&ExternalModification>,
+    now_unix_s: u64,
+    filter: &ModificationFilter<'_>,
+) -> Built {
     let limits = backend.read_limits(&identity.id);
-    let found = backend.detect_modifications(&identity.id);
+    let found = filter(backend.detect_modifications(&identity.id));
     let modification_found = !found.value.is_empty();
     let mut modifications = found.value;
     if !found.errors.is_empty() {

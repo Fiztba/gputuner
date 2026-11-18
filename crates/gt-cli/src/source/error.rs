@@ -210,28 +210,88 @@ pub enum CliError {
          a plan can be made without the service: gputuner --direct override plan"
     )]
     PlanServiceTooOld { method: String },
-    /// `override image` from a terminal that is not elevated, or refused by
-    /// the service with `access_denied` (`said` is then its sentence).
-    /// Exit code 3.
+    /// A command that needs the `override` level (`command` says which:
+    /// `override image`, `override apply`, `override remove`) from a
+    /// terminal that is not elevated, or refused by the service with
+    /// `access_denied` (`said` is then its sentence). Exit code 3.
+    #[error("{}", needs_elevation(command, said.as_deref()))]
+    OverrideNeedsElevation { command: &'static str, said: Option<String> },
+    /// A command that needs the `override` level (`command` says which)
+    /// with no service running: only the service keeps a firmware image and
+    /// writes or removes an override, and the command never falls back by
+    /// itself.
+    #[error("{}", needs_service(command))]
+    OverrideNeedsService { command: &'static str },
+    /// The service answered `unknown_method` to `apply_override` or
+    /// `remove_override`: it was built before they existed.
     #[error(
-        "'gputuner override image' needs an elevated administrator terminal: the service takes a \
-         firmware image only from an administrator whose terminal runs elevated. Run it from an \
-         administrator terminal. 'gputuner --direct override image <file>' shows what the image \
-         gives without storing it, and needs no rights{}",
-        said.as_ref().map_or_else(String::new, |said| format!(" (the service said: {said})"))
+        "the GPUTuner service that answered is an older version than this program: it does not \
+         know '{method}' and cannot write or remove a power-ceiling override. Nothing was \
+         changed. To replace it with this version, run 'gputuner service install' again from an \
+         administrator terminal"
     )]
-    OverrideNeedsElevation { said: Option<String> },
-    /// `override image` with no service running: only the service keeps a
-    /// firmware image, and the command never falls back by itself.
+    OverrideWriteServiceTooOld { method: String },
+    /// Any other failure of `apply_override` or `remove_override`
+    /// (`command` says which). What the key holds afterwards is for
+    /// `gputuner override` to say.
     #[error(
-        "'gputuner override image' needs the installed GPUTuner service: only the service keeps a \
-         firmware image. To install the service, run 'gputuner service install' from an \
-         administrator terminal. Without the service, 'gputuner --direct override image <file>' \
-         shows what the image gives without storing it"
+        "the service could not complete 'gputuner {command}': {message} ({code}). 'gputuner \
+         override' shows what is in the GPU's driver key now"
     )]
-    OverrideNeedsService,
+    OverrideChangeFailed { command: &'static str, code: String, message: String },
     /// A firmware image file that was refused before anything was sent, or
     /// an image the in-process engine did not take. The field says why.
     #[error("{0}")]
     Image(String),
+}
+
+/// The command that takes a firmware image, as typed after `gputuner`.
+const IMAGE: &str = "override image";
+
+/// What the service does for `command` only at the `override` level, in a
+/// sentence's words.
+fn override_work(command: &str) -> &'static str {
+    match command {
+        IMAGE => "takes a firmware image",
+        "override apply" => "writes a power-ceiling override",
+        "override remove" => "removes a power-ceiling override",
+        _ => "does this",
+    }
+}
+
+/// The message of [`CliError::OverrideNeedsElevation`]. Only `override
+/// image` has a form that needs no rights: `--direct`, which stores nothing.
+fn needs_elevation(command: &str, said: Option<&str>) -> String {
+    let direct = if command == IMAGE {
+        ". 'gputuner --direct override image <file>' shows what the image gives without storing \
+         it, and needs no rights"
+    } else {
+        ". Nothing was sent to the service and nothing was changed"
+    };
+    let said = said.map_or_else(String::new, |said| format!(" (the service said: {said})"));
+    format!(
+        "'gputuner {command}' needs an elevated administrator terminal: the service {} only for an \
+         administrator whose terminal runs elevated. Run it from an administrator terminal{direct}\
+         {said}",
+        override_work(command)
+    )
+}
+
+/// The message of [`CliError::OverrideNeedsService`].
+fn needs_service(command: &str) -> String {
+    let what = if command == IMAGE {
+        "only the service keeps a firmware image"
+    } else {
+        "only the service writes and removes a power-ceiling override, and it has no --direct form"
+    };
+    let direct = if command == IMAGE {
+        ". Without the service, 'gputuner --direct override image <file>' shows what the image \
+         gives without storing it"
+    } else {
+        ""
+    };
+    format!(
+        "'gputuner {command}' needs the installed GPUTuner service: {what}. To install the \
+         service, run 'gputuner service install' from an administrator terminal{direct}"
+    )
 }

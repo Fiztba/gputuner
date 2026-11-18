@@ -199,6 +199,34 @@ pub trait GpuBackend: Send + Sync {
         Err(GpuError::not_supported("the power-ceiling override"))
     }
 
+    /// Writes override values to the GPU's driver key, each under its name
+    /// with exactly its bytes. **Writes the registry.** Only the engine's
+    /// override apply calls this, after it has written its journal. Nothing
+    /// is read back here: that is the caller's job. A value whose name or
+    /// bytes are not of the form the mechanism knows is refused, and then
+    /// nothing at all is written. The default is a backend without such a
+    /// mechanism.
+    fn write_override_values(
+        &self,
+        gpu: &GpuId,
+        values: &[OverrideValue],
+    ) -> Result<(), GpuError> {
+        let _ = (gpu, values);
+        Err(GpuError::not_supported("the power-ceiling override"))
+    }
+
+    /// Deletes the override values with these names from the GPU's driver
+    /// key. **Writes the registry.** Only the engine's override apply (to
+    /// undo a write that did not read back) and its removal call this, and
+    /// only for names the override journal says this app wrote. A name that
+    /// is not there is not an error. A name that is not an override value's
+    /// is refused, and then nothing at all is deleted. The default is a
+    /// backend without such a mechanism.
+    fn delete_override_values(&self, gpu: &GpuId, names: &[String]) -> Result<(), GpuError> {
+        let _ = (gpu, names);
+        Err(GpuError::not_supported("the power-ceiling override"))
+    }
+
     /// Builds the map of a firmware image: where each power policy's
     /// minimum, default and maximum are in it, and the factory values it
     /// holds there. The image is compared with a fresh read of the driver's

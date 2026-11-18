@@ -189,7 +189,7 @@ fn what_the_service_refuses_is_said() {
     };
     // Not an elevated administrator, as the service sees it: exit code 3.
     let error = refused("access_denied", "this needs an elevated administrator");
-    assert!(matches!(error, CliError::OverrideNeedsElevation { said: Some(_) }), "{error:?}");
+    assert!(matches!(error, CliError::OverrideNeedsElevation { said: Some(_), .. }), "{error:?}");
     assert_eq!(failure_code(&error), 3);
     let text = error.to_string();
     assert!(text.contains("Run it from an administrator terminal"), "{text}");

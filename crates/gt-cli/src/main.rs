@@ -4,8 +4,10 @@
 //! service carries out: `adapter set` and `adapter clear` ask it to change
 //! its own settings file, `tune set` and `tune revert` ask it to change a
 //! GPU's settings, and every `profile` command but the list asks it to
-//! change the stored profiles or to apply or keep one, and `override image`
-//! hands it a firmware image file to keep. The in-process engine never
+//! change the stored profiles or to apply or keep one, `override image`
+//! hands it a firmware image file to keep, and `override apply --yes` and
+//! `override remove` ask it to write or delete this app's power-ceiling
+//! override values in a GPU's driver key. The in-process engine never
 //! changes anything: given a firmware image it holds it in memory only.
 //!
 //! `gputuner service ...` installs and manages the Windows service. Those
@@ -100,6 +102,18 @@ Commands:
                      once for each. A plan shows the values that would be written, every
                      warning, what stands in the way and whether it could be applied now.
                      It only reads and writes nothing (with several GPUs, --gpu <id>)
+  override apply --proof [--yes]
+  override apply [--power <watts>] [--core-amps <amperes>] [--input-amps <amperes>]
+                 [--acknowledge <warning>]... [--yes]
+                     write the override that 'override plan' with the same options plans
+                     (needs the service and an elevated administrator terminal; with several
+                     GPUs, --gpu <id>). Without --yes it writes nothing: it shows the plan and
+                     what to do if the machine does not come back. With --yes it writes the
+                     values to the GPU's driver key; nothing changes for the GPU until
+                     Windows is restarted. It has no --direct form
+  override remove    delete this app's override values from the GPU's driver key; a value
+                     somebody else has changed is left alone (needs the service and an
+                     elevated administrator terminal; with several GPUs, --gpu <id>)
 
 The Windows service (install, uninstall, start and stop need an administrator terminal):
   service status     the registration, the state, who serves the pipe, and whether the
@@ -162,8 +176,8 @@ impl Command {
     /// command that only reads, which the in-process engine can answer too.
     fn without_service(&self) -> Option<CliError> {
         match self {
-            Self::Override(command) if command.needs_override() => {
-                Some(CliError::OverrideNeedsService)
+            Self::Override(command) => {
+                command.override_command().map(|command| CliError::OverrideNeedsService { command })
             }
             Self::Tune(tune) if tune.action.changes_hardware() => {
                 Some(CliError::TuningNeedsService(tune.action.command()))
@@ -180,15 +194,26 @@ impl Command {
 
     /// Whether the in-process engine of `--direct` answers a command that
     /// otherwise needs the service: `override image`, which then builds the
-    /// map from the image and stores nothing.
+    /// map from the image and stores nothing. Never `override apply` or
+    /// `override remove`.
     fn direct_answers(&self) -> bool {
-        matches!(self, Self::Override(command) if command.needs_override())
+        matches!(self, Self::Override(command)
+            if command.needs_override() && command.service_only().is_none())
     }
 
     /// Whether the command needs the `override` level of the service: an
-    /// elevated administrator.
+    /// elevated administrator. The program itself asks [`Self::override_command`].
+    #[cfg(test)]
     fn needs_override(&self) -> bool {
-        matches!(self, Self::Override(command) if command.needs_override())
+        self.override_command().is_some()
+    }
+
+    /// The command as the user types it, when it needs the `override` level.
+    fn override_command(&self) -> Option<&'static str> {
+        match self {
+            Self::Override(command) => command.override_command(),
+            _ => None,
+        }
     }
 }
 
@@ -297,13 +322,15 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             word => words.push(word),
         }
     }
+    // The options of `override plan` and `override apply` belong to them
+    // alone; `override` itself says so for its other actions.
+    if words.first().is_some_and(|first| *first != "override") {
+        if let Some(misplaced) = plan.misplaced(None) {
+            return Err(usage(misplaced));
+        }
+    }
     let command = match words.as_slice() {
         [] => return Err(usage("no command given")),
-        // `override` itself says so for its other actions.
-        [first, ..] if *first != "override" && plan.first_given().is_some() => {
-            let option = plan.first_given().unwrap_or_default();
-            return Err(usage(format!("{option} applies only to 'override plan'")));
-        }
         ["profile", rest @ ..] => Command::Profile(profile::parse(rest, gpu, &values)?),
         _ if values.first_given().is_some() => {
             let option = values.first_given().unwrap_or_default();
@@ -351,6 +378,14 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         }
         [other, ..] => return Err(usage(format!("unknown command '{other}'"))),
     };
+    if let (true, Command::Override(chosen)) = (direct, &command) {
+        if let Some(name) = chosen.service_only() {
+            return Err(usage(format!(
+                "--direct does not apply to '{name}': only the installed service writes or \
+                 removes a power-ceiling override"
+            )));
+        }
+    }
     Ok(Invocation::Client(Args { command, json, direct }))
 }
 
@@ -366,11 +401,11 @@ fn check_rights(
     command: &Command,
     elevated: impl FnOnce() -> Option<bool>,
 ) -> Result<(), CliError> {
-    if direct || !command.needs_override() {
+    let Some(name) = command.override_command().filter(|_| !direct) else {
         return Ok(());
-    }
+    };
     match elevated() {
-        Some(false) => Err(CliError::OverrideNeedsElevation { said: None }),
+        Some(false) => Err(CliError::OverrideNeedsElevation { command: name, said: None }),
         Some(true) | None => Ok(()),
     }
 }
@@ -379,12 +414,13 @@ fn check_rights(
 /// commands fall back to the in-process engine, which only reads. A command
 /// that only the service can carry out (`adapter set`, `adapter clear`,
 /// `tune set`, `tune revert`, the `profile` commands but the list,
-/// `override image`) never falls back: without the service it is refused
-/// before any hardware is read in-process. The pipe is opened at the
-/// identification level, and at the impersonation level only for such a
-/// command, which needs `configure`, `tune` or `override`. `override image`
-/// is also refused before connecting from a terminal that is not elevated;
-/// with `--direct` the in-process engine takes it and stores nothing.
+/// `override image`, `override apply`, `override remove`) never falls back:
+/// without the service it is refused before any hardware is read
+/// in-process. The pipe is opened at the identification level, and at the
+/// impersonation level only for such a command, which needs `configure`,
+/// `tune` or `override`. A command that needs `override` is also refused
+/// before connecting from a terminal that is not elevated; with `--direct`
+/// the in-process engine takes `override image` and stores nothing.
 fn open(direct: bool, command: &Command) -> Opened {
     open_checked(
         direct,

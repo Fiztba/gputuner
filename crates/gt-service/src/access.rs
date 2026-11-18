@@ -21,9 +21,10 @@
 //! deny-only, and the token elevated. A restricted token that merely lists
 //! the group is not `override`. SYSTEM holds `override` because its token
 //! carries the group enabled and counts as elevated: the decision looks at
-//! the group and the elevation alone, not at the account. The first method
-//! that needs `override` is `put_firmware_image`; a client without it is
-//! told that it takes an elevated administrator.
+//! the group and the elevation alone, not at the account. The methods that
+//! need `override` are `put_firmware_image`, `apply_override` and
+//! `remove_override`; a client without it is told that it takes an
+//! elevated administrator.
 //!
 //! A token the client only offered for identification (or anonymously) says
 //! who the client claims to act for but gives the server no right to act as

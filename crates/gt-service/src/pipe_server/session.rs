@@ -260,6 +260,8 @@ impl Session {
                 Method::DeleteProfile,
                 Method::Keep,
                 Method::PutFirmwareImage,
+                Method::ApplyOverride,
+                Method::RemoveOverride,
             ];
             if changes.contains(&method) {
                 tuning::note_refused(self.who(), method, &request.params, &refusal);

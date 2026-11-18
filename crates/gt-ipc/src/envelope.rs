@@ -78,6 +78,20 @@ pub enum ErrorCode {
     /// The values, or the profile, were made for a different GPU model and
     /// were not applied to this one.
     GpuMismatch,
+    /// An override cannot be written: there is no map of a firmware image
+    /// for the GPU. Nothing was written.
+    NoMap,
+    /// An override cannot be written: the GPU's driver key holds override
+    /// values this app did not write. Nothing was written.
+    ForeignValues,
+    /// A ceiling cannot be written: no proof has passed on this GPU model,
+    /// firmware version and driver. Nothing was written.
+    ProofNeeded,
+    /// What was asked for cannot be done before Windows has been restarted.
+    RestartNeeded,
+    /// The request passes a soft limit that it does not acknowledge. The
+    /// message is the warning. Nothing was written.
+    UnacknowledgedWarning,
     /// Anything else; the message says more.
     Internal,
 }

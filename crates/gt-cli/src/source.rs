@@ -280,6 +280,13 @@ impl Source for Direct {
             Method::PlanOverride => self.plan(&gpu_param()?, &params["request"])?,
             // This engine takes an image whole, through `put_firmware_image`
             // below, and never in pieces.
+            // Only the service writes or removes an override.
+            Method::ApplyOverride => {
+                return Err(CliError::OverrideNeedsService { command: "override apply" })
+            }
+            Method::RemoveOverride => {
+                return Err(CliError::OverrideNeedsService { command: "override remove" })
+            }
             Method::PutFirmwareImage => {
                 return Err(CliError::Data(
                     "direct mode takes a firmware image whole, not in pieces".into(),

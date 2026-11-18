@@ -91,6 +91,7 @@
             "offset": 566260,
             "value": 175000
           },
+          "own": false,
           "touches": {
             "policy": 2,
             "role": "total_board_power",
@@ -107,10 +108,12 @@
             "offset": 566337,
             "value": 175000
           },
+          "own": false,
           "touches": null
         }
       ],
-      "key_error": null
+      "key_error": null,
+      "own": null
     }
   }
 }

@@ -3,11 +3,19 @@
 //! (`docs/ARCHITECTURE.md`, "The power-ceiling override": "The mechanism"
 //! and "The map").
 //!
-//! Everything here only reads: the bytes of an image the caller hands in,
-//! the GPU's identity, the driver's power policies, and the values in the
-//! GPU's driver key, which is opened for query alone. Nothing here creates,
-//! changes or deletes a registry value, and nothing sets anything in the
-//! driver.
+//! The map and the encoding only read: the bytes of an image the caller
+//! hands in, the GPU's identity, the driver's power policies, and the
+//! values in the GPU's driver key, which is opened for query alone.
+//! Nothing here sets anything in the driver.
+//!
+//! The registry is written in two places, both here and both reached only
+//! through the backend trait: `NvidiaBackend::write_key_values` creates
+//! or replaces override values and `NvidiaBackend::delete_key_values`
+//! deletes them, in this GPU's own driver key and nowhere else, through
+//! `gt_platform::adapter_registry`. Each first decides, with the pure
+//! [`override_writes`] or [`override_deletions`] (the `write` submodule),
+//! everything it will do; a refusal there means nothing is written. No test
+//! calls either with anything that could reach the registry.
 //!
 //! A map is never kept. Each call walks the image again and reads the
 //! identity, the policies and the key fresh.
@@ -19,7 +27,9 @@ use gt_core::backend::Partial;
 use gt_core::ceiling::{MapError, OverrideValue, PowerMap};
 use gt_core::error::GpuError;
 use gt_core::power_policy::PowerPolicyEntry;
-use gt_platform::adapter_registry::binary_values_with_prefix;
+use gt_platform::adapter_registry::{
+    binary_values_with_prefix, delete_override_value, set_override_value,
+};
 
 use super::policies::{MONITOR_INFO_ITEM, POLICY_INFO_ITEM};
 use super::power::read_policies;
@@ -29,6 +39,10 @@ use crate::firmware_map::{
     decode_value, decode_values, encode_record, reconcile, value_name, DriverPolicy,
     OVERRIDE_NAMES,
 };
+
+mod write;
+
+pub use write::{override_deletions, override_writes};
 
 /// What a map is built against, each read from the machine for one map.
 #[derive(Debug, Clone)]
@@ -156,17 +170,17 @@ pub fn override_values(
     for (position, &(offset, value)) in changes.iter().enumerate() {
         if map.field_at(offset).is_none() {
             return Err(GpuError::other(format!(
-                "the offset {offset:#x} is not the minimum, the default or the maximum of a power                  policy in the map of the firmware image, so no override value is made for it"
+                "the offset {offset:#x} is not the minimum, the default or the maximum of a power policy in the map of the firmware image, so no override value is made for it"
             )));
         }
         if changes[..position].iter().any(|(earlier, _)| *earlier == offset) {
             return Err(GpuError::other(format!(
-                "the offset {offset:#x} is given twice; a field of the firmware image takes one                  override value"
+                "the offset {offset:#x} is given twice; a field of the firmware image takes one override value"
             )));
         }
         if value == 0 {
             return Err(GpuError::other(format!(
-                "a value of 0 at offset {offset:#x} would make a power policy's limit nothing, so                  it is not encoded"
+                "a value of 0 at offset {offset:#x} would make a power policy's limit nothing, so it is not encoded"
             )));
         }
         let refused = |error: crate::firmware_map::EncodeError| GpuError::other(error.to_string());
@@ -189,6 +203,53 @@ impl NvidiaBackend {
             Ok(found) => Ok(decode_values(found.into_iter().map(|value| (value.name, value.data)))),
             Err(error) => Err(GpuError::other(error.to_string())),
         }
+    }
+
+    /// Writes `values` to this GPU's driver key. **Writes the registry.**
+    /// Every value is checked first ([`override_writes`]); only when all
+    /// pass is the first one written, then each in order. A failure stops
+    /// there and says which value it was about. No read-back here. Reached
+    /// only through the trait's `write_override_values`.
+    pub(super) fn write_key_values(&self, values: &[OverrideValue]) -> Result<(), GpuError> {
+        let writes = override_writes(values)?;
+        let Some(adapter) = self.adapter.as_ref() else {
+            return Err(GpuError::other(
+                "the display adapter was not found, so no override value was written",
+            ));
+        };
+        for (name, data) in &writes {
+            set_override_value(&adapter.instance_id, name, data).map_err(|error| {
+                GpuError::other(format!(
+                    "the override value {name} could not be written to the GPU's driver key \
+                     ({error}); the values before it in the list were written"
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the values named in `names` from this GPU's driver key.
+    /// **Writes the registry.** Every name is checked first
+    /// ([`override_deletions`]); only when all pass is the first one
+    /// deleted, then each in order. A value that is not there is not an
+    /// error. A failure stops there and says which value it was about.
+    /// Reached only through the trait's `delete_override_values`.
+    pub(super) fn delete_key_values(&self, names: &[String]) -> Result<(), GpuError> {
+        let deletions = override_deletions(names)?;
+        let Some(adapter) = self.adapter.as_ref() else {
+            return Err(GpuError::other(
+                "the display adapter was not found, so no override value was deleted",
+            ));
+        };
+        for name in &deletions {
+            delete_override_value(&adapter.instance_id, name).map_err(|error| {
+                GpuError::other(format!(
+                    "the override value {name} could not be deleted from the GPU's driver key \
+                     ({error}); the values before it in the list were deleted"
+                ))
+            })?;
+        }
+        Ok(())
     }
 
     /// Reads what a map is built against, fresh: the identity, the power
@@ -219,3 +280,5 @@ impl NvidiaBackend {
 mod tests;
 #[cfg(test)]
 mod tests_encode;
+#[cfg(test)]
+mod tests_write;

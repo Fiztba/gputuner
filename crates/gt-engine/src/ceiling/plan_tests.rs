@@ -25,6 +25,7 @@ fn state_with(map: Option<PowerMap>) -> OverrideState {
         no_map_reason,
         key_values: Vec::new(),
         key_error: None,
+        own: None,
     }
 }
 
@@ -137,6 +138,21 @@ fn one_two_and_three_ceilings_touch_their_maximums_in_the_order_of_the_request()
 
 fn foreign_value(name: &str, offset: u32) -> KeyValue {
     KeyValue::explain(fake_key_value(name, offset, 1), None)
+}
+
+#[test]
+fn the_apps_own_values_are_not_foreign_to_a_plan() {
+    let mut own = foreign_value("romOverride00", 0x100A);
+    own.own = true;
+    let mut state = state();
+    state.key_values = vec![own.clone()];
+    let found = run(&state, &OverrideRequest::proof(), OPEN).unwrap();
+    assert!(found.blockers.is_empty(), "only the app's own value is in the key: {found:?}");
+    // Beside somebody else's, only theirs is counted.
+    state.key_values.push(foreign_value("romOverride01", 0x7004));
+    let found = run(&state, &OverrideRequest::proof(), OPEN).unwrap();
+    let one = "the GPU's driver key holds 1 override value that GPUTuner did not write; it has to be removed, and the driver loaded again, before GPUTuner writes any";
+    assert_eq!(texts(&found, PlanBlockerId::ForeignValues), [one]);
 }
 
 #[test]

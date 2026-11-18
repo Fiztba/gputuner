@@ -3,12 +3,17 @@
 //! [`NvidiaBackend`] implements [`gt_core::GpuBackend`]. It makes get and
 //! query calls, reads the driver's power policies and the platform power
 //! controller's values, and reads the power-ceiling override values in the
-//! GPU's driver key without touching them. It has three writes, all reached
-//! only through [`gt_core::GpuBackend::write_control`]: the GPU temperature
-//! limit ([`nvapi::tuning`]), the power limit as the `total_board_power`
-//! policy's own limit ([`nvapi::power::write`]), and the platform power
-//! budget as the envelope of the platform power controller's packet
-//! ([`nvapi::platform`]).
+//! GPU's driver key. It has three writes to the driver and the hardware,
+//! all reached only through [`gt_core::GpuBackend::write_control`]: the GPU
+//! temperature limit ([`nvapi::tuning`]), the power limit as the
+//! `total_board_power` policy's own limit ([`nvapi::power::write`]), and the
+//! platform power budget as the envelope of the platform power controller's
+//! packet ([`nvapi::platform`]). It has two writes to the registry, reached
+//! only through [`gt_core::GpuBackend::write_override_values`] and
+//! [`gt_core::GpuBackend::delete_override_values`]: the override values
+//! `romOverride00` to `romOverride09` in its own GPU's driver key, created
+//! and deleted through `gt_platform::adapter_registry` (see
+//! [`backend::ceiling`]).
 //!
 //! [`firmware`] walks a firmware image file the caller hands in, and
 //! [`firmware_map`] reconciles it with what the driver reports and with the

@@ -1,0 +1,7 @@
+{
+  "id": 44,
+  "method": "remove_override",
+  "params": {
+    "gpu": "pci-10de-2860-0100"
+  }
+}

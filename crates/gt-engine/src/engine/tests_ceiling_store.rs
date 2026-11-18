@@ -225,8 +225,10 @@ fn an_untrusted_folder_is_neither_read_nor_written() {
     fs::write(&record_path, &record).unwrap();
 
     // Not read: there is no image, the reason says why, and the planted
-    // bytes never reach the backend.
-    let state = state_of(&engine);
+    // bytes never reach the backend. Nor is an override journal: what
+    // GPUTuner has written is then not known.
+    let state = engine.override_state(&id()).unwrap();
+    assert_eq!(state.status, gt_core::OverrideStatus::Unknown);
     assert_eq!(state.image, None);
     let why = state.no_map_reason.expect("a reason");
     assert!(why.contains("is not trusted and is not used"), "{why}");
@@ -247,7 +249,7 @@ fn an_untrusted_folder_is_neither_read_nor_written() {
     assert!(text.starts_with("the firmware image was not kept: "), "{text}");
     assert!(text.contains("is not trusted and is not used"), "{text}");
     // And it is not held in memory instead.
-    let state = state_of(&engine);
+    let state = engine.override_state(&id()).unwrap();
     assert_eq!(state.image, None);
     assert!(state.no_map_reason.is_some_and(|why| why.contains("is not trusted")));
     // Nothing was read into use, replaced, added or removed.
@@ -257,7 +259,7 @@ fn an_untrusted_folder_is_neither_read_nor_written() {
     drop(engine);
     // An engine that only reads does not open it either.
     let direct = reader(store(), &ceiling);
-    assert_eq!(state_of(&direct).image, None);
+    assert_eq!(direct.override_state(&id()).unwrap().image, None);
     assert_eq!(ceiling.handed(), [real], "only what was given, once, to decide about it");
     drop(direct);
     fs::remove_dir_all(&dir).unwrap();
@@ -323,7 +325,10 @@ fn a_folder_that_cannot_be_written_is_the_services_failure_not_the_requests() {
     assert!(matches!(refused, CeilingError::NotKept(_)), "{refused}");
     assert_eq!(refused.fault(), CeilingFault::Service);
     assert_eq!(fs::read(&blocked).unwrap(), b"x");
-    assert_eq!(state_of(&engine).image, None);
+    // A file where the folder should be holds no override journal that
+    // can be read: what GPUTuner has written is not known.
+    let state = engine.override_state(&id()).unwrap();
+    assert_eq!((state.image, state.status), (None, gt_core::OverrideStatus::Unknown));
     drop(engine);
 
     // The old app's folder is never written.

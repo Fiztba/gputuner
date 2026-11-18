@@ -1,7 +1,10 @@
 //! The power-ceiling override, as far as this build goes: keeping a firmware
-//! image, and saying what state the override is in. Read-only towards
-//! hardware, the driver and the registry: the one thing written is the
-//! app's own copy of an image a user gave it.
+//! image, saying what state the override is in, and writing and removing
+//! the override within one run of Windows. Only the engine's override apply
+//! and removal write the registry, through the GPU's backend, and only
+//! after the override journal ([`journal`]) has been written and flushed.
+//! The other files written are the app's own copy of an image a user gave
+//! it and that journal.
 //!
 //! The rules, from "The map" in `docs/ARCHITECTURE.md`:
 //!
@@ -21,8 +24,10 @@
 //!
 //! The engine's calls are in `engine/ceiling.rs`
 //! ([`crate::Engine::override_state`], [`crate::Engine::put_firmware_image`],
-//! [`crate::Engine::plan_override`]). The plan of an override, which reads
-//! only, is worked out in [`plan`].
+//! [`crate::Engine::plan_override`]) and `engine/override_write.rs`
+//! ([`crate::Engine::apply_override`], [`crate::Engine::remove_override`]).
+//! The plan of an override, which reads only, is worked out in [`plan`];
+//! what the journal and the key come to together in `state`.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -34,13 +39,22 @@ use gt_platform::secure_dir::Trust;
 use crate::tuning::{unix_now, TuningStoreError};
 
 pub mod files;
+pub mod journal;
+mod override_error;
 pub mod plan;
+pub(crate) mod state;
 
 pub use files::{
     image_file_name, record_file_name, ImageRecord, IMAGE_FILE_PREFIX, IMAGE_RECORD_VERSION,
     MAX_IMAGE_RECORD_BYTES,
 };
+pub use journal::{
+    journal_file_name, Closing, JournalIdentity, JournalStatus, OverrideFile, OverrideJournal,
+    OVERRIDE_FILE_PREFIX,
+};
+pub use override_error::OverrideError;
 pub use plan::{Gates, PlanError};
+pub use state::OWN_MAY_BE_IN_EFFECT;
 
 /// Why there is no map when no firmware image is held for a GPU.
 pub const NO_IMAGE: &str = "no firmware image has been given for this GPU yet";

@@ -52,7 +52,14 @@ impl Engine {
         if let Some(baseline) = self.baseline(id) {
             out.apply_baseline(&baseline);
         }
-        let found = gpu.backend.detect_modifications(id);
+        // The app's own override values are not somebody else's.
+        let journal = self.override_journal(id).ok().flatten();
+        let backend: &dyn gt_core::GpuBackend = gpu.backend.as_ref();
+        let found = crate::ceiling::state::without_own(
+            backend.detect_modifications(id),
+            journal.as_ref(),
+            || backend.read_override_values(id),
+        );
         out.errors.extend(found.errors);
         for modification in found.value {
             out.add_modification(modification);

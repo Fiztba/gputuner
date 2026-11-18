@@ -71,6 +71,10 @@ public sealed class SchemaRoundTripTests
         ["put_firmware_image.response.json"] = typeof(Response<PutFirmwareImageResult>),
         ["plan_override.request.json"] = typeof(Request<PlanOverrideParams>),
         ["plan_override.response.json"] = typeof(Response<PlanOverrideResult>),
+        ["apply_override.request.json"] = typeof(Request<ApplyOverrideParams>),
+        ["apply_override.response.json"] = typeof(Response<ApplyOverrideResult>),
+        ["remove_override.request.json"] = typeof(Request<RemoveOverrideParams>),
+        ["remove_override.response.json"] = typeof(Response<RemoveOverrideResult>),
     };
 
     internal static string SchemaDirectory()

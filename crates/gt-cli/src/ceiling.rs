@@ -11,13 +11,22 @@
 //!   in-process engine builds the map from it and nothing is stored.
 //! - `override plan ... [--gpu <id>]` asks what a request would write and
 //!   what stands in the way (`plan_override`; see [`plan`]). It only reads.
+//! - `override apply ... [--yes] [--gpu <id>]` takes the same request.
+//!   Without `--yes` it only plans, and says what to do if the machine
+//!   does not come back; with `--yes` it asks the service to write it
+//!   (`apply_override`; see [`apply`]). Needs the `override` level.
+//! - `override remove [--gpu <id>]` asks the service to delete this app's
+//!   values (`remove_override`; see [`remove`]). Needs the `override` level.
 //!
 //! `--json` prints `{"gpus": [ ... ]}`, one `get_override` state per GPU,
-//! for `override` and `override image`; for `override plan`, the plan.
+//! for `override` and `override image`; for `override plan`, and for
+//! `override apply` without `--yes`, the plan; for `override apply --yes`
+//! and `override remove`, the service's result as it came.
 //!
-//! Nothing here writes to hardware, the driver or the registry, and nothing
-//! here knows a firmware format: what an image gives is the backend's
-//! answer, printed as it came.
+//! This program writes nothing to hardware, the driver or the registry
+//! itself: only the service writes, when `override apply --yes` or
+//! `override remove` asks it to. Nothing here knows a firmware format: what
+//! an image gives is the backend's answer, printed as it came.
 
 use std::path::PathBuf;
 
@@ -30,8 +39,10 @@ use crate::source::{CliError, Source};
 use crate::tune::{chosen, gpus_of, the_one, Gpu};
 use crate::usage;
 
+pub(crate) mod apply;
 pub(crate) mod image;
 pub(crate) mod plan;
+pub(crate) mod remove;
 pub(crate) mod text;
 
 pub use plan::PlanOptions;
@@ -48,6 +59,16 @@ pub enum Action {
     Image(PathBuf),
     /// Print what this request would write, and what stands in the way.
     Plan(OverrideRequest),
+    /// Write this request, when `write` (`--yes`) says so; otherwise only
+    /// print its plan and what to do if the machine does not come back.
+    Apply {
+        /// What to write.
+        request: OverrideRequest,
+        /// `--yes` was given: the service is asked to write it.
+        write: bool,
+    },
+    /// Delete this app's override values.
+    Remove,
 }
 
 /// An `override` command.
@@ -55,34 +76,65 @@ pub enum Action {
 pub struct Override {
     /// What to do.
     pub action: Action,
-    /// The GPU named with `--gpu`. Without it, showing covers every GPU and
-    /// an image goes to the machine's only GPU.
+    /// The GPU named with `--gpu`. Without it, showing covers every GPU, and
+    /// every other action goes to the machine's only GPU.
     pub gpu: Option<String>,
 }
 
 impl Override {
+    /// The command as the user types it, when it needs the `override` level
+    /// of the service (an elevated administrator): `override image`,
+    /// `override apply` (also without `--yes`: it is the same command, run
+    /// from the terminal that would write it) and `override remove`. `None`
+    /// for a command that only reads.
+    pub fn override_command(&self) -> Option<&'static str> {
+        match self.action {
+            Action::Image(_) => Some(IMAGE_COMMAND),
+            Action::Apply { .. } => Some(apply::APPLY_COMMAND),
+            Action::Remove => Some(remove::REMOVE_COMMAND),
+            Action::Show | Action::Plan(_) => None,
+        }
+    }
+
     /// Whether the command needs the `override` level: an elevated
     /// administrator, when it goes to the service.
     pub fn needs_override(&self) -> bool {
-        matches!(self.action, Action::Image(_))
+        self.override_command().is_some()
+    }
+
+    /// The command as the user types it, when it has no `--direct` form:
+    /// `override apply` and `override remove`, which only the service
+    /// carries out.
+    pub fn service_only(&self) -> Option<&'static str> {
+        match self.action {
+            Action::Apply { .. } | Action::Remove => self.override_command(),
+            _ => None,
+        }
     }
 }
 
 /// Parses what follows `override`. `gpu` is the value of `--gpu`, if it was
-/// given, and `options` are the options of `override plan`, which belong to
-/// it alone.
+/// given, and `options` are the options of `override plan` and `override
+/// apply`, which belong to them alone (`--yes` to `override apply` alone).
 pub fn parse(
     words: &[&str],
     gpu: Option<&str>,
     options: &PlanOptions<'_>,
 ) -> Result<Override, CliError> {
-    if let (Some(option), false) = (options.first_given(), words.first() == Some(&"plan")) {
-        return Err(usage(format!("{option} applies only to 'override plan'")));
+    if let Some(misplaced) = options.misplaced(words.first().copied()) {
+        return Err(usage(misplaced));
     }
     let action = match words {
         [] => Action::Show,
-        ["plan"] => Action::Plan(options.request()?),
+        ["plan"] => Action::Plan(options.request(plan::PLAN_COMMAND)?),
         ["plan", ..] => return Err(usage("too many arguments for 'override plan'")),
+        ["apply"] => Action::Apply {
+            request: options.request(apply::APPLY_COMMAND)?,
+            write: options.yes(),
+        },
+        ["apply", ..] => return Err(usage("too many arguments for 'override apply'")),
+        ["remove"] => Action::Remove,
+        ["remove", ..] => return Err(usage("too many arguments for 'override remove'")),
         ["image"] => {
             return Err(usage(
                 "override image needs the firmware image file (for example: gputuner override \
@@ -93,7 +145,7 @@ pub fn parse(
         ["image", ..] => return Err(usage("too many arguments for 'override image'")),
         [other, ..] => {
             return Err(usage(format!(
-                "unknown override action '{other}' (use: image <file>, plan)"
+                "unknown override action '{other}' (use: image <file>, plan, apply, remove)"
             )))
         }
     };
@@ -143,6 +195,14 @@ pub fn run(source: &mut dyn Source, command: &Override, json: bool) -> Result<St
         Action::Plan(request) => {
             let gpu = the_one(gpus, wanted, plan::PLAN_COMMAND)?;
             plan::run(source, &gpu, request, json)
+        }
+        Action::Apply { request, write } => {
+            let gpu = the_one(gpus, wanted, apply::APPLY_COMMAND)?;
+            apply::run(source, &gpu, wanted.is_some(), request, *write, json)
+        }
+        Action::Remove => {
+            let gpu = the_one(gpus, wanted, remove::REMOVE_COMMAND)?;
+            remove::run(source, &gpu, json)
         }
     }
 }

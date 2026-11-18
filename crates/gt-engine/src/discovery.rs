@@ -115,6 +115,22 @@ impl GpuBackend for Guarded {
             .and_then(|result| result)
     }
 
+    /// **Writes the registry**, through the backend. A panic inside the
+    /// write comes back as a failed write: the engine then reads the key
+    /// back and deletes what it meant to write.
+    fn write_override_values(&self, gpu: &GpuId, values: &[OverrideValue]) -> Result<(), GpuError> {
+        guard("override write", || self.inner.write_override_values(gpu, values))
+            .and_then(|result| result)
+    }
+
+    /// **Writes the registry**, through the backend. A panic inside the
+    /// deletion comes back as a failed deletion: the engine then reads the
+    /// key back to see what is there.
+    fn delete_override_values(&self, gpu: &GpuId, names: &[String]) -> Result<(), GpuError> {
+        guard("override deletion", || self.inner.delete_override_values(gpu, names))
+            .and_then(|result| result)
+    }
+
     fn current_identity(&self, gpu: &GpuId) -> Option<gt_core::GpuIdentity> {
         guard("identity", || self.inner.current_identity(gpu)).ok().flatten()
     }

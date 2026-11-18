@@ -9,9 +9,10 @@
 //! budget), one record of every
 //! write across them, and on request the real platform controller's floor
 //! under the budget. With a [`FakeCeiling`] it
-//! has a driver key whose override values a test chooses, builds the map a
-//! test chose for each firmware image, and encodes override values in the
-//! driver's form (or refuses to, when told).
+//! has a driver key, held in memory, whose override values a test chooses
+//! and which the backend's two writing calls change (with faults on
+//! request), builds the map a test chose for each firmware image, and
+//! encodes override values in the driver's form (or refuses to, when told).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -31,7 +32,8 @@ mod controls;
 mod limit;
 
 pub use ceiling::{
-    fake_current_map, fake_key_value, fake_map, fake_version_bytes, FakeCeiling, UNKNOWN_IMAGE,
+    fake_current_map, fake_key_value, fake_map, fake_policies, fake_version_bytes, DeleteFault,
+    FakeCeiling, KeyCheck, WriteFault, UNKNOWN_IMAGE,
 };
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use limit::FakeLimit;
@@ -224,7 +226,8 @@ impl GpuBackend for Fake {
     }
     fn read_power(&self, _: &GpuId) -> Partial<PowerReading> {
         self.trip();
-        self.power.clone().unwrap_or_default()
+        let from_ceiling = || self.ceiling.as_ref()?.power().map(Partial::complete);
+        self.power.clone().or_else(from_ceiling).unwrap_or_default()
     }
     fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {
         self.trip();
@@ -240,6 +243,20 @@ impl GpuBackend for Fake {
         self.trip();
         match &self.ceiling {
             Some(ceiling) => ceiling.read_key(),
+            None => Err(GpuError::not_supported("the power-ceiling override")),
+        }
+    }
+    fn write_override_values(&self, _: &GpuId, values: &[OverrideValue]) -> Result<(), GpuError> {
+        self.trip();
+        match &self.ceiling {
+            Some(ceiling) => ceiling.write(values),
+            None => Err(GpuError::not_supported("the power-ceiling override")),
+        }
+    }
+    fn delete_override_values(&self, _: &GpuId, names: &[String]) -> Result<(), GpuError> {
+        self.trip();
+        match &self.ceiling {
+            Some(ceiling) => ceiling.delete(names),
             None => Err(GpuError::not_supported("the power-ceiling override")),
         }
     }

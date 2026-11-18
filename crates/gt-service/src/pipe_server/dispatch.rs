@@ -7,7 +7,8 @@
 //!
 //! The four tuning methods are answered in `tuning`, the profile methods in
 //! `profiles`, `get_power_policies` in `power`, and `get_override`,
-//! `plan_override` and `put_firmware_image` in `ceiling`.
+//! `plan_override`, `put_firmware_image`, `apply_override` and
+//! `remove_override` in `ceiling`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -134,6 +135,10 @@ impl Session {
             // nothing but, with the last piece of an image, the app's own
             // copy of the file.
             Method::PutFirmwareImage => self.put_firmware_image(params),
+            // Reached only by a client found to hold `override`. **Write
+            // the registry**: the GPU's driver key, through the engine in
+            // use and nowhere else, override journal first.
+            Method::ApplyOverride | Method::RemoveOverride => self.override_write(method, params),
             _ => {
                 let engine = self.ctx.slot.get().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -273,7 +278,9 @@ impl Session {
             | Method::PutProfile
             | Method::DeleteProfile
             | Method::Keep
-            | Method::PutFirmwareImage => {
+            | Method::PutFirmwareImage
+            | Method::ApplyOverride
+            | Method::RemoveOverride => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

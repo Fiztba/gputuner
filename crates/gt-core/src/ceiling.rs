@@ -216,9 +216,21 @@ impl MapError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverrideStatus {
-    /// This app has written no override.
+    /// This app has no override on the GPU.
     #[default]
     None,
+    /// This app's values are in the key, byte for byte as it wrote them.
+    /// Nothing has changed for the GPU until the driver next loads.
+    Written,
+    /// This app deleted its values in an earlier state of the driver: the
+    /// driver keeps what it loaded until it next loads.
+    RemovalPending,
+    /// The values this app wrote are gone from the key, or somebody else
+    /// changed them. This app never writes them again by itself.
+    RemovedExternally,
+    /// The override journal cannot be read. Nothing is written until that
+    /// is sorted out.
+    Unknown,
 }
 
 /// The firmware image the service holds for one GPU.
@@ -259,6 +271,10 @@ pub struct KeyValue {
     pub data_hex: String,
     /// The value decoded, when it is in the form this build knows.
     pub record: Option<OverrideRecord>,
+    /// True when this app wrote the value: it equals, byte for byte, what
+    /// the override journal says was written under that name.
+    #[serde(default)]
+    pub own: bool,
     /// The policy field it replaces. `None` when there is no map, when the
     /// value is not decoded, or when it points at something the map does
     /// not describe.
@@ -279,7 +295,8 @@ impl KeyValue {
             })
         };
         let touches = value.record.as_ref().and_then(touched);
-        Self { name: value.name, data_hex: value.data_hex, record: value.record, touches }
+        let (name, data_hex) = (value.name, value.data_hex);
+        Self { name, data_hex, record: value.record, own: false, touches }
     }
 }
 
@@ -301,6 +318,10 @@ pub struct OverrideState {
     pub key_values: Vec<KeyValue>,
     /// Why the key could not be read; `None` when it was read.
     pub key_error: Option<String>,
+    /// What this app wrote, while its override is `written`; otherwise
+    /// `None`.
+    #[serde(default)]
+    pub own: Option<crate::ceiling_plan::OwnOverride>,
 }
 
 #[cfg(test)]
@@ -405,6 +426,10 @@ mod tests {
         assert_eq!(serde_json::to_string(&KeyEffect::NoValues).unwrap(), "\"no_values\"");
         assert_eq!(serde_json::to_string(&MapFieldKind::Maximum).unwrap(), "\"maximum\"");
         assert_eq!(serde_json::to_string(&OverrideStatus::None).unwrap(), "\"none\"");
+        let pending = serde_json::to_string(&OverrideStatus::RemovalPending).unwrap();
+        assert_eq!(pending, "\"removal_pending\"");
+        let gone = serde_json::to_string(&OverrideStatus::RemovedExternally).unwrap();
+        assert_eq!(gone, "\"removed_externally\"");
         assert_eq!(MapFieldKind::ALL.map(MapFieldKind::label), ["minimum", "default", "maximum"]);
     }
 
@@ -424,6 +449,7 @@ mod tests {
             map: Some(map),
             no_map_reason: None,
             key_error: None,
+            own: None,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<OverrideState>(&text).unwrap(), state);
