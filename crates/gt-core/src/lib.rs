@@ -49,8 +49,9 @@ pub use ceiling::{
     FIRMWARE_IMAGE_MAX_BYTES,
 };
 pub use control::{
-    format_temp_mc, reduce_only_upper_bound, validate_gpu_temp_limit, ControlId, ControlInfo,
-    ControlReading, ControlUnit, TempLimitError, TuningValues, GPU_TEMP_LIMIT_STEP_MC,
+    format_temp_mc, reduce_only_upper_bound, validate_gpu_temp_limit, validate_value, ControlId,
+    ControlInfo, ControlReading, ControlUnit, TempLimitError, TuningValues, ValueError,
+    GPU_TEMP_LIMIT_STEP_MC, POWER_STEP_MW,
 };
 pub use curve::{VfCurve, VfPoint};
 pub use error::GpuError;

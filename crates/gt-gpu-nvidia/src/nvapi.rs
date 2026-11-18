@@ -1,15 +1,20 @@
 //! NVAPI access: identity queries here, sensor queries in [`sensors`], the
-//! power policy queries in [`power`], the platform power controller's client
-//! in [`platform`], and the one call that writes in [`tuning`].
+//! power policy queries in [`power`] with the call that sets a policy's
+//! limit in [`power::write`], the platform power controller's client in
+//! [`platform`], and the call that sets the GPU temperature limit in
+//! [`tuning`].
 //!
 //! `nvapi64.dll` is loaded at runtime from the System32 directory by full path;
 //! it is never linked. Functions are resolved through the exported
 //! `nvapi_QueryInterface` using ids from the project's verified table. Only
-//! get/query entries are resolved here, in [`sensors`] and in [`power`]:
-//! nothing in them changes device or driver state. [`platform`] opens and
-//! closes the library's platform-controller client and reads through it; it
-//! sets nothing either. The single entry that changes driver state (the GPU
-//! temperature limit) is resolved and called in [`tuning`] and nowhere else.
+//! get/query entries are resolved here, in [`sensors`] and in the policy
+//! queries of [`power`]: nothing in them changes device or driver state.
+//! Three entries change driver state, and each is resolved and called in one
+//! place and nowhere else: the one that sets the GPU temperature limit, in
+//! [`tuning`]; the one that sets a power policy's limit, in
+//! [`power::write`]; and the one that sets the platform controller's packet,
+//! in [`platform`], which also opens and closes the library's
+//! platform-controller client and reads through it.
 //!
 //! The library is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: whatever it
 //! imports is then looked for in the system directory only, never in the
@@ -76,6 +81,14 @@ pub enum NvapiError {
     /// format. Nothing was called.
     #[error("{0} milli-degrees C cannot be written exactly in the driver's fixed-point format")]
     UnencodableTemperature(i32),
+    /// A change to the platform controller's packet was refused, and nothing
+    /// was sent. The refusal says why.
+    #[error(transparent)]
+    PacketRefused(#[from] platform::PacketRefusal),
+    /// A power policy limit to write was refused, and nothing was sent. The
+    /// refusal says why.
+    #[error(transparent)]
+    PolicyLimitRefused(#[from] power::PolicyLimitRefusal),
     /// Any other NVAPI status.
     #[error("NVAPI status {0}")]
     Other(i32),
@@ -336,15 +349,17 @@ impl PhysicalGpu<'_> {
 #[path = "nvapi_sensors.rs"]
 pub mod sensors;
 
-/// Read-only power policy queries on a [`PhysicalGpu`].
+/// Power policy queries on a [`PhysicalGpu`], and the call that sets a
+/// policy's limit ([`power::write`]).
 #[path = "nvapi_power.rs"]
 pub mod power;
 
-/// The platform power controller's client: opening it and reading its packet.
+/// The platform power controller's client: opening it, reading its packet,
+/// and the call that sets the packet's envelope.
 #[path = "nvapi_platform.rs"]
 pub mod platform;
 
-/// The one NVAPI call that writes: the GPU temperature limit.
+/// The NVAPI call that sets the GPU temperature limit.
 #[path = "nvapi_tuning.rs"]
 pub mod tuning;
 

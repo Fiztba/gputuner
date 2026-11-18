@@ -866,10 +866,14 @@ The table has 255 places, so index 255 is never a policy. A limit in force of 0x
 means that the driver holds no limit of its own for that policy: it is reported as none,
 never as a number.
 
-*The power limit in force* is the first of these that answers, and the answer names its
+*The power limit in force* is the lowest of these that answer, and the answer names its
 source: NVML's power management limit; the platform controller's GPU target, on a machine
 that has that controller; the `total_board_power` policy's own limit, when it holds one;
-and last the limit NVML reports as enforced, which counts every limiter. The range is
+and the limit NVML reports as enforced, which counts every limiter. Of two that are equally
+low, the one named first is the source. The GPU obeys the lowest: on the development laptop
+the enforced limit followed the policy's own limit down within 0.3 s while the controller's
+target stayed where it was (2026-11-18). A telemetry sample takes the lowest of the three it
+can afford every second: NVML's two values and the controller's target. The range is
 NVML's, and the `total_board_power` policy's where NVML reports none. So the `power_limit`
 capability no longer depends on NVML's management limit, which laptops do not have. The
 enforced limit is also reported by itself: it is what shows whether a raised limit has
@@ -897,7 +901,7 @@ in the platform controller and are gone when Windows or the driver restarts.
 
 | Control | Unit | Written through | On the development laptop |
 |---|---|---|---|
-| `power_limit` | mW | One of: NVML, the `total_board_power` policy, the platform controller's GPU target | Factory: 5 to 175 W, default 150 W: the firmware image's numbers, and the driver's own since the old override was removed on 2026-11-14 (it reported 250 W under it). |
+| `power_limit` | mW | NVML, or the `total_board_power` policy | Factory: 5 to 175 W, default 150 W: the firmware image's numbers, and the driver's own since the old override was removed on 2026-11-14 (it reported 250 W under it). |
 | `core_rail_current_limit` | mA | Its policy | Factory: 189 A, default and maximum alike |
 | `input_current_limit` | mA | Its policy | Factory: 12.434 A, default and maximum alike |
 | `memory_rail_current_limit` | mA | Its policy | To be read |
@@ -907,32 +911,59 @@ in the platform controller and are gone when Windows or the driver restarts.
   the ceiling in force with `override`. The factory maximum comes from the map when there
   is one. Without a map it is the reported maximum when the baseline is trusted, and
   otherwise the control cannot be raised above the value in force. `platform_envelope` has
-  no reported range: with `tune` it can only go down from the value in the baseline.
+  no reported range: with `tune` it lies between the controller's GPU target and the value
+  that was there before this app's first change, which is also what a put-back restores.
   `memory_rail_current_limit` stays within its factory range; no override raises it.
-- *One lever (rule 5).* `power_limit` is written through exactly one of its three levers,
-  chosen at discovery and named in the control's note: NVML where NVML can set the limit;
-  otherwise the platform controller's GPU target where that controller is present and can
-  be reached; otherwise the policy, and only if a write to it holds. A policy write that
-  the platform controller replaces within the watch period makes the control `read_only`,
-  with that reason.
+- *One lever (rule 5).* `power_limit` is written through exactly one lever, chosen at
+  discovery: NVML where NVML reports a power management limit; otherwise the
+  `total_board_power` policy's own limit. The NVML lever is not built until there is a
+  card to test it on (as milestone 2 says); on a machine whose lever it is, the control is
+  `read_only` and says so. The platform controller is not a lever for this control: its
+  GPU target takes a write only together with the upper value beside it (see "The platform
+  power budget"), and this app leaves the controller's bounds alone. A policy limit that
+  something else replaces within the watch period drops the apply, as for every control.
+- *A policy without a limit of its own.* On the development laptop the `total_board_power`
+  policy holds none after a driver load, and the platform controller's target is the limit
+  in force. The driver takes a limit for such a policy and does not take "none" back (it
+  answers -1; see "The first writes"). So the control's value is then the policy's
+  maximum, which is what no limit below the ceiling comes to, and a put-back writes that
+  maximum. This is offered only where a platform controller's target is read, the one
+  arrangement it has been seen in. A policy with no limit of its own on a machine without
+  that controller makes the control `read_only`, until such a machine has been tested.
+- *Envelope and target.* The platform controller keeps its envelope at or above its GPU
+  target: an envelope written below the target reads back as the target (2026-11-18). So
+  the target is the lowest value `platform_envelope` takes, and a request below it is
+  refused before anything is written. Otherwise the envelope and the power limit do not
+  depend on each other, and they are written in the fixed order.
+- *Steps.* Power is applied in whole watts and current in tenths of an ampere. A value
+  the hardware itself reports for the control (its minimum, default or maximum) is
+  accepted as it is, whatever the grid. The grid is this app's choice: the driver keeps a
+  limit to the milliwatt and the milliampere.
+- *Who may set.* The driver's set calls answer "invalid user privilege" (-137) to a
+  process that is not elevated, while the reads need no rights (seen on the development
+  laptop on 2026-11-18, with writes that changed nothing). So only the service sets,
+  which is the rule for every control anyway. The service's account is accepted, and so
+  is an elevated administrator's: their writes that day were answered with success.
 - *Policy writes* are read-modify-write of one policy (rule 4): the control buffer is read
   with only that policy's mask bit set, the policy type in it must be the one policy info
   reported, only the limit field is changed, the buffer goes back with the same single
   bit, and it is read again the same way. A buffer with more than one mask bit set is
-  never sent.
-- *Read-back.* Whether the driver rounds these values is not known. Until it is, a value
-  must read back exactly; one that does not is put back and reported with both numbers,
-  which is how the step is learned.
+  never sent. Neither is a limit of 0, of 0xFFFFFFFF, or outside the minimum and maximum
+  the policy reports at that moment.
+- *Read-back.* The driver does not round these values: every limit written on 2026-11-18
+  read back exactly, to the milliampere. A value must read back exactly; one that does not
+  is put back and reported with both numbers.
 - *At start.* A limit at or below the machine's default is of the kind that cannot make
   the GPU unstable. A higher one, beyond the factory maximum included, applies at start when
   its profile is `kept`, the boot guard is clear and the safeguard has not set it aside; see
   "Start-up".
 
 **The platform power budget.** On laptops that share one power budget between CPU and GPU,
-NVIDIA's platform controller decides the GPU's power limit from moment to moment. Two of its
-values are known: the *envelope*, the budget for CPU and GPU together, and the *GPU target*,
-both in mW, in a controller packet of 3 464 bytes. The two calls that read and write the
-packet take no GPU handle, so they are used only on a machine with exactly one NVIDIA GPU.
+NVIDIA's platform controller decides the GPU's power limit from moment to moment. Four of
+its values are known, all in mW, in a controller packet of 3 464 bytes: the *envelope*, the
+budget for CPU and GPU together; the *GPU target*; and a lower and an upper value beside the
+target. The two calls that read and write the packet take no GPU handle, so they are used
+only on a machine with exactly one NVIDIA GPU.
 
 - *Reaching it.* The two calls answer only once the library's platform-controller client is
   open. It is opened with a function id (see "Opening the platform controller"); the old
@@ -944,17 +975,27 @@ packet take no GPU handle, so they are used only on a machine with exactly one N
   the envelope still read 305 W on 2026-11-14, days after the old app last set it and with
   the old app gone. The platform's own values are whatever is read in a run of Windows in
   which nothing has written them, and this app can vouch only for itself. A restart of
-  Windows is the true reset. Two more values, at 0x30 and 0x34 of the packet, read 150 W and
-  175 W on the laptop: the GPU's factory default and maximum. They look like the range the
-  controller keeps the target in. If that is what they are, they bound the target and show
-  at once whether a raised ceiling has reached the controller. It is confirmed when a
-  ceiling is first raised, by reading them before and after.
-- *Write.* Read-modify-write of the whole packet; only the two fields change. A target above
-  the envelope is refused, never repaired by raising the envelope silently. Journal,
-  read-back, watch, put-back at a stop and recovery at start are those of milestone 2.
+  Windows is the true reset. The lower and the upper value, at 0x30 and 0x34 of the packet,
+  read 150 W and 175 W on the laptop: the GPU's factory default and maximum. Whether they
+  follow a raised ceiling is seen when one is first raised, by reading them before and
+  after.
+- *What the controller takes* (probe of 2026-11-18; each value was lowered and put back).
+  The envelope takes a write; one below the target reads back as the target. The lower and
+  the upper value take a write, even an upper value below the lower one. The target written
+  alone is answered with success and ignored: at 170, 160 and 150 W, read for three
+  seconds. Written together with the upper value, both at 170 W, it holds, and the enforced
+  limit follows within a second. An upper value lowered alone leaves the target where it
+  was. This fits a target that the controller itself holds at the upper value while the
+  machine is idle. That, and what brings the target down under load, is not confirmed.
+- *Write.* Read-modify-write of the whole packet. This app changes the envelope and nothing
+  else in it: the controller's target and the two values beside it are left alone. An
+  envelope below the target read in the same packet is refused. Journal, read-back, watch,
+  put-back at a stop and recovery at start are those of milestone 2.
 - *Adapter budget.* On such a laptop the envelope may be the natural lever for layer 1 of
   the adapter budget: one value that caps CPU and GPU together. Whether lowering it lowers
-  the CPU's package power is tested in milestone 4.
+  the CPU's package power is tested in milestone 4. A first look on 2026-11-18 found no
+  sign of it: with the GPU idle, an all-core CPU load ran as fast under an envelope of
+  200 W and of 175 W as under 305 W. The test with the GPU loaded as well is still owed.
 
 **Opening the platform controller.** Established on 2026-11-14 by examining the vendor's
 library (driver 621.14, branch r621_02), as the provenance rules allow, and then confirmed by
@@ -1285,8 +1326,7 @@ built with slice 2 of this section.
    with its explanation of whatever values are in the key. The two changes to the baseline.
 3. *Limits within the factory range.* `power_limit` and the current limits through their
    lever, with `tune`. The first live writes: a lower limit, put back.
-4. *The platform controller's writes:* the envelope, and the GPU target where it is the
-   lever. Lowering only.
+4. *The platform controller's write:* the envelope. Lowering only.
 5. *The override.* The proof, apply, the checks after a restart, removal, the offline
    removal and the registration for Safe Mode.
 6. *Limits beyond the factory maximum:* start-up, the safeguard, the soft limits, the
@@ -1294,6 +1334,10 @@ built with slice 2 of this section.
 
 The total draw limit belongs to the adapter budget and is built with it in milestone 4. Its
 setting, and the soft limit that uses it, come with slice 6.
+
+Slice 4 and `power_limit` are built first, together; the current limits follow. That build
+began with the platform controller's GPU target as the laptop's lever for `power_limit`. The
+first writes showed that it is not one; see "The first writes".
 
 Slice 1 is built (2026-11-14), and it only reads: the three policy reads with roles and
 placeholders, the platform controller's client and its packet, NVML's enforced limit, the
@@ -1402,6 +1446,95 @@ Left open by slice 2:
   settings over. It does not know the firmware image, and it should.
 - The compatibility report does not carry a baseline's notes, so `gputuner status` asks
   for each GPU's baseline to show them.
+
+**The first writes (2026-11-18).** The first build of these writes gave `power_limit` the
+platform controller's GPU target as its lever on the laptop, beside `platform_envelope`:
+both with `tune`, through the engine's one apply, with `gputuner tune set power-limit` and
+`platform-budget` and the matching profile options. The owner upgraded the installed
+service, and the first writes were made through it that day. Each lowered a value and put
+it back.
+
+- *The envelope takes a write.* 305 W to 300 W read back exactly, held, and was put back.
+  The same at 200 W and at 175 W. `platform_envelope` is confirmed on this GPU model and
+  driver.
+- *The GPU target does not.* A packet with only the target changed, from 175 W to 170 W,
+  was answered with success, and the target still read 175 W at once. The engine put it
+  back, recorded the incident and made the control `read_only` for that run of the
+  service, as designed. The old app wrote the same field (spec page 10). Whether the field
+  ever took a write from it has not been seen: the controller could not be read while its
+  override was in place.
+- *The controller did not react to the envelope.* With the GPU idle (42 W) and an all-core
+  CPU load of 10 s, the target, the two values beside it and the enforced limit stayed
+  where they were under an envelope of 305 W, 200 W and 175 W.
+
+A development probe then lowered each candidate and put it back. The owner ran it from an
+administrator terminal, since the set calls refuse an ordinary process. What it found about
+the controller is under "The platform power budget". About the policies:
+
+- *The `total_board_power` policy takes a limit of its own.* Set to 170 W it read back
+  exactly, the enforced limit followed within 0.3 s, and the controller did not replace it
+  in the three seconds it was held. That is the laptop's lever for `power_limit`.
+- *It does not take "none" back.* The value it held before, 0xFFFFFFFF, was answered with
+  -1 and the 170 W stayed. The probe wrote the maximum, 175 W, instead, and the policy
+  holds that until the driver next loads. It is the same ceiling.
+- *Both current limits take a write to the milliampere:* the core rail at 188.000 A and at
+  187.223 A, the input current at 12.000 A. Each held for two seconds and went back to its
+  own value. A set call takes about 5 ms.
+
+So the lever was changed. `power_limit` goes through the policy, and the platform
+controller is written only for its envelope. With that the envelope and the power limit no
+longer depend on each other, and the limit in force became the lowest of its sources
+instead of the first that answers.
+
+To be checked for the override, at the proof and at the first raised ceiling: the
+controller's target sits at its upper value by itself. If the upper value follows a raised
+maximum, the raised limit is in force as soon as the driver has loaded, before the service
+has applied anything. "With nothing applied the GPU runs at its factory limit" would then
+not hold on this laptop: the service would hold the limit at the factory maximum through
+the policy from its start, and the time before that is the safeguard's to cover.
+
+The limit writes are built (2026-11-18): `power_limit` through the `total_board_power`
+policy and `platform_envelope` through the platform controller's packet, both with `tune`,
+through the engine's one apply. `gputuner tune set` takes `temp-limit`, `power-limit` and
+`platform-budget` in one command, and `gputuner profile save` the matching options. Three
+calls now change driver state: the temperature limit's, the policy limit's and the
+controller packet's. The owner upgraded the installed service again, and through it, the
+same day, each value lowered and put back:
+
+- The power limit at 170 W read back exactly and held for over a minute. The enforced limit
+  followed, and the controller's target stayed at 175 W. At 140 W and at 100 W, both below
+  the controller's lower value, the enforced limit followed as well.
+- The power limit at 160 W and a budget of 250 W in one request were applied together and
+  put back together.
+- A budget of 170 W, below the controller's target, was refused before anything was written.
+- Both controls are confirmed on this GPU model and driver.
+
+As built, where the text above does not say:
+
+- The enforced limit follows a policy limit about 0.3 s late. A reading taken in that time
+  still shows the old enforced limit, and so the old limit in force.
+- The backend refuses everything it can before its first write: no lever for the power
+  limit, a value outside the range its policy reports at that moment, no client that can
+  write the envelope, an envelope the packet read at that moment refuses. The lever is
+  judged by the same rule for a write as for a reading.
+- A management limit that NVML could not read, for another reason than not having one,
+  leaves the lever unknown: the control is then not writable.
+- The one-second sample asks NVML for the enforced limit every time.
+- A budget whose lowest value the backend does not report is `read_only`.
+
+Left open by this build:
+
+- The lever is not named in the control's note.
+- When one of several applied values is dropped, the others stay applied and the journal
+  does not say so.
+- Listing the controls reads the whole policy table, and the engine builds the map, on
+  every call.
+- A put-back is checked against the reported range only when both ends are reported. The
+  budget reports only its lowest value.
+- The window has no controls for the two values.
+- Not yet seen: the GPU under load at a lowered limit (what was read is the driver's
+  enforced limit); a power limit applied at start; a machine without a platform
+  controller, or with NVML's lever.
 
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that

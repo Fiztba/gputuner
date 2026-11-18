@@ -1,12 +1,29 @@
 //! What clients see of a control: its state, range, current and applied
 //! value. Pure: everything is worked out from a reading and what the engine
 //! knows, and nothing is read here.
+//!
+//! Every control here holds one number, and they share one ladder of
+//! states (`state_of`): `read_only` when its range is not known or holds no
+//! value, when the backend has no write path, when a write failed in this
+//! run, or when this engine cannot apply anything; `unverified` until a
+//! write has read back on this GPU model and driver branch; then
+//! `available`. What differs from control to control is the range:
+//!
+//! - the GPU temperature limit ([`temp_limit_info`]), here;
+//! - the limits with a factory maximum, and the platform power budget, in
+//!   `limits`.
 
 use gt_core::baseline::BaselineValueId;
 use gt_core::{
     reduce_only_upper_bound, Baseline, CapabilityState, ControlId, ControlInfo, ControlReading,
-    GpuError, Partial, GPU_TEMP_LIMIT_STEP_MC,
+    GpuError, Partial, PowerMap, GPU_TEMP_LIMIT_STEP_MC,
 };
+
+use super::write::error_about;
+
+mod limits;
+
+pub(crate) use limits::wants_map;
 
 /// The note of a control that has a write path and has never been written
 /// and read back on this GPU model and driver branch.
@@ -30,6 +47,9 @@ pub(crate) struct Known<'a> {
     pub baseline: Option<&'a Baseline>,
     /// The value this app has applied, when something is applied.
     pub applied: Option<i64>,
+    /// What the control held before this app's first change, when this app
+    /// has the control applied.
+    pub before: Option<i64>,
     /// Whether a write of the control has once read back correctly on this
     /// GPU model and driver branch.
     pub confirmed: bool,
@@ -40,6 +60,34 @@ pub(crate) struct Known<'a> {
     /// Why the newest confirmed write could not be recorded, if it could
     /// not.
     pub unrecorded: Option<&'a str>,
+}
+
+/// The range a control's own rule gives it, for the check of a value that
+/// is asked for: the range clients are shown, with the values that are
+/// accepted off the grid. No control's range depends on another control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Own {
+    /// The lowest value.
+    pub min: i64,
+    /// The highest value.
+    pub max: i64,
+    /// The step between values.
+    pub step: i64,
+    /// The values that are accepted whatever the step: those the hardware
+    /// itself reports for the control, and the ends of a range that is not
+    /// on the grid.
+    pub reported: Vec<i64>,
+}
+
+/// One control as the engine sees it in one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// What clients are shown.
+    pub info: ControlInfo,
+    /// What a value asked for it is checked against. `None` for the GPU
+    /// temperature limit, whose range is exactly the one shown, and for a
+    /// control whose range is not known.
+    pub own: Option<Own>,
 }
 
 /// The upper bound of the GPU temperature limit: the machine's own factory
@@ -75,48 +123,39 @@ fn unavailable(id: ControlId, reason: String) -> ControlInfo {
     }
 }
 
-/// The GPU temperature limit as clients see it, from what the backend read
-/// (`read`) and what the engine knows.
-///
-/// - `unavailable`, with the reason, when the backend has no reading or the
-///   current value could not be read.
-/// - `read_only`, with the reason as its note, when the range is not known,
-///   the backend has no write path, a write failed or did not read back in
-///   this run, or this engine cannot apply anything.
-/// - `unverified` until a write has read back correctly on this GPU model
-///   and driver branch, then `available`.
-///
-/// The range offered is the reported minimum up to the reduce-only bound,
-/// in whole degrees.
-pub(crate) fn temp_limit_info(
-    read: &Partial<Vec<ControlReading>>,
+/// `: ` and the error, to end a sentence that says what could not be read;
+/// nothing when there is no error to name.
+fn because(error: Option<&GpuError>) -> String {
+    error.map(|e| format!(": {e}")).unwrap_or_default()
+}
+
+/// What the note of a control says where its range leaves it read-only.
+/// The sentences differ from control to control; the ladder does not.
+struct Wording {
+    /// When the range is not known.
+    no_range: String,
+    /// When the range holds no value.
+    empty_range: String,
+    /// When the backend has no way to write the control.
+    no_write_path: &'static str,
+}
+
+/// The state and the note of a control that was read with its current
+/// value: the ladder every control that holds one number goes down.
+/// `range` is the range that may be applied, when it is known.
+fn state_of(
+    reading: &ControlReading,
+    range: Option<(i64, i64)>,
+    wording: Wording,
     known: &Known<'_>,
-) -> ControlInfo {
-    let id = ControlId::GpuTempLimit;
-    let error = read.error_for(id.as_str()).or_else(|| read.errors.first().map(|e| &e.error));
-    let because = |error: Option<&GpuError>| error.map(|e| format!(": {e}")).unwrap_or_default();
-    let Some(reading) = read.value.iter().find(|reading| reading.id == id) else {
-        let reason = match error {
-            Some(error) => format!("it could not be read: {error}"),
-            None => "the backend that reads this GPU has no way to read or set it".to_owned(),
-        };
-        return unavailable(id, reason);
-    };
-    if reading.current.is_none() {
-        let reason = format!("its current value could not be read{}", because(error));
-        return unavailable(id, reason);
-    }
-    let upper = temp_limit_upper(reading, known.baseline);
-    let range = reading.min.zip(upper);
-    let (state, note) = match range {
-        None => (CapabilityState::ReadOnly, Some(format!("{NO_RANGE_NOTE}{}", because(error)))),
+) -> (CapabilityState, Option<String>) {
+    match range {
+        None => (CapabilityState::ReadOnly, Some(wording.no_range)),
         Some((min, upper)) if min > upper => {
-            let note = "the range the driver reports holds no value at or below the machine's \
-                        own limit";
-            (CapabilityState::ReadOnly, Some(note.to_owned()))
+            (CapabilityState::ReadOnly, Some(wording.empty_range))
         }
         Some(_) if !reading.writable => {
-            (CapabilityState::ReadOnly, Some("this driver offers no way to set it".to_owned()))
+            (CapabilityState::ReadOnly, Some(wording.no_write_path.to_owned()))
         }
         Some(_) if known.failed.is_some() => {
             let reason = known.failed.unwrap_or_default();
@@ -137,7 +176,49 @@ pub(crate) fn temp_limit_info(
             (CapabilityState::Unverified, Some(note))
         }
         Some(_) => (CapabilityState::Available, None),
+    }
+}
+
+/// The GPU temperature limit as clients see it, from what the backend read
+/// (`read`) and what the engine knows.
+///
+/// - `unavailable`, with the reason, when the backend has no reading or the
+///   current value could not be read.
+/// - `read_only`, with the reason as its note, when the range is not known,
+///   the backend has no write path, a write failed or did not read back in
+///   this run, or this engine cannot apply anything.
+/// - `unverified` until a write has read back correctly on this GPU model
+///   and driver branch, then `available`.
+///
+/// The range offered is the reported minimum up to the reduce-only bound,
+/// in whole degrees.
+pub(crate) fn temp_limit_info(
+    read: &Partial<Vec<ControlReading>>,
+    known: &Known<'_>,
+) -> ControlInfo {
+    let id = ControlId::GpuTempLimit;
+    let error = error_about(read, id);
+    let Some(reading) = read.value.iter().find(|reading| reading.id == id) else {
+        let reason = match error {
+            Some(error) => format!("it could not be read: {error}"),
+            None => "the backend that reads this GPU has no way to read or set it".to_owned(),
+        };
+        return unavailable(id, reason);
     };
+    if reading.current.is_none() {
+        let reason = format!("its current value could not be read{}", because(error));
+        return unavailable(id, reason);
+    }
+    let upper = temp_limit_upper(reading, known.baseline);
+    let range = reading.min.zip(upper);
+    let wording = Wording {
+        no_range: format!("{NO_RANGE_NOTE}{}", because(error)),
+        empty_range: "the range the driver reports holds no value at or below the machine's own \
+                      limit"
+            .to_owned(),
+        no_write_path: "this driver offers no way to set it",
+    };
+    let (state, note) = state_of(reading, range, wording, known);
     ControlInfo {
         id,
         state,
@@ -149,6 +230,41 @@ pub(crate) fn temp_limit_info(
         applied: known.applied,
         reduce_only: id.reduce_only(),
         note,
+    }
+}
+
+/// Every control of a GPU as the engine sees it, in the fixed order, from
+/// one read (`read`).
+///
+/// The GPU temperature limit is always there, `unavailable` when the
+/// backend has nothing to say about it. The power limit and the platform
+/// power budget are there when the backend reported a reading for them, or
+/// an error under their wire name; a backend that says nothing about them
+/// has no such control.
+///
+/// `known` gives what the engine knows about each control. `map` is the map
+/// of the firmware image held for the GPU, built now; the caller builds it
+/// only when [`wants_map`] says that this read can use it.
+pub(crate) fn all<'k>(
+    read: &Partial<Vec<ControlReading>>,
+    known: impl Fn(ControlId) -> Known<'k>,
+    map: Option<&PowerMap>,
+) -> Vec<Seen> {
+    let temp_limit = temp_limit_info(read, &known(ControlId::GpuTempLimit));
+    let mut seen = vec![Seen { info: temp_limit, own: None }];
+    seen.extend(limits::factory_limits(read, &known, map));
+    seen.extend(limits::platform_budget(read, &known(ControlId::PlatformEnvelope)));
+    // In the order the controls are written in, whoever worked them out.
+    seen.sort_by_key(|one| ControlId::ALL.iter().position(|id| *id == one.info.id));
+    seen
+}
+
+/// Why a control that is not among those [`all`] gives cannot be changed:
+/// the read failed as a whole, or the GPU has no such control.
+pub(crate) fn why_missing(read: &Partial<Vec<ControlReading>>, id: ControlId) -> String {
+    match error_about(read, id) {
+        Some(error) => format!("it could not be read: {error}"),
+        None => "this GPU has no such control".to_owned(),
     }
 }
 

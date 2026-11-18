@@ -23,7 +23,7 @@ use gt_core::{
 
 use super::boot::BootSession;
 use super::store::{JournalEntry, Phase};
-use super::write::{current_of, named, put_back, show, PutBack};
+use super::write::{current_of, named, put_back, show, without, PutBack};
 use super::{unix_now, Home, Target, Tuning};
 
 /// Why a profile is `failed` after its values were found gone at start.
@@ -89,7 +89,9 @@ fn classify(read: &Partial<Vec<ControlReading>>, entry: &JournalEntry) -> Found 
     }
 }
 
-/// The values of a set as text: `the GPU temperature limit of 80.0 C`.
+/// The values of a set as text, every control named with its value in its
+/// unit: `the GPU temperature limit of 80.0 C`, or `the power limit of
+/// 150.0 W, the platform power budget of 250.0 W`.
 pub(crate) fn describe(values: &TuningValues) -> String {
     let part = |(id, value): (ControlId, i64)| format!("{} of {}", id.label(), show(id, value));
     let text = named(values).into_iter().map(part).collect::<Vec<_>>().join(", ");
@@ -100,10 +102,35 @@ pub(crate) fn describe(values: &TuningValues) -> String {
     }
 }
 
-/// The values of a set alone: `87.0 C`.
+/// The values of a set for a sentence that has just named what they are
+/// the values of. One value stands alone: `87.0 C`. Several are each named
+/// with their control, as [`describe`] names them: a bare list of numbers
+/// would not say which is which.
 pub(crate) fn plain(values: &TuningValues) -> String {
-    let parts = named(values).into_iter().map(|(id, value)| show(id, value));
-    parts.collect::<Vec<_>>().join(", ")
+    match named(values)[..] {
+        [(id, value)] => show(id, value),
+        _ => describe(values),
+    }
+}
+
+/// The words that differ between a sentence about one value and a sentence
+/// about several.
+struct Agreeing {
+    is: &'static str,
+    was: &'static str,
+    /// As the object of a verb.
+    it: &'static str,
+    /// As the subject of a verb.
+    they: &'static str,
+}
+
+/// The words for a sentence about `values`.
+fn agreeing_with(values: &TuningValues) -> Agreeing {
+    if named(values).len() > 1 {
+        Agreeing { is: "are", was: "were", it: "them", they: "they" }
+    } else {
+        Agreeing { is: "is", was: "was", it: "it", they: "it" }
+    }
 }
 
 /// Whether Windows has restarted since `entry` was written, as far as the
@@ -206,6 +233,7 @@ impl Tuning {
             return unresolved("the GPU with that id is now a different model".to_owned());
         }
         let read = target.backend.read_controls(gpu);
+        let Agreeing { is, was, it, they } = agreeing_with(&entry.applied);
         match classify(&read, entry) {
             Found::Unreadable(why) => unknown(why),
             Found::Other(why) => unresolved(why),
@@ -214,7 +242,7 @@ impl Tuning {
                 close(
                     IncidentKind::Lost,
                     format!(
-                        "{what}, applied earlier, is gone ({reads}): Windows or the driver \
+                        "{what}, applied earlier, {is} gone ({reads}): Windows or the driver \
                          restarted; the journal entry was closed as lost and nothing was written"
                     ),
                 )
@@ -227,20 +255,34 @@ impl Tuning {
                     PutBack::NotNeeded | PutBack::Done => close(
                         IncidentKind::RevertedAtStart,
                         format!(
-                            "{what} was still applied when the service started, with nobody \
-                             watching it; it was put back to {before}"
+                            "{what} {was} still applied when the service started, with nobody \
+                             watching {it}; {they} {was} put back to {before}"
                         ),
                     ),
-                    PutBack::Failed(failure) => {
+                    PutBack::Failed { failure, settled } => {
                         // Still applied, and now watched again: the entry
-                        // stays so that a revert can put it back.
-                        let detail = format!(
-                            "{what} was still applied when the service started and could not be \
-                             put back to {before}: {failure}; it stays applied and a revert can \
-                             be tried again"
-                        );
+                        // stays so that a revert can put it back. It stays
+                        // for what is not back; what is back is no longer
+                        // applied, and the entry stops naming it.
                         let mut kept = entry.clone();
                         kept.phase = Phase::Applied;
+                        kept.applied = without(&entry.applied, &settled);
+                        kept.before = without(&entry.before, &settled);
+                        let detail = if named(&entry.applied).len() > 1 {
+                            format!(
+                                "{what} were still applied when the service started and could \
+                                 not all be put back to {before}: {}; what was not put back ({}) \
+                                 stays applied and a revert can be tried again",
+                                failure.naming_the_control(),
+                                describe(&kept.applied)
+                            )
+                        } else {
+                            format!(
+                                "{what} was still applied when the service started and could not \
+                                 be put back to {before}: {failure}; it stays applied and a \
+                                 revert can be tried again"
+                            )
+                        };
                         let kind = IncidentKind::PutBackFailed;
                         self.settle(gpu);
                         self.incident(home, gpu, kind, detail.clone(), |journal| {

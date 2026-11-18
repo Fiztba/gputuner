@@ -6,8 +6,9 @@
 //! that into the [`ControlInfo`] clients see, and applies [`TuningValues`].
 //!
 //! The rules here are pure: the reduce-only upper bound
-//! ([`reduce_only_upper_bound`]) and the check of a requested temperature
-//! limit ([`validate_gpu_temp_limit`]).
+//! ([`reduce_only_upper_bound`]), the check of a requested temperature
+//! limit ([`validate_gpu_temp_limit`]) and the check of a requested power
+//! value ([`validate_value`]).
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -18,6 +19,11 @@ use crate::capability::CapabilityState;
 /// A property of the driver's fixed-point format, not of any machine: a
 /// whole degree is written and read back exactly.
 pub const GPU_TEMP_LIMIT_STEP_MC: i64 = 1_000;
+
+/// The step of a power value, in milliwatts: whole watts. The app's own
+/// grid for what it applies, not a property of any machine: a value the
+/// hardware itself reports for the control is accepted off the grid.
+pub const POWER_STEP_MW: i64 = 1_000;
 
 /// Identifier of one control. Serialised as a plain `snake_case` string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -31,17 +37,21 @@ pub enum ControlId {
     MemClockOffset,
     /// The board power limit.
     PowerLimit,
+    /// The budget a laptop's platform controller shares between CPU and
+    /// GPU.
+    PlatformEnvelope,
     /// Fan control.
     Fans,
 }
 
 impl ControlId {
     /// Every control, in the fixed order they are written in.
-    pub const ALL: [ControlId; 5] = [
+    pub const ALL: [ControlId; 6] = [
         ControlId::GpuTempLimit,
         ControlId::VfCurve,
         ControlId::MemClockOffset,
         ControlId::PowerLimit,
+        ControlId::PlatformEnvelope,
         ControlId::Fans,
     ];
 
@@ -52,6 +62,7 @@ impl ControlId {
             ControlId::VfCurve => "vf_curve",
             ControlId::MemClockOffset => "mem_clock_offset",
             ControlId::PowerLimit => "power_limit",
+            ControlId::PlatformEnvelope => "platform_envelope",
             ControlId::Fans => "fans",
         }
     }
@@ -63,6 +74,7 @@ impl ControlId {
             ControlId::VfCurve => "the voltage/frequency curve",
             ControlId::MemClockOffset => "the memory clock offset",
             ControlId::PowerLimit => "the power limit",
+            ControlId::PlatformEnvelope => "the platform power budget",
             ControlId::Fans => "fan control",
         }
     }
@@ -72,7 +84,7 @@ impl ControlId {
         match self {
             ControlId::GpuTempLimit => ControlUnit::MillidegreesC,
             ControlId::VfCurve | ControlId::MemClockOffset => ControlUnit::Kilohertz,
-            ControlId::PowerLimit => ControlUnit::Milliwatts,
+            ControlId::PowerLimit | ControlId::PlatformEnvelope => ControlUnit::Milliwatts,
             ControlId::Fans => ControlUnit::Percent,
         }
     }
@@ -85,16 +97,15 @@ impl ControlId {
 
     /// Whether a value of this control is of the kind that cannot make the
     /// GPU unstable, so that a profile holding it may be applied when the
-    /// service starts. Today that is the GPU temperature limit, which can
-    /// only be lowered. The power limit and fan settings join it when they
-    /// can be set; clocks and voltage only once validation exists.
+    /// service starts. That is the GPU temperature limit, which can only be
+    /// lowered, and the power limit and the platform power budget, which
+    /// this build applies within the machine's own factory range only. Fan
+    /// settings join them when they can be set; clocks and voltage only
+    /// once validation exists.
     pub const fn safe_for_start_up(self) -> bool {
         match self {
-            ControlId::GpuTempLimit => true,
-            ControlId::VfCurve
-            | ControlId::MemClockOffset
-            | ControlId::PowerLimit
-            | ControlId::Fans => false,
+            ControlId::GpuTempLimit | ControlId::PowerLimit | ControlId::PlatformEnvelope => true,
+            ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => false,
         }
     }
 }
@@ -119,6 +130,19 @@ pub enum ControlUnit {
     Percent,
 }
 
+impl ControlUnit {
+    /// A value in this unit as text for a message, in the unit people use:
+    /// `87.0 C`, `150.0 W`, `0.001 W`, `2235000 kHz`, `40 %`.
+    pub fn format(self, value: i64) -> String {
+        match self {
+            ControlUnit::MillidegreesC => format_temp_mc(value),
+            ControlUnit::Milliwatts => format!("{} W", format_thousandths(value)),
+            ControlUnit::Kilohertz => format!("{value} kHz"),
+            ControlUnit::Percent => format!("{value} %"),
+        }
+    }
+}
+
 /// A set of values to apply, or the values that were there. A control that
 /// is `None` is not touched. On the wire an absent field is `None`, and a
 /// `None` field is left out. A field this build does not know is refused
@@ -129,6 +153,12 @@ pub struct TuningValues {
     /// The GPU temperature limit, in milli-degrees C.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_temp_limit_mc: Option<i32>,
+    /// The power limit, in milliwatts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_limit_mw: Option<u32>,
+    /// The platform power budget for CPU and GPU together, in milliwatts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_envelope_mw: Option<u32>,
 }
 
 impl TuningValues {
@@ -147,11 +177,24 @@ impl TuningValues {
     pub fn value(&self, id: ControlId) -> Option<i64> {
         match id {
             ControlId::GpuTempLimit => self.gpu_temp_limit_mc.map(i64::from),
-            ControlId::VfCurve
-            | ControlId::MemClockOffset
-            | ControlId::PowerLimit
-            | ControlId::Fans => None,
+            ControlId::PowerLimit => self.power_limit_mw.map(i64::from),
+            ControlId::PlatformEnvelope => self.platform_envelope_mw.map(i64::from),
+            ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => None,
         }
+    }
+
+    /// These values with the value of `id` set to `value`. `None` when the
+    /// control holds no single number, or `value` does not fit its type.
+    pub fn with(mut self, id: ControlId, value: i64) -> Option<TuningValues> {
+        match id {
+            ControlId::GpuTempLimit => self.gpu_temp_limit_mc = Some(i32::try_from(value).ok()?),
+            ControlId::PowerLimit => self.power_limit_mw = Some(u32::try_from(value).ok()?),
+            ControlId::PlatformEnvelope => {
+                self.platform_envelope_mw = Some(u32::try_from(value).ok()?);
+            }
+            ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => return None,
+        }
+        Some(self)
     }
 
     /// True only when at least one control is named and every control named
@@ -162,26 +205,38 @@ impl TuningValues {
     pub fn safe_for_start_up(&self) -> bool {
         // Taken apart field by field, so that a control added to the set
         // later cannot be left out of this rule.
-        let Self { gpu_temp_limit_mc } = *self;
-        let named = [(ControlId::GpuTempLimit, gpu_temp_limit_mc.is_some())];
+        let Self { gpu_temp_limit_mc, power_limit_mw, platform_envelope_mw } = *self;
+        let named = [
+            (ControlId::GpuTempLimit, gpu_temp_limit_mc.is_some()),
+            (ControlId::PowerLimit, power_limit_mw.is_some()),
+            (ControlId::PlatformEnvelope, platform_envelope_mw.is_some()),
+        ];
         named.iter().any(|(_, is_named)| *is_named)
             && named.iter().all(|(id, is_named)| !*is_named || id.safe_for_start_up())
     }
 
     /// These values with every control `newer` names replaced by its value.
     pub fn overlaid_with(&self, newer: &TuningValues) -> TuningValues {
-        TuningValues { gpu_temp_limit_mc: newer.gpu_temp_limit_mc.or(self.gpu_temp_limit_mc) }
+        TuningValues {
+            gpu_temp_limit_mc: newer.gpu_temp_limit_mc.or(self.gpu_temp_limit_mc),
+            power_limit_mw: newer.power_limit_mw.or(self.power_limit_mw),
+            platform_envelope_mw: newer.platform_envelope_mw.or(self.platform_envelope_mw),
+        }
     }
 
     /// Only the value of `id`: what one write of that control carries.
     /// Empty when these values do not name it.
     pub fn only(&self, id: ControlId) -> TuningValues {
+        let none = TuningValues::default();
         match id {
-            ControlId::GpuTempLimit => TuningValues { gpu_temp_limit_mc: self.gpu_temp_limit_mc },
-            ControlId::VfCurve
-            | ControlId::MemClockOffset
-            | ControlId::PowerLimit
-            | ControlId::Fans => TuningValues::default(),
+            ControlId::GpuTempLimit => {
+                TuningValues { gpu_temp_limit_mc: self.gpu_temp_limit_mc, ..none }
+            }
+            ControlId::PowerLimit => TuningValues { power_limit_mw: self.power_limit_mw, ..none },
+            ControlId::PlatformEnvelope => {
+                TuningValues { platform_envelope_mw: self.platform_envelope_mw, ..none }
+            }
+            ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => none,
         }
     }
 }
@@ -311,14 +366,79 @@ pub fn validate_gpu_temp_limit(
     Ok(())
 }
 
-/// Milli-degrees C as degrees with at least one decimal and no more than
-/// are needed: `87.0`, `80.5`, `87.301`.
-fn format_temp_number(mc: i64) -> String {
-    let sign = if mc < 0 { "-" } else { "" };
-    let (whole, fraction) = (mc.unsigned_abs() / 1000, mc.unsigned_abs() % 1000);
+/// Why a requested value of a control is refused ([`validate_value`]). The
+/// texts are what the client is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ValueError {
+    /// The value is below the minimum or above the maximum.
+    #[error(
+        "{} is outside the {} to {} this GPU allows for {}",
+        .control.unit().format(*.value), .control.unit().format(*.min),
+        .control.unit().format(*.max), .control.label()
+    )]
+    OutOfRange {
+        /// The control.
+        control: ControlId,
+        /// The value that was asked for.
+        value: i64,
+        /// The lowest value allowed.
+        min: i64,
+        /// The highest value allowed.
+        max: i64,
+    },
+    /// The value is not on the step, and is not a value the hardware itself
+    /// reports for the control.
+    #[error(
+        "{} is not a whole multiple of {}, the step of {}",
+        .control.unit().format(*.value), .control.unit().format(*.step), .control.label()
+    )]
+    NotOnStep {
+        /// The control.
+        control: ControlId,
+        /// The value that was asked for.
+        value: i64,
+        /// The step.
+        step: i64,
+    },
+}
+
+/// Checks a requested value of a control that holds one number: inside
+/// `min..=max`, and either a whole multiple of `step` or exactly one of
+/// `reported`, the values the hardware itself reports for the control (its
+/// minimum, default and maximum), which are accepted whatever the grid. An
+/// empty range, or a step that is not positive, accepts nothing but those.
+pub fn validate_value(
+    control: ControlId,
+    value: i64,
+    min: i64,
+    max: i64,
+    step: i64,
+    reported: &[i64],
+) -> Result<(), ValueError> {
+    if value < min || value > max {
+        return Err(ValueError::OutOfRange { control, value, min, max });
+    }
+    let on_step = step > 0 && value % step == 0;
+    if !on_step && !reported.contains(&value) {
+        return Err(ValueError::NotOnStep { control, value, step });
+    }
+    Ok(())
+}
+
+/// Thousandths as a number with at least one decimal and no more than are
+/// needed: `87.0`, `80.5`, `87.301`, `0.001`.
+fn format_thousandths(value: i64) -> String {
+    let sign = if value < 0 { "-" } else { "" };
+    let (whole, fraction) = (value.unsigned_abs() / 1000, value.unsigned_abs() % 1000);
     let digits = format!("{fraction:03}");
     let digits = digits.trim_end_matches('0');
     format!("{sign}{whole}.{}", if digits.is_empty() { "0" } else { digits })
+}
+
+/// Milli-degrees C as degrees with at least one decimal and no more than
+/// are needed: `87.0`, `80.5`, `87.301`.
+fn format_temp_number(mc: i64) -> String {
+    format_thousandths(mc)
 }
 
 /// Milli-degrees C as text for a message: `87.0 C`, `80.5 C`.

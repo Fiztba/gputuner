@@ -291,7 +291,7 @@ mod tests {
         let id = GpuId::new("gpu0");
         let controls = b.read_controls(&id);
         assert!(controls.is_complete() && controls.value.is_empty());
-        let values = TuningValues { gpu_temp_limit_mc: Some(80_000) };
+        let values = TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() };
         assert_eq!(b.write_control(&id, &values), Err(GpuError::not_supported("writing controls")));
         assert!(b.write_control(&id, &TuningValues::default()).is_err());
     }

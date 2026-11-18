@@ -7,16 +7,25 @@
 //! tried again. It is also what settles an entry that could not be looked at
 //! when the service started: the values from before are written, read back,
 //! and the entry is gone.
+//!
+//! An entry may name several controls, and they are put back one by one.
+//! When one of them cannot be put back, the entry stays for that one and
+//! for those not yet tried, and no longer names the ones that are back: the
+//! journal says what the hardware holds, and the watch does not take a
+//! value that was put back for one that was dropped.
 
 use gt_core::{IncidentKind, Reverted, TuningValues};
 
-use super::write::{named, put_back, show, Failure, PutBack};
+use super::finish::left_behind;
+use super::store::JournalEntry;
+use super::write::{put_back, show, without, Failure, PutBack};
 use super::{Home, Target, Tuning, TuningError};
 
 impl Tuning {
     /// Puts back what was there before this app's first change to `target`,
-    /// with the same read-back, and clears the journal entry. With nothing
-    /// applied it succeeds and restores nothing.
+    /// with the same read-back, and clears the journal entry. **Writes to
+    /// hardware** when something is applied. With nothing applied it
+    /// succeeds and restores nothing.
     pub(crate) fn revert(
         &self,
         home: &Home<'_>,
@@ -38,7 +47,7 @@ impl Tuning {
                     .to_owned(),
             ));
         }
-        let failure = match put_back(target, &entry.before) {
+        let (failure, settled) = match put_back(target, &entry.before) {
             PutBack::NotNeeded | PutBack::Done => {
                 self.record(home, |journal| {
                     journal.close_entry(target.id);
@@ -49,19 +58,30 @@ impl Tuning {
                 let state = self.publish(home, target.id);
                 return Ok(Reverted { state, restored: entry.before });
             }
-            PutBack::Failed(failure) => failure,
+            PutBack::Failed { failure, settled } => (failure, settled),
         };
         // The entry stays: what was applied may still be in place, and a
         // revert can be tried again.
-        let before = named(&entry.before).into_iter().map(|(id, value)| {
-            format!("{} could not be put back to {}", id.label(), show(id, value))
-        });
+        let stuck = failure.control();
+        let to = entry.before.value(stuck).map(|value| show(stuck, value));
         let detail = format!(
-            "{}: {failure}; what was applied may still be in place",
-            before.collect::<Vec<_>>().join(", ")
+            "{} could not be put back to {}: {failure}; what was applied may still be in place{}",
+            stuck.label(),
+            to.unwrap_or_else(|| "what was there before".to_owned()),
+            left_behind(&entry.before, stuck, &settled)
         );
-        self.mark_failed(target.id, failure.control(), &detail);
-        self.incident(home, target.id, IncidentKind::PutBackFailed, detail.clone(), |_| {});
+        self.mark_failed(target.id, stuck, &detail);
+        // What is back is no longer applied, and the entry stops naming it.
+        let rest = (!settled.is_empty()).then(|| JournalEntry {
+            applied: without(&entry.applied, &settled),
+            before: without(&entry.before, &settled),
+            ..entry.clone()
+        });
+        self.incident(home, target.id, IncidentKind::PutBackFailed, detail.clone(), |journal| {
+            if let Some(rest) = rest {
+                journal.set_entry(rest);
+            }
+        });
         Err(match failure {
             Failure::Call { error, .. } => TuningError::Backend(error),
             Failure::Mismatch { .. } => TuningError::ReadbackMismatch(detail),

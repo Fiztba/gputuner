@@ -7,7 +7,7 @@
 //! GPU's limit from moment to moment; its values are read alongside.
 //!
 //! [`PowerReading`] holds all of it, and names where the limit in force was
-//! read ([`PowerLimitSource`]). The order of the sources is one rule,
+//! read ([`PowerLimitSource`]). Which source that is, is one rule:
 //! [`PowerLimitCandidates::in_force`]. Nothing here writes anything.
 
 use serde::{Deserialize, Serialize};
@@ -131,10 +131,13 @@ pub struct PowerLimitCandidates {
 }
 
 impl PowerLimitCandidates {
-    /// The power limit in force: the first source that answered, in the
-    /// order the contract fixes (management limit, platform controller's GPU
-    /// target, the policy's own limit, the enforced limit), with its source.
-    /// `None` when no source answered.
+    /// The power limit in force: the lowest of the sources that answered,
+    /// with its source. The GPU obeys the lowest of its limiters, so a
+    /// policy limit below the platform controller's target is the limit in
+    /// force, and the other way round. Of two that are equally low, the
+    /// source is the one that comes first in the order the contract fixes:
+    /// management limit, platform controller's GPU target, the policy's own
+    /// limit, the enforced limit. `None` when no source answered.
     pub fn in_force(&self) -> Option<(u32, PowerLimitSource)> {
         let ordered = [
             (self.management_mw, PowerLimitSource::Management),
@@ -142,7 +145,11 @@ impl PowerLimitCandidates {
             (self.policy_mw, PowerLimitSource::Policy),
             (self.enforced_mw, PowerLimitSource::Enforced),
         ];
-        ordered.into_iter().find_map(|(value, source)| value.map(|mw| (mw, source)))
+        // `min_by_key` keeps the first of equal elements.
+        ordered
+            .into_iter()
+            .filter_map(|(value, source)| value.map(|mw| (mw, source)))
+            .min_by_key(|(mw, _)| *mw)
     }
 }
 
@@ -159,8 +166,9 @@ pub struct PlatformPowerReading {
     /// above; that is not confirmed.
     pub target_low_mw: Option<u32>,
     /// The higher of those two values. On the development laptop it reads
-    /// as the GPU's factory maximum limit. It looks like the upper bound of
-    /// the target; that is not confirmed.
+    /// as the GPU's factory maximum limit, and the idle controller holds
+    /// its target at it: a target written below it alone is ignored, and
+    /// one written together with it holds.
     pub target_high_mw: Option<u32>,
 }
 
@@ -287,22 +295,47 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_in_force_is_the_first_source_that_answered() {
+    fn the_limit_in_force_is_the_lowest_source_that_answered() {
         use PowerLimitSource as S;
-        let all = PowerLimitCandidates {
-            management_mw: Some(1),
-            platform_target_mw: Some(2),
-            policy_mw: Some(3),
-            enforced_mw: Some(4),
+        let none = PowerLimitCandidates::default();
+        assert_eq!(none.in_force(), None);
+        // Each source alone is the limit.
+        let alone = [
+            (PowerLimitCandidates { management_mw: Some(9), ..none }, S::Management),
+            (PowerLimitCandidates { platform_target_mw: Some(9), ..none }, S::PlatformController),
+            (PowerLimitCandidates { policy_mw: Some(9), ..none }, S::Policy),
+            (PowerLimitCandidates { enforced_mw: Some(9), ..none }, S::Enforced),
+        ];
+        for (candidates, source) in alone {
+            assert_eq!(candidates.in_force(), Some((9, source)));
+        }
+        // The development laptop with a policy limit applied below the
+        // controller's target: the policy is what limits, whatever the order.
+        let applied = PowerLimitCandidates {
+            management_mw: None,
+            platform_target_mw: Some(175_000),
+            policy_mw: Some(170_000),
+            enforced_mw: Some(170_000),
         };
-        assert_eq!(all.in_force(), Some((1, S::Management)));
-        let laptop = PowerLimitCandidates { management_mw: None, ..all };
-        assert_eq!(laptop.in_force(), Some((2, S::PlatformController)));
+        assert_eq!(applied.in_force(), Some((170_000, S::Policy)));
+        // The controller below the policy: the controller.
+        let boosted_away = PowerLimitCandidates { platform_target_mw: Some(150_000), ..applied };
+        assert_eq!(boosted_away.in_force(), Some((150_000, S::PlatformController)));
+        // A limiter none of the others shows: the enforced limit.
+        let other_limiter = PowerLimitCandidates { enforced_mw: Some(90_000), ..applied };
+        assert_eq!(other_limiter.in_force(), Some((90_000, S::Enforced)));
+        // Equally low: the one that comes first in the order.
+        let level = PowerLimitCandidates {
+            management_mw: Some(5),
+            platform_target_mw: Some(5),
+            policy_mw: Some(5),
+            enforced_mw: Some(5),
+        };
+        assert_eq!(level.in_force(), Some((5, S::Management)));
+        let laptop = PowerLimitCandidates { management_mw: None, ..level };
+        assert_eq!(laptop.in_force(), Some((5, S::PlatformController)));
         let no_controller = PowerLimitCandidates { platform_target_mw: None, ..laptop };
-        assert_eq!(no_controller.in_force(), Some((3, S::Policy)));
-        let only_enforced = PowerLimitCandidates { policy_mw: None, ..no_controller };
-        assert_eq!(only_enforced.in_force(), Some((4, S::Enforced)));
-        assert_eq!(PowerLimitCandidates::default().in_force(), None);
+        assert_eq!(no_controller.in_force(), Some((5, S::Policy)));
     }
 
     #[test]
@@ -311,7 +344,7 @@ mod tests {
         assert!(reading.is_empty());
         let laptop = PowerLimitCandidates {
             platform_target_mw: Some(175_000),
-            enforced_mw: Some(170_000),
+            enforced_mw: Some(175_000),
             ..PowerLimitCandidates::default()
         };
         reading.set_limit_in_force(&laptop);

@@ -106,7 +106,7 @@ public enum ErrorCode
 /// The hardware values the app can set. <see cref="Other"/> stands for a control a newer service
 /// lists that this version does not know; the window leaves such a control alone.
 /// </summary>
-public enum ControlId { GpuTempLimit, VfCurve, MemClockOffset, PowerLimit, Fans, Other }
+public enum ControlId { GpuTempLimit, VfCurve, MemClockOffset, PowerLimit, PlatformEnvelope, Fans, Other }
 
 /// <summary>
 /// Whether this app has values applied on a GPU. Values that went away by themselves leave

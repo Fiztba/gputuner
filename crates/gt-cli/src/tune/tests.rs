@@ -130,7 +130,7 @@ pub(crate) fn tune(action: Action, gpu: Option<&str>) -> Tune {
 
 /// `tune set temp-limit <degrees>`.
 pub(crate) fn limit(degrees: i32) -> Action {
-    Action::Set(TuningValues { gpu_temp_limit_mc: Some(degrees * 1000) })
+    Action::Set(TuningValues { gpu_temp_limit_mc: Some(degrees * 1000), ..TuningValues::default() })
 }
 
 fn text(fake: &mut Fake, action: Action, gpu: Option<&str>) -> String {
@@ -145,8 +145,9 @@ pub(crate) fn error(fake: &mut Fake, action: Action, gpu: Option<&str>) -> CliEr
     run_at(fake, &tune(action, gpu), false, NOW).unwrap_err()
 }
 
-/// The lines of the examples' temperature limit and power limit.
-const EXAMPLE_CONTROLS: &str = "  controls:
+/// The lines of the examples' temperature limit, power limit and platform
+/// power budget.
+pub(crate) const EXAMPLE_CONTROLS: &str = "  controls:
     GPU temperature limit:
       state: unverified (not yet confirmed on this GPU model and driver: the first change is \
 a test that is read back and can be put back)
@@ -156,7 +157,14 @@ a test that is read back and can be put back)
       step: 1.0 C
       reduce-only: it can be lowered from the machine's own value, never raised above it
     power limit:
-      state: unavailable (the driver does not let the power limit be set on this machine)
+      state: unverified (not yet confirmed on this GPU model and driver: the first change is \
+a test that is read back and can be put back)
+      now: 115.0 W
+      applied by GPUTuner: nothing
+      range: 35.0 W to 140.0 W
+      step: 1.0 W
+    platform power budget:
+      state: unavailable (this machine has no platform power controller)
 ";
 
 #[test]
@@ -202,7 +210,9 @@ fn the_json_carries_the_examples_unchanged_in_the_units_of_the_wire() {
     });
     assert_eq!(shown, expected);
     assert_eq!(shown["gpus"][0]["controls"][0]["max"], json!(87_000));
-    assert_eq!(shown["gpus"][0]["controls"][1]["current"], Value::Null);
+    assert_eq!(shown["gpus"][0]["controls"][1]["current"], json!(115_000));
+    assert_eq!(shown["gpus"][0]["controls"][1]["max"], json!(140_000));
+    assert_eq!(shown["gpus"][0]["controls"][2]["current"], Value::Null);
 }
 
 #[test]
@@ -225,8 +235,12 @@ fn what_is_applied_is_shown_with_what_was_there_before_since_when_and_who_asked(
          GPU temperature limit:\n      state: available\n      now: 80.0 C\n      \
          applied by GPUTuner: 80.0 C\n      range: 75.0 C to 87.0 C\n      step: 1.0 C\n      \
          reduce-only: it can be lowered from the machine's own value, never raised above it\n    \
-         power limit:\n      \
-         state: unavailable (the driver does not let the power limit be set on this machine)\n  \
+         power limit:\n      state: unverified (not yet confirmed on this GPU model and driver: \
+         the first change is a test that is read back and can be put back)\n      \
+         now: 115.0 W\n      applied by GPUTuner: nothing\n      range: 35.0 W to 140.0 W\n      \
+         step: 1.0 W\n    \
+         platform power budget:\n      \
+         state: unavailable (this machine has no platform power controller)\n  \
          applied: GPU temperature limit 80.0 C\n    \
          before GPUTuner's first change: GPU temperature limit 87.0 C\n    \
          since: 2025-11-10 16:00:01 UTC (12 min ago)\n    requested: by hand (manual)\n  \
@@ -479,11 +493,11 @@ fn what_a_newer_service_says_is_shown_by_its_wire_name_and_never_dropped() {
     let expected = format!(
         "GPUTuner tuning (source: service)\n\nGPU {NVIDIA_LABEL}\n  controls:\n    \
          memory clock offset:\n      state: read_only (this build does not set it yet)\n      \
-         now: 0 kilohertz\n      applied by GPUTuner: nothing\n      \
-         range: -500000 kilohertz to 1500000 kilohertz\n      step: 1000 kilohertz\n    \
+         now: 0 kHz\n      applied by GPUTuner: nothing\n      \
+         range: -500000 kHz to 1500000 kHz\n      step: 1000 kHz\n    \
          rgb lights:\n      state: available\n      now: 7 lumens\n      \
          applied by GPUTuner: 7 lumens\n      range: n/a\n      step: n/a\n  \
-         applied: GPU temperature limit 80.5 C, memory clock offset 150 MHz\n    \
+         applied: GPU temperature limit 80.5 C, memory clock offset 150000 kHz\n    \
          status: on_trial\n    before GPUTuner's first change: GPU temperature limit 87.0 C\n    \
          since: 2025-11-10 16:13:35 UTC\n    requested: by the service when it started, from \
          the profile marked to apply at start (start_up)\n  \

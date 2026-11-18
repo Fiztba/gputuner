@@ -1,0 +1,311 @@
+//! The ranges of the controls that came with the power section ("Controls"
+//! in "Milestones 4 and 6" of the contract): the limits with a factory
+//! maximum, and the platform power budget. Pure, like the rest of `view`.
+//!
+//! **A limit with a factory maximum** (this build: the power limit) may be
+//! set from the minimum the hardware reports up to its factory maximum,
+//! which is the first of these that is known:
+//!
+//! 1. the map of the firmware image held for the GPU: the factory maximum
+//!    of the policy with the limit's role;
+//! 2. the maximum the hardware reports, when the GPU's baseline is trusted,
+//!    and never above the maximum that baseline recorded;
+//! 3. the value that was there before this app's first change: what the
+//!    journal recorded when this app has the control applied, and otherwise
+//!    the value in force. The control can then only be lowered.
+//!
+//! **The platform power budget** (the platform controller's envelope) may
+//! be set from the minimum the backend reports for it, which is the
+//! controller's GPU target: the lowest envelope the controller keeps, since
+//! a lower one reads back as the target. Its highest value is the value
+//! that was there before this app's first change. The two ends are accepted
+//! whatever the step. When the backend reports no minimum the control is
+//! `read_only`: the lowest value the controller takes is not known.
+//!
+//! The two controls do not depend on each other: neither range takes
+//! anything from the other control's reading.
+//!
+//! A control of either kind is listed only when the backend says something
+//! about it: a reading, or an error under the control's wire name.
+
+use gt_core::baseline::BaselineValueId;
+use gt_core::{
+    Baseline, ControlId, ControlInfo, ControlReading, GpuError, Partial, PowerMap,
+    PowerPolicyRole, PowerPolicyUnit, POWER_STEP_MW,
+};
+
+use super::super::write::{error_about, show};
+use super::{because, state_of, unavailable, Known, Own, Seen, Wording, NO_RANGE_NOTE};
+
+/// The note of a control the backend can read and has no way to write: the
+/// driver does not offer the call, or this build does not use the one way
+/// there is on this machine.
+pub(crate) const NO_WRITE_PATH_NOTE: &str = "this build has no way to set it on this machine";
+
+/// The note of a platform power budget whose lowest value is not known:
+/// the backend reports no minimum for it. `error` is what the backend
+/// recorded under the control's name, when it did.
+fn no_budget_floor_note(error: Option<&GpuError>) -> String {
+    let why = error.map(|e| format!(" ({e})")).unwrap_or_default();
+    format!(
+        "the lowest platform power budget the platform controller takes is not known{why}, so \
+         it is not changed here"
+    )
+}
+
+/// The baseline value that holds the maximum of the power limit the hardware
+/// reported when the baseline was taken (see
+/// `baseline_store::values_from_limits`).
+pub(crate) const BASELINE_POWER_LIMIT_MAX: &str = "power_limit_max_mw";
+
+/// A limit whose range goes from the minimum the hardware reports up to its
+/// factory maximum.
+struct FactoryLimit {
+    /// The control.
+    id: ControlId,
+    /// The policy that holds its factory maximum in the map of a firmware
+    /// image.
+    role: PowerPolicyRole,
+    /// The unit that policy must have for its numbers to be this control's.
+    /// A policy of the role in another unit says nothing about the control.
+    unit: PowerPolicyUnit,
+    /// The baseline value that holds the maximum the hardware reported when
+    /// the baseline was taken; `None` for a control baselines do not record.
+    baseline_max: Option<&'static str>,
+    /// The step between the values this app applies.
+    step: i64,
+}
+
+/// The power limit: the factory maximum of the board power policy, in whole
+/// watts.
+const POWER_LIMIT: FactoryLimit = FactoryLimit {
+    id: ControlId::PowerLimit,
+    role: PowerPolicyRole::TotalBoardPower,
+    unit: PowerPolicyUnit::Milliwatt,
+    baseline_max: Some(BASELINE_POWER_LIMIT_MAX),
+    step: POWER_STEP_MW,
+};
+
+/// Every limit with a factory maximum that this build knows. A further one
+/// is a further entry here.
+const FACTORY_LIMITS: [&FactoryLimit; 1] = [&POWER_LIMIT];
+
+fn reading_of(read: &Partial<Vec<ControlReading>>, id: ControlId) -> Option<&ControlReading> {
+    read.value.iter().find(|reading| reading.id == id)
+}
+
+/// The error recorded under the wire name of `id` that best says why the
+/// control, or something about it, could not be read: a read that failed
+/// before an answer of "not supported", which a backend also records there
+/// for each source that does not exist on the machine.
+fn own_error(read: &Partial<Vec<ControlReading>>, id: ControlId) -> Option<&GpuError> {
+    let own = || read.errors.iter().filter(|e| e.item == id.as_str()).map(|e| &e.error);
+    let failed = own().find(|error| !matches!(error, GpuError::NotSupported { .. }));
+    failed.or_else(|| own().next())
+}
+
+/// As [`own_error`], and when the backend recorded nothing under the
+/// control's name, the error of a read that failed as a whole.
+fn failure_about(read: &Partial<Vec<ControlReading>>, id: ControlId) -> Option<&GpuError> {
+    own_error(read, id).or_else(|| error_about(read, id))
+}
+
+/// Whether the map of a firmware image can say anything about what `read`
+/// holds: the backend reported a limit with a factory maximum, with its
+/// current value, and has a way to write it. Building a map reads the image
+/// and asks the backend, so it is built only then.
+pub(crate) fn wants_map(read: &Partial<Vec<ControlReading>>) -> bool {
+    let usable = |reading: &ControlReading| reading.writable && reading.current.is_some();
+    FACTORY_LIMITS.iter().any(|limit| reading_of(read, limit.id).is_some_and(usable))
+}
+
+impl FactoryLimit {
+    /// The factory maximum, from the first source that knows it (see the
+    /// module documentation). `reading` has a current value, so the last
+    /// source always answers.
+    fn factory_max(
+        &self,
+        reading: &ControlReading,
+        known: &Known<'_>,
+        map: Option<&PowerMap>,
+    ) -> Option<i64> {
+        let from_map = || {
+            let policy = map.filter(|_| reading.writable)?.policy_with_role(self.role)?;
+            (policy.unit == self.unit).then(|| i64::from(policy.max.factory))
+        };
+        let reported = || {
+            let baseline = known.baseline.filter(|baseline| baseline.is_trusted())?;
+            let recorded = self.baseline_max.and_then(|name| recorded_max(baseline, name));
+            let max = reading.max?;
+            Some(recorded.map_or(max, |recorded| max.min(recorded)))
+        };
+        let there_before = || known.before.or(reading.current);
+        from_map().or_else(reported).or_else(there_before)
+    }
+}
+
+/// The maximum a trusted baseline recorded under `name` as reported by the
+/// hardware.
+fn recorded_max(baseline: &Baseline, name: &str) -> Option<i64> {
+    baseline.reset_value(&BaselineValueId::new(name)).value()
+}
+
+/// What the backend says about a control that is listed only when it says
+/// something.
+enum Reported<'r> {
+    /// A reading that holds the current value.
+    Read(&'r ControlReading),
+    /// The control is there and cannot be read: what clients see of it.
+    Unavailable(ControlInfo),
+}
+
+/// Looks `id` up in what the backend read. `None` when the backend says
+/// nothing about the control: no reading, and no error under its wire name.
+///
+/// Without a reading the control is `unavailable`. When the error is "not
+/// supported", the reason is the backend's own sentence (for example "this
+/// machine has no platform power controller"); any other error is a read
+/// that failed. A reading without a current value is `unavailable` too:
+/// there would be nothing to put back.
+fn reported(read: &Partial<Vec<ControlReading>>, id: ControlId) -> Option<Reported<'_>> {
+    let Some(reading) = reading_of(read, id) else {
+        let reason = match own_error(read, id)? {
+            GpuError::NotSupported { what } if !what.trim().is_empty() => what.clone(),
+            error => format!("it could not be read: {error}"),
+        };
+        return Some(Reported::Unavailable(unavailable(id, reason)));
+    };
+    if reading.current.is_none() {
+        let error = failure_about(read, id);
+        let reason = format!("its current value could not be read{}", because(error));
+        return Some(Reported::Unavailable(unavailable(id, reason)));
+    }
+    Some(Reported::Read(reading))
+}
+
+impl FactoryLimit {
+    /// The limit as the engine sees it, or `None` when the backend says
+    /// nothing about it. `map` is the map of the firmware image held for
+    /// the GPU, when there is one and it was built for this read.
+    ///
+    /// The range goes from the reported minimum up to the factory maximum.
+    /// The values the hardware reports for the control (minimum, default,
+    /// maximum) are accepted whatever the step.
+    fn seen(
+        &self,
+        read: &Partial<Vec<ControlReading>>,
+        known: &Known<'_>,
+        map: Option<&PowerMap>,
+    ) -> Option<Seen> {
+        let id = self.id;
+        let reading = match reported(read, id)? {
+            Reported::Read(reading) => reading,
+            Reported::Unavailable(info) => return Some(Seen { info, own: None }),
+        };
+        let factory = self.factory_max(reading, known, map);
+        let range = reading.min.zip(factory);
+        let empty_range = match range {
+            Some((min, max)) => format!(
+                "the lowest value the driver reports, {}, is above the highest that may be set \
+                 here, {}",
+                show(id, min),
+                show(id, max)
+            ),
+            None => String::new(),
+        };
+        let wording = Wording {
+            no_range: format!("{NO_RANGE_NOTE}{}", because(failure_about(read, id))),
+            empty_range,
+            no_write_path: NO_WRITE_PATH_NOTE,
+        };
+        let (state, note) = state_of(reading, range, wording, known);
+        let info = ControlInfo {
+            id,
+            state,
+            unit: id.unit(),
+            min: reading.min,
+            max: factory,
+            step: range.map(|_| self.step),
+            current: reading.current,
+            applied: known.applied,
+            reduce_only: id.reduce_only(),
+            note,
+        };
+        // What the hardware itself reports for the control is accepted as
+        // it is.
+        let off_grid = [reading.min, reading.default, reading.max].into_iter().flatten().collect();
+        let own = range.map(|(min, max)| Own { min, max, step: self.step, reported: off_grid });
+        Some(Seen { info, own })
+    }
+}
+
+/// Every limit with a factory maximum that the backend says something
+/// about, as the engine sees it. `known` gives what the engine knows about
+/// each, and `map` is the map of the firmware image held for the GPU, when
+/// there is one and it was built for this read.
+pub(super) fn factory_limits<'k>(
+    read: &Partial<Vec<ControlReading>>,
+    known: &impl Fn(ControlId) -> Known<'k>,
+    map: Option<&PowerMap>,
+) -> Vec<Seen> {
+    let seen = |limit: &&FactoryLimit| limit.seen(read, &known(limit.id), map);
+    FACTORY_LIMITS.iter().filter_map(seen).collect()
+}
+
+/// The platform power budget as the engine sees it, or `None` when the
+/// backend says nothing about it.
+///
+/// The range goes from the minimum the backend reports for it (the
+/// platform controller's GPU target) up to the value that was there before
+/// this app's first change; both ends are accepted whatever the step. When
+/// the backend reports no minimum the control is `read_only` and says so.
+/// The power limit's reading plays no part.
+pub(super) fn platform_budget(
+    read: &Partial<Vec<ControlReading>>,
+    known: &Known<'_>,
+) -> Option<Seen> {
+    let id = ControlId::PlatformEnvelope;
+    let reading = match reported(read, id)? {
+        Reported::Read(reading) => reading,
+        Reported::Unavailable(info) => return Some(Seen { info, own: None }),
+    };
+    let lowest = reading.min;
+    let highest = known.before.or(reading.current);
+    let range = lowest.zip(highest);
+    let empty_range = match range {
+        Some((lowest, highest)) => format!(
+            "the lowest platform power budget the platform controller takes, {}, is above the \
+             highest that may be set here, {}",
+            show(id, lowest),
+            show(id, highest)
+        ),
+        None => String::new(),
+    };
+    let wording = Wording {
+        no_range: no_budget_floor_note(own_error(read, id)),
+        empty_range,
+        no_write_path: NO_WRITE_PATH_NOTE,
+    };
+    let (state, note) = state_of(reading, range, wording, known);
+    let info = ControlInfo {
+        id,
+        state,
+        unit: id.unit(),
+        min: lowest,
+        max: highest,
+        step: range.map(|_| POWER_STEP_MW),
+        current: reading.current,
+        applied: known.applied,
+        reduce_only: id.reduce_only(),
+        note,
+    };
+    // Both ends are accepted as they are: the controller's target and the
+    // value from before are whatever the hardware held, off the grid or not.
+    let own =
+        range.map(|(min, max)| Own { min, max, step: POWER_STEP_MW, reported: vec![min, max] });
+    Some(Seen { info, own })
+}
+
+#[cfg(test)]
+#[path = "limits_tests.rs"]
+mod tests;

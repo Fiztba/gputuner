@@ -1,9 +1,7 @@
 //! Tests of the power reading, the limits and the sample's limit. Everything
 //! is built in memory: no test here needs an NVIDIA GPU.
 
-use std::cell::Cell;
-
-use gt_core::power_policy::PowerLimitSource;
+use gt_core::power_policy::{PowerLimitSource, PowerPolicyRole};
 
 use super::*;
 use crate::nvapi::power::fixture::{
@@ -92,30 +90,48 @@ fn the_laptop_reads_its_limit_from_the_platform_controller() {
 }
 
 #[test]
-fn the_limit_in_force_is_the_first_source_that_answers() {
+fn the_limit_in_force_is_the_lowest_source_that_answers() {
     use PowerLimitSource as S;
     let limit = |inputs: PowerInputs| {
         let reading = inputs.into_reading().value;
         (reading.limit_mw, reading.limit_source)
     };
-    // The management limit comes first, whatever else answers.
-    assert_eq!(limit(desktop()), (Some(280_000), Some(S::Management)));
+    // The desktop: management 280 W, the policy's own 300 W, enforced 270 W.
+    // The GPU obeys the lowest of its limiters.
+    assert_eq!(limit(desktop()), (Some(270_000), Some(S::Enforced)));
+    let management_lowest = PowerInputs { enforced: Ok(290_000), ..desktop() };
+    assert_eq!(limit(management_lowest), (Some(280_000), Some(S::Management)));
+    // With a controller whose target is lower still.
     let with_controller = PowerInputs { platform: Ok(laptop_packet()), ..desktop() };
-    assert_eq!(limit(with_controller), (Some(280_000), Some(S::Management)));
-    // Then the platform controller's GPU target.
-    let no_management =
-        PowerInputs { management: Err(not_supported()), platform: Ok(laptop_packet()), ..desktop() };
-    assert_eq!(limit(no_management), (Some(175_000), Some(S::PlatformController)));
+    assert_eq!(limit(with_controller), (Some(175_000), Some(S::PlatformController)));
+    // A policy limit below the controller's target is the limit in force:
+    // what the laptop showed on 2026-11-18 at 170 W, before the enforced
+    // limit followed it down.
+    let mut policies = LAPTOP_POLICIES;
+    policies[2].limit = 170_000;
+    let lowered = PowerInputs { policies: entries(&policies, &LAPTOP_CHANNELS), ..laptop() };
+    assert_eq!(limit(lowered.clone()), (Some(170_000), Some(S::Policy)));
+    // And once the enforced limit followed, the policy still comes first of
+    // the two that are equally low.
+    let followed = PowerInputs { enforced: Ok(170_000), ..lowered };
+    assert_eq!(limit(followed), (Some(170_000), Some(S::Policy)));
+    // The laptop after a driver load: the target and the enforced limit are
+    // equally low, and the target comes first.
+    assert_eq!(limit(laptop()), (Some(175_000), Some(S::PlatformController)));
     // A controller that grants no target does not answer.
     let no_target = PlatformPacket { target_mw: None, ..laptop_packet() };
-    let no_target =
-        PowerInputs { management: Err(not_supported()), platform: Ok(no_target), ..desktop() };
-    assert_eq!(limit(no_target), (Some(300_000), Some(S::Policy)));
-    // Then the board power policy's own limit, when it holds one.
-    let policy_only = PowerInputs { management: Err(not_supported()), ..desktop() };
+    let no_target = PowerInputs { platform: Ok(no_target), ..laptop() };
+    assert_eq!(limit(no_target), (Some(175_000), Some(S::Enforced)));
+    // The board power policy's own limit alone.
+    let policy_only = PowerInputs {
+        management: Err(not_supported()),
+        enforced: Err(not_supported()),
+        ..desktop()
+    };
     assert_eq!(limit(policy_only), (Some(300_000), Some(S::Policy)));
-    // And last the enforced limit: the laptop's policy holds none.
-    let enforced_only = PowerInputs { platform: Err(PlatformUnavailable::NoController), ..laptop() };
+    // The enforced limit alone: the laptop's policy holds none.
+    let no_controller = Err(PlatformUnavailable::NoController);
+    let enforced_only = PowerInputs { platform: no_controller, ..laptop() };
     assert_eq!(limit(enforced_only), (Some(175_000), Some(S::Enforced)));
     // Nothing answers: no limit and no source, never a zero.
     let nothing = PowerInputs {
@@ -309,14 +325,15 @@ fn the_range_is_nvmls_and_the_board_policys_where_nvml_gives_none() {
     };
     assert_eq!(read.value, expected);
 
-    // NVML answers: its numbers win over the policy's.
+    // NVML answers: its numbers win over the policy's. The limit in force
+    // is the lowest source, here the enforced limit.
     let read = limits(Ok((120_000, 380_000)), Ok(330_000), &desktop());
     assert!(read.is_complete());
     let expected = PowerLimits {
         min_power_mw: Some(120_000),
         default_power_mw: Some(330_000),
         max_power_mw: Some(380_000),
-        current_power_mw: Some(280_000),
+        current_power_mw: Some(270_000),
     };
     assert_eq!(read.value, expected);
 
@@ -385,30 +402,27 @@ fn a_power_limit_error_is_recorded_only_for_what_is_still_missing() {
 }
 
 #[test]
-fn a_sample_asks_the_enforced_limit_only_when_nothing_else_answers() {
-    let asked = Cell::new(0u32);
-    let enforced = |answer: Result<u32, GpuError>| {
-        let asked = &asked;
-        move || {
-            asked.set(asked.get() + 1);
-            answer
-        }
-    };
-    // The management limit answers: nothing else is asked.
-    assert_eq!(sample_limit(Ok(280_000), Some(175_000), enforced(Ok(1))), Ok(280_000));
-    assert_eq!(sample_limit(Ok(280_000), None, enforced(Ok(1))), Ok(280_000));
-    // The platform controller's target answers in its place.
-    assert_eq!(sample_limit(Err(not_supported()), Some(175_000), enforced(Ok(1))), Ok(175_000));
-    assert_eq!(asked.get(), 0);
-    // Neither: now the enforced limit is asked, once.
-    assert_eq!(sample_limit(Err(not_supported()), None, enforced(Ok(170_000))), Ok(170_000));
-    assert_eq!(asked.get(), 1);
-    // Nothing answers: the errors of what was asked, each once.
-    let none = sample_limit(Err(not_supported()), None, enforced(Err(lost())));
+fn a_sample_takes_the_lowest_of_the_sources_it_can_afford() {
+    // A source alone.
+    assert_eq!(sample_limit(Ok(280_000), None, Err(not_supported())), Ok(280_000));
+    assert_eq!(sample_limit(Err(not_supported()), Some(175_000), Err(lost())), Ok(175_000));
+    assert_eq!(sample_limit(Err(not_supported()), None, Ok(170_000)), Ok(170_000));
+    // The enforced limit below the controller's target: a policy limit of
+    // 170 W, which the sample does not read, shows through it.
+    assert_eq!(sample_limit(Err(not_supported()), Some(175_000), Ok(170_000)), Ok(170_000));
+    // The target below the enforced limit, and the management limit below
+    // both.
+    assert_eq!(sample_limit(Err(not_supported()), Some(150_000), Ok(175_000)), Ok(150_000));
+    assert_eq!(sample_limit(Ok(120_000), Some(175_000), Ok(170_000)), Ok(120_000));
+    // A failed source beside one that answers does not fail the sample.
+    assert_eq!(sample_limit(Err(lost()), Some(175_000), Ok(170_000)), Ok(170_000));
+    assert_eq!(sample_limit(Ok(280_000), None, Err(lost())), Ok(280_000));
+    assert_eq!(sample_limit(Err(lost()), None, Ok(170_000)), Ok(170_000));
+    // None answers: the errors of the two NVML reads, each once.
+    let none = sample_limit(Err(not_supported()), None, Err(lost()));
     assert_eq!(none, Err(vec![not_supported(), lost()]));
-    let same = sample_limit(Err(lost()), None, enforced(Err(lost())));
+    let same = sample_limit(Err(lost()), None, Err(lost()));
     assert_eq!(same, Err(vec![lost()]));
-    assert_eq!(asked.get(), 3);
 }
 
 #[test]

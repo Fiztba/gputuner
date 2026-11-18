@@ -13,7 +13,7 @@ fn model(device_id: u16) -> PciIds {
 }
 
 fn limit(mc: i32) -> TuningValues {
-    TuningValues { gpu_temp_limit_mc: Some(mc) }
+    TuningValues { gpu_temp_limit_mc: Some(mc), ..TuningValues::default() }
 }
 
 fn gpu(id: &str, device_id: u16) -> DraftGpu {

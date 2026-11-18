@@ -8,14 +8,14 @@
 //! its turn (`finish` holds both endings).
 
 use gt_core::{
-    validate_gpu_temp_limit, Applied, CapabilityState, ControlId, ControlInfo, ControlReading,
-    Partial, Profile, TuningSource, TuningValues,
+    validate_gpu_temp_limit, validate_value, Applied, CapabilityState, ControlId, ControlInfo,
+    ControlReading, Partial, Profile, TuningSource, TuningValues,
 };
 
 use super::boot::BootSession;
 use super::store::{self, JournalEntry, Phase, TuningStoreError};
-use super::view::{self, Known};
-use super::write::{current_of, named, write_and_verify};
+use super::view::{self, Known, Seen};
+use super::write::{current_of, named, write_and_verify, Stopped};
 use super::{unix_now, Home, Target, Tuning, TuningError};
 
 /// What a profile of another GPU model is refused with.
@@ -75,20 +75,78 @@ fn blocked_by(error: &TuningStoreError) -> String {
     )
 }
 
-/// Checks the value asked for one control against what clients are shown.
-fn check_value(info: &ControlInfo, value: i64) -> Result<(), TuningError> {
-    let (Some(min), Some(upper), Some(step)) = (info.min, info.max, info.step) else {
-        return Err(not_available(info.id, view::NO_RANGE_NOTE));
-    };
-    match info.id {
-        ControlId::GpuTempLimit => validate_gpu_temp_limit(value, min, upper, step)
-            .map_err(|refusal| TuningError::OutOfRange(refusal.to_string())),
-        // No backend reports these yet, so no value for them gets this far.
-        ControlId::VfCurve
-        | ControlId::MemClockOffset
-        | ControlId::PowerLimit
-        | ControlId::Fans => Err(not_available(info.id, "this build does not set it yet")),
+/// Checks the value asked for one control against the range the control's
+/// own rule gives it, and its step. Each control is judged on its own: no
+/// value asked for another control, and no value another control holds,
+/// plays any part.
+///
+/// The GPU temperature limit is checked against exactly what clients are
+/// shown. Every other control holds one number with a range of its own
+/// (`view::Own`): for the power limit, from the minimum the driver reports
+/// up to the factory maximum; for the platform power budget, from the
+/// lowest envelope the platform controller keeps up to the value that was
+/// there before this app's first change.
+fn check_value(seen: &Seen, value: i64) -> Result<(), TuningError> {
+    let info = &seen.info;
+    let refused = |refusal: String| TuningError::OutOfRange(refusal);
+    if info.id == ControlId::GpuTempLimit {
+        let (Some(min), Some(upper), Some(step)) = (info.min, info.max, info.step) else {
+            return Err(not_available(info.id, view::NO_RANGE_NOTE));
+        };
+        return validate_gpu_temp_limit(value, min, upper, step).map_err(|e| refused(e.to_string()));
     }
+    // A control without a range says in its note why it has none.
+    let no_range = || {
+        let why = view::why_not_writable(info).unwrap_or_else(|| view::NO_RANGE_NOTE.to_owned());
+        not_available(info.id, &why)
+    };
+    let Some(own) = &seen.own else { return Err(no_range()) };
+    validate_value(info.id, value, own.min, own.max, own.step, &own.reported)
+        .map_err(|e| refused(e.to_string()))
+}
+
+/// Checks `values` against what was read, the way an apply does before it
+/// writes anything. In this order, and the first refusal is the answer:
+///
+/// 1. every control named is there, and can be read; `to_apply` asks more:
+///    that it can be written at this moment;
+/// 2. every value is inside the range of its control and on its step.
+///
+/// A request that names several controls is checked control by control and
+/// nothing else: there is no rule across them.
+///
+/// Returns the controls named whose write would be their first test.
+/// Pure: `seen` is what the engine sees of each control in `read`.
+fn validate(
+    seen: &[Seen],
+    read: &Partial<Vec<ControlReading>>,
+    values: &TuningValues,
+    to_apply: bool,
+) -> Result<Vec<ControlId>, TuningError> {
+    let find = |id: ControlId| seen.iter().find(|one| one.info.id == id);
+    let mut unverified = Vec::new();
+    for (id, _) in named(values) {
+        let Some(one) = find(id) else {
+            return Err(not_available(id, &view::why_missing(read, id)));
+        };
+        let in_the_way = match &one.info.state {
+            CapabilityState::Unavailable { reason } => Some(reason.clone()),
+            _ if to_apply => view::why_not_writable(&one.info),
+            _ => None,
+        };
+        if let Some(why) = in_the_way {
+            return Err(not_available(id, &why));
+        }
+        if one.info.state == CapabilityState::Unverified {
+            unverified.push(id);
+        }
+    }
+    for (id, value) in named(values) {
+        if let Some(one) = find(id) {
+            check_value(one, value)?;
+        }
+    }
+    Ok(unverified)
 }
 
 /// The values the hardware holds now for the controls `values` names.
@@ -97,11 +155,10 @@ fn present_values(
     values: &TuningValues,
 ) -> Result<TuningValues, TuningError> {
     let mut present = TuningValues::default();
-    if values.gpu_temp_limit_mc.is_some() {
-        let id = ControlId::GpuTempLimit;
+    for (id, _) in named(values) {
         let now = current_of(read, id).map_err(|why| not_available(id, &why))?;
-        let now = i32::try_from(now).map_err(|_| not_available(id, "its value is out of range"))?;
-        present.gpu_temp_limit_mc = Some(now);
+        let held = present.with(id, now);
+        present = held.ok_or_else(|| not_available(id, "its value is out of range"))?;
     }
     Ok(present)
 }
@@ -111,17 +168,21 @@ impl Tuning {
     /// Read-only.
     pub(crate) fn controls(&self, home: &Home<'_>, target: &Target<'_>) -> Vec<ControlInfo> {
         let read = target.backend.read_controls(target.id);
-        self.infos(home, target, &read)
+        self.seen(home, target, &read).into_iter().map(|seen| seen.info).collect()
     }
 
-    /// Turns what the backend read into what clients see.
-    fn infos(
+    /// Turns what the backend read into what the engine sees of each
+    /// control: what clients are shown, and what a value is checked
+    /// against. The map of the GPU's firmware image is built at most once,
+    /// and only when the read holds a control that can use it.
+    fn seen(
         &self,
         home: &Home<'_>,
         target: &Target<'_>,
         read: &Partial<Vec<ControlReading>>,
-    ) -> Vec<ControlInfo> {
-        let id = ControlId::GpuTempLimit;
+    ) -> Vec<Seen> {
+        // Before the lock is taken: building the map asks the backend.
+        let map = if view::wants_map(read) { (target.map)() } else { None };
         let mem = self.mem();
         let journal = mem.journal.as_ref();
         let entry = journal.ok().and_then(|journal| journal.entry(target.id));
@@ -130,7 +191,6 @@ impl Tuning {
         let not_seen = mem.unknown_because(target.id).map(|why| held_back(&why.detail));
         let applied = entry.filter(|entry| not_seen.is_none() && entry.phase == Phase::Applied);
         let (pci, branch) = (target.pci.as_ref(), target.driver_branch.as_deref());
-        let failed = mem.failed.iter().find(|(gpu, control, _)| gpu == target.id && *control == id);
         // Why this engine cannot apply anything, if it cannot: it has no
         // folder for its journal, the journal cannot be read, or the newest
         // attempt to get the folder ready failed.
@@ -140,22 +200,27 @@ impl Tuning {
         });
         let blocked =
             home.folder().err().or(unknown).or(not_seen).or_else(|| mem.blocked.clone());
-        let known = Known {
-            baseline: target.baseline.as_ref(),
-            applied: applied.and_then(|entry| entry.applied.value(id)),
-            confirmed: mem.confirmed.as_ref().is_ok_and(|c| c.holds(pci, branch, id)),
-            failed: failed.map(|(_, _, reason)| reason.as_str()),
-            blocked: blocked.as_deref(),
-            unrecorded: mem.unrecorded.as_deref(),
+        let known = |id: ControlId| {
+            let failed =
+                mem.failed.iter().find(|(gpu, control, _)| gpu == target.id && *control == id);
+            Known {
+                baseline: target.baseline.as_ref(),
+                applied: applied.and_then(|entry| entry.applied.value(id)),
+                before: applied.and_then(|entry| entry.before.value(id)),
+                confirmed: mem.confirmed.as_ref().is_ok_and(|c| c.holds(pci, branch, id)),
+                failed: failed.map(|(_, _, reason)| reason.as_str()),
+                blocked: blocked.as_deref(),
+                unrecorded: mem.unrecorded.as_deref(),
+            }
         };
-        vec![view::temp_limit_info(read, &known)]
+        view::all(read, known, map.as_ref())
     }
 
     /// Checks `values` against what `target` allows now, the way an apply
     /// does before it writes anything: every control named must be there
     /// with its range, and every value inside the range and on the step.
-    /// Reads the controls and writes nothing. Whether the control can be
-    /// written at this moment is not asked: that is for the apply to say.
+    /// Reads the controls and writes nothing. Whether the control can
+    /// be written at this moment is not asked: that is for the apply to say.
     pub(crate) fn check_values(
         &self,
         home: &Home<'_>,
@@ -163,17 +228,8 @@ impl Tuning {
         values: &TuningValues,
     ) -> Result<(), TuningError> {
         let read = target.backend.read_controls(target.id);
-        let infos = self.infos(home, target, &read);
-        for (id, value) in named(values) {
-            let Some(info) = infos.iter().find(|info| info.id == id) else {
-                return Err(not_available(id, "this GPU has no such control"));
-            };
-            if let CapabilityState::Unavailable { reason } = &info.state {
-                return Err(not_available(id, reason));
-            }
-            check_value(info, value)?;
-        }
-        Ok(())
+        let seen = self.seen(home, target, &read);
+        validate(&seen, &read, values, false).map(|_| ())
     }
 
     /// Makes sure the journal has a home before anything else happens: the
@@ -275,20 +331,8 @@ impl Tuning {
 
         // 1. Validate against what the hardware reports now.
         let read = target.backend.read_controls(target.id);
-        let infos = self.infos(home, target, &read);
-        let mut unverified = Vec::new();
-        for (id, value) in named(values) {
-            let Some(info) = infos.iter().find(|info| info.id == id) else {
-                return Err(not_available(id, "this GPU has no such control"));
-            };
-            if let Some(why) = view::why_not_writable(info) {
-                return Err(not_available(id, &why));
-            }
-            check_value(info, value)?;
-            if info.state == CapabilityState::Unverified {
-                unverified.push(id);
-            }
-        }
+        let seen = self.seen(home, target, &read);
+        let unverified = validate(&seen, &read, values, true)?;
 
         // 2. The present values, read just now.
         let present = present_values(&read, values)?;
@@ -322,10 +366,10 @@ impl Tuning {
         self.settle(target.id);
         self.replaced(home, previous, entry.profile.as_deref());
 
-        // 4. Write and read back.
+        // 4. Write and read back, control by control, in the fixed order.
         match write_and_verify(target, values) {
             Ok(()) => Ok(self.finish(home, target, entry, unverified)),
-            Err(failure) => Err(self.undo(home, target, &entry, failure)),
+            Err(Stopped { failure, .. }) => Err(self.undo(home, target, &entry, failure)),
         }
     }
 }

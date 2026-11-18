@@ -4,21 +4,19 @@
 //! The control is read back after every write; and a value is never written,
 //! not even to put it back, when it lies outside the range the hardware
 //! reports at that moment.
+//!
+//! Controls are written one at a time, in the fixed order of
+//! [`ControlId::ALL`], wherever values are written or put back. No control
+//! depends on another, so the order never changes.
 
-use gt_core::{
-    format_temp_mc, ControlId, ControlReading, ControlUnit, GpuError, Partial, TuningValues,
-};
+use gt_core::{ControlId, ControlReading, GpuError, Partial, TuningValues};
 
 use super::Target;
 
-/// A value of a control as text for a message, in the unit people use.
+/// A value of a control as text for a message, in the unit people use:
+/// `87.0 C`, `150.0 W`.
 pub(super) fn show(id: ControlId, value: i64) -> String {
-    match id.unit() {
-        ControlUnit::MillidegreesC => format_temp_mc(value),
-        ControlUnit::Milliwatts => format!("{value} mW"),
-        ControlUnit::Kilohertz => format!("{value} kHz"),
-        ControlUnit::Percent => format!("{value} %"),
-    }
+    id.unit().format(value)
 }
 
 /// The controls `values` names, each with its value.
@@ -34,9 +32,21 @@ pub(super) fn current_of(
 ) -> Result<i64, String> {
     let reading = read.value.iter().find(|reading| reading.id == id);
     reading.and_then(|reading| reading.current).ok_or_else(|| {
-        let error = read.error_for(id.as_str()).or_else(|| read.errors.first().map(|e| &e.error));
+        let error = error_about(read, id);
         error.map_or_else(|| "the driver returned no value".to_owned(), ToString::to_string)
     })
+}
+
+/// The error in `read` that says why `id` could not be read: the one
+/// recorded under the control's wire name, or else the first that is not
+/// about another control (a read that failed as a whole).
+pub(super) fn error_about(
+    read: &Partial<Vec<ControlReading>>,
+    id: ControlId,
+) -> Option<&GpuError> {
+    let about_another = |item: &str| ControlId::ALL.iter().any(|other| other.as_str() == item);
+    let general = || read.errors.iter().find(|e| !about_another(&e.item)).map(|e| &e.error);
+    read.error_for(id.as_str()).or_else(general)
 }
 
 /// How the write of one control went wrong.
@@ -59,6 +69,13 @@ impl Failure {
             | Self::Mismatch { control, .. }
             | Self::OutsideRange { control, .. } => *control,
         }
+    }
+
+    /// The failure as a sentence about one control out of several: it
+    /// starts with the control's name. Where only one control was written,
+    /// the plain text (`to_string`) is enough.
+    pub(super) fn naming_the_control(&self) -> String {
+        format!("{}: {self}", self.control().label())
     }
 }
 
@@ -83,17 +100,38 @@ impl std::fmt::Display for Failure {
     }
 }
 
-/// Writes `values` control by control, in the fixed order, and reads each
-/// one back before the next is written. Stops at the first that fails.
-pub(super) fn write_and_verify(target: &Target<'_>, values: &TuningValues) -> Result<(), Failure> {
+/// A write that failed, and how far the writes had got.
+pub(super) struct Stopped {
+    /// How the write of one control went wrong.
+    pub failure: Failure,
+    /// The controls written and read back before it, in the order they
+    /// were written.
+    pub written: Vec<ControlId>,
+}
+
+/// **Writes to hardware.** Writes `values` control by control and reads
+/// each one back before the next is written. Stops at the first that fails
+/// or does not read back exactly, and says which were written before it.
+///
+/// The order is the fixed one of [`ControlId::ALL`].
+///
+/// Only apply and the three ways of putting values back call this, each
+/// with the journal already written.
+pub(super) fn write_and_verify(target: &Target<'_>, values: &TuningValues) -> Result<(), Stopped> {
+    let mut written = Vec::new();
     for (control, wanted) in named(values) {
         let one = values.only(control);
-        let written = target.backend.write_control(target.id, &one);
-        written.map_err(|error| Failure::Call { control, wanted, error })?;
-        let read = target.backend.read_controls(target.id);
-        match current_of(&read, control) {
-            Ok(found) if found == wanted => {}
-            found => return Err(Failure::Mismatch { control, wanted, found }),
+        if let Err(error) = target.backend.write_control(target.id, &one) {
+            let failure = Failure::Call { control, wanted, error };
+            return Err(Stopped { failure, written });
+        }
+        let after = target.backend.read_controls(target.id);
+        match current_of(&after, control) {
+            Ok(found) if found == wanted => written.push(control),
+            found => {
+                let failure = Failure::Mismatch { control, wanted, found };
+                return Err(Stopped { failure, written });
+            }
         }
     }
     Ok(())
@@ -103,32 +141,56 @@ pub(super) fn write_and_verify(target: &Target<'_>, values: &TuningValues) -> Re
 pub(super) enum PutBack {
     /// The hardware already held them: nothing was written.
     NotNeeded,
-    /// They were written and read back.
+    /// What differed was written and read back.
     Done,
-    /// The write failed or did not read back.
-    Failed(Failure),
+    /// The write of one control failed or did not read back.
+    Failed {
+        /// How it went wrong, and for which control.
+        failure: Failure,
+        /// The controls that hold their value from before all the same:
+        /// they already did, or were written and read back before the one
+        /// that failed. Empty when nothing is known to be back.
+        settled: Vec<ControlId>,
+    },
 }
 
-/// Makes the hardware hold `before` again. Reads first, and writes only
-/// when something differs or could not be read. A value outside the range
-/// the hardware reports now is not written, not even to put it back: what
-/// was there before may have been put there by a tool that knew no limit.
+/// `values` without the controls in `settled`.
+pub(super) fn without(values: &TuningValues, settled: &[ControlId]) -> TuningValues {
+    let kept = named(values).into_iter().filter(|(id, _)| !settled.contains(id));
+    kept.fold(TuningValues::default(), |rest, (id, _)| rest.overlaid_with(&values.only(id)))
+}
+
+/// **Writes to hardware** when something differs. Makes the hardware hold
+/// `before` again. Reads first, and writes only the controls that differ or
+/// could not be read: a control that already holds its value is left alone.
+/// A value outside the range the hardware reports now is not written, not
+/// even to put it back: what was there before may have been put there by a
+/// tool that knew no limit. Each write is read back, in the order of
+/// [`write_and_verify`].
 pub(super) fn put_back(target: &Target<'_>, before: &TuningValues) -> PutBack {
     let read = target.backend.read_controls(target.id);
-    if named(before).into_iter().all(|(id, value)| current_of(&read, id) == Ok(value)) {
+    let holds = |(id, value): &(ControlId, i64)| current_of(&read, *id) == Ok(*value);
+    let (held, owed): (Vec<_>, Vec<_>) = named(before).into_iter().partition(holds);
+    if owed.is_empty() {
         return PutBack::NotNeeded;
     }
-    for (control, value) in named(before) {
+    let mut settled: Vec<ControlId> = held.into_iter().map(|(id, _)| id).collect();
+    // Nothing is written at all when one of the values may not be written.
+    for (control, value) in owed {
         let reading = read.value.iter().find(|reading| reading.id == control);
         if let Some((min, max)) = reading.and_then(|reading| reading.min.zip(reading.max)) {
             if value < min || value > max {
-                return PutBack::Failed(Failure::OutsideRange { control, value, min, max });
+                let failure = Failure::OutsideRange { control, value, min, max };
+                return PutBack::Failed { failure, settled };
             }
         }
     }
-    match write_and_verify(target, before) {
+    match write_and_verify(target, &without(before, &settled)) {
         Ok(()) => PutBack::Done,
-        Err(failure) => PutBack::Failed(failure),
+        Err(Stopped { failure, written }) => {
+            settled.extend(written);
+            PutBack::Failed { failure, settled }
+        }
     }
 }
 

@@ -1,17 +1,46 @@
-//! The controls of an NVIDIA GPU: reading them, and the one write.
+//! The controls of an NVIDIA GPU: reading them, and the writes.
 //!
-//! The only control so far is the GPU temperature limit. Its range and
-//! default come from the thermal policy info and its current value from the
-//! thermal policy limit, both read through NVAPI. The write goes through
-//! [`crate::nvapi::tuning`], the only place in this crate that changes
-//! driver state.
+//! - *The GPU temperature limit.* Its range and default come from the
+//!   thermal policy info and its current value from the thermal policy
+//!   limit, both read through NVAPI. It is written through
+//!   [`crate::nvapi::tuning`].
+//! - *The power limit.* Its range comes from the same sources, in the same
+//!   order, as the limits this backend reports ([`power_limits`]). Its one
+//!   lever is chosen in [`super::lever`]: NVML where NVML reports a power
+//!   management limit (that lever is not built, so the control is then read
+//!   and never written), otherwise the `total_board_power` policy's own
+//!   limit, written through [`crate::nvapi::power::write`].
+//! - *The platform power budget.* The envelope of the platform controller's
+//!   packet, on a machine whose controller answers, written through the
+//!   platform controller's client ([`crate::nvapi::platform`]). Its
+//!   minimum is the controller's GPU target: the lowest envelope the
+//!   controller keeps.
+//!
+//! Those writes and the one in [`crate::nvapi::tuning`] are the only three
+//! places in this crate that change driver state, and `write_controls` here
+//! is the only caller of any of them.
 
 use gt_core::backend::{ItemError, Partial};
 use gt_core::control::{ControlId, ControlReading, TuningValues};
 use gt_core::error::GpuError;
 
+use super::lever::{plan_policy_write, power_limit_state, PolicyWrite};
+use super::power::{
+    power_inputs, power_limits, read_platform, read_policies, PlatformUnavailable, PowerInputs,
+};
 use super::{via, NvidiaBackend};
+use crate::nvapi::platform::{packet_to_send, PlatformClient};
 use crate::nvapi::sensors::ThermalPolicyInfo;
+use crate::nvapi::NvapiError;
+
+/// Why the platform power budget is not written on a machine whose platform
+/// controller answers through a driver that lacks the set call.
+pub(super) const NO_SET_CALL: &str =
+    "this graphics driver does not offer the call that sets the platform power controller's values";
+/// Why there is no reading of the platform power budget when the
+/// controller's packet holds none.
+pub(super) const NO_ENVELOPE: &str =
+    "the platform power controller reports no platform power budget right now";
 
 /// Builds the reading of the GPU temperature limit from what the two reads
 /// came to. A read that failed leaves its values `None` and is explained
@@ -37,102 +66,237 @@ pub(super) fn temp_limit_reading(
     Partial::with_errors(vec![reading], errors)
 }
 
+/// Which of the two set calls of the power side the driver offers. Only
+/// looked up; nothing is called.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SetCalls {
+    /// The call that sets a power policy's limit, on this GPU.
+    pub policy: bool,
+    /// The platform controller's client is open and offers the call that
+    /// sets its packet.
+    pub packet: bool,
+}
+
+/// Builds the readings of the power limit and of the platform power budget
+/// from what every source of the power side answered, and from which set
+/// calls the driver offers. Pure.
+///
+/// *The power limit* always has a reading. Its minimum, default and maximum
+/// are those of [`power_limits`]: NVML's, and the `total_board_power`
+/// policy's where NVML gives none. What it reads now, and whether it can be
+/// written, depend on the lever ([`power_limit_state`]): a writable control
+/// reads its lever's own value, the one a read-back has to find; one whose
+/// lever's value could not be read reads nothing, and nothing stands in for
+/// it; every other reads the limit in force, so that it still shows a value.
+///
+/// *The platform power budget* has a reading only when the packet read
+/// gives an envelope: that envelope, with the GPU target of the same packet
+/// as its minimum when the packet gives one (the lowest envelope the
+/// controller keeps), no default and no maximum, writable when the client
+/// can write.
+///
+/// Errors come under the two wire names. `power_limit`: what
+/// [`power_limits`] records for a value no source gave, and what kept the
+/// lever's own value from being read. `platform_envelope`: on a machine
+/// that has nothing to read, the reason as [`GpuError::NotSupported`], in
+/// the sentence the `platform_power_budget` capability gives; and that a
+/// packet which was read holds no envelope. A controller that should have
+/// answered and did not (the client could not be opened, or the packet read
+/// failed) is an error under both names: its target is a source of the
+/// power limit too.
+pub(super) fn power_control_readings(
+    range: Result<(u32, u32), GpuError>,
+    default: Result<u32, GpuError>,
+    inputs: &PowerInputs,
+    set_calls: SetCalls,
+) -> Partial<Vec<ControlReading>> {
+    let (power, budget) = (ControlId::PowerLimit, ControlId::PlatformEnvelope);
+    let Partial { value: limits, mut errors } = power_limits(range, default, inputs);
+    let state = power_limit_state(inputs, set_calls.policy);
+    if let Some(unread) = state.unread {
+        let unread = ItemError::new(power.as_str(), unread);
+        if !errors.contains(&unread) {
+            errors.push(unread);
+        }
+    }
+    let mut readings = vec![ControlReading {
+        id: power,
+        min: limits.min_power_mw.map(i64::from),
+        default: limits.default_power_mw.map(i64::from),
+        max: limits.max_power_mw.map(i64::from),
+        current: state.current_mw.map(i64::from),
+        writable: state.writable,
+    }];
+    match inputs.platform.as_ref() {
+        Ok(packet) => match packet.envelope_mw {
+            Some(envelope_mw) => readings.push(ControlReading {
+                id: budget,
+                min: packet.target_mw.map(i64::from),
+                default: None,
+                max: None,
+                current: Some(i64::from(envelope_mw)),
+                writable: set_calls.packet,
+            }),
+            None => errors.push(ItemError::new(budget.as_str(), GpuError::other(NO_ENVELOPE))),
+        },
+        Err(why) => match why.error() {
+            // It should have answered: said for both controls, and once.
+            Some(failure) => {
+                let for_power = ItemError::new(power.as_str(), failure.clone());
+                if !errors.contains(&for_power) {
+                    errors.push(for_power);
+                }
+                errors.push(ItemError::new(budget.as_str(), failure));
+            }
+            // The machine has nothing to read. That is an answer.
+            None => {
+                let reason = GpuError::not_supported(why.to_string());
+                errors.push(ItemError::new(budget.as_str(), reason));
+            }
+        },
+    }
+    Partial::with_errors(readings, errors)
+}
+
+/// The platform controller's client when the platform power budget can be
+/// written through it, or why it cannot: the reason there is no client, or
+/// that its driver does not offer the set call. The refusal is
+/// [`GpuError::NotSupported`] with that reason as a plain sentence.
+/// `offers_set` says whether a client can write. Pure; it is generic so
+/// that it can be tried without a client.
+pub(super) fn writable_client<C>(
+    platform: Result<C, &PlatformUnavailable>,
+    offers_set: impl FnOnce(&C) -> bool,
+) -> Result<C, GpuError> {
+    match platform {
+        Ok(client) if offers_set(&client) => Ok(client),
+        Ok(_) => Err(GpuError::not_supported(NO_SET_CALL)),
+        Err(why) => Err(GpuError::not_supported(why.to_string())),
+    }
+}
+
+/// What a failed write of `control` is reported as. The driver's set calls
+/// answer "invalid user privilege" (status -137) to a process that is not
+/// elevated; that is said in those words. Everything else is reported as
+/// for any other NVAPI call. Pure.
+pub(super) fn write_error(control: ControlId, error: NvapiError) -> GpuError {
+    match error {
+        NvapiError::NoPermission => GpuError::AccessDenied {
+            what: format!(
+                "the graphics driver answered \"invalid user privilege\" to setting {}, as it \
+                 does to a process that is not elevated",
+                control.label()
+            ),
+        },
+        other => GpuError::from(other),
+    }
+}
+
 impl NvidiaBackend {
-    /// Reads the controls as they are now. Get calls only, and one lookup
-    /// of whether the driver offers the set call.
+    /// Reads the controls as they are now. Get calls only, and what was
+    /// looked up about the three set calls: nothing is set.
     pub(super) fn read_control_readings(&self) -> Partial<Vec<ControlReading>> {
         let libs = self.lock();
         let gpu = self.nvapi_gpu(&libs);
         let info = via(&gpu, |g| g.thermal_policy_info());
         let current = via(&gpu, |g| g.thermal_policy_limit_mc());
         let writable = gpu.as_ref().is_ok_and(|g| g.can_set_thermal_policy_limit());
-        temp_limit_reading(info, current, writable)
+        let mut read = temp_limit_reading(info, current, writable);
+
+        // The power range from the sources of `read_all_limits`, in its order.
+        let dev = self.nvml_device(&libs);
+        let range = via(&dev, |d| d.power_limit_constraints_mw());
+        let default = via(&dev, |d| d.power_limit_default_mw());
+        let inputs = power_inputs(&libs, &dev, &gpu);
+        let set_calls = SetCalls {
+            policy: gpu.as_ref().is_ok_and(|g| g.can_set_power_policy_limit()),
+            packet: libs.platform.as_ref().is_ok_and(PlatformClient::can_write),
+        };
+        let power = power_control_readings(range, default, &inputs, set_calls);
+        read.value.extend(power.value);
+        read.errors.extend(power.errors);
+        read
     }
 
-    /// Writes the controls `values` names. **Writes to the driver.** The
-    /// library lock is held from the read of the limit buffer to the set
-    /// call, so no other call of this process comes between the two.
+    /// Writes the controls `values` names, in the fixed order: the GPU
+    /// temperature limit, the power limit, the platform power budget.
+    /// **Writes to the driver and to the platform controller.** Only
+    /// `write_control` calls this, for the engine's apply.
+    ///
+    /// The power limit goes to the `total_board_power` policy's own limit:
+    /// the policies are read at that moment, the write is planned from them
+    /// ([`plan_policy_write`]), and the policy's limits buffer is read again
+    /// for that one policy right before its set call. The platform power
+    /// budget goes to the platform controller's envelope, and nothing else
+    /// in its packet is changed.
+    ///
+    /// Every refusal that can be known beforehand comes before the first
+    /// write: no lever for the power limit, or a value outside the range
+    /// its policy reports now; no client that can write the envelope, or an
+    /// envelope the packet read now refuses (zero, below the GPU target, or
+    /// a packet that holds no value). The library lock is held from the
+    /// first read to the last set call, so no other call of this backend
+    /// comes between a read and its write.
     pub(super) fn write_controls(&self, values: &TuningValues) -> Result<(), GpuError> {
-        let Some(limit_mc) = values.gpu_temp_limit_mc else { return Ok(()) };
+        // Taken apart field by field, so that a control added to the set
+        // later cannot be passed over here without a decision.
+        let TuningValues { gpu_temp_limit_mc, power_limit_mw, platform_envelope_mw } = *values;
+        if gpu_temp_limit_mc.is_none() && power_limit_mw.is_none() && platform_envelope_mw.is_none()
+        {
+            return Ok(());
+        }
         let libs = self.lock();
-        let gpu = self.nvapi_gpu(&libs)?;
-        gpu.set_thermal_policy_limit_mc(limit_mc)?;
+        // Before anything is written: is there a lever for what is named,
+        // and does the value fit what is read now? What needs no call at
+        // all is asked first.
+        let client = match platform_envelope_mw {
+            Some(_) => Some(writable_client(libs.platform.as_ref(), |client| client.can_write())?),
+            None => None,
+        };
+        let gpu = if gpu_temp_limit_mc.is_some() || power_limit_mw.is_some() {
+            Some(self.nvapi_gpu(&libs)?)
+        } else {
+            None
+        };
+        let policy_write: Option<PolicyWrite> = match (power_limit_mw, &gpu) {
+            (Some(limit_mw), Some(gpu)) => {
+                let management = via(&self.nvml_device(&libs), |d| d.power_limit_mw());
+                let policies = read_policies(&Ok(*gpu));
+                let offered = gpu.can_set_power_policy_limit();
+                let target_mw = read_platform(&libs).ok().and_then(|packet| packet.target_mw);
+                Some(plan_policy_write(limit_mw, &management, &policies, offered, target_mw)?)
+            }
+            _ => None,
+        };
+        let envelope = match (platform_envelope_mw, client) {
+            (Some(envelope_mw), Some(client)) => {
+                // What the write would send, built from a read now and
+                // dropped: the write reads the packet again right before
+                // its set call.
+                let read = client.read_buffer().map_err(GpuError::from)?;
+                packet_to_send(read.as_bytes(), envelope_mw).map_err(GpuError::from)?;
+                Some((client, envelope_mw))
+            }
+            _ => None,
+        };
+
+        if let (Some(limit_mc), Some(gpu)) = (gpu_temp_limit_mc, &gpu) {
+            gpu.set_thermal_policy_limit_mc(limit_mc)?;
+        }
+        if let (Some(write), Some(gpu)) = (policy_write, &gpu) {
+            let PolicyWrite { index, policy_type, limit_mw } = write;
+            let set = gpu.set_power_policy_limit(index, policy_type, limit_mw);
+            set.map_err(|error| write_error(ControlId::PowerLimit, error))?;
+        }
+        if let Some((client, envelope_mw)) = envelope {
+            let set = client.write(envelope_mw);
+            set.map_err(|error| write_error(ControlId::PlatformEnvelope, error))?;
+        }
         Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gt_core::backend::GpuBackend;
-    use gt_core::identity::GpuId;
-
-    const INFO: ThermalPolicyInfo =
-        ThermalPolicyInfo { min_mc: 75_000, default_mc: 87_000, max_mc: 90_000 };
-
-    #[test]
-    fn the_reading_carries_range_default_and_current() {
-        let read = temp_limit_reading(Ok(INFO), Ok(84_000), true);
-        assert!(read.is_complete());
-        let expected = ControlReading {
-            id: ControlId::GpuTempLimit,
-            min: Some(75_000),
-            default: Some(87_000),
-            max: Some(90_000),
-            current: Some(84_000),
-            writable: true,
-        };
-        assert_eq!(read.value, [expected]);
-    }
-
-    #[test]
-    fn a_read_that_failed_leaves_none_and_says_why() {
-        let lost = GpuError::DeviceNotFound;
-        let no_range = temp_limit_reading(Err(lost.clone()), Ok(87_000), true);
-        let [reading] = &no_range.value[..] else { panic!("one reading") };
-        assert_eq!((reading.min, reading.default, reading.max), (None, None, None));
-        assert_eq!(reading.current, Some(87_000));
-        assert_eq!(no_range.error_for("gpu_temp_limit"), Some(&lost));
-
-        let no_current = temp_limit_reading(Ok(INFO), Err(lost.clone()), false);
-        let [reading] = &no_current.value[..] else { panic!("one reading") };
-        assert_eq!((reading.min, reading.current), (Some(75_000), None));
-        assert!(!reading.writable);
-
-        // Nothing is ever replaced by zero, and both failures are kept.
-        let nothing = temp_limit_reading(Err(lost.clone()), Err(lost), false);
-        let [reading] = &nothing.value[..] else { panic!("one reading") };
-        assert_eq!((reading.min, reading.max, reading.current), (None, None, None));
-        assert_eq!(nothing.errors.len(), 2);
-    }
-
-    #[test]
-    fn reading_the_controls_of_this_machine_is_consistent() {
-        // Machine independent: whatever is fitted here, a reading is either
-        // complete and ordered, or explained. Read-only.
-        for b in NvidiaBackend::open_all() {
-            let read = b.read_controls(b.id());
-            let [reading] = &read.value[..] else { panic!("one control: {:?}", read.value) };
-            assert_eq!(reading.id, ControlId::GpuTempLimit);
-            if read.is_complete() {
-                assert!(reading.min <= reading.default && reading.default <= reading.max);
-                assert!(reading.current.is_some());
-            } else {
-                assert!(read.error_for("gpu_temp_limit").is_some());
-            }
-            // The capability list still says read-only: controls carry the
-            // write state.
-            let caps = b.capabilities(b.id()).value;
-            assert!(!caps.is_writable(gt_core::CapabilityId::ThermalLimit));
-        }
-    }
-
-    #[test]
-    fn the_controls_of_a_foreign_gpu_id_are_not_read() {
-        for b in NvidiaBackend::open_all() {
-            let read = b.read_controls(&GpuId::new("someone-else"));
-            assert!(read.value.is_empty());
-            assert_eq!(read.error_for("controls"), Some(&GpuError::DeviceNotFound));
-        }
-    }
-}
+mod tests;
+#[cfg(test)]
+mod tests_power;

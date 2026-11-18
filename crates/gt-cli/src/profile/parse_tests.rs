@@ -39,7 +39,7 @@ fn of(action: Action, gpu: Option<&str>) -> ProfileCommand {
 }
 
 fn save(name: &str, degrees: i32) -> Action {
-    let values = TuningValues { gpu_temp_limit_mc: Some(degrees * 1000) };
+    let values = TuningValues { gpu_temp_limit_mc: Some(degrees * 1000), ..TuningValues::default() };
     Action::Save { name: name.to_owned(), values }
 }
 
@@ -86,8 +86,11 @@ fn bad_profile_arguments_are_usage_errors() {
         let message = usage_error(words);
         assert!(message.contains(part), "{words:?}: {message}");
     };
-    said(&["profile", "save"], "profile save needs a name and --temp-limit <degrees C>");
-    said(&["profile", "save", "Quiet"], "profile save needs the values to store: --temp-limit");
+    said(&["profile", "save"], "profile save needs a name and one or more of --temp-limit");
+    let options = "--temp-limit <degrees C>, --power-limit <watts> or --platform-budget <watts>";
+    said(&["profile", "save"], options);
+    said(&["profile", "save", "Quiet"], "profile save needs the values to store: one or more");
+    said(&["profile", "save", "Quiet"], options);
     said(&["profile", "save", "Quiet", "--temp-limit", "80.5"], "'80.5' is not a temperature");
     said(&["profile", "save", "Quiet", "--temp-limit"], "--temp-limit needs the limit");
     said(&["profile", "save", "Quiet", "--temp-limit", "-5"], "--temp-limit needs the limit");
@@ -117,7 +120,9 @@ fn bad_profile_arguments_are_usage_errors() {
 fn the_usage_text_lists_the_profile_commands() {
     for part in [
         "\n  profile            the stored profiles",
-        "\n  profile save <name> --temp-limit <degrees C>\n",
+        "\n  profile save <name> [--temp-limit <degrees C>] [--power-limit <watts>]\n",
+        "\n                     [--platform-budget <watts>]\n",
+        "with one or more of these values",
         "\n  profile apply <name>\n",
         "\n  profile keep ",
         "\n  profile at-start <name> on|off\n",
@@ -214,4 +219,73 @@ fn the_list_only_identifies_the_caller_and_works_without_the_service() {
     assert_eq!((level, started, source.unwrap()), (identification, true, "direct"));
     let (level, started, source) = route(true, &list, true);
     assert_eq!((level, started, source.unwrap()), (None, true, "direct"));
+}
+
+fn saving(words: &[&str]) -> TuningValues {
+    match profiled(words).action {
+        Action::Save { values, .. } => values,
+        other => panic!("{words:?}: {other:?}"),
+    }
+}
+
+fn values(temp_mc: Option<i32>, power_mw: Option<u32>, budget_mw: Option<u32>) -> TuningValues {
+    TuningValues {
+        gpu_temp_limit_mc: temp_mc,
+        power_limit_mw: power_mw,
+        platform_envelope_mw: budget_mw,
+    }
+}
+
+#[test]
+fn save_takes_each_value_option_alone_or_several_together() {
+    let line = |options: &[&'static str]| -> Vec<&'static str> {
+        ["profile", "save", "Quiet"].iter().chain(options).copied().collect()
+    };
+    assert_eq!(saving(&line(&["--temp-limit", "80"])), values(Some(80_000), None, None));
+    assert_eq!(saving(&line(&["--power-limit", "120"])), values(None, Some(120_000), None));
+    assert_eq!(saving(&line(&["--power-limit=120.5"])), values(None, Some(120_500), None));
+    assert_eq!(saving(&line(&["--platform-budget", "250"])), values(None, None, Some(250_000)));
+    assert_eq!(saving(&line(&["--platform-budget=87.125"])), values(None, None, Some(87_125)));
+    let all = values(Some(80_000), Some(120_000), Some(250_000));
+    let several = ["--platform-budget", "250", "--temp-limit=80", "--power-limit", "120"];
+    assert_eq!(saving(&line(&several)), all);
+    // Options may stand before the command, and around the name.
+    let words = ["--power-limit", "120", "profile", "save", "--platform-budget", "250", "Quiet"];
+    assert_eq!(saving(&words), values(None, Some(120_000), Some(250_000)));
+    let named = profiled(&["profile", "save", "Late night", "--power-limit", "95", "--gpu", "g1"]);
+    let late = Action::Save { name: "Late night".into(), values: values(None, Some(95_000), None) };
+    assert_eq!(named, of(late, Some("g1")));
+}
+
+#[test]
+fn bad_value_options_are_usage_errors() {
+    let said = |words: &[&str], part: &str| {
+        let message = usage_error(words);
+        assert!(message.contains(part), "{words:?}: {message}");
+    };
+    let save = ["profile", "save", "Quiet"];
+    let with = |options: &[&'static str]| -> Vec<&'static str> {
+        save.iter().chain(options).copied().collect()
+    };
+    said(&with(&["--power-limit"]), "--power-limit needs the power limit in watts");
+    said(&with(&["--power-limit", "-5"]), "--power-limit needs the power limit in watts");
+    said(&with(&["--power-limit="]), "--power-limit needs the power limit in watts");
+    said(&with(&["--platform-budget"]), "--platform-budget needs the platform power budget");
+    for watts in ["0", "150.1250", "watts", "150W"] {
+        let part = format!("'{watts}' is not a power limit in watts");
+        said(&with(&["--power-limit", watts]), &part);
+        let part = format!("'{watts}' is not a platform power budget in watts");
+        said(&with(&["--platform-budget", watts]), &part);
+    }
+    let twice = ["--power-limit", "1", "--power-limit=2"];
+    said(&with(&twice), "--power-limit was given more than once");
+    let twice = ["--platform-budget=1", "--platform-budget", "1"];
+    said(&with(&twice), "--platform-budget was given more than once");
+    // They belong to `profile save` alone.
+    said(&["profile", "apply", "Quiet", "--power-limit", "80"], "--power-limit applies only to");
+    said(&["profile", "--platform-budget=80"], "--platform-budget applies only to 'profile save'");
+    said(&["tune", "--power-limit", "80"], "--power-limit applies only to 'profile save'");
+    said(&["status", "--platform-budget", "80"], "--platform-budget applies only to 'profile");
+    // Only whole option names are value options.
+    said(&with(&["--power-limits", "80"]), "unknown option '--power-limits'");
 }

@@ -379,6 +379,16 @@ mod tests_ceiling_store;
 #[cfg(test)]
 mod tests_health;
 #[cfg(test)]
+mod tests_power;
+#[cfg(test)]
+mod tests_power_faults;
+#[cfg(test)]
+mod tests_power_profiles;
+#[cfg(test)]
+mod tests_power_values;
+#[cfg(test)]
+mod tests_power_watch;
+#[cfg(test)]
 mod tests_profiles;
 #[cfg(test)]
 mod tests_profiles_apply;

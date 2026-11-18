@@ -1,6 +1,6 @@
 //! The platform power controller's client: opening it, reading the
-//! controller's packet through it, and closing it. Nothing here sets
-//! anything.
+//! controller's packet through it, setting the one value this app owns in
+//! that packet (the envelope), and closing it.
 //!
 //! On a laptop that shares one power budget between CPU and GPU, NVIDIA's
 //! platform controller decides the GPU's power limit from moment to moment.
@@ -8,7 +8,8 @@
 //! what it grants the GPU (the target).
 //!
 //! The interface facts are those of `docs/ARCHITECTURE.md`, "Opening the
-//! platform controller":
+//! platform controller", "The platform power budget" and, under "Controls",
+//! "Who may set":
 //!
 //! - The library has a function id that initialises it *with a mode*, and
 //!   the inverse of it. Each takes the mode as its one 32-bit argument. Mode
@@ -17,8 +18,15 @@
 //!   initialise is paired with one inverse.
 //! - Initialising mode 1 returns "device not found" (-6) on a machine that
 //!   has no platform controller.
-//! - The call that reads the packet answers "not initialised" (-4) until the
-//!   client is open.
+//! - The calls that read and set the packet answer "not initialised" (-4)
+//!   until the client is open.
+//! - The call that sets the packet takes it in the form the read call
+//!   returns it: the controllers asked for at offset 0, the version word at
+//!   4, the envelope at 0x2C, the GPU target at 0x38, and whatever else the
+//!   read returned. The controller keeps its envelope at or above its GPU
+//!   target: an envelope written below the target reads back as the target
+//!   (2026-11-18). The target written alone is answered with success and
+//!   ignored, which is one reason this app never writes it.
 //!
 //! Seen on the development laptop (RTX 4090 Laptop GPU, driver 621.14,
 //! 2026-11-14), from an ordinary process: a second client that was opened
@@ -26,14 +34,47 @@
 //! client was closed the read answered -4 again, and a new client could be
 //! opened; and a client opened on one thread was read and closed on others.
 //!
-//! None of the three calls takes a GPU handle, so nothing in them says which
+//! None of the four calls takes a GPU handle, so nothing in them says which
 //! GPU they are about. Callers use them only on a machine with exactly one
-//! NVIDIA GPU. The call that sets the packet is not resolved anywhere in
-//! this crate.
+//! NVIDIA GPU.
+//!
+//! # The write
+//!
+//! This file holds one of the three function ids of this crate that change
+//! driver state: the call that sets the controller's packet. The others set
+//! the GPU temperature limit (see [`crate::nvapi::tuning`]) and a power
+//! policy's limit (see [`crate::nvapi::power::write`]).
+//!
+//! This app changes the envelope and nothing else in the packet: the GPU
+//! target and the two values beside it are the controller's, and are left
+//! alone ("The platform power budget" in `docs/ARCHITECTURE.md`). The write
+//! is a read-modify-write (hard rule 4): the packet is read with the read
+//! call immediately before, the four bytes of the envelope are replaced,
+//! and that same buffer is sent to the set call. Every other byte goes back
+//! exactly as it was read, so fields this app does not know keep whatever
+//! the controller put in them. It refuses rather than repairs: an envelope
+//! below the GPU target read in the same packet is never sent (the
+//! controller would answer such a write by raising the envelope to the
+//! target), and the target is never moved to make room (see
+//! [`crate::nvapi::platform::packet_to_send`]).
+//!
+//! Beyond that one rule, nothing here judges whether a value is allowed.
+//! The engine's apply does that: it validates against the range read at
+//! that moment, writes its journal first, and reads the packet back
+//! afterwards. `PlatformClient::write` is called by the backend's
+//! `write_controls`, for the engine's apply, and by nothing else: it cannot
+//! be reached from outside this crate, and no test or example calls it.
+//!
+//! Seen on the development laptop on 2026-11-18: to a process that is not
+//! elevated the set call answered "invalid user privilege" (-137) for a
+//! packet sent back exactly as read, and the packet read afterwards was
+//! unchanged. To the service's account and to an elevated administrator it
+//! answered success, and an envelope written that way read back exactly.
 
 use std::ffi::c_void;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use gt_core::control::ControlUnit;
 use gt_core::decode::read_u32_le;
 
 use super::{map_status, Nvapi, NvapiError, NvapiResult};
@@ -42,20 +83,24 @@ use super::{map_status, Nvapi, NvapiError, NvapiResult};
 const ID_INITIALIZE_MODE: u32 = 0xAD29_8D3F;
 const ID_UNINITIALIZE_MODE: u32 = 0xD7C6_1344;
 const ID_READ_PACKET: u32 = 0x9345_6591;
+/// The function id that sets the packet: the only one in this file that
+/// writes, and one of the three in this crate.
+const ID_SET_PACKET: u32 = 0xB787_34AB;
 
-// What the three calls are called in errors.
+// What the four calls are called in errors.
 const INITIALIZE_NAME: &str = "platform controller open";
 const UNINITIALIZE_NAME: &str = "platform controller close";
 const READ_PACKET_NAME: &str = "platform controller packet read";
+const SET_PACKET_NAME: &str = "platform controller packet set";
 
 /// The mode of the platform controller's client. No other mode is ever
 /// passed to the library.
 const MODE_PLATFORM_CLIENT: u32 = 1;
 
-/// Size of the buffer handed to the packet read. The sizes claimed for the
-/// packet differ (3 464 bytes in the contract, 0xC88 in its version word);
-/// this is larger than both, so the library stays inside the buffer
-/// whichever is true.
+/// Size of the buffer handed to the packet read and to the packet set. The
+/// sizes claimed for the packet differ (3 464 bytes in the contract, 0xC88
+/// in its version word); this is larger than both, so the library stays
+/// inside the buffer whichever is true.
 pub const PACKET_BUFFER_LEN: usize = 0x2000;
 /// The mask of the controllers asked for, at offset 0 of the packet: bit 0.
 const PACKET_CONTROLLERS: u32 = 1;
@@ -84,9 +129,10 @@ pub struct PlatformPacket {
     pub target_mw: Option<u32>,
 }
 
-/// The buffer the packet read fills. It is aligned for the 32-bit and
-/// 64-bit fields a vendor structure may hold, and small enough for the
-/// stack: the one-second sample reads the packet, and allocates nothing.
+/// The buffer the packet read fills and the packet set is given. It is
+/// aligned for the 32-bit and 64-bit fields a vendor structure may hold,
+/// and small enough for the stack: the one-second sample reads the packet,
+/// and allocates nothing.
 #[repr(C, align(8))]
 pub struct PacketBuffer([u8; PACKET_BUFFER_LEN]);
 
@@ -129,6 +175,81 @@ pub fn decode_packet(buf: &[u8]) -> NvapiResult<PlatformPacket> {
     })
 }
 
+/// Milliwatts as text for a message: `175.0 W`.
+fn watts(milliwatts: u32) -> String {
+    ControlUnit::Milliwatts.format(i64::from(milliwatts))
+}
+
+/// Why a new envelope for the controller's packet is refused. Nothing is
+/// sent then. The texts are plain sentences for whoever asked: they call the
+/// envelope the platform power budget, as the app does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PacketRefusal {
+    /// The new envelope is zero. Zero is how the packet says "no value", so
+    /// it is never sent as one.
+    #[error("a platform power budget of 0 W is never set")]
+    Zero,
+    /// The envelope or the GPU target reads zero now. What the controller
+    /// holds is then not known, and the rule that the envelope is never
+    /// below the target cannot be checked.
+    #[error(
+        "the platform power controller reports no platform power budget or no GPU target right \
+         now, so what it holds is not known"
+    )]
+    StateUnknown,
+    /// The new envelope is below the GPU target the packet holds.
+    #[error(
+        "a platform power budget of {} would be below the {} the platform power controller \
+         grants the GPU, which is the lowest budget it keeps",
+        watts(*.envelope_mw), watts(*.target_mw)
+    )]
+    EnvelopeBelowTarget {
+        /// The envelope that was asked for.
+        envelope_mw: u32,
+        /// The GPU target the packet holds.
+        target_mw: u32,
+    },
+}
+
+/// Builds the buffer to send to the set call from the buffer the read call
+/// returned and a new envelope, in milliwatts. Pure.
+///
+/// Only the four bytes of the envelope differ from `read`; every other byte
+/// goes back as it was (hard rule 4), the GPU target included. An envelope
+/// that is already there gives the packet back unchanged.
+///
+/// It refuses, and nothing may then be sent:
+///
+/// - an envelope of zero, before the buffer is looked at;
+/// - a buffer that is not the packet this build prepares and reads: its
+///   length, the controllers asked for, and the version word
+///   ([`NvapiError::MalformedData`]);
+/// - a packet whose envelope or GPU target reads zero now: what the
+///   controller holds is not known;
+/// - an envelope below the GPU target read in the same packet. Nothing is
+///   repaired: the target is never moved to make the envelope fit.
+pub fn packet_to_send(read: &[u8], envelope_mw: u32) -> NvapiResult<PacketBuffer> {
+    if envelope_mw == 0 {
+        return Err(PacketRefusal::Zero.into());
+    }
+    let bytes: [u8; PACKET_BUFFER_LEN] = read.try_into().map_err(|_| NvapiError::MalformedData)?;
+    if read_u32_le(&bytes, CONTROLLERS_OFFSET) != Some(PACKET_CONTROLLERS) {
+        return Err(NvapiError::MalformedData);
+    }
+    // Checks the version word as well.
+    let now = decode_packet(&bytes)?;
+    let (Some(_), Some(target_mw)) = (now.envelope_mw, now.target_mw) else {
+        return Err(PacketRefusal::StateUnknown.into());
+    };
+    if envelope_mw < target_mw {
+        return Err(PacketRefusal::EnvelopeBelowTarget { envelope_mw, target_mw }.into());
+    }
+    let mut send = PacketBuffer(bytes);
+    let field = send.0.get_mut(ENVELOPE_OFFSET..ENVELOPE_OFFSET + 4);
+    field.ok_or(NvapiError::MalformedData)?.copy_from_slice(&envelope_mw.to_le_bytes());
+    Ok(send)
+}
+
 type FnMode = unsafe extern "C" fn(u32) -> i32;
 type FnPacket = unsafe extern "C" fn(*mut c_void) -> i32;
 
@@ -137,17 +258,24 @@ type FnPacket = unsafe extern "C" fn(*mut c_void) -> i32;
 /// Several sets of the vendor libraries can be alive at once (a discovery
 /// that is repeated, tests that run side by side), each with its own client
 /// and its own lock. The library counts the clients; this gate keeps this
-/// process from opening, reading and closing them at the same moment, so
-/// that nothing here depends on how the library guards that count. A call
-/// lasts microseconds, and the gate is held for one call only.
+/// process from opening, reading, setting and closing them at the same
+/// moment, so that nothing here depends on how the library guards that
+/// count. A call lasts microseconds, and the gate is held for one call
+/// only, with one exception: a write holds it from its read of the packet
+/// to its set call, so that no other call comes between the two.
 static CALLS: Mutex<()> = Mutex::new(());
 
-fn one_call_at_a_time() -> MutexGuard<'static, ()> {
+/// The gate, held: proof that no other platform-controller call of this
+/// process runs.
+type OneCall = MutexGuard<'static, ()>;
+
+fn one_call_at_a_time() -> OneCall {
     CALLS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The library's platform-controller client, open. It reads the
-/// controller's packet, and closes the client again when it is dropped.
+/// controller's packet, sets it where the driver offers that, and closes
+/// the client again when it is dropped.
 ///
 /// It keeps the resolved function pointers and no borrow of the [`Nvapi`]
 /// it was opened through, so that it can be stored beside it. The client is
@@ -155,16 +283,22 @@ fn one_call_at_a_time() -> MutexGuard<'static, ()> {
 /// dropped on another.
 pub struct PlatformClient {
     read_packet: FnPacket,
+    /// The call that sets the packet; `None` on a driver that does not
+    /// offer it.
+    set_packet: Option<FnPacket>,
     uninitialize: FnMode,
 }
 
 impl PlatformClient {
     /// Opens the platform controller's client.
     ///
-    /// All three functions are resolved before anything is opened, so a
-    /// client that could not be read or closed again is never opened. A
-    /// driver without them answers [`NvapiError::FunctionUnavailable`], and
-    /// a machine without a platform controller [`NvapiError::DeviceNotFound`].
+    /// Every function is resolved before anything is opened, so a client
+    /// that could not be read or closed again is never opened. A driver
+    /// without the three it needs for that answers
+    /// [`NvapiError::FunctionUnavailable`], and a machine without a platform
+    /// controller [`NvapiError::DeviceNotFound`]. The call that sets the
+    /// packet is looked up as well, and only looked up: a driver without it
+    /// still gives a client that reads ([`PlatformClient::can_write`]).
     ///
     /// The calls take no GPU handle: open it only on a machine with exactly
     /// one NVIDIA GPU.
@@ -172,6 +306,7 @@ impl PlatformClient {
         let initialize = api.resolve(ID_INITIALIZE_MODE, INITIALIZE_NAME)?;
         let uninitialize = api.resolve(ID_UNINITIALIZE_MODE, UNINITIALIZE_NAME)?;
         let read_packet = api.resolve(ID_READ_PACKET, READ_PACKET_NAME)?;
+        let set_packet = api.resolve(ID_SET_PACKET, SET_PACKET_NAME).ok();
         // SAFETY: non-null; the id maps to `int (u32 mode)`.
         let initialize: FnMode = unsafe { std::mem::transmute::<*mut c_void, FnMode>(initialize) };
         // SAFETY: non-null; the id maps to `int (u32 mode)`.
@@ -180,20 +315,29 @@ impl PlatformClient {
         // SAFETY: non-null; the id maps to `int (void* packet)`.
         let read_packet: FnPacket =
             unsafe { std::mem::transmute::<*mut c_void, FnPacket>(read_packet) };
+        // SAFETY: non-null, because `resolve` gives no null pointer; the id
+        // maps to `int (void* packet)`. Nothing is called here.
+        let set_packet: Option<FnPacket> =
+            set_packet.map(|p| unsafe { std::mem::transmute::<*mut c_void, FnPacket>(p) });
         let _one = one_call_at_a_time();
         // SAFETY: `api` is a loaded library whose ordinary initialise
         // succeeded, and the signature matches. Mode 1 is a mode the library
         // knows: it opens the platform controller's device and registers a
         // client with it. The call is given nothing but the mode.
         map_status(unsafe { initialize(MODE_PLATFORM_CLIENT) })?;
-        Ok(Self { read_packet, uninitialize })
+        Ok(Self { read_packet, set_packet, uninitialize })
     }
 
     /// Reads the controller's packet and returns the whole buffer as the
     /// library left it (read only).
     pub fn read_buffer(&self) -> NvapiResult<PacketBuffer> {
+        let one = one_call_at_a_time();
+        self.read_buffer_while(&one)
+    }
+
+    /// The packet read itself, for a caller that holds the gate already.
+    fn read_buffer_while(&self, _one: &OneCall) -> NvapiResult<PacketBuffer> {
         let mut packet = PacketBuffer::prepared();
-        let _one = one_call_at_a_time();
         // SAFETY: `read_packet` was resolved from a library that is never
         // unloaded (see `Nvapi`), so it is still valid. The pointer is to a
         // live, writable, 8-byte aligned buffer of `PACKET_BUFFER_LEN`
@@ -207,6 +351,57 @@ impl PlatformClient {
     /// two values between them (read only).
     pub fn read(&self) -> NvapiResult<PlatformPacket> {
         decode_packet(self.read_buffer()?.as_bytes())
+    }
+
+    /// Whether this driver offers the call that sets the packet. The
+    /// function was looked up when the client was opened; nothing is called
+    /// or changed.
+    pub fn can_write(&self) -> bool {
+        self.set_packet.is_some()
+    }
+
+    /// Sets the envelope in the controller's packet, in milliwatts.
+    /// **Writes to the platform controller.**
+    ///
+    /// A client whose driver does not offer the set call answers
+    /// [`NvapiError::FunctionUnavailable`], and an envelope of zero is
+    /// refused, before anything is called. The packet is then read with the
+    /// read call, only the envelope is replaced ([`packet_to_send`]), and
+    /// that buffer is sent to the set call. No other platform-controller
+    /// call of this process comes between that read and the set.
+    ///
+    /// No range is checked here beyond the rule that the envelope is never
+    /// below the GPU target, and the packet is not read back: both are the
+    /// caller's job (the engine's apply). To a process that is not elevated
+    /// the driver answers status -137, which comes back as
+    /// [`NvapiError::NoPermission`].
+    ///
+    /// Only the backend's `write_controls` calls this, for the engine's
+    /// apply. It is visible inside this crate alone, so no example and no
+    /// other crate can call it; and no test does.
+    pub(crate) fn write(&self, envelope_mw: u32) -> NvapiResult<()> {
+        let set_packet = self.set_packet.ok_or(NvapiError::FunctionUnavailable(SET_PACKET_NAME))?;
+        if envelope_mw == 0 {
+            return Err(PacketRefusal::Zero.into());
+        }
+        let one = one_call_at_a_time();
+        // Read immediately before the write, so that whatever the
+        // controller holds in the fields this app does not own is what goes
+        // back.
+        let read = self.read_buffer_while(&one)?;
+        let mut send = packet_to_send(read.as_bytes(), envelope_mw)?;
+        // SAFETY: `set_packet` was resolved from a library that is never
+        // unloaded (see `Nvapi`), so it is still valid, and the id maps to
+        // `int (void* packet)`, the signature of the read call for the same
+        // packet. The pointer is to a live, writable, 8-byte aligned buffer
+        // of `PACKET_BUFFER_LEN` bytes. It holds the packet as the read
+        // call left it a moment ago, with the version word this build
+        // prepares (`packet_to_send` checked it) and nothing changed but
+        // the envelope; the buffer is larger than either size claimed
+        // for the packet with that version word, so the library reads and
+        // writes inside it. The gate `one` is still held, so no other
+        // platform-controller call of this process runs during this one.
+        map_status(unsafe { set_packet((&raw mut send).cast()) })
     }
 
     /// Gives back this client's one use of the platform-controller mode:
@@ -236,129 +431,5 @@ impl Drop for PlatformClient {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn put(buf: &mut [u8], offset: usize, value: u32) {
-        buf[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-
-    /// The packet of the development laptop as it read on 2026-11-14.
-    fn recorded() -> Vec<u8> {
-        let mut buf = PacketBuffer::prepared().as_bytes().to_vec();
-        put(&mut buf, 0x2C, 305_000);
-        put(&mut buf, 0x30, 150_000);
-        put(&mut buf, 0x34, 175_000);
-        put(&mut buf, 0x38, 175_000);
-        buf
-    }
-
-    #[test]
-    fn the_prepared_packet_is_the_mask_the_version_word_and_zeros() {
-        let packet = PacketBuffer::prepared();
-        let bytes = packet.as_bytes();
-        assert_eq!(bytes.len(), 0x2000);
-        assert_eq!(&bytes[..4], &[0x01, 0x00, 0x00, 0x00]);
-        assert_eq!(&bytes[4..8], &[0x88, 0x0C, 0x01, 0x00]);
-        assert!(bytes[8..].iter().all(|&b| b == 0));
-        // The buffer is larger than both sizes claimed for the packet.
-        assert!(bytes.len() > 0xD88 && bytes.len() > 0xC88);
-        assert_eq!(std::mem::align_of::<PacketBuffer>(), 8);
-        assert_eq!(std::mem::size_of::<PacketBuffer>(), 0x2000);
-    }
-
-    #[test]
-    fn the_packet_decodes_to_envelope_target_and_the_two_values_between() {
-        let want = PlatformPacket {
-            envelope_mw: Some(305_000),
-            target_low_mw: Some(150_000),
-            target_high_mw: Some(175_000),
-            target_mw: Some(175_000),
-        };
-        assert_eq!(decode_packet(&recorded()), Ok(want));
-        // Whatever else the packet holds is not looked at.
-        let mut noisy = recorded();
-        for (i, byte) in noisy.iter_mut().enumerate().skip(0x3C) {
-            *byte = 0xA5 ^ (i as u8);
-        }
-        put(&mut noisy, 0x08, 0xDEAD_BEEF);
-        put(&mut noisy, 0x28, 0xDEAD_BEEF);
-        assert_eq!(decode_packet(&noisy), Ok(want));
-    }
-
-    #[test]
-    fn a_field_that_reads_zero_is_none() {
-        let mut buf = recorded();
-        put(&mut buf, 0x30, 0);
-        put(&mut buf, 0x38, 0);
-        let packet = decode_packet(&buf).unwrap();
-        assert_eq!(packet.envelope_mw, Some(305_000));
-        assert_eq!((packet.target_low_mw, packet.target_mw), (None, None));
-        assert_eq!(packet.target_high_mw, Some(175_000));
-        // A packet the controller filled with nothing has no value at all.
-        let empty = decode_packet(PacketBuffer::prepared().as_bytes()).unwrap();
-        assert_eq!(empty, PlatformPacket::default());
-    }
-
-    #[test]
-    fn a_short_buffer_or_another_version_is_refused() {
-        let bad = Err(NvapiError::MalformedData);
-        let buf = recorded();
-        // The four values end at 0x3C.
-        assert!(decode_packet(&buf[..0x3C]).is_ok());
-        assert_eq!(decode_packet(&buf[..0x3B]), bad);
-        assert_eq!(decode_packet(&buf[..0x30]), bad);
-        assert_eq!(decode_packet(&buf[..7]), bad);
-        assert_eq!(decode_packet(&[]), bad);
-        // The library accepts one more version word. The offsets this build
-        // knows are those of its own version word, so no other is decoded.
-        let mut other = recorded();
-        put(&mut other, 0x04, 0x0002_1640);
-        assert_eq!(decode_packet(&other), bad);
-        let mut zeroed = recorded();
-        put(&mut zeroed, 0x04, 0);
-        assert_eq!(decode_packet(&zeroed), bad);
-    }
-
-    /// The library of this machine, when it has exactly one NVIDIA GPU: the
-    /// calls take no GPU handle, so they are made on no other machine.
-    fn library_of_a_single_gpu() -> Option<Nvapi> {
-        let api = Nvapi::load().ok()?;
-        let gpus = api.physical_gpus().ok()?.len();
-        (gpus == 1).then_some(api)
-    }
-
-    /// Opening must never panic. Whatever this machine has, an open client
-    /// answers a read or says why not, and closes again when dropped.
-    #[test]
-    fn opening_reading_and_closing_do_not_panic() {
-        let Some(api) = library_of_a_single_gpu() else { return };
-        if let Ok(client) = PlatformClient::open(&api) {
-            let first = client.read();
-            // A second client beside the first does not take it away.
-            drop(PlatformClient::open(&api));
-            assert_eq!(client.read().is_ok(), first.is_ok());
-        }
-    }
-
-    /// A client belongs to the library, not to the thread that opened it:
-    /// it is read on a second thread and closed on a third. The inverse of
-    /// the initialise answers success for a client that is open; `drop`
-    /// ignores that answer, so it is looked at here.
-    #[test]
-    fn a_client_is_read_and_closed_on_other_threads_than_the_one_that_opened_it() {
-        let Some(api) = library_of_a_single_gpu() else { return };
-        let Ok(client) = PlatformClient::open(&api) else { return };
-        let here = client.read();
-        let (there, client) = std::thread::spawn(move || (client.read(), client)).join().unwrap();
-        // The values may move between two reads; whether it answers may not.
-        assert_eq!(there.is_ok(), here.is_ok());
-        let closing = std::thread::spawn(move || {
-            let closed = client.close();
-            // It was closed by hand, so `drop` must not close it again.
-            std::mem::forget(client);
-            closed
-        });
-        assert_eq!(closing.join().unwrap(), Ok(()));
-    }
-}
+#[path = "nvapi_platform_tests.rs"]
+mod tests;

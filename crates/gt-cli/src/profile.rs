@@ -5,9 +5,10 @@
 //!   GPU model where there are several, with the one applied to each GPU
 //!   now (`get_tuning_state`). It only reads, so the in-process engine can
 //!   answer it as far as it can read the profiles file.
-//! - `profile save <name> --temp-limit <degrees C>` creates a profile for a
-//!   GPU's model, or changes the values of the one with that name
-//!   (`put_profile`).
+//! - `profile save <name>` with one or more of `--temp-limit <degrees C>`,
+//!   `--power-limit <watts>` and `--platform-budget <watts>` creates a
+//!   profile for a GPU's model, or changes those values of the one with that
+//!   name (`put_profile`).
 //! - `profile apply <name>` applies one (`apply` with its id), `profile keep`
 //!   marks the one applied to a GPU as kept (`keep`), `profile delete
 //!   <name>` deletes one (`delete_profile`), and `profile at-start <name>
@@ -20,6 +21,9 @@
 //! truth: what is printed after a change is what the service answered.
 
 use gt_core::{validate_profile_name, TuningValues};
+
+pub use options::ValueOptions;
+use options::EXAMPLE;
 use gt_ipc::Method;
 use serde_json::{json, Value};
 
@@ -28,6 +32,7 @@ use crate::source::{CliError, Source};
 use crate::tune::{self, chosen, explain_read, gpus_of, the_one, Gpu};
 use crate::usage;
 
+mod options;
 mod pick;
 mod text;
 
@@ -78,25 +83,6 @@ pub struct ProfileCommand {
     pub gpu: Option<String>,
 }
 
-/// Takes the value of `--temp-limit` into `limit`. The option needs a value,
-/// which is never another option, and may be given once.
-pub fn temp_limit_option<'a>(
-    value: Option<&'a str>,
-    limit: &mut Option<&'a str>,
-) -> Result<(), CliError> {
-    let degrees = value
-        .filter(|degrees| !degrees.is_empty() && !degrees.starts_with('-'))
-        .ok_or_else(|| {
-            usage(format!("--temp-limit needs the limit in whole degrees C ({EXAMPLE})"))
-        })?;
-    if limit.replace(degrees).is_some() {
-        return Err(usage("--temp-limit was given more than once"));
-    }
-    Ok(())
-}
-
-const EXAMPLE: &str = "for example: gputuner profile save Quiet --temp-limit 80";
-
 /// The name typed for a profile, checked by the rule the service applies
 /// too, so that a name it would refuse is refused before anything is asked.
 fn name_of(typed: &str) -> Result<String, CliError> {
@@ -106,34 +92,35 @@ fn name_of(typed: &str) -> Result<String, CliError> {
     }
 }
 
+/// The value options of `profile save`, with what each takes, for messages.
+const VALUE_OPTIONS: &str =
+    "--temp-limit <degrees C>, --power-limit <watts> or --platform-budget <watts>";
+
 /// Parses what follows `profile`. `gpu` is the value of `--gpu` and
-/// `temp_limit` that of `--temp-limit`, if they were given.
+/// `options` the value options, as they were given.
 pub fn parse(
     words: &[&str],
     gpu: Option<&str>,
-    temp_limit: Option<&str>,
+    options: &ValueOptions<'_>,
 ) -> Result<ProfileCommand, CliError> {
     const ACTIONS: &str = "save, apply, keep, delete, at-start";
     let action = match words {
         [] => Action::List,
         ["save"] => {
             return Err(usage(format!(
-                "profile save needs a name and --temp-limit <degrees C> ({EXAMPLE})"
+                "profile save needs a name and one or more of {VALUE_OPTIONS} ({EXAMPLE})"
             )))
         }
         ["save", name] => {
             let name = name_of(name)?;
-            let Some(degrees) = temp_limit else {
+            let values = options.values()?;
+            if values.is_empty() {
                 return Err(usage(format!(
-                    "profile save needs the values to store: --temp-limit <degrees C> ({EXAMPLE})"
+                    "profile save needs the values to store: one or more of {VALUE_OPTIONS} \
+                     ({EXAMPLE})"
                 )));
-            };
-            let Some(mc) = tune::parse_degrees(degrees) else {
-                return Err(usage(format!(
-                    "'{degrees}' is not a temperature limit in whole degrees C ({EXAMPLE})"
-                )));
-            };
-            Action::Save { name, values: TuningValues { gpu_temp_limit_mc: Some(mc) } }
+            }
+            Action::Save { name, values }
         }
         ["apply" | "delete" | "at-start"] => {
             return Err(usage(format!("profile {} needs a profile's name", words[0])))
@@ -164,8 +151,9 @@ pub fn parse(
             return Err(usage(format!("unknown profile action '{other}' (use: {ACTIONS})")))
         }
     };
-    if temp_limit.is_some() && !matches!(action, Action::Save { .. }) {
-        return Err(usage("--temp-limit applies only to 'profile save'"));
+    let saving = matches!(action, Action::Save { .. });
+    if let Some(option) = options.first_given().filter(|_| !saving) {
+        return Err(usage(format!("{option} applies only to 'profile save'")));
     }
     Ok(ProfileCommand { action, gpu: gpu.map(str::to_owned) })
 }
@@ -429,3 +417,5 @@ fn show(
 mod parse_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod values_tests;

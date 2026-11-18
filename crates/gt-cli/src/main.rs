@@ -44,14 +44,22 @@ Commands:
                      what is applied to it; --gpu <id> shows one GPU
   tune set temp-limit <degrees C>
                      set the GPU temperature limit, in whole degrees C, at or below the
-                     machine's own value (needs the service; with several GPUs, --gpu <id>)
+                     machine's own value
+  tune set power-limit <watts>
+                     set the power limit, in watts (up to three decimals: 150, 150.5)
+  tune set platform-budget <watts>
+                     set the platform power budget the CPU and GPU share, in watts
+                     Several go in one command, in any order, and are checked and applied
+                     together: tune set power-limit 150 platform-budget 250. Needs the
+                     service; with several GPUs, --gpu <id>
   tune revert        put back what was there before this app's first change (needs the
                      service; with several GPUs, --gpu <id>)
   profile            the stored profiles: what each sets, its state, whether it applies when
                      Windows starts, and which one is applied now
-  profile save <name> --temp-limit <degrees C>
-                     store a profile for the GPU's model, or change the values of the one
-                     with that name
+  profile save <name> [--temp-limit <degrees C>] [--power-limit <watts>]
+                     [--platform-budget <watts>]
+                     store a profile for the GPU's model with one or more of these values,
+                     or change those values of the one with that name
   profile apply <name>
                      apply a profile; it is on trial until it is kept
   profile keep       keep the profile that is applied, after using it
@@ -237,23 +245,29 @@ fn parse_service(words: &[&str], json: bool, direct: bool) -> Result<service::Ac
 /// Parses the arguments after the program name.
 fn parse(args: &[String]) -> Result<Invocation, CliError> {
     let (mut json, mut direct) = (false, false);
-    let (mut gpu, mut temp_limit): (Option<&str>, Option<&str>) = (None, None);
+    let mut gpu: Option<&str> = None;
+    let mut values = profile::ValueOptions::default();
     let mut words: Vec<&str> = Vec::new();
     let mut remaining = args.iter().map(String::as_str);
     while let Some(arg) = remaining.next() {
+        // The value options of `profile save`: `--power-limit <watts>` or
+        // `--power-limit=<watts>`, and the same for the others.
+        if let Some((index, written)) = profile::ValueOptions::option_of(arg) {
+            let value = match written {
+                Some(value) => Some(value),
+                None => remaining.next(),
+            };
+            values.take(index, value)?;
+            continue;
+        }
         match arg {
             "--json" => json = true,
             "--direct" => direct = true,
             "--help" | "-h" | "help" => return Ok(Invocation::Help),
-            // The options that take a value: `--gpu <id>` or `--gpu=<id>`,
-            // and `--temp-limit <degrees C>` or `--temp-limit=<degrees C>`.
+            // The other option that takes a value: `--gpu <id>` or `--gpu=<id>`.
             "--gpu" => tune::gpu_option(remaining.next(), &mut gpu)?,
             flag if flag.starts_with("--gpu=") => {
                 tune::gpu_option(flag.strip_prefix("--gpu="), &mut gpu)?;
-            }
-            "--temp-limit" => profile::temp_limit_option(remaining.next(), &mut temp_limit)?,
-            flag if flag.starts_with("--temp-limit=") => {
-                profile::temp_limit_option(flag.strip_prefix("--temp-limit="), &mut temp_limit)?;
             }
             flag if flag.starts_with('-') => return Err(usage(format!("unknown option '{flag}'"))),
             word => words.push(word),
@@ -261,9 +275,10 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     }
     let command = match words.as_slice() {
         [] => return Err(usage("no command given")),
-        ["profile", rest @ ..] => Command::Profile(profile::parse(rest, gpu, temp_limit)?),
-        _ if temp_limit.is_some() => {
-            return Err(usage("--temp-limit applies only to 'profile save'"))
+        ["profile", rest @ ..] => Command::Profile(profile::parse(rest, gpu, &values)?),
+        _ if values.first_given().is_some() => {
+            let option = values.first_given().unwrap_or_default();
+            return Err(usage(format!("{option} applies only to 'profile save'")));
         }
         ["tune", rest @ ..] => Command::Tune(tune::parse(rest, gpu)?),
         ["policies", rest @ ..] => Command::Policies(policies::parse(rest, gpu)?),

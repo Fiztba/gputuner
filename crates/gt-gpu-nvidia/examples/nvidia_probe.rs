@@ -3,18 +3,26 @@
 //! (power policies, platform power budget, the power limit in force),
 //! modifications, the V/F curve point count, three samples one second apart,
 //! the raw thermal policy limit buffer of each GPU, and a short raw section
-//! of the power buffers for comparing machines.
+//! of the power buffers for comparing machines, with what a write of each
+//! policy's own limit would send.
 //!
-//! Nothing is written. The call that sets the temperature limit is never
-//! made here, and no call that sets a power limit or the platform
-//! controller's packet exists in this crate. The platform controller's
-//! client is opened and closed, which changes nothing in the driver.
+//! Nothing is written. None of the crate's three calls that set something
+//! is made here: not the one that sets the temperature limit, and not the
+//! ones that set a power policy's limit and the platform controller's
+//! packet, which cannot be reached from an example at all. What a write
+//! would send is built in memory and compared, and nothing is sent. Whether
+//! the driver offers a set call is only looked up. The platform
+//! controller's client is opened and closed, which changes nothing in the
+//! driver.
 
 use std::time::{Duration, Instant};
 
 use gt_core::backend::GpuBackend;
-use gt_gpu_nvidia::nvapi::platform::{decode_packet, PlatformClient};
-use gt_gpu_nvidia::nvapi::power::{decode_monitor_info, decode_policy_info};
+use gt_gpu_nvidia::nvapi::platform::{decode_packet, packet_to_send, PlatformClient};
+use gt_gpu_nvidia::nvapi::power::{
+    decode_monitor_info, decode_policy_info, decode_policy_limits, policy_limits_to_send,
+    PolicyInfo, PolicyMask,
+};
 use gt_gpu_nvidia::nvapi::tuning::policy_limit_to_send;
 use gt_gpu_nvidia::nvapi::{Nvapi, PhysicalGpu};
 use gt_gpu_nvidia::NvidiaBackend;
@@ -93,6 +101,7 @@ fn print_policy_buffers(gpus: &[PhysicalGpu<'_>]) {
                             ),
                             Err(e) => println!("  policy limits: not readable ({e})"),
                         }
+                        print_unchanged_policy_writes(gpu, &info);
                     }
                     Err(e) => println!("  policy info: not decodable ({e})"),
                 }
@@ -116,13 +125,50 @@ fn print_policy_buffers(gpus: &[PhysicalGpu<'_>]) {
             }
             Err(e) => println!("  monitor info: not readable ({e})"),
         }
+        // Only looked up; nothing is called.
+        let offered = gpu.can_set_power_policy_limit();
+        println!("  the driver offers the policy limit set call: {offered}");
+    }
+}
+
+/// For every policy that holds a limit of its own, reads the limits buffer
+/// for that one policy, as a write would, and builds in memory what a write
+/// of the limit that is there would send. Says whether that is the buffer
+/// as it was read. Get calls only; nothing is sent.
+fn print_unchanged_policy_writes(gpu: &PhysicalGpu<'_>, info: &PolicyInfo) {
+    for policy in &info.policies {
+        let one = PolicyMask::naming([policy.index]);
+        let read = match gpu.power_policy_limits_buffer(&one) {
+            Ok(read) => read,
+            Err(e) => {
+                println!("  policy {}: limits for it alone not readable ({e})", policy.index);
+                continue;
+            }
+        };
+        let decoded = decode_policy_limits(&read).ok();
+        let limit = decoded.and_then(|l| l.limit_of(policy.index).copied());
+        let Some(limit) = limit.and_then(|l| l.limit) else {
+            println!("  policy {}: holds no limit of its own; no write is built", policy.index);
+            continue;
+        };
+        let sent = match policy_limits_to_send(&read, policy.index, policy.policy_type, limit) {
+            Ok(send) if send == read => "these bytes unchanged".to_owned(),
+            Ok(_) => "DIFFERENT bytes".to_owned(),
+            Err(e) => format!("nothing, because it is refused ({e})"),
+        };
+        println!(
+            "  policy {}: a write of its limit {limit} would send {sent} (nothing was sent)",
+            policy.index
+        );
     }
 }
 
 /// Opens the platform controller's client beside the backend's own, prints
 /// the start of the packet as the library fills it, and closes the client
-/// again. The calls take no GPU handle, so this is done only on a machine
-/// with exactly one NVIDIA GPU.
+/// again. It also checks, without calling anything, that a write of the
+/// values that are already there would send the packet back unchanged. The
+/// calls take no GPU handle, so this is done only on a machine with exactly
+/// one NVIDIA GPU.
 fn print_platform_packet(api: &Nvapi, gpu_count: usize) {
     if gpu_count != 1 {
         println!("platform controller packet: not read, because NVAPI lists {gpu_count} GPUs");
@@ -140,11 +186,32 @@ fn print_platform_packet(api: &Nvapi, gpu_count: usize) {
             println!("platform controller packet, read in {took:.3} ms, first 0x60 bytes:");
             println!("  {}", hex(head(bytes, 0x60)));
             match decode_packet(bytes) {
-                Ok(values) => println!("  decoded: {values:?}"),
+                Ok(values) => {
+                    println!("  decoded: {values:?}");
+                    print_unchanged_write(bytes, values.envelope_mw);
+                }
                 Err(e) => println!("  not decodable ({e})"),
             }
         }
         Err(e) => println!("platform controller packet: not readable ({e})"),
+    }
+    println!("  the driver offers the set call: {}", client.can_write());
+}
+
+/// Builds, in memory, what a write of the envelope the packet already holds
+/// would send, and says whether that is the packet as it was read. Nothing
+/// is called and nothing is sent.
+fn print_unchanged_write(read: &[u8], envelope_mw: Option<u32>) {
+    let Some(envelope_mw) = envelope_mw else {
+        return println!("  the packet holds no envelope, so no write of it is built");
+    };
+    match packet_to_send(read, envelope_mw) {
+        Ok(send) => {
+            let same = send.as_bytes() == read;
+            let sent = if same { "this packet unchanged" } else { "DIFFERENT bytes" };
+            println!("  a write of the envelope that is there would send {sent} (nothing was sent)");
+        }
+        Err(e) => println!("  the packet to send cannot be built ({e}); nothing was sent"),
     }
 }
 

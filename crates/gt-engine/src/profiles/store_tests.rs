@@ -30,7 +30,7 @@ fn profile(number: u64, name: &str) -> Profile {
             subsystem_device_id: None,
             revision_id: Some(0xa1),
         },
-        values: TuningValues { gpu_temp_limit_mc: Some(80_000) },
+        values: TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() },
         apply_at_start: true,
         can_apply_at_start: true,
         state: ProfileState::Kept,

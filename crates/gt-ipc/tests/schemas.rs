@@ -506,7 +506,7 @@ fn access_levels_follow_the_contract() {
 fn apply_takes_values_or_a_profile_and_refuses_a_control_it_does_not_know() {
     let parse = |text: &str| serde_json::from_str::<ApplyParams>(text);
     let g0 = || GpuId::new("g0");
-    let values = TuningValues { gpu_temp_limit_mc: Some(80_000) };
+    let values = TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() };
     let limit = parse(r#"{"gpu":"g0","values":{"gpu_temp_limit_mc":80000}}"#).unwrap();
     assert_eq!(limit, ApplyParams::values(g0(), values));
     assert_eq!(limit.what, ApplyWhat::Values(values));

@@ -29,7 +29,7 @@ pub(super) fn id() -> GpuId {
 }
 
 pub(super) fn limit_mc(mc: i32) -> TuningValues {
-    TuningValues { gpu_temp_limit_mc: Some(mc) }
+    TuningValues { gpu_temp_limit_mc: Some(mc), ..TuningValues::default() }
 }
 
 /// `g0` on a fake backend that controls `limit`.

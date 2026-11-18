@@ -6,13 +6,16 @@
 //! start-up alike. The rules, from "Milestone 2" in `docs/ARCHITECTURE.md`:
 //!
 //! 1. *Validate* against ranges read now, the reduce-only rule and the
-//!    control's state. Nothing is written if any value fails.
+//!    control's state, control by control: no rule ties two controls
+//!    together. Nothing is written if any value fails.
 //! 2. *Read* the present value of every control that will be touched.
 //! 3. *Journal first.* Before any write, a journal entry is stored and
 //!    flushed in the data folder: what is about to be applied and what was
 //!    there before. With no data folder to keep it in, nothing is applied.
-//! 4. *Write and read back.* A call that fails, or a value that does not
-//!    read back as written, stops the apply; what was written is put back.
+//! 4. *Write and read back,* control by control, in the fixed order of
+//!    [`gt_core::ControlId::ALL`], for every apply and every put-back. A
+//!    call that fails, or a value that does not read back exactly as
+//!    written, stops the apply; what was written is put back.
 //! 5. *Watch.* While something is applied, [`crate::Engine::check_applied`]
 //!    reads it back; values that are gone are marked dropped and never
 //!    applied again by themselves.
@@ -23,7 +26,8 @@
 //!   through the trust gate only.
 //! - `journal`: how the journal in memory and the one in the file are kept
 //!   in step.
-//! - `view`: what clients see of a control ([`gt_core::ControlInfo`]).
+//! - `view`: what clients see of a control ([`gt_core::ControlInfo`]), and
+//!   the range each control may be set in.
 //! - `write`: writing with read-back and putting values back, which apply,
 //!   revert and recovery share.
 //! - `apply`: apply, for values named by hand, a profile, or start-up.
@@ -51,8 +55,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gt_core::identity::PciIds;
 use gt_core::{
-    Baseline, ControlId, GpuBackend, GpuError, GpuId, IncidentKind, TuningIncident, TuningState,
-    TuningStatus,
+    Baseline, ControlId, GpuBackend, GpuError, GpuId, IncidentKind, PowerMap, TuningIncident,
+    TuningState, TuningStatus,
 };
 use gt_platform::secure_dir::Trust;
 
@@ -166,6 +170,21 @@ pub(crate) struct Target<'a> {
     pub backend: &'a dyn GpuBackend,
     /// Its baseline, when one is needed and there is one.
     pub baseline: Option<Baseline>,
+    /// Builds, now, the map of the firmware image the engine holds for this
+    /// GPU: `None` when no image is held or the backend builds no map from
+    /// it. Building reads the image and asks the backend, so an operation
+    /// asks at most once, and only when a control it read can use the map
+    /// (`view::wants_map`). Read-only.
+    pub map: MapSource<'a>,
+}
+
+/// Where an operation gets the map of a GPU's firmware image from.
+pub(crate) type MapSource<'a> = Box<dyn Fn() -> Option<PowerMap> + 'a>;
+
+/// The source of a GPU for which no map is ever built: an operation that
+/// only reads back, or puts back, what a journal entry names.
+pub(crate) fn no_map<'a>() -> MapSource<'a> {
+    Box::new(|| None)
 }
 
 /// Why the journal is not known: the file could not be read.

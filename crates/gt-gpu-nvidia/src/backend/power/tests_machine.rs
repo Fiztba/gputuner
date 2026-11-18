@@ -3,6 +3,7 @@
 
 use gt_core::backend::GpuBackend;
 use gt_core::identity::GpuId;
+use gt_core::power_policy::PowerPolicyRole;
 
 use super::*;
 

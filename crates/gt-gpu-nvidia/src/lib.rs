@@ -3,9 +3,12 @@
 //! [`NvidiaBackend`] implements [`gt_core::GpuBackend`]. It makes get and
 //! query calls, reads the driver's power policies and the platform power
 //! controller's values, and reads the power-ceiling override values in the
-//! GPU's driver key without touching them. Its one write is the GPU
-//! temperature limit ([`nvapi::tuning`]), reached only through
-//! [`gt_core::GpuBackend::write_control`].
+//! GPU's driver key without touching them. It has three writes, all reached
+//! only through [`gt_core::GpuBackend::write_control`]: the GPU temperature
+//! limit ([`nvapi::tuning`]), the power limit as the `total_board_power`
+//! policy's own limit ([`nvapi::power::write`]), and the platform power
+//! budget as the envelope of the platform power controller's packet
+//! ([`nvapi::platform`]).
 //!
 //! [`firmware`] walks a firmware image file the caller hands in, and
 //! [`firmware_map`] reconciles it with what the driver reports and with the

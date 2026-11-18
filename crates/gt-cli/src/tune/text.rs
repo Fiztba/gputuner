@@ -1,15 +1,18 @@
-//! What the `tune` commands print for people. Temperatures are shown in
-//! degrees C; the `--json` output keeps the units of the wire.
+//! What the `tune` commands print for people. Each value of a control this
+//! build knows is shown in the control's unit as people read it
+//! ([`ControlUnit::format`]: `87.0 C`, `150.0 W`); the `--json` output keeps
+//! the units of the wire.
 //!
 //! Everything is rendered from the JSON the service or the engine answered.
 //! A control or a value this build does not know is still shown, by its wire
-//! name, so that nothing a newer service says is dropped.
+//! name with its raw numbers, so that nothing a newer service says is
+//! dropped.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use gt_core::{format_temp_mc, ControlId, ControlUnit};
-use serde_json::{json, Value};
+use gt_core::{ControlId, ControlUnit};
+use serde_json::Value;
 
 use super::when;
 use crate::commands::list;
@@ -40,13 +43,26 @@ fn in_sentence(id: &str) -> String {
     known(id).map_or_else(|| format!("the control '{id}'"), |control| control.label().to_owned())
 }
 
-/// A value of a control in the control's unit, as people read it: a
-/// temperature in degrees C, anything else as its number with the unit's
-/// wire name in words. `n/a` when there is no value.
-fn in_unit(unit: &Value, value: &Value) -> String {
+/// The suffix a field of a set of values carries for a unit: the
+/// `_mw` of `power_limit_mw`.
+const fn suffix(unit: ControlUnit) -> &'static str {
+    match unit {
+        ControlUnit::MillidegreesC => "_mc",
+        ControlUnit::Milliwatts => "_mw",
+        ControlUnit::Kilohertz => "_khz",
+        ControlUnit::Percent => "_percent",
+    }
+}
+
+/// A value of the control `id` in the control's unit, as people read it:
+/// `87.0 C`, `150.0 W`. A control this build does not know, or a unit it
+/// does not know, keeps its raw number, with the unit's wire name in words.
+/// `n/a` when there is no value.
+fn in_unit(id: &str, unit: &Value, value: &Value) -> String {
     let Some(number) = value.as_i64() else { return scalar("", value) };
-    if *unit == json!(ControlUnit::MillidegreesC) {
-        return format_temp_mc(number);
+    let read: Option<ControlUnit> = serde_json::from_value(unit.clone()).ok();
+    if let (Some(_), Some(unit)) = (known(id), read) {
+        return unit.format(number);
     }
     match unit.as_str() {
         Some(name) => format!("{number} {}", name.replace('_', " ")),
@@ -55,17 +71,31 @@ fn in_unit(unit: &Value, value: &Value) -> String {
 }
 
 /// A set of values (`applied`, `before`, `restored`) in words:
-/// `GPU temperature limit 80.0 C`, several joined by commas, and `nothing`
-/// for an empty set or none at all.
+/// `GPU temperature limit 80.0 C, power limit 150.0 W`, every value named,
+/// joined by commas, and `nothing` for an empty set or none at all. A value
+/// of a control this build knows, in the field of that control's unit, is
+/// shown in the unit as people read it; any other keeps the generic
+/// rendering of its field.
 pub(crate) fn values(set: &Value) -> String {
     let one = |(key, value): (&String, &Value)| {
-        let shown = match value.as_i64() {
-            Some(mc) if key.ends_with("_mc") => format_temp_mc(mc),
+        let name = without_unit(key);
+        let unit = known(name).map(ControlId::unit).filter(|unit| key.ends_with(suffix(*unit)));
+        let shown = match (unit, value.as_i64()) {
+            (Some(unit), Some(number)) => unit.format(number),
             _ => scalar(key, value),
         };
-        format!("{} {shown}", heading(without_unit(key)))
+        format!("{} {shown}", heading(name))
     };
-    let named: Vec<String> = set.as_object().into_iter().flatten().map(one).collect();
+    // The controls this build knows in the order they are written in, then
+    // any other in the order of the reply.
+    let order = |key: &String| {
+        let id = known(without_unit(key));
+        id.and_then(|id| ControlId::ALL.iter().position(|each| *each == id))
+            .unwrap_or(ControlId::ALL.len())
+    };
+    let mut entries: Vec<(&String, &Value)> = set.as_object().into_iter().flatten().collect();
+    entries.sort_by_key(|(key, _)| order(key));
+    let named: Vec<String> = entries.into_iter().map(one).collect();
     if named.is_empty() {
         "nothing".to_owned()
     } else {
@@ -79,8 +109,9 @@ pub(crate) fn values(set: &Value) -> String {
 /// control that names no applied value is then not said to have none.
 fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
     let unit = &control["unit"];
-    let value = |field: &str| in_unit(unit, &control[field]);
-    let name = heading(control["id"].as_str().unwrap_or("unnamed control"));
+    let id = control["id"].as_str().unwrap_or("unnamed control");
+    let value = |field: &str| in_unit(id, unit, &control[field]);
+    let name = heading(id);
     let _ = writeln!(out, "    {name}:");
     let state = scalar("state", &control["state"]);
     let why: Vec<&str> =

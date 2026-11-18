@@ -42,7 +42,9 @@ public sealed class TuningClientTests
         var result = await call.WaitAsync(Patience);
 
         Assert.Equal(Gpu, result.Gpu);
-        Assert.Equal([ControlId.GpuTempLimit, ControlId.PowerLimit], result.Controls.Select(c => c.Id));
+        Assert.Equal(
+            [ControlId.GpuTempLimit, ControlId.PowerLimit, ControlId.PlatformEnvelope],
+            result.Controls.Select(c => c.Id));
 
         var limit = result.Controls[0];
         Assert.Equal(CapabilityState.Unverified, limit.State);
@@ -56,18 +58,29 @@ public sealed class TuningClientTests
         Assert.Null(limit.Reason);
         Assert.Contains("the first change is a test", limit.Note);
 
-        // A control that cannot be used has a reason and no numbers: null, never zero.
+        // The power limit can be set within the machine's own range, in whole watts.
         var power = result.Controls[1];
-        Assert.Equal(CapabilityState.Unavailable, power.State);
+        Assert.Equal(CapabilityState.Unverified, power.State);
         Assert.Equal(ControlUnits.Milliwatts, power.Unit);
-        Assert.Contains("does not let the power limit be set", power.Reason);
-        Assert.Null(power.Min);
-        Assert.Null(power.Max);
-        Assert.Null(power.Step);
-        Assert.Null(power.Current);
+        Assert.Equal(35000, power.Min);
+        Assert.Equal(140000, power.Max);
+        Assert.Equal(1000, power.Step);
+        Assert.Equal(115000, power.Current);
         Assert.Null(power.Applied);
         Assert.False(power.ReduceOnly);
-        Assert.Null(power.Note);
+
+        // A control that cannot be used has a reason and no numbers: null, never zero.
+        var budget = result.Controls[2];
+        Assert.Equal(CapabilityState.Unavailable, budget.State);
+        Assert.Equal(ControlUnits.Milliwatts, budget.Unit);
+        Assert.Contains("no platform power controller", budget.Reason);
+        Assert.Null(budget.Min);
+        Assert.Null(budget.Max);
+        Assert.Null(budget.Step);
+        Assert.Null(budget.Current);
+        Assert.Null(budget.Applied);
+        Assert.False(budget.ReduceOnly);
+        Assert.Null(budget.Note);
     }
 
     [Fact]

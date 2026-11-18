@@ -17,7 +17,7 @@ fn profile(state: ProfileState) -> Profile {
         id: profile_id_from(0x3f9a_1c0e_5b7d_2a41),
         name: "Quiet".into(),
         gpu_model: model(),
-        values: TuningValues { gpu_temp_limit_mc: Some(80_000) },
+        values: TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() },
         apply_at_start: true,
         can_apply_at_start: true,
         state,
@@ -194,7 +194,7 @@ fn a_draft_has_the_wire_shape() {
         id: None,
         name: "Evening".into(),
         gpu: Some(GpuId::new("pci-10de-2860-0100")),
-        values: TuningValues { gpu_temp_limit_mc: Some(82_000) },
+        values: TuningValues { gpu_temp_limit_mc: Some(82_000), ..TuningValues::default() },
         apply_at_start: false,
     };
     let json = serde_json::to_value(&draft).unwrap();

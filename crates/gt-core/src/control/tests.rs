@@ -3,7 +3,9 @@ use super::*;
 #[test]
 fn control_ids_have_their_wire_names_in_write_order() {
     let names: Vec<&str> = ControlId::ALL.iter().map(|id| id.as_str()).collect();
-    assert_eq!(names, ["gpu_temp_limit", "vf_curve", "mem_clock_offset", "power_limit", "fans"]);
+    let expected =
+        ["gpu_temp_limit", "vf_curve", "mem_clock_offset", "power_limit", "platform_envelope", "fans"];
+    assert_eq!(names, expected);
     for id in ControlId::ALL {
         assert_eq!(serde_json::to_string(&id).unwrap(), format!("\"{}\"", id.as_str()));
         assert_eq!(id.to_string(), id.as_str());
@@ -17,6 +19,8 @@ fn control_ids_have_their_wire_names_in_write_order() {
     assert_eq!(ControlId::GpuTempLimit.unit(), ControlUnit::MillidegreesC);
     assert_eq!(serde_json::to_string(&ControlUnit::MillidegreesC).unwrap(), r#""millidegrees_c""#);
     assert_eq!(serde_json::to_string(&ControlId::PowerLimit.unit()).unwrap(), r#""milliwatts""#);
+    assert_eq!(ControlId::PlatformEnvelope.unit(), ControlUnit::Milliwatts);
+    assert_eq!(ControlId::PlatformEnvelope.label(), "the platform power budget");
     assert_eq!(serde_json::to_string(&ControlId::VfCurve.unit()).unwrap(), r#""kilohertz""#);
     assert_eq!(serde_json::to_string(&ControlId::Fans.unit()).unwrap(), r#""percent""#);
 }
@@ -29,7 +33,7 @@ fn tuning_values_leave_out_what_is_not_touched() {
     assert_eq!(serde_json::from_str::<TuningValues>("{}").unwrap(), none);
     assert_eq!(serde_json::from_str::<TuningValues>(r#"{"gpu_temp_limit_mc":null}"#).unwrap(), none);
 
-    let some = TuningValues { gpu_temp_limit_mc: Some(80_000) };
+    let some = TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() };
     assert_eq!(some.controls(), [ControlId::GpuTempLimit]);
     assert_eq!(some.value(ControlId::GpuTempLimit), Some(80_000));
     assert_eq!(some.value(ControlId::PowerLimit), None);
@@ -47,8 +51,8 @@ fn tuning_values_leave_out_what_is_not_touched() {
 
 #[test]
 fn tuning_values_combine_by_control() {
-    let older = TuningValues { gpu_temp_limit_mc: Some(80_000) };
-    let newer = TuningValues { gpu_temp_limit_mc: Some(78_000) };
+    let older = TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() };
+    let newer = TuningValues { gpu_temp_limit_mc: Some(78_000), ..TuningValues::default() };
     let none = TuningValues::default();
     assert_eq!(older.overlaid_with(&newer), newer);
     assert_eq!(older.overlaid_with(&none), older);
@@ -61,15 +65,110 @@ fn tuning_values_combine_by_control() {
 
 #[test]
 fn only_values_that_cannot_make_the_gpu_unstable_are_safe_for_start_up() {
-    // Today that is the temperature limit alone.
+    // The temperature limit, and the two power values this build applies
+    // within the factory range only.
     let safe: Vec<ControlId> =
         ControlId::ALL.into_iter().filter(|id| id.safe_for_start_up()).collect();
-    assert_eq!(safe, [ControlId::GpuTempLimit]);
-    assert!(TuningValues { gpu_temp_limit_mc: Some(80_000) }.safe_for_start_up());
+    let expected = [ControlId::GpuTempLimit, ControlId::PowerLimit, ControlId::PlatformEnvelope];
+    assert_eq!(safe, expected);
+    let none = TuningValues::default();
+    assert!(TuningValues { gpu_temp_limit_mc: Some(80_000), ..none }.safe_for_start_up());
     // Whatever the value: the range is the engine's to check, not this rule's.
-    assert!(TuningValues { gpu_temp_limit_mc: Some(i32::MAX) }.safe_for_start_up());
+    assert!(TuningValues { gpu_temp_limit_mc: Some(i32::MAX), ..none }.safe_for_start_up());
+    assert!(TuningValues { power_limit_mw: Some(150_000), ..none }.safe_for_start_up());
+    let both = TuningValues {
+        power_limit_mw: Some(150_000),
+        platform_envelope_mw: Some(230_000),
+        ..none
+    };
+    assert!(both.safe_for_start_up());
     // Nothing named is nothing to apply, and so not safe.
-    assert!(!TuningValues::default().safe_for_start_up());
+    assert!(!none.safe_for_start_up());
+}
+
+#[test]
+fn the_power_values_are_named_read_set_and_kept_apart_by_control() {
+    let none = TuningValues::default();
+    let values = TuningValues {
+        gpu_temp_limit_mc: Some(85_000),
+        power_limit_mw: Some(150_000),
+        platform_envelope_mw: Some(230_000),
+    };
+    // Written in the fixed order: temperature, power limit, platform budget.
+    let order = [ControlId::GpuTempLimit, ControlId::PowerLimit, ControlId::PlatformEnvelope];
+    assert_eq!(values.controls(), order);
+    assert_eq!(values.value(ControlId::PowerLimit), Some(150_000));
+    assert_eq!(values.value(ControlId::PlatformEnvelope), Some(230_000));
+    assert_eq!(values.only(ControlId::PowerLimit), TuningValues { power_limit_mw: Some(150_000), ..none });
+    let budget = values.only(ControlId::PlatformEnvelope);
+    assert_eq!(budget, TuningValues { platform_envelope_mw: Some(230_000), ..none });
+    assert_eq!(values.only(ControlId::Fans), none);
+    // On the wire each carries its unit in its name, and what is not named is left out.
+    let json = serde_json::to_string(&values.only(ControlId::PowerLimit)).unwrap();
+    assert_eq!(json, r#"{"power_limit_mw":150000}"#);
+    let json = serde_json::to_string(&values).unwrap();
+    assert_eq!(serde_json::from_str::<TuningValues>(&json).unwrap(), values);
+    assert!(json.contains(r#""platform_envelope_mw":230000"#));
+    // Newer values replace older ones control by control.
+    let newer = TuningValues { power_limit_mw: Some(140_000), ..none };
+    let merged = values.overlaid_with(&newer);
+    assert_eq!(merged.power_limit_mw, Some(140_000));
+    assert_eq!(merged.platform_envelope_mw, Some(230_000));
+    assert_eq!(merged.gpu_temp_limit_mc, Some(85_000));
+    // `with` sets one control's value, and refuses what does not fit.
+    assert_eq!(none.with(ControlId::PowerLimit, 150_000), Some(newer.overlaid_with(&TuningValues {
+        power_limit_mw: Some(150_000),
+        ..none
+    })));
+    assert_eq!(none.with(ControlId::PlatformEnvelope, 230_000).unwrap().platform_envelope_mw, Some(230_000));
+    assert_eq!(none.with(ControlId::GpuTempLimit, 80_000).unwrap().gpu_temp_limit_mc, Some(80_000));
+    assert_eq!(none.with(ControlId::PowerLimit, -1), None);
+    assert_eq!(none.with(ControlId::PowerLimit, i64::from(u32::MAX) + 1), None);
+    assert_eq!(none.with(ControlId::Fans, 50), None);
+}
+
+#[test]
+fn a_power_value_must_be_in_range_and_a_whole_watt_or_a_value_the_gpu_reports() {
+    let id = ControlId::PowerLimit;
+    let check = |value| validate_value(id, value, 5_000, 175_000, POWER_STEP_MW, &[5_000, 150_000, 175_000]);
+    for good in [5_000, 6_000, 150_000, 174_000, 175_000] {
+        assert_eq!(check(good), Ok(()), "{good}");
+    }
+    assert_eq!(check(4_000), Err(ValueError::OutOfRange { control: id, value: 4_000, min: 5_000, max: 175_000 }));
+    assert_eq!(check(176_000), Err(ValueError::OutOfRange { control: id, value: 176_000, min: 5_000, max: 175_000 }));
+    assert_eq!(check(150_500), Err(ValueError::NotOnStep { control: id, value: 150_500, step: 1_000 }));
+    // A value the hardware itself reports is accepted off the grid, but
+    // only inside the range.
+    let odd = |value| validate_value(id, value, 5_000, 175_000, POWER_STEP_MW, &[12_434, 180_500]);
+    assert_eq!(odd(12_434), Ok(()));
+    assert!(matches!(odd(180_500), Err(ValueError::OutOfRange { .. })));
+    assert!(matches!(odd(12_435), Err(ValueError::NotOnStep { .. })));
+    // An empty range accepts nothing; a step that is not positive accepts
+    // only what the hardware reports.
+    assert!(validate_value(id, 10_000, 20_000, 10_000, 1_000, &[10_000]).is_err());
+    assert!(validate_value(id, 10_000, 5_000, 20_000, 0, &[]).is_err());
+    assert_eq!(validate_value(id, 10_000, 5_000, 20_000, 0, &[10_000]), Ok(()));
+}
+
+#[test]
+fn refusals_of_a_power_value_are_plain_sentences_in_watts() {
+    let out = ValueError::OutOfRange {
+        control: ControlId::PowerLimit,
+        value: 180_000,
+        min: 5_000,
+        max: 175_000,
+    };
+    let expected = "180.0 W is outside the 5.0 W to 175.0 W this GPU allows for the power limit";
+    assert_eq!(out.to_string(), expected);
+    let step = ValueError::NotOnStep { control: ControlId::PlatformEnvelope, value: 230_500, step: 1_000 };
+    let expected = "230.5 W is not a whole multiple of 1.0 W, the step of the platform power budget";
+    assert_eq!(step.to_string(), expected);
+    // Each unit as people write it; a milliwatt is not shown as zero.
+    assert_eq!(ControlUnit::Milliwatts.format(175_000), "175.0 W");
+    assert_eq!(ControlUnit::Milliwatts.format(1), "0.001 W");
+    assert_eq!(ControlUnit::MillidegreesC.format(87_000), "87.0 C");
+    assert_eq!(ControlUnit::Kilohertz.format(2_235_000), "2235000 kHz");
+    assert_eq!(ControlUnit::Percent.format(40), "40 %");
 }
 
 #[test]

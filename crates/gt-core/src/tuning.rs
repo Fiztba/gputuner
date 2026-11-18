@@ -190,8 +190,8 @@ mod tests {
         let state = TuningState {
             gpu: GpuId::new("g0"),
             status: TuningStatus::Applied,
-            applied: Some(TuningValues { gpu_temp_limit_mc: Some(80_000) }),
-            before: Some(TuningValues { gpu_temp_limit_mc: Some(87_000) }),
+            applied: Some(TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() }),
+            before: Some(TuningValues { gpu_temp_limit_mc: Some(87_000), ..TuningValues::default() }),
             applied_at_unix_s: Some(1_762_790_401),
             source: Some(TuningSource::Manual),
             profile: None,

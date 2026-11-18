@@ -4,10 +4,11 @@
 use std::cell::Cell;
 
 use super::tests::{limit, tune, Fake};
+use super::words::parse_degrees;
 use super::*;
 use crate::{open_with, parse, pipe, Args, Command, Invocation, USAGE};
 
-fn parsed(words: &[&str]) -> Result<Invocation, CliError> {
+pub(super) fn parsed(words: &[&str]) -> Result<Invocation, CliError> {
     let args: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
     parse(&args)
 }
@@ -23,7 +24,7 @@ fn command(words: &[&str]) -> Command {
     client(words).command
 }
 
-fn tuned(words: &[&str]) -> Tune {
+pub(super) fn tuned(words: &[&str]) -> Tune {
     match command(words) {
         Command::Tune(tune) => tune,
         other => panic!("{words:?}: {other:?}"),
@@ -31,7 +32,7 @@ fn tuned(words: &[&str]) -> Tune {
 }
 
 /// The message of the usage error `words` end in.
-fn usage_error(words: &[&str]) -> String {
+pub(super) fn usage_error(words: &[&str]) -> String {
     match parsed(words) {
         Err(CliError::Usage(message)) => message,
         other => panic!("{words:?}: {other:?}"),
@@ -61,7 +62,7 @@ fn the_tune_commands_parse() {
     let plain = client(SET);
     assert!(!plain.json && !plain.direct);
     // Degrees as typed become exactly that many milli-degrees.
-    let sent = TuningValues { gpu_temp_limit_mc: Some(87_000) };
+    let sent = TuningValues { gpu_temp_limit_mc: Some(87_000), ..TuningValues::default() };
     assert_eq!(tuned(&["tune", "set", "temp-limit", "87"]).action, Action::Set(sent));
 }
 
@@ -92,6 +93,7 @@ fn bad_tune_arguments_are_usage_errors() {
         assert!(message.contains(part), "{words:?}: {message}");
     };
     said(&["tune", "set"], "tune set needs a control and its value");
+    said(&["tune", "set"], "temp-limit <degrees C>, power-limit <watts>, platform-budget <watts>");
     said(&["tune", "set", "temp-limit"], "tune set temp-limit needs the limit in whole degrees C");
     for degrees in ["80.5", "80.0", "80C", "+80", "eighty", "99999999999"] {
         let part = format!("'{degrees}' is not a temperature limit in whole degrees C");
@@ -102,7 +104,6 @@ fn bad_tune_arguments_are_usage_errors() {
     said(&["tune", "set", "temp-limit", "-5"], "unknown option '-5'");
     let two_values = ["tune", "set", "temp-limit", "80", "90"];
     said(&two_values, "too many arguments for 'tune set temp-limit'");
-    said(&["tune", "set", "power-limit", "100"], "unknown control 'power-limit'");
     said(&["tune", "set", "80"], "unknown control '80'");
     said(&["tune", "apply"], "unknown tune action 'apply'");
     said(&["tune", "80"], "unknown tune action '80'");
@@ -127,6 +128,11 @@ fn the_usage_text_lists_the_tune_commands_and_the_gpu_option() {
         "\n  tune               the controls of every GPU",
         "\n  tune set temp-limit <degrees C>\n",
         "whole degrees C",
+        "\n  tune set power-limit <watts>\n",
+        "\n  tune set platform-budget <watts>\n",
+        "up to three decimals",
+        "Several go in one command, in any order, and are checked and applied",
+        "tune set power-limit 150 platform-budget 250",
         "\n  tune revert        put back what was there before",
         "needs the service",
         "\n  --gpu <id> the GPU a tune, profile, policies or override command is about",

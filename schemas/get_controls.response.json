@@ -18,8 +18,20 @@
       },
       {
         "id": "power_limit",
+        "state": "unverified",
+        "unit": "milliwatts",
+        "min": 35000,
+        "max": 140000,
+        "step": 1000,
+        "current": 115000,
+        "applied": null,
+        "reduce_only": false,
+        "note": "not yet confirmed on this GPU model and driver: the first change is a test that is read back and can be put back"
+      },
+      {
+        "id": "platform_envelope",
         "state": "unavailable",
-        "reason": "the driver does not let the power limit be set on this machine",
+        "reason": "this machine has no platform power controller",
         "unit": "milliwatts",
         "min": null,
         "max": null,

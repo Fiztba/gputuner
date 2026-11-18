@@ -4,14 +4,16 @@
 //! - `tune [--gpu <id>]` prints, for each GPU, its controls (`get_controls`)
 //!   and its tuning state (`get_tuning_state`). It only reads, so the
 //!   in-process engine can answer it too.
-//! - `tune set temp-limit <degrees C> [--gpu <id>]` asks the service to
-//!   `apply` a GPU temperature limit.
+//! - `tune set <control> <value> [<control> <value> ...] [--gpu <id>]` asks
+//!   the service to `apply` one or more values together: `temp-limit
+//!   <degrees C>`, `power-limit <watts>` and `platform-budget <watts>`.
 //! - `tune revert [--gpu <id>]` asks the service to put back what was there
 //!   before this app's first change (`revert`).
 //!
 //! Nothing here knows a hardware value. Whether a value is allowed is the
 //! service's decision, from the range the GPU reports at that moment; this
-//! module only checks that what was typed is a whole number of degrees.
+//! module only checks the form of what was typed ([`words`]): whole degrees
+//! C, or watts above 0 with at most three decimals.
 //!
 //! The reply is the truth: what is printed after a change is what the
 //! service answered, never what was asked for.
@@ -29,6 +31,7 @@ use crate::usage;
 
 pub(crate) mod text;
 pub(crate) mod when;
+pub(crate) mod words;
 
 /// What `tune` should do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,53 +82,17 @@ pub fn gpu_option<'a>(value: Option<&'a str>, gpu: &mut Option<&'a str>) -> Resu
     Ok(())
 }
 
-/// Reads a temperature typed in whole degrees C ("80") as milli-degrees.
-/// Digits only: no sign, no decimal point and no unit, so the value is
-/// exactly what was typed. `None` for anything else, and for a number too
-/// large to be written in milli-degrees at all. No range is checked here:
-/// the range comes from the GPU, and the service judges the value by it.
-pub(crate) fn parse_degrees(text: &str) -> Option<i32> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    text.parse::<i32>().ok()?.checked_mul(1000)
-}
-
 /// Parses what follows `tune`. `gpu` is the value of `--gpu`, if it was
 /// given. Everything is refused here that can be without asking the service.
 pub fn parse(words: &[&str], gpu: Option<&str>) -> Result<Tune, CliError> {
-    const EXAMPLE: &str = "for example: gputuner tune set temp-limit 80";
     let action = match words {
         [] => Action::Show,
         ["revert"] => Action::Revert,
         ["revert", ..] => return Err(usage("too many arguments for 'tune revert'")),
-        ["set"] => {
-            return Err(usage(format!("tune set needs a control and its value ({EXAMPLE})")))
-        }
-        ["set", "temp-limit"] => {
-            return Err(usage(format!(
-                "tune set temp-limit needs the limit in whole degrees C ({EXAMPLE})"
-            )))
-        }
-        ["set", "temp-limit", degrees] => match parse_degrees(degrees) {
-            Some(mc) => Action::Set(TuningValues { gpu_temp_limit_mc: Some(mc) }),
-            None => {
-                return Err(usage(format!(
-                    "'{degrees}' is not a temperature limit in whole degrees C ({EXAMPLE})"
-                )))
-            }
-        },
-        ["set", "temp-limit", ..] => {
-            return Err(usage("too many arguments for 'tune set temp-limit'"))
-        }
-        ["set", other, ..] => {
-            return Err(usage(format!(
-                "unknown control '{other}' (use: tune set temp-limit <degrees C>)"
-            )))
-        }
+        ["set", controls @ ..] => Action::Set(words::parse_set(controls)?),
         [other, ..] => {
             return Err(usage(format!(
-                "unknown tune action '{other}' (use: set temp-limit <degrees C>, revert)"
+                "unknown tune action '{other}' (use: set <control> <value>, revert)"
             )))
         }
     };
@@ -415,3 +382,5 @@ mod parse_tests;
 mod state_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod words_tests;

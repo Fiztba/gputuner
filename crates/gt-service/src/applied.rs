@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use gt_core::{format_temp_mc, ControlId, ControlUnit, TuningState, TuningValues};
+use gt_core::{ControlId, TuningState, TuningValues};
 use gt_engine::{Engine, Settle};
 
 use crate::log;
@@ -42,18 +42,16 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// that the apply survived: the contract's two minutes.
 pub const START_UP_SURVIVAL: Duration = Duration::from_secs(120);
 
-/// One value of a control as text for the log, in the unit people use.
+/// One value of a control as text for the log, in the unit people use:
+/// `80.0 C`, `150.0 W`.
 fn value_text(id: ControlId, value: i64) -> String {
-    match id.unit() {
-        ControlUnit::MillidegreesC => format_temp_mc(value),
-        ControlUnit::Milliwatts => format!("{value} mW"),
-        ControlUnit::Kilohertz => format!("{value} kHz"),
-        ControlUnit::Percent => format!("{value} %"),
-    }
+    id.unit().format(value)
 }
 
-/// A set of values as text for the log, like `gpu_temp_limit 80.0 C`; "no
-/// values" for a set that names no control. Pure.
+/// A set of values as text for the log, every control by its wire name
+/// with its value in its unit, like `gpu_temp_limit 80.0 C` or `power_limit
+/// 150.0 W, platform_envelope 250.0 W`; "no values" for a set that names no
+/// control. Pure.
 pub fn values_text(values: &TuningValues) -> String {
     let named = values.controls().into_iter().filter_map(|id| {
         let value = values.value(id)?;
@@ -362,6 +360,8 @@ pub fn note_left_applied(slot: &EngineSlot) {
     }
 }
 
+#[cfg(test)]
+mod power_tests;
 #[cfg(test)]
 mod start_up_tests;
 #[cfg(test)]

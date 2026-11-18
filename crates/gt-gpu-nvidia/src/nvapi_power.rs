@@ -1,4 +1,5 @@
-//! Read-only NVAPI power policy queries.
+//! NVAPI power policy queries, and in [`write`] the call that sets a
+//! policy's limit.
 //!
 //! The driver keeps a table of power policies. Each caps one measured
 //! quantity, a power or a current. Three get calls read the table:
@@ -8,11 +9,12 @@
 //! - *monitor info*: what each monitor channel measures, as a kind and an id;
 //! - *policy limits*: the limit in force of every policy the caller names.
 //!
-//! Every call here is a get entry of the project's verified table. Each takes
-//! a zeroed buffer that starts with its version word. The results are decoded
-//! by the pure functions below, which require the buffer's exact length and
-//! version word and bounds-check every read. Nothing here writes: the calls
-//! that set a limit are not resolved anywhere in this crate.
+//! Every call in this file is a get entry of the project's verified table.
+//! Each takes a zeroed buffer that starts with its version word. The results
+//! are decoded by the pure functions below, which require the buffer's exact
+//! length and version word and bounds-check every read. Nothing in this file
+//! writes: the one call that sets a policy's limit is resolved and called in
+//! [`write`] alone.
 //!
 //! The sizes, version words and offsets were confirmed by reads on the
 //! development laptop (RTX 4090 Laptop GPU, driver 621.14, 2026-11-14). Asked
@@ -405,16 +407,28 @@ impl PhysicalGpu<'_> {
         decode_monitor_info(&self.power_monitor_info_buffer()?)
     }
 
-    /// The limits in force of the policies `asked` names, read in one call
-    /// (read only). The driver is asked through the get call alone: the
-    /// buffer goes in with the version word and the mask and nothing else,
-    /// and it is never sent anywhere afterwards.
-    pub fn power_policy_limits(&self, asked: &PolicyMask) -> NvapiResult<PolicyLimits> {
+    /// The policy limits buffer for the policies `asked` names, exactly as
+    /// the get call returns it (read only). The buffer goes in with the
+    /// version word and the mask and nothing else.
+    pub fn power_policy_limits_buffer(&self, asked: &PolicyMask) -> NvapiResult<Vec<u8>> {
         let mut buf = policy_limits_request(asked);
         self.get_power(ID_POLICY_LIMITS, POLICY_LIMITS_NAME, &mut buf)?;
-        decode_policy_limits(&buf)
+        Ok(buf)
+    }
+
+    /// The limits in force of the policies `asked` names, read in one call
+    /// (read only). The driver is asked through the get call alone, and the
+    /// buffer is never sent anywhere afterwards.
+    pub fn power_policy_limits(&self, asked: &PolicyMask) -> NvapiResult<PolicyLimits> {
+        decode_policy_limits(&self.power_policy_limits_buffer(asked)?)
     }
 }
+
+/// The call that sets a power policy's limit. **It writes to the driver.**
+#[path = "nvapi_power_write.rs"]
+pub mod write;
+
+pub use write::{policy_limits_to_send, PolicyLimitRefusal};
 
 /// Buffers built in memory for tests, here and in the backend.
 #[cfg(test)]

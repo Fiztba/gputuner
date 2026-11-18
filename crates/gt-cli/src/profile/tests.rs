@@ -10,7 +10,7 @@ const QUIET: &str = "p-3f9a1c0e5b7d2a41";
 const COOLER: &str = "p-9c2e77a0d4415b66";
 const INTEL_LABEL: &str = "pci-8086-a788-0002 (Intel(R) UHD Graphics)";
 
-fn result(name: &str) -> Value {
+pub(super) fn result(name: &str) -> Value {
     example(name)["result"].clone()
 }
 
@@ -19,13 +19,13 @@ fn params(name: &str) -> Value {
 }
 
 /// The examples' two profiles.
-fn profiles() -> Vec<Value> {
+pub(super) fn profiles() -> Vec<Value> {
     result("list_profiles.response.json")["profiles"].as_array().unwrap().clone()
 }
 
 /// Answers the profile methods with their examples. What is applied to
 /// every GPU is the examples' profile `Quiet`.
-fn with_profiles(mut fake: Fake, profiles: Vec<Value>) -> Fake {
+pub(super) fn with_profiles(mut fake: Fake, profiles: Vec<Value>) -> Fake {
     fake.answer(Method::ListProfiles, Answer::Result(json!({ "profiles": profiles })));
     fake.answer(Method::PutProfile, Answer::Result(result("put_profile.response.json")));
     fake.answer(Method::DeleteProfile, Answer::Result(result("delete_profile.response.json")));
@@ -37,7 +37,7 @@ fn with_profiles(mut fake: Fake, profiles: Vec<Value>) -> Fake {
 }
 
 /// One GPU, the examples' NVIDIA, with the examples' profiles.
-fn one_gpu() -> Fake {
+pub(super) fn one_gpu() -> Fake {
     with_profiles(Fake::one_gpu(), profiles())
 }
 
@@ -74,11 +74,11 @@ fn two_gpus() -> Fake {
     fake
 }
 
-fn command(action: Action, gpu: Option<&str>) -> ProfileCommand {
+pub(super) fn command(action: Action, gpu: Option<&str>) -> ProfileCommand {
     ProfileCommand { action, gpu: gpu.map(str::to_owned) }
 }
 
-fn text(fake: &mut Fake, action: Action, gpu: Option<&str>) -> String {
+pub(super) fn text(fake: &mut Fake, action: Action, gpu: Option<&str>) -> String {
     run(fake, &command(action, gpu), false).unwrap()
 }
 
@@ -91,7 +91,7 @@ fn error(fake: &mut Fake, action: Action, gpu: Option<&str>) -> CliError {
 }
 
 /// The parameters of the last call of `method`.
-fn sent(fake: &Fake, method: Method) -> Value {
+pub(super) fn sent(fake: &Fake, method: Method) -> Value {
     let found = fake.calls.iter().rev().find(|(called, _)| *called == method);
     found.unwrap_or_else(|| panic!("'{}' was not called", method.name())).1.clone()
 }
@@ -103,7 +103,7 @@ fn apply(name: &str) -> Action {
 fn save(name: &str, degrees: i32) -> Action {
     Action::Save {
         name: name.to_owned(),
-        values: TuningValues { gpu_temp_limit_mc: Some(degrees * 1000) },
+        values: TuningValues { gpu_temp_limit_mc: Some(degrees * 1000), ..TuningValues::default() },
     }
 }
 

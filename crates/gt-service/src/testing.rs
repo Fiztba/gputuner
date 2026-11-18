@@ -1,8 +1,8 @@
 //! Helpers shared by the unit tests: engines that touch no hardware, a fake
 //! backend (which can be made to hang), engines over the engine crate's fake
-//! temperature limit (which lives in memory), private pipe names and
-//! temporary folders. `start_up` adds what the tests of profiles and of
-//! start-up apply share.
+//! temperature limit and its other fake controls (which live in memory),
+//! private pipe names and temporary folders. `start_up` adds what the tests
+//! of profiles and of start-up apply share.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use gt_core::{
 };
 use gt_engine::discovery::{DiscoveredGpu, Discovery, Guarded};
 use gt_engine::settings_store::Trust;
-use gt_engine::testing::{identity, Fake as LimitFake, FakeCeiling, FakeLimit};
+use gt_engine::testing::{identity, Fake as LimitFake, FakeCeiling, FakeControls, FakeLimit};
 use gt_engine::{BaselineStore, Engine, JournalFinding, SamplerConfig, SystemSource};
 
 use crate::access::{Caller, Identification};
@@ -252,6 +252,36 @@ pub fn limit_gpu(id: &str, limit: &FakeLimit) -> DiscoveredGpu {
     }
 }
 
+/// A GPU on the engine crate's fake backend whose controls are `controls`:
+/// any of the temperature limit, the power limit and the platform power
+/// budget, all of which live in memory. Reading and writing them touches no
+/// hardware. The GPU has PCI ids and a driver branch, like [`limit_gpu`].
+pub fn controls_gpu(id: &str, controls: &FakeControls) -> DiscoveredGpu {
+    let backend =
+        LimitFake { name: "fake", controls: Some(controls.clone()), ..LimitFake::default() };
+    DiscoveredGpu {
+        identity: identity(id, 0x10de, "1.0"),
+        backend: Guarded::new(Box::new(backend)),
+        fallback_reason: None,
+        identity_errors: Vec::new(),
+    }
+}
+
+/// An engine in `dir` over one GPU, `id`, with `controls` as its controls.
+pub fn controls_engine(dir: &Path, id: &str, controls: &FakeControls) -> Engine {
+    engine_in(dir, vec![controls_gpu(id, controls)])
+}
+
+/// A set of values that names the power limit and the platform power
+/// budget, in milliwatts.
+pub fn power_mw(limit_mw: u32, budget_mw: u32) -> TuningValues {
+    TuningValues {
+        power_limit_mw: Some(limit_mw),
+        platform_envelope_mw: Some(budget_mw),
+        ..TuningValues::default()
+    }
+}
+
 /// A GPU on the engine crate's fake backend whose every read of the power
 /// side returns `power` (`None`: nothing to report). Nothing is read from
 /// any hardware.
@@ -310,7 +340,7 @@ pub fn unique_gpu(tag: &str) -> String {
 
 /// A set of values that names the GPU temperature limit only.
 pub fn limit_mc(mc: i32) -> TuningValues {
-    TuningValues { gpu_temp_limit_mc: Some(mc) }
+    TuningValues { gpu_temp_limit_mc: Some(mc), ..TuningValues::default() }
 }
 
 /// An engine with no GPUs. Its discovery counts as degraded: no GPU was

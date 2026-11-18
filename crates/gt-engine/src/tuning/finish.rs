@@ -3,11 +3,47 @@
 //! Either way the journal says what the hardware holds, and the profile the
 //! values came from, or the one they replaced, is told what happened to it.
 
-use gt_core::{Applied, ControlId, IncidentKind, ProfileEvent, TuningSource};
+use gt_core::{Applied, ControlId, IncidentKind, ProfileEvent, TuningSource, TuningValues};
 
 use super::store::{self, JournalEntry, Phase};
 use super::write::{named, put_back, show, Failure, PutBack};
 use super::{unix_now, Home, Target, Tuning, TuningError};
+
+/// The controls of `before` that were not put back after `stuck`, the one
+/// whose put-back failed, as the end of a sentence; empty when there is
+/// none. `settled` are the controls that hold their value from before.
+pub(super) fn left_behind(
+    before: &TuningValues,
+    stuck: ControlId,
+    settled: &[ControlId],
+) -> String {
+    let left = |(id, _): (ControlId, i64)| (id != stuck && !settled.contains(&id)).then_some(id);
+    let labels: Vec<&str> =
+        named(before).into_iter().filter_map(left).map(ControlId::label).collect();
+    match labels.len() {
+        0 => String::new(),
+        1 => format!("; {} was not put back either", labels[0]),
+        _ => format!("; {} were not put back either", labels.join(", ")),
+    }
+}
+
+/// The end of the sentence about an apply that failed and could then not be
+/// undone: which control could not be put back, to what and why, and which
+/// were not put back after it. `failed` is the control whose write made the
+/// apply fail: when the same one cannot be put back, it is "it".
+fn not_put_back(
+    before: &TuningValues,
+    failed: ControlId,
+    again: &Failure,
+    settled: &[ControlId],
+) -> String {
+    let stuck = again.control();
+    let subject = if stuck == failed { "it" } else { stuck.label() };
+    let to = before.value(stuck).map(|value| show(stuck, value));
+    let to = to.unwrap_or_else(|| "what was there before".to_owned());
+    let also = left_behind(before, stuck, settled);
+    format!("; {subject} could not be put back to {to}: {again}{also}")
+}
 
 impl Tuning {
     /// What `previous`, the entry a GPU had, stood for is taken away on
@@ -100,11 +136,13 @@ impl Tuning {
         }
     }
 
-    /// The end of an apply that failed: what the journal says was there
-    /// before is put back, the entry is closed, the control that failed
-    /// falls to read-only for this run, and the incident is recorded. A
-    /// profile that was on trial here is untested again: nothing of it
-    /// stays applied. Returns the error for the client.
+    /// The end of an apply that failed. **Writes to hardware**: what the
+    /// journal says was there before is put back, for every control the
+    /// entry names, so that nothing stays applied (a control that already
+    /// holds its value is not written). The entry is closed, the control
+    /// that failed falls to read-only for this run, and the incident is
+    /// recorded. A profile that was on trial here is untested again:
+    /// nothing of it stays applied. Returns the error for the client.
     pub(super) fn undo(
         &self,
         home: &Home<'_>,
@@ -113,8 +151,6 @@ impl Tuning {
         failure: Failure,
     ) -> TuningError {
         let outcome = put_back(target, &entry.before);
-        let before = named(&entry.before).into_iter().map(|(id, value)| show(id, value));
-        let before = before.collect::<Vec<_>>().join(", ");
         let refused = matches!(failure, Failure::Call { .. });
         let (ending, kind) = match &outcome {
             // The driver refused and nothing changed.
@@ -130,8 +166,8 @@ impl Tuning {
                 "; it was put back and nothing stays applied".to_owned(),
                 IncidentKind::ApplyFailed,
             ),
-            PutBack::Failed(again) => (
-                format!("; it could not be put back to {before}: {again}"),
+            PutBack::Failed { failure: again, settled } => (
+                not_put_back(&entry.before, failure.control(), again, settled),
                 IncidentKind::PutBackFailed,
             ),
         };

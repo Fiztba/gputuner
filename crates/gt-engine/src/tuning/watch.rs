@@ -10,6 +10,7 @@ use gt_core::{
     ControlReading, IncidentKind, Partial, ProfileEvent, TuningState, TuningValues,
 };
 
+use super::recover::describe;
 use super::store::{JournalEntry, Phase};
 use super::write::{current_of, named, show};
 use super::{unix_now, Home, Target, Tuning};
@@ -19,19 +20,45 @@ use super::{unix_now, Home, Target, Tuning};
 pub const DROPPED_ON_TRIAL: &str = "the values were dropped while this profile was on trial: the \
     driver was reset or another program changed them";
 
-/// What is wrong, when a value that was applied no longer reads as applied.
-/// A value that cannot be read is not judged: it may be back at the next
-/// look.
+/// What is wrong, when a value that was applied no longer reads as applied:
+/// every control that reads something else, with both numbers. A value that
+/// cannot be read is not judged: it may be back at the next look.
+///
+/// One changed value is enough for the whole apply to count as dropped. So
+/// when other values of the same apply are still in place, the sentence
+/// says that too, and that nothing watches them or puts them back from now
+/// on: they must not be taken for gone.
 fn gone(read: &Partial<Vec<ControlReading>>, applied: &TuningValues) -> Option<String> {
-    named(applied).into_iter().find_map(|(id, value)| match current_of(read, id) {
-        Ok(now) if now != value => Some(format!(
-            "{} reads {} where {} was applied: the driver was reset or another program changed it",
-            id.label(),
-            show(id, now),
-            show(id, value)
-        )),
-        _ => None,
-    })
+    let mut changed = Vec::new();
+    let mut in_place = TuningValues::default();
+    for (id, value) in named(applied) {
+        match current_of(read, id) {
+            Ok(now) if now != value => changed.push(format!(
+                "{} reads {} where {} was applied",
+                id.label(),
+                show(id, now),
+                show(id, value)
+            )),
+            Ok(_) => in_place = in_place.overlaid_with(&applied.only(id)),
+            Err(_) => {}
+        }
+    }
+    if changed.is_empty() {
+        return None;
+    }
+    let it = if changed.len() == 1 { "it" } else { "them" };
+    let mut detail =
+        format!("{}: the driver was reset or another program changed {it}", changed.join(", "));
+    if !in_place.is_empty() {
+        let (is, they, those) =
+            if named(&in_place).len() == 1 { ("is", "it", "it") } else { ("are", "they", "them") };
+        detail.push_str(&format!(
+            "; {}, applied with {it}, {is} still in place: {they} {is} no longer watched, and \
+             nothing puts {those} back",
+            describe(&in_place)
+        ));
+    }
+    Some(detail)
 }
 
 impl Tuning {

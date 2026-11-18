@@ -1,0 +1,132 @@
+//! The watch and the stop over an applied power limit and platform power
+//! budget, on the engine crate's fake controls, which live in memory. No
+//! hardware is touched.
+
+use std::fs;
+
+use gt_core::{GpuId, IncidentKind};
+use gt_engine::testing::FakeControls;
+use gt_engine::tuning::store::load_journal;
+
+use super::*;
+use crate::testing::{controls_engine, limit_mc, power_mw, temp_dir, test_trust, unique_gpu};
+
+const LIMIT: ControlId = ControlId::PowerLimit;
+const BUDGET: ControlId = ControlId::PlatformEnvelope;
+
+/// The log lines about `gpu` that contain `part`.
+fn lines(gpu: &str, part: &str) -> Vec<String> {
+    log::capture::containing(gpu).into_iter().filter(|line| line.contains(part)).collect()
+}
+
+/// Stops the engine in `slot` and removes its folder.
+fn tidy(slot: &EngineSlot, dir: &std::path::Path) {
+    if let Some(engine) = slot.take() {
+        assert!(engine.shutdown_within(Duration::from_secs(5)));
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn every_value_reads_in_its_unit_in_the_log() {
+    assert_eq!(
+        values_text(&power_mw(150_000, 250_000)),
+        "power_limit 150.0 W, platform_envelope 250.0 W"
+    );
+    let limit_only = TuningValues { power_limit_mw: Some(150_500), ..TuningValues::default() };
+    assert_eq!(values_text(&limit_only), "power_limit 150.5 W");
+    // All three, in the order they are written in.
+    let all = TuningValues { gpu_temp_limit_mc: Some(80_000), ..power_mw(100_000, 150_000) };
+    assert_eq!(
+        values_text(&all),
+        "gpu_temp_limit 80.0 C, power_limit 100.0 W, platform_envelope 150.0 W"
+    );
+    assert_eq!(values_text(&limit_mc(80_000)), "gpu_temp_limit 80.0 C", "as it always was");
+    assert_eq!(value_text(BUDGET, 305_000), "305.0 W");
+    assert_eq!(value_text(LIMIT, 1), "0.001 W", "a milliwatt is not shown as zero");
+}
+
+#[test]
+fn a_stop_puts_both_back_in_the_fixed_order_and_a_shutdown_writes_nothing() {
+    for shutdown in [false, true] {
+        let dir = temp_dir(if shutdown { "applied-power-shutdown" } else { "applied-power-stop" });
+        let (gpu, controls) = (unique_gpu("power-settle"), FakeControls::laptop());
+        let slot = EngineSlot::new();
+        let (engine, _) = slot.install(controls_engine(&dir, &gpu, &controls));
+        let id = GpuId::new(gpu.as_str());
+        engine.apply(&id, &power_mw(100_000, 200_000)).unwrap();
+        controls.forget_writes();
+
+        let stopping = if shutdown { Stopping::Shutdown } else { Stopping::Requested };
+        settle_at_stop(&slot, stopping);
+
+        let journal = load_journal(&dir, &test_trust()).unwrap();
+        let held = (controls.power_limit().current(), controls.budget().current());
+        if shutdown {
+            // Nothing was written: the values go with the driver, and the
+            // journal keeps the entry for the next start of the service.
+            assert!(controls.writes().is_empty());
+            assert_eq!(held, (Some(100_000), Some(200_000)));
+            assert!(engine.tuning_state(&id).is_applied());
+            assert!(journal.entry(&id).is_some(), "{journal:?}");
+            let left = lines(&gpu, "Windows is shutting down");
+            assert_eq!(left.len(), 1, "{left:?}");
+            assert!(
+                left[0].contains("(power_limit 100.0 W, platform_envelope 200.0 W) is left as it is"),
+                "{left:?}"
+            );
+        } else {
+            // Put back to what was there before, in the fixed order.
+            assert_eq!(controls.writes(), [(LIMIT, 175_000), (BUDGET, 305_000)]);
+            assert_eq!(held, (Some(175_000), Some(305_000)));
+            assert!(!engine.tuning_state(&id).is_applied());
+            assert!(journal.entries.is_empty(), "{journal:?}");
+            let put_back = lines(&gpu, "was put back");
+            assert_eq!(put_back.len(), 1, "{put_back:?}");
+            assert!(
+                put_back[0].ends_with(&format!(
+                    "stopping: what was applied to GPU {gpu} (power_limit 100.0 W, \
+                     platform_envelope 200.0 W) was put back: power_limit 175.0 W, \
+                     platform_envelope 305.0 W"
+                )),
+                "{put_back:?}"
+            );
+        }
+        drop(engine);
+        tidy(&slot, &dir);
+    }
+}
+
+#[test]
+fn a_look_logs_a_power_limit_the_platform_changed_once_and_writes_nothing() {
+    let dir = temp_dir("applied-power-look");
+    let (gpu, controls) = (unique_gpu("power-look"), FakeControls::laptop());
+    let engine = controls_engine(&dir, &gpu, &controls);
+    let id = GpuId::new(gpu.as_str());
+    engine.apply(&id, &power_mw(150_000, 250_000)).unwrap();
+    controls.forget_writes();
+    assert_eq!(look(&engine), 0);
+    assert!(lines(&gpu, "is gone").is_empty());
+
+    // Something else sets the power limit behind the engine's back.
+    controls.power_limit().set_current(170_000);
+    assert_eq!(look(&engine), 1);
+    for _ in 0..3 {
+        assert_eq!(look(&engine), 0);
+    }
+    let gone = lines(&gpu, "is gone");
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert!(gone[0].contains("the power limit reads 170.0 W where 150.0 W was applied"), "{gone:?}");
+    // What is still in place is said, so that it is not taken for gone.
+    assert!(
+        gone[0].contains("the platform power budget of 250.0 W, applied with it, is still in place"),
+        "{gone:?}"
+    );
+    assert!(gone[0].contains("nothing was written"), "{gone:?}");
+    assert!(controls.writes().is_empty());
+    let state = engine.tuning_state(&id);
+    assert!(!state.is_applied());
+    assert_eq!(state.last_incident.map(|incident| incident.kind), Some(IncidentKind::Dropped));
+    drop(engine);
+    fs::remove_dir_all(&dir).unwrap();
+}

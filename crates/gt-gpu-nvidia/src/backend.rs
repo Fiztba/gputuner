@@ -1,15 +1,19 @@
 //! [`GpuBackend`] for NVIDIA GPUs, built on the NVML and NVAPI wrappers.
 //!
 //! Every call made here is a get or query call, with one exception:
-//! [`GpuBackend::write_control`] sets the GPU temperature limit (see the
-//! `controls` submodule and [`crate::nvapi::tuning`]). Nothing else is written to
-//! the driver or the hardware, and nothing at all to the registry. The power
-//! side ([`power`], [`policies`]) only reads: the driver's power policies,
-//! and the platform power controller's packet through a client that is
-//! opened when the libraries are loaded and closed when they are dropped.
-//! The power-ceiling override ([`ceiling`]) is only read as well: the values
-//! in the GPU's driver key, and the map of a firmware image the caller
-//! hands in.
+//! [`GpuBackend::write_control`] sets the GPU temperature limit (see
+//! [`crate::nvapi::tuning`]), the power limit through the
+//! `total_board_power` policy's own limit (see [`crate::nvapi::power::write`]),
+//! and the platform power budget through the envelope of the platform power
+//! controller's packet (see [`crate::nvapi::platform`]); the `controls`
+//! submodule holds all three. Nothing else is written to the driver or the
+//! hardware, and nothing at all to the registry. The power side ([`power`],
+//! [`policies`]) only reads: the
+//! driver's power policies, and the platform power controller's packet
+//! through a client that is opened when the libraries are loaded and closed
+//! when they are dropped. The power-ceiling override ([`ceiling`]) is only
+//! read as well: the values in the GPU's driver key, and the map of a
+//! firmware image the caller hands in.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -34,6 +38,8 @@ use crate::nvml::{Device, Nvml, NvmlError};
 mod capabilities;
 pub mod ceiling;
 mod controls;
+mod errors;
+mod lever;
 mod limiter;
 pub mod policies;
 pub mod power;
@@ -49,46 +55,6 @@ const NVIDIA_VENDOR_ID: u16 = 0x10DE;
 pub const FANS_BY_LAPTOP: &str = "fans are controlled by the laptop";
 /// Prefix of the registry values that mark a power-ceiling override.
 pub const ROM_OVERRIDE_PREFIX: &str = "romOverride";
-
-impl From<NvmlError> for GpuError {
-    fn from(e: NvmlError) -> Self {
-        match e {
-            NvmlError::LibraryUnavailable => {
-                GpuError::LibraryUnavailable { library: "nvml.dll".into() }
-            }
-            NvmlError::FunctionUnavailable(f) => GpuError::not_supported(f),
-            NvmlError::NotSupported => GpuError::not_supported("NVML query"),
-            NvmlError::NoPermission => GpuError::AccessDenied { what: "NVML query".into() },
-            NvmlError::DeviceNotFound | NvmlError::GpuLost => GpuError::DeviceNotFound,
-            NvmlError::MalformedData => GpuError::other("NVML returned malformed data"),
-            NvmlError::Other(code) => GpuError::vendor_call("NVML", i64::from(code)),
-        }
-    }
-}
-
-impl From<NvapiError> for GpuError {
-    fn from(e: NvapiError) -> Self {
-        match e {
-            NvapiError::LibraryUnavailable => {
-                GpuError::LibraryUnavailable { library: "nvapi64.dll".into() }
-            }
-            NvapiError::FunctionUnavailable(f) => GpuError::not_supported(f),
-            NvapiError::NotSupported => GpuError::not_supported("NVAPI query"),
-            NvapiError::NoPermission => GpuError::AccessDenied { what: "NVAPI query".into() },
-            NvapiError::DeviceNotFound => GpuError::DeviceNotFound,
-            NvapiError::MalformedData => GpuError::other("NVAPI returned malformed data"),
-            // An answer, not a failure: this driver has the buffer in another
-            // version, and will say so again every time it is asked.
-            NvapiError::VersionRefused(buffer) => GpuError::not_supported(format!(
-                "{buffer} (this driver refused the buffer version this build knows)"
-            )),
-            e @ NvapiError::UnencodableTemperature(_) => {
-                GpuError::InvalidArgument { what: e.to_string() }
-            }
-            NvapiError::Other(status) => GpuError::vendor_call("NVAPI", i64::from(status)),
-        }
-    }
-}
 
 /// The two vendor libraries, each loaded once and shared by every backend,
 /// and the platform controller's client that was opened through NVAPI.
@@ -120,7 +86,7 @@ fn library_health(nvml: Option<&NvmlError>, nvapi: Option<&NvapiError>) -> Backe
 }
 
 // SAFETY: `Libs` holds a module handle (NVML), resolved function pointers
-// (NVAPI's query entry point, and the two the platform controller's client
+// (NVAPI's query entry point, and those the platform controller's client
 // keeps), and through that client one use of the library's
 // platform-controller mode, which the client's `Drop` gives back. The handle
 // and the pointers are process-wide and not tied to the loading thread, and
@@ -128,11 +94,14 @@ fn library_health(nvml: Option<&NvmlError>, nvapi: Option<&NvapiError>) -> Backe
 // library's and not the opening thread's: on the development laptop (driver
 // 621.14) a client opened on one thread was read on a second and closed on
 // a third. That is how it is used: opened on the thread that loads the
-// libraries, read on whichever thread samples, closed on whichever thread
-// drops the last backend. `Libs` is only reachable through a `Mutex`, so
-// calls are additionally serialised, and the platform controller's calls
-// are serialised across every `Libs` of the process as well (see
-// `nvapi::platform`).
+// libraries, read on whichever thread samples, written on whichever thread
+// applies, closed on whichever thread drops the last backend. The set call
+// has not been seen from another thread than the opening one (no write had
+// been made when this was written); it is given the same one pointer to a
+// packet as the read, and nothing that belongs to a thread. `Libs` is only
+// reachable through a `Mutex`, so calls are additionally serialised, and
+// the platform controller's calls are serialised across every `Libs` of the
+// process as well (see `nvapi::platform`).
 unsafe impl Send for Libs {}
 
 /// Runs `f` on a handle, or reports why the handle could not be obtained.
@@ -166,8 +135,10 @@ fn keep<T>(errors: &mut Vec<ItemError>, item: CapabilityId, r: Result<T, GpuErro
     }
 }
 
-/// Backend for one NVIDIA GPU. It reads, and has one write: the GPU
-/// temperature limit, through [`GpuBackend::write_control`].
+/// Backend for one NVIDIA GPU. It reads, and writes through
+/// [`GpuBackend::write_control`] alone: the GPU temperature limit, the
+/// power limit in the `total_board_power` policy, and the platform power
+/// budget in the platform controller's packet.
 pub struct NvidiaBackend {
     libs: Arc<Mutex<Libs>>,
     id: GpuId,
@@ -183,8 +154,8 @@ impl NvidiaBackend {
     /// reports the library as unavailable.
     ///
     /// On a machine with exactly one NVIDIA GPU this also opens the platform
-    /// power controller's client, which only reads; it is closed when the
-    /// last backend is dropped.
+    /// power controller's client. Opening it sets nothing; it is closed when
+    /// the last backend is dropped.
     pub fn open_all() -> Vec<Self> {
         let nvml = Nvml::load();
         let nvapi = Nvapi::load();
@@ -477,9 +448,10 @@ impl GpuBackend for NvidiaBackend {
         library_health(libs.nvml.as_ref().err(), libs.nvapi.as_ref().err())
     }
 
-    /// One reading, for the GPU temperature limit: its range and default
-    /// from the thermal policy info, its current value from the thermal
-    /// policy limit. Read-only.
+    /// One reading for each control this GPU has, in the order they are
+    /// written in: the GPU temperature limit, the power limit, and the
+    /// platform power budget on a machine whose platform controller answers
+    /// (see the `controls` submodule). Read-only.
     fn read_controls(&self, gpu: &GpuId) -> Partial<Vec<ControlReading>> {
         match self.check(gpu) {
             Ok(()) => self.read_control_readings(),
@@ -487,9 +459,12 @@ impl GpuBackend for NvidiaBackend {
         }
     }
 
-    /// Sets the GPU temperature limit when `values` names it. **Writes to
-    /// the driver.** Only the engine's apply calls this, after it has
-    /// validated the value and written its journal.
+    /// Sets what `values` names: the GPU temperature limit, the power limit
+    /// through the `total_board_power` policy, and the platform power budget
+    /// through the platform controller's envelope.
+    /// **Writes to the driver and to the platform controller.** Only the
+    /// engine's apply calls this, after it has validated the values and
+    /// written its journal.
     fn write_control(&self, gpu: &GpuId, values: &TuningValues) -> Result<(), GpuError> {
         self.check(gpu)?;
         self.write_controls(values)

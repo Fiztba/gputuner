@@ -353,7 +353,7 @@ public sealed class ProfileClientTests
         // Everything the older service does know still works on the same connection.
         var controls = client.GetControlsAsync(Gpu);
         await AnswerAsync(server, "get_controls.request.json", Example("get_controls.response.json"));
-        Assert.Equal(2, (await controls.WaitAsync(Patience)).Controls.Count);
+        Assert.Equal(3, (await controls.WaitAsync(Patience)).Controls.Count);
     }
 
     [Fact]

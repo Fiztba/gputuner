@@ -3,22 +3,25 @@
 //! together by the rules of `docs/ARCHITECTURE.md`, "Power policies" and
 //! "The platform power budget". Everything here only reads.
 //!
-//! The power limit in force is the first of four sources that answers, in
-//! the order [`PowerLimitCandidates::in_force`] fixes: NVML's power
-//! management limit, the platform controller's GPU target, the
-//! `total_board_power` policy's own limit, and the limit NVML reports as
-//! enforced. A telemetry sample goes by the same order without the policy,
-//! because the policy table takes megabytes to read ([`sample_limit`]).
+//! The power limit in force is the lowest of four sources that answer, as
+//! [`PowerLimitCandidates::in_force`] decides: NVML's power management
+//! limit, the platform controller's GPU target, the `total_board_power`
+//! policy's own limit, and the limit NVML reports as enforced. The GPU obeys
+//! the lowest of its limiters. A telemetry sample goes by the same rule
+//! without the policy, because the policy table takes megabytes to read
+//! ([`sample_limit`]); the enforced limit, which a sample does read, is
+//! what shows a policy limit below the controller's target there.
 
 use gt_core::backend::{ItemError, Partial};
 use gt_core::capability::{CapabilityId, CapabilityState};
 use gt_core::error::GpuError;
 use gt_core::limits::PowerLimits;
 use gt_core::power_policy::{
-    PlatformPowerReading, PowerLimitCandidates, PowerPolicyEntry, PowerPolicyRole, PowerReading,
+    PlatformPowerReading, PowerLimitCandidates, PowerPolicyEntry, PowerReading,
 };
 use gt_core::telemetry::{PlatformPowerBudget, TelemetrySample};
 
+use super::lever::board_policy;
 use super::policies::{policy_entries, MONITOR_INFO_ITEM, POLICY_INFO_ITEM, POLICY_LIMITS_ITEM};
 use super::{via, Libs, NvidiaBackend};
 use crate::nvapi::platform::{PlatformClient, PlatformPacket};
@@ -148,7 +151,7 @@ fn platform_budget(packet: PlatformPacket) -> PlatformPowerBudget {
 
 /// True for a read the hardware or driver answered with "this does not
 /// exist here". That is an answer, not a failure.
-fn is_not_supported(error: &GpuError) -> bool {
+pub(super) fn is_not_supported(error: &GpuError) -> bool {
     matches!(error, GpuError::NotSupported { .. })
 }
 
@@ -169,8 +172,7 @@ pub struct PowerInputs {
 impl PowerInputs {
     /// The policy that holds the role `total_board_power`, if one does.
     fn board_policy(&self) -> Option<&PowerPolicyEntry> {
-        let board = PowerPolicyRole::TotalBoardPower;
-        self.policies.value.iter().find(|policy| policy.role == board)
+        board_policy(&self.policies.value)
     }
 
     /// What each source gave for the power limit in force.
@@ -277,37 +279,39 @@ pub fn power_limits(
     Partial::with_errors(limits, tried.into_iter().map(|e| ItemError::new(item, e)).collect())
 }
 
-/// The power limit in force for a telemetry sample, by the same order as
-/// everywhere else, from the sources a sample can afford: the management
-/// limit, the platform controller's GPU target, and the enforced limit.
-/// `enforced` is only asked when the first two gave nothing. The policy
-/// table is never read for a sample.
+/// The power limit in force for a telemetry sample, by the same rule as
+/// everywhere else: the lowest of the sources a sample can afford, which
+/// are the management limit, the platform controller's GPU target, and the
+/// enforced limit. All three are always asked. The policy table is never
+/// read for a sample; the enforced limit counts every limiter, the policy's
+/// own limit among them.
 ///
-/// When no source answers, the errors of the sources that were asked come
-/// back instead.
+/// A source that failed does not fail the sample while another answers.
+/// When none answers, the errors of the two NVML reads come back instead,
+/// each once. (Why the packet could not be read is said for the platform
+/// power budget.)
 pub fn sample_limit(
     management: Result<u32, GpuError>,
     platform_target_mw: Option<u32>,
-    enforced: impl FnOnce() -> Result<u32, GpuError>,
+    enforced: Result<u32, GpuError>,
 ) -> Result<u32, Vec<GpuError>> {
-    let enforced = (management.is_err() && platform_target_mw.is_none()).then(enforced);
     let candidates = PowerLimitCandidates {
         management_mw: management.as_ref().ok().copied(),
         platform_target_mw,
         policy_mw: None,
-        enforced_mw: enforced.as_ref().and_then(|answer| answer.as_ref().ok()).copied(),
+        enforced_mw: enforced.as_ref().ok().copied(),
     };
     if let Some((limit_mw, _)) = candidates.in_force() {
         return Ok(limit_mw);
     }
     let mut tried: Vec<GpuError> = management.err().into_iter().collect();
-    tried.extend(enforced.and_then(Result::err).filter(|error| !tried.contains(error)));
+    tried.extend(enforced.err().filter(|error| !tried.contains(error)));
     Err(tried)
 }
 
 /// Fills in what a telemetry sample carries about power limits: the limit
 /// in force ([`sample_limit`]) and the platform power budget. Cheap reads
-/// only: two NVML values at most and the platform controller's packet.
+/// only: two NVML values and the platform controller's packet.
 pub(super) fn sample_power(
     libs: &Libs,
     dev: &Result<Device<'_>, GpuError>,
@@ -317,7 +321,8 @@ pub(super) fn sample_power(
     let platform = read_platform(libs);
     let target_mw = platform.as_ref().ok().and_then(|packet| packet.target_mw);
     let management = via(dev, |d| d.power_limit_mw());
-    match sample_limit(management, target_mw, || via(dev, |d| d.enforced_power_limit_mw())) {
+    let enforced = via(dev, |d| d.enforced_power_limit_mw());
+    match sample_limit(management, target_mw, enforced) {
         Ok(limit_mw) => sample.power_limit_mw = Some(limit_mw),
         Err(tried) => {
             let item = CapabilityId::PowerLimit.as_str();

@@ -8,11 +8,14 @@
 
 use std::sync::mpsc::Receiver;
 
-use gt_core::{Applied, ControlInfo, GpuId, Reverted, TuningState, TuningValues};
+use gt_core::{
+    Applied, ControlInfo, GpuBackend, GpuId, PowerMap, Reverted, TuningState, TuningValues,
+};
 
 use super::{Engine, EngineGpu};
+use crate::ceiling::Held;
 use crate::events::EngineEvent;
-use crate::tuning::{Home, Request, Target, TuningError};
+use crate::tuning::{no_map, Home, Request, Target, TuningError};
 
 impl Engine {
     pub(super) fn tuning_home(&self) -> Home<'_> {
@@ -29,9 +32,23 @@ impl Engine {
         found.ok_or_else(|| TuningError::UnknownGpu(gpu.clone()))
     }
 
+    /// Builds, now, the map of the firmware image the engine holds for the
+    /// model of `found`: the image is read through the trust gate and
+    /// checked against its record, and the GPU's backend compares it with a
+    /// fresh read of the driver. `None` when no image is held, the stored
+    /// one is not used, or the backend builds no map from it. Read-only.
+    fn factory_map(&self, found: &EngineGpu) -> Option<PowerMap> {
+        let backend: &dyn GpuBackend = found.backend.as_ref();
+        match self.images.held(self.store.as_ref(), found.identity.pci.as_ref()) {
+            Held::Image { bytes, .. } => backend.build_power_map(&found.identity.id, &bytes).ok(),
+            Held::None | Held::NotUsed(_) => None,
+        }
+    }
+
     /// `found` with its identity as last re-read (a driver update while
-    /// running changes the branch) and its baseline. Re-reading asks the
-    /// backend.
+    /// running changes the branch), its baseline, and the way to the map of
+    /// its firmware image. Re-reading asks the backend; the map is built
+    /// only when the operation asks for it.
     pub(super) fn tuning_target<'a>(&'a self, found: &'a EngineGpu) -> Target<'a> {
         let gpu = &found.identity.id;
         let identity = self.identity(gpu).unwrap_or_else(|| found.identity.clone());
@@ -41,10 +58,13 @@ impl Engine {
             driver_branch: identity.driver.branch,
             backend: found.backend.as_ref(),
             baseline: self.baseline(gpu),
+            map: Box::new(move || self.factory_map(found)),
         }
     }
 
-    /// Every GPU as it was found at start, without asking a backend.
+    /// Every GPU as it was found at start, without asking a backend. For
+    /// the operations that only read back, or put back, what a journal
+    /// entry names: they need no range, and so no baseline and no map.
     pub(super) fn tuning_targets(&self) -> Vec<Target<'_>> {
         fn target(gpu: &EngineGpu) -> Target<'_> {
             Target {
@@ -53,6 +73,7 @@ impl Engine {
                 driver_branch: gpu.identity.driver.branch.clone(),
                 backend: gpu.backend.as_ref(),
                 baseline: None,
+                map: no_map(),
             }
         }
         self.gpus.iter().map(target).collect()
@@ -62,15 +83,37 @@ impl Engine {
     /// hardware: for each its state, the range that may be applied, the
     /// step, the current value and the value this app applied. Read-only.
     ///
-    /// The only control so far is the GPU temperature limit. Its range goes
-    /// from the minimum the hardware reports up to the machine's own factory
-    /// value (never the reported maximum: hard rule 6), in whole degrees.
-    /// Its state is `unavailable` when it cannot be read (with the reason);
-    /// `read_only` when it cannot be changed here (the reason is its note):
-    /// no range, no write path, a write that failed or did not read back in
-    /// this run, or an engine with no data folder to keep its journal in;
-    /// `unverified` until a write has read back correctly on this GPU model
-    /// and driver branch; then `available`.
+    /// Every control has the same states: `unavailable` when it cannot be
+    /// read (with the reason); `read_only` when it cannot be changed here
+    /// (the reason is its note): no range, no write path, a write that
+    /// failed or did not read back in this run, or an engine with no data
+    /// folder to keep its journal in; `unverified` until a write has read
+    /// back correctly on this GPU model and driver branch; then
+    /// `available`. The controls, in the order they are written in:
+    ///
+    /// - The GPU temperature limit, always listed. Its range goes from the
+    ///   minimum the hardware reports up to the machine's own factory value
+    ///   (never the reported maximum: hard rule 6), in whole degrees.
+    /// - The power limit, in whole watts, from the minimum the hardware
+    ///   reports up to the factory maximum. That is the first of these that
+    ///   is known: the factory maximum in the map of the firmware image the
+    ///   engine holds for the GPU (built now, and only when the backend can
+    ///   write the control); the maximum the hardware reports, when the
+    ///   baseline is trusted, and not above the maximum that baseline
+    ///   recorded; the value that was there before this app's first change.
+    /// - The platform power budget, in whole watts, from the minimum the
+    ///   backend reports for it (the platform controller's GPU target, the
+    ///   lowest envelope the controller keeps) up to the value that was
+    ///   there before this app's first change. Without a reported minimum
+    ///   it is `read_only`.
+    ///
+    /// The two power controls do not depend on each other: neither range
+    /// takes anything from the other.
+    ///
+    /// The last two are listed when the GPU's backend reports them: a
+    /// reading, or the reason there is none. A machine without a platform
+    /// power controller shows the budget as `unavailable` with the
+    /// backend's own sentence.
     pub fn controls(&self, gpu: &GpuId) -> Result<Vec<ControlInfo>, TuningError> {
         let target = self.tuning_target(self.tuning_gpu(gpu)?);
         Ok(self.tuning.controls(&self.tuning_home(), &target))
@@ -80,18 +123,24 @@ impl Engine {
     /// that does, for the window, the command line and start-up alike:
     ///
     /// 1. The values are validated against ranges read now, the reduce-only
-    ///    rule and each control's state. Nothing is written if any fails.
+    ///    rule and each control's state, control by control: a request that
+    ///    names several controls is checked for each and for nothing else.
+    ///    Nothing is written if any check fails.
     /// 2. The present value of every control that will be touched is read.
     /// 3. A journal entry (what is about to be applied, what was there
     ///    before) is written to the data folder and flushed. Without a
     ///    folder that can take it the call fails with
     ///    [`TuningError::NotAvailable`] before anything is read from or
     ///    written to hardware.
-    /// 4. The backend writes, and the controls are read back. A call that
-    ///    fails, or a value that does not read back as written, is undone:
-    ///    what was there before is put back, the journal entry is closed,
-    ///    nothing stays applied, the control is read-only for the rest of
-    ///    this run, and the error says what happened.
+    /// 4. The backend writes control by control, and each is read back
+    ///    before the next is written: the temperature limit, the power
+    ///    limit, the platform power budget (the order of
+    ///    [`gt_core::ControlId::ALL`], which a put-back keeps as well). A
+    ///    call that fails, or a value
+    ///    that does not read back exactly as written, is undone: what was
+    ///    there before is put back for every control, the journal entry is
+    ///    closed, nothing stays applied, the control is read-only for the
+    ///    rest of this run, and the error says what happened.
     /// 5. On success the entry is marked applied, a control that was
     ///    `unverified` is recorded as confirmed (and listed in
     ///    `first_confirmed`), and a tuning event is published.
