@@ -13,16 +13,21 @@
 //! - `profiles`: the four profile methods, and the log line of every profile
 //!   stored, deleted and kept.
 //! - `power`: `get_power_policies`, which reads the power policies afresh.
+//! - `ceiling`: `get_override`, and `put_firmware_image`, which takes a
+//!   firmware image in pieces (put together in `image`) and hands it to the
+//!   engine.
 //! - `history`: fitting history results into one frame, and turning what
 //!   the engine publishes into events.
 //!
 //! Two methods change hardware, `apply` and `revert`, and only through the
-//! engine in use, which validates, journals first and reads back. Four
+//! engine in use, which validates, journals first and reads back. Five
 //! change the service's own files and nothing else: `set_adapter_rating`
-//! (the settings), and `put_profile`, `delete_profile` and `keep` (the
-//! profiles). Every other method only reads. Before a connection's first
-//! request is answered the client's token is read (see [`crate::access`]);
-//! each method is then allowed or refused by the access level it needs.
+//! (the settings), `put_profile`, `delete_profile` and `keep` (the
+//! profiles), and `put_firmware_image` (the app's copy of a firmware image,
+//! for `override` clients only). Every other method only reads. Before a
+//! connection's first request is answered the client's token is read (see
+//! [`crate::access`]); each method is then allowed or refused by the access
+//! level it needs.
 //!
 //! While it runs the server always holds one listening instance of the
 //! pipe, so the name never becomes free for another process to take: the
@@ -41,8 +46,10 @@ use crate::slot::EngineSlot;
 use crate::stop::Stop;
 
 mod accept;
+mod ceiling;
 mod dispatch;
 mod history;
+mod image;
 mod pipe;
 mod power;
 mod profiles;

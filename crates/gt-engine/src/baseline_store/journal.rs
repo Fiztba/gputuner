@@ -1,4 +1,11 @@
-//! The old app's override journal, read as an unverified hint.
+//! The old app's override journal, which is a note on a baseline and
+//! nothing more.
+//!
+//! A journal says that the old app once changed power limits on this
+//! machine. That proves nothing about the machine as it is now: the values
+//! it wrote may be long gone, and when they are still in the key the GPU's
+//! backend finds them there itself. So the journal never makes a baseline
+//! untrusted (owner, 2026-11-14), and nothing in it is used.
 //!
 //! The old app kept `romoverride-journal.json` in its own folders under
 //! `\ProgramData`. Any user can create a folder there, so a folder of that
@@ -11,9 +18,9 @@
 //! [`LEGACY_JOURNAL_TIMEOUT`], so that nothing the name leads to can stall
 //! the engine's start.
 //!
-//! - A folder that fails the check is not opened: no hint, and the reason is
+//! - A folder that fails the check is not opened: no note, and the reason is
 //!   returned for the log.
-//! - A journal in a trusted folder that cannot be read still gives a hint,
+//! - A journal in a trusted folder that cannot be read is a note as well,
 //!   because it is there.
 //!
 //! The journal is never created, changed or locked for writing, and nothing
@@ -38,16 +45,24 @@ pub const LEGACY_JOURNAL_TIMEOUT: Duration = Duration::from_secs(2);
 /// What looking for the old app's journal came to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JournalFinding {
-    /// The hint to add to every baseline: a journal is present in a folder
-    /// that passes the trust check. `None` when there is none.
+    /// What becomes a note on every baseline built from now on: a journal
+    /// is present in a folder that passes the trust check. `None` when
+    /// there is none. A note never makes a baseline untrusted.
     pub hint: Option<ExternalModification>,
     /// One plain line per folder that was not opened, with the reason, for
-    /// the log. Such a folder proves nothing and marks no baseline.
+    /// the log. Such a folder proves nothing: it is neither a note on a
+    /// baseline nor a modification.
     pub notes: Vec<String>,
 }
 
-/// Describes the old app's journal as an unverified hint. Pure: `bytes` is
-/// what was read from `path`. Nothing in it is taken as a factory value.
+/// What the old app's journal says about this machine, and what it does
+/// not.
+const JOURNAL_SAYS: &str = "The previous app left an override journal on this machine, so it \
+    once changed power limits here. That proves nothing about the machine as it is now";
+
+/// Describes the old app's journal as a note for a baseline. Pure: `bytes`
+/// is what was read from `path`. Only the shape of the contents is named;
+/// nothing in them is used, least of all as a factory value.
 pub fn summarise_legacy_journal(path: &Path, bytes: &[u8]) -> ExternalModification {
     let shape = match serde_json::from_slice::<serde_json::Value>(bytes) {
         Ok(serde_json::Value::Object(map)) => {
@@ -63,23 +78,17 @@ pub fn summarise_legacy_journal(path: &Path, bytes: &[u8]) -> ExternalModificati
     };
     ExternalModification {
         kind: ModificationKind::OtherToolState,
-        description: "UNVERIFIED hint: the previous app left an override journal on this \
-                      machine, so it may have changed power limits before. Its contents are \
-                      not verified and are not used as factory values."
-            .into(),
+        description: format!("{JOURNAL_SAYS}, and the journal's contents are not used."),
         evidence: format!("{} ({} bytes, {shape})", path.display(), bytes.len()),
     }
 }
 
-/// The hint for a journal that is present in a trusted folder and could not
+/// The note for a journal that is present in a trusted folder and could not
 /// be read. Only its presence and the reason are reported. Pure.
 fn unreadable_journal(path: &Path, reason: &str) -> ExternalModification {
     ExternalModification {
         kind: ModificationKind::OtherToolState,
-        description: "UNVERIFIED hint: the previous app left an override journal on this \
-                      machine, so it may have changed power limits before. The journal is \
-                      present but could not be read."
-            .into(),
+        description: format!("{JOURNAL_SAYS}. The journal is present but could not be read."),
         evidence: format!("{} (present, not readable: {reason})", path.display()),
     }
 }
@@ -114,7 +123,7 @@ fn within<T: Send + 'static>(
 fn not_opened(dir: &Path, refused: &SecureDirError) -> String {
     format!(
         "{} was not opened as the previous app's folder: it {refused}. It proves nothing and \
-         marks no baseline",
+         is no note on any baseline",
         dir.display()
     )
 }
@@ -167,7 +176,7 @@ fn lookup(dirs: &[PathBuf], trust: &Trust, limit: Duration, read: ReadJournal) -
 /// is opened read-only through the file check and never created, changed
 /// or locked for writing. A journal that is present in a trusted folder but
 /// fails the file check, is too large, or is not read within
-/// [`LEGACY_JOURNAL_TIMEOUT`] gives a "present, not readable" hint.
+/// [`LEGACY_JOURNAL_TIMEOUT`] gives a "present, not readable" note.
 pub fn legacy_journal_hint(dirs: &[PathBuf], trust: &Trust) -> JournalFinding {
     lookup(dirs, trust, LEGACY_JOURNAL_TIMEOUT, read_journal)
 }
@@ -214,14 +223,18 @@ mod tests {
     #[test]
     fn a_journal_in_a_trusted_folder_is_summarised_and_left_unchanged() {
         let dir = trusted_dir("found");
-        // Nothing there yet, and a folder that does not exist: no hint, and
+        // Nothing there yet, and a folder that does not exist: no note, and
         // nothing worth a log line either.
         assert_eq!(legacy_journal_hint(&[temp_dir("absent"), dir.clone()], &trust()), JournalFinding::default());
         fs::write(dir.join(LEGACY_JOURNAL_FILE), b"[1,2,3]").unwrap();
         let finding = legacy_journal_hint(&[temp_dir("absent"), dir.clone()], &trust());
         let hint = finding.hint.expect("the journal is found");
         assert_eq!(hint.kind, ModificationKind::OtherToolState);
-        assert!(hint.description.starts_with("UNVERIFIED"));
+        // It says what it is, and what it does not prove.
+        let expected = "The previous app left an override journal on this machine, so it once \
+                        changed power limits here. That proves nothing about the machine as it \
+                        is now, and the journal's contents are not used.";
+        assert_eq!(hint.description, expected);
         assert!(hint.evidence.contains("7 bytes, JSON array with 3 entries"), "{}", hint.evidence);
         assert!(finding.notes.is_empty());
         assert_eq!(fs::read(dir.join(LEGACY_JOURNAL_FILE)).unwrap(), b"[1,2,3]");
@@ -229,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn a_journal_in_an_untrusted_folder_gives_no_hint_and_a_reason() {
+    fn a_journal_in_an_untrusted_folder_gives_no_note_and_a_reason() {
         // An ordinary folder, as any user could make under ProgramData on a
         // machine that never had the old app, judged by the machine rule.
         let dir = temp_dir("planted");
@@ -240,6 +253,7 @@ mod tests {
         let [note] = &finding.notes[..] else { panic!("one note expected: {finding:?}") };
         assert!(note.starts_with(&dir.display().to_string()), "{note}");
         assert!(note.contains("was not opened") && note.contains("proves nothing"), "{note}");
+        assert!(note.ends_with("is no note on any baseline"), "{note}");
         // Neither its size nor its contents leak into the log line.
         assert!(!note.contains("planted\":") && !note.contains("bytes"), "{note}");
         fs::remove_dir_all(&dir).unwrap();
@@ -270,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn a_journal_that_cannot_be_read_is_still_a_hint_without_its_contents() {
+    fn a_journal_that_cannot_be_read_is_still_a_note_without_its_contents() {
         let dir = trusted_dir("unreadable");
         let path = dir.join(LEGACY_JOURNAL_FILE);
         // Too large: judged from its length, never read.
@@ -280,7 +294,10 @@ mod tests {
         let started = std::time::Instant::now();
         let hint = legacy_journal_hint(std::slice::from_ref(&dir), &trust()).hint.expect("present");
         assert!(started.elapsed() < LEGACY_JOURNAL_TIMEOUT);
-        assert!(hint.description.contains("present but could not be read"), "{}", hint.description);
+        let expected = "The previous app left an override journal on this machine, so it once \
+                        changed power limits here. That proves nothing about the machine as it \
+                        is now. The journal is present but could not be read.";
+        assert_eq!(hint.description, expected);
         assert!(hint.evidence.contains("present, not readable"), "{}", hint.evidence);
         assert!(hint.evidence.contains("more than the 1048576 bytes accepted"), "{}", hint.evidence);
         // A file that fails the file check: it has a second name elsewhere.
@@ -298,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_that_does_not_finish_in_time_is_given_up_and_still_a_hint() {
+    fn a_read_that_does_not_finish_in_time_is_given_up_and_still_a_note() {
         fn stuck(_: &Path, _: &Trust) -> Result<Option<Vec<u8>>, SecureDirError> {
             thread::sleep(Duration::from_millis(1_500));
             Ok(Some(b"[1,2,3]".to_vec()))
@@ -308,7 +325,7 @@ mod tests {
         let finding =
             lookup(std::slice::from_ref(&dir), &trust(), Duration::from_millis(50), stuck);
         assert!(started.elapsed() < Duration::from_millis(1_000), "the wait was not bounded");
-        let hint = finding.hint.expect("fail closed: the journal counts as present");
+        let hint = finding.hint.expect("the journal counts as present");
         assert!(hint.evidence.contains("did not finish within 50 ms"), "{}", hint.evidence);
         assert!(!hint.evidence.contains("entries"), "{}", hint.evidence);
         fs::remove_dir_all(&dir).unwrap();

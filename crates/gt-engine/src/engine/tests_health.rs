@@ -106,32 +106,60 @@ fn the_lines_name_identity_errors_and_every_gpu_gets_a_baseline_line() {
 }
 
 #[test]
-fn the_journal_marks_new_baselines_and_a_folder_that_was_not_opened_marks_none() {
+fn the_journal_is_a_note_on_new_baselines_and_a_folder_that_was_not_opened_is_none() {
     let hint = baseline_store::summarise_legacy_journal(Path::new("old.json"), b"[1,2]");
     let journal = JournalFinding { hint: Some(hint.clone()), notes: Vec::new() };
     let engine = start(vec![gpu("g0", Fake::default())], BaselineStore::Memory, journal);
     assert_eq!(engine.legacy_journal().hint, Some(hint.clone()));
+    // The baseline the engine hands out shows the note, and is trusted: the
+    // journal says what the old app once did, not how the machine is now.
     let baseline = engine.baseline(&GpuId::new("g0")).unwrap();
-    assert!(!baseline.is_trusted());
-    assert_eq!(baseline.modifications, [hint]);
-    assert!(baseline_line(&engine).ends_with("not trusted (1 finding)"));
+    assert!(baseline.is_trusted());
+    assert!(baseline.modifications.is_empty());
+    assert_eq!(baseline.notes, [hint.clone()]);
+    assert_eq!(engine.report("t").gpus[0].baseline_trusted, Some(true));
+    assert!(baseline_line(&engine).ends_with("; trusted"), "{}", baseline_line(&engine));
     let lines = engine.discovery_lines();
+    // The note is named, with its evidence, after the baseline's own line.
+    let at = lines.iter().position(|line| line.starts_with("baseline for g0: ")).unwrap();
+    let named = format!("baseline for g0: note: {} ({})", hint.description, hint.evidence);
+    assert_eq!(lines[at + 1], named);
+    assert!(lines[at + 1].contains("proves nothing about the machine as it is now"));
     let expected = "the previous app's journal: old.json (5 bytes, JSON array with 2 entries); \
-                    baselines built from now on are marked as modified";
+                    it is a note on the baselines taken from now on and makes none of them \
+                    untrusted";
     assert_eq!(lines.last().unwrap(), expected);
     // Every line is one line, with no run of spaces a broken string leaves.
     assert!(lines.iter().all(|line| !line.contains('\n') && !line.contains("  ")), "{lines:?}");
 
+    // Override values that are in the key still make the baseline
+    // untrusted, and the journal is a note beside them.
+    let found = ExternalModification {
+        kind: gt_core::ModificationKind::RomOverridePresent,
+        description: "Override values are in this GPU's driver key.".into(),
+        evidence: "2 value(s): romOverride00, romOverride01".into(),
+    };
+    let modified = Fake { modifications: vec![found.clone()], ..Fake::default() };
+    let journal = JournalFinding { hint: Some(hint.clone()), notes: Vec::new() };
+    let engine = start(vec![gpu("g0", modified)], BaselineStore::Memory, journal);
+    let baseline = engine.baseline(&GpuId::new("g0")).unwrap();
+    assert!(!baseline.is_trusted());
+    assert_eq!(baseline.modifications, [found]);
+    assert_eq!(baseline.notes, [hint]);
+    assert!(baseline_line(&engine).ends_with("not trusted (1 finding)"));
+
     // A folder of the old app's name that failed the check was never
     // opened: it is logged and proves nothing.
     let note = "C:\\ProgramData\\NvVoltApp was not opened as the previous app's folder: it is \
-                owned by S-1-5-21-1. It proves nothing and marks no baseline";
+                owned by S-1-5-21-1. It proves nothing and is no note on any baseline";
     let journal = JournalFinding { hint: None, notes: vec![note.to_string()] };
     let engine = start(vec![gpu("g0", Fake::default())], BaselineStore::Memory, journal);
-    assert!(engine.baseline(&GpuId::new("g0")).unwrap().is_trusted());
+    let baseline = engine.baseline(&GpuId::new("g0")).unwrap();
+    assert!(baseline.is_trusted() && baseline.notes.is_empty());
     let lines = engine.discovery_lines();
     assert_eq!(lines.last().unwrap(), &format!("the previous app's journal: {note}"));
     assert!(!lines.iter().any(|line| line.contains("none found")));
+    assert!(!lines.iter().any(|line| line.contains(": note: ")));
 }
 
 #[test]

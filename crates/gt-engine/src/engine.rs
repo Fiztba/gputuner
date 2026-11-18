@@ -4,11 +4,15 @@
 //! Everything here reads, except tuning: `apply`, `apply_profile`, `revert`,
 //! recovery at start and start-up apply write to hardware, journal first
 //! (see [`crate::tuning`]). The only files it writes are the app's own
-//! baseline, settings, journal, confirmed-writes, profiles and start-apply
-//! files in the data folder, through the trust gate in `gt-platform`.
+//! baseline, settings, journal, confirmed-writes, profiles, start-apply and
+//! firmware image files in the data folder, through the trust gate in
+//! `gt-platform`.
 //!
 //! - `start` builds an engine: for the service, for the command line's
 //!   direct mode, and from parts for tests.
+//! - `baselines` keeps identities and baselines current, and takes an
+//!   untrusted baseline again once the machine is shown to be back at
+//!   factory.
 //! - `health` says whether discovery should be repeated and gives the lines
 //!   for the service log.
 //! - `report` builds the compatibility report.
@@ -16,6 +20,8 @@
 //! - `tuning` holds the controls, apply, revert and the watch on what is
 //!   applied.
 //! - `profiles` holds the stored profiles, keeping one, and start-up apply.
+//! - `ceiling` holds the power-ceiling override's state and takes a
+//!   firmware image.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -24,18 +30,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gt_core::identity::{PowerSource, SystemInfo};
 use gt_core::{
-    BackendHealth, Baseline, BaselineKey, BatteryAssistStats, CapabilityId, CapabilityScope,
-    CapabilitySet, CapabilityState, ExternalModification, GpuBackend, GpuError, GpuId,
-    GpuIdentity, ItemError, MachineSettings, SettingsError, SystemSample, TelemetrySample,
+    BackendHealth, BatteryAssistStats, CapabilityId, CapabilityScope, CapabilitySet,
+    CapabilityState, ExternalModification, GpuBackend, GpuError, GpuId, GpuIdentity, ItemError,
+    MachineSettings, SettingsError, SystemSample, TelemetrySample,
 };
 
-use crate::baseline_store::{self, Book, Built, JournalFinding, Kept, StoreError};
+use crate::baseline_store::{self, Book, Built, JournalFinding, StoreError};
+use crate::ceiling::Images;
 use crate::discovery::{DiscoveredGpu, Guarded};
 use crate::events::Subscribers;
 use crate::sampler::{PassPanics, SampleEvent, Sampler, SamplerConfig, SystemSource};
 use crate::settings_store::{SettingsStoreError, Trust};
 use crate::tuning::Tuning;
 
+mod baselines;
+mod ceiling;
 mod health;
 mod power;
 mod profiles;
@@ -98,11 +107,12 @@ impl EngineGpu {
     }
 
     /// Builds this GPU's baseline for `identity` from what its backend
-    /// reports now. Read-only.
-    fn build(&self, identity: &GpuIdentity, hint: Option<&ExternalModification>) -> Built {
+    /// reports now, with the old app's journal as a note when there is
+    /// one. Read-only.
+    fn build(&self, identity: &GpuIdentity, note: Option<&ExternalModification>) -> Built {
         let backend: &dyn GpuBackend = self.backend.as_ref();
         let reason = self.fallback_reason.as_ref();
-        baseline_store::build_baseline(backend, identity, reason, hint, unix_now())
+        baseline_store::build_baseline(backend, identity, reason, note, unix_now())
     }
 }
 
@@ -130,6 +140,14 @@ pub struct Engine {
     writes: bool,
     /// Why nothing is stored, when there is no folder or it is not written.
     memory_reason: &'static str,
+    /// Whether this engine takes an untrusted baseline again once the
+    /// machine is shown to be back at factory. False for an engine that
+    /// only reads (direct mode) and for one built from parts: they hand out
+    /// the baselines they were given.
+    retakes: bool,
+    /// The firmware images held in memory, for an engine with no folder it
+    /// may write. Those in the data folder are read from there each time.
+    images: Images,
     /// What looking for the old app's journal came to, once, at start.
     journal: JournalFinding,
     /// Problems that affected discovery as a whole.
@@ -152,15 +170,17 @@ pub struct Engine {
     /// it. Shared with every other engine of this process that uses the same
     /// data folder.
     tuning: Arc<Tuning>,
-    /// Tells this run of Windows from the last one, for start-up apply.
+    /// Tells this run of Windows from the last one, for start-up apply and
+    /// for taking an untrusted baseline again.
     boot_session: BootSessionSource,
     sampler: Sampler,
 }
 
 /// How often driver and VBIOS versions are re-read at most.
 const IDENTITY_RECHECK: Duration = Duration::from_secs(2);
-/// How often a baseline that was held back is built again, and a store that
-/// failed is tried again, at most.
+/// How often a baseline that was held back is built again, a key whose
+/// baseline is untrusted is looked at again, and a store that failed is
+/// tried again, at most.
 const HELD_BACK_RETRY: Duration = Duration::from_secs(30);
 
 /// What can change while the engine runs.
@@ -171,9 +191,19 @@ struct Live {
     /// What could not be read in the newest baseline build of each GPU, in
     /// the order of `Engine::gpus`.
     build_errors: Vec<Vec<ItemError>>,
+    /// What the newest look at each GPU's untrusted baseline came to, as a
+    /// sentence for the log, in the order of `Engine::gpus`: taken again
+    /// and why, or seen clean and waiting. `None` when there is nothing to
+    /// say.
+    look_notes: Vec<Option<String>>,
     checked: Option<Instant>,
-    /// When held-back baselines were last built again.
+    /// When held-back baselines were last built again, and untrusted ones
+    /// looked at again.
     rebuilt: Option<Instant>,
+    /// Set when something changed that may let an untrusted baseline be
+    /// taken again (a firmware image was kept): the next refresh looks at
+    /// once instead of at its usual pace.
+    look_now: bool,
     /// Why the newest attempt to store a baseline after start failed.
     refresh_failures: Vec<String>,
 }
@@ -245,113 +275,6 @@ impl Engine {
 
     fn live(&self) -> MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Stores the complete baselines that are not in the baseline file yet.
-    /// Without a folder, or in an engine that only reads, they stay in
-    /// memory.
-    fn store_pending(&self, live: &mut Live) {
-        if !self.writes {
-            return;
-        }
-        let Some((dir, trust)) = &self.store else { return };
-        match start::store_unstored(&mut live.book, dir, trust) {
-            Ok(_) => live.refresh_failures.clear(),
-            Err(error) => live.refresh_failures = vec![error.to_string()],
-        }
-    }
-
-    /// Keeps identities and baselines current, at most once per
-    /// [`IDENTITY_RECHECK`].
-    ///
-    /// Driver and VBIOS versions are re-read. When a GPU's baseline key has
-    /// changed (a driver update while running), the cached identity is
-    /// updated and a baseline for the new key is built. A field the re-read
-    /// could not provide keeps its old value, so a transient failure
-    /// changes nothing.
-    ///
-    /// A baseline that was held back because something could not be read is
-    /// built again, at most once per [`HELD_BACK_RETRY`], and replaces the
-    /// one in memory. Whatever is complete and not yet stored is then
-    /// stored; a store that failed earlier is tried again at the same pace,
-    /// with the folder judged afresh each time. A stored baseline is never
-    /// built again or replaced.
-    fn refresh(&self, live: &mut Live) {
-        if live.checked.is_some_and(|t| t.elapsed() < IDENTITY_RECHECK) {
-            return;
-        }
-        live.checked = Some(Instant::now());
-        let retry = live.rebuilt.is_none_or(|t| t.elapsed() >= HELD_BACK_RETRY);
-        if retry {
-            live.rebuilt = Some(Instant::now());
-        }
-        let mut offered = false;
-        for (index, gpu) in self.gpus.iter().enumerate() {
-            let identity = &mut live.identities[index];
-            let old_key = BaselineKey::from_identity(identity);
-            if let Some(now) = gpu.backend.current_identity(&identity.id) {
-                if now.vbios_version.is_some() {
-                    identity.vbios_version = now.vbios_version;
-                }
-                if now.driver.version.is_some() {
-                    identity.driver = now.driver;
-                }
-            }
-            let key = BaselineKey::from_identity(identity);
-            let wanted = match live.book.kept(&key) {
-                None => key != old_key,
-                Some(Kept::HeldBack(_)) => retry,
-                Some(Kept::Stored | Kept::Memory) => false,
-            };
-            if wanted {
-                let built = gpu.build(identity, self.journal.hint.as_ref());
-                live.build_errors[index] = built.errors.clone();
-                live.book.offer(built);
-                offered = true;
-            }
-        }
-        if offered || retry {
-            self.store_pending(live);
-        }
-    }
-
-    /// Keeps identities and baselines current: re-reads driver and VBIOS
-    /// versions, builds a baseline for a new driver, builds a held-back
-    /// baseline again and stores what is complete. Reading an identity, a
-    /// baseline or the report does this by itself; whoever runs the engine
-    /// may call it from a timer as well, so that a baseline that was held
-    /// back at start is completed and stored even when no client ever asks.
-    /// Cheap to call often: it does nothing more than once in two seconds,
-    /// and builds again at most every thirty. Read-only toward hardware.
-    ///
-    /// It asks the backends, so it can take as long as a vendor call does.
-    /// Do not call it from the thread that watches the sampler.
-    pub fn refresh_baselines(&self) {
-        let mut live = self.live();
-        self.refresh(&mut live);
-    }
-
-    /// The identity of a GPU as last re-read.
-    pub fn identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {
-        let mut live = self.live();
-        self.refresh(&mut live);
-        live.identities.iter().find(|i| &i.id == gpu).cloned()
-    }
-
-    /// The baseline recorded for a GPU's hardware, VBIOS and current driver.
-    /// It may be one that is held in memory only; see
-    /// [`Engine::discovery_lines`] for where each baseline stands.
-    pub fn baseline(&self, gpu: &GpuId) -> Option<Baseline> {
-        let mut live = self.live();
-        self.refresh(&mut live);
-        let identity = live.identities.iter().find(|i| &i.id == gpu)?;
-        live.book.get(&BaselineKey::from_identity(identity)).cloned()
-    }
-
-    /// Why the newest attempt to store a baseline after start failed; empty
-    /// when it worked or none was made. Plain sentences for the log.
-    pub fn refresh_failures(&self) -> Vec<String> {
-        self.live().refresh_failures.clone()
     }
 
     /// The newest sample for a GPU.
@@ -450,6 +373,10 @@ impl Engine {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_ceiling;
+#[cfg(test)]
+mod tests_ceiling_store;
+#[cfg(test)]
 mod tests_health;
 #[cfg(test)]
 mod tests_profiles;
@@ -457,6 +384,10 @@ mod tests_profiles;
 mod tests_profiles_apply;
 #[cfg(test)]
 mod tests_profiles_recovery;
+#[cfg(test)]
+mod tests_retake;
+#[cfg(test)]
+mod tests_retake_rules;
 #[cfg(test)]
 mod tests_startup;
 #[cfg(test)]

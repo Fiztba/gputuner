@@ -6,7 +6,8 @@
 //! session is told to leave, so no session keeps talking to a retired one.
 //!
 //! The four tuning methods are answered in `tuning`, the profile methods in
-//! `profiles`, `get_power_policies` in `power`.
+//! `profiles`, `get_power_policies` in `power`, and `get_override` and
+//! `put_firmware_image` in `ceiling`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -14,6 +15,7 @@ use gt_ipc::methods as m;
 use gt_ipc::{ErrorCode, Method, MethodSpec};
 use serde_json::Value;
 
+use super::ceiling::get_override;
 use super::history::{fit_history, history_cap};
 use super::power::get_power_policies;
 use super::profiles::list_profiles;
@@ -128,6 +130,10 @@ impl Session {
             | Method::PutProfile
             | Method::DeleteProfile
             | Method::Keep => self.tuning_write(method, params),
+            // Reached only by a client found to hold `override`. Changes
+            // nothing but, with the last piece of an image, the app's own
+            // copy of the file.
+            Method::PutFirmwareImage => self.put_firmware_image(params),
             _ => {
                 let engine = self.ctx.slot.get().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -253,6 +259,9 @@ impl Session {
             Method::ListProfiles => list_profiles(engine, params),
             // A fresh read of the hardware, on this session's thread.
             Method::GetPowerPolicies => get_power_policies(engine, params),
+            // A fresh read of the hardware and the app's image, on this
+            // session's thread.
+            Method::GetOverride => get_override(engine, params),
             // Answered by `dispatch` before an engine is looked up.
             Method::Hello
             | Method::SetAdapterRating
@@ -260,7 +269,8 @@ impl Session {
             | Method::Revert
             | Method::PutProfile
             | Method::DeleteProfile
-            | Method::Keep => {
+            | Method::Keep
+            | Method::PutFirmwareImage => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

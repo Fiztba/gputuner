@@ -19,8 +19,11 @@
 //! attributes, because an administrator who has not elevated carries the
 //! group as deny-only. `override` needs more: the group enabled and not
 //! deny-only, and the token elevated. A restricted token that merely lists
-//! the group is not `override`. No method needs `override` yet, and until
-//! one is built [`decide`] grants it to nobody.
+//! the group is not `override`. SYSTEM holds `override` because its token
+//! carries the group enabled and counts as elevated: the decision looks at
+//! the group and the elevation alone, not at the account. The first method
+//! that needs `override` is `put_firmware_image`; a client without it is
+//! told that it takes an elevated administrator.
 //!
 //! A token the client only offered for identification (or anonymously) says
 //! who the client claims to act for but gives the server no right to act as
@@ -113,9 +116,6 @@ pub enum Refusal {
         /// What the client holds.
         held: Access,
     },
-    /// The method goes beyond the machine's factory limits, which this build
-    /// does for nobody.
-    OverrideNotServed,
 }
 
 /// The name of a level, as the contract and the refusals spell it.
@@ -137,7 +137,10 @@ fn open_to(level: Access) -> &'static str {
             "members of this computer's Administrators group (elevated or not), to SYSTEM and \
              to the account the service runs as, when they connect at the impersonation level"
         }
-        Access::Override => "an elevated administrator",
+        Access::Override => {
+            "an elevated administrator, such as a terminal opened with \"Run as administrator\", \
+             and to SYSTEM"
+        }
     }
 }
 
@@ -152,23 +155,13 @@ impl fmt::Display for Refusal {
                 level_name(*held),
                 open_to(*required)
             ),
-            Self::OverrideNotServed => f.write_str(
-                "not permitted: this build does not change anything beyond the machine's own \
-                 limits for any client",
-            ),
         }
     }
 }
 
-/// Decides whether a client may call a method that needs `required`.
-///
-/// Methods that need `override` are refused for everybody for now: nothing
-/// in this build goes beyond the machine's own limits, whoever asks, and no
-/// method asks for that level yet.
+/// Decides whether a client may call a method that needs `required`: it
+/// may when the level it holds ([`level_of`]) allows `required`.
 pub fn decide(caller: Option<Caller>, required: Access) -> Result<(), Refusal> {
-    if required == Access::Override {
-        return Err(Refusal::OverrideNotServed);
-    }
     let held = level_of(caller);
     if held.allows(required) {
         Ok(())

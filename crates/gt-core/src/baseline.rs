@@ -132,6 +132,11 @@ pub struct Baseline {
     pub values: BTreeMap<BaselineValueId, BaselineValue>,
     /// Findings showing the machine was not at factory state.
     pub modifications: Vec<ExternalModification>,
+    /// Findings that are worth showing and prove nothing about the machine's
+    /// present state (the old app's leftover journal, for example). A note
+    /// never makes a baseline untrusted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ExternalModification>,
     /// False whenever `modifications` is not empty.
     pub trusted: bool,
     /// When the baseline was recorded, in seconds since the Unix epoch.
@@ -147,7 +152,14 @@ impl Baseline {
         recorded_at_unix_s: u64,
     ) -> Self {
         let trusted = modifications.is_empty();
-        Self { key, values, modifications, trusted, recorded_at_unix_s }
+        Self { key, values, modifications, notes: Vec::new(), trusted, recorded_at_unix_s }
+    }
+
+    /// Adds a note. The baseline's trust is not touched.
+    pub fn add_note(&mut self, note: ExternalModification) {
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
+        }
     }
 
     /// Adds a finding and marks the baseline untrusted.
@@ -187,6 +199,9 @@ pub enum RecordOutcome {
     Unchanged,
     /// The key changed; the new baseline is current and the old one is kept.
     SupersededPrevious,
+    /// The key matches and the current baseline was untrusted, while this
+    /// one is trusted: it is current now and the untrusted one is kept.
+    RetakenClean,
 }
 
 /// All baselines recorded for one GPU, oldest first. The last is current.
@@ -213,6 +228,25 @@ impl BaselineStore {
         };
         self.baselines.push(baseline);
         outcome
+    }
+
+    /// Takes `baseline` in place of an untrusted current baseline of the
+    /// same key, and keeps the untrusted one behind it. Only the caller
+    /// knows whether the machine is shown to be back at factory (a clean
+    /// key is not enough; see "Baseline" in `docs/ARCHITECTURE.md`): this
+    /// only refuses what can never be right. Nothing changes, and the
+    /// answer is [`RecordOutcome::Unchanged`], unless there is a current
+    /// baseline with the same key that is untrusted and `baseline` itself
+    /// is trusted. A trusted baseline is never replaced.
+    pub fn retake_clean(&mut self, baseline: Baseline) -> RecordOutcome {
+        let replaces = self
+            .current()
+            .is_some_and(|current| current.key == baseline.key && !current.is_trusted());
+        if !replaces || !baseline.is_trusted() {
+            return RecordOutcome::Unchanged;
+        }
+        self.baselines.push(baseline);
+        RecordOutcome::RetakenClean
     }
 
     /// The baseline in force, if any.
@@ -328,6 +362,65 @@ mod tests {
         assert_eq!(store.current(), Some(&newer));
         assert_eq!(store.previous(), &[first][..]);
         assert_eq!(store.reset_value(&power), ResetValue::UntrustedBaseline);
+    }
+
+    fn note() -> ExternalModification {
+        ExternalModification {
+            kind: ModificationKind::OtherToolState,
+            description: "The previous app left a journal".into(),
+            evidence: "a file".into(),
+        }
+    }
+
+    #[test]
+    fn a_note_is_kept_once_and_never_touches_trust() {
+        let mut b = Baseline::new(key("560.94"), values(), vec![], 10);
+        b.add_note(note());
+        b.add_note(note());
+        assert_eq!(b.notes, [note()]);
+        assert!(b.trusted && b.is_trusted());
+        let power = id("power_limit_default_mw");
+        assert_eq!(b.reset_value(&power), ResetValue::Available { value: 115_000 });
+        // On the wire a baseline without notes has no `notes` field, so what
+        // was stored before notes existed still reads and re-emits the same.
+        let plain = Baseline::new(key("560.94"), values(), vec![], 10);
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("notes").is_none());
+        assert_eq!(serde_json::from_value::<Baseline>(json).unwrap(), plain);
+        let json = serde_json::to_value(&b).unwrap();
+        assert_eq!(json["notes"][0]["kind"], "other_tool_state");
+        assert_eq!(serde_json::from_value::<Baseline>(json).unwrap(), b);
+    }
+
+    #[test]
+    fn only_an_untrusted_baseline_of_the_same_key_is_retaken_and_only_by_a_trusted_one() {
+        let untrusted = Baseline::new(key("560.94"), values(), vec![modification()], 10);
+        let clean = Baseline::new(key("560.94"), values(), vec![], 20);
+        let mut store = BaselineStore::new();
+        // Nothing to retake yet.
+        assert_eq!(store.retake_clean(clean.clone()), RecordOutcome::Unchanged);
+        assert!(store.baselines.is_empty());
+
+        assert_eq!(store.record(untrusted.clone()), RecordOutcome::Created);
+        // A baseline that is itself untrusted retakes nothing.
+        let still = Baseline::new(key("560.94"), values(), vec![modification()], 15);
+        assert_eq!(store.retake_clean(still), RecordOutcome::Unchanged);
+        // Another key is not a retake: that is what `record` is for.
+        let other = Baseline::new(key("572.16"), values(), vec![], 15);
+        assert_eq!(store.retake_clean(other), RecordOutcome::Unchanged);
+        assert_eq!(store.baselines.len(), 1);
+
+        assert_eq!(store.retake_clean(clean.clone()), RecordOutcome::RetakenClean);
+        assert_eq!(store.current(), Some(&clean));
+        assert_eq!(store.previous(), &[untrusted][..]);
+
+        // A trusted baseline is never replaced, by either call.
+        let later = Baseline::new(key("560.94"), values(), vec![], 30);
+        assert_eq!(store.retake_clean(later.clone()), RecordOutcome::Unchanged);
+        assert_eq!(store.record(later), RecordOutcome::Unchanged);
+        assert_eq!(store.current(), Some(&clean));
+        let outcome = serde_json::to_string(&RecordOutcome::RetakenClean).unwrap();
+        assert_eq!(outcome, "\"retaken_clean\"");
     }
 
     #[test]

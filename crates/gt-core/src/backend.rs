@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::baseline::ExternalModification;
 use crate::capability::CapabilitySet;
+use crate::ceiling::{MapError, OverrideValue, PowerMap};
 use crate::control::{ControlReading, TuningValues};
 use crate::curve::VfCurve;
 use crate::error::GpuError;
@@ -173,6 +174,25 @@ pub trait GpuBackend: Send + Sync {
     /// Looks for signs that the machine is not at factory state.
     fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>>;
 
+    /// Reads the power-ceiling override values in the GPU's driver key,
+    /// exactly as stored, sorted by name. Read-only. The default is a
+    /// backend that has no such key to read.
+    fn read_override_values(&self, gpu: &GpuId) -> Result<Vec<OverrideValue>, GpuError> {
+        let _ = gpu;
+        Err(GpuError::not_supported("the power-ceiling override"))
+    }
+
+    /// Builds the map of a firmware image: where each power policy's
+    /// minimum, default and maximum are in it, and the factory values it
+    /// holds there. The image is compared with a fresh read of the driver's
+    /// power policies and of the values in the key; there is a map only when
+    /// they reconcile. Read-only: nothing is written anywhere. The default
+    /// is a backend that knows no firmware format.
+    fn build_power_map(&self, gpu: &GpuId, image: &[u8]) -> Result<PowerMap, MapError> {
+        let _ = (gpu, image);
+        Err(MapError::NotSupported("the power-ceiling override exists for NVIDIA GPUs only".into()))
+    }
+
     /// Re-reads the identity of `gpu` (driver and VBIOS version included) as
     /// it is now. `None` when the backend cannot re-read it; the engine then
     /// keeps the identity it read at start.
@@ -274,6 +294,17 @@ mod tests {
         let values = TuningValues { gpu_temp_limit_mc: Some(80_000) };
         assert_eq!(b.write_control(&id, &values), Err(GpuError::not_supported("writing controls")));
         assert!(b.write_control(&id, &TuningValues::default()).is_err());
+    }
+
+    #[test]
+    fn a_backend_has_no_override_key_and_builds_no_map_unless_it_says_so() {
+        let b: Box<dyn GpuBackend> = Box::new(Missing);
+        let id = GpuId::new("gpu0");
+        assert!(b.read_override_values(&id).is_err());
+        let refused = b.build_power_map(&id, &[0x55, 0xAA]).unwrap_err();
+        assert!(matches!(refused, MapError::NotSupported(_)), "{refused:?}");
+        // Not the image's fault: an image is not thrown away for it.
+        assert!(!refused.refuses_image());
     }
 
     #[test]

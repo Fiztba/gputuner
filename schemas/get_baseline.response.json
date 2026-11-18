@@ -36,6 +36,13 @@
           "evidence": "romOverride (REG_BINARY, 48 bytes)"
         }
       ],
+      "notes": [
+        {
+          "kind": "other_tool_state",
+          "description": "The previous app left an override journal on this machine, so it once changed power limits here. It proves nothing about the machine as it is now.",
+          "evidence": "romoverride-journal.json (1923 bytes, JSON array with 7 entries)"
+        }
+      ],
       "trusted": false,
       "recorded_at_unix_s": 1762790000
     }

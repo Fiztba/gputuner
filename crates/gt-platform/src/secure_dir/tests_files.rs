@@ -126,6 +126,33 @@ fn an_oversized_file_is_refused_before_it_is_read() {
 }
 
 #[test]
+fn a_binary_file_as_large_as_a_firmware_image_is_kept_byte_for_byte() {
+    let (_scratch, dir, trust, _) = data_dir("binary");
+    let max = gt_core::FIRMWARE_IMAGE_MAX_BYTES;
+    // Every byte value, none of it text, and exactly as long as the largest
+    // firmware image the app keeps.
+    let image: Vec<u8> = (0..max).map(|i| (i % 251) as u8).collect();
+    write_file(&dir, "firmware.rom", &trust, Kind::Data, &image).unwrap();
+    let back = read_file(&dir, "firmware.rom", &trust, max as u64).unwrap().unwrap();
+    assert_eq!(back.len(), max);
+    assert!(back == image, "the file reads back as it was written");
+    assert_eq!(check_file(&dir.join("firmware.rom"), &trust).unwrap(), max as u64);
+    // One byte under the cap is one byte too few for it.
+    let refused = read_file(&dir, "firmware.rom", &trust, max as u64 - 1).unwrap_err();
+    assert!(matches!(refused, SecureDirError::TooLarge { .. }), "{refused}");
+    // A file that grew behind the reader's back is refused, not cut short.
+    let mut grown = OpenOptions::new().append(true).open(dir.join("firmware.rom")).unwrap();
+    grown.write_all(&[0xAA]).unwrap();
+    drop(grown);
+    let refused = read_file(&dir, "firmware.rom", &trust, max as u64).unwrap_err();
+    assert!(matches!(refused, SecureDirError::TooLarge { size, .. } if size == max as u64 + 1));
+    // A shorter image replaces it whole: nothing of the longer one is left.
+    write_file(&dir, "firmware.rom", &trust, Kind::Data, &image[..4096]).unwrap();
+    assert!(read_file(&dir, "firmware.rom", &trust, max as u64).unwrap().unwrap() == image[..4096]);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+#[test]
 fn a_file_with_a_second_name_is_refused() {
     let (scratch, dir, trust, _) = data_dir("hardlink");
     write_file(&dir, "settings.json", &trust, Kind::Data, b"{}").unwrap();

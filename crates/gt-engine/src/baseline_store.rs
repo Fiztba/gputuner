@@ -9,11 +9,17 @@
 //! nothing is read or written there: the baselines stay in memory and the
 //! reason is kept for the log. There is no other place they may go.
 //!
-//! The old app's journal is looked up by [`journal`]; it is reported as an
-//! unverified hint, never as a source of factory values.
+//! The old app's journal is looked up by [`journal`]. It is a note on a
+//! baseline, never a modification and never a source of factory values.
+//!
+//! A key can have more than one baseline in the file, because an untrusted
+//! one can be taken again: `file` says what the file holds and which
+//! baseline of a key is the current one, `retake` holds the rule for taking
+//! one again, and `book` keeps what an engine holds.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use gt_core::baseline::{BaselineValue, BaselineValueId, ModificationKind, Provenance};
 use gt_core::{
@@ -26,9 +32,12 @@ use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
 use crate::trusted::{self, EnsureFailure, Failure};
 
 mod book;
+mod file;
 pub mod journal;
+pub(crate) mod retake;
 
 pub(crate) use book::{Book, Kept};
+pub use file::{current_at, SeenClean, StoredBaselines};
 pub use journal::{
     find_legacy_journal, legacy_journal_hint, summarise_legacy_journal, JournalFinding,
     LEGACY_JOURNAL_FILE, LEGACY_JOURNAL_MAX_BYTES, LEGACY_JOURNAL_TIMEOUT,
@@ -105,6 +114,11 @@ pub struct Built {
     /// it is built from could not be read, so it stays in memory and is
     /// built again later. `None` when it may be stored.
     pub held_back: Option<String>,
+    /// True when the backend itself reported a sign that the machine is not
+    /// at factory state (override values in the key, for example). False
+    /// when the baseline is untrusted only because the check did not run or
+    /// did not complete: that proves nothing either way.
+    pub modification_found: bool,
 }
 
 impl Built {
@@ -130,17 +144,25 @@ pub fn blocks_storing(error: &GpuError) -> bool {
 /// `fallback_reason` is why the GPU runs on the generic backend instead of
 /// its vendor backend, if it does: the check for changes made by other
 /// tools then did not run, so the baseline is untrusted and is not stored.
-/// `legacy_hint` is the old-journal finding, if any. When the modification
-/// check itself fails the baseline is marked untrusted (fail closed).
+/// When the modification check itself fails the baseline is marked
+/// untrusted (fail closed).
+///
+/// `journal_note` is what looking for the old app's journal came to, if a
+/// journal is there. It becomes a note on the baseline and nothing more:
+/// that the old app once changed power limits on this machine proves
+/// nothing about the machine as it is now, so it does not make the baseline
+/// untrusted. Override values that are in the key now do, and the backend
+/// finds those itself.
 pub fn build_baseline(
     backend: &dyn GpuBackend,
     identity: &GpuIdentity,
     fallback_reason: Option<&GpuError>,
-    legacy_hint: Option<&ExternalModification>,
+    journal_note: Option<&ExternalModification>,
     now_unix_s: u64,
 ) -> Built {
     let limits = backend.read_limits(&identity.id);
     let found = backend.detect_modifications(&identity.id);
+    let modification_found = !found.value.is_empty();
     let mut modifications = found.value;
     if !found.errors.is_empty() {
         let evidence: Vec<String> = found.errors.iter().map(ItemError::to_string).collect();
@@ -162,9 +184,12 @@ pub fn build_baseline(
             evidence: format!("vendor backend: {reason}"),
         });
     }
-    modifications.extend(legacy_hint.cloned());
     let key = BaselineKey::from_identity(identity);
-    let baseline = Baseline::new(key, values_from_limits(&limits.value), modifications, now_unix_s);
+    let mut baseline =
+        Baseline::new(key, values_from_limits(&limits.value), modifications, now_unix_s);
+    if let Some(note) = journal_note {
+        baseline.add_note(note.clone());
+    }
     let mut errors = limits.errors;
     errors.extend(found.errors);
     let held_back = match fallback_reason {
@@ -174,7 +199,7 @@ pub fn build_baseline(
             .find(|e| blocks_storing(&e.error))
             .map(|e| format!("{} could not be read ({})", e.item, e.error)),
     };
-    Built { baseline, errors, held_back }
+    Built { baseline, errors, held_back, modification_found }
 }
 
 /// Why baselines could not be loaded or stored. Whatever the reason, they
@@ -317,51 +342,64 @@ fn failed(dir: &Path, trust: &Trust, error: SecureDirError) -> StoreError {
     }
 }
 
-/// Loads the baselines stored in `dir`, for the service and for the command
-/// line's direct mode alike. Read-only: nothing is created, moved or
-/// changed. A missing folder or file is an empty list. The folder must pass
-/// the trust check and the file the file check, and the file is capped at
-/// [`MAX_BASELINE_BYTES`] before a byte is read; anything else is an error
-/// and nothing is taken from the folder.
-pub fn load_stored(dir: &Path, trust: &Trust) -> Result<Vec<Baseline>, StoreError> {
+/// One load, merge and write of the baseline file at a time in this process,
+/// so that two engines over one folder (the service builds a new one while
+/// the old one still serves) do not each write what the other just read.
+static SYNC: Mutex<()> = Mutex::new(());
+
+/// Loads what the baseline file in `dir` holds: its baselines and the keys
+/// that were seen clean. For the service and for the command line's direct
+/// mode alike. Read-only: nothing is created, moved or changed. A missing
+/// folder or file is an empty file. The folder must pass the trust check and
+/// the file the file check, and the file is capped at [`MAX_BASELINE_BYTES`]
+/// before a byte is read; anything else is an error and nothing is taken
+/// from the folder. A file written before a key could have more than one
+/// baseline reads as it always did.
+pub fn load_file(dir: &Path, trust: &Trust) -> Result<StoredBaselines, StoreError> {
     match secure_dir::read_file(dir, BASELINE_FILE, trust, MAX_BASELINE_BYTES) {
-        Ok(Some(bytes)) => serde_json::from_slice(&bytes).map_err(|source| StoreError::Corrupt {
+        Ok(Some(bytes)) => StoredBaselines::decode(&bytes).map_err(|source| StoreError::Corrupt {
             path: trusted::file_in(dir, BASELINE_FILE),
             source,
         }),
-        Ok(None) => Ok(Vec::new()),
+        Ok(None) => Ok(StoredBaselines::default()),
         Err(error) => Err(failed(dir, trust, error)),
     }
+}
+
+/// The baselines stored in `dir`, oldest first, the ones kept behind
+/// another of their key included ([`load_file`] without the sightings).
+pub fn load_stored(dir: &Path, trust: &Trust) -> Result<Vec<Baseline>, StoreError> {
+    load_file(dir, trust).map(|file| file.baselines)
 }
 
 /// The result of [`persist`].
 #[derive(Debug)]
 pub struct Persisted {
-    /// What the baseline file holds now: the baselines that were already
-    /// stored, then the ones this call added.
-    pub stored: Vec<Baseline>,
-    /// The file that was written; `None` when nothing new had to be stored.
+    /// What the baseline file holds now: what was already stored, then what
+    /// this call added.
+    pub stored: StoredBaselines,
+    /// The file that was written; `None` when nothing had to be stored.
     pub written_to: Option<PathBuf>,
 }
 
-/// Stores the candidates whose key is not in `dir`'s baseline file yet. A
-/// baseline that is already stored is never replaced, and a file that
-/// cannot be read (untrusted, corrupt, too large) is never rewritten: the
-/// call then fails and changes nothing. The folder is created protected
-/// when it is missing and something has to be stored, and must pass the
-/// trust check either way; the file is replaced through a new protected
-/// temporary file ([`secure_dir::write_file`]).
-pub fn persist(
+/// Loads the baseline file in `dir`, lets `merge` bring its contents up to
+/// date, and writes them back when `merge` says that it changed them. A
+/// file that cannot be read (untrusted, corrupt, too large) is never
+/// rewritten: the call then fails and changes nothing. The folder is
+/// created protected when it is missing and something has to be stored, and
+/// must pass the trust check either way; the file is replaced through a new
+/// protected temporary file ([`secure_dir::write_file`]).
+pub(crate) fn sync(
     dir: &Path,
     trust: &Trust,
-    candidates: Vec<Baseline>,
+    merge: impl FnOnce(&mut StoredBaselines) -> bool,
 ) -> Result<Persisted, StoreError> {
     if trusted::is_legacy_dir(dir) {
         return Err(StoreError::LegacyDirectory { path: dir.to_path_buf() });
     }
-    let mut stored = load_stored(dir, trust)?;
-    let added = merge_new(&stored, candidates);
-    if added.is_empty() {
+    let _one_at_a_time = SYNC.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut stored = load_file(dir, trust)?;
+    if !merge(&mut stored) {
         return Ok(Persisted { stored, written_to: None });
     }
     trusted::ensure_data_dir(dir, trust).map_err(|failure| match failure {
@@ -372,9 +410,8 @@ pub fn persist(
             StoreError::NotCreated { path: dir.to_path_buf(), source }
         }
     })?;
-    stored.extend(added);
     let path = trusted::file_in(dir, BASELINE_FILE);
-    let json = serde_json::to_vec_pretty(&stored).map_err(StoreError::Encode)?;
+    let json = stored.encode().map_err(StoreError::Encode)?;
     let size = json.len() as u64;
     if size > MAX_BASELINE_BYTES {
         // A file this size would be refused when it is read back.
@@ -384,6 +421,29 @@ pub fn persist(
     secure_dir::write_file(dir, BASELINE_FILE, trust, Kind::Data, &json)
         .map_err(|error| failed(dir, trust, error))?;
     Ok(Persisted { stored, written_to: Some(path) })
+}
+
+/// Stores the candidates whose key is not in `dir`'s baseline file yet. A
+/// baseline that is already stored is never replaced, and what the file
+/// holds besides (baselines kept behind another, sightings) is written back
+/// as it was. A file that cannot be read (untrusted, corrupt, too large) is
+/// never rewritten: the call then fails and changes nothing. The folder is
+/// created protected when it is missing and something has to be stored, and
+/// must pass the trust check either way; the file is replaced through a new
+/// protected temporary file ([`secure_dir::write_file`]). Taking an
+/// untrusted baseline again is not done here: only an engine knows whether
+/// the machine is shown to be back at factory.
+pub fn persist(
+    dir: &Path,
+    trust: &Trust,
+    candidates: Vec<Baseline>,
+) -> Result<Persisted, StoreError> {
+    sync(dir, trust, |stored| {
+        let added = merge_new(&stored.baselines, candidates);
+        let changed = !added.is_empty();
+        stored.baselines.extend(added);
+        changed
+    })
 }
 
 #[cfg(test)]

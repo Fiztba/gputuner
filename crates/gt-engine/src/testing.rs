@@ -3,7 +3,9 @@
 //! [`Fake`] is a GPU backend whose answers a test chooses. With a
 //! [`FakeLimit`] it has one control, a GPU temperature limit that lives in
 //! memory: it can be read, written, made to fail, made to read back a
-//! different value, and changed behind the engine's back.
+//! different value, and changed behind the engine's back. With a
+//! [`FakeCeiling`] it has a driver key whose override values a test
+//! chooses, and builds the map a test chose for each firmware image.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -11,11 +13,16 @@ use gt_core::identity::DriverInfo;
 use gt_core::limits::{PowerLimits, ThermalLimits};
 use gt_core::{
     BackendDescription, BackendHealth, CapabilitySet, ControlId, ControlReading,
-    ExternalModification, GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor, Partial,
-    PciIds, PowerReading, SystemSample, TelemetrySample, TuningValues, VfCurve,
+    ExternalModification, GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor,
+    MapError, OverrideValue, Partial, PciIds, PowerMap, PowerReading, SystemSample,
+    TelemetrySample, TuningValues, VfCurve,
 };
 
 use crate::sampler::SystemSource;
+
+mod ceiling;
+
+pub use ceiling::{fake_key_value, fake_map, FakeCeiling, UNKNOWN_IMAGE};
 
 /// What a test wants to happen when the fake limit is written.
 type WriteHook = Box<dyn FnMut(i64) + Send>;
@@ -282,6 +289,10 @@ pub struct Fake {
     pub unavailable: Option<GpuError>,
     pub panics: bool,
     pub modifications: Vec<ExternalModification>,
+    /// When set, what the check for modifications finds now, in place of
+    /// `modifications`. Tests change it to let a modification come and go
+    /// while an engine runs.
+    pub modifications_now: Option<Arc<Mutex<Vec<ExternalModification>>>>,
     pub modification_error: Option<GpuError>,
     /// What the backend claims it can do; tests use it to claim too much.
     pub capabilities: CapabilitySet,
@@ -301,6 +312,10 @@ pub struct Fake {
     /// What a read of the power side returns; `None` is a backend with no
     /// power policies, no platform controller and no limit to report.
     pub power: Option<Partial<PowerReading>>,
+    /// The values in the GPU's driver key and the map each firmware image
+    /// gets; `None` is a backend that has no such key and builds no map, as
+    /// every backend but NVIDIA's is.
+    pub ceiling: Option<FakeCeiling>,
 }
 
 impl Fake {
@@ -384,11 +399,29 @@ impl GpuBackend for Fake {
     }
     fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {
         self.trip();
-        let mut found = Partial::complete(self.modifications.clone());
+        let now = self.modifications_now.as_ref();
+        let found = now.map(|now| now.lock().unwrap_or_else(PoisonError::into_inner).clone());
+        let mut found = Partial::complete(found.unwrap_or_else(|| self.modifications.clone()));
         if let Some(error) = &self.modification_error {
             found.push_error("modifications", error.clone());
         }
         found
+    }
+    fn read_override_values(&self, _: &GpuId) -> Result<Vec<OverrideValue>, GpuError> {
+        self.trip();
+        match &self.ceiling {
+            Some(ceiling) => ceiling.read_key(),
+            None => Err(GpuError::not_supported("the power-ceiling override")),
+        }
+    }
+    fn build_power_map(&self, _: &GpuId, image: &[u8]) -> Result<PowerMap, MapError> {
+        self.trip();
+        match &self.ceiling {
+            Some(ceiling) => ceiling.build_map(image),
+            None => Err(MapError::NotSupported(
+                "the power-ceiling override exists for NVIDIA GPUs only".into(),
+            )),
+        }
     }
     fn current_identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {
         let driver = self.driver_now.as_ref()?.lock().ok()?.clone();

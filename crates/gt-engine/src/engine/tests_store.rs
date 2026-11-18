@@ -5,6 +5,7 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gt_core::baseline::BaselineValueId;
+use gt_core::Baseline;
 use gt_platform::secure_dir::{self, Kind};
 
 use super::tests::{discovery_of, gpu, temp_dir, test_trust};

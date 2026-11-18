@@ -19,6 +19,7 @@ pub mod backend;
 pub mod baseline;
 pub mod battery;
 pub mod capability;
+pub mod ceiling;
 pub mod control;
 pub mod curve;
 pub mod decode;
@@ -42,6 +43,11 @@ pub use baseline::{
 };
 pub use battery::{battery_assist, BatteryAssistStats, SystemSample};
 pub use capability::{Capability, CapabilityId, CapabilityScope, CapabilitySet, CapabilityState};
+pub use ceiling::{
+    FirmwareImageInfo, KeyEffect, KeyValue, MapError, MapField, MapFieldKind, MapPolicy,
+    OverrideRecord, OverrideState, OverrideStatus, OverrideValue, PowerMap, TouchedField,
+    FIRMWARE_IMAGE_MAX_BYTES,
+};
 pub use control::{
     format_temp_mc, reduce_only_upper_bound, validate_gpu_temp_limit, ControlId, ControlInfo,
     ControlReading, ControlUnit, TempLimitError, TuningValues, GPU_TEMP_LIMIT_STEP_MC,

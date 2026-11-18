@@ -15,6 +15,10 @@ service control (`gt-svcctl`, and the dispatcher side in `gt-service`), the know
 call and the event log (`gt-platform`), pipe peer information (`gt-platform`), the DLL
 search setting (`gt-service`) and the sleep-free clock (`gt-engine`).
 
+No crate was added for the firmware image's hash either: SHA-256 is Windows' own
+(`Win32_Security_Cryptography` in `gt-platform`). Hexadecimal text is encoded and decoded
+by a few lines of the app's own code.
+
 Transitive dependencies (`windows-core`, `syn`, `proc-macro2`, `serde_derive`,
 `thiserror-impl` and similar) come in through the crates above and carry the
 same MIT OR Apache-2.0 terms.

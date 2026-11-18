@@ -27,7 +27,7 @@ use super::wire_tests::{engine, lone_pipe, Client, Server};
 use super::*;
 use crate::log;
 use crate::slot::EngineSlot;
-use crate::testing::{open_client, test_pipe_name, wait_for};
+use crate::testing::{elevated_administrator, open_client, test_pipe_name, wait_for};
 
 fn hello_params() -> serde_json::Value {
     json!({ "protocol_version": gt_ipc::PROTOCOL_VERSION })
@@ -82,7 +82,10 @@ fn context(limits: Limits) -> Context {
 
 #[test]
 fn every_method_but_hello_answers_starting_until_an_engine_exists() {
-    let server = Server::start("starting", None, live_identify());
+    // An elevated administrator, who may call every method, the two of the
+    // power-ceiling override included.
+    let admin = elevated_administrator("S-1-5-21-10-20-30-500");
+    let server = Server::start("starting", None, admin);
     let mut client = server.connect();
     // `hello` never answers `starting`.
     let greeting = client.ok::<m::Hello>(hello_params());
@@ -108,6 +111,17 @@ fn every_method_but_hello_answers_starting_until_an_engine_exists() {
     client.ok::<m::Subscribe>(json!({}));
     assert!(client.ok::<m::Unsubscribe>(json!({})).was_subscribed);
     client.ok::<m::Hello>(hello_params());
+    // The two methods of the power-ceiling override are in the walk, and
+    // now get past `starting`: this engine has no GPU `g0`.
+    assert!(Method::ALL.contains(&Method::GetOverride));
+    assert!(Method::ALL.contains(&Method::PutFirmwareImage));
+    let error = client.refused(m::GetOverride::NAME, json!({ "gpu": "g0" }));
+    assert_eq!(error.code, ErrorCode::InvalidParams);
+    let piece = json!({
+        "gpu": "g0", "total_bytes": 1, "offset": 0, "data_hex": "00",
+        "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
+    });
+    assert_eq!(client.refused(m::PutFirmwareImage::NAME, piece).code, ErrorCode::InvalidParams);
     drop(client);
     server.stop();
 }

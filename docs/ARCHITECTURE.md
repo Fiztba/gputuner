@@ -362,6 +362,23 @@ untrusted baseline is never used for "reset to default"; the app says so and exp
 what was found. A new baseline is taken automatically when the key changes (new driver
 or VBIOS) and the old one is kept.
 
+A baseline also has `notes`: findings that are worth showing and prove nothing about the
+machine's present state. A note never makes a baseline untrusted.
+
+An untrusted baseline is not for ever, but a clean key alone does not end it: the driver
+keeps what it loaded, so values that were deleted stay in effect until the driver loads
+again. A new baseline is taken for the same key, and the untrusted one is kept behind it,
+when a discovery reads everything, finds no modification, and one of these holds:
+
+- an earlier run of Windows already had a discovery that found none, so the driver has
+  loaded since with nothing in the key. The run is told by the boot session, as for the
+  boot guard; when that cannot be read, this does not hold;
+- there is a map (see "The map"), and it reconciles with nothing in the key: the driver
+  reports what the firmware image holds.
+
+It is never the other way round: a trusted baseline is not replaced by a later one with the
+same key, whatever that finds.
+
 A baseline is stored only when everything it is built from could be read. One built
 while a vendor library was unavailable, or while any read failed, stays in memory and is
 built again later, so a start that raced the GPU driver never becomes the permanent
@@ -370,9 +387,11 @@ untrusted baseline: the check for modifications did not run. The service stores 
 in the data folder only; when that folder cannot be used they stay in memory.
 
 The old app's journal is read only from a folder that passes the trust check, as a file
-that passes the file check, and within 2 s. A journal that is there but cannot be read
-still marks the baseline as modified. A folder of that name that fails the check is never
-opened and proves nothing: it is logged and does not mark a baseline.
+that passes the file check, and within 2 s. It is a note only (owner, 2026-11-14): it says
+that the old app once changed power limits on this machine, and the `romOverride` values
+themselves, when they are in the key, are what makes a baseline untrusted. A journal that is
+there but cannot be read is a note as well. A folder of that name that fails the check is
+never opened and proves nothing: it is logged, and it is neither a note nor a modification.
 
 ## IPC
 
@@ -774,7 +793,8 @@ milestone 4 question, listed with the other open ones.
 ## Milestones 4 and 6: power limits, the laptop power budget and the power-ceiling override
 
 Design proposed 2026-11-14 and gone through with the owner the same day. Of its six slices
-the first is built; see "Slices". The owner's decisions are listed at its end.
+the first two are built, and neither writes to the GPU or the registry; see "Slices". The
+owner's decisions are listed at its end.
 
 It covers three things that depend on each other: setting the GPU's power and current
 limits at run time, the laptop's platform power budget (milestone 4), and raising power and
@@ -1007,21 +1027,36 @@ from what the driver reports, and it is the proof of the factory values:
 1. *The image* is a file the user provides. The client sends it and the service keeps it in
    the data folder (at most 2 MiB). It must hold a PC-compatible image for NVIDIA and this
    GPU's device id, and its BIOS-data token must give the firmware version the driver
-   reports.
-2. *The table* is found by structure, with no searching: the Power Policy Table pointer of
-   the performance token, moved by the length of the image that follows the PC-compatible
-   one when it points past it, as NVIDIA documents. The table's own header gives the size of
-   that header, the size of an entry and the number of entries.
+   reports. The images in the file are found as NVIDIA documents: the `55 AA` signature on
+   a 512-byte boundary, with the PCI data structure behind its pointer, each image followed
+   by the next until one is marked as the last. Every offset in a map counts from the start
+   of the PC-compatible image, whatever precedes it in the file.
+2. *The table* is found by structure, with no searching for values: the information
+   table's header by its documented id and signature, with its checksum; then the Power
+   Policy Table pointer of the performance token, moved by the length of the image that
+   follows the PC-compatible one when it points past it, as NVIDIA documents. The table's
+   own header gives the size of that header, the size of an entry and the number of
+   entries.
 3. *The fields.* The position of minimum, default and maximum inside an entry is not built
    in. It is the one position at which, for every policy the driver reports, the entry of
    the same index holds that policy's minimum, default and maximum as three consecutive
    32-bit values. No such position, or more than one, means no map.
 4. *Values already in the key* are applied to a copy of the image before step 3: image plus
-   registry must equal driver. A field covered by such a value has a factory value that only
-   the image vouches for. It is marked unconfirmed, and is shown that way.
+   registry must equal driver. The driver reads them only when it loads, and it may pass
+   over a value that names a version, so what is in the key need not be in effect. The
+   comparison is therefore made three ways: with every value applied, with only the values
+   that have zeros for the version, and with none. There is a map when at least one way
+   fits and all that fit give the same position, and the map says which ways fitted: that
+   is how the app tells whether the values in the key are in effect. A value in a form this
+   build does not know, or one that points outside the image, means no map. A field that
+   any value in the key covers has a factory value that only the image vouches for. It is
+   marked unconfirmed, and is shown that way.
 
-A map is tied to the GPU's PCI ids and firmware version and records the image's hash. It is
-checked against a fresh read of the driver before every use (rule 1). No firmware image is
+A map names the GPU's PCI ids, the firmware version and the image's hash. It is not stored:
+it is built again from the stored image and a fresh read of the driver and of the key on
+every use (rule 1). The image is kept whenever it is this GPU's and of the right version,
+also when it does not reconcile today, because the driver may still hold values from before
+its last load. An image that is not this GPU's is refused and not kept. No firmware image is
 committed to the repository; tests build their own.
 
 On the development laptop (read 2026-11-14, nothing written) the documented walk reaches the
@@ -1031,6 +1066,17 @@ old journal's numbers from the firmware itself, and 189 A and 12.434 A for the t
 The seven values the old app left decode as the default, the maximum and the rated value of
 that policy at 250 W, and the default and maximum of the rails at 270 A and 17.8 A, all with
 zeros for the version.
+
+The same image, walked again on 2026-11-14 against the driver's report after the old values
+were gone: a PC-compatible image of 0xFE00 bytes at the start of the file, followed by a
+UEFI image of 0x15000 bytes; the information table's header at 0x1B0 with a good checksum;
+a Power Policy Table pointer of 0x82227, which lies past the first image and is moved to
+0x97227. Exactly one position fits all 13 policies the driver reports: the minimum 2 bytes
+into the entry, then the default and the maximum. The table also holds an entry (index 10)
+that the driver does not report; entries the driver does not report are not compared. The
+offsets the old app's values carried are these same offsets, and the driver honoured them:
+so the offset in a value counts from the start of the PC-compatible image, across the image
+that follows it.
 
 *Clean start.* A ceiling is raised only when the key holds no `romOverride` value that this
 app did not write, and when every field it will touch is confirmed: the driver itself has
@@ -1180,12 +1226,12 @@ is the backstop.
 *Baseline.* This app's own override is not an external modification: values that equal the
 journal are reported as the app's own. While they are in the key, a baseline records the
 map's factory values for the fields they touch, not what the driver reports. A baseline that
-was stored as untrusted is taken again when a later discovery finds no modification, and the
-earlier one is kept: the laptop's stored baseline still names the seven values that are
-gone. The old app's leftover journal, with no override values in the key, is a note only
-(owner, 2026-11-14): it is listed, and it no longer makes a baseline untrusted. Both changes
-to the baseline are built with slice 2 of this section, in the code and in "Baseline" above
-together.
+was stored as untrusted is taken again once the machine is shown to be back at factory, and
+the earlier one is kept: the laptop's stored baseline still names the seven values that are
+gone. A clean key is not enough for that, because the driver keeps what it loaded; the rule
+is in "Baseline" above. The old app's leftover journal is a note only (owner, 2026-11-14):
+it is listed, and it no longer makes a baseline untrusted. Both changes to the baseline are
+built with slice 2 of this section.
 
 **Service, command line and window.**
 
@@ -1202,8 +1248,18 @@ together.
   maximum. A request that passes a soft limit names it in `acknowledged`. With `configure`:
   `set_total_draw_limit`. New event: `override`, on every change of state. New error codes:
   `no_map`, `foreign_values`, `proof_needed`, `restart_needed`, `unacknowledged_warning`.
-  The service goes on refusing `override` for everybody until the first of these methods is
-  built.
+  The service refused `override` for everybody until `put_firmware_image`, the first of
+  these methods, was built.
+- *Sending an image.* `put_firmware_image` carries one piece of the file per request: the
+  GPU, the size of the whole file, where the piece starts, the piece as hexadecimal text
+  (at most 256 KiB of the file), and the SHA-256 of the whole file. Pieces come in order on
+  one connection; a piece that starts at 0 starts over. With the last piece the service
+  checks the size and the hash, hands the image to the engine, and answers with the
+  override's state, as `get_override` gives it. An image that is not this GPU's is
+  `invalid_params` with the reason. Nothing but the app's own file is written.
+- *Without the service.* The in-process engine of `gputuner --direct` stores nothing. Given
+  an image it builds the map and shows it, which is how an image can be tried from a
+  terminal that is not elevated.
 - *Command line:* `gputuner policies`; `gputuner override` (the state), `override image
   <file>`, `override plan` and `override apply` with `--power <W>`, `--core-amps <A>`,
   `--input-amps <A>` and `--acknowledge <warning>`, `override keep`, and `override remove`
@@ -1278,6 +1334,74 @@ Left open by slice 1:
   window older than the service therefore stops working when the service gains a
   capability. It has to show an unknown id by its name. Owed before any public release.
 - The window shows the kind of an error item where the command line shows its sentence.
+
+Slice 2 is built (2026-11-18), and it writes nothing to the driver, the hardware or the
+registry: the walk through a firmware image and the reconciliation in the NVIDIA backend;
+the keeping of an image and the override's state in the engine; `get_override` and
+`put_firmware_image`, with which the service serves the `override` level for the first
+time; `gputuner override` and `gputuner override image`; and the two changes to the
+baseline. Tried in-process on the development laptop the same day, from an ordinary
+terminal, with the factory image: the walk and the reconciliation give a map with every
+field confirmed and nothing in the key (board power 5, 150 and 175 W; input current
+12.434 A; core rail 189 A), and a baseline built there is trusted and carries the old
+app's journal as a note.
+
+The owner then upgraded the installed service and handed it the same image from an elevated
+terminal. The service kept it in the data folder and answered with the same map. Within
+half a minute it took the laptop's baseline again, because the map shows that the driver
+reports factory values: the baseline that had named the old app's seven values since
+2026-11-11 is kept behind a trusted one that records 5, 150 and 175 W. From a terminal that
+is not elevated the same command stopped with exit code 3. Not yet seen: values in a real
+key (the laptop's key holds none, so "in effect", "not in effect" and the unconfirmed fields
+have only been seen with images and keys built for the tests), and a baseline taken again
+because of an earlier run of Windows.
+
+As built, where the text above does not say:
+
+- The image is kept in the data folder as `firmware-` followed by the GPU's PCI ids
+  (vendor, device, subsystem vendor, subsystem device, revision) and `.rom`, with a record
+  of the same name ending in `.json`: its SHA-256, its size and when it was taken. One
+  image per GPU model. It is read, checked against its record and reconciled anew for
+  every answer; one that no longer matches its record is not used.
+- A folder that cannot be written is an error, never a quiet fall back to memory. Only an
+  engine that has no data folder at all (`--direct`) holds an image in memory.
+- The walk is strict: an image whose length is zero or runs past the file, an image not
+  marked as the last with nothing after it, or more than 16 images, and the file is
+  refused. So is a file with no information table, or with more than one place that
+  passes for its header.
+- A pointer is moved when it is not less than the length of the PC-compatible image
+  (NVIDIA's text says "exceeds"; the two differ only for a pointer equal to the length,
+  which lies outside that image either way).
+- Values in the key are applied in the order of their names; where two overlap, the later
+  name wins.
+- A baseline is looked at again every 30 s while it is untrusted, and at once when an
+  image is given. GPUs that share a baseline key are judged together: each must read
+  everything and find nothing. A look that could not read everything changes nothing and
+  forgets nothing. Only the service's engine takes a baseline again; `--direct` shows
+  what is stored.
+- `put_firmware_image` is refused once a stop has begun, like every change. A refusal
+  drops the image in the making, and is logged with the client's account.
+- From a terminal that is not elevated, `gputuner override image` stops with exit code 3
+  before it connects to anything.
+- The window has types for the two methods and shows a trusted baseline's notes in its
+  baseline line. Its page for the override comes with slice 6.
+
+Left open by slice 2:
+
+- *The first baseline of a machine.* The caution about a driver that still holds deleted
+  values applies when a baseline is taken again. A machine whose override values were
+  deleted without a driver load, and that has no baseline yet, gets a first baseline
+  that is trusted and holds the raised numbers. A firmware image would show it (the map
+  does not reconcile), and nothing else does. To be decided: whether such a map failure
+  marks the baseline, and whether a first baseline should wait for a second run of
+  Windows too.
+- The image and its record are two files and are not replaced in one step. When the
+  record cannot be written after the image was replaced, the pair reads as changed and
+  the image has to be given again.
+- `service install` sets an untrusted data folder aside and carries the baselines and the
+  settings over. It does not know the firmware image, and it should.
+- The compatibility report does not carry a baseline's notes, so `gputuner status` asks
+  for each GPU's baseline to show them.
 
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that
@@ -1392,8 +1516,9 @@ Open questions that block later milestones:
   manufacturer documentation, or a description of the interface written by the owner.
 - The laptop power-budget module and the power-ceiling override. Their design is in
   "Milestones 4 and 6" above (2026-11-14, from requirements; spec pages 9 to 18 were read
-  for behaviour and interface facts only). Its first slice, which only reads, is built
-  (2026-11-14); the slices that write follow, each with its own live test.
+  for behaviour and interface facts only). Its first two slices, which only read, are
+  built (2026-11-14 and 2026-11-18); the slices that write follow, each with its own live
+  test.
 
 First run as LocalSystem (2026-11-11, installed from an administrator terminal on the
 laptop while a user was logged in). Checked afterwards from an unelevated terminal:

@@ -14,6 +14,7 @@ use gt_ipc::{ErrorCode, FrameError, Method, Request, Response, ServerMessage};
 use serde_json::Value;
 
 use super::history::message_for;
+use super::image::ImageInMaking;
 use super::pipe::Pipe;
 use super::{tuning, Context, POLL_MS};
 use crate::access::{self, Caller, Identification};
@@ -94,6 +95,9 @@ pub struct Session {
     /// Whether [`Session::identify`] has run.
     identified: bool,
     subscription: Option<Subscription>,
+    /// The firmware image this client is sending with `put_firmware_image`,
+    /// if any: at most one, in memory, dropped when the connection ends.
+    pub(super) image: Option<ImageInMaking>,
 }
 
 /// A failed request: the error code and a message for the client.
@@ -122,7 +126,14 @@ pub fn request_id(text: &str) -> u64 {
 impl Session {
     /// A session for the client connected to `pipe`.
     pub fn new(pipe: Arc<Pipe>, ctx: Arc<Context>) -> Self {
-        Self { pipe, ctx, client: Client::default(), identified: false, subscription: None }
+        Self {
+            pipe,
+            ctx,
+            client: Client::default(),
+            identified: false,
+            subscription: None,
+            image: None,
+        }
     }
 
     /// The client as the log names it: its account's SID, or that the
@@ -239,15 +250,16 @@ impl Session {
         // Decided before the params are even looked at. A refusal is an
         // ordinary response: the connection stays up for what is allowed.
         if let Err(refusal) = access::decide(self.client.caller, method.access()) {
-            // An attempt to change hardware or the stored profiles leaves a
-            // trace, also when it is refused. Any client can make one, so
-            // the trace is sparing.
+            // An attempt to change hardware or the stored profiles, or to
+            // send a firmware image, leaves a trace, also when it is
+            // refused. Any client can make one, so the trace is sparing.
             let changes = [
                 Method::Apply,
                 Method::Revert,
                 Method::PutProfile,
                 Method::DeleteProfile,
                 Method::Keep,
+                Method::PutFirmwareImage,
             ];
             if changes.contains(&method) {
                 tuning::note_refused(self.who(), method, &request.params, &refusal);

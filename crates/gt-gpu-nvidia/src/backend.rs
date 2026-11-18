@@ -7,12 +7,16 @@
 //! side ([`power`], [`policies`]) only reads: the driver's power policies,
 //! and the platform power controller's packet through a client that is
 //! opened when the libraries are loaded and closed when they are dropped.
+//! The power-ceiling override ([`ceiling`]) is only read as well: the values
+//! in the GPU's driver key, and the map of a firmware image the caller
+//! hands in.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gt_core::backend::{BackendDescription, BackendHealth, GpuBackend, ItemError, Partial};
 use gt_core::baseline::{ExternalModification, ModificationKind};
 use gt_core::capability::{CapabilityId, CapabilitySet};
+use gt_core::ceiling::{MapError, OverrideValue, PowerMap};
 use gt_core::control::{ControlReading, TuningValues};
 use gt_core::curve::VfCurve;
 use gt_core::error::GpuError;
@@ -28,12 +32,14 @@ use crate::nvapi::{format_driver_version, Nvapi, NvapiError, PhysicalGpu};
 use crate::nvml::{Device, Nvml, NvmlError};
 
 mod capabilities;
+pub mod ceiling;
 mod controls;
 mod limiter;
 pub mod policies;
 pub mod power;
 mod readings;
 
+pub use ceiling::{power_map, MapInputs};
 pub use limiter::decode_limiter_mask;
 pub use power::{PlatformUnavailable, OVERRIDE_NOT_BUILT};
 
@@ -440,6 +446,25 @@ impl GpuBackend for NvidiaBackend {
         match self.check(gpu) {
             Ok(()) => self.read_modifications(),
             Err(e) => Partial::failed(CapabilityId::ExternalModifications.as_str(), e),
+        }
+    }
+
+    /// The power-ceiling override values in this GPU's driver key, each as
+    /// stored and as decoded, sorted by name. The key is opened for query
+    /// alone.
+    fn read_override_values(&self, gpu: &GpuId) -> Result<Vec<OverrideValue>, GpuError> {
+        self.check(gpu)?;
+        self.read_key_values()
+    }
+
+    /// Builds the map of the firmware image file `image` against a fresh
+    /// read of this GPU's identity, its power policies and the values in
+    /// its driver key ([`ceiling::power_map`]). Read-only, and nothing is
+    /// kept.
+    fn build_power_map(&self, gpu: &GpuId, image: &[u8]) -> Result<PowerMap, MapError> {
+        match self.check(gpu) {
+            Ok(()) => self.build_map(image),
+            Err(error) => Err(MapError::CannotRead(error.to_string())),
         }
     }
 

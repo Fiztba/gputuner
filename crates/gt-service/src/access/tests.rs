@@ -140,7 +140,11 @@ fn level_for_every_kind_of_caller() {
         assert_eq!(may(TUNE), expected >= TUNE, "{kind}");
         assert_eq!(decide(who, Method::Apply.access()).is_ok(), expected >= TUNE, "{kind}");
         assert_eq!(decide(who, Method::GetControls.access()), Ok(()), "{kind}");
-        assert!(!may(OVERRIDE), "{kind}: nothing in this build goes beyond factory limits");
+        assert_eq!(decide(who, Method::GetOverride.access()), Ok(()), "{kind}");
+        // Override: an elevated administrator and SYSTEM, nobody else.
+        assert_eq!(may(OVERRIDE), expected == OVERRIDE, "{kind}");
+        let image = decide(who, Method::PutFirmwareImage.access()).is_ok();
+        assert_eq!(image, expected == OVERRIDE, "{kind}");
     }
 }
 
@@ -160,9 +164,14 @@ fn decision_for_every_combination_of_facts_and_required_level() {
                 assert_eq!(decision, Ok(()), "{who:?}");
             }
         }
-        // Override: nobody for now, an elevated administrator and SYSTEM
-        // included. No method asks for it yet.
-        assert_eq!(decide(who, OVERRIDE), Err(Refusal::OverrideNotServed), "{who:?}");
+        // Override: exactly the clients that hold it, decided like the
+        // other levels.
+        let decision = decide(who, OVERRIDE);
+        if held == OVERRIDE {
+            assert_eq!(decision, Ok(()), "{who:?}");
+        } else {
+            assert_eq!(decision, Err(Refusal::NeedsLevel { required: OVERRIDE, held }), "{who:?}");
+        }
     }
 }
 
@@ -186,14 +195,21 @@ fn configure_and_tune_are_granted_for_exactly_the_three_reasons_in_the_contract(
 fn every_method_is_decided_by_its_own_level() {
     let user = Some(caller((false, false, false, false, false)));
     let admin = Some(caller((false, false, true, false, false)));
+    let elevated = Some(caller((false, false, true, true, true)));
+    let system = Some(caller((true, false, true, true, true)));
     for method in Method::ALL {
         let needs_more = method.access() != READ;
         assert_eq!(decide(user, method.access()).is_err(), needs_more, "{method:?}");
         assert_eq!(decide(None, method.access()).is_err(), needs_more, "{method:?}");
-        assert!(decide(admin, method.access()).is_ok(), "{method:?}");
-        // Nothing in this build asks for more than tune.
-        assert!(method.access() <= TUNE, "{method:?}");
+        let beyond = method.access() == OVERRIDE;
+        assert_eq!(decide(admin, method.access()).is_err(), beyond, "{method:?}");
+        assert!(decide(elevated, method.access()).is_ok(), "{method:?}");
+        assert!(decide(system, method.access()).is_ok(), "{method:?}");
+        // The one method of this build that needs override.
+        assert_eq!(beyond, method == Method::PutFirmwareImage, "{method:?}");
     }
+    assert_eq!(Method::GetOverride.access(), READ);
+    assert_eq!(Method::PutFirmwareImage.access(), OVERRIDE);
     assert_eq!(Method::SetAdapterRating.access(), CONFIGURE);
     // Reading the controls and the state is open to every client; changing
     // hardware needs tune.
@@ -220,10 +236,12 @@ fn refusals_say_not_permitted_name_the_levels_and_say_who_may_call() {
     assert_eq!(needs, tune.replace("`tune`", "`configure`"));
     let beyond = Refusal::NeedsLevel { required: OVERRIDE, held: TUNE }.to_string();
     assert!(beyond.contains("`override`") && beyond.contains("holds `tune`"), "{beyond}");
-    assert!(beyond.ends_with("it is open to an elevated administrator"), "{beyond}");
-    let not_served = Refusal::OverrideNotServed.to_string();
-    assert!(not_served.starts_with("not permitted: "), "{not_served}");
-    assert!(not_served.contains("beyond the machine's own limits"), "{not_served}");
+    assert_eq!(
+        beyond,
+        "not permitted: this method needs the `override` access level and this client holds \
+         `tune`; it is open to an elevated administrator, such as a terminal opened with \"Run as \
+         administrator\", and to SYSTEM"
+    );
     // Every level has a name, the one the contract uses.
     let names: Vec<&str> = Access::ALL.into_iter().map(level_name).collect();
     assert_eq!(names, ["read", "configure", "tune", "override"]);

@@ -335,8 +335,9 @@ pub(super) fn sample_power(
 
 /// Reads the driver's power policies and gives them their roles: policy
 /// info, then monitor info, then the limits of every policy that policy
-/// info reported, in one call. Get calls only.
-fn read_policies(gpu: &Result<PhysicalGpu<'_>, GpuError>) -> Partial<Vec<PowerPolicyEntry>> {
+/// info reported, in one call. Get calls only. The map of a firmware image
+/// is compared with the same policies (see `super::ceiling`).
+pub(super) fn read_policies(gpu: &Result<PhysicalGpu<'_>, GpuError>) -> Partial<Vec<PowerPolicyEntry>> {
     let info = match via(gpu, |g| g.power_policy_info()) {
         Ok(info) => info,
         Err(error) => return Partial::failed(POLICY_INFO_ITEM, error),

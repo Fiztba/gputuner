@@ -1,6 +1,6 @@
 //! Windows plumbing: device enumeration, registry reads, power source, the
 //! app's two folders and their access control, pipe peer checks, process
-//! helpers and the event log.
+//! helpers, the event log and SHA-256 hashing.
 //!
 //! Towards hardware and the registry this crate only reads. It writes
 //! nothing outside the app's own two folders (see [`dirs`]), and every read
@@ -46,6 +46,7 @@ pub mod dirs;
 pub mod elevation;
 pub mod event_log;
 mod file_info;
+pub mod hash;
 pub mod machine;
 pub mod pipe_peer;
 pub mod power;

@@ -2,7 +2,8 @@
 //!
 //! - [`Engine::start`] is the service's way in: discovery, the old app's
 //!   journal (looked up once), the stored baselines, a baseline for every
-//!   GPU that has none, and the machine settings.
+//!   GPU that has none, a look at every baseline that is untrusted, and the
+//!   machine settings.
 //! - [`Engine::start_read_only`] is the command line's direct mode: the same
 //!   reads, and nothing is created, moved or written.
 //! - [`Engine::from_parts`] takes everything as given, for tests.
@@ -16,10 +17,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gt_core::{Baseline, BaselineKey, GpuBackend, ItemError, MachineSettings};
+use gt_core::{Baseline, GpuBackend, ItemError, MachineSettings};
 
-use super::{health, Engine, EngineGpu, Live, SettingsHome};
+use super::baselines::{Lookout, Pass};
+use super::{health, BootSessionSource, Engine, EngineGpu, Live, SettingsHome};
 use crate::baseline_store::{self, BaselineStore, Book, JournalFinding, StoreError};
+use crate::ceiling::Images;
 use crate::discovery::{self, Discovery};
 use crate::sampler::{GpuSource, PlatformSystemSource, Sampler, SamplerConfig, SystemSource};
 use crate::settings_store::Trust;
@@ -47,6 +50,9 @@ struct Plan {
     journal: JournalFinding,
     /// Whether a baseline is built for every GPU that has none in `book`.
     build_missing: bool,
+    /// Whether an untrusted baseline is taken again once the machine is
+    /// shown to be back at factory: for the service's engine only.
+    retakes: bool,
     /// What went wrong on the way here.
     store_failures: Vec<StoreError>,
 }
@@ -61,19 +67,23 @@ impl Plan {
             book: Book::default(),
             journal: JournalFinding::default(),
             build_missing: false,
+            retakes: false,
             store_failures: Vec::new(),
         }
     }
 
     /// The plan for `store`: its folder, and the baselines stored there. A
     /// folder that cannot be located or read leaves the book empty and the
-    /// reason in `store_failures`. Read-only: nothing is created.
+    /// reason in `store_failures`. Read-only: nothing is created. `writes`
+    /// is true for the service's engine, which stores what it builds and
+    /// takes an untrusted baseline again, and false for one that only reads.
     fn for_store(store: &BaselineStore, journal: JournalFinding, writes: bool) -> Self {
-        let mut plan = Self { journal, build_missing: true, ..Self::memory(NO_FOLDER) };
+        let retakes = writes;
+        let mut plan = Self { journal, build_missing: true, retakes, ..Self::memory(NO_FOLDER) };
         match store.location() {
             Ok(Some((dir, trust))) => {
-                match baseline_store::load_stored(&dir, &trust) {
-                    Ok(stored) => plan.book = Book::from_stored(stored),
+                match baseline_store::load_file(&dir, &trust) {
+                    Ok(stored) => plan.book = Book::from_stored(&stored),
                     Err(error) => plan.store_failures.push(error),
                 }
                 plan.store = Some((dir, trust));
@@ -92,53 +102,86 @@ impl Plan {
     }
 }
 
-/// Stores the complete baselines of `book` that are not in the baseline
-/// file of `dir` yet, and records in `book` what the file then holds.
-/// Returns the file when it was written, `None` when there was nothing to
-/// store. On failure nothing was written and `book` is unchanged.
+/// Stores what `book` holds and the baseline file of `dir` lacks (complete
+/// baselines, a baseline taken in place of an untrusted one, and which run
+/// of Windows first saw a key clean), and records in `book` what the file
+/// then holds. Returns the file when it was written, `None` when there was
+/// nothing to store. On failure nothing was written and `book` is
+/// unchanged.
 pub(super) fn store_unstored(
     book: &mut Book,
     dir: &Path,
     trust: &Trust,
 ) -> Result<Option<PathBuf>, StoreError> {
-    let pending = book.unstored();
-    if pending.is_empty() {
+    if !book.has_unstored() {
         return Ok(None);
     }
-    let persisted = baseline_store::persist(dir, trust, pending)?;
+    let persisted = baseline_store::sync(dir, trust, |file| book.merge_into(file))?;
     book.mark_stored(&persisted.stored);
     Ok(persisted.written_to)
 }
 
+/// The source an engine reads the run of Windows from unless it is given
+/// another: the creation time of the Windows System process.
+fn platform_boot_session() -> BootSessionSource {
+    Arc::new(gt_platform::process::boot_session_marker)
+}
+
 /// Puts an engine together and starts its sampler. Builds the baselines the
-/// plan asks for and stores the complete ones where it allows.
+/// plan asks for, looks at the untrusted ones where it allows, and stores
+/// what is complete.
 fn assemble(
     discovery: Discovery,
     system: Arc<dyn SystemSource>,
     config: SamplerConfig,
     plan: Plan,
+    boot_session: BootSessionSource,
 ) -> std::io::Result<Engine> {
-    let Plan { store, writes, memory_reason, mut book, journal, build_missing, store_failures } =
-        plan;
+    let Plan {
+        store,
+        writes,
+        memory_reason,
+        book,
+        journal,
+        build_missing,
+        retakes,
+        store_failures,
+    } = plan;
     let mut store_failures = store_failures;
     let gpus: Vec<EngineGpu> = discovery.gpus.into_iter().map(EngineGpu::adopt).collect();
     let degraded = health::degraded_reason(&gpus, &discovery.errors);
     let mut errors = discovery.errors.clone();
-    let mut build_errors = vec![Vec::new(); gpus.len()];
+    let images = Images::default();
+    let mut live = Live {
+        identities: gpus.iter().map(|g| g.identity.clone()).collect(),
+        book,
+        build_errors: vec![Vec::new(); gpus.len()],
+        look_notes: vec![None; gpus.len()],
+        checked: None,
+        rebuilt: None,
+        look_now: false,
+        refresh_failures: Vec::new(),
+    };
     if build_missing {
-        for (gpu, slot) in gpus.iter().zip(&mut build_errors) {
-            // A baseline that is already stored for this hardware, VBIOS and
-            // driver is the record; none is built next to it.
-            if book.kept(&BaselineKey::from_identity(&gpu.identity)).is_some() {
-                continue;
-            }
-            let built = gpu.build(&gpu.identity, journal.hint.as_ref());
+        // A baseline that is already stored for this hardware, VBIOS and
+        // driver is the record; none is built next to it. An untrusted one
+        // is looked at, and taken again when the machine is shown to be
+        // back at factory.
+        let lookout = Lookout {
+            gpus: &gpus,
+            journal_note: journal.hint.as_ref(),
+            store: store.as_ref(),
+            images: &images,
+            boot_session: &boot_session,
+            retakes,
+        };
+        lookout.pass(&mut live, Pass::Start);
+        for (gpu, built) in gpus.iter().zip(&live.build_errors) {
             let id = &gpu.identity.id;
-            for error in &built.errors {
-                errors.push(ItemError::new(format!("{id}/{}", error.item), error.error.clone()));
-            }
-            slot.clone_from(&built.errors);
-            book.offer(built);
+            let named = |error: &ItemError| {
+                ItemError::new(format!("{id}/{}", error.item), error.error.clone())
+            };
+            errors.extend(built.iter().map(named));
         }
     }
     // A folder that could not be read a moment ago is not written now: the
@@ -146,7 +189,7 @@ fn assemble(
     // again later, with the folder judged afresh.
     if writes && store_failures.is_empty() {
         if let Some((dir, trust)) = &store {
-            if let Err(error) = store_unstored(&mut book, dir, trust) {
+            if let Err(error) = store_unstored(&mut live.book, dir, trust) {
                 store_failures.push(error);
             }
         }
@@ -165,14 +208,6 @@ fn assemble(
     // one still running shares that engine's tuning state.
     let tuning = Tuning::for_store(store.as_ref());
     let sampler = Sampler::start(sources, system.clone(), config)?;
-    let live = Live {
-        identities: gpus.iter().map(|g| g.identity.clone()).collect(),
-        book,
-        build_errors,
-        checked: None,
-        rebuilt: None,
-        refresh_failures: Vec::new(),
-    };
     Ok(Engine {
         system: discovery.system,
         gpus,
@@ -180,6 +215,8 @@ fn assemble(
         store,
         writes,
         memory_reason,
+        retakes,
+        images,
         journal,
         discovery_errors: discovery.errors,
         errors,
@@ -191,7 +228,7 @@ fn assemble(
         settings_failures: Vec::new(),
         events: sampler.subscribers(),
         tuning,
-        boot_session: Arc::new(gt_platform::process::boot_session_marker),
+        boot_session,
         sampler,
     })
 }
@@ -207,7 +244,15 @@ impl Engine {
     /// memory, settings are empty, and the reasons are in
     /// [`Engine::store_failures`], [`Engine::settings_failures`] and
     /// [`Engine::discovery_lines`]. The old app's journal is looked up
-    /// once. Fails only when the sampler thread cannot be started.
+    /// once; it is a note on the baselines built from then on.
+    ///
+    /// A baseline that is stored as untrusted is looked at: when everything
+    /// can be read and no modification is found, a new baseline is taken in
+    /// its place once an earlier run of Windows has found none either, or
+    /// the firmware image held for the GPU proves that the driver reports
+    /// factory values. The untrusted one is kept behind it. A trusted
+    /// baseline is never replaced. Fails only when the sampler thread cannot
+    /// be started.
     pub fn start(config: SamplerConfig, store: BaselineStore) -> std::io::Result<Self> {
         let discovery = discovery::discover();
         let journal = baseline_store::find_legacy_journal();
@@ -224,13 +269,31 @@ impl Engine {
         config: SamplerConfig,
         system: Arc<dyn SystemSource>,
     ) -> std::io::Result<Self> {
+        let session = platform_boot_session();
+        Self::start_in_boot_session(discovery, store, journal, config, system, session)
+    }
+
+    /// As [`Engine::start_with`], and the engine asks `boot_session` which
+    /// run of Windows this is from its first moment: the look at untrusted
+    /// baselines that is made at start already goes by it. For tests of
+    /// what depends on the run of Windows; the service never calls it.
+    /// [`Engine::set_boot_session_source`] changes the source of an engine
+    /// that is already there.
+    pub fn start_in_boot_session(
+        discovery: Discovery,
+        store: BaselineStore,
+        journal: JournalFinding,
+        config: SamplerConfig,
+        system: Arc<dyn SystemSource>,
+        boot_session: BootSessionSource,
+    ) -> std::io::Result<Self> {
         let plan = Plan::for_store(&store, journal, true);
         let settings_dir = plan.store.clone();
         let unresolved = match (&settings_dir, plan.store_failures.first()) {
             (None, Some(error)) => Some(error.to_string()),
             _ => None,
         };
-        let mut engine = assemble(discovery, system, config, plan)?;
+        let mut engine = assemble(discovery, system, config, plan, boot_session)?;
         match (settings_dir, unresolved) {
             (Some((dir, trust)), _) => engine.use_settings_dir(dir, trust),
             (None, Some(reason)) => engine.settings_nowhere(reason, true),
@@ -244,8 +307,9 @@ impl Engine {
     /// Discovers the GPUs and starts sampling without creating, moving or
     /// writing anything: the command line's direct mode. The baselines the
     /// service stored are used when they can be read through the trust gate
-    /// (see [`baseline_store::load_stored`]); a GPU that has none gets one
-    /// built in memory. The machine settings are read the same way and
+    /// (see [`baseline_store::load_file`]); a GPU that has none gets one
+    /// built in memory. An untrusted baseline is handed out as it is stored:
+    /// taking one again is the service's to do. The machine settings are read the same way and
     /// cannot be changed. What could not be read is in
     /// [`Engine::store_failures`] and [`Engine::settings_failures`]: without
     /// administrator rights the files in the data folder cannot be opened,
@@ -268,7 +332,7 @@ impl Engine {
     ) -> std::io::Result<Self> {
         let plan = Plan::for_store(&store, journal, false);
         let settings_dir = plan.store.clone();
-        let mut engine = assemble(discovery, system, config, plan)?;
+        let mut engine = assemble(discovery, system, config, plan, platform_boot_session())?;
         if let Some((dir, trust)) = settings_dir {
             engine.read_settings_from(&dir, &trust);
         }
@@ -297,6 +361,6 @@ impl Engine {
         system: Arc<dyn SystemSource>,
     ) -> std::io::Result<Self> {
         let plan = Plan { book: Book::from_memory(baselines), ..Plan::memory(NO_FOLDER) };
-        assemble(discovery, system, config, plan)
+        assemble(discovery, system, config, plan, platform_boot_session())
     }
 }

@@ -309,7 +309,16 @@ impl Versioned for Confirmed {
     }
 }
 
-fn failed(dir: &Path, name: &str, trust: &Trust, error: SecureDirError) -> TuningStoreError {
+/// Turns a failed read or write of `dir\name` into this store's error,
+/// naming the folder or the file as the case may be. The firmware image
+/// ([`crate::ceiling`]) is kept through the same gate and fails the same
+/// ways.
+pub(crate) fn failed(
+    dir: &Path,
+    name: &str,
+    trust: &Trust,
+    error: SecureDirError,
+) -> TuningStoreError {
     let file = trusted::file_in(dir, name);
     match trusted::classify(dir, trust, error) {
         Failure::UntrustedDir(source) => {

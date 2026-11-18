@@ -1,0 +1,105 @@
+namespace GpuTuner.Ipc;
+
+/// <summary>
+/// Which of a power policy's three numbers a field of the firmware image holds.
+/// <see cref="Other"/> stands for a kind a newer service added.
+/// </summary>
+public enum MapFieldKind { Minimum, Default, Maximum, Other }
+
+/// <summary>
+/// Whether the override values in the GPU's driver key are in effect, as the service's
+/// comparison of the firmware image, the key and the driver showed. <see cref="Undecided"/>
+/// means the values change nothing the driver reports, so it cannot be told.
+/// <see cref="Other"/> stands for an answer a newer service added.
+/// </summary>
+public enum KeyEffect { NoValues, InEffect, NotInEffect, UnversionedOnly, Undecided, Other }
+
+/// <summary>
+/// What this app has done about the power-ceiling override on one GPU. The service that
+/// introduced the type writes no override, so <see cref="None"/> is its only answer;
+/// <see cref="Other"/> stands for the states a newer service adds.
+/// </summary>
+public enum OverrideStatus { None, Other }
+
+/// <summary>
+/// A decoded override value: when the driver loads, it puts <see cref="Value"/> (four bytes,
+/// read as a little-endian number) at <see cref="Offset"/> of its copy of the firmware image,
+/// counted from the start of the PC-compatible image. <see cref="VersionHex"/> is null when the
+/// value is meant for any firmware version.
+/// </summary>
+public sealed record OverrideRecord(string? VersionHex, long Offset, long Value);
+
+/// <summary>
+/// One field of one policy in the firmware image: where it is, what the image holds there (the
+/// factory value, raw, in the policy's unit), and whether the driver itself confirmed it.
+/// </summary>
+public sealed record MapField(long Offset, long Factory, bool Confirmed);
+
+/// <summary>The three fields of one policy the driver reports.</summary>
+public sealed record MapPolicy(
+    long Index,
+    PowerPolicyRole Role,
+    PowerPolicyUnit Unit,
+    MapField Min,
+    MapField Default,
+    MapField Max);
+
+/// <summary>
+/// Where each power policy's fields are in a firmware image, and the factory values the image
+/// holds there. The service builds it afresh for every answer; nothing here is applied.
+/// </summary>
+public sealed record PowerMap(
+    string FirmwareVersion,
+    long TableOffset,
+    long EntryBytes,
+    long Entries,
+    long FieldPosition,
+    IReadOnlyList<MapPolicy>? Policies,
+    KeyEffect KeyEffect);
+
+/// <summary>The firmware image the service holds for one GPU.</summary>
+public sealed record FirmwareImageInfo(string Sha256, long Bytes, bool Stored, long TakenAtUnixS);
+
+/// <summary>The policy field a value in the key puts its bytes at, as the map tells it.</summary>
+public sealed record TouchedField(
+    long Policy,
+    PowerPolicyRole Role,
+    PowerPolicyUnit Unit,
+    MapFieldKind Field,
+    long Factory);
+
+/// <summary>
+/// One override value in the GPU's driver key: its name, its bytes as stored, the decoded form
+/// when the service knows it, and the policy field it replaces when the map can tell.
+/// </summary>
+public sealed record KeyValue(string Name, string DataHex, OverrideRecord? Record, TouchedField? Touches);
+
+/// <summary>
+/// The power-ceiling override's state on one GPU. There is a <see cref="Map"/> or a
+/// <see cref="NoMapReason"/>, never both. Only read; nothing here is applied.
+/// </summary>
+public sealed record OverrideState(
+    string Gpu,
+    OverrideStatus Status,
+    FirmwareImageInfo? Image,
+    PowerMap? Map,
+    string? NoMapReason,
+    IReadOnlyList<KeyValue>? KeyValues,
+    string? KeyError);
+
+public sealed record GetOverrideParams(string Gpu);
+
+/// <summary>The answer to <c>get_override</c>.</summary>
+public sealed record GetOverrideResult(OverrideState? State);
+
+/// <summary>
+/// One piece of a firmware image file for <c>put_firmware_image</c>. The window does not send
+/// images: that needs an elevated client. The type exists so that the wire example is read.
+/// </summary>
+public sealed record PutFirmwareImageParams(string Gpu, long TotalBytes, long Offset, string DataHex, string Sha256);
+
+/// <summary>
+/// The answer to <c>put_firmware_image</c>. <see cref="State"/> is null while pieces are still
+/// owed.
+/// </summary>
+public sealed record PutFirmwareImageResult(long ReceivedBytes, long TotalBytes, OverrideState? State);

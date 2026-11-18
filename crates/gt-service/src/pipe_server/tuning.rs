@@ -65,7 +65,7 @@ pub fn shown(text: &str, most: usize) -> String {
 }
 
 /// The wire name of an error code, for the log.
-fn code_name(code: ErrorCode) -> String {
+pub(super) fn code_name(code: ErrorCode) -> String {
     let name = serde_json::to_value(code).ok().and_then(|v| v.as_str().map(str::to_owned));
     name.unwrap_or_else(|| format!("{code:?}"))
 }

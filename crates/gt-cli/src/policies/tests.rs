@@ -408,7 +408,7 @@ fn the_usage_text_lists_policies() {
         "\n  policies           what decides each GPU's power limit",
         "the platform power budget and\n                     the driver's power policies; \
          --gpu <id> shows one GPU\n",
-        "--gpu <id> the GPU a tune, profile or policies command is about",
+        "--gpu <id> the GPU a tune, profile, policies or override command is about",
     ] {
         assert!(USAGE.contains(part), "{part:?} missing from the usage text:\n{USAGE}");
     }

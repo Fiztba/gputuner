@@ -24,8 +24,20 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-fn built(driver: &str, fake: &Fake, hint: Option<&ExternalModification>) -> Built {
-    build_baseline(fake, &identity("g0", 0x10de, driver), None, hint, 42)
+fn built(driver: &str, fake: &Fake, note: Option<&ExternalModification>) -> Built {
+    build_baseline(fake, &identity("g0", 0x10de, driver), None, note, 42)
+}
+
+/// A backend that finds override values in the GPU's driver key.
+fn modified() -> Fake {
+    let found = ExternalModification {
+        kind: ModificationKind::RomOverridePresent,
+        description: "Another tool has stored power-ceiling override values in this GPU's \
+                      driver key."
+            .into(),
+        evidence: "2 value(s): romOverride00, romOverride01".into(),
+    };
+    Fake { modifications: vec![found], ..Fake::default() }
 }
 
 fn baseline(driver: &str) -> Baseline {
@@ -57,19 +69,59 @@ fn clean_machine_gives_a_trusted_complete_baseline_with_provenance() {
 }
 
 #[test]
-fn modifications_failed_checks_and_the_journal_hint_all_untrust() {
-    let hint = summarise_legacy_journal(Path::new("old.json"), br#"{"a":1,"b":[2]}"#);
-    let with_hint = built("1", &Fake::default(), Some(&hint));
-    assert!(!with_hint.baseline.trusted);
-    assert_eq!(with_hint.baseline.modifications, [hint]);
-    // Untrusted, but everything could be read: it may be stored.
-    assert!(with_hint.is_complete());
+fn the_old_apps_journal_is_a_note_and_the_baseline_stays_trusted() {
+    let note = summarise_legacy_journal(Path::new("old.json"), br#"{"a":1,"b":[2]}"#);
+    let with_note = built("1", &Fake::default(), Some(&note));
+    // It is listed, and it proves nothing about the machine as it is now.
+    assert_eq!(with_note.baseline.notes, [note.clone()]);
+    assert!(with_note.baseline.modifications.is_empty());
+    assert!(with_note.baseline.trusted && with_note.baseline.is_trusted());
+    assert!(with_note.is_complete() && !with_note.modification_found);
+    // So the factory values of such a machine can be used for a reset.
+    let default = BaselineValueId::new("power_limit_default_mw");
+    assert_eq!(with_note.baseline.reset_value(&default).value(), Some(2_000));
+    // Without a journal there is no note, and nothing else differs.
+    let plain = built("1", &Fake::default(), None);
+    assert!(plain.baseline.notes.is_empty());
+    assert_eq!(plain.baseline.values, with_note.baseline.values);
+    // A journal that could not be read is a note just the same.
+    let unread = ExternalModification {
+        kind: ModificationKind::OtherToolState,
+        description: "The journal is present but could not be read.".into(),
+        evidence: "old.json (present, not readable: it is too large)".into(),
+    };
+    let unreadable = built("1", &Fake::default(), Some(&unread));
+    assert_eq!(unreadable.baseline.notes, [unread]);
+    assert!(unreadable.baseline.is_trusted());
+}
+
+#[test]
+fn values_in_the_key_and_a_failed_check_still_make_a_baseline_untrusted() {
+    // Override values that are in the key now are what the backend finds,
+    // journal or no journal.
+    let note = summarise_legacy_journal(Path::new("old.json"), b"[1]");
+    for journal in [None, Some(&note)] {
+        let found = built("1", &modified(), journal);
+        assert!(!found.baseline.trusted && !found.baseline.is_trusted());
+        let [entry] = &found.baseline.modifications[..] else {
+            panic!("one modification: {:?}", found.baseline.modifications)
+        };
+        assert_eq!(entry.kind, ModificationKind::RomOverridePresent);
+        assert!(found.modification_found);
+        assert_eq!(found.baseline.notes.len(), usize::from(journal.is_some()));
+        // Untrusted, but everything could be read: it may be stored.
+        assert!(found.is_complete());
+        let default = BaselineValueId::new("power_limit_default_mw");
+        assert_eq!(found.baseline.reset_value(&default).value(), None);
+    }
 
     let failing = Fake { modification_error: Some(GpuError::other("denied")), ..Fake::default() };
     let unchecked = built("1", &failing, None);
     assert!(!unchecked.baseline.trusted);
     assert_eq!(unchecked.baseline.modifications[0].kind, ModificationKind::Other);
     assert_eq!(unchecked.errors.len(), 1);
+    // The check did not complete: that is not a modification that was found.
+    assert!(!unchecked.modification_found);
     let reason = unchecked.held_back.expect("a failed check holds the baseline back");
     assert!(reason.contains("modifications could not be read (denied)"), "{reason}");
 }
@@ -93,12 +145,17 @@ fn a_fallback_gpus_baseline_is_untrusted_and_held_back() {
     assert!(entry.evidence.contains("nvml.dll"), "{}", entry.evidence);
     let held = built.held_back.expect("built while a vendor library was unavailable");
     assert!(held.contains("vendor backend was not available"), "{held}");
+    // The check did not run: that is not a modification that was found.
+    assert!(!built.modification_found);
     // The same GPU on its own backend, with nothing wrong, is trusted.
     assert!(build_baseline(&generic, &id, None, None, 42).baseline.trusted);
-    // The fallback entry comes on top of whatever else was found.
-    let hint = summarise_legacy_journal(Path::new("old.json"), b"{}");
-    let both = build_baseline(&generic, &id, Some(&reason), Some(&hint), 42);
+    // The fallback entry comes on top of whatever else was found, and the
+    // journal stays a note beside them.
+    let note = summarise_legacy_journal(Path::new("old.json"), b"{}");
+    let both = build_baseline(&modified(), &id, Some(&reason), Some(&note), 42);
     assert_eq!(both.baseline.modifications.len(), 2);
+    assert_eq!(both.baseline.notes, [note]);
+    assert!(both.modification_found && !both.is_complete());
 }
 
 #[test]
@@ -148,7 +205,8 @@ fn an_existing_baseline_for_the_same_key_is_never_overwritten() {
     let first = baseline("1");
     let stored = persist(&dir, &trust, vec![first.clone()]).unwrap();
     assert_eq!(stored.written_to, Some(dir.join(BASELINE_FILE)));
-    assert_eq!(stored.stored, [first.clone()]);
+    assert_eq!(stored.stored.baselines, [first.clone()]);
+    assert!(stored.stored.seen_clean.is_empty());
     // The folder persist made is protected: it passes the check it was
     // created for, and Users hold no write right in it.
     secure_dir::check_dir(&dir, &trust).unwrap();
@@ -157,15 +215,14 @@ fn an_existing_baseline_for_the_same_key_is_never_overwritten() {
     assert_eq!(users.mask & secure_dir::WRITE_RIGHTS, 0);
 
     // Same key later, now looking modified: the stored one stays.
-    let hint = summarise_legacy_journal(Path::new("old.json"), b"{}");
-    let again = persist(&dir, &trust, vec![built("1", &Fake::default(), Some(&hint)).baseline]);
+    let again = persist(&dir, &trust, vec![built("1", &modified(), None).baseline]);
     let again = again.unwrap();
     assert!(again.written_to.is_none());
-    assert_eq!(again.stored, [first.clone()]);
+    assert_eq!(again.stored.baselines, [first.clone()]);
     // A new driver is a new key: added, old one kept.
     let newer = baseline("2");
     let both = persist(&dir, &trust, vec![newer.clone()]).unwrap();
-    assert_eq!(both.stored, [first.clone(), newer.clone()]);
+    assert_eq!(both.stored.baselines, [first.clone(), newer.clone()]);
     assert_eq!(load_stored(&dir, &trust).unwrap(), [first, newer]);
     // No temporary file is left behind.
     assert_eq!(names(&dir), [BASELINE_FILE]);
@@ -344,4 +401,80 @@ fn only_a_refusal_by_windows_asks_for_administrator_rights() {
     let too_large = SecureDirError::TooLarge { size: 2, max: 1 };
     assert!(!StoreError::Io { path: path.clone(), source: too_large }.needs_administrator_rights());
     assert!(!StoreError::LegacyDirectory { path }.needs_administrator_rights());
+}
+
+#[test]
+fn storing_a_new_key_writes_back_what_the_file_holds_besides() {
+    let (dir, trust) = (temp_dir("written-back"), trust());
+    // A file as an engine leaves it: an untrusted baseline that was taken
+    // again, and another key that was seen clean and waits.
+    let old = built("1", &modified(), None).baseline;
+    let mut new = baseline("1");
+    new.recorded_at_unix_s = 50;
+    let waiting = built("2", &modified(), None).baseline;
+    let sighting = SeenClean { key: waiting.key.clone(), boot_session: 134_072_352_000_000_123 };
+    let before = StoredBaselines {
+        baselines: vec![old.clone(), waiting.clone(), new.clone()],
+        seen_clean: vec![sighting.clone()],
+    };
+    secure_dir::create_protected_dir(&dir, &trust, Kind::Data).unwrap();
+    fs::write(dir.join(BASELINE_FILE), before.encode().unwrap()).unwrap();
+    assert_eq!(load_file(&dir, &trust).unwrap(), before);
+    assert_eq!(load_stored(&dir, &trust).unwrap(), before.baselines);
+
+    // A candidate for a key the file has is not added, trusted or not: only
+    // an engine decides that a baseline is taken again.
+    let unchanged = persist(&dir, &trust, vec![baseline("1"), baseline("2")]).unwrap();
+    assert!(unchanged.written_to.is_none());
+    assert_eq!(unchanged.stored, before);
+    // A new key is added, and the rest is written back as it was: the
+    // untrusted baseline behind the trusted one, and the sighting.
+    let third = baseline("3");
+    let added = persist(&dir, &trust, vec![third.clone()]).unwrap();
+    assert!(added.written_to.is_some());
+    let after = load_file(&dir, &trust).unwrap();
+    assert_eq!(after.baselines, [old.clone(), waiting, new.clone(), third]);
+    assert_eq!(after.seen_clean, [sighting]);
+    assert_eq!(after.current(&old.key), Some(&new));
+    assert_eq!(names(&dir), [BASELINE_FILE]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_written_before_loads_unchanged_and_stays_as_it_was() {
+    let (dir, trust) = (temp_dir("written-before"), trust());
+    secure_dir::create_protected_dir(&dir, &trust, Kind::Data).unwrap();
+    // What a build from before wrote: a plain list, one baseline per key,
+    // the journal among the modifications of the second.
+    let journal = ExternalModification {
+        kind: ModificationKind::OtherToolState,
+        description: "UNVERIFIED hint: the previous app left an override journal.".into(),
+        evidence: "old.json (2 bytes, JSON object with 0 top-level keys [])".into(),
+    };
+    let mut second = baseline("2");
+    second.add_modification(journal.clone());
+    let list = vec![baseline("1"), second.clone()];
+    let bytes = serde_json::to_vec_pretty(&list).unwrap();
+    fs::write(dir.join(BASELINE_FILE), &bytes).unwrap();
+
+    let file = load_file(&dir, &trust).unwrap();
+    assert_eq!(file.baselines, list);
+    assert!(file.seen_clean.is_empty());
+    // It means what it meant: the second is untrusted, for the journal.
+    assert!(file.baselines[0].is_trusted());
+    assert!(!file.baselines[1].is_trusted());
+    assert_eq!(file.baselines[1].modifications, [journal]);
+    assert!(file.baselines[1].notes.is_empty());
+    // Nothing to add: the file is not rewritten.
+    assert!(persist(&dir, &trust, list.clone()).unwrap().written_to.is_none());
+    assert_eq!(fs::read(dir.join(BASELINE_FILE)).unwrap(), bytes);
+    // Something to add: what was there is written back byte for byte.
+    persist(&dir, &trust, vec![baseline("3")]).unwrap();
+    let mut expected = list;
+    expected.push(baseline("3"));
+    assert_eq!(
+        fs::read(dir.join(BASELINE_FILE)).unwrap(),
+        serde_json::to_vec_pretty(&expected).unwrap()
+    );
+    fs::remove_dir_all(&dir).unwrap();
 }

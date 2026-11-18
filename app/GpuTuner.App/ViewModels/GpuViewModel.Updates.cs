@@ -25,7 +25,22 @@ public sealed partial class GpuViewModel
               (HasModifications ? string.Empty : " The service did not itemise what it found.")
             : HasModifications
                 ? "Baseline marked trusted by the service, but it lists the modifications below."
-                : "Baseline trusted: no external modifications were detected when it was recorded.";
+                : TrustedSummary(baseline.Notes);
+    }
+
+    /// <summary>
+    /// The line for a trusted baseline. Notes are added as the service worded them: they are
+    /// worth knowing and do not make the baseline untrusted.
+    /// </summary>
+    internal static string TrustedSummary(IReadOnlyList<ExternalModification>? notes)
+    {
+        const string trusted =
+            "Baseline trusted: no external modifications were detected when it was recorded.";
+        var sentences = (notes ?? [])
+            .Where(note => note is not null && !string.IsNullOrWhiteSpace(note.Description))
+            .Select(note => Format.WithStop(note.Description))
+            .ToList();
+        return sentences.Count == 0 ? trusted : trusted + " Noted: " + string.Join(" ", sentences);
     }
 
     /// <summary>The baseline failed to load: unknown, which is not the same as "not factory state".</summary>

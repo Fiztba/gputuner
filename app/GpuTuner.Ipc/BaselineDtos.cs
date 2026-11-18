@@ -22,7 +22,17 @@ public sealed record Baseline(
     IReadOnlyDictionary<string, BaselineValue> Values,
     IReadOnlyList<ExternalModification> Modifications,
     bool Trusted,
-    long RecordedAtUnixS);
+    long RecordedAtUnixS)
+{
+    /// <summary>
+    /// Findings that are worth showing and prove nothing about the machine as it is now (the
+    /// previous app's leftover journal, for example). A note never makes a baseline untrusted.
+    /// Absent on the wire when there are none.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ExternalModification>? Notes { get; init; }
+}
 
 public static class BaselineValueIds
 {

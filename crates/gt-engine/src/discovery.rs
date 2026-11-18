@@ -9,8 +9,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gt_core::{
     BackendDescription, BackendHealth, CapabilitySet, ControlReading, ExternalModification,
-    GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor, ItemError, Partial,
-    PowerReading, SystemInfo, TelemetrySample, TuningValues, VfCurve,
+    GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor, ItemError, MapError,
+    OverrideValue, Partial, PowerMap, PowerReading, SystemInfo, TelemetrySample, TuningValues,
+    VfCurve,
 };
 use gt_gpu_generic::GenericBackend;
 use gt_gpu_nvidia::NvidiaBackend;
@@ -86,6 +87,20 @@ impl GpuBackend for Guarded {
 
     fn detect_modifications(&self, gpu: &GpuId) -> Partial<Vec<ExternalModification>> {
         self.partial("modifications", || self.inner.detect_modifications(gpu))
+    }
+
+    /// A panic while the key is read comes back as a key that could not be
+    /// read: no value is reported in its place.
+    fn read_override_values(&self, gpu: &GpuId) -> Result<Vec<OverrideValue>, GpuError> {
+        guard("override values", || self.inner.read_override_values(gpu)).and_then(|result| result)
+    }
+
+    /// A panic while the map is built comes back as "nothing was compared"
+    /// ([`MapError::CannotRead`]): there is no map, and nothing is concluded
+    /// about the image either way.
+    fn build_power_map(&self, gpu: &GpuId, image: &[u8]) -> Result<PowerMap, MapError> {
+        guard("power map", || self.inner.build_power_map(gpu, image))
+            .unwrap_or_else(|error| Err(MapError::CannotRead(error.to_string())))
     }
 
     fn current_identity(&self, gpu: &GpuId) -> Option<gt_core::GpuIdentity> {
@@ -383,6 +398,38 @@ mod tests {
         assert!(!guarded.read_curve(&gpu).is_complete());
         assert!(!guarded.read_power(&gpu).is_complete());
         assert!(!guarded.detect_modifications(&gpu).is_complete());
+    }
+
+    #[test]
+    fn the_wrapper_passes_the_override_calls_on_and_contains_a_panic_in_them() {
+        use crate::testing::{fake_key_value, fake_map, FakeCeiling};
+        let ceiling = FakeCeiling::new();
+        ceiling.set_key_values(vec![fake_key_value("romOverride00", 0x100A, 250_000)]);
+        ceiling.set_map(b"image", Ok(fake_map()));
+        let fake = Fake { ceiling: Some(ceiling.clone()), ..Fake::default() };
+        let guarded = Guarded::new(Box::new(fake));
+        let gpu = GpuId::new("g0");
+        // Without these two the engine would only ever reach the trait's
+        // defaults, which refuse.
+        let values = guarded.read_override_values(&gpu).unwrap();
+        assert_eq!(values, [fake_key_value("romOverride00", 0x100A, 250_000)]);
+        assert_eq!(guarded.build_power_map(&gpu, b"image"), Ok(fake_map()));
+        // The backend's own refusal comes through as it is.
+        let refused = guarded.build_power_map(&gpu, b"other").unwrap_err();
+        assert!(refused.refuses_image(), "{refused:?}");
+        assert_eq!(ceiling.handed(), [b"image".to_vec(), b"other".to_vec()]);
+        // A backend that has neither answers as the trait does.
+        let plain = Guarded::new(Box::new(Fake::default()));
+        assert!(matches!(plain.read_override_values(&gpu), Err(GpuError::NotSupported { .. })));
+        assert!(matches!(plain.build_power_map(&gpu, b"image"), Err(MapError::NotSupported(_))));
+        // A panic is a key that could not be read, and a map for which
+        // nothing was compared: never a verdict on the image.
+        let broken = Guarded::new(Box::new(Fake { panics: true, ..Fake::default() }));
+        let error = broken.read_override_values(&gpu).unwrap_err();
+        assert!(error.to_string().contains("panicked in override values"), "{error}");
+        let error = broken.build_power_map(&gpu, b"image").unwrap_err();
+        assert!(matches!(&error, MapError::CannotRead(why) if why.contains("panicked in power map")));
+        assert!(!error.refuses_image());
     }
 
     #[test]

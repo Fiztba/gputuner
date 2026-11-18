@@ -2,15 +2,27 @@
 //!
 //! Pure bookkeeping: no file is touched here. The rules:
 //!
-//! - A stored baseline is never replaced.
+//! - For a key, the *current* baseline is the first trusted one when there
+//!   is one, otherwise the first. It is the one handed out; the others of
+//!   that key are kept behind it and written back as they are.
+//! - A stored baseline is never replaced, and a trusted one never gives way
+//!   to a later one of the same key.
 //! - A complete baseline that is only in memory is not replaced either; it
 //!   waits to be stored.
 //! - A baseline that was held back (something it is built from could not be
 //!   read) is replaced by every newer build of the same key, until one is
 //!   complete.
+//! - An untrusted baseline can be taken again ([`Book::retake`]): the new,
+//!   trusted one becomes the current one and the untrusted one stays behind
+//!   it. Whether the machine is shown to be back at factory is the caller's
+//!   to decide ([`super::retake`]); the book only refuses what can never be
+//!   right.
+//! - The book also remembers which run of Windows first saw a key clean,
+//!   for as long as that key's baseline is untrusted.
 
 use gt_core::{Baseline, BaselineKey};
 
+use super::file::{current_at, SeenClean, StoredBaselines};
 use super::Built;
 
 /// Where a held baseline stands.
@@ -25,48 +37,62 @@ pub(crate) enum Kept {
     HeldBack(String),
 }
 
-/// The baselines of one engine, at most one per key.
+/// The baselines of one engine.
 #[derive(Debug, Default)]
 pub(crate) struct Book {
+    /// Every baseline held, the stored ones in the order of the file.
     entries: Vec<(Baseline, Kept)>,
+    /// The keys that were seen clean and wait for a later run of Windows.
+    seen_clean: Vec<SeenClean>,
+    /// The keys whose sighting was set or forgotten since the file was last
+    /// written: only these are changed in the file, so that a book that is
+    /// behind the file never undoes what another engine wrote there.
+    unsaved_sightings: Vec<BaselineKey>,
 }
 
 impl Book {
-    /// A book of baselines read from the baseline file. When a key appears
-    /// twice the first one wins.
-    pub(crate) fn from_stored(stored: Vec<Baseline>) -> Self {
+    /// A book of what the baseline file holds.
+    pub(crate) fn from_stored(file: &StoredBaselines) -> Self {
         let mut book = Self::default();
-        book.mark_stored(&stored);
+        book.mark_stored(file);
         book
     }
 
     /// A book of baselines that exist in memory only and are taken as they
-    /// are. When a key appears twice the first one wins.
+    /// are.
     pub(crate) fn from_memory(baselines: Vec<Baseline>) -> Self {
-        let mut book = Self::default();
-        for baseline in baselines {
-            if book.position(&baseline.key).is_none() {
-                book.entries.push((baseline, Kept::Memory));
-            }
-        }
-        book
+        let entries = baselines.into_iter().map(|baseline| (baseline, Kept::Memory)).collect();
+        Self { entries, ..Self::default() }
     }
 
-    fn position(&self, key: &BaselineKey) -> Option<usize> {
-        self.entries.iter().position(|(baseline, _)| &baseline.key == key)
+    /// Where the current baseline of `key` is among the entries.
+    fn current(&self, key: &BaselineKey) -> Option<usize> {
+        current_at(self.entries.iter().map(|(baseline, _)| baseline), key)
     }
 
-    /// The baseline held for `key`.
+    /// The current baseline of `key`: the first trusted one, otherwise the
+    /// first.
     pub(crate) fn get(&self, key: &BaselineKey) -> Option<&Baseline> {
-        self.position(key).map(|at| &self.entries[at].0)
+        self.current(key).map(|at| &self.entries[at].0)
     }
 
-    /// Where the baseline for `key` stands; `None` when there is none.
+    /// Where the current baseline of `key` stands; `None` when there is
+    /// none.
     pub(crate) fn kept(&self, key: &BaselineKey) -> Option<&Kept> {
-        self.position(key).map(|at| &self.entries[at].1)
+        self.current(key).map(|at| &self.entries[at].1)
     }
 
-    /// How many baselines are held.
+    /// The baselines of `key` that are kept behind the current one, oldest
+    /// first.
+    pub(crate) fn behind(&self, key: &BaselineKey) -> Vec<&Baseline> {
+        let current = self.current(key);
+        let others = self.entries.iter().enumerate().filter(|(at, (baseline, _))| {
+            &baseline.key == key && Some(*at) != current
+        });
+        others.map(|(_, (baseline, _))| baseline).collect()
+    }
+
+    /// How many baselines are held, the ones kept behind another included.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
@@ -77,7 +103,7 @@ impl Book {
     /// stored baseline, and a complete one waiting in memory, stay.
     pub(crate) fn offer(&mut self, built: Built) {
         let kept = built.held_back.map_or(Kept::Memory, Kept::HeldBack);
-        match self.position(&built.baseline.key) {
+        match self.current(&built.baseline.key) {
             None => self.entries.push((built.baseline, kept)),
             Some(at) if matches!(self.entries[at].1, Kept::HeldBack(_)) => {
                 self.entries[at] = (built.baseline, kept);
@@ -86,98 +112,124 @@ impl Book {
         }
     }
 
-    /// The complete baselines that are not in the baseline file.
-    pub(crate) fn unstored(&self) -> Vec<Baseline> {
-        self.entries
-            .iter()
-            .filter(|(_, kept)| *kept == Kept::Memory)
-            .map(|(baseline, _)| baseline.clone())
-            .collect()
+    /// Takes `baseline` in place of the untrusted baseline held for its
+    /// key, which stays behind it. True when it was taken. Nothing changes,
+    /// and the answer is false, unless the current baseline of that key is
+    /// complete and untrusted and `baseline` itself is trusted: a trusted
+    /// baseline is never replaced, an untrusted one never replaces
+    /// anything, and a key that has no baseline is not a retake.
+    pub(crate) fn retake(&mut self, baseline: Baseline) -> bool {
+        let Some(at) = self.current(&baseline.key) else { return false };
+        let (current, kept) = &self.entries[at];
+        if current.is_trusted() || matches!(kept, Kept::HeldBack(_)) || !baseline.is_trusted() {
+            return false;
+        }
+        // What the wait was for has happened.
+        self.forget_clean(&baseline.key);
+        self.entries.push((baseline, Kept::Memory));
+        true
+    }
+
+    /// The run of Windows that first saw `key` clean, when it waits.
+    pub(crate) fn seen_clean_in(&self, key: &BaselineKey) -> Option<u64> {
+        self.seen_clean.iter().find(|seen| &seen.key == key).map(|seen| seen.boot_session)
+    }
+
+    fn sighting_changed(&mut self, key: &BaselineKey) {
+        if !self.unsaved_sightings.contains(key) {
+            self.unsaved_sightings.push(key.clone());
+        }
+    }
+
+    /// Remembers that `key` was first seen clean in `boot_session`. A run
+    /// that is already remembered for the key stays: the first one counts.
+    pub(crate) fn see_clean(&mut self, key: &BaselineKey, boot_session: u64) {
+        if self.seen_clean_in(key).is_none() {
+            self.seen_clean.push(SeenClean { key: key.clone(), boot_session });
+            self.sighting_changed(key);
+        }
+    }
+
+    /// Forgets that `key` was seen clean. True when it had been.
+    pub(crate) fn forget_clean(&mut self, key: &BaselineKey) -> bool {
+        let before = self.seen_clean.len();
+        self.seen_clean.retain(|seen| &seen.key != key);
+        let forgotten = self.seen_clean.len() != before;
+        if forgotten {
+            self.sighting_changed(key);
+        }
+        forgotten
+    }
+
+    /// Whether this book holds something the baseline file may lack: a
+    /// complete baseline that is not stored, or a sighting that was set or
+    /// forgotten since the file was last written.
+    pub(crate) fn has_unstored(&self) -> bool {
+        self.entries.iter().any(|(_, kept)| *kept == Kept::Memory)
+            || !self.unsaved_sightings.is_empty()
+    }
+
+    /// Brings `file`, the contents of the baseline file as they are now, up
+    /// to what this book holds, and says whether that changed anything.
+    ///
+    /// - A complete baseline that is only in memory is added when the file
+    ///   has none for its key.
+    /// - One that this book took in place of an untrusted baseline (it has
+    ///   an earlier baseline of its key before it) is added behind the
+    ///   file's untrusted current baseline of that key. When the file's
+    ///   current baseline is trusted it stays the record, and nothing is
+    ///   added.
+    /// - The sightings this book set or forgot are set or forgotten in the
+    ///   file. Every other sighting in the file is left alone. A sighting is
+    ///   only set for a key whose current baseline in the file is untrusted:
+    ///   nothing waits for a key that has a trusted baseline, or none.
+    ///
+    /// A baseline the file holds is never changed or removed.
+    pub(crate) fn merge_into(&self, file: &mut StoredBaselines) -> bool {
+        let mut changed = false;
+        for (at, (baseline, kept)) in self.entries.iter().enumerate() {
+            if *kept != Kept::Memory {
+                continue;
+            }
+            let retaken = self.entries[..at].iter().any(|(earlier, _)| earlier.key == baseline.key);
+            let wanted = match file.current(&baseline.key) {
+                None => true,
+                Some(current) => retaken && !current.is_trusted() && baseline.is_trusted(),
+            };
+            if wanted {
+                file.baselines.push(baseline.clone());
+                changed = true;
+            }
+        }
+        for key in &self.unsaved_sightings {
+            let waits = file.current(key).is_some_and(|current| !current.is_trusted());
+            let wanted = self.seen_clean_in(key).filter(|_| waits);
+            if file.seen_clean_in(key) != wanted {
+                file.set_seen_clean(key, wanted);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Records what the baseline file holds. For a key the file has, the
-    /// file's baseline is the one held from now on, whatever was in memory:
-    /// the stored record wins.
-    pub(crate) fn mark_stored(&mut self, file: &[Baseline]) {
-        for stored in file {
-            match self.position(&stored.key) {
-                Some(at) if self.entries[at].1 == Kept::Stored => {}
-                Some(at) => self.entries[at] = (stored.clone(), Kept::Stored),
-                None => self.entries.push((stored.clone(), Kept::Stored)),
-            }
-        }
+    /// file's baselines are the ones held from now on, whatever was in
+    /// memory: the stored record wins. What is in memory for a key the file
+    /// does not have stays as it is.
+    pub(crate) fn mark_stored(&mut self, file: &StoredBaselines) {
+        let in_file = |key: &BaselineKey| file.baselines.iter().any(|stored| &stored.key == key);
+        let stored = file.baselines.iter().cloned().map(|baseline| (baseline, Kept::Stored));
+        let memory = std::mem::take(&mut self.entries)
+            .into_iter()
+            .filter(|(baseline, kept)| *kept != Kept::Stored && !in_file(&baseline.key));
+        self.entries = stored.chain(memory).collect();
+        let seen = std::mem::take(&mut self.seen_clean);
+        let only_here = seen.into_iter().filter(|seen| !in_file(&seen.key));
+        self.seen_clean = file.seen_clean.iter().cloned().chain(only_here).collect();
+        self.unsaved_sightings.retain(|key| !in_file(key));
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::baseline_store::build_baseline;
-    use crate::testing::{identity, Fake};
-    use gt_core::GpuError;
-
-    fn built(driver: &str, at: u64, fake: &Fake) -> Built {
-        build_baseline(fake, &identity("g0", 0x10de, driver), None, None, at)
-    }
-
-    fn failing() -> Fake {
-        Fake { limits_error: Some(GpuError::DeviceNotFound), ..Fake::default() }
-    }
-
-    #[test]
-    fn a_held_back_baseline_is_replaced_until_one_is_complete() {
-        let mut book = Book::default();
-        let first = built("1", 10, &failing());
-        let key = first.baseline.key.clone();
-        book.offer(first);
-        assert!(matches!(book.kept(&key), Some(Kept::HeldBack(reason)) if reason.contains("limits")));
-        assert_eq!(book.get(&key).unwrap().recorded_at_unix_s, 10);
-        assert!(book.unstored().is_empty(), "a held-back baseline is never offered for storing");
-        // Still failing: the newer build takes its place.
-        book.offer(built("1", 20, &failing()));
-        assert_eq!(book.get(&key).unwrap().recorded_at_unix_s, 20);
-        // Complete at last: it stays from now on and waits to be stored.
-        book.offer(built("1", 30, &Fake::default()));
-        assert_eq!(book.kept(&key), Some(&Kept::Memory));
-        book.offer(built("1", 40, &Fake::default()));
-        book.offer(built("1", 50, &failing()));
-        assert_eq!(book.get(&key).unwrap().recorded_at_unix_s, 30);
-        assert_eq!(book.unstored().len(), 1);
-        assert_eq!(book.len(), 1);
-    }
-
-    #[test]
-    fn the_stored_record_wins_over_what_is_in_memory() {
-        let on_disk = built("1", 5, &Fake::default()).baseline;
-        let mut book = Book::default();
-        book.offer(built("1", 30, &Fake::default()));
-        book.offer(built("2", 31, &Fake::default()));
-        // Another start stored driver 1 first; this engine stored driver 2.
-        let newer = book.unstored()[1].clone();
-        book.mark_stored(&[on_disk.clone(), newer.clone()]);
-        assert_eq!(book.get(&on_disk.key), Some(&on_disk));
-        assert_eq!(book.get(&newer.key), Some(&newer));
-        assert_eq!(book.kept(&on_disk.key), Some(&Kept::Stored));
-        assert!(book.unstored().is_empty());
-        // Nothing replaces a stored baseline afterwards.
-        book.offer(built("1", 99, &Fake::default()));
-        book.offer(built("1", 99, &failing()));
-        assert_eq!(book.get(&on_disk.key), Some(&on_disk));
-    }
-
-    #[test]
-    fn books_keep_one_baseline_per_key() {
-        let a = built("1", 1, &Fake::default()).baseline;
-        let again = built("1", 2, &Fake::default()).baseline;
-        let b = built("2", 3, &Fake::default()).baseline;
-        let stored = Book::from_stored(vec![a.clone(), again.clone(), b.clone()]);
-        assert_eq!(stored.len(), 2);
-        assert_eq!(stored.get(&a.key), Some(&a));
-        assert_eq!(stored.kept(&b.key), Some(&Kept::Stored));
-        let memory = Book::from_memory(vec![a.clone(), again, b]);
-        assert_eq!(memory.len(), 2);
-        assert_eq!(memory.get(&a.key), Some(&a));
-        assert_eq!(memory.kept(&a.key), Some(&Kept::Memory));
-        assert!(Book::default().get(&a.key).is_none() && Book::default().kept(&a.key).is_none());
-    }
-}
+#[path = "book_tests.rs"]
+mod tests;

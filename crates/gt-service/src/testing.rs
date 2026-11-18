@@ -19,7 +19,7 @@ use gt_core::{
 };
 use gt_engine::discovery::{DiscoveredGpu, Discovery, Guarded};
 use gt_engine::settings_store::Trust;
-use gt_engine::testing::{identity, Fake as LimitFake, FakeLimit};
+use gt_engine::testing::{identity, Fake as LimitFake, FakeCeiling, FakeLimit};
 use gt_engine::{BaselineStore, Engine, JournalFinding, SamplerConfig, SystemSource};
 
 use crate::access::{Caller, Identification};
@@ -265,6 +265,20 @@ pub fn power_gpu(id: &str, power: Option<Partial<PowerReading>>) -> DiscoveredGp
     }
 }
 
+/// A GPU on the engine crate's fake backend whose power-ceiling side is
+/// `ceiling`: the values in its driver key and the map each firmware image
+/// gets live in memory. `None` is a backend that builds no map at all.
+/// Nothing is read from any hardware, the registry or a real image.
+pub fn ceiling_gpu(id: &str, ceiling: Option<FakeCeiling>) -> DiscoveredGpu {
+    let backend = LimitFake { name: "fake", ceiling, ..LimitFake::default() };
+    DiscoveredGpu {
+        identity: identity(id, 0x10de, "1.0"),
+        backend: Guarded::new(Box::new(backend)),
+        fallback_reason: None,
+        identity_errors: Vec::new(),
+    }
+}
+
 /// An engine started the way the service starts one, over `gpus`, that
 /// keeps its baselines, settings and tuning journal in `dir`, judged by
 /// [`test_trust`]. Only such an engine can apply anything: it has a folder
@@ -389,6 +403,33 @@ pub fn administrator(user_sid: &str) -> Arc<Identify> {
         is_elevated: false,
     };
     client_of_account(caller, user_sid)
+}
+
+/// A client of some other account that is an elevated administrator (the
+/// Administrators group enabled, the token elevated), with the string SID
+/// `user_sid`: it holds `override`.
+pub fn elevated_administrator(user_sid: &str) -> Arc<Identify> {
+    let caller = Caller {
+        is_system: false,
+        is_service_user: false,
+        in_administrators_group: true,
+        administrators_enabled: true,
+        is_elevated: true,
+    };
+    client_of_account(caller, user_sid)
+}
+
+/// A client that is SYSTEM, with the facts Windows gives for its token: the
+/// Administrators group enabled and the token elevated. It holds `override`.
+pub fn system_client() -> Arc<Identify> {
+    let caller = Caller {
+        is_system: true,
+        is_service_user: false,
+        in_administrators_group: true,
+        administrators_enabled: true,
+        is_elevated: true,
+    };
+    client_of_account(caller, gt_platform::token::LOCAL_SYSTEM_SID)
 }
 
 /// The live identification with everything but "same account as the service"

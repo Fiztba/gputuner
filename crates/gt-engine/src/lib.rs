@@ -1,7 +1,8 @@
 //! Ties backends together: discovery, sampling, baseline, reports, tuning
-//! (the controls of a GPU, and applying values to them crash-safe) and
+//! (the controls of a GPU, and applying values to them crash-safe),
 //! profiles (named sets of values, on trial and kept, and the one applied
-//! when the service starts).
+//! when the service starts) and the power-ceiling override as far as it is
+//! read (keeping a firmware image, and the override's state).
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -9,6 +10,7 @@ pub use gt_core as core;
 
 mod awake;
 pub mod baseline_store;
+pub mod ceiling;
 pub mod discovery;
 pub mod engine;
 pub mod events;
@@ -19,6 +21,7 @@ mod trusted;
 pub mod tuning;
 
 pub use baseline_store::{BaselineStore, JournalFinding, StoreError};
+pub use ceiling::{CeilingError, CeilingFault};
 pub use engine::{
     power_source_from, BootSessionSource, Engine, SetAdapterRatingError, SystemHistory,
 };

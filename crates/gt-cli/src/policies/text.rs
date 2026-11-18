@@ -28,7 +28,7 @@ fn source_words(source: PowerLimitSource) -> &'static str {
 }
 
 /// A policy's role in words; blank for a policy without one.
-fn role_words(role: PowerPolicyRole) -> &'static str {
+pub(crate) fn role_words(role: PowerPolicyRole) -> &'static str {
     match role {
         PowerPolicyRole::TotalBoardPower => "total board power",
         PowerPolicyRole::BoardInputCurrent => "board input current",
@@ -72,7 +72,7 @@ pub(crate) fn policy_watts(mw: u32) -> String {
 
 /// A raw policy value in the policy's unit; the raw number for a unit that
 /// is not known; `n/a` when there is no value.
-fn in_unit(unit: PowerPolicyUnit, raw: Option<u32>) -> String {
+pub(crate) fn in_unit(unit: PowerPolicyUnit, raw: Option<u32>) -> String {
     match (unit, raw) {
         (_, None) => NA.to_owned(),
         (PowerPolicyUnit::Milliwatt, Some(mw)) => policy_watts(mw),

@@ -42,8 +42,8 @@ pub enum Access {
     /// The same accounts as [`Access::Configure`]: changes to hardware that
     /// stay within the machine's own limits.
     Tune,
-    /// An elevated administrator: changes beyond factory limits. No method
-    /// needs it yet.
+    /// An elevated administrator: changes beyond factory limits, and what
+    /// leads up to them.
     Override,
 }
 
@@ -104,11 +104,16 @@ pub enum Method {
     /// The power policies of one GPU, the platform controller's values and
     /// the power limit in force.
     GetPowerPolicies,
+    /// The power-ceiling override's state on one GPU: the firmware image
+    /// held, the map built from it, and what is in the driver key.
+    GetOverride,
+    /// Send one piece of a firmware image file for one GPU.
+    PutFirmwareImage,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 20] = [
+    pub const ALL: [Method; 22] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -129,6 +134,8 @@ impl Method {
         Method::DeleteProfile,
         Method::Keep,
         Method::GetPowerPolicies,
+        Method::GetOverride,
+        Method::PutFirmwareImage,
     ];
 
     /// The name used in the request's `method` field.
@@ -154,6 +161,8 @@ impl Method {
             Method::DeleteProfile => DeleteProfile::NAME,
             Method::Keep => Keep::NAME,
             Method::GetPowerPolicies => GetPowerPolicies::NAME,
+            Method::GetOverride => GetOverride::NAME,
+            Method::PutFirmwareImage => PutFirmwareImage::NAME,
         }
     }
 
@@ -174,13 +183,15 @@ impl Method {
             | Method::GetControls
             | Method::GetTuningState
             | Method::ListProfiles
-            | Method::GetPowerPolicies => Access::Read,
+            | Method::GetPowerPolicies
+            | Method::GetOverride => Access::Read,
             Method::SetAdapterRating => Access::Configure,
             Method::Apply
             | Method::Revert
             | Method::PutProfile
             | Method::DeleteProfile
             | Method::Keep => Access::Tune,
+            Method::PutFirmwareImage => Access::Override,
         }
     }
 
@@ -229,9 +240,15 @@ macro_rules! method_spec {
     };
 }
 
+mod ceiling;
 mod power;
 mod profiles;
 mod tuning;
+
+pub use ceiling::{
+    GetOverride, GetOverrideParams, GetOverrideResult, PutFirmwareImage, PutFirmwareImageParams,
+    PutFirmwareImageResult, FIRMWARE_PIECE_MAX_BYTES,
+};
 
 pub use power::{GetPowerPolicies, GetPowerPoliciesParams, GetPowerPoliciesResult};
 

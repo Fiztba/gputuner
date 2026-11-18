@@ -84,11 +84,40 @@ pub fn without_unit(key: &str) -> &str {
     units.iter().find_map(|u| key.strip_suffix(u)).unwrap_or(key)
 }
 
+/// A baseline's `notes`: findings that prove nothing about the machine as
+/// it is now. Each is shown as the service worded it, one line per note
+/// with its evidence after it. False, and nothing appended, when `value`
+/// is not a list of notes with a description each.
+fn notes(out: &mut String, pad: &str, value: &Value) -> bool {
+    let Some(items) = value.as_array().filter(|items| !items.is_empty()) else {
+        return false;
+    };
+    let lines: Option<Vec<String>> = items
+        .iter()
+        .map(|note| {
+            let description = note["description"].as_str()?;
+            Some(match note["evidence"].as_str().filter(|e| !e.is_empty()) {
+                Some(evidence) => format!("{description} (evidence: {evidence})"),
+                None => description.to_owned(),
+            })
+        })
+        .collect();
+    let Some(lines) = lines else { return false };
+    let _ = writeln!(out, "{pad}notes:");
+    for line in lines {
+        let _ = writeln!(out, "{pad}  {line}");
+    }
+    true
+}
+
 /// Appends `value` as an indented `name: value` tree.
 pub fn tree(out: &mut String, indent: usize, key: &str, value: &Value) {
     let pad = "  ".repeat(indent);
     // The unit moves from the name to the value, so drop it from the label.
     let label = field_label(without_unit(key));
+    if key == "notes" && notes(out, &pad, value) {
+        return;
+    }
     if is_leaf(value) {
         let _ = writeln!(out, "{pad}{label}: {}", leaf(key, value));
         return;

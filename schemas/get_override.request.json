@@ -1,0 +1,7 @@
+{
+  "id": 40,
+  "method": "get_override",
+  "params": {
+    "gpu": "pci-10de-2860-0100"
+  }
+}

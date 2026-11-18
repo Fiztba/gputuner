@@ -65,6 +65,10 @@ public sealed class SchemaRoundTripTests
         ["profiles.event.json"] = typeof(EventMessage<ProfilesEvent>),
         ["get_power_policies.request.json"] = typeof(Request<GetPowerPoliciesParams>),
         ["get_power_policies.response.json"] = typeof(Response<GetPowerPoliciesResult>),
+        ["get_override.request.json"] = typeof(Request<GetOverrideParams>),
+        ["get_override.response.json"] = typeof(Response<GetOverrideResult>),
+        ["put_firmware_image.request.json"] = typeof(Request<PutFirmwareImageParams>),
+        ["put_firmware_image.response.json"] = typeof(Response<PutFirmwareImageResult>),
     };
 
     internal static string SchemaDirectory()

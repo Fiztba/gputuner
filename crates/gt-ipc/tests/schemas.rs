@@ -6,15 +6,17 @@ use std::path::PathBuf;
 
 use gt_core::{
     is_profile_id, same_profile_name, validate_profile_name, BatteryAssistStats, CapabilityId,
-    CapabilityScope, CapabilityState, ControlId, GpuId, IncidentKind, PowerLimitSource,
-    PowerPolicyRole, PowerPolicyUnit, PowerReading, Profile, ProfileState, TempLimitError,
-    TuningSource, TuningStatus, TuningValues, MAX_PROFILES,
+    CapabilityScope, CapabilityState, ControlId, GpuId, IncidentKind, KeyEffect, MapFieldKind,
+    OverrideState, OverrideStatus, PowerLimitSource, PowerPolicyRole, PowerPolicyUnit,
+    PowerReading, Profile, ProfileState, TempLimitError, TuningSource, TuningStatus, TuningValues,
+    FIRMWARE_IMAGE_MAX_BYTES, MAX_PROFILES,
 };
 use gt_ipc::methods::{
     Apply, ApplyParams, ApplyResult, ApplyWhat, DeleteProfile, GetBaseline, GetControls,
-    GetHistory, GetPowerPolicies, GetReport, GetSettings, GetSystem, GetSystemHistory,
-    GetTelemetry, GetTuningState, Hello, Keep, KeepResult, ListProfiles, PutProfile,
-    PutProfileParams, Revert, SetAdapterRating, SetAdapterRatingParams, Subscribe, Unsubscribe,
+    GetHistory, GetOverride, GetPowerPolicies, GetReport, GetSettings, GetSystem,
+    GetSystemHistory, GetTelemetry, GetTuningState, Hello, Keep, KeepResult, ListProfiles,
+    PutFirmwareImage, PutFirmwareImageParams, PutProfile, PutProfileParams, Revert,
+    SetAdapterRating, SetAdapterRatingParams, Subscribe, Unsubscribe, FIRMWARE_PIECE_MAX_BYTES,
 };
 use gt_ipc::{
     Access, ErrorCode, Event, Method, MethodSpec, ProfilesEvent, Request, Response,
@@ -199,6 +201,66 @@ fn check_power_reading(power: &PowerReading) {
     }
 }
 
+/// `value` as four little-endian bytes in lowercase hexadecimal.
+fn hex_le(value: u32) -> String {
+    value.to_le_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The rules an override state obeys whatever machine it comes from.
+fn check_override_state(state: &OverrideState) {
+    assert_eq!(state.status, OverrideStatus::None, "this build writes no override");
+    // There is a map, or the reason there is none: never both, never neither.
+    assert_eq!(state.map.is_some(), state.no_map_reason.is_none());
+    if let Some(image) = &state.image {
+        assert_eq!(image.sha256.len(), 64);
+        assert!(image.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert!(image.bytes as usize <= FIRMWARE_IMAGE_MAX_BYTES);
+    }
+    for value in &state.key_values {
+        // The bytes as stored: an even number of hexadecimal digits.
+        assert_eq!(value.data_hex.len() % 2, 0, "{}", value.name);
+        if let Some(record) = &value.record {
+            // The decoded form is what the bytes say: five version bytes, the
+            // offset, a length of four, the value.
+            let version = record.version_hex.clone().unwrap_or_else(|| "00".repeat(5));
+            let spelled = format!("{version}{}04{}", hex_le(record.offset), hex_le(record.value));
+            assert_eq!(value.data_hex, spelled, "{}", value.name);
+        }
+    }
+    let Some(map) = &state.map else {
+        assert!(state.key_values.iter().all(|value| value.touches.is_none()));
+        return;
+    };
+    // The fields of a policy follow each other, four bytes apart.
+    for policy in &map.policies {
+        assert_eq!(policy.default.offset, policy.min.offset + 4, "policy {}", policy.index);
+        assert_eq!(policy.max.offset, policy.min.offset + 8, "policy {}", policy.index);
+        assert!(policy.min.offset >= map.table_offset + map.field_position);
+        assert!(policy.index < map.entries);
+    }
+    // Policies sit a whole number of entries apart.
+    for pair in map.policies.windows(2) {
+        let apart = pair[1].min.offset - pair[0].min.offset;
+        assert_eq!(apart, (pair[1].index - pair[0].index) * map.entry_bytes);
+    }
+    assert_eq!(map.key_effect == KeyEffect::NoValues, state.key_values.is_empty());
+    for value in &state.key_values {
+        let at = value.record.as_ref().and_then(|record| map.field_at(record.offset));
+        match (&value.touches, at) {
+            (Some(touched), Some((policy, kind))) => {
+                assert_eq!((touched.policy, touched.field), (policy.index, kind));
+                assert_eq!((touched.role, touched.unit), (policy.role, policy.unit));
+                assert_eq!(touched.factory, policy.field(kind).factory);
+                // A field a value covers is vouched for by the image alone.
+                assert!(!policy.field(kind).confirmed, "{}", value.name);
+            }
+            (None, None) => {}
+            other => panic!("{}: touches and the map disagree: {other:?}", value.name),
+        }
+    }
+    assert_eq!(map.proves_factory(), state.key_values.is_empty());
+}
+
 #[test]
 fn every_schema_file_round_trips_through_its_type() {
     let mut seen = BTreeSet::new();
@@ -222,6 +284,8 @@ fn every_schema_file_round_trips_through_its_type() {
     let deleted = check_method::<DeleteProfile>(&mut seen);
     let kept = check_method::<Keep>(&mut seen);
     let power = check_method::<GetPowerPolicies>(&mut seen);
+    let ceiling = check_method::<GetOverride>(&mut seen).state;
+    let taken = check_method::<PutFirmwareImage>(&mut seen);
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     assert!(deleted.deleted);
@@ -263,6 +327,30 @@ fn every_schema_file_round_trips_through_its_type() {
         check_power_reading(&gpu.power);
     }
     assert!(report.gpus.iter().any(|gpu| gpu.power.is_empty()));
+
+    // The override examples obey the rules of an override state. One shows
+    // another tool's values in the key and in effect, with the field they
+    // cover unconfirmed; the other a machine at factory, as the last piece
+    // of an image finds it.
+    check_override_state(&ceiling);
+    let map = ceiling.map.as_ref().expect("the example has a map");
+    assert_eq!(map.key_effect, KeyEffect::InEffect);
+    let touched = ceiling.key_values[0].touches.expect("the first value covers a field");
+    let covered = (PowerPolicyRole::TotalBoardPower, MapFieldKind::Maximum);
+    assert_eq!((touched.role, touched.field), covered);
+    assert!(ceiling.key_values[1].touches.is_none(), "it points at nothing the map names");
+    assert!(!map.proves_factory());
+    let after = taken.state.as_ref().expect("the last piece answers with the state");
+    check_override_state(after);
+    assert!(after.map.as_ref().is_some_and(|map| map.proves_factory()));
+    assert_eq!(taken.received_bytes, taken.total_bytes);
+    let name = "put_firmware_image.request.json";
+    let request: Request = round_trip(name, &load(name));
+    let piece: PutFirmwareImageParams = round_trip(name, &request.params);
+    assert_eq!(piece.offset as usize + piece.data_hex.len() / 2, piece.total_bytes as usize);
+    assert!(piece.data_hex.len() / 2 <= FIRMWARE_PIECE_MAX_BYTES);
+    let image = after.image.as_ref().expect("the image that was taken");
+    assert_eq!((piece.sha256.as_str(), piece.total_bytes), (image.sha256.as_str(), image.bytes));
 
     // The tuning examples obey the control model.
     for control in &controls.controls {
@@ -371,6 +459,8 @@ fn access_levels_follow_the_contract() {
             | Method::PutProfile
             | Method::DeleteProfile
             | Method::Keep => Access::Tune,
+            // The first step towards a change beyond factory limits.
+            Method::PutFirmwareImage => Access::Override,
             _ => Access::Read,
         };
         assert_eq!(method.access(), expected, "{}", method.name());
@@ -381,8 +471,12 @@ fn access_levels_follow_the_contract() {
     assert_eq!(Method::GetControls.access(), Access::Read);
     assert_eq!(Method::GetTuningState.access(), Access::Read);
     assert_eq!(Method::ListProfiles.access(), Access::Read);
-    // Nothing in this build goes beyond factory limits.
-    assert!(Method::ALL.iter().all(|m| m.access() < Access::Override));
+    // One method needs an elevated administrator: sending a firmware image.
+    // Reading the override's state is open to every client.
+    let beyond: Vec<Method> =
+        Method::ALL.into_iter().filter(|m| m.access() == Access::Override).collect();
+    assert_eq!(beyond, [Method::PutFirmwareImage]);
+    assert_eq!(Method::GetOverride.access(), Access::Read);
     assert_eq!(Access::ALL, [Access::Read, Access::Configure, Access::Tune, Access::Override]);
     assert!(Access::ALL.windows(2).all(|pair| pair[0] < pair[1]));
     for level in Access::ALL {

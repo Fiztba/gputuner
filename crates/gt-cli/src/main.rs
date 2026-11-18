@@ -4,13 +4,15 @@
 //! service carries out: `adapter set` and `adapter clear` ask it to change
 //! its own settings file, `tune set` and `tune revert` ask it to change a
 //! GPU's settings, and every `profile` command but the list asks it to
-//! change the stored profiles or to apply or keep one. The in-process engine
-//! never changes anything.
+//! change the stored profiles or to apply or keep one, and `override image`
+//! hands it a firmware image file to keep. The in-process engine never
+//! changes anything: given a firmware image it holds it in memory only.
 //!
 //! `gputuner service ...` installs and manages the Windows service. Those
 //! actions are dispatched before any connection is made: they never start
 //! the in-process engine and never connect as an ordinary client.
 
+mod ceiling;
 mod commands;
 mod monitor;
 mod pipe;
@@ -63,6 +65,15 @@ Commands:
   policies           what decides each GPU's power limit: the limit in force and where it
                      was read, the limit the driver enforces, the platform power budget and
                      the driver's power policies; --gpu <id> shows one GPU
+  override           the power-ceiling override of every GPU: what this app has done, the
+                     firmware image, the factory values it gives, and the values in the
+                     GPU's driver key; --gpu <id> shows one GPU. It only reads
+  override image <file>
+                     hand a firmware image file to the service, which keeps it and builds
+                     the map of factory values from it (needs the service and an elevated
+                     administrator terminal; with several GPUs, --gpu <id>). With --direct
+                     nothing is stored and no rights are needed: it only shows what the
+                     image gives
 
 The Windows service (install, uninstall, start and stop need an administrator terminal):
   service status     the registration, the state, who serves the pipe, and whether the
@@ -77,7 +88,8 @@ The Windows service (install, uninstall, start and stop need an administrator te
 Options:
   --json     machine-readable output
   --direct   read the hardware in-process instead of asking the service
-  --gpu <id> the GPU a tune, profile or policies command is about; 'gputuner tune' shows the ids
+  --gpu <id> the GPU a tune, profile, policies or override command is about;
+             'gputuner tune' shows the ids
   --help     show this text
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 administrator rights needed";
@@ -93,6 +105,7 @@ pub enum Command {
     Tune(tune::Tune),
     Profile(profile::ProfileCommand),
     Policies(policies::Policies),
+    Override(ceiling::Override),
 }
 
 /// What `adapter` should do.
@@ -123,6 +136,9 @@ impl Command {
     /// command that only reads, which the in-process engine can answer too.
     fn without_service(&self) -> Option<CliError> {
         match self {
+            Self::Override(command) if command.needs_override() => {
+                Some(CliError::OverrideNeedsService)
+            }
             Self::Tune(tune) if tune.action.changes_hardware() => {
                 Some(CliError::TuningNeedsService(tune.action.command()))
             }
@@ -134,6 +150,19 @@ impl Command {
             }
             _ => None,
         }
+    }
+
+    /// Whether the in-process engine of `--direct` answers a command that
+    /// otherwise needs the service: `override image`, which then builds the
+    /// map from the image and stores nothing.
+    fn direct_answers(&self) -> bool {
+        matches!(self, Self::Override(command) if command.needs_override())
+    }
+
+    /// Whether the command needs the `override` level of the service: an
+    /// elevated administrator.
+    fn needs_override(&self) -> bool {
+        matches!(self, Self::Override(command) if command.needs_override())
     }
 }
 
@@ -238,8 +267,11 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         }
         ["tune", rest @ ..] => Command::Tune(tune::parse(rest, gpu)?),
         ["policies", rest @ ..] => Command::Policies(policies::parse(rest, gpu)?),
+        ["override", rest @ ..] => Command::Override(ceiling::parse(rest, gpu)?),
         _ if gpu.is_some() => {
-            return Err(usage("--gpu applies only to the 'tune', 'profile' and 'policies' commands"))
+            return Err(usage(
+                "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands",
+            ))
         }
         ["service", rest @ ..] => {
             return parse_service(rest, json, direct).map(Invocation::Service)
@@ -281,21 +313,55 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
 /// What looking for a source of answers came to.
 type Opened = Result<Box<dyn Source>, CliError>;
 
+/// Refuses, before anything is connected, a command that needs the
+/// `override` level from a terminal that `elevated` says is not elevated.
+/// When Windows does not say, the service decides. `--direct` needs no
+/// rights: it stores nothing.
+fn check_rights(
+    direct: bool,
+    command: &Command,
+    elevated: impl FnOnce() -> Option<bool>,
+) -> Result<(), CliError> {
+    if direct || !command.needs_override() {
+        return Ok(());
+    }
+    match elevated() {
+        Some(false) => Err(CliError::OverrideNeedsElevation { said: None }),
+        Some(true) | None => Ok(()),
+    }
+}
+
 /// Picks the service unless `--direct` was given; with no service running,
 /// commands fall back to the in-process engine, which only reads. A command
 /// that only the service can carry out (`adapter set`, `adapter clear`,
-/// `tune set`, `tune revert`, the `profile` commands but the list) never
-/// falls back: without the service it is
-/// refused before any hardware is read in-process. The pipe is opened at
-/// the identification level, and at the impersonation level only for such a
-/// command, which needs `configure` or `tune`.
+/// `tune set`, `tune revert`, the `profile` commands but the list,
+/// `override image`) never falls back: without the service it is refused
+/// before any hardware is read in-process. The pipe is opened at the
+/// identification level, and at the impersonation level only for such a
+/// command, which needs `configure`, `tune` or `override`. `override image`
+/// is also refused before connecting from a terminal that is not elevated;
+/// with `--direct` the in-process engine takes it and stores nothing.
 fn open(direct: bool, command: &Command) -> Opened {
-    open_with(
+    open_checked(
         direct,
         command,
+        gt_platform::elevation::is_elevated,
         |level| Ok(Box::new(pipe::Service::connect(level)?)),
         || Ok(Box::new(Direct::start()?)),
     )
+}
+
+/// [`check_rights`] with `elevated`, then [`open_with`]: a command refused
+/// for its rights connects to nothing and starts no engine.
+fn open_checked(
+    direct: bool,
+    command: &Command,
+    elevated: impl FnOnce() -> Option<bool>,
+    connect: impl FnOnce(pipe::Level) -> Opened,
+    start_engine: impl FnOnce() -> Opened,
+) -> Opened {
+    check_rights(direct, command, elevated)?;
+    open_with(direct, command, connect, start_engine)
 }
 
 /// [`open`] with the two ways to a source given by the caller: `connect`
@@ -310,8 +376,8 @@ fn open_with(
     let service_only = command.without_service();
     if direct {
         return match service_only {
-            Some(needs_service) => Err(needs_service),
-            None => start_engine(),
+            Some(needs_service) if !command.direct_answers() => Err(needs_service),
+            _ => start_engine(),
         };
     }
     let level = match service_only {
@@ -348,10 +414,12 @@ fn run(args: &[String]) -> Result<u8, CliError> {
     Ok(0)
 }
 
-/// The exit code of a command that failed: 2 for wrong usage, 1 otherwise.
+/// The exit code of a command that failed: 2 for wrong usage, 3 for
+/// administrator rights that are needed, 1 otherwise.
 fn failure_code(error: &CliError) -> u8 {
     match error {
         CliError::Usage(_) | CliError::WhichGpu(_) => 2,
+        CliError::OverrideNeedsElevation { .. } => 3,
         _ => 1,
     }
 }
