@@ -86,7 +86,9 @@
       "no_map_reason": null,
       "key_values": [],
       "key_error": null,
-      "own": null
+      "own": null,
+      "check": null,
+      "proof": null
     }
   }
 }

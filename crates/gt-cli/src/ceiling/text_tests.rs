@@ -8,16 +8,16 @@ use super::text::{self, HOW_TO_GIVE, JSON_NOTE, OWN_MARK, UNCONFIRMED_NOTE};
 use super::Shown;
 use crate::tune::tests::NVIDIA_LABEL;
 
-fn shown(state: OverrideState) -> String {
+pub(crate) fn shown(state: OverrideState) -> String {
     text::show("service", &[Shown { label: NVIDIA_LABEL.into(), state }])
 }
 
-fn has(text: &str, part: &str) {
+pub(crate) fn has(text: &str, part: &str) {
     assert!(text.contains(part), "{part:?} missing from:\n{text}");
 }
 
 /// A state with no image, no map and nothing in the key.
-fn bare() -> OverrideState {
+pub(crate) fn bare() -> OverrideState {
     OverrideState {
         gpu: GpuId::new("g0"),
         status: OverrideStatus::None,
@@ -27,6 +27,8 @@ fn bare() -> OverrideState {
         key_values: Vec::new(),
         key_error: None,
         own: None,
+        check: None,
+        proof: None,
     }
 }
 

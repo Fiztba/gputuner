@@ -162,16 +162,18 @@ fn the_service_settles_an_override_somebody_else_removed_when_it_starts() {
     let overrides = |lines: Vec<String>| -> Vec<String> {
         lines.into_iter().filter(|line| line.starts_with("override")).collect()
     };
-    assert!(overrides(rig.engine.recover_tuning_at_start()).is_empty());
+    let nothing = overrides(rig.engine.override_at_start(false));
+    assert!(nothing.iter().all(|line| line.contains("nothing is done")), "{nothing:?}");
+    assert!(overrides(rig.engine.recover_tuning_at_start()).is_empty(), "tuning recovery leaves it alone");
     rig.ceiling.set_key_values(Vec::new());
     let again = Rig::service(&rig.dir, &rig.ceiling, &rig.session);
-    let lines = overrides(again.recover_tuning_at_start());
+    let lines = overrides(again.override_at_start(false));
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("override on GPU g0: the values GPUTuner wrote are no longer all in the GPU's driver key as it wrote them: romOverride00 is gone"), "{}", lines[0]);
     assert!(lines[0].ends_with("GPUTuner does not write these values again by itself"), "{}", lines[0]);
     assert_eq!(closed_how(&rig), Some(Closing::RemovedExternally));
     assert_eq!(again.override_state(&id()).unwrap().status, OverrideStatus::None);
-    assert!(overrides(again.recover_tuning_at_start()).is_empty(), "once");
+    assert!(overrides(again.override_at_start(false)).is_empty(), "once");
     assert!(rig.ceiling.writes().len() == 1 && rig.ceiling.deletes().is_empty(), "the key is not touched");
 }
 

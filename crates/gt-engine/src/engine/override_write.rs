@@ -72,9 +72,12 @@ impl Engine {
     ///    the way refuses the apply ([`OverrideError::Blocked`]): the error
     ///    names every blocker, and its kind is that of the first. In this
     ///    build every ceiling stays blocked; only the proof can pass.
-    /// 3. The status must be `none` (a closed journal is `none`). While
-    ///    `written` it is [`OverrideError::AlreadyWritten`], while
-    ///    `removal_pending` [`OverrideError::RestartNeeded`].
+    /// 3. The status must be `none` or one of a closed journal
+    ///    (`ineffective`, `unexpected`, `removed_at_start`,
+    ///    `identity_changed`); a proof that failed on this GPU has already
+    ///    refused it in the plan (`proof_failed`). While `written` or
+    ///    `on_trial` it is [`OverrideError::AlreadyWritten`] ("remove it
+    ///    first"), while `removal_pending` [`OverrideError::RestartNeeded`].
     /// 4. An engine without a data folder it may write (direct mode)
     ///    refuses: it could keep no journal ([`OverrideError::NoJournal`]).
     /// 5. The power policies are read for the journal's snapshot; without
@@ -130,9 +133,15 @@ impl Engine {
             return Err(blocked);
         }
         match view.state.status {
-            OverrideStatus::Written => return Err(OverrideError::AlreadyWritten),
+            OverrideStatus::Written | OverrideStatus::OnTrial => {
+                return Err(OverrideError::AlreadyWritten)
+            }
             OverrideStatus::RemovalPending => return Err(OverrideError::RestartNeeded),
             OverrideStatus::None
+            | OverrideStatus::Ineffective
+            | OverrideStatus::Unexpected
+            | OverrideStatus::RemovedAtStart
+            | OverrideStatus::IdentityChanged
             | OverrideStatus::RemovedExternally
             | OverrideStatus::Unknown => {}
         }
@@ -170,6 +179,10 @@ impl Engine {
             written_at_unix_s: unix_now(),
             who: who.to_owned(),
             status: JournalStatus::Written,
+            first_run: None,
+            check: None,
+            owed: None,
+            deleted_after_load: None,
         };
         journal::save(dir, trust, &entry).map_err(|error| {
             OverrideError::NotSaved(format!(

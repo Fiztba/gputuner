@@ -118,6 +118,36 @@ fn a_plan_without_values_says_none_could_be_worked_out_and_one_blocker_is_counte
 }
 
 #[test]
+fn a_failed_proof_is_printed_like_the_other_blockers() {
+    let mut plan = applicable_proof();
+    plan.proof = false;
+    plan.values.clear();
+    let failed = "a proof failed on this GPU model, firmware version and driver: the override \
+                  does not work here, and nothing more is written";
+    plan.blockers.push(gt_core::PlanBlocker {
+        id: gt_core::PlanBlockerId::ProofFailed,
+        text: failed.into(),
+    });
+    plan.blockers.push(gt_core::PlanBlocker {
+        id: gt_core::PlanBlockerId::UnvalidatedNotAllowed,
+        text: "raising a ceiling needs \"allow unvalidated overrides\" switched on".into(),
+    });
+    let request = OverrideRequest { power_ceiling_mw: Some(150_000), ..Default::default() };
+    let text = printed(&plan, request);
+    assert!(
+        text.contains(&format!(
+            "\n  in the way:\n    {failed}\n    raising a ceiling needs \"allow unvalidated \
+             overrides\" switched on\n\nThis plan could not be applied now: 2 things stand in the \
+             way.\n{WRITES_NOTHING}\n"
+        )),
+        "{text}"
+    );
+    // The wire name is the contract's.
+    let id = serde_json::to_value(gt_core::PlanBlockerId::ProofFailed).unwrap();
+    assert_eq!(id, "proof_failed");
+}
+
+#[test]
 fn a_single_ceiling_and_a_policy_without_a_role_are_named_in_words() {
     let request = OverrideRequest { input_current_ceiling_ma: Some(14_300), ..Default::default() };
     let mut plan = applicable_proof();

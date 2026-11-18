@@ -6,10 +6,17 @@
 //! The rules ("The state" in brief P8-E, "Removal" and "Baseline" in "The
 //! power-ceiling override" of `docs/ARCHITECTURE.md`):
 //!
-//! - No journal, or a closed one: `none`.
+//! - No journal, or one closed as not written, removed or removed
+//!   externally: `none`.
+//! - A journal closed as `ineffective`, `unexpected`, `removed_at_start` or
+//!   `identity_changed`: that status, with no `own`, until the next apply.
+//!   While the values were deleted in this run of Windows and the driver
+//!   may have loaded them, it is `removal_pending` instead: that is how a
+//!   client learns that a restart of Windows is needed, after any deletion.
 //! - A journal that says `written`, and every value it names is in the key
 //!   byte for byte: `written`, restart needed while this is the run of
-//!   Windows it was written in.
+//!   Windows it was written in; `on_trial` once a check after the driver
+//!   loaded has passed.
 //! - A journal that says `written`, and a value is missing or different:
 //!   `removed_externally`.
 //! - A removal in a later run of Windows than the write: `removal_pending`,
@@ -35,6 +42,14 @@ use super::journal::{JournalStatus, OverrideJournal};
 /// Whether two markers name one run of Windows: both are known, and equal.
 pub(crate) fn same_session(a: Option<u64>, b: Option<u64>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if a == b)
+}
+
+/// Whether values deleted in the run of Windows `deleted_in` may still be
+/// held by the driver in the run `now`: until a run that can be told to be
+/// another one. A run that cannot be told is never taken for the next one.
+/// Pure.
+pub(crate) fn pending(deleted_in: Option<u64>, now: Option<u64>) -> bool {
+    !(now.is_some() && deleted_in.is_some() && !same_session(deleted_in, now))
 }
 
 /// What the journal and the key come to.
@@ -66,12 +81,20 @@ pub(crate) fn judge(
         Ok(Some(journal)) => journal,
     };
     match &journal.status {
-        JournalStatus::Closed { .. } => plain(OverrideStatus::None),
-        JournalStatus::RemovalPending { removed_in_session: boot_session, .. } => {
-            if now.is_some() && boot_session.is_some() && !same_session(*boot_session, now) {
-                plain(OverrideStatus::None)
-            } else {
+        JournalStatus::Closed { how, .. } => match how.shown_status() {
+            None => plain(OverrideStatus::None),
+            // Deleted after the driver may have loaded them: it holds them
+            // until it next loads, as after a removal in a later run.
+            Some(_) if journal.deleted_after_load.is_some_and(|d| pending(d.in_session, now)) => {
                 plain(OverrideStatus::RemovalPending)
+            }
+            Some(status) => plain(status),
+        },
+        JournalStatus::RemovalPending { removed_in_session, .. } => {
+            if pending(*removed_in_session, now) {
+                plain(OverrideStatus::RemovalPending)
+            } else {
+                plain(OverrideStatus::None)
             }
         }
         JournalStatus::Written => {
@@ -100,7 +123,12 @@ pub(crate) fn judge(
                     written_at_unix_s: journal.written_at_unix_s,
                     restart_needed: same_session(journal.boot_session, now),
                 };
-                Judged { status: OverrideStatus::Written, own: Some(own), unknown: None }
+                let status = if journal.on_trial() {
+                    OverrideStatus::OnTrial
+                } else {
+                    OverrideStatus::Written
+                };
+                Judged { status, own: Some(own), unknown: None }
             } else {
                 plain(OverrideStatus::RemovedExternally)
             }

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use gt_core::{GpuId, IncidentKind, TuningStatus};
 use gt_engine::testing::FakeLimit;
 
-use super::at_start::RECOVERY_LEFT_FOR_LATER;
+use super::at_start::{OVERRIDE_LEFT_FOR_LATER, RECOVERY_LEFT_FOR_LATER};
 use super::*;
 use crate::testing::{
     engine_in, engine_with_gpus, engine_without_gpus, fake_gpu, limit_gpu, limit_mc, temp_dir,
@@ -363,11 +363,11 @@ fn nothing_is_recovered_once_the_service_is_stopping() {
     let stopping = Stop::new();
     stopping.request_shutdown();
     let lines = recover_tuning(&engine, &EngineSlot::new(), &stopping);
-    assert_eq!(lines, [RECOVERY_LEFT_FOR_LATER]);
+    assert_eq!(lines, [RECOVERY_LEFT_FOR_LATER, OVERRIDE_LEFT_FOR_LATER]);
     // The stop has already closed the gate for changes to hardware.
     let closed = EngineSlot::new();
     closed.end_tuning();
-    assert_eq!(recover_tuning(&engine, &closed, &Stop::new()), [RECOVERY_LEFT_FOR_LATER]);
+    assert_eq!(recover_tuning(&engine, &closed, &Stop::new()), [RECOVERY_LEFT_FOR_LATER, OVERRIDE_LEFT_FOR_LATER]);
     assert_eq!((limit.reads(), limit.writes()), (reads, vec![80_000]), "the driver was not asked");
     // The journal keeps the entry for the next start.
     assert!(engine.tuning_state(&id).is_applied());

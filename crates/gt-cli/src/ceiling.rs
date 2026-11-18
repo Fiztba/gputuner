@@ -40,6 +40,7 @@ use crate::tune::{chosen, gpus_of, the_one, Gpu};
 use crate::usage;
 
 pub(crate) mod apply;
+pub(crate) mod check;
 pub(crate) mod image;
 pub(crate) mod plan;
 pub(crate) mod remove;
@@ -224,6 +225,8 @@ fn show(source: &mut dyn Source, gpus: &[Gpu], json: bool) -> Result<String, Cli
     Ok(text::show(source.name(), &shown))
 }
 
+#[cfg(test)]
+mod check_tests;
 #[cfg(test)]
 mod image_tests;
 #[cfg(test)]

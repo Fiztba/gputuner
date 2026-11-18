@@ -311,6 +311,8 @@ fn every_key_effect_has_its_words() {
         key_values: Vec::new(),
         key_error: None,
         own: None,
+        check: None,
+        proof: None,
     };
     let text = super::taken_text(&state);
     assert!(text.ends_with("a map with 2 policies; the values in the key are in effect"), "{text}");

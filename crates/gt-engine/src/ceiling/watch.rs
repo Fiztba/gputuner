@@ -1,0 +1,122 @@
+//! What the engines of one data folder remember, in this process, about
+//! the first runs under an override that wait for their check, and about
+//! decisions at start that wait for discovery to have had a minute. In
+//! memory only: what matters after a restart is in the override journal.
+//!
+//! The two minutes are counted in the waits the service reports on its
+//! watch, never read from a clock, as for a start-up apply: a laptop that
+//! sleeps a minute after it started wakes up to a clock that has moved on
+//! by hours and has still run for one minute only under the values.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use gt_core::GpuId;
+
+/// One first run that waits for its check.
+#[derive(Debug, Clone)]
+struct Waiting {
+    gpu: GpuId,
+    /// How long it has waited, in the waits reported.
+    waited: Duration,
+    /// Whether a check that could not read the policies has been logged,
+    /// so that it is logged once while it keeps failing.
+    unread_told: bool,
+}
+
+#[derive(Debug, Default)]
+struct Mem {
+    first_runs: Vec<Waiting>,
+    /// True while a decision at start waits for discovery to have had a
+    /// minute.
+    decision_waits: bool,
+}
+
+/// The first runs waiting for their check, and whether a decision at start
+/// waits, for the engines of one data folder.
+#[derive(Debug, Default)]
+pub(crate) struct Watched {
+    mem: Mutex<Mem>,
+}
+
+impl Watched {
+    fn mem(&self) -> MutexGuard<'_, Mem> {
+        self.mem.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts counting for the first run on `gpu`, unless it is counted
+    /// already.
+    pub(crate) fn watch(&self, gpu: &GpuId) {
+        let mut mem = self.mem();
+        if !mem.first_runs.iter().any(|one| &one.gpu == gpu) {
+            let waiting = Waiting { gpu: gpu.clone(), waited: Duration::ZERO, unread_told: false };
+            mem.first_runs.push(waiting);
+        }
+    }
+
+    /// Stops counting for `gpu`.
+    pub(crate) fn forget(&self, gpu: &GpuId) {
+        self.mem().first_runs.retain(|one| &one.gpu != gpu);
+    }
+
+    /// How many first runs wait for their check.
+    pub(crate) fn len(&self) -> usize {
+        self.mem().first_runs.len()
+    }
+
+    /// Adds `waited` to every first run, and returns those that have waited
+    /// at least `after`.
+    pub(crate) fn advance(&self, waited: Duration, after: Duration) -> Vec<GpuId> {
+        let mut mem = self.mem();
+        for one in &mut mem.first_runs {
+            one.waited = one.waited.saturating_add(waited);
+        }
+        mem.first_runs.iter().filter(|one| one.waited >= after).map(|one| one.gpu.clone()).collect()
+    }
+
+    /// Notes that a check on `gpu` could not read; true the first time in a
+    /// row, when it is to be logged.
+    pub(crate) fn unread_first(&self, gpu: &GpuId) -> bool {
+        let mut mem = self.mem();
+        let Some(one) = mem.first_runs.iter_mut().find(|one| &one.gpu == gpu) else { return true };
+        !std::mem::replace(&mut one.unread_told, true)
+    }
+
+    /// Says whether a decision at start waits for discovery to have had a
+    /// minute.
+    pub(crate) fn set_decision_waits(&self, waits: bool) {
+        self.mem().decision_waits = waits;
+    }
+
+    /// Whether a decision at start waits for discovery to have had a
+    /// minute.
+    pub(crate) fn decision_waits(&self) -> bool {
+        self.mem().decision_waits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_two_minutes_are_counted_in_the_waits_reported() {
+        let watched = Watched::default();
+        let (g0, g1) = (GpuId::new("g0"), GpuId::new("g1"));
+        let minute = Duration::from_secs(60);
+        watched.watch(&g0);
+        watched.watch(&g0);
+        assert_eq!(watched.len(), 1, "counted once");
+        assert!(watched.advance(minute, 2 * minute).is_empty());
+        watched.watch(&g1);
+        assert_eq!(watched.advance(minute, 2 * minute), [g0.clone()]);
+        assert_eq!(watched.advance(minute, 2 * minute), [g0.clone(), g1.clone()]);
+        watched.forget(&g0);
+        assert_eq!(watched.len(), 1);
+        assert!(watched.unread_first(&g1));
+        assert!(!watched.unread_first(&g1), "told once");
+        assert!(!watched.decision_waits());
+        watched.set_decision_waits(true);
+        assert!(watched.decision_waits());
+    }
+}

@@ -247,13 +247,10 @@ impl Engine {
     /// replaces is still alive, as the service does: the two then share one
     /// tuning state, and the new one knows which entries this run wrote.
     ///
-    /// It also settles the override journal of every GPU whose values
-    /// somebody else removed or changed: the journal is closed as
-    /// `removed_externally` and nothing is written to the registry.
+    /// The override journals are settled beside it, by
+    /// [`Engine::override_at_start`].
     pub fn recover_tuning_at_start(&self) -> Vec<String> {
-        let mut lines = self.tuning.recover_at_start(&self.tuning_home(), &self.tuning_targets());
-        lines.extend(self.settle_overrides_at_start());
-        lines
+        self.tuning.recover_at_start(&self.tuning_home(), &self.tuning_targets())
     }
 
     /// Receives every sample taken from now on, every change of a GPU's

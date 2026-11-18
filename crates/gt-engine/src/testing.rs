@@ -226,7 +226,7 @@ impl GpuBackend for Fake {
     }
     fn read_power(&self, _: &GpuId) -> Partial<PowerReading> {
         self.trip();
-        let from_ceiling = || self.ceiling.as_ref()?.power().map(Partial::complete);
+        let from_ceiling = || self.ceiling.as_ref()?.power();
         self.power.clone().or_else(from_ceiling).unwrap_or_default()
     }
     fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {

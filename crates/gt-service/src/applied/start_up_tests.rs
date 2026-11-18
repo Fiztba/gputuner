@@ -135,6 +135,8 @@ fn the_watch_settles_a_start_up_apply_once_its_two_minutes_are_up() {
         every: Duration::from_secs(3_600),
         poll: Duration::from_millis(10),
         settle_after: Duration::from_millis(300),
+        check_after: gt_engine::OVERRIDE_CHECK_AFTER,
+        discovery_minute: crate::applied::DISCOVERY_MINUTE,
     };
     let reads = at_start.limit.reads();
     let begun = Instant::now();

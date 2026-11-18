@@ -55,6 +55,16 @@ fn outcome(status: OverrideStatus) -> &'static str {
         OverrideStatus::Written => {
             "GPUTuner's override is still written: the service deleted none of its values."
         }
+        OverrideStatus::OnTrial => {
+            "GPUTuner's override is still in force: the service deleted none of its values."
+        }
+        OverrideStatus::Ineffective
+        | OverrideStatus::Unexpected
+        | OverrideStatus::RemovedAtStart
+        | OverrideStatus::IdentityChanged => {
+            "Nothing was left to delete: the service had already deleted GPUTuner's values when it \
+             closed the override, as said below."
+        }
         OverrideStatus::Unknown => {
             "What the removal did is not known: the override journal cannot be read."
         }

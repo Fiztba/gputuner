@@ -84,6 +84,79 @@ pub enum Closing {
     /// The values were gone from the key, or somebody else had changed
     /// them. This app never writes them again by itself.
     RemovedExternally,
+    /// The check after the driver loaded found a touched maximum still at
+    /// its factory value: the override does not work on this machine. This
+    /// app deleted its values.
+    Ineffective,
+    /// The check after the driver loaded found something else than the
+    /// planned change. This app deleted its values.
+    Unexpected,
+    /// The first run of Windows under the values did not end in an orderly
+    /// way, the GPU was missing or its backend degraded before a check had
+    /// passed, or the run could not be told. This app deleted its values at
+    /// start.
+    RemovedAtStart,
+    /// The firmware version or the GPU is not the one the values were
+    /// written for. This app deleted its values.
+    IdentityChanged,
+}
+
+impl Closing {
+    /// The override's status while a journal closed this way is the one
+    /// there; `None` for the closings that leave the status `none`.
+    pub fn shown_status(self) -> Option<gt_core::OverrideStatus> {
+        use gt_core::OverrideStatus as S;
+        match self {
+            Self::NotWritten | Self::Removed | Self::RemovedExternally => None,
+            Self::Ineffective => Some(S::Ineffective),
+            Self::Unexpected => Some(S::Unexpected),
+            Self::RemovedAtStart => Some(S::RemovedAtStart),
+            Self::IdentityChanged => Some(S::IdentityChanged),
+        }
+    }
+
+    /// The closing in the words of a log line.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::NotWritten => "not written",
+            Self::Removed => "removed",
+            Self::RemovedExternally => "removed externally",
+            Self::Ineffective => "ineffective",
+            Self::Unexpected => "unexpected",
+            Self::RemovedAtStart => "removed at start",
+            Self::IdentityChanged => "identity changed",
+        }
+    }
+}
+
+/// The first run of Windows in which the driver may have loaded the values:
+/// recorded at the start of the service in that run, before the check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstRun {
+    /// The run of Windows.
+    pub boot_session: u64,
+    /// When the service recorded it, in seconds since the Unix epoch.
+    pub began_at_unix_s: u64,
+}
+
+/// A deletion that is owed: the values are to go, and could not be
+/// deleted when that was decided (the GPU was not there, or its key could
+/// not be changed). They are deleted when that can be done, and the
+/// journal is then closed as `how`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owed {
+    /// How the journal is closed once they are gone.
+    pub how: Closing,
+    /// Why they are to go, in a sentence.
+    pub reason: String,
+}
+
+/// Set on a journal whose values were deleted in a run of Windows in which
+/// the driver may have loaded them: it holds them until it next loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedAfterLoad {
+    /// The run of Windows they were deleted in, when it could be told.
+    pub in_session: Option<u64>,
 }
 
 /// What has become of what a journal says was written.
@@ -147,12 +220,41 @@ pub struct OverrideJournal {
     /// What has become of it.
     #[serde(flatten)]
     pub status: JournalStatus,
+    /// The first run of Windows under the values, once the service has
+    /// recorded it; it is "in progress" until a check has been made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_run: Option<FirstRun>,
+    /// The check made after the driver loaded with the values, once it was
+    /// made: passed (the override is on trial), or failed (the journal was
+    /// closed as `ineffective` or `unexpected`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<gt_core::OverrideCheck>,
+    /// A deletion that was decided and could not be made yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owed: Option<Owed>,
+    /// Set when the values were deleted in a run of Windows in which the
+    /// driver may have loaded them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_after_load: Option<DeletedAfterLoad>,
 }
 
 impl OverrideJournal {
-    /// True while the journal says the values are meant to be in the key.
+    /// True while the journal says the values are meant to be in the key
+    /// (`written`, and `on_trial` once a check has passed).
     pub fn is_written(&self) -> bool {
         self.status == JournalStatus::Written
+    }
+
+    /// True while the values are meant to be in the key and a check after
+    /// the driver loaded them has passed: the override is on trial.
+    pub fn on_trial(&self) -> bool {
+        self.is_written() && self.check.as_ref().is_some_and(|check| check.passed)
+    }
+
+    /// True while the first run of Windows under the values is recorded
+    /// and no check has been made yet.
+    pub fn first_run_in_progress(&self) -> bool {
+        self.is_written() && self.first_run.is_some() && self.check.is_none()
     }
 
     /// Whether `name` with the bytes `data_hex` is, byte for byte, a value
@@ -205,6 +307,53 @@ pub fn load(
         }),
         journal => Ok(journal),
     }
+}
+
+/// The override journals in `dir` of the GPUs that are not in `known`,
+/// each by the name of its file: the journal, `None` for a file that holds
+/// none, or why it cannot be used. The folder is checked first; only names
+/// are listed outside the gate, and every file is read through it. A
+/// missing folder holds none. Read-only.
+pub fn load_others(
+    dir: &Path,
+    trust: &Trust,
+    known: &[GpuId],
+) -> Result<Vec<(String, Result<Option<OverrideJournal>, TuningStoreError>)>, TuningStoreError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            let source = gt_platform::secure_dir::SecureDirError::Open(error);
+            return Err(TuningStoreError::Io { path: dir.to_path_buf(), source });
+        }
+    };
+    gt_platform::secure_dir::check_dir(dir, trust)
+        .map_err(|error| tuning_store::failed(dir, ".", trust, error))?;
+    let known: Vec<String> = known.iter().map(journal_file_name).collect();
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with(OVERRIDE_FILE_PREFIX) && name.ends_with(".json"))
+        .filter(|name| !known.contains(name))
+        .collect();
+    names.sort();
+    let found = names
+        .into_iter()
+        .map(|name| {
+            let read = tuning_store::load::<OverrideFile>(dir, &name, trust).and_then(|file| {
+                match file.journal {
+                    Some(journal) if journal_file_name(&journal.gpu) != name => {
+                        Err(TuningStoreError::Unusable {
+                            path: trusted::file_in(dir, &name),
+                            reason: format!("it is the journal of the GPU `{}`", journal.gpu),
+                        })
+                    }
+                    journal => Ok(journal),
+                }
+            });
+            (name, read)
+        })
+        .collect();
+    Ok(found)
 }
 
 /// Writes `journal` to its GPU's file in `dir` and flushes it, in place of

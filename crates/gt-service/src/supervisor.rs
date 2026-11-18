@@ -14,7 +14,10 @@
 //! entry which a degraded discovery could not look at is settled by the
 //! engine that can. Then, once per run and on the first engine only, the
 //! profile marked "apply at start" is applied ([`start_up_apply`]). These
-//! two are the only writes to hardware made here.
+//! two are the only writes to hardware made here. Beside the recovery, on
+//! every engine taken into use, the power-ceiling override's journals are
+//! decided on, which may delete the app's own override values from the
+//! registry.
 //!
 //! A thread stuck in a vendor call cannot be cancelled. So nothing here
 //! waits without a limit, and when a limit passes the service is told to
@@ -92,6 +95,13 @@ pub struct Timing {
     /// How long after a start-up apply the engine is asked to record that
     /// the apply survived (see [`crate::applied::Survival`]).
     pub start_up_settle_after: Duration,
+    /// How long into the first run of Windows under the power-ceiling
+    /// override the check is made (see [`gt_engine::Engine::override_tick`]).
+    pub override_check_after: Duration,
+    /// How long discovery has from the start of the service before a
+    /// decision about an override whose GPU is missing or degraded is made
+    /// (see [`gt_engine::Engine::override_at_start`]).
+    pub discovery_minute: Duration,
 }
 
 impl Default for Timing {
@@ -105,6 +115,8 @@ impl Default for Timing {
             stall_floor: STALL_FLOOR,
             applied_check_every: crate::applied::CHECK_EVERY,
             start_up_settle_after: crate::applied::START_UP_SURVIVAL,
+            override_check_after: gt_engine::OVERRIDE_CHECK_AFTER,
+            discovery_minute: crate::applied::DISCOVERY_MINUTE,
         }
     }
 }

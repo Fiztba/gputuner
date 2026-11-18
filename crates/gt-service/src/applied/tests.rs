@@ -114,6 +114,8 @@ fn the_watch_reads_back_at_its_pace_and_logs_a_drop_once() {
         every: Duration::from_millis(40),
         poll: Duration::from_millis(10),
         settle_after: START_UP_SURVIVAL,
+        check_after: gt_engine::OVERRIDE_CHECK_AFTER,
+        discovery_minute: crate::applied::DISCOVERY_MINUTE,
     };
     let thread = watch.spawn().unwrap();
     // Before the first discovery there is nothing to look at.

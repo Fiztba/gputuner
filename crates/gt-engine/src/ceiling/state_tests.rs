@@ -171,3 +171,45 @@ fn a_baseline_is_told_when_the_driver_may_hold_the_apps_own_values() {
     }
     assert_eq!(own_in_effect(None, Some(8)), None);
 }
+
+#[test]
+fn a_check_that_passed_is_on_trial_with_the_values_still_own() {
+    let mut journal = proof_journal("g0");
+    journal.check = Some(gt_core::OverrideCheck {
+        at_unix_s: 1,
+        passed: true,
+        text: "passed".into(),
+        platform_before: None,
+        platform_after: None,
+        enforced_limit_mw: None,
+    });
+    let judged = judge(&Ok(Some(journal.clone())), &Ok(vec![ours()]), Some(8));
+    assert_eq!(judged.status, OverrideStatus::OnTrial);
+    assert!(!judged.own.expect("the values are the app's own").restart_needed);
+    assert_eq!(status(Ok(Some(journal)), Ok(Vec::new()), Some(8)), OverrideStatus::RemovedExternally);
+}
+
+#[test]
+fn a_journal_closed_after_the_driver_loaded_shows_its_status_once_windows_started_again() {
+    use crate::ceiling::journal::DeletedAfterLoad;
+    let cases = [
+        (Closing::Ineffective, OverrideStatus::Ineffective),
+        (Closing::Unexpected, OverrideStatus::Unexpected),
+        (Closing::RemovedAtStart, OverrideStatus::RemovedAtStart),
+        (Closing::IdentityChanged, OverrideStatus::IdentityChanged),
+    ];
+    for (how, shown) in cases {
+        let mut journal = proof_journal("g0");
+        journal.status = JournalStatus::Closed { closed_at_unix_s: 1, how, detail: "x".into() };
+        // Deleted before the driver could have loaded them: the status.
+        let judged = judge(&Ok(Some(journal.clone())), &Ok(Vec::new()), Some(8));
+        assert_eq!((judged.status, judged.own), (shown, None), "{how:?}");
+        // Deleted in the run of Windows 8, after the driver loaded them: a
+        // restart is needed while this is that run, or cannot be told.
+        journal.deleted_after_load = Some(DeletedAfterLoad { in_session: Some(8) });
+        let journal = Ok(Some(journal));
+        assert_eq!(status(journal.clone(), Ok(Vec::new()), Some(8)), OverrideStatus::RemovalPending, "{how:?}");
+        assert_eq!(status(journal.clone(), Ok(Vec::new()), None), OverrideStatus::RemovalPending, "{how:?}");
+        assert_eq!(status(journal, Ok(Vec::new()), Some(9)), shown, "{how:?}");
+    }
+}

@@ -53,6 +53,7 @@ struct CeilingState {
     writes: Vec<Vec<OverrideValue>>,
     deletes: Vec<Vec<String>>,
     power: Option<PowerReading>,
+    power_error: Option<GpuError>,
     maps: Vec<(Vec<u8>, Result<PowerMap, MapError>)>,
     other_images: Result<PowerMap, MapError>,
     handed: Vec<Vec<u8>>,
@@ -102,6 +103,7 @@ impl FakeCeiling {
             writes: Vec::new(),
             deletes: Vec::new(),
             power: None,
+            power_error: None,
             maps: Vec::new(),
             other_images: Err(MapError::NotThisGpu(UNKNOWN_IMAGE.to_owned())),
             handed: Vec::new(),
@@ -179,13 +181,27 @@ impl FakeCeiling {
     }
 
     /// Says what a read of the power side returns when the backend is given
-    /// no power reading of its own (`Fake::power`); `None` is nothing.
+    /// no power reading of its own (`Fake::power`); `None` is nothing. The
+    /// driver's numbers can be changed this way between a write and the
+    /// check after the next driver load, as a restart of Windows would.
     pub fn set_power(&self, power: Option<PowerReading>) {
         self.lock().power = power;
     }
 
-    pub(super) fn power(&self) -> Option<PowerReading> {
-        self.lock().power.clone()
+    /// Makes every read of the power side fail with `error` (no policies,
+    /// and the error beside them), or, with `None`, answer again.
+    pub fn fail_power(&self, error: Option<GpuError>) {
+        self.lock().power_error = error;
+    }
+
+    pub(super) fn power(&self) -> Option<gt_core::Partial<PowerReading>> {
+        let state = self.lock();
+        if let Some(error) = &state.power_error {
+            let mut failed = gt_core::Partial::complete(PowerReading::default());
+            failed.push_error("power_policies", error.clone());
+            return Some(failed);
+        }
+        state.power.clone().map(gt_core::Partial::complete)
     }
 
     /// Says what building the map of exactly `image` comes to from now on:

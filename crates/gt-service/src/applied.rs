@@ -11,6 +11,13 @@
 //!   profile at start, the same thread asks the engine to record that the
 //!   apply survived, which the engine does only when the values are still
 //!   in place ([`Survival`]; "Start-up and the boot guard" in the contract).
+//! - **The power-ceiling override.** On every wait the same thread gives
+//!   the engine the override's tick ([`override_tick`]): two minutes into
+//!   the first run of Windows under the values it makes the check that the
+//!   driver took them, and once discovery has had a minute it makes a
+//!   decision at start that waited for a GPU that was missing or degraded.
+//!   Either may delete the values from the registry, through the gate for
+//!   changes, and every line is logged.
 //! - **Stopping.** When the service is asked to stop, it first puts back
 //!   what it applied ([`settle_at_stop`]), so that the GPU is never left
 //!   tuned with nobody watching. At a Windows shutdown it writes nothing to
@@ -30,7 +37,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use gt_core::{ControlId, TuningState, TuningValues};
-use gt_engine::{Engine, Settle};
+use gt_engine::{Engine, OverrideTick, Settle};
 
 use crate::log;
 use crate::slot::EngineSlot;
@@ -41,6 +48,9 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// How long after a start-up apply the service asks the engine to record
 /// that the apply survived: the contract's two minutes.
 pub const START_UP_SURVIVAL: Duration = Duration::from_secs(120);
+/// How long discovery has from the start of the service before a decision
+/// about an override whose GPU is missing or degraded is made: a minute.
+pub const DISCOVERY_MINUTE: Duration = Duration::from_secs(60);
 
 /// One value of a control as text for the log, in the unit people use:
 /// `80.0 C`, `150.0 W`.
@@ -156,9 +166,33 @@ pub fn settle_survived(engine: &Engine) {
     }
 }
 
+/// Gives the engine in use the power-ceiling override's tick for one wait
+/// of `waited` ([`gt_engine::Engine::override_tick`]), and logs every line
+/// it answers: every decision, every value deleted (name and bytes), and
+/// every check with its sentences. It may **delete values from the
+/// registry**, so it passes through the gate for changes to hardware: once
+/// the service is stopping it does nothing. With nothing to watch it costs
+/// one look at memory.
+///
+/// A panic in it is this tick's loss only; the panic is in the log.
+pub fn override_tick(
+    engine: &Engine,
+    slot: &EngineSlot,
+    waited: Duration,
+    check_after: Duration,
+    discovery_had_a_minute: bool,
+) {
+    let tick = OverrideTick { waited, check_after, discovery_had_a_minute };
+    let lines = catch_unwind(AssertUnwindSafe(|| slot.tune(|| engine.override_tick(tick))));
+    for line in lines.ok().flatten().unwrap_or_default() {
+        log::line(&line);
+    }
+}
+
 /// The watch over what is applied: a thread that looks at the engine in use
-/// at a fixed pace until the service stops, and settles a start-up apply
-/// that has lasted its two minutes.
+/// at a fixed pace until the service stops, settles a start-up apply that
+/// has lasted its two minutes, and gives the power-ceiling override its
+/// tick on every wait ([`override_tick`]).
 pub struct Watch {
     /// Where the engine in use is found.
     pub slot: Arc<EngineSlot>,
@@ -171,6 +205,13 @@ pub struct Watch {
     /// How long after a start-up apply it asks the engine to record that
     /// the apply survived; the service uses [`START_UP_SURVIVAL`].
     pub settle_after: Duration,
+    /// How long into the first run of Windows under an override the check
+    /// is made; the service uses [`gt_engine::OVERRIDE_CHECK_AFTER`].
+    pub check_after: Duration,
+    /// How long from the start of the watch (which starts with the service)
+    /// discovery has before a decision about an override whose GPU is
+    /// missing or degraded is made; the service uses [`DISCOVERY_MINUTE`].
+    pub discovery_minute: Duration,
 }
 
 impl Watch {
@@ -185,6 +226,8 @@ impl Watch {
         let wait = self.poll.min(self.every);
         let mut next = Instant::now() + self.every;
         let mut survival = Survival::new(self.settle_after);
+        // Counted in waits, like the two minutes.
+        let mut since_start = Duration::ZERO;
         while !self.stop.is_set() {
             if Instant::now() >= next {
                 // With nothing applied this is one look at memory.
@@ -194,11 +237,17 @@ impl Watch {
                 next = Instant::now() + self.every;
             }
             thread::sleep(wait);
+            since_start = since_start.saturating_add(wait);
             // One look at memory. The engines of a run share what they know
             // of the start-up applies, so the one in use answers for all.
             let Some(engine) = self.slot.get() else { continue };
             if survival.due(engine.start_up_applies_pending(), wait) && !self.stop.is_set() {
                 settle_survived(&engine);
+            }
+            // The same holds for the first runs under an override.
+            if !self.stop.is_set() {
+                let minute = since_start >= self.discovery_minute;
+                override_tick(&engine, &self.slot, wait, self.check_after, minute);
             }
         }
     }
@@ -360,6 +409,8 @@ pub fn note_left_applied(slot: &EngineSlot) {
     }
 }
 
+#[cfg(test)]
+mod override_tests;
 #[cfg(test)]
 mod power_tests;
 #[cfg(test)]

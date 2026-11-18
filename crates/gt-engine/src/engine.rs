@@ -24,7 +24,10 @@
 //! - `profiles` holds the stored profiles, keeping one, and start-up apply.
 //! - `ceiling` holds the power-ceiling override's state, takes a firmware
 //!   image and plans an override; `override_write` writes one (the
-//!   registry, journal first) and `override_remove` removes it.
+//!   registry, journal first) and `override_remove` removes it;
+//!   `override_after` decides at the start of the service in the runs of
+//!   Windows after the write, and `override_check` makes the check two
+//!   minutes into the first of them; both delete the values when they go.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -49,6 +52,8 @@ use crate::tuning::Tuning;
 mod baselines;
 mod ceiling;
 mod health;
+mod override_after;
+mod override_check;
 mod override_remove;
 mod override_write;
 mod power;
@@ -58,6 +63,7 @@ mod settings;
 mod start;
 mod tuning;
 
+pub use override_after::{OverrideTick, OVERRIDE_CHECK_AFTER};
 pub use profiles::BootSessionSource;
 
 /// The reason both system capabilities carry on a machine with no battery.
@@ -401,6 +407,8 @@ mod tests_current_watch;
 mod tests_health;
 #[cfg(test)]
 mod tests_override;
+#[cfg(test)]
+mod tests_override_after;
 #[cfg(test)]
 mod tests_override_remove;
 #[cfg(test)]

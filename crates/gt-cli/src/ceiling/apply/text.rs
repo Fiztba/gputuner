@@ -103,7 +103,7 @@ pub fn written(source: &str, label: &str, state: &OverrideState) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "GPUTuner power-ceiling override apply (source: {source})");
     let _ = writeln!(out, "\nGPU {label}");
-    let _ = writeln!(out, "  what this app has done: {}", status_words(state.status));
+    let _ = writeln!(out, "  what this app has done: {}", status_words(state));
     match &state.own {
         Some(own) => {
             let _ = writeln!(

@@ -51,8 +51,9 @@ pub use ceiling::{
 };
 pub use ceiling_plan::{
     check_ceiling, far_above_factory, format_policy_value, proof_value, proportional_current_ma,
-    CeilingError, OverridePlan, OverrideRequest, OverrideWarning, OverrideWarningId, OwnOverride,
-    PlanBlocker, PlanBlockerId, PlannedValue, RequestError, PROOF_STEP_MW,
+    CeilingError, OverrideCheck, OverridePlan, OverrideRequest, OverrideWarning,
+    OverrideWarningId, OwnOverride, PlanBlocker, PlanBlockerId, PlannedValue, ProofRecord,
+    RequestError, PROOF_STEP_MW,
 };
 pub use control::{
     format_temp_mc, reduce_only_upper_bound, validate_gpu_temp_limit, validate_value, ControlId,

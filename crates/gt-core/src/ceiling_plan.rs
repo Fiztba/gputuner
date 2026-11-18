@@ -18,7 +18,7 @@ use thiserror::Error;
 use crate::ceiling::TouchedField;
 use crate::control::{ControlUnit, CURRENT_STEP_MA, POWER_STEP_MW};
 use crate::identity::GpuId;
-use crate::power_policy::{PowerPolicyRole, PowerPolicyUnit};
+use crate::power_policy::{PlatformPowerReading, PowerPolicyRole, PowerPolicyUnit};
 
 /// How far the proof moves the board power maximum down, in milliwatts.
 pub const PROOF_STEP_MW: u32 = 1_000;
@@ -242,6 +242,9 @@ pub enum PlanBlockerId {
     /// No proof has passed on this GPU model, firmware version and driver
     /// branch.
     ProofNeeded,
+    /// A proof failed on this GPU model, firmware version and driver: the
+    /// override does not work here, and nothing more is written.
+    ProofFailed,
     /// "Allow unvalidated overrides" is not switched on.
     UnvalidatedNotAllowed,
     /// The request passes a soft limit it does not acknowledge.
@@ -300,6 +303,40 @@ pub struct OwnOverride {
     /// True while Windows has not been restarted since: the driver has not
     /// loaded with the values, so nothing has changed for the GPU.
     pub restart_needed: bool,
+}
+
+/// The check made after the driver loaded with this app's values in the
+/// key: did it report each touched maximum at its new value, and every
+/// other minimum, default and maximum as before?
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverrideCheck {
+    /// When the check was made, in seconds since the Unix epoch.
+    pub at_unix_s: u64,
+    /// True when exactly the planned change was found and no other.
+    pub passed: bool,
+    /// What was found, in sentences that state the numbers.
+    pub text: String,
+    /// The platform controller's values when the values were written, on a
+    /// machine that has that controller.
+    pub platform_before: Option<PlatformPowerReading>,
+    /// The platform controller's values at the check.
+    pub platform_after: Option<PlatformPowerReading>,
+    /// The limit the driver reported as enforced at the check, in
+    /// milliwatts.
+    pub enforced_limit_mw: Option<u32>,
+}
+
+/// The outcome of the proof on one GPU model, firmware version and driver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofRecord {
+    /// True when the proof passed. False makes the override unavailable
+    /// there.
+    pub passed: bool,
+    /// When the check that decided it was made, in seconds since the Unix
+    /// epoch.
+    pub at_unix_s: u64,
+    /// The evidence, in sentences.
+    pub text: String,
 }
 
 impl OverridePlan {

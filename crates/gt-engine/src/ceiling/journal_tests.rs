@@ -57,6 +57,10 @@ pub(crate) fn proof_journal(gpu: &str) -> OverrideJournal {
         written_at_unix_s: 1_763_467_200,
         who: "MACHINE\\owner".into(),
         status: JournalStatus::Written,
+        first_run: None,
+        check: None,
+        owed: None,
+        deleted_after_load: None,
     }
 }
 

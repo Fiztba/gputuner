@@ -3,7 +3,9 @@
 //! to the thousandth. The offsets are left to `--json`. The status is said
 //! in words with its wire name after it; a value in the key that this app
 //! wrote is marked as its own; while an override is written, what was
-//! written, when, and whether Windows still has to be restarted.
+//! written, when, and whether Windows still has to be restarted; after the
+//! driver has loaded the values, the check, the proof's record and, while
+//! the proof is in force, how to take it back (`check.rs`).
 
 use std::fmt::Write as _;
 
@@ -12,6 +14,7 @@ use gt_core::{
     PlannedValue, PowerMap, PowerPolicyRole, TouchedField,
 };
 
+use super::check::{after_write_lines, proof_on_trial};
 use super::plan::text::field_words;
 use super::Shown;
 use crate::policies::text::{in_unit, role_words};
@@ -44,9 +47,10 @@ const ROLES: [PowerPolicyRole; 4] = [
 pub(crate) const OWN_MARK: &str = " (GPUTuner's own)";
 
 /// What this app has done, in words, with the wire name of the status
-/// after it (but for `none`).
-pub(crate) fn status_words(status: OverrideStatus) -> &'static str {
-    match status {
+/// after it (but for `none`). An override on trial that is the proof is
+/// said to be a proof that passed.
+pub(crate) fn status_words(state: &OverrideState) -> &'static str {
+    match state.status {
         OverrideStatus::None => "it has written no power-ceiling override",
         OverrideStatus::Written => {
             "written: its override values are in the GPU's driver key, byte for byte as it wrote \
@@ -55,6 +59,35 @@ pub(crate) fn status_words(status: OverrideStatus) -> &'static str {
         OverrideStatus::RemovalPending => {
             "removal pending: it has deleted its override values, but the driver holds the values \
              it loaded until Windows is restarted (removal_pending)"
+        }
+        OverrideStatus::OnTrial if proof_on_trial(state) => {
+            "on trial: the proof passed: the driver loaded the value and reported exactly the \
+             planned change (on_trial)"
+        }
+        OverrideStatus::OnTrial => {
+            "on trial: the driver loaded its override values and reported exactly what was \
+             planned, and no other change (on_trial)"
+        }
+        OverrideStatus::Ineffective => {
+            "ineffective: the driver loaded its override values, but the maximum they set did not \
+             move, so the override does not work on this machine; it deleted its values \
+             (ineffective)"
+        }
+        OverrideStatus::Unexpected => {
+            "unexpected: the driver loaded its override values and reported a change that was not \
+             planned; it deleted its values, and a restart of Windows after that brings the \
+             factory values back (unexpected)"
+        }
+        OverrideStatus::RemovedAtStart => {
+            "removed at start: the first run of Windows under its override values did not end in \
+             an orderly way, or the GPU was missing or reported a problem; it deleted its values \
+             when the service started, and a restart of Windows after that brings the factory \
+             values back (removed_at_start)"
+        }
+        OverrideStatus::IdentityChanged => {
+            "identity changed: the GPU or its firmware version is no longer the one its override \
+             values were written for; it deleted its values, and a restart of Windows after that \
+             brings the factory values back (identity_changed)"
         }
         OverrideStatus::RemovedExternally => {
             "removed externally: the values it wrote are gone from the GPU's driver key, or \
@@ -271,10 +304,11 @@ fn key_lines(out: &mut String, state: &OverrideState) {
 /// The lines of one GPU's state, under a heading with its label.
 pub(crate) fn state_lines(out: &mut String, label: &str, state: &OverrideState) {
     let _ = writeln!(out, "\nGPU {label}");
-    let _ = writeln!(out, "  what this app has done: {}", status_words(state.status));
+    let _ = writeln!(out, "  what this app has done: {}", status_words(state));
     if let Some(own) = &state.own {
         own_lines(out, own);
     }
+    after_write_lines(out, state);
     match &state.image {
         Some(image) => {
             let _ = writeln!(out, "  firmware image: {}", image_words(image));

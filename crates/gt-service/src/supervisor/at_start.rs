@@ -85,13 +85,30 @@ pub(super) const RECOVERY_LEFT_FOR_LATER: &str = "tuning recovery: the service i
 /// write. Once the service is stopping nothing is recovered, so that a
 /// Windows shutdown writes nothing; the journal keeps its entries for the
 /// next start.
+///
+/// Beside it, under the same gate, the power-ceiling override's journals
+/// are decided on ([`Engine::override_at_start`]): this engine's discovery
+/// has finished, so the GPU's backend has answered. Discovery is not taken
+/// to have had a minute here; a decision about a GPU that is missing or
+/// degraded waits, and the watch makes it once the minute has passed
+/// ([`crate::applied::override_tick`]). That may **delete values from the
+/// registry**; every decision, and every value deleted, is in the lines.
 pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<String> {
     if stop.is_set() {
-        return vec![RECOVERY_LEFT_FOR_LATER.to_owned()];
+        return vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()];
     }
-    slot.tune(|| engine.recover_tuning_at_start())
-        .unwrap_or_else(|| vec![RECOVERY_LEFT_FOR_LATER.to_owned()])
+    slot.tune(|| {
+        let mut lines = engine.recover_tuning_at_start();
+        lines.extend(engine.override_at_start(false));
+        lines
+    })
+    .unwrap_or_else(|| vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()])
 }
+
+/// What the log says when the override's journals are not decided on
+/// because the service is already stopping.
+pub(super) const OVERRIDE_LEFT_FOR_LATER: &str = "override: the service is stopping, so the \
+    power-ceiling override's journals are decided on when the service starts next";
 
 /// What the log says when nothing is applied at start because the service
 /// is already stopping.

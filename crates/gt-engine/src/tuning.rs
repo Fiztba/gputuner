@@ -256,6 +256,9 @@ pub(crate) struct Tuning {
     pub(crate) profiles: Profiles,
     /// The start-up applies of this run that are not settled yet.
     pub(crate) start_up: StartUp,
+    /// The first runs under an override of this folder that wait for their
+    /// check, and whether a decision at start waits.
+    pub(crate) overrides: crate::ceiling::watch::Watched,
 }
 
 pub(crate) fn unix_now() -> u64 {
@@ -338,6 +341,7 @@ impl Tuning {
             mem: Mutex::new(mem),
             profiles: Profiles::load(store),
             start_up: StartUp::default(),
+            overrides: crate::ceiling::watch::Watched::default(),
         }
     }
 

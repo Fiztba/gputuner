@@ -20,10 +20,28 @@ public enum KeyEffect { NoValues, InEffect, NotInEffect, UnversionedOnly, Undeci
 /// changes for the GPU until the driver next loads. <see cref="RemovalPending"/>: it deleted
 /// them, and the driver holds what it loaded until Windows is restarted.
 /// <see cref="RemovedExternally"/>: its values are gone or were changed by somebody else.
-/// <see cref="Unknown"/>: its journal cannot be read. <see cref="Other"/> stands for the
+/// <see cref="Unknown"/>: its journal cannot be read. <see cref="OnTrial"/>: the driver has
+/// loaded the values, and the check after that load found exactly the planned change; for the
+/// proof that is a proof that passed. <see cref="Ineffective"/>, <see cref="Unexpected"/>,
+/// <see cref="RemovedAtStart"/> and <see cref="IdentityChanged"/>: the service deleted the
+/// values, because they changed nothing, changed something else, the first run under them
+/// went wrong, or the GPU or its firmware is another one. <see cref="Other"/> stands for the
 /// states a newer service adds.
 /// </summary>
-public enum OverrideStatus { None, Written, RemovalPending, RemovedExternally, Unknown, Other }
+public enum OverrideStatus
+{
+    None,
+    Written,
+    RemovalPending,
+    OnTrial,
+    Ineffective,
+    Unexpected,
+    RemovedAtStart,
+    IdentityChanged,
+    RemovedExternally,
+    Unknown,
+    Other,
+}
 
 /// <summary>
 /// A decoded override value: when the driver loads, it puts <see cref="Value"/> (four bytes,
@@ -95,7 +113,25 @@ public sealed record OverrideState(
     string? NoMapReason,
     IReadOnlyList<KeyValue>? KeyValues,
     string? KeyError,
-    OwnOverride? Own);
+    OwnOverride? Own,
+    OverrideCheck? Check,
+    ProofRecord? Proof);
+
+/// <summary>
+/// The check the service made after the driver loaded with this app's values: whether it
+/// reported exactly the planned change, in the service's sentences, with the platform
+/// controller's values before the write and at the check.
+/// </summary>
+public sealed record OverrideCheck(
+    long AtUnixS,
+    bool Passed,
+    string Text,
+    PlatformPowerReading? PlatformBefore,
+    PlatformPowerReading? PlatformAfter,
+    long? EnforcedLimitMw);
+
+/// <summary>The outcome of the proof on this GPU model, firmware version and driver.</summary>
+public sealed record ProofRecord(bool Passed, long AtUnixS, string Text);
 
 /// <summary>
 /// What this app wrote to a GPU's driver key. While <see cref="RestartNeeded"/> is true,

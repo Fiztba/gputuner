@@ -1,10 +1,13 @@
 //! The power-ceiling override, as far as this build goes: keeping a firmware
-//! image, saying what state the override is in, and writing and removing
-//! the override within one run of Windows. Only the engine's override apply
-//! and removal write the registry, through the GPU's backend, and only
+//! image, saying what state the override is in, writing and removing the
+//! override, and what the service decides in the runs of Windows after the
+//! write (the decisions at start in [`at_start`], the check after the
+//! driver loaded in [`check`], the record of proofs in [`proofs`]). Only
+//! the engine's override apply, removal, and the deletions decided at start
+//! or by the check write the registry, through the GPU's backend, and only
 //! after the override journal ([`journal`]) has been written and flushed.
 //! The other files written are the app's own copy of an image a user gave
-//! it and that journal.
+//! it, that journal and the record of proofs.
 //!
 //! The rules, from "The map" in `docs/ARCHITECTURE.md`:
 //!
@@ -38,20 +41,25 @@ use gt_platform::secure_dir::Trust;
 
 use crate::tuning::{unix_now, TuningStoreError};
 
+pub mod at_start;
+pub mod check;
 pub mod files;
 pub mod journal;
 mod override_error;
 pub mod plan;
+pub mod proofs;
 pub(crate) mod state;
+pub(crate) mod watch;
 
 pub use files::{
     image_file_name, record_file_name, ImageRecord, IMAGE_FILE_PREFIX, IMAGE_RECORD_VERSION,
     MAX_IMAGE_RECORD_BYTES,
 };
 pub use journal::{
-    journal_file_name, Closing, JournalIdentity, JournalStatus, OverrideFile, OverrideJournal,
-    OVERRIDE_FILE_PREFIX,
+    journal_file_name, Closing, DeletedAfterLoad, FirstRun, JournalIdentity, JournalStatus, Owed,
+    OverrideFile, OverrideJournal, OVERRIDE_FILE_PREFIX,
 };
+pub use proofs::{ProofKey, PROOFS_FILE};
 pub use override_error::OverrideError;
 pub use plan::{Gates, PlanError};
 pub use state::OWN_MAY_BE_IN_EFFECT;

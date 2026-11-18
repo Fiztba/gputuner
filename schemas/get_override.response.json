@@ -113,7 +113,9 @@
         }
       ],
       "key_error": null,
-      "own": null
+      "own": null,
+      "check": null,
+      "proof": null
     }
   }
 }

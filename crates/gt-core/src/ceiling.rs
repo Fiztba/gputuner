@@ -225,6 +225,23 @@ pub enum OverrideStatus {
     /// This app deleted its values in an earlier state of the driver: the
     /// driver keeps what it loaded until it next loads.
     RemovalPending,
+    /// The driver has loaded this app's values, and the check after that
+    /// load found exactly the change that was planned and no other. For the
+    /// proof this is a proof that passed.
+    OnTrial,
+    /// The driver loaded and the touched maximum did not move: the override
+    /// does not work on this machine. This app deleted its values.
+    Ineffective,
+    /// The driver loaded and something moved that was not planned. This app
+    /// deleted its values.
+    Unexpected,
+    /// The first run of Windows under the values did not end in an orderly
+    /// way, or the GPU was not there or not well in it. This app deleted
+    /// its values at start.
+    RemovedAtStart,
+    /// The firmware version or the GPU is no longer the one the values were
+    /// written for. This app deleted its values.
+    IdentityChanged,
     /// The values this app wrote are gone from the key, or somebody else
     /// changed them. This app never writes them again by itself.
     RemovedExternally,
@@ -322,6 +339,15 @@ pub struct OverrideState {
     /// `None`.
     #[serde(default)]
     pub own: Option<crate::ceiling_plan::OwnOverride>,
+    /// The check made after the driver loaded with this app's values, for
+    /// the override that is there now or the last one that was closed.
+    /// `None` when no such check was made.
+    #[serde(default)]
+    pub check: Option<crate::ceiling_plan::OverrideCheck>,
+    /// Whether a proof has passed or failed on this GPU model, firmware
+    /// version and driver. `None` when none was made.
+    #[serde(default)]
+    pub proof: Option<crate::ceiling_plan::ProofRecord>,
 }
 
 #[cfg(test)]
@@ -450,6 +476,8 @@ mod tests {
             no_map_reason: None,
             key_error: None,
             own: None,
+            check: None,
+            proof: None,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<OverrideState>(&text).unwrap(), state);

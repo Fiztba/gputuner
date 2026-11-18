@@ -3,8 +3,10 @@
 //! profiles (named sets of values, on trial and kept, and the one applied
 //! when the service starts) and the power-ceiling override (keeping a
 //! firmware image, the override's state, the plan of a request, which reads
-//! only, and writing and removing the override within one run of Windows,
-//! which writes the GPU's driver key, the override journal first).
+//! only, writing and removing the override, which writes the GPU's driver
+//! key, the override journal first, and what the service decides in the
+//! runs of Windows after the write: the decisions at start, the check after
+//! the driver loaded, and the record of proofs).
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -25,7 +27,8 @@ pub mod tuning;
 pub use baseline_store::{BaselineStore, JournalFinding, StoreError};
 pub use ceiling::{CeilingError, CeilingFault, OverrideError, PlanError};
 pub use engine::{
-    power_source_from, BootSessionSource, Engine, SetAdapterRatingError, SystemHistory,
+    power_source_from, BootSessionSource, Engine, OverrideTick, SetAdapterRatingError,
+    SystemHistory, OVERRIDE_CHECK_AFTER,
 };
 pub use events::EngineEvent;
 pub use profiles::{ProfileError, ProfilesUnreadable, Settle};

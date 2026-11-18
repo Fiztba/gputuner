@@ -120,7 +120,9 @@
         ],
         "written_at_unix_s": 1763467200,
         "restart_needed": true
-      }
+      },
+      "check": null,
+      "proof": null
     }
   }
 }

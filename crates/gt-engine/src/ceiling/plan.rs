@@ -20,7 +20,9 @@
 //!    its role, checked with [`check_ceiling`].
 //! 4. The backend encodes one value per touched field, in the order of the
 //!    request.
-//! 5. The warnings (soft limits) and the blockers follow.
+//! 5. The warnings (soft limits) and the blockers follow. A proof that
+//!    failed on this GPU (the state's `proof`) is the blocker
+//!    `proof_failed` for every plan, the proof's included, and comes first.
 
 use gt_core::{
     check_ceiling, far_above_factory, format_policy_value, proof_value, proportional_current_ma,
@@ -91,7 +93,10 @@ pub(crate) fn plan_encoded(
     encode: impl FnOnce(&PowerMap, &[(u32, u32)]) -> Result<Vec<OverrideValue>, GpuError>,
 ) -> Result<(OverridePlan, Vec<OverrideValue>), PlanError> {
     request.check_shape().map_err(|error| PlanError::Invalid(error.to_string()))?;
-    let foreign = foreign_values(state);
+    // A failed proof stands in the way of every plan, the proof's included,
+    // and comes first: nothing more is written on that GPU.
+    let failed = proof_failed(state);
+    let foreign = failed.into_iter().chain(foreign_values(state));
     let ceiling_gates = |blockers: &mut Vec<PlanBlocker>| {
         if request.proof {
             return;
@@ -114,8 +119,9 @@ pub(crate) fn plan_encoded(
     let Some(map) = &state.map else {
         let why = state.no_map_reason.clone().filter(|why| !why.trim().is_empty());
         let why = why.unwrap_or_else(|| NO_IMAGE.to_owned());
-        let mut blockers = vec![blocker(PlanBlockerId::NoMap, why)];
-        blockers.extend(foreign);
+        let mut blockers: Vec<PlanBlocker> = foreign.collect();
+        let at = usize::from(blockers.first().is_some_and(|b| b.id == PlanBlockerId::ProofFailed));
+        blockers.insert(at, blocker(PlanBlockerId::NoMap, why));
         ceiling_gates(&mut blockers);
         return Ok((empty(blockers), Vec::new()));
     };
@@ -143,7 +149,7 @@ pub(crate) fn plan_encoded(
         .collect();
 
     let warnings = if request.proof { Vec::new() } else { warnings(map, request) };
-    let mut blockers: Vec<PlanBlocker> = foreign.into_iter().collect();
+    let mut blockers: Vec<PlanBlocker> = foreign.collect();
     for (policy, _) in touched.iter().filter(|(policy, _)| !policy.max.confirmed) {
         blockers.push(blocker(PlanBlockerId::UnconfirmedField, unconfirmed_text(policy)));
     }
@@ -264,6 +270,17 @@ fn foreign_values(state: &OverrideState) -> Option<PlanBlocker> {
         ),
     };
     Some(blocker(PlanBlockerId::ForeignValues, text))
+}
+
+/// What the blocker `proof_failed` says before the proof's own evidence.
+pub const PROOF_FAILED: &str = "a proof failed on this GPU model, firmware version and driver, so \
+    GPUTuner writes no override here";
+
+/// The blocker `proof_failed`, when the state's record of the proof for
+/// this GPU says it failed, with the evidence.
+fn proof_failed(state: &OverrideState) -> Option<PlanBlocker> {
+    let record = state.proof.as_ref().filter(|record| !record.passed)?;
+    Some(blocker(PlanBlockerId::ProofFailed, format!("{PROOF_FAILED}: {}", record.text)))
 }
 
 fn unconfirmed_text(policy: &MapPolicy) -> String {

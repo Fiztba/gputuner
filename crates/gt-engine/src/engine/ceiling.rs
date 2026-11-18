@@ -11,12 +11,14 @@
 
 use gt_core::{
     GpuBackend, GpuId, KeyValue, MapError, OverridePlan, OverrideRequest, OverrideState,
-    OverrideValue, FIRMWARE_IMAGE_MAX_BYTES,
+    OverrideValue, ProofRecord, FIRMWARE_IMAGE_MAX_BYTES,
 };
 
 use super::{Engine, EngineGpu};
 use crate::ceiling::plan::{self, Gates, PlanError};
-use crate::ceiling::{journal, state, CeilingError, Held, OverrideJournal, NO_IMAGE};
+use crate::ceiling::{
+    journal, proofs, state, CeilingError, Held, OverrideJournal, ProofKey, NO_IMAGE,
+};
 
 /// The override's state with what it was worked out from: the journal as
 /// it was read (`None` when there is none, or it could not be read), the
@@ -46,7 +48,7 @@ impl Engine {
     /// - `status` and `own` come from the override journal of the GPU (in
     ///   the data folder; an engine without one has none) and the key: see
     ///   [`crate::ceiling::state`]. `own` is there exactly while the status
-    ///   is `written`, with `restart_needed` true while this is the run of
+    ///   is `written` or `on_trial`, with `restart_needed` true while this is the run of
     ///   Windows the values were written in.
     /// - `image` is the firmware image held for the GPU's model, or `None`.
     ///   A stored image is read through the trust gate and checked against
@@ -64,6 +66,13 @@ impl Engine {
     ///   journal names it with exactly those bytes. When they cannot be read
     ///   (a backend with no such key answers "not supported") there are
     ///   none, and `key_error` is the backend's sentence.
+    /// - `check` is the check after the driver loaded of the journal that is
+    ///   there, open or closed; `proof` is the record of the proof for the
+    ///   GPU's model, firmware version and driver branch.
+    /// - After any deletion of this app's values in a run of Windows in which
+    ///   the driver may have loaded them, the status is `removal_pending`
+    ///   until Windows starts again: that is how a client learns that a
+    ///   restart is needed.
     pub fn override_state(&self, gpu: &GpuId) -> Result<OverrideState, CeilingError> {
         let found = self.ceiling_gpu(gpu)?;
         Ok(self.override_view(found).state)
@@ -112,6 +121,8 @@ impl Engine {
             key_values,
             key_error: key.as_ref().err().cloned(),
             own: judged.own,
+            check: journal.as_ref().and_then(|journal| journal.check.clone()),
+            proof: self.proof_record(found),
         };
         OverrideView { state, journal, key, unknown: judged.unknown }
     }
@@ -208,17 +219,41 @@ impl Engine {
         })
     }
 
+    /// The key of the record of proofs for `found` as it is now: its PCI
+    /// ids, the firmware version the driver reports and the driver branch,
+    /// as last re-read. `None` when one of them is not known.
+    pub(super) fn proof_key(&self, found: &EngineGpu) -> Option<ProofKey> {
+        let identity = self.identity(&found.identity.id).unwrap_or_else(|| found.identity.clone());
+        ProofKey::of(
+            identity.pci.as_ref(),
+            identity.vbios_version.as_deref(),
+            identity.driver.branch.as_deref(),
+        )
+    }
+
+    /// The outcome of the proof on `found`'s model, firmware version and
+    /// driver branch, from the record of proofs in the data folder, read
+    /// now. `None` when none was recorded, when the engine has no data
+    /// folder, when the identity is not wholly known, and when the record
+    /// cannot be read (a ceiling then stays blocked by `proof_needed`).
+    /// Read-only.
+    pub(super) fn proof_record(&self, found: &EngineGpu) -> Option<ProofRecord> {
+        let (dir, trust) = self.store.as_ref()?;
+        let key = self.proof_key(found)?;
+        proofs::load(dir, trust).ok()?.get(&key).cloned()
+    }
+
     /// Whether a proof has passed for `gpu`: its model, firmware version and
-    /// driver branch. Always no in this build: the record of passed proofs
-    /// comes with the part that writes.
+    /// driver branch, as the record of proofs says ([`Engine::proof_record`]).
     pub(super) fn proof_passed(&self, gpu: &GpuId) -> bool {
-        let _ = gpu;
-        false
+        let Ok(found) = self.ceiling_gpu(gpu) else { return false };
+        self.proof_record(found).is_some_and(|record| record.passed)
     }
 
     /// Whether "allow unvalidated overrides" is switched on for this
-    /// machine. Always no in this build: the switch comes with the part
-    /// that writes.
+    /// machine. Always no in this build, also on a GPU whose proof has
+    /// passed: the switch comes with the next build, so every ceiling stays
+    /// blocked (`unvalidated_not_allowed`) after a proof has passed.
     pub(super) fn unvalidated_overrides_allowed(&self) -> bool {
         false
     }

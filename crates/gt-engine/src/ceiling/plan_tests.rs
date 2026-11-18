@@ -26,6 +26,8 @@ fn state_with(map: Option<PowerMap>) -> OverrideState {
         key_values: Vec::new(),
         key_error: None,
         own: None,
+        check: None,
+        proof: None,
     }
 }
 
@@ -429,4 +431,26 @@ fn every_plan_error_has_its_sentence() {
 
     let unknown = PlanError::UnknownGpu(GpuId::new("g9"));
     assert_eq!(unknown.to_string(), "there is no GPU with the id `g9`");
+}
+
+#[test]
+fn a_failed_proof_stands_first_in_the_way_of_every_plan_and_a_passed_one_of_none() {
+    let failed = gt_core::ProofRecord { passed: false, at_unix_s: 5, text: "the maximum did not move".into() };
+    let mut with_failed = state();
+    with_failed.proof = Some(failed);
+    let expected = format!("{}: the maximum did not move", super::PROOF_FAILED);
+    for request in [OverrideRequest::proof(), ceilings(Some(200_000), None, None)] {
+        let found = run(&with_failed, &request, OPEN).unwrap();
+        assert_eq!(ids(&found)[0], PlanBlockerId::ProofFailed, "{found:?}");
+        assert_eq!(texts(&found, PlanBlockerId::ProofFailed), [expected.as_str()]);
+    }
+    // Without a map it still comes first.
+    let mut no_map = state_with(None);
+    no_map.proof = with_failed.proof.clone();
+    let found = run(&no_map, &OverrideRequest::proof(), OPEN).unwrap();
+    assert_eq!(ids(&found), [PlanBlockerId::ProofFailed, PlanBlockerId::NoMap]);
+    // A proof that passed stands in the way of nothing.
+    let mut with_passed = state();
+    with_passed.proof = Some(gt_core::ProofRecord { passed: true, at_unix_s: 5, text: "ok".into() });
+    assert!(run(&with_passed, &OverrideRequest::proof(), OPEN).unwrap().blockers.is_empty());
 }

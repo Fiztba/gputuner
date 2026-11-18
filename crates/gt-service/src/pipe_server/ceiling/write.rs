@@ -43,8 +43,9 @@ pub const OVERRIDE_TEXT_CHARS: usize = 2_000;
 /// - A ceiling that is no raise is `out_of_range`.
 /// - A plan that cannot be applied has the code of its first blocker:
 ///   `no_map`, `foreign_values`, `proof_needed`, `unacknowledged_warning`;
-///   a field that is not confirmed, and "allow unvalidated overrides"
-///   switched off, are `not_available`.
+///   a field that is not confirmed, "allow unvalidated overrides" switched
+///   off, and a proof that failed on this GPU (`proof_failed`, for which
+///   the wire has no code of its own) are `not_available`.
 /// - A removal that is still pending is `restart_needed`.
 /// - A write or a deletion that failed or did not read back is
 ///   `readback_mismatch`.
@@ -64,9 +65,9 @@ pub fn override_failure(error: &OverrideError) -> Failure {
             PlanBlockerId::ForeignValues => ErrorCode::ForeignValues,
             PlanBlockerId::ProofNeeded => ErrorCode::ProofNeeded,
             PlanBlockerId::UnacknowledgedWarning => ErrorCode::UnacknowledgedWarning,
-            PlanBlockerId::UnconfirmedField | PlanBlockerId::UnvalidatedNotAllowed => {
-                ErrorCode::NotAvailable
-            }
+            PlanBlockerId::UnconfirmedField
+            | PlanBlockerId::UnvalidatedNotAllowed
+            | PlanBlockerId::ProofFailed => ErrorCode::NotAvailable,
         },
         OverrideError::RestartNeeded => ErrorCode::RestartNeeded,
         OverrideError::ReadbackMismatch(_) => ErrorCode::ReadbackMismatch,
@@ -134,6 +135,10 @@ fn state_text(state: &OverrideState) -> String {
     let status = status_name(state.status);
     if restart {
         format!("the override is {status}; it takes effect after a restart of Windows")
+    } else if state.status == OverrideStatus::RemovalPending {
+        format!(
+            "the override is {status}; the driver keeps what it loaded until a restart of Windows"
+        )
     } else {
         format!("the override is {status}")
     }

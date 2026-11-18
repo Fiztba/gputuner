@@ -18,6 +18,7 @@ public enum PlanBlockerId
     ForeignValues,
     UnconfirmedField,
     ProofNeeded,
+    ProofFailed,
     UnvalidatedNotAllowed,
     UnacknowledgedWarning,
     Other,

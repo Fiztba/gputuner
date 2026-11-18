@@ -454,6 +454,8 @@ fn serve_claimed(
                 every: timing.applied_check_every,
                 poll: timing.poll,
                 settle_after: timing.start_up_settle_after,
+                check_after: timing.override_check_after,
+                discovery_minute: timing.discovery_minute,
             };
             match watch.spawn() {
                 Ok(thread) => threads.watch = Some(thread),

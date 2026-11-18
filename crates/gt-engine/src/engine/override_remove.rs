@@ -20,9 +20,6 @@ use crate::ceiling::journal::{self, Closing, JournalStatus, OverrideJournal};
 use crate::ceiling::state::same_session;
 use crate::ceiling::OverrideError;
 
-/// Who settles a journal at the start of the service, for the journal.
-const AT_START: &str = "the service, at start";
-
 /// The values `journal` names that are in `key` under their name with
 /// other bytes: somebody else's now. Pure.
 fn changed<'k>(journal: &OverrideJournal, key: &'k [OverrideValue]) -> Vec<&'k OverrideValue> {
@@ -88,7 +85,7 @@ impl Engine {
     /// `who` is the client's account, for the journal and the log. One
     /// apply or removal of an override runs at a time.
     ///
-    /// - `written`: the key is read; the values that still equal the
+    /// - `written` and `on_trial`: the key is read; the values that still equal the
     ///   journal byte for byte are deleted, and a value under one of its
     ///   names that somebody else changed is left alone and returned; the
     ///   key is read back, and the deleted ones must be gone (otherwise
@@ -96,9 +93,11 @@ impl Engine {
     ///   In the run of Windows the values were written in the driver never
     ///   loaded them: the journal is closed and the status is `none`. In a
     ///   later run, or one that cannot be told, it is `removal_pending`
-    ///   until Windows starts again.
-    /// - `none` and `removal_pending`: nothing to do; the state is the
-    ///   answer.
+    ///   until Windows starts again; an override `on_trial` is always in a
+    ///   later run.
+    /// - `none`, `removal_pending` and the statuses of a closed journal
+    ///   (`ineffective`, `unexpected`, `removed_at_start`,
+    ///   `identity_changed`): nothing to do; the state is the answer.
     /// - `removed_externally`: the journal is closed and nothing is deleted;
     ///   the values under its names that hold other bytes are returned.
     /// - `unknown`: refused ([`OverrideError::StateUnknown`]).
@@ -114,9 +113,12 @@ impl Engine {
         let _one = journal::lock();
         let view = self.override_view(found);
         match view.state.status {
-            OverrideStatus::None | OverrideStatus::RemovalPending => {
-                return Ok((view.state, Vec::new()))
-            }
+            OverrideStatus::None
+            | OverrideStatus::RemovalPending
+            | OverrideStatus::Ineffective
+            | OverrideStatus::Unexpected
+            | OverrideStatus::RemovedAtStart
+            | OverrideStatus::IdentityChanged => return Ok((view.state, Vec::new())),
             OverrideStatus::Unknown => {
                 return Err(OverrideError::StateUnknown(view.unknown.unwrap_or_default()))
             }
@@ -126,7 +128,7 @@ impl Engine {
                 self.close_removed_externally(dir, trust, &view, who)?;
                 return Ok((self.override_view(found).state, left));
             }
-            OverrideStatus::Written => {}
+            OverrideStatus::Written | OverrideStatus::OnTrial => {}
         }
         let (dir, trust) = self.override_home()?;
         let Some(mut entry) = view.journal.clone() else {
@@ -202,32 +204,5 @@ impl Engine {
         let Some(entry) = view.journal.as_ref() else { return Vec::new() };
         let map = view.state.map.as_ref();
         changed(entry, key).into_iter().map(|value| KeyValue::explain(value.clone(), map)).collect()
-    }
-
-    /// Closes, for every GPU, an override journal whose values somebody
-    /// else removed or changed (`removed_externally`): the contract's "At
-    /// start". Writes the journal and nothing else; nothing is written to
-    /// the registry. Returns the lines for the service log. Nothing is done
-    /// by an engine that may not write its folder.
-    pub(super) fn settle_overrides_at_start(&self) -> Vec<String> {
-        let Ok((dir, trust)) = self.override_home() else { return Vec::new() };
-        let mut lines = Vec::new();
-        for found in &self.gpus {
-            let _one = journal::lock();
-            let view = self.override_view(found);
-            if view.state.status != OverrideStatus::RemovedExternally {
-                continue;
-            }
-            let gpu = &found.identity.id;
-            let line = match self.close_removed_externally(dir, trust, &view, AT_START) {
-                Ok(detail) => format!(
-                    "override on GPU {gpu}: {detail}; the override journal is closed as removed \
-                     externally, and GPUTuner does not write these values again by itself"
-                ),
-                Err(error) => format!("override on GPU {gpu}: {error}"),
-            };
-            lines.push(line);
-        }
-        lines
     }
 }
