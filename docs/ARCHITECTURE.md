@@ -1737,8 +1737,26 @@ The second half is built (2026-11-18): the machine switch
 `keep_override` (`gputuner override keep`), a ceiling written from the state `none`, and
 the hold. With a proof passed and the switch on a ceiling can be written; the service
 holds the limit at the factory maximum, and no level can apply a limit above it yet: that
-is slice 6. Tested against fakes only, as far as this record goes; the first ceiling on
-the development laptop is recorded below when it has been made.
+is slice 6.
+
+**The first ceiling (2026-11-18).** The owner agreed to it, switched "allow unvalidated
+overrides" on, wrote a ceiling of 180 W on the factory 175 W from an administrator
+terminal (`romOverride00`, bytes `95034000121b7309000420bf0200`) and restarted Windows.
+Read from an ordinary terminal three minutes after signing in:
+
+- The check passed and the override is `on_trial`: the driver reports the board power
+  maximum at 180 W and every other minimum, default and maximum as before.
+- *The hold holds.* The `total_board_power` policy has a limit of its own of 175 W, where
+  a start of Windows leaves it with none; nothing is applied by this app; the driver
+  enforces 175 W; the power limit's range still ends at 175 W.
+- The platform controller's target read 175 W at the check, not 180 W. So the target goes
+  by the limit in force, the lower of the policy's own limit and its maximum, not by the
+  maximum alone; the proof read 174 W because the policy then held no limit of its own.
+  What the target read in the seconds before the hold's first write was not seen from
+  this side: the service's log has it.
+- `override remove` and a second restart brought the machine back: the key empty, the
+  status `none`, the maximum and the enforced limit at 175 W, and the policy without a
+  limit of its own again.
 
 As built, where the text above does not say:
 
