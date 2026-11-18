@@ -9,8 +9,9 @@
 //! budget), one record of every
 //! write across them, and on request the real platform controller's floor
 //! under the budget. With a [`FakeCeiling`] it
-//! has a driver key whose override values a test chooses, and builds the
-//! map a test chose for each firmware image.
+//! has a driver key whose override values a test chooses, builds the map a
+//! test chose for each firmware image, and encodes override values in the
+//! driver's form (or refuses to, when told).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -29,7 +30,9 @@ mod ceiling;
 mod controls;
 mod limit;
 
-pub use ceiling::{fake_current_map, fake_key_value, fake_map, FakeCeiling, UNKNOWN_IMAGE};
+pub use ceiling::{
+    fake_current_map, fake_key_value, fake_map, fake_version_bytes, FakeCeiling, UNKNOWN_IMAGE,
+};
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use limit::FakeLimit;
 
@@ -247,6 +250,19 @@ impl GpuBackend for Fake {
             None => Err(MapError::NotSupported(
                 "the power-ceiling override exists for NVIDIA GPUs only".into(),
             )),
+        }
+    }
+    fn encode_override_values(
+        &self,
+        gpu: &GpuId,
+        map: &PowerMap,
+        changes: &[(u32, u32)],
+    ) -> Result<Vec<OverrideValue>, GpuError> {
+        self.trip();
+        let _ = gpu;
+        match &self.ceiling {
+            Some(ceiling) => ceiling.encode(map, changes),
+            None => Err(GpuError::not_supported("the power-ceiling override")),
         }
     }
     fn current_identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {

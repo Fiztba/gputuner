@@ -182,6 +182,23 @@ pub trait GpuBackend: Send + Sync {
         Err(GpuError::not_supported("the power-ceiling override"))
     }
 
+    /// Encodes the override values that would put `changes` in force on the
+    /// firmware version `map` names. A change is an offset into the firmware
+    /// image and the value to put there. There is one value per change, in
+    /// the order given, named as the driver expects them in a key that holds
+    /// none: numbered from the first name without gaps. Each names the exact
+    /// firmware version, never "any version". Pure: nothing is read or
+    /// written. The default is a backend without such a mechanism.
+    fn encode_override_values(
+        &self,
+        gpu: &GpuId,
+        map: &PowerMap,
+        changes: &[(u32, u32)],
+    ) -> Result<Vec<OverrideValue>, GpuError> {
+        let _ = (gpu, map, changes);
+        Err(GpuError::not_supported("the power-ceiling override"))
+    }
+
     /// Builds the map of a firmware image: where each power policy's
     /// minimum, default and maximum are in it, and the factory values it
     /// holds there. The image is compared with a fresh read of the driver's

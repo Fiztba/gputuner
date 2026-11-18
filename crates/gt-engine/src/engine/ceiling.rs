@@ -1,16 +1,19 @@
-//! The engine's calls for the power-ceiling override: its state, and taking
-//! a firmware image.
+//! The engine's calls for the power-ceiling override: its state, taking a
+//! firmware image, and the plan of a request.
 //!
 //! These are thin: the rules about keeping an image are in
-//! [`crate::ceiling`], and what an image holds is the backend's business.
-//! Neither call writes to hardware, the driver or the registry; the second
-//! writes the app's own copy of the image and nothing else.
+//! [`crate::ceiling`], those of a plan in [`crate::ceiling::plan`], and what
+//! an image holds is the backend's business. No call writes to hardware,
+//! the driver or the registry; taking an image writes the app's own copy of
+//! it and nothing else, and the other two write nothing.
 
 use gt_core::{
-    GpuBackend, GpuId, KeyValue, MapError, OverrideState, OverrideStatus, FIRMWARE_IMAGE_MAX_BYTES,
+    GpuBackend, GpuId, KeyValue, MapError, OverridePlan, OverrideRequest, OverrideState,
+    OverrideStatus, FIRMWARE_IMAGE_MAX_BYTES,
 };
 
 use super::{Engine, EngineGpu};
+use crate::ceiling::plan::{self, Gates, PlanError};
 use crate::ceiling::{CeilingError, Held, NO_IMAGE};
 
 /// What is said when a backend gave no map and no reason either.
@@ -135,5 +138,52 @@ impl Engine {
         self.images.keep(self.store.as_ref(), self.writes, model, image)?;
         self.live().look_now = true;
         self.override_state(gpu)
+    }
+
+    /// Works out what `request` would write on `gpu`. Reads only: it takes
+    /// the override's state as [`Engine::override_state`] gives it now (a
+    /// fresh map from the image held, in memory or stored, and a fresh read
+    /// of the key), and asks the GPU's backend to encode the values
+    /// ([`gt_core::GpuBackend::encode_override_values`]), which is pure.
+    /// Nothing is written and nothing is kept. The rules are in
+    /// [`crate::ceiling::plan`].
+    ///
+    /// A GPU the engine does not know is [`PlanError::UnknownGpu`]; a
+    /// request that is neither the proof nor ceilings is
+    /// [`PlanError::Invalid`], before anything is read.
+    pub fn plan_override(
+        &self,
+        gpu: &GpuId,
+        request: &OverrideRequest,
+    ) -> Result<OverridePlan, PlanError> {
+        let found = self.ceiling_gpu(gpu).map_err(|_| PlanError::UnknownGpu(gpu.clone()))?;
+        request.check_shape().map_err(|error| PlanError::Invalid(error.to_string()))?;
+        let state = self.override_state(gpu).map_err(|error| match error {
+            CeilingError::UnknownGpu(gpu) => PlanError::UnknownGpu(gpu),
+            other => PlanError::Invalid(other.to_string()),
+        })?;
+        let gates = Gates {
+            proof_passed: self.proof_passed(gpu),
+            unvalidated_allowed: self.unvalidated_overrides_allowed(),
+        };
+        let backend: &dyn GpuBackend = found.backend.as_ref();
+        plan::plan(&state, request, gates, |map, changes| {
+            backend.encode_override_values(gpu, map, changes)
+        })
+    }
+
+    /// Whether a proof has passed for `gpu`: its model, firmware version and
+    /// driver branch. Always no in this build: the record of passed proofs
+    /// comes with the part that writes.
+    fn proof_passed(&self, gpu: &GpuId) -> bool {
+        let _ = gpu;
+        false
+    }
+
+    /// Whether "allow unvalidated overrides" is switched on for this
+    /// machine. Always no in this build: the switch comes with the part
+    /// that writes.
+    fn unvalidated_overrides_allowed(&self) -> bool {
+        false
     }
 }

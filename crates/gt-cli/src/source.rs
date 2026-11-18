@@ -276,6 +276,8 @@ impl Source for Direct {
             Method::PutProfile => return Err(CliError::ProfilesNeedService("profile save")),
             Method::DeleteProfile => return Err(CliError::ProfilesNeedService("profile delete")),
             Method::GetOverride => self.override_state(&gpu_param()?)?,
+            // A plan only reads; the engine makes it from what it holds.
+            Method::PlanOverride => self.plan(&gpu_param()?, &params["request"])?,
             // This engine takes an image whole, through `put_firmware_image`
             // below, and never in pieces.
             Method::PutFirmwareImage => {

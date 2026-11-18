@@ -14,7 +14,8 @@
 //! through a client that is opened when the libraries are loaded and closed
 //! when they are dropped. The power-ceiling override ([`ceiling`]) is only
 //! read as well: the values in the GPU's driver key, and the map of a
-//! firmware image the caller hands in.
+//! firmware image the caller hands in; the values a plan would write are
+//! only encoded, never written.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -47,7 +48,7 @@ pub mod policies;
 pub mod power;
 mod readings;
 
-pub use ceiling::{power_map, MapInputs};
+pub use ceiling::{override_values, power_map, MapInputs};
 pub use limiter::decode_limiter_mask;
 pub use power::{PlatformUnavailable, OVERRIDE_NOT_BUILT};
 
@@ -440,6 +441,19 @@ impl GpuBackend for NvidiaBackend {
             Ok(()) => self.build_map(image),
             Err(error) => Err(MapError::CannotRead(error.to_string())),
         }
+    }
+
+    /// The override values that would put `changes` in force on the
+    /// firmware version of `map` ([`ceiling::override_values`]). Pure:
+    /// nothing is read or written, and no vendor library is needed.
+    fn encode_override_values(
+        &self,
+        gpu: &GpuId,
+        map: &PowerMap,
+        changes: &[(u32, u32)],
+    ) -> Result<Vec<OverrideValue>, GpuError> {
+        self.check(gpu)?;
+        override_values(map, changes)
     }
 
     /// Degraded when either vendor library failed to load or start. The

@@ -103,6 +103,18 @@ impl GpuBackend for Guarded {
             .unwrap_or_else(|error| Err(MapError::CannotRead(error.to_string())))
     }
 
+    /// A panic while values are encoded comes back as a refusal: no value
+    /// is planned in their place.
+    fn encode_override_values(
+        &self,
+        gpu: &GpuId,
+        map: &PowerMap,
+        changes: &[(u32, u32)],
+    ) -> Result<Vec<OverrideValue>, GpuError> {
+        guard("override encoding", || self.inner.encode_override_values(gpu, map, changes))
+            .and_then(|result| result)
+    }
+
     fn current_identity(&self, gpu: &GpuId) -> Option<gt_core::GpuIdentity> {
         guard("identity", || self.inner.current_identity(gpu)).ok().flatten()
     }
@@ -430,6 +442,26 @@ mod tests {
         let error = broken.build_power_map(&gpu, b"image").unwrap_err();
         assert!(matches!(&error, MapError::CannotRead(why) if why.contains("panicked in power map")));
         assert!(!error.refuses_image());
+    }
+
+    #[test]
+    fn the_wrapper_passes_the_encoding_on_and_contains_a_panic_in_it() {
+        use crate::testing::{fake_map, FakeCeiling};
+        let ceiling = FakeCeiling::new();
+        let fake = Fake { ceiling: Some(ceiling.clone()), ..Fake::default() };
+        let guarded = Guarded::new(Box::new(fake));
+        let gpu = GpuId::new("g0");
+        let values = guarded.encode_override_values(&gpu, &fake_map(), &[(0x100A, 200_000)]).unwrap();
+        // Version 1.0, offset 0x100A, length 4, 200 W.
+        assert_eq!(values[0].name, "romOverride00");
+        assert_eq!(values[0].data_hex, "01000000000a10000004400d0300");
+        assert_eq!(ceiling.encoded(), [vec![(0x100A, 200_000)]]);
+        let plain = Guarded::new(Box::new(Fake::default()));
+        let refused = plain.encode_override_values(&gpu, &fake_map(), &[(1, 1)]).unwrap_err();
+        assert!(matches!(refused, GpuError::NotSupported { .. }), "{refused}");
+        let broken = Guarded::new(Box::new(Fake { panics: true, ..Fake::default() }));
+        let error = broken.encode_override_values(&gpu, &fake_map(), &[(1, 1)]).unwrap_err();
+        assert!(error.to_string().contains("panicked in override encoding"), "{error}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The power-ceiling side of the fake backend: what is in the GPU's driver
-//! key, and what map a firmware image gets. Nothing here touches hardware,
+//! key, what map a firmware image gets, and how override values are
+//! encoded. Nothing here touches hardware,
 //! the registry or a real firmware image.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,6 +19,8 @@ struct CeilingState {
     other_images: Result<PowerMap, MapError>,
     handed: Vec<Vec<u8>>,
     key_reads: usize,
+    encoding: Option<GpuError>,
+    encoded: Vec<Vec<(u32, u32)>>,
 }
 
 /// The power-ceiling override as a [`super::Fake`] backend sees it: the
@@ -47,6 +50,8 @@ impl FakeCeiling {
             other_images: Err(MapError::NotThisGpu(UNKNOWN_IMAGE.to_owned())),
             handed: Vec::new(),
             key_reads: 0,
+            encoding: None,
+            encoded: Vec::new(),
         };
         Self { state: Arc::new(Mutex::new(state)) }
     }
@@ -91,6 +96,42 @@ impl FakeCeiling {
         self.lock().key_reads
     }
 
+    /// Makes every encoding of override values fail with `error` from now
+    /// on, or, with `None`, encode again.
+    pub fn refuse_encoding(&self, error: Option<GpuError>) {
+        self.lock().encoding = error;
+    }
+
+    /// Every list of changes the backend was asked to encode, in order.
+    pub fn encoded(&self) -> Vec<Vec<(u32, u32)>> {
+        self.lock().encoded.clone()
+    }
+
+    pub(super) fn encode(
+        &self,
+        map: &PowerMap,
+        changes: &[(u32, u32)],
+    ) -> Result<Vec<OverrideValue>, GpuError> {
+        let mut state = self.lock();
+        state.encoded.push(changes.to_vec());
+        if let Some(error) = &state.encoding {
+            return Err(error.clone());
+        }
+        let version = fake_version_bytes(&map.firmware_version)?;
+        let version_hex: String = version.iter().map(|byte| format!("{byte:02x}")).collect();
+        let encode = |(number, &(offset, value)): (usize, &(u32, u32))| {
+            let mut bytes = version.to_vec();
+            bytes.extend(offset.to_le_bytes());
+            bytes.push(4);
+            bytes.extend(value.to_le_bytes());
+            let data_hex = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            let record = OverrideRecord { version_hex: Some(version_hex.clone()), offset, value };
+            let name = format!("romOverride{number:02X}");
+            OverrideValue { name, data_hex, record: Some(record) }
+        };
+        Ok(changes.iter().enumerate().map(encode).collect())
+    }
+
     pub(super) fn read_key(&self) -> Result<Vec<OverrideValue>, GpuError> {
         let mut state = self.lock();
         state.key_reads += 1;
@@ -103,6 +144,28 @@ impl FakeCeiling {
         let known = state.maps.iter().find(|(known, _)| known == image);
         known.map_or_else(|| state.other_images.clone(), |(_, answer)| answer.clone())
     }
+}
+
+/// The five version bytes the fake encodes for `version`: each part
+/// between dots read as a hexadecimal byte, pair by pair, and zeros after
+/// the last part (`95.06.25.00.4A` is `95 06 25 00 4a`, `1.0` is
+/// `01 00 00 00 00`). More than five parts, or a part that is no byte, is
+/// refused.
+pub fn fake_version_bytes(version: &str) -> Result<[u8; 5], GpuError> {
+    let refused = || {
+        GpuError::other(format!(
+            "the fake backend cannot encode for the firmware version `{version}`"
+        ))
+    };
+    let mut bytes = [0u8; 5];
+    let parts: Vec<&str> = version.split('.').collect();
+    if parts.len() > bytes.len() {
+        return Err(refused());
+    }
+    for (byte, part) in bytes.iter_mut().zip(parts) {
+        *byte = u8::from_str_radix(part, 16).map_err(|_| refused())?;
+    }
+    Ok(bytes)
 }
 
 /// A map with two policies, built in a test's memory: board power (5, 150

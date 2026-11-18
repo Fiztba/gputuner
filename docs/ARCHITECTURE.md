@@ -1057,6 +1057,15 @@ with the evidence. Every value names the exact firmware version it was computed 
 zeros: an offset is right for one image only, and the driver must ignore the value on any
 other.
 
+This app names at most ten values, `romOverride00` to `romOverride09`. Whether the two
+digits count in tens or in sixteens has not been seen (the old app left seven values, 00
+to 06), and up to 09 the two agree.
+
+The five version bytes are the firmware version as it is written, pair by pair
+("95.03.40.00.12" is `95 03 40 00 12`). That order is the spec's claim (page 17): the
+values the old app left on the development laptop all held zeros there, so a value that
+names a version has not been seen to work. The proof is what confirms it.
+
 These are new kinds of write, and the only ones this section adds:
 
 - `romOverride` values in the driver key of the display adapter, created and deleted by the
@@ -1164,13 +1173,16 @@ the `override` level, it is off by default, and it goes when milestone 3 lands. 
 needs no switch: it raises nothing.
 
 *The proof.* On a GPU model, firmware version and driver branch on which this app has never
-written an override, the first one raises nothing. It moves the **minimum** of the
-`total_board_power` policy up by 1 W, a change that cannot raise power or make the GPU
+written an override, the first one raises nothing. It moves the **maximum** of the
+`total_board_power` policy down by 1 W, a change that cannot raise power or make the GPU
 unstable, and after the restart the driver must report exactly that change and no other.
 That one run proves the whole path on the machine: the registry write, the version match,
-the offset arithmetic, the effect and the removal. Only then may a ceiling be written, in
-place of the proof value. A proof that fails makes the override `unavailable` on that
-machine, with the evidence, and nothing was ever raised there.
+the offset arithmetic, the effect and the removal. It proves them for the very field a
+ceiling is written to, and it shows what the platform controller does with a changed
+maximum: its values are read before and after and kept with the proof (owner, 2026-11-18;
+the design first moved the minimum up). Only then may a ceiling be written, in place of the
+proof value. A proof that fails makes the override `unavailable` on that machine, with the
+evidence, and nothing was ever raised there.
 
 *Apply* (`override` level) is one function in the engine:
 
@@ -1189,9 +1201,19 @@ touched maximum at its new value and every other number of the snapshot unchange
 override is then `on_trial`, and `keep` makes it `kept`, as for a profile. If a maximum did
 not move, the override does not work on this machine: the values are deleted and it is
 closed as `ineffective`. If anything else moved, the values are deleted and it is closed as
-`unexpected`. With an override in force the service also checks at every start that, with
-nothing applied, the limit in force is still the factory default. If it is not, the ceiling
-is not inert on this machine: the override is removed and the finding is recorded.
+`unexpected`.
+
+*A ceiling that is not inert* (owner, 2026-11-18). The design first assumed that a raised
+maximum changes nothing until a limit is applied, and removed an override where that was
+not so. On the development laptop it cannot be so: with nothing applied the limit in force
+is the factory maximum already, because the platform controller holds its target at its
+upper value. Where the proof shows that the controller follows the maximum, a raised
+ceiling is in force as soon as the driver has loaded. The service then holds the limit at
+the factory maximum through the `total_board_power` policy from its start, unless a kept
+profile asks for more. The time before the service starts is not covered by that: the boot
+guard, the record of an unclean shutdown, the removal in Safe Mode and the offline removal
+are what cover it. The wording is settled when the proof has shown what the controller
+does; where it does not follow, the first rule stays.
 
 *The limit.* Raising a limit above the factory maximum is then an ordinary `apply` of
 `power_limit` or of a current limit, one that needs the `override` level. Everything
@@ -1334,8 +1356,11 @@ built with slice 2 of this section.
 3. *Limits within the factory range.* `power_limit` and the current limits through their
    lever, with `tune`. The first live writes: a lower limit, put back.
 4. *The platform controller's write:* the envelope. Lowering only.
-5. *The override.* The proof, apply, the checks after a restart, removal, the offline
-   removal and the registration for Safe Mode.
+5. *The override,* in three parts. (a) The plan, which only reads: what would be written,
+   every warning and everything that stands in the way. (b) The journal, apply with the
+   proof, the checks after a restart, keep, removal, and what the service decides at
+   start. (c) The ways out: the offline removal, the registration for Safe Mode, and the
+   removal of another tool's values.
 6. *Limits beyond the factory maximum:* start-up, the safeguard, the soft limits, the
    window's page and the safety warning.
 
@@ -1565,6 +1590,31 @@ controls and the unit, and has no controls for them yet.
 
 Not yet seen: what a lowered current limit does to a GPU under load; a machine whose
 driver reports a memory rail limit.
+
+Part (a) of slice 5, the plan, is built (2026-11-18), and it writes nothing: no code that
+writes the registry exists yet. `plan_override` (with `read`) and `gputuner override plan`,
+with `--proof`, or `--power`, `--core-amps`, `--input-amps` and `--acknowledge`; the
+encoder of a value in the NVIDIA backend, the exact inverse of its decoder; the two soft
+limits that need no adapter rating. Through the upgraded service on the development laptop
+the same day, reads only:
+
+- The proof plans one value, `romOverride00`, bytes `95 03 40 00 12`, `1b 73 09 00`, `04`,
+  `b0 a7 02 00`: 174 W at offset 0x9731B, the board power maximum. Nothing stands in its
+  way.
+- Ceilings of 250 W, 270 A and 17.8 A plan three values, at 0x9731B, 0x97704 and 0x97598.
+  Those are the offsets the old app's journal names for the three maxima, and the plan
+  passes no soft limit, as "Bounds" says of those numbers.
+- 270 W is warned of as 1.54 times the factory maximum, and 20 A of input current as more
+  than the 19.2 A the power's proportion comes to. A ceiling of 175 W is refused: it raises
+  nothing.
+
+As built: every ceiling plan carries the blockers `proof_needed` and
+`unvalidated_not_allowed`, because the record of passed proofs and the machine switch come
+with part (b); until then every value in the key counts as somebody else's. An unknown GPU
+is answered as `invalid_params`: the wire has no code of its own for it. Left open: a GPU
+whose backend has no override at all is told that its key could not be read, which is true
+and reads oddly; when both current ceilings pass the proportion, the same sentence stands
+in the way twice.
 
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that

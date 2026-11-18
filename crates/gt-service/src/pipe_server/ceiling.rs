@@ -1,12 +1,13 @@
 //! The methods of the power-ceiling override, as far as they are built
 //! ("Service, command line and window" in "Milestones 4 and 6" of
-//! `docs/ARCHITECTURE.md`): `get_override`, which only reads and needs
-//! `read`, and `put_firmware_image`, which needs `override`.
+//! `docs/ARCHITECTURE.md`): `get_override` and `plan_override`, which only
+//! read and need `read`, and `put_firmware_image`, which needs `override`.
 //!
-//! Neither writes to hardware, the driver or the registry. `get_override`
-//! is a fresh read for the request, made on the session's thread like
-//! `get_power_policies`, and is answered while the service stops like every
-//! other read. `put_firmware_image` takes one piece of a firmware image file
+//! None writes to hardware, the driver or the registry. `get_override` and
+//! `plan_override` are a fresh read for the request, made on the session's
+//! thread like `get_power_policies`, and are answered while the service
+//! stops like every other read. A plan writes nothing, so it is not logged
+//! as a change. `put_firmware_image` takes one piece of a firmware image file
 //! per request (see `image`); with the last piece the service checks the
 //! file's SHA-256 and hands the bytes to the engine, which keeps the app's
 //! own copy of the file and nothing else. It is refused once a stop has
@@ -14,10 +15,11 @@
 //!
 //! Every image taken or refused leaves one line in the log: the client's
 //! account, the GPU, the size and the hash, and what came of it. Pieces
-//! before the last that are accepted leave none, and `get_override` none.
+//! before the last that are accepted leave none, and `get_override` and
+//! `plan_override` none.
 
 use gt_core::{KeyEffect, OverrideState};
-use gt_engine::{CeilingError, CeilingFault, Engine, TuningError};
+use gt_engine::{CeilingError, CeilingFault, Engine, PlanError, TuningError};
 use gt_ipc::methods as m;
 use gt_ipc::ErrorCode;
 use serde_json::Value;
@@ -46,6 +48,32 @@ pub(super) fn get_override(engine: &Engine, params: Value) -> Result<Value, Fail
             Err(failure_for(&TuningError::UnknownGpu(gpu), None))
         }
         Err(other) => Err(ceiling_failure(&other)),
+    }
+}
+
+/// Answers `plan_override` from `engine`: what the request would write on
+/// the GPU, with every warning and everything that stands in the way, from
+/// a fresh read. Writes nothing and logs nothing.
+pub(super) fn plan_override(engine: &Engine, params: Value) -> Result<Value, Failure> {
+    let p = parse::<m::PlanOverride>(params)?;
+    match engine.plan_override(&p.gpu, &p.request) {
+        Ok(plan) => reply::<m::PlanOverride>(m::PlanOverrideResult { plan }),
+        Err(error) => Err(plan_failure(&error)),
+    }
+}
+
+/// The answer on the wire for a request the engine could not plan. Pure.
+///
+/// - A GPU the engine does not know is answered as `get_override` answers
+///   it: `invalid_params`, with the same sentence.
+/// - A request that cannot be worked out on this GPU is `invalid_params`.
+/// - A ceiling that is not above the factory maximum, or not on its step,
+///   is `out_of_range`.
+pub fn plan_failure(error: &PlanError) -> Failure {
+    match error {
+        PlanError::UnknownGpu(gpu) => failure_for(&TuningError::UnknownGpu(gpu.clone()), None),
+        PlanError::Invalid(why) => (ErrorCode::InvalidParams, why.clone()),
+        PlanError::OutOfRange(why) => (ErrorCode::OutOfRange, why.clone()),
     }
 }
 
@@ -238,6 +266,8 @@ fn hand_on(engine: &Engine, asked: &str, whole: ImageInMaking) -> (String, Resul
     }
 }
 
+#[cfg(test)]
+mod plan_tests;
 #[cfg(test)]
 mod put_tests;
 #[cfg(test)]

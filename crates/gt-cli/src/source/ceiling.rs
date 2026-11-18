@@ -1,9 +1,11 @@
 //! The power-ceiling override in direct mode. The in-process engine has no
 //! data folder it writes: a firmware image handed to it is held in memory
-//! for this command and nothing is stored. Neither call writes to hardware,
-//! the driver or the registry.
+//! for this command and nothing is stored. A plan is made from what the
+//! engine holds now. None of these calls writes to hardware, the driver or
+//! the registry.
 
-use gt_core::GpuId;
+use gt_core::{GpuId, OverrideRequest};
+use gt_ipc::methods::PlanOverrideResult;
 use gt_engine::CeilingError;
 use serde_json::{json, Value};
 
@@ -31,5 +33,19 @@ impl Direct {
         let state =
             self.engine.put_firmware_image(&GpuId::new(gpu), image).map_err(|e| refused(&e))?;
         Ok(json!(state))
+    }
+
+    /// The plan of `request` on `gpu`, as `plan_override` answers:
+    /// `{"plan": ...}`. Only reads. A request the engine refuses (a GPU it
+    /// does not know, a ceiling that cannot be written) is refused with its
+    /// sentence, as the service refuses it.
+    pub(super) fn plan(&self, gpu: &GpuId, request: &Value) -> Result<Value, CliError> {
+        let request: OverrideRequest = serde_json::from_value(request.clone())
+            .map_err(|e| CliError::Data(format!("the plan's request could not be read: {e}")))?;
+        let plan = self
+            .engine
+            .plan_override(gpu, &request)
+            .map_err(|e| CliError::Refused(e.to_string()))?;
+        Ok(json!(PlanOverrideResult { plan }))
     }
 }

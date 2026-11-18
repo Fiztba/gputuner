@@ -19,8 +19,10 @@
 //! - *The map is never kept.* It is built again from the image and a fresh
 //!   read of the driver and of the GPU's driver key on every use.
 //!
-//! The engine's two calls are in `engine/ceiling.rs`
-//! ([`crate::Engine::override_state`], [`crate::Engine::put_firmware_image`]).
+//! The engine's calls are in `engine/ceiling.rs`
+//! ([`crate::Engine::override_state`], [`crate::Engine::put_firmware_image`],
+//! [`crate::Engine::plan_override`]). The plan of an override, which reads
+//! only, is worked out in [`plan`].
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -32,11 +34,13 @@ use gt_platform::secure_dir::Trust;
 use crate::tuning::{unix_now, TuningStoreError};
 
 pub mod files;
+pub mod plan;
 
 pub use files::{
     image_file_name, record_file_name, ImageRecord, IMAGE_FILE_PREFIX, IMAGE_RECORD_VERSION,
     MAX_IMAGE_RECORD_BYTES,
 };
+pub use plan::{Gates, PlanError};
 
 /// Why there is no map when no firmware image is held for a GPU.
 pub const NO_IMAGE: &str = "no firmware image has been given for this GPU yet";

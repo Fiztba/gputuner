@@ -109,11 +109,14 @@ pub enum Method {
     GetOverride,
     /// Send one piece of a firmware image file for one GPU.
     PutFirmwareImage,
+    /// Work out what an override request would write on one GPU, with every
+    /// warning and everything that stands in the way. Writes nothing.
+    PlanOverride,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 22] = [
+    pub const ALL: [Method; 23] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -136,6 +139,7 @@ impl Method {
         Method::GetPowerPolicies,
         Method::GetOverride,
         Method::PutFirmwareImage,
+        Method::PlanOverride,
     ];
 
     /// The name used in the request's `method` field.
@@ -163,6 +167,7 @@ impl Method {
             Method::GetPowerPolicies => GetPowerPolicies::NAME,
             Method::GetOverride => GetOverride::NAME,
             Method::PutFirmwareImage => PutFirmwareImage::NAME,
+            Method::PlanOverride => PlanOverride::NAME,
         }
     }
 
@@ -184,7 +189,8 @@ impl Method {
             | Method::GetTuningState
             | Method::ListProfiles
             | Method::GetPowerPolicies
-            | Method::GetOverride => Access::Read,
+            | Method::GetOverride
+            | Method::PlanOverride => Access::Read,
             Method::SetAdapterRating => Access::Configure,
             Method::Apply
             | Method::Revert
@@ -246,8 +252,9 @@ mod profiles;
 mod tuning;
 
 pub use ceiling::{
-    GetOverride, GetOverrideParams, GetOverrideResult, PutFirmwareImage, PutFirmwareImageParams,
-    PutFirmwareImageResult, FIRMWARE_PIECE_MAX_BYTES,
+    GetOverride, GetOverrideParams, GetOverrideResult, PlanOverride, PlanOverrideParams,
+    PlanOverrideResult, PutFirmwareImage, PutFirmwareImageParams, PutFirmwareImageResult,
+    FIRMWARE_PIECE_MAX_BYTES,
 };
 
 pub use power::{GetPowerPolicies, GetPowerPoliciesParams, GetPowerPoliciesResult};

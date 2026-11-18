@@ -2,7 +2,8 @@
 //! (the controls of a GPU, and applying values to them crash-safe),
 //! profiles (named sets of values, on trial and kept, and the one applied
 //! when the service starts) and the power-ceiling override as far as it is
-//! read (keeping a firmware image, and the override's state).
+//! read (keeping a firmware image, the override's state, and the plan of a
+//! request, which reads only).
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -21,7 +22,7 @@ mod trusted;
 pub mod tuning;
 
 pub use baseline_store::{BaselineStore, JournalFinding, StoreError};
-pub use ceiling::{CeilingError, CeilingFault};
+pub use ceiling::{CeilingError, CeilingFault, PlanError};
 pub use engine::{
     power_source_from, BootSessionSource, Engine, SetAdapterRatingError, SystemHistory,
 };

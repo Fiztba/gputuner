@@ -1,7 +1,11 @@
 //! The methods of the power-ceiling override (milestone 6), as far as they
-//! are built: the override's state and the sending of a firmware image.
+//! are built: the override's state, the sending of a firmware image, and
+//! the plan of a request.
 //!
-//! `get_override` only reads and needs [`Access::Read`](super::Access::Read).
+//! `get_override` and `plan_override` only read and need
+//! [`Access::Read`](super::Access::Read). A plan says what a request would
+//! write, with every warning and everything that stands in the way; making
+//! one writes nothing.
 //! `put_firmware_image` needs [`Access::Override`](super::Access::Override),
 //! an elevated administrator: it is the first step towards a change beyond
 //! factory limits, though by itself it writes nothing but the app's own
@@ -14,7 +18,7 @@
 //! checks the size and the hash, takes the image, and answers with the
 //! override's state.
 
-use gt_core::{GpuId, OverrideState};
+use gt_core::{GpuId, OverridePlan, OverrideRequest, OverrideState};
 use serde::{Deserialize, Serialize};
 
 use super::{Method, MethodSpec};
@@ -32,6 +36,30 @@ method_spec!(
     PutFirmwareImageParams,
     PutFirmwareImageResult
 );
+
+method_spec!(
+    /** `plan_override`. */
+    PlanOverride,
+    "plan_override",
+    PlanOverrideParams,
+    PlanOverrideResult
+);
+
+/// Parameters of `plan_override`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanOverrideParams {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// What the override is asked to do.
+    pub request: OverrideRequest,
+}
+
+/// Result of `plan_override`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanOverrideResult {
+    /// What would be written, and what stands in the way.
+    pub plan: OverridePlan,
+}
 
 /// Parameters of `get_override`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

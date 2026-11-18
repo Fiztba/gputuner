@@ -201,6 +201,15 @@ pub enum CliError {
          --direct override image <file>' shows what the image gives without storing it"
     )]
     ImageServiceTooOld { method: String },
+    /// The service answered `unknown_method` to `plan_override`: it was
+    /// built before `gputuner override plan` existed.
+    #[error(
+        "the GPUTuner service that answered is an older version than this program: it does not \
+         know '{method}' and cannot plan a power-ceiling override. To replace it with this \
+         version, run 'gputuner service install' again from an administrator terminal. Until then \
+         a plan can be made without the service: gputuner --direct override plan"
+    )]
+    PlanServiceTooOld { method: String },
     /// `override image` from a terminal that is not elevated, or refused by
     /// the service with `access_denied` (`said` is then its sentence).
     /// Exit code 3.

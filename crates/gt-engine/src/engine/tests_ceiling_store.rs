@@ -22,17 +22,17 @@ use crate::tuning::TuningStoreError;
 /// The device id of the one GPU model these tests use.
 const DEVICE: u16 = 0x2860;
 
-fn in_dir(dir: &Path) -> BaselineStore {
+pub(super) fn in_dir(dir: &Path) -> BaselineStore {
     BaselineStore::Dir { dir: dir.to_path_buf(), trust: test_trust() }
 }
 
 /// The service's engine over one GPU, `g0`, storing in `store`.
-fn service(store: BaselineStore, ceiling: &FakeCeiling) -> Engine {
+pub(super) fn service(store: BaselineStore, ceiling: &FakeCeiling) -> Engine {
     start(vec![ceiling_gpu("g0", DEVICE, ceiling)], store, JournalFinding::default())
 }
 
 /// An engine that only reads `store`: the command line's direct mode.
-fn reader(store: BaselineStore, ceiling: &FakeCeiling) -> Engine {
+pub(super) fn reader(store: BaselineStore, ceiling: &FakeCeiling) -> Engine {
     let system = Arc::new(FakeSystem::default());
     let (journal, config) = (JournalFinding::default(), SamplerConfig::fast(5));
     let discovery = discovery_of(vec![ceiling_gpu("g0", DEVICE, ceiling)]);
@@ -44,7 +44,7 @@ fn model(engine: &Engine) -> gt_core::PciIds {
     engine.system().gpus[0].pci.expect("the fake has PCI ids")
 }
 
-fn names(dir: &Path) -> Vec<String> {
+pub(super) fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

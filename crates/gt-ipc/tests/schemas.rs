@@ -286,6 +286,16 @@ fn every_schema_file_round_trips_through_its_type() {
     let power = check_method::<GetPowerPolicies>(&mut seen);
     let ceiling = check_method::<GetOverride>(&mut seen).state;
     let taken = check_method::<PutFirmwareImage>(&mut seen);
+    let plan = check_method::<gt_ipc::methods::PlanOverride>(&mut seen).plan;
+    // The plan's example obeys the rules: what it would write lies above
+    // the factory value of the field it touches, and it cannot be applied
+    // while something stands in the way.
+    assert!(!plan.proof && !plan.can_apply());
+    for value in &plan.values {
+        assert!(value.value > value.touches.factory, "{}", value.name);
+        assert_eq!(value.data_hex.len(), 28, "{}", value.name);
+    }
+    assert!(plan.warnings.iter().any(|w| w.acknowledged) && plan.warnings.iter().any(|w| !w.acknowledged));
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     assert!(deleted.deleted);

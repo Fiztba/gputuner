@@ -20,6 +20,7 @@ pub mod baseline;
 pub mod battery;
 pub mod capability;
 pub mod ceiling;
+pub mod ceiling_plan;
 pub mod control;
 pub mod curve;
 pub mod decode;
@@ -47,6 +48,11 @@ pub use ceiling::{
     FirmwareImageInfo, KeyEffect, KeyValue, MapError, MapField, MapFieldKind, MapPolicy,
     OverrideRecord, OverrideState, OverrideStatus, OverrideValue, PowerMap, TouchedField,
     FIRMWARE_IMAGE_MAX_BYTES,
+};
+pub use ceiling_plan::{
+    check_ceiling, far_above_factory, format_policy_value, proof_value, proportional_current_ma,
+    CeilingError, OverridePlan, OverrideRequest, OverrideWarning, OverrideWarningId, PlanBlocker,
+    PlanBlockerId, PlannedValue, RequestError, PROOF_STEP_MW,
 };
 pub use control::{
     format_temp_mc, reduce_only_upper_bound, validate_gpu_temp_limit, validate_value, ControlId,

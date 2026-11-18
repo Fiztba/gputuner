@@ -1,6 +1,7 @@
 //! The map of a firmware image: the decoding of the values in the GPU's
 //! driver key, and the reconciliation of image, key and driver that finds
-//! where each power policy's minimum, default and maximum are.
+//! where each power policy's minimum, default and maximum are; and the
+//! encoding of a value from a firmware version, an offset and a value.
 //!
 //! The rules are those of `docs/ARCHITECTURE.md`, "The map", steps 3 and 4.
 //! Where the three fields sit inside an entry is not built in. It is the
@@ -28,7 +29,10 @@ use crate::firmware::{PolicyTable, ENTRY_MIN_BYTES};
 mod values;
 
 use values::by_name;
-pub use values::{decode_record, decode_value, decode_values};
+pub use values::{
+    decode_record, decode_value, decode_values, encode_record, value_name, version_bytes,
+    EncodeError, OVERRIDE_NAMES, VALUE_BYTES,
+};
 
 /// Size of a field of the map, and of what a value puts there: a `u32`.
 const FIELD_BYTES: u64 = 4;
@@ -430,5 +434,7 @@ pub fn reconcile(
 mod tests;
 #[cfg(test)]
 mod tests_key;
+#[cfg(test)]
+mod tests_encode;
 #[cfg(test)]
 mod tests_values;

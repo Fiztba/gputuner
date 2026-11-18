@@ -6,8 +6,8 @@
 //! session is told to leave, so no session keeps talking to a retired one.
 //!
 //! The four tuning methods are answered in `tuning`, the profile methods in
-//! `profiles`, `get_power_policies` in `power`, and `get_override` and
-//! `put_firmware_image` in `ceiling`.
+//! `profiles`, `get_power_policies` in `power`, and `get_override`,
+//! `plan_override` and `put_firmware_image` in `ceiling`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -15,7 +15,7 @@ use gt_ipc::methods as m;
 use gt_ipc::{ErrorCode, Method, MethodSpec};
 use serde_json::Value;
 
-use super::ceiling::get_override;
+use super::ceiling::{get_override, plan_override};
 use super::history::{fit_history, history_cap};
 use super::power::get_power_policies;
 use super::profiles::list_profiles;
@@ -262,6 +262,9 @@ impl Session {
             // A fresh read of the hardware and the app's image, on this
             // session's thread.
             Method::GetOverride => get_override(engine, params),
+            // Works out what a request would write, from a fresh read on
+            // this session's thread. Writes nothing.
+            Method::PlanOverride => plan_override(engine, params),
             // Answered by `dispatch` before an engine is looked up.
             Method::Hello
             | Method::SetAdapterRating

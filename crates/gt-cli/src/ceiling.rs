@@ -9,8 +9,11 @@
 //!   hands it to the service (`put_firmware_image`, in pieces), which needs
 //!   the `override` level: an elevated administrator. With `--direct` the
 //!   in-process engine builds the map from it and nothing is stored.
+//! - `override plan ... [--gpu <id>]` asks what a request would write and
+//!   what stands in the way (`plan_override`; see [`plan`]). It only reads.
 //!
-//! `--json` prints `{"gpus": [ ... ]}`, one `get_override` state per GPU.
+//! `--json` prints `{"gpus": [ ... ]}`, one `get_override` state per GPU,
+//! for `override` and `override image`; for `override plan`, the plan.
 //!
 //! Nothing here writes to hardware, the driver or the registry, and nothing
 //! here knows a firmware format: what an image gives is the backend's
@@ -18,7 +21,7 @@
 
 use std::path::PathBuf;
 
-use gt_core::OverrideState;
+use gt_core::{OverrideRequest, OverrideState};
 use gt_ipc::Method;
 use serde_json::{json, Value};
 
@@ -28,7 +31,10 @@ use crate::tune::{chosen, gpus_of, the_one, Gpu};
 use crate::usage;
 
 pub(crate) mod image;
+pub(crate) mod plan;
 pub(crate) mod text;
+
+pub use plan::PlanOptions;
 
 /// The command as the user types it, for messages.
 pub const IMAGE_COMMAND: &str = "override image";
@@ -40,6 +46,8 @@ pub enum Action {
     Show,
     /// Hand the firmware image in this file over.
     Image(PathBuf),
+    /// Print what this request would write, and what stands in the way.
+    Plan(OverrideRequest),
 }
 
 /// An `override` command.
@@ -61,10 +69,20 @@ impl Override {
 }
 
 /// Parses what follows `override`. `gpu` is the value of `--gpu`, if it was
-/// given.
-pub fn parse(words: &[&str], gpu: Option<&str>) -> Result<Override, CliError> {
+/// given, and `options` are the options of `override plan`, which belong to
+/// it alone.
+pub fn parse(
+    words: &[&str],
+    gpu: Option<&str>,
+    options: &PlanOptions<'_>,
+) -> Result<Override, CliError> {
+    if let (Some(option), false) = (options.first_given(), words.first() == Some(&"plan")) {
+        return Err(usage(format!("{option} applies only to 'override plan'")));
+    }
     let action = match words {
         [] => Action::Show,
+        ["plan"] => Action::Plan(options.request()?),
+        ["plan", ..] => return Err(usage("too many arguments for 'override plan'")),
         ["image"] => {
             return Err(usage(
                 "override image needs the firmware image file (for example: gputuner override \
@@ -74,7 +92,9 @@ pub fn parse(words: &[&str], gpu: Option<&str>) -> Result<Override, CliError> {
         ["image", file] => Action::Image(PathBuf::from(file)),
         ["image", ..] => return Err(usage("too many arguments for 'override image'")),
         [other, ..] => {
-            return Err(usage(format!("unknown override action '{other}' (use: image <file>)")))
+            return Err(usage(format!(
+                "unknown override action '{other}' (use: image <file>, plan)"
+            )))
         }
     };
     Ok(Override { action, gpu: gpu.map(str::to_owned) })
@@ -119,6 +139,10 @@ pub fn run(source: &mut dyn Source, command: &Override, json: bool) -> Result<St
         Action::Image(path) => {
             let gpu = the_one(gpus, wanted, IMAGE_COMMAND)?;
             image::run(source, &gpu, path, json)
+        }
+        Action::Plan(request) => {
+            let gpu = the_one(gpus, wanted, plan::PLAN_COMMAND)?;
+            plan::run(source, &gpu, request, json)
         }
     }
 }

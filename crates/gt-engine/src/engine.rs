@@ -383,6 +383,8 @@ mod tests_current_watch;
 #[cfg(test)]
 mod tests_health;
 #[cfg(test)]
+mod tests_plan;
+#[cfg(test)]
 mod tests_power;
 #[cfg(test)]
 mod tests_power_faults;

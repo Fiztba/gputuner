@@ -11,6 +11,9 @@
 //!
 //! A map is never kept. Each call walks the image again and reads the
 //! identity, the policies and the key fresh.
+//!
+//! [`override_values`] encodes the values a plan would write. It reads
+//! nothing and writes nothing: it only makes bytes from a map and changes.
 
 use gt_core::backend::Partial;
 use gt_core::ceiling::{MapError, OverrideValue, PowerMap};
@@ -22,7 +25,10 @@ use super::policies::{MONITOR_INFO_ITEM, POLICY_INFO_ITEM};
 use super::power::read_policies;
 use super::{NvidiaBackend, ROM_OVERRIDE_PREFIX};
 use crate::firmware::{from_image_start, Firmware};
-use crate::firmware_map::{decode_values, reconcile, DriverPolicy};
+use crate::firmware_map::{
+    decode_value, decode_values, encode_record, reconcile, value_name, DriverPolicy,
+    OVERRIDE_NAMES,
+};
 
 /// What a map is built against, each read from the machine for one map.
 #[derive(Debug, Clone)]
@@ -120,6 +126,57 @@ pub fn power_map(image: &[u8], read: impl FnOnce() -> MapInputs) -> Result<Power
     reconcile(from_image_start(image, &firmware.pc), &firmware.version, &table, &policies, values)
 }
 
+/// The override values that would put `changes` in force on the firmware
+/// version `map` names. A change is an offset into the firmware image and
+/// the value to put there. There is one value per change, in the order
+/// given, named from `romOverride00` without gaps; each holds the exact
+/// firmware version of `map`, its `data_hex` in lower case, and its record
+/// exactly as [`decode_value`] gives it for those bytes.
+///
+/// Refused, each with a sentence: no change at all; more changes than there
+/// are names; an offset that is not a field of `map`; the same offset
+/// twice; a value of 0; and a firmware version that a value cannot name.
+///
+/// Pure: nothing is read and nothing is written, so no vendor library is
+/// needed.
+pub fn override_values(
+    map: &PowerMap,
+    changes: &[(u32, u32)],
+) -> Result<Vec<OverrideValue>, GpuError> {
+    if changes.is_empty() {
+        return Err(GpuError::other("no change was given, so there is no override value to encode"));
+    }
+    if changes.len() > OVERRIDE_NAMES {
+        return Err(GpuError::other(format!(
+            "{} changes were given, and override values can be named for {OVERRIDE_NAMES} at most",
+            changes.len()
+        )));
+    }
+    let mut values: Vec<OverrideValue> = Vec::with_capacity(changes.len());
+    for (position, &(offset, value)) in changes.iter().enumerate() {
+        if map.field_at(offset).is_none() {
+            return Err(GpuError::other(format!(
+                "the offset {offset:#x} is not the minimum, the default or the maximum of a power                  policy in the map of the firmware image, so no override value is made for it"
+            )));
+        }
+        if changes[..position].iter().any(|(earlier, _)| *earlier == offset) {
+            return Err(GpuError::other(format!(
+                "the offset {offset:#x} is given twice; a field of the firmware image takes one                  override value"
+            )));
+        }
+        if value == 0 {
+            return Err(GpuError::other(format!(
+                "a value of 0 at offset {offset:#x} would make a power policy's limit nothing, so                  it is not encoded"
+            )));
+        }
+        let refused = |error: crate::firmware_map::EncodeError| GpuError::other(error.to_string());
+        let name = value_name(position).map_err(refused)?;
+        let data = encode_record(&map.firmware_version, offset, value).map_err(refused)?;
+        values.push(decode_value(name, &data));
+    }
+    Ok(values)
+}
+
 impl NvidiaBackend {
     /// Reads the override values in this GPU's driver key: each with its
     /// bytes and what they decode to, sorted by name. The key is opened for
@@ -160,3 +217,5 @@ impl NvidiaBackend {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_encode;

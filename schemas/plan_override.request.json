@@ -1,0 +1,15 @@
+{
+  "id": 42,
+  "method": "plan_override",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "request": {
+      "proof": false,
+      "power_ceiling_mw": 230000,
+      "core_rail_ceiling_ma": 250000,
+      "acknowledged": [
+        "far_above_factory"
+      ]
+    }
+  }
+}

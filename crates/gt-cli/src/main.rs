@@ -90,6 +90,16 @@ Commands:
                      administrator terminal; with several GPUs, --gpu <id>). With --direct
                      nothing is stored and no rights are needed: it only shows what the
                      image gives
+  override plan --proof
+                     plan the proof, which raises nothing: the total board power maximum
+                     goes down by 1 W
+  override plan [--power <watts>] [--core-amps <amperes>] [--input-amps <amperes>]
+                [--acknowledge <warning>]...
+                     plan raised ceilings, with at least one of the three values; acknowledge
+                     a warning by its name (far_above_factory, current_beyond_proportion),
+                     once for each. A plan shows the values that would be written, every
+                     warning, what stands in the way and whether it could be applied now.
+                     It only reads and writes nothing (with several GPUs, --gpu <id>)
 
 The Windows service (install, uninstall, start and stop need an administrator terminal):
   service status     the registration, the state, who serves the pipe, and whether the
@@ -255,9 +265,15 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     let (mut json, mut direct) = (false, false);
     let mut gpu: Option<&str> = None;
     let mut values = profile::ValueOptions::default();
+    let mut plan = ceiling::PlanOptions::default();
     let mut words: Vec<&str> = Vec::new();
     let mut remaining = args.iter().map(String::as_str);
     while let Some(arg) = remaining.next() {
+        // The options of `override plan`: `--proof`, `--power <watts>` and
+        // the others, also written as `--power=<watts>`.
+        if plan.take(arg, || remaining.next())? {
+            continue;
+        }
         // The value options of `profile save`: `--power-limit <watts>` or
         // `--power-limit=<watts>`, and the same for the others.
         if let Some((index, written)) = profile::ValueOptions::option_of(arg) {
@@ -283,6 +299,11 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     }
     let command = match words.as_slice() {
         [] => return Err(usage("no command given")),
+        // `override` itself says so for its other actions.
+        [first, ..] if *first != "override" && plan.first_given().is_some() => {
+            let option = plan.first_given().unwrap_or_default();
+            return Err(usage(format!("{option} applies only to 'override plan'")));
+        }
         ["profile", rest @ ..] => Command::Profile(profile::parse(rest, gpu, &values)?),
         _ if values.first_given().is_some() => {
             let option = values.first_given().unwrap_or_default();
@@ -290,7 +311,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         }
         ["tune", rest @ ..] => Command::Tune(tune::parse(rest, gpu)?),
         ["policies", rest @ ..] => Command::Policies(policies::parse(rest, gpu)?),
-        ["override", rest @ ..] => Command::Override(ceiling::parse(rest, gpu)?),
+        ["override", rest @ ..] => Command::Override(ceiling::parse(rest, gpu, &plan)?),
         _ if gpu.is_some() => {
             return Err(usage(
                 "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands",

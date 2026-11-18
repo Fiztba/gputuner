@@ -199,7 +199,7 @@ fn an_image_that_is_this_gpus_and_gives_no_map_does_not_reconcile() {
 
 /// A backend whose two libraries did not load and that has no adapter
 /// record. It touches no hardware.
-fn without_libraries() -> NvidiaBackend {
+pub(super) fn without_libraries() -> NvidiaBackend {
     let libs = Libs {
         platform: Err(PlatformUnavailable::NvapiNotLoaded(NvapiError::LibraryUnavailable)),
         nvml: Err(NvmlError::LibraryUnavailable),

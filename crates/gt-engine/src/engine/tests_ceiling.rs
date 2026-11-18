@@ -36,7 +36,7 @@ fn in_memory(gpus: Vec<DiscoveredGpu>) -> Engine {
 }
 
 /// One GPU, `g0`, and the handle to its key and maps.
-fn one_gpu() -> (Engine, FakeCeiling) {
+pub(super) fn one_gpu() -> (Engine, FakeCeiling) {
     let ceiling = FakeCeiling::new();
     (in_memory(vec![ceiling_gpu("g0", 0x2860, &ceiling)]), ceiling)
 }

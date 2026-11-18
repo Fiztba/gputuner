@@ -1,0 +1,70 @@
+{
+  "id": 42,
+  "ok": true,
+  "result": {
+    "plan": {
+      "gpu": "pci-10de-2860-0100",
+      "proof": false,
+      "values": [
+        {
+          "name": "romOverride00",
+          "data_hex": "950625004af4a308000470820300",
+          "touches": {
+            "policy": 2,
+            "role": "total_board_power",
+            "unit": "milliwatt",
+            "field": "maximum",
+            "factory": 140000
+          },
+          "value": 230000
+        },
+        {
+          "name": "romOverride01",
+          "data_hex": "950625004adda708000490d00300",
+          "touches": {
+            "policy": 13,
+            "role": "core_rail",
+            "unit": "milliampere",
+            "field": "maximum",
+            "factory": 150000
+          },
+          "value": 250000
+        }
+      ],
+      "warnings": [
+        {
+          "id": "far_above_factory",
+          "text": "a power ceiling of 230.0 W is 1.64 times the factory maximum of 140.0 W",
+          "acknowledged": true
+        },
+        {
+          "id": "current_beyond_proportion",
+          "text": "a core rail ceiling of 250.0 A is more than the 246.5 A that raising the power from 140.0 W to 230.0 W comes to",
+          "acknowledged": false
+        }
+      ],
+      "blockers": [
+        {
+          "id": "foreign_values",
+          "text": "the GPU's driver key holds 2 override values that GPUTuner did not write; they have to be removed, and the driver loaded again, before GPUTuner writes any"
+        },
+        {
+          "id": "unconfirmed_field",
+          "text": "the driver does not report the factory maximum of the total board power now (140.0 W in the firmware image), so that field is not written"
+        },
+        {
+          "id": "proof_needed",
+          "text": "no proof has passed on this GPU model, firmware version and driver yet; the first override raises nothing"
+        },
+        {
+          "id": "unvalidated_not_allowed",
+          "text": "raising a ceiling needs \"allow unvalidated overrides\" switched on for this machine"
+        },
+        {
+          "id": "unacknowledged_warning",
+          "text": "the request does not acknowledge the warning current_beyond_proportion"
+        }
+      ]
+    }
+  }
+}
