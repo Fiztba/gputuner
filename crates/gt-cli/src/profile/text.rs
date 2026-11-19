@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::commands::list as items;
 use crate::render::NA;
 use crate::source::DIRECT;
-use crate::tune::text::{first_confirmed_lines, values};
+use crate::tune::text::{first_confirmed_lines, values, BRING_BACK};
 
 /// Said under the heading when the in-process engine answers.
 const DIRECT_NOTE: &str = "The in-process engine only reads: saving, applying, keeping or \
@@ -126,8 +126,10 @@ fn applied_words(profile: &Value, of_model: &[&Value]) -> String {
 
 /// `profile`: the stored profiles, grouped by GPU model where there are
 /// several or where the model is not on this machine. `combined` is what
-/// `--json` prints.
-pub fn list(combined: &Value) -> String {
+/// `--json` prints. `raised` are the ids of the `suspect` profiles known to
+/// hold a value above a control's factory maximum: each of them is told how
+/// it comes back.
+pub fn list(combined: &Value, raised: &[String]) -> String {
     let mut out = String::new();
     let source = combined["source"].as_str().unwrap_or(NA);
     let _ = writeln!(out, "GPUTuner profiles (source: {source})");
@@ -176,6 +178,12 @@ pub fn list(combined: &Value) -> String {
             let _ = writeln!(out, "{indent}  id: {id}");
             let _ = writeln!(out, "{indent}  sets: {}", values(&profile["values"]));
             let _ = writeln!(out, "{indent}  state: {}", state_words(profile));
+            if profile["id"].as_str().is_some_and(|id| raised.iter().any(|each| each == id)) {
+                let _ = writeln!(
+                    out,
+                    "{indent}    It holds a limit above the factory maximum. {BRING_BACK}"
+                );
+            }
             let at_start = at_start_words(profile);
             let _ = writeln!(out, "{indent}  applies when Windows starts: {at_start}");
             let _ = writeln!(out, "{indent}  applied now: {}", applied_words(profile, &of_model));

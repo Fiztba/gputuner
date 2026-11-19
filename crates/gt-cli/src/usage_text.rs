@@ -49,6 +49,7 @@ Commands:
   profile keep       keep the profile that is applied, after using it
   profile at-start <name> on|off
                      apply the profile when Windows starts (only once it is kept), or not
+                     Above factory maximum: only once kept, and marked from an elevated terminal
   profile delete <name>
                      delete a profile
                      Every profile command but the list needs the service. A name is matched

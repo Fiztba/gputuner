@@ -209,5 +209,11 @@ public enum TuningIncidentKind
     /// <summary>Values could not be put back; the detail says what the hardware holds.</summary>
     PutBackFailed,
 
+    /// <summary>
+    /// The safeguard set a limit above the factory maximum aside because it may have been
+    /// causing trouble: it was put back, and its profile is not applied at start again.
+    /// </summary>
+    SetAside,
+
     Other,
 }

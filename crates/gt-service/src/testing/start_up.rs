@@ -91,6 +91,7 @@ pub fn leave_start_record(dir: &Path, gpu: &str, profile: &str, session: u64, ph
         boot_session: session,
         phase,
         at_unix_s: 1,
+        raised: false,
     });
     save_start_records(dir, &test_trust(), &records).unwrap();
 }

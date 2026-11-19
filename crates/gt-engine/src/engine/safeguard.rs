@@ -1,0 +1,79 @@
+//! The engine's calls for the safeguard ([`crate::tuning::safeguard`]): the
+//! limiter reasons of each sample, and whether a raised limit is applied.
+//!
+//! These are thin: the counting and the deciding are in the tuning module.
+//! Only [`Engine::brake_sample`] writes to hardware, and only to put back a
+//! limit above the factory maximum.
+
+use gt_core::{GpuBackend, GpuId, LimiterReasons, OverrideStatus};
+
+use super::Engine;
+use crate::ceiling::state;
+use crate::sampler::SampleEvent;
+
+impl Engine {
+    /// Hands the engine the limiter reasons of one sample of `gpu` (`None`:
+    /// the sample could not read them), for the safeguard's count. While a
+    /// limit above its control's factory maximum is applied to the GPU,
+    /// [`crate::tuning::BRAKE_SAMPLES`] samples in a row whose reasons
+    /// include the hardware power brake or the hardware thermal slowdown set
+    /// it aside: **it is put back, which writes to hardware** (the platform
+    /// controller's GPU target first), the profile it came from becomes
+    /// `suspect` and loses its start mark, and the incident `set_aside` is
+    /// recorded. A sample without them, or one whose reasons could not be
+    /// read, starts the count again; without a raised limit applied nothing
+    /// is counted. Returns the lines for the service log; none while nothing
+    /// was done.
+    ///
+    /// To be called by the service for every sample, where it already reads
+    /// them. With nothing raised applied it costs one look at memory.
+    pub fn brake_sample(&self, gpu: &GpuId, reasons: Option<&LimiterReasons>) -> Vec<String> {
+        self.tuning.brake_sample(&self.tuning_home(), &self.tuning_targets(), gpu, reasons)
+    }
+
+    /// [`Engine::brake_sample`] for one event of the sampler: a GPU's sample
+    /// is counted; a system sample is not. Returns the lines for the log.
+    pub fn brake_event(&self, event: &SampleEvent) -> Vec<String> {
+        match event {
+            SampleEvent::Gpu { gpu, sample } => self.brake_sample(gpu, sample.limiter.as_ref()),
+            SampleEvent::System { .. } => Vec::new(),
+        }
+    }
+
+    /// Whether a power ceiling of this app's is `on_trial` or `kept` on
+    /// `gpu` at this moment, judged as [`Engine::override_state`] judges the
+    /// status (from the override journal, the GPU's driver key and the run
+    /// of Windows), without building a map. `Err` says why not, as the end
+    /// of a sentence. Read-only.
+    pub(super) fn ceiling_in_force_now(&self, gpu: &GpuId) -> Result<(), String> {
+        let found = self.ceiling_gpu(gpu).map_err(|error| error.to_string())?;
+        let journal = self.override_journal(gpu);
+        let backend: &dyn GpuBackend = found.backend.as_ref();
+        let key = backend.read_override_values(gpu).map_err(|error| error.to_string());
+        let judged = state::judge(&journal, &key, (self.boot_session)());
+        let proof = journal.as_ref().ok().and_then(Option::as_ref).is_some_and(|j| j.proof);
+        match judged.status {
+            OverrideStatus::OnTrial | OverrideStatus::Kept if !proof => Ok(()),
+            OverrideStatus::OnTrial | OverrideStatus::Kept => {
+                Err("the override in force on this GPU is the proof, which raises nothing".into())
+            }
+            status => {
+                let name = serde_json::to_value(status).ok();
+                let name = name.as_ref().and_then(|name| name.as_str()).unwrap_or("not known");
+                let mut why = format!("the override on this GPU is `{name}`");
+                if let Some(unknown) = judged.unknown {
+                    why.push_str(&format!(" ({unknown})"));
+                }
+                Err(why)
+            }
+        }
+    }
+
+    /// Whether what is applied to `gpu` holds a limit above its control's
+    /// factory maximum, as the apply recorded it in the journal. From
+    /// memory: no file and no hardware is read. False when nothing is
+    /// applied, or what is applied is not known.
+    pub fn holds_raised_limit(&self, gpu: &GpuId) -> bool {
+        !self.tuning.raised_now(gpu).is_empty()
+    }
+}

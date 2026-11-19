@@ -1397,8 +1397,24 @@ built with slice 2 of this section.
    such a value is applied only with the `override` level, and is not applied at the
    service's start until part (b) exists. `remove_override` first puts back what is
    applied when any applied value is above the factory maximum. (b) Start-up and the
-   safeguard. (c) The window's page, the safety warning, the soft limit that needs the
-   adapter rating, and the `override` event.
+   safeguard, built together, never one without the other. *Start-up:* a profile that
+   holds a value above a control's factory maximum may be marked to be applied at start
+   only once it is `kept`, and only by a client with the `override` level. The start-up
+   apply brings it back, after the override's decisions at start and the boot guard,
+   while the override on that GPU is `on_trial` or `kept`; otherwise it passes over the
+   profile and says why. *The safeguard* sets a limit above the factory maximum aside
+   when: an entry of the tuning journal that holds one is found at the service's start
+   (the run it was applied in did not end with it put back: a crash, a freeze, a loss of
+   power, a service that died); the watch drops it (a driver reset); the boot guard finds
+   that the start-up apply which brought it did not survive its two minutes; or the GPU
+   reports a hardware power brake or a hardware thermal slowdown in five samples in a
+   row, a count that becomes a setting when testing has chosen it. Set aside means: the
+   limit is put back at once where it is still applied, the controller's target first;
+   its profile, when it came from one, becomes `suspect` and loses its start mark; and an
+   incident `set_aside` says what was seen. Applying and keeping the profile again, by
+   hand and with the `override` level, is what brings it back. The battery's part of the
+   safeguard comes with the adapter budget. (c) The window's page, the safety warning,
+   the soft limit that needs the adapter rating, and the `override` event.
 
 The total draw limit belongs to the adapter budget and is built with it in milestone 4. Its
 setting, and the soft limit that uses it, come with slice 6.
@@ -1933,6 +1949,36 @@ the CPU not; the policy's limit and the enforced limit stayed with it. Not yet s
 controller with the CPU loaded as well, and a limit further above the factory maximum. Afterwards
 the owner removed the ceiling and restarted: the key empty, the status `none`, the maximum,
 the target and the enforced limit at 175 W.
+
+Part (b) of slice 6 is built (2026-11-19), tested against fakes: start-up of a raised
+limit, and the safeguard, as item 6 (b) of "Slices" says. The checks on the development
+laptop are recorded below when they have been made.
+
+As built, where the text above does not say:
+
+- The apply records which of its values are above their factory maximum in the tuning
+  journal, in the same write as the entry; that is how recovery, the watch and the boot
+  guard know a raised entry.
+- The level a start mark was made with is stored with the profiles. A mark made with
+  `tune` on a profile that is raised is passed over at start, with a line in the log.
+- The start-up apply applies a marked, kept, raised profile with the `override` level its
+  mark was made with, which replaces "the start-up apply always runs with `tune`" above.
+  With no ceiling of this app's `on_trial` or `kept` at that moment it passes over the
+  profile and leaves it and its mark alone.
+- **A shutdown of Windows puts a raised limit back** and closes its entry, as an orderly
+  stop does, although a shutdown writes nothing else: an entry left behind is the
+  safeguard's sign of a run that did not end in an orderly way.
+- The brake count is in samples of the sampler, five in a row, one a second by default.
+- When the watch sets a raised limit aside and the put-back fails, it is tried again at
+  every look; after a brake, after five more braking samples.
+- A raised limit applied by hand and set aside leaves no profile to mark: it is put back
+  and the incident says so.
+
+Left open: one crash under a raised start-up apply can be set aside twice, by recovery and
+by the boot guard; a draft that marks a raised profile and changes its values at once
+leaves no profile of that model marked; whether a "Shut down" with Windows' fast start-up
+reaches the service as a shutdown, and counts as a new run of Windows afterwards, has not
+been looked at; `Profile::can_apply_at_start` does not know about raised values.
 
 As built, where the text above does not say:
 

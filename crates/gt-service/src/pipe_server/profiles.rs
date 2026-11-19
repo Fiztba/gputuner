@@ -74,9 +74,11 @@ pub(super) fn state_after_text(engine: &Engine, id: &str) -> String {
 
 /// The answer on the wire for a refused change to the profiles: the error
 /// code the engine names for it ([`ProfileError::wire_code`]: `not_found`,
-/// `invalid_params`, `out_of_range`, `not_available` or `gpu_mismatch`) and
-/// the engine's plain sentence. A code this build of the protocol does not
-/// know is sent as `internal`. Pure.
+/// `invalid_params`, `out_of_range`, `not_available`, `gpu_mismatch`, or
+/// `access_denied` for a start mark on a limit above the factory maximum
+/// asked for without the `override` level) and the engine's plain sentence.
+/// A code this build of the protocol does not know is sent as `internal`.
+/// Pure.
 pub fn profile_failure(error: &ProfileError) -> Failure {
     let named = serde_json::from_value::<ErrorCode>(Value::String(error.wire_code().to_owned()));
     (named.unwrap_or(ErrorCode::Internal), error.to_string())
@@ -144,10 +146,14 @@ impl Session {
             Some(id) => format!("{call} of `{name}`, a change to {}", stored_text(engine, id)),
             None => format!("{call} of `{name}`, a new profile"),
         };
+        // Decided from the client's token, never from the request: marking a
+        // profile that holds a limit above the factory maximum needs
+        // `override`, and the mark records the level.
+        let level = access::apply_level(self.level());
         let stored = self
             .ctx
             .slot
-            .tune(|| engine.put_profile(&p.profile))
+            .tune(|| engine.put_profile_as(&p.profile, level))
             .ok_or_else(|| stopping(&asked))?
             .map_err(|error| refused(&asked, "not stored", &error))?;
         let line = format!("{asked}: stored as {}: {}", profile_text(&stored), holds_text(&stored));

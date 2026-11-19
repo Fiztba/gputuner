@@ -42,6 +42,9 @@
 //!   maximum before an override is removed.
 //! - `watch`: the check of applied values.
 //! - `recover`: sorting out, at start, what a previous run left behind.
+//! - [`safeguard`]: setting a limit above the factory maximum aside when it
+//!   may be causing trouble, for every case, and the count of samples that
+//!   report a hardware brake.
 //! - [`boot`]: which run of Windows a journal entry was written in.
 //!
 //! The engine holds the tuning state (`Tuning`). What it knows lives in
@@ -77,6 +80,7 @@ mod finish;
 mod journal;
 mod recover;
 mod revert;
+pub mod safeguard;
 pub mod store;
 pub(crate) mod target;
 mod view;
@@ -90,9 +94,11 @@ pub(crate) use recover::{describe, plain};
 pub use recover::{LEFT_UNWATCHED, LOST_ON_TRIAL, REPLACED_ON_TRIAL};
 pub use watch::DROPPED_ON_TRIAL;
 pub(crate) use write::in_place;
+pub(crate) use safeguard::{raised_words, Aside, Done};
+pub use safeguard::{brake_count, BrakeSample, BRAKE_SAMPLES, SET_ASIDE_PROFILE};
 pub use store::{
-    Confirmed, ConfirmedWrite, Journal, JournalEntry, Phase, StoredIncident, TuningStoreError,
-    CONFIRMED_FILE, JOURNAL_FILE, MAX_TUNING_FILE_BYTES, TUNING_FILE_VERSION,
+    Confirmed, ConfirmedWrite, Journal, JournalEntry, Phase, RaisedValue, StoredIncident,
+    TuningStoreError, CONFIRMED_FILE, JOURNAL_FILE, MAX_TUNING_FILE_BYTES, TUNING_FILE_VERSION,
 };
 pub(crate) use view::Raised;
 pub use view::{NO_RANGE_NOTE, UNVERIFIED_NOTE};
@@ -104,7 +110,8 @@ pub use view::{NO_RANGE_NOTE, UNVERIFIED_NOTE};
 pub enum ApplyLevel {
     /// Changes within the machine's own limits: up to a control's factory
     /// maximum. What the service itself applies at start is made at this
-    /// level.
+    /// level, unless the profile's start mark was made with `Override` for
+    /// a limit above the factory maximum.
     Tune,
     /// An elevated administrator: also above a control's factory maximum,
     /// up to the ceiling of this app's that is in force for it.
@@ -304,6 +311,9 @@ pub(crate) struct Tuning {
     /// The first runs under an override of this folder that wait for their
     /// check, and whether a decision at start waits.
     pub(crate) overrides: crate::ceiling::watch::Watched,
+    /// The safeguard's counts of samples in a row that report a hardware
+    /// brake, per GPU.
+    brakes: safeguard::Brakes,
 }
 
 pub(crate) fn unix_now() -> u64 {
@@ -387,6 +397,7 @@ impl Tuning {
             profiles: Profiles::load(store),
             start_up: StartUp::default(),
             overrides: crate::ceiling::watch::Watched::default(),
+            brakes: safeguard::Brakes::default(),
         }
     }
 

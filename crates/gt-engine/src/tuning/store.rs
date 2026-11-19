@@ -94,6 +94,21 @@ pub struct StoredIncident {
     pub incident: TuningIncident,
 }
 
+/// A value of a journal entry that lay above its control's factory maximum
+/// when it was applied: what makes the entry a raised one, which the
+/// safeguard watches ([`crate::tuning::safeguard`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaisedValue {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// The control.
+    pub control: ControlId,
+    /// The value applied.
+    pub value: i64,
+    /// The control's factory maximum at the time of the apply.
+    pub factory_max: i64,
+}
+
 /// The contents of the journal file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
@@ -103,11 +118,24 @@ pub struct Journal {
     pub entries: Vec<JournalEntry>,
     /// At most one incident per GPU: the newest.
     pub incidents: Vec<StoredIncident>,
+    /// The values of the entries that lay above their control's factory
+    /// maximum when they were applied, written in the same write as the
+    /// entry. A value counts only while the entry of its GPU still holds it
+    /// ([`Journal::raised_of`]). Left out of the file when there is none, so
+    /// that a journal without one reads the same to a build that knows no
+    /// such values; a journal such a build wrote has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raised: Vec<RaisedValue>,
 }
 
 impl Default for Journal {
     fn default() -> Self {
-        Self { version: TUNING_FILE_VERSION, entries: Vec::new(), incidents: Vec::new() }
+        Self {
+            version: TUNING_FILE_VERSION,
+            entries: Vec::new(),
+            incidents: Vec::new(),
+            raised: Vec::new(),
+        }
     }
 }
 
@@ -117,17 +145,42 @@ impl Journal {
         self.entries.iter().find(|entry| &entry.gpu == gpu)
     }
 
-    /// Stores `entry`, replacing the one its GPU had.
+    /// Stores `entry`, replacing the one its GPU had. What the journal
+    /// records about values above the factory maximum stays as it is: it
+    /// counts for as long as the entry holds those values.
     pub fn set_entry(&mut self, entry: JournalEntry) {
-        self.close_entry(&entry.gpu);
+        self.entries.retain(|held| held.gpu != entry.gpu);
         self.entries.push(entry);
     }
 
-    /// Removes the entry of a GPU; true when there was one.
+    /// Removes the entry of a GPU, and what the journal records about its
+    /// values above the factory maximum; true when there was an entry.
     pub fn close_entry(&mut self, gpu: &GpuId) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| &entry.gpu != gpu);
+        self.raised.retain(|value| &value.gpu != gpu);
         self.entries.len() != before
+    }
+
+    /// The values above their control's factory maximum that the entry of
+    /// `gpu` holds: those recorded for it whose control the entry still
+    /// names with that value. Empty when it has no entry, or holds none.
+    pub fn raised_of(&self, gpu: &GpuId) -> Vec<RaisedValue> {
+        let Some(entry) = self.entry(gpu) else { return Vec::new() };
+        let holds = |value: &&RaisedValue| {
+            &value.gpu == gpu && entry.applied.value(value.control) == Some(value.value)
+        };
+        self.raised.iter().filter(holds).cloned().collect()
+    }
+
+    /// Records, for the entry of `gpu` that an apply of the controls
+    /// `named` has just written, which of them lie above their factory
+    /// maximum (`raised`): what was recorded for those controls goes, and
+    /// what was recorded for the others stays, for as long as the entry
+    /// holds them.
+    pub fn set_raised(&mut self, gpu: &GpuId, named: &[ControlId], raised: Vec<RaisedValue>) {
+        self.raised.retain(|value| &value.gpu != gpu || !named.contains(&value.control));
+        self.raised.extend(raised);
     }
 
     /// The newest incident of a GPU, if it has one.

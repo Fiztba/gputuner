@@ -117,6 +117,7 @@ fn a_kept_profile_marked_for_start_is_applied_with_its_record_written_first() {
         boot_session: MONDAY,
         phase: StartPhase::InProgress,
         at_unix_s: records.records[0].at_unix_s,
+        raised: false,
     };
     assert_eq!(records.records, [expected]);
     let entry = journal.entry(&id()).expect("the journal entry");
@@ -227,6 +228,7 @@ fn the_boot_guard_trips_on_a_record_whose_profile_was_deleted_since() {
         boot_session: MONDAY,
         phase: StartPhase::InProgress,
         at_unix_s: 1,
+        raised: false,
     });
     store::save_start_records(&dir, &test_trust(), &records).unwrap();
     let tuesday = service_run(&dir, &limit, Some(TUESDAY));
@@ -270,6 +272,7 @@ fn a_record_from_this_run_of_windows_means_the_apply_was_already_attempted() {
         boot_session: MONDAY,
         phase: StartPhase::InProgress,
         at_unix_s: 1,
+        raised: false,
     };
     for phase in [StartPhase::InProgress, StartPhase::Survived] {
         let mut records = StartRecords::default();

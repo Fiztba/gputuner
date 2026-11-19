@@ -14,7 +14,7 @@ use gt_core::{
 use super::rules::{self, DraftGpu};
 use super::ProfileError;
 use crate::tuning::store::Phase;
-use crate::tuning::{unix_now, AboveMax, Home, Target, Tuning, TuningError};
+use crate::tuning::{unix_now, AboveMax, ApplyLevel, Home, Target, Tuning, TuningError};
 
 /// A new profile id: `p-` and 16 hexadecimal digits that do not repeat.
 /// They need not be secret; the randomness is the operating system's,
@@ -24,16 +24,83 @@ fn new_profile_id() -> String {
     profile_id_from(RandomState::new().hash_one((nanos, std::process::id())))
 }
 
-/// Why a profile that holds a value above its control's factory maximum
-/// cannot be marked "apply at start" in this build.
-pub(crate) fn not_at_start(above: &AboveMax) -> String {
-    format!(
-        "this profile cannot be applied when the service starts: it holds {}, and a limit above \
-         the factory maximum is not applied at start until it comes with the safeguard that \
-         switches it off when it may be causing trouble. Apply it by hand, as an elevated \
-         administrator",
+/// The refusal of a start mark on a profile that holds `above`, a value
+/// above its control's factory maximum, for a client without the `override`
+/// level.
+pub(crate) fn mark_needs_override(above: &AboveMax) -> ProfileError {
+    ProfileError::NeedsOverride(format!(
+        "nothing was stored: this profile holds {}, and marking a limit above the factory maximum \
+         to be applied when the service starts needs an elevated administrator (the `override` \
+         access level, held by a terminal opened with \"Run as administrator\")",
         above.words()
-    )
+    ))
+}
+
+/// The refusal of a start mark on a profile that holds `above`, a value
+/// above its control's factory maximum, and is `state`, not kept.
+pub(crate) fn mark_not_kept(above: &AboveMax, state: ProfileState) -> ProfileError {
+    ProfileError::Invalid(format!(
+        "nothing was stored: this profile holds {}, and a profile with a limit above the factory \
+         maximum is marked to be applied when the service starts only once it has been applied \
+         and kept; it is {state}. Apply it as an elevated administrator, keep it, and mark it \
+         then",
+        above.words()
+    ))
+}
+
+/// What a draft does to the start mark of the profile `put` stored, when
+/// the profile holds a value above its control's factory maximum (`raised`,
+/// the first of them; `None` when it holds none that is known to lie
+/// above): the rules of slice 6, part (b). Pure.
+///
+/// - A mark that was made with `override` stays while the values stay the
+///   same: through a new name, and by whoever sends the draft.
+/// - Changed values lose the mark, whatever the draft says.
+/// - A new mark, or one made before with `tune`, needs the `override` level
+///   ([`ProfileError::NeedsOverride`]) and a profile that is `kept`
+///   ([`ProfileError::Invalid`]); `kept` is the state before the draft.
+///
+/// Without a value known to lie above, or without a mark, it is
+/// [`RaisedMark::Tune`]: milestone 2's rules alone.
+pub(crate) fn raised_mark(
+    put: &rules::Put,
+    raised: Option<&AboveMax>,
+    was: Option<&Profile>,
+    was_override: bool,
+    level: ApplyLevel,
+) -> Result<RaisedMark, ProfileError> {
+    let marked_before = was.is_some_and(|was| was.apply_at_start);
+    // The same values, still marked: a mark made with `override` stays,
+    // whether or not a GPU is there to tell what lies above.
+    let kept_mark = put.profile.apply_at_start && !put.values_changed;
+    if kept_mark && marked_before && was_override {
+        return Ok(RaisedMark::Override);
+    }
+    let Some(above) = raised.filter(|_| put.profile.apply_at_start) else {
+        return Ok(RaisedMark::Tune);
+    };
+    if put.values_changed {
+        return Ok(RaisedMark::Lost);
+    }
+    if level < ApplyLevel::Override {
+        return Err(mark_needs_override(above));
+    }
+    let state = was.map_or(ProfileState::Untested, |was| was.state);
+    if state != ProfileState::Kept {
+        return Err(mark_not_kept(above, state));
+    }
+    Ok(RaisedMark::Override)
+}
+
+/// What becomes of a profile's start mark ([`raised_mark`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RaisedMark {
+    /// Marked, or not, at the `tune` level: what milestone 2 says.
+    Tune,
+    /// Marked with the `override` level: applied at start with it.
+    Override,
+    /// Its values changed: it loses the mark.
+    Lost,
 }
 
 /// The sentence for a `keep` that has nothing to keep.
@@ -58,19 +125,26 @@ impl Tuning {
     ///
     /// A value above its control's factory maximum is stored when it lies
     /// within the ceiling in force, as an apply would take it; storing needs
-    /// no more than `tune`, applying needs `override`. Such a profile is not
-    /// applied at start in this build, so marking it "apply at start" is
-    /// refused ([`ProfileError::Invalid`]) while a GPU of its model is
-    /// present to tell; the start-up apply passes over it either way.
+    /// no more than `tune`, applying needs `override`. Marking such a
+    /// profile "apply at start" ([`raised_mark`]) needs `level` to be
+    /// `override` ([`ProfileError::NeedsOverride`]) and the profile to be
+    /// `kept` ([`ProfileError::Invalid`]); the mark then records that level,
+    /// and the start-up apply is made with it. Changed values lose such a
+    /// mark. Whether a value lies above is told while a GPU of the profile's
+    /// model is present; a mark made while none is, or on values known to
+    /// lie at or below, is a mark at the `tune` level.
     pub(crate) fn put_profile<'a>(
         &self,
         home: &Home<'_>,
         draft: &ProfileDraft,
         gpu: Option<&DraftGpu>,
         target_of: impl Fn(&PciIds) -> Option<Target<'a>>,
+        level: ApplyLevel,
     ) -> Result<Profile, ProfileError> {
         let _op = self.begin();
-        let put = self.profiles.change(home, |list| {
+        let put = self.profiles.change_marked(home, |list, marks| {
+            let was = draft.id.as_ref().and_then(|id| list.iter().find(|p| &p.id == id)).cloned();
+            let was_override = was.as_ref().is_some_and(|was| marks.contains(&was.id));
             // The values above the factory maximum, when the values were
             // checked against the ranges now.
             let checked: Cell<Option<Vec<AboveMax>>> = Cell::new(None);
@@ -91,7 +165,9 @@ impl Tuning {
                 checked.set(Some(above));
                 Ok(())
             };
-            let put = rules::put(list, draft, gpu, check, new_profile_id, unix_now())?;
+            let mut put = rules::put(list, draft, gpu, check, new_profile_id, unix_now())?;
+            let id = put.profile.id.clone();
+            let mut mark = RaisedMark::Tune;
             if put.profile.apply_at_start {
                 let profile = &put.profile;
                 let above = checked.take().unwrap_or_else(|| {
@@ -100,9 +176,24 @@ impl Tuning {
                     })
                 });
                 // Only what is known to lie above: a maximum that cannot be
-                // read now is the start-up apply's to judge.
-                if let Some(first) = above.iter().find(|above| above.max.is_some()) {
-                    return Err(ProfileError::Invalid(not_at_start(first)));
+                // read now is the start-up apply's to judge, and a mark made
+                // then is one at the `tune` level.
+                let first = above.iter().find(|above| above.max.is_some());
+                mark = raised_mark(&put, first, was.as_ref(), was_override, level)?;
+            }
+            match mark {
+                RaisedMark::Override => {
+                    if !marks.contains(&id) {
+                        marks.push(id);
+                    }
+                }
+                RaisedMark::Tune => marks.retain(|marked| marked != &id),
+                RaisedMark::Lost => {
+                    marks.retain(|marked| marked != &id);
+                    if let Some(listed) = list.iter_mut().find(|listed| listed.id == id) {
+                        listed.apply_at_start = false;
+                        put.profile = listed.clone();
+                    }
                 }
             }
             let changed = put.changed;

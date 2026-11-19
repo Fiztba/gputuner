@@ -76,7 +76,29 @@ impl Engine {
     /// Without a data folder this engine writes, profiles cannot be stored
     /// ([`ProfileError::NotAvailable`]). The listeners are told the new
     /// list.
+    ///
+    /// The draft is taken as from a client with the `tune` level: see
+    /// [`Engine::put_profile_as`].
     pub fn put_profile(&self, draft: &ProfileDraft) -> Result<Profile, ProfileError> {
+        self.put_profile_as(draft, crate::ApplyLevel::Tune)
+    }
+
+    /// [`Engine::put_profile`] for a client with `level`, as the service
+    /// decided it from the client's token. It matters for one thing only: a
+    /// profile that holds a value above its control's factory maximum may be
+    /// marked "apply at start" only by a client with
+    /// [`crate::ApplyLevel::Override`] ([`ProfileError::NeedsOverride`],
+    /// `access_denied` on the wire), and only once it is `kept`
+    /// ([`ProfileError::Invalid`], with a sentence that says it has to be
+    /// applied and kept first). The mark records the level, and the start-up
+    /// apply is made with it. Changed values lose such a mark, as they make
+    /// the profile `untested`. A mark that was made with `override` stays
+    /// through a change that keeps the values, whoever makes it.
+    pub fn put_profile_as(
+        &self,
+        draft: &ProfileDraft,
+        level: crate::ApplyLevel,
+    ) -> Result<Profile, ProfileError> {
         let named = match &draft.gpu {
             Some(id) => {
                 let found = self.gpus.iter().find(|gpu| &gpu.identity.id == id);
@@ -95,7 +117,7 @@ impl Engine {
             let found = named.filter(is).or_else(|| self.gpus.iter().find(is))?;
             Some(self.tuning_target(found))
         };
-        self.tuning.put_profile(&self.tuning_home(), draft, gpu.as_ref(), of_model)
+        self.tuning.put_profile(&self.tuning_home(), draft, gpu.as_ref(), of_model, level)
     }
 
     /// Deletes the profile with the id `id` and returns what it was.
@@ -172,10 +194,26 @@ impl Engine {
     ///
     /// Nothing is applied on top of values that are already applied, or
     /// whose fate is not known.
+    ///
+    /// A profile that holds a value above its control's factory maximum is
+    /// applied as well (slice 6, part (b)), by the same apply, with the
+    /// level its mark was made with, `override`, and only while the
+    /// power-ceiling override on that GPU is `on_trial` or `kept` at that
+    /// moment; on a machine with a platform controller that writes the
+    /// controller's GPU target first, then the policy's limit. Otherwise it
+    /// is passed over with a line that says why, and the profile and its
+    /// mark stay as they are. The service calls this after the override's
+    /// decisions at start and the hold, so the order is the contract's: the
+    /// decisions, then the boot guard, then the apply. Such an apply is
+    /// watched by the safeguard: the boot guard sets it aside when it does
+    /// not survive its two minutes, or when its record is found "in
+    /// progress" at a later start of Windows (the profile becomes `suspect`
+    /// and loses its mark, and the incident is `set_aside`).
     pub fn start_up_apply(&self) -> Vec<String> {
         let session = (self.boot_session)();
         let targets = || self.gpus.iter().map(|gpu| self.tuning_target(gpu)).collect();
-        self.tuning.start_up_apply(&self.tuning_home(), session, targets)
+        let ceiling_now = |gpu: &GpuId| self.ceiling_in_force_now(gpu);
+        self.tuning.start_up_apply(&self.tuning_home(), session, targets, &ceiling_now)
     }
 
     /// How many start-up applies of this run of the service are not
@@ -189,13 +227,19 @@ impl Engine {
 
     /// Settles the record of the start-up applies made in this run of the
     /// service, and returns lines for the log (none when there is nothing
-    /// to settle). Writes only the service's own record, never hardware, so
-    /// it is safe at a Windows shutdown too.
+    /// to settle). Writes only the service's own record, never hardware
+    /// (but for the one case below), so it is safe at a Windows shutdown
+    /// too.
     ///
     /// - [`Settle::Survived`], two minutes after the start-up apply: the
     ///   controls are read back, and only when the values are still in
     ///   place does the record become "survived". Otherwise it stays "in
     ///   progress", and the boot guard trips at the next start of Windows.
+    ///   A start-up apply of a limit above the factory maximum that is not
+    ///   in place is set aside by the safeguard there and then: what is
+    ///   still applied is put back, **which writes to hardware**, its
+    ///   profile is `suspect` and loses its mark, and its record is cleared
+    ///   once that is stored.
     /// - [`Settle::Stopped`], when a stop request or a Windows shutdown
     ///   arrives before that: the record becomes "stopped".
     ///

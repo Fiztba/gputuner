@@ -15,6 +15,14 @@
 //!   serves it cannot read the control): nothing is written, the entry is
 //!   **kept**, and what is applied to that GPU is `unknown` until a later
 //!   call, on an engine that can look, or a revert settles it.
+//!
+//! A raised entry (one that holds a value above its control's factory
+//! maximum) is, besides, set aside by the safeguard, whatever recovery did
+//! with the hardware: an orderly stop or shutdown puts such a limit back and
+//! closes its entry, so finding one at start means that the run that applied
+//! it did not end in an orderly way. Its profile becomes `suspect` and loses
+//! its start mark, and the incident is `set_aside` in place of recovery's
+//! own; its detail says what recovery did ([`super::safeguard`]).
 
 use gt_core::{
     ControlId, ControlReading, IncidentKind, Partial, Profile, ProfileEvent, ProfileState,
@@ -22,8 +30,9 @@ use gt_core::{
 };
 
 use super::boot::BootSession;
-use super::store::{JournalEntry, Phase};
 use super::revert::settled_out;
+use super::safeguard::{Aside, Done};
+use super::store::{Journal, JournalEntry, Phase, RaisedValue};
 use super::write::{current_of, named, put_back, show, PutBack};
 use super::{unix_now, Home, Target, Tuning};
 
@@ -37,6 +46,12 @@ pub const REPLACED_ON_TRIAL: &str = "this profile was on trial when the service 
 /// Why a profile is `suspect` after its values were found still applied.
 pub const LEFT_UNWATCHED: &str = "this profile was still applied when the service started, with \
     nobody watching it; it has to be applied and kept again";
+
+/// What the safeguard says it saw when a raised entry (one that holds a value
+/// above its control's factory maximum) is found in the journal at start.
+pub const FOUND_AT_START: &str = "it was found in the tuning journal when the service started, so \
+    the run of the service that applied it did not end with it put back: a crash, a freeze, a \
+    loss of power, or a service that died";
 
 /// What the hardware holds at start, compared with a journal entry.
 enum Found {
@@ -176,9 +191,13 @@ impl Tuning {
             (true, false) => vec!["tuning recovery: nothing is left to sort out; what the \
                                    journal holds was applied in this run of the service"
                 .into()],
-            (false, _) => {
-                entries.iter().map(|entry| self.recover_entry(home, targets, entry)).collect()
-            }
+            (false, _) => entries
+                .iter()
+                .flat_map(|entry| {
+                    let raised = journal.raised_of(&entry.gpu);
+                    self.recover_entry(home, targets, entry, raised)
+                })
+                .collect(),
         };
         lines.extend(self.release_orphans(home));
         lines
@@ -201,22 +220,61 @@ impl Tuning {
         self.profiles.note(home, &profile.id, event, Some(why.to_owned()), unix_now());
     }
 
-    /// Deals with one journal entry at start and returns its log line.
+    /// Sets the raised entry `entry` aside at start, for what recovery did
+    /// with it (`done`), and returns the safeguard's lines. Recovery has
+    /// already dealt with the hardware by its own rules; `change` is what it
+    /// does with the entry, made in the same write as the incident, which is
+    /// `set_aside` in place of recovery's own.
+    fn aside_at_start(
+        &self,
+        home: &Home<'_>,
+        entry: &JournalEntry,
+        raised: Vec<RaisedValue>,
+        done: &str,
+        change: impl FnOnce(&mut Journal),
+    ) -> Vec<String> {
+        // The entry names the profile whatever its stored state says; one
+        // whose values were changed since is not that profile any more.
+        let profile = self.profile_of(entry).map(|profile| profile.id);
+        let seen = FOUND_AT_START.to_owned();
+        let aside = Aside { gpu: entry.gpu.clone(), raised, profile, seen };
+        let done = Done::Already(format!("at the service's start {done}"));
+        self.set_aside(home, None, aside, done, change)
+    }
+
+    /// Deals with one journal entry at start and returns its log lines:
+    /// recovery's own, and the safeguard's when the entry is a raised one
+    /// (`raised` holds its values above the factory maximum).
     fn recover_entry(
         &self,
         home: &Home<'_>,
         targets: &[Target<'_>],
         entry: &JournalEntry,
-    ) -> String {
+        raised: Vec<RaisedValue>,
+    ) -> Vec<String> {
         let gpu = &entry.gpu;
         let what = describe(&entry.applied);
         let since = since_then(entry);
         let line = |detail: &str| format!("tuning recovery for {gpu}: {detail}{since}");
+        // A raised entry is set aside, whatever recovery did with it: the
+        // incident is the safeguard's, and says what recovery did.
+        let raised = std::cell::RefCell::new(Some(raised).filter(|raised| !raised.is_empty()));
+        let finish = |kind: IncidentKind, detail: String, change: &dyn Fn(&mut Journal)| {
+            let mut lines = vec![line(&detail)];
+            match raised.borrow_mut().take() {
+                Some(raised) => {
+                    lines.extend(self.aside_at_start(home, entry, raised, &detail, change));
+                }
+                None => {
+                    self.incident(home, gpu, kind, detail, change);
+                }
+            }
+            lines
+        };
         let close = |kind: IncidentKind, detail: String| {
-            self.incident(home, gpu, kind, detail.clone(), |journal| {
+            finish(kind, detail, &|journal: &mut Journal| {
                 journal.close_entry(gpu);
-            });
-            line(&detail)
+            })
         };
         let unresolved = |why: String| {
             let detail = format!(
@@ -226,7 +284,18 @@ impl Tuning {
             self.profile_at_start(home, entry, ProfileEvent::ReplacedAtStart, REPLACED_ON_TRIAL);
             close(IncidentKind::UnresolvedAtStart, detail)
         };
-        let unknown = |why: String| line(&self.keep_unknown(home, entry, &why));
+        let unknown = |why: String| {
+            let (detail, news) = self.keep_unknown(home, entry, &why);
+            let mut lines = vec![line(&detail)];
+            // Set aside once, when the entry is first found unknown: the
+            // profile is not applied at start while nobody knows.
+            if let Some(raised) = raised.borrow_mut().take().filter(|_| news) {
+                let done = "nothing was written, and the journal entry is kept until it can be \
+                            looked at";
+                lines.extend(self.aside_at_start(home, entry, raised, done, |_| {}));
+            }
+            lines
+        };
         let Some(target) = targets.iter().find(|target| target.id == gpu) else {
             return unknown("that GPU was not found".to_owned());
         };
@@ -284,10 +353,9 @@ impl Tuning {
                         };
                         let kind = IncidentKind::PutBackFailed;
                         self.settle(gpu);
-                        self.incident(home, gpu, kind, detail.clone(), |journal| {
-                            journal.set_entry(kept);
-                        });
-                        line(&detail)
+                        finish(kind, detail, &|journal: &mut Journal| {
+                            journal.set_entry(kept.clone());
+                        })
                     }
                 }
             }
@@ -295,10 +363,11 @@ impl Tuning {
     }
 
     /// Keeps an entry whose GPU cannot be looked at, and returns the
-    /// sentence about it. Nothing is written to hardware and the journal
-    /// keeps the entry; the state of the GPU is `unknown` from here on. The
-    /// incident is recorded once, however often the look fails.
-    fn keep_unknown(&self, home: &Home<'_>, entry: &JournalEntry, why: &str) -> String {
+    /// sentence about it, and whether this is the first time it was found
+    /// so. Nothing is written to hardware and the journal keeps the entry;
+    /// the state of the GPU is `unknown` from here on. The incident is
+    /// recorded once, however often the look fails.
+    fn keep_unknown(&self, home: &Home<'_>, entry: &JournalEntry, why: &str) -> (String, bool) {
         let gpu = &entry.gpu;
         let detail = format!(
             "{}, applied earlier, could not be looked at when the service started: {why}; \
@@ -309,11 +378,12 @@ impl Tuning {
         );
         let kind = IncidentKind::UnknownAtStart;
         let incident = TuningIncident { at_unix_s: unix_now(), kind, detail: detail.clone() };
-        if self.mark_unknown(gpu, incident.clone()) {
+        let news = self.mark_unknown(gpu, incident.clone());
+        if news {
             self.record(home, |journal| journal.set_incident(gpu, incident));
             self.publish(home, gpu);
         }
-        detail
+        (detail, news)
     }
 
     /// Makes every profile untested again that says it is on trial while no

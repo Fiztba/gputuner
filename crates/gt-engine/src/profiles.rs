@@ -14,6 +14,12 @@
 //! - One kept profile per GPU model, of values that cannot make the GPU
 //!   unstable, may be applied when the service starts, once per run of
 //!   Windows, behind the boot guard ([`crate::Engine::start_up_apply`]).
+//! - A profile that holds a limit above the factory maximum may be marked
+//!   so only once it is kept, and only by a client with the `override`
+//!   level; the mark records that level (`profiles.json` lists such marks),
+//!   and the start-up apply is made with it. The safeguard
+//!   ([`crate::tuning::safeguard`]) makes such a profile `suspect` and takes
+//!   its mark away when its limit may have been causing trouble.
 //!
 //! The pieces:
 //!
@@ -32,11 +38,11 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use gt_core::{GpuId, Profile, ProfileEvent};
+use gt_core::{GpuId, Profile, ProfileEvent, ProfileState};
 use gt_platform::secure_dir::Trust;
 
 use crate::tuning::store::{self as tuning_store, JournalEntry, TuningStoreError};
-use crate::tuning::{Home, Tuning};
+use crate::tuning::{unix_now, ApplyLevel, Home, Tuning};
 
 mod ops;
 mod rules;
@@ -78,6 +84,11 @@ pub enum ProfileError {
     /// (`gpu_mismatch`).
     #[error("{0}")]
     GpuMismatch(String),
+    /// The draft marks a profile that holds a value above its control's
+    /// factory maximum to be applied at start, and the client does not hold
+    /// the `override` level (`access_denied`). Nothing was stored.
+    #[error("{0}")]
+    NeedsOverride(String),
 }
 
 impl ProfileError {
@@ -90,6 +101,7 @@ impl ProfileError {
             Self::OutOfRange(_) => "out_of_range",
             Self::NotAvailable(_) => "not_available",
             Self::GpuMismatch(_) => "gpu_mismatch",
+            Self::NeedsOverride(_) => "access_denied",
         }
     }
 }
@@ -128,6 +140,9 @@ pub(crate) struct Noted {
 struct Mem {
     /// The profiles, oldest first; `Err` when the file could not be read.
     list: Result<Vec<Profile>, ProfilesUnreadable>,
+    /// The ids of the profiles whose start mark was made with the
+    /// `override` level (see [`store::StoredProfiles::override_marks`]).
+    marks: Vec<String>,
     /// Whether the file holds what `list` holds.
     saved: bool,
 }
@@ -145,13 +160,26 @@ impl Profiles {
     /// Reads the profiles from `store`, when there is one. Read-only:
     /// nothing is created. Without a folder there are none.
     pub(crate) fn load(store: Option<&(PathBuf, Trust)>) -> Self {
-        let list = match store {
+        let stored = match store {
             Some((dir, trust)) => {
-                store::load_profiles(dir, trust).map_err(|e| ProfilesUnreadable::from(&e))
+                store::load_stored(dir, trust).map_err(|e| ProfilesUnreadable::from(&e))
             }
-            None => Ok(Vec::new()),
+            None => Ok(store::StoredProfiles::default()),
         };
-        Self { mem: Mutex::new(Mem { list, saved: true }) }
+        let marks = stored.as_ref().map(|stored| stored.override_marks.clone()).unwrap_or_default();
+        let list = stored.map(|stored| stored.profiles);
+        Self { mem: Mutex::new(Mem { list, marks, saved: true }) }
+    }
+
+    /// The level the start mark of the profile `id` was made with:
+    /// [`ApplyLevel::Override`] for a mark an `override` client made on a
+    /// limit above the factory maximum, [`ApplyLevel::Tune`] for every other.
+    pub(crate) fn mark_level(&self, id: &str) -> ApplyLevel {
+        if self.mem().marks.iter().any(|marked| marked == id) {
+            ApplyLevel::Override
+        } else {
+            ApplyLevel::Tune
+        }
     }
 
     fn mem(&self) -> MutexGuard<'_, Mem> {
@@ -168,6 +196,11 @@ impl Profiles {
         self.mem().list.as_ref().ok()?.iter().find(|profile| profile.id == id).cloned()
     }
 
+    /// Whether the file holds what memory holds now.
+    pub(crate) fn saved(&self) -> bool {
+        self.mem().saved
+    }
+
     /// Why the profiles are not known, when the file could not be read.
     pub(crate) fn unreadable(&self) -> Option<ProfilesUnreadable> {
         self.mem().list.as_ref().err().cloned()
@@ -180,10 +213,11 @@ impl Profiles {
         if self.mem().list.is_ok() {
             return;
         }
-        let loaded = store::load_profiles(dir, trust).map_err(|e| ProfilesUnreadable::from(&e));
+        let loaded = store::load_stored(dir, trust).map_err(|e| ProfilesUnreadable::from(&e));
         let mut mem = self.mem();
         mem.saved = loaded.is_ok();
-        mem.list = loaded;
+        mem.marks = loaded.as_ref().map(|s| s.override_marks.clone()).unwrap_or_default();
+        mem.list = loaded.map(|stored| stored.profiles);
     }
 
     /// Changes the list on a client's behalf: the file first, and memory
@@ -196,6 +230,17 @@ impl Profiles {
         home: &Home<'_>,
         change: impl FnOnce(&mut Vec<Profile>) -> Result<(T, bool), ProfileError>,
     ) -> Result<T, ProfileError> {
+        self.change_marked(home, |list, _| change(list))
+    }
+
+    /// [`Profiles::change`], with the ids of the profiles whose start mark
+    /// was made with the `override` level beside the list, to change as
+    /// well. A change of the marks alone is written too.
+    pub(crate) fn change_marked<T>(
+        &self,
+        home: &Home<'_>,
+        change: impl FnOnce(&mut Vec<Profile>, &mut Vec<String>) -> Result<(T, bool), ProfileError>,
+    ) -> Result<T, ProfileError> {
         let Some((dir, trust)) = home.writable() else {
             return Err(ProfileError::NotAvailable(format!(
                 "profiles cannot be stored here: {}{NEEDS_SERVICE}",
@@ -203,20 +248,25 @@ impl Profiles {
             )));
         };
         self.reload_if_unreadable(home);
-        let mut next = match &self.mem().list {
-            Ok(list) => list.clone(),
-            Err(unreadable) => {
-                return Err(ProfileError::NotAvailable(format!(
-                    "profiles cannot be stored here, because the stored profiles cannot be \
-                     read: {}",
-                    unreadable.reason
-                )))
+        let (mut next, marks_before) = {
+            let mem = self.mem();
+            match &mem.list {
+                Ok(list) => (list.clone(), mem.marks.clone()),
+                Err(unreadable) => {
+                    return Err(ProfileError::NotAvailable(format!(
+                        "profiles cannot be stored here, because the stored profiles cannot be \
+                         read: {}",
+                        unreadable.reason
+                    )))
+                }
             }
         };
-        let (value, changed) = change(&mut next)?;
-        if changed {
+        let mut marks = marks_before.clone();
+        let (value, changed) = change(&mut next, &mut marks)?;
+        let marks = store::standing_marks(&next, &marks);
+        if changed || marks != marks_before {
             let stored = tuning_store::ensure_dir(dir, trust)
-                .and_then(|()| store::save_profiles(dir, trust, &next));
+                .and_then(|()| store::save_stored(dir, trust, &next, &marks));
             if let Err(error) = stored {
                 let hint = if error.needs_administrator_rights() { NEEDS_SERVICE } else { "" };
                 return Err(ProfileError::NotAvailable(format!(
@@ -225,11 +275,50 @@ impl Profiles {
             }
             let mut mem = self.mem();
             mem.list = Ok(next.clone());
+            mem.marks = marks;
             mem.saved = true;
             drop(mem);
-            home.events.publish_profiles(&next);
+            if changed {
+                home.events.publish_profiles(&next);
+            }
         }
         Ok(value)
+    }
+
+    /// Sets the profile `id` aside for the safeguard: it becomes `suspect`
+    /// with `why` as its reason, and loses its "apply at start" mark, so
+    /// that no start applies it again. Memory is changed whatever happens
+    /// to the file, because what the safeguard saw has already happened; a
+    /// file that could not be written follows with the next change. The
+    /// listeners are told when anything changed.
+    pub(crate) fn set_aside(&self, home: &Home<'_>, id: &str, why: String) -> Noted {
+        let (next, marks) = {
+            let mut mem = self.mem();
+            let saved = mem.saved;
+            let Ok(list) = &mut mem.list else { return Noted::default() };
+            let Some(profile) = list.iter_mut().find(|profile| profile.id == id) else {
+                return Noted { found: false, saved };
+            };
+            let changed = profile.state != ProfileState::Suspect
+                || profile.apply_at_start
+                || profile.state_detail.as_deref() != Some(why.as_str());
+            if !changed {
+                return Noted { found: true, saved };
+            }
+            profile.state = ProfileState::Suspect;
+            profile.state_detail = Some(why);
+            profile.apply_at_start = false;
+            profile.updated_at_unix_s = unix_now();
+            let next = list.clone();
+            mem.marks.retain(|marked| marked != id);
+            (next, mem.marks.clone())
+        };
+        let saved = home
+            .writable()
+            .is_some_and(|(dir, trust)| store::save_stored(dir, trust, &next, &marks).is_ok());
+        self.mem().saved = saved;
+        home.events.publish_profiles(&next);
+        Noted { found: true, saved }
     }
 
     /// Tells the profile `id` what happened to its values: `event`, at
@@ -261,12 +350,14 @@ impl Profiles {
             if !changed {
                 return Noted { found: true, saved };
             }
-            list.clone()
+            let next = list.clone();
+            (next, mem.marks.clone())
         };
+        let (next, marks) = next;
         // An engine with no folder to write holds its list in memory only.
         let saved = home
             .writable()
-            .is_some_and(|(dir, trust)| store::save_profiles(dir, trust, &next).is_ok());
+            .is_some_and(|(dir, trust)| store::save_stored(dir, trust, &next, &marks).is_ok());
         self.mem().saved = saved;
         home.events.publish_profiles(&next);
         Noted { found: true, saved }

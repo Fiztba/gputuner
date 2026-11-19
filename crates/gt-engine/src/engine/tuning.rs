@@ -267,7 +267,24 @@ impl Engine {
     /// something applied, holding none of the engine's locks meanwhile;
     /// while an apply or revert is running it looks again at the next call
     /// instead of waiting.
+    ///
+    /// One exception to "nothing is written": an apply that holds a value
+    /// above its control's factory maximum, found changed, is set aside by
+    /// the safeguard ([`Engine::check_applied_logged`] says how, and gives
+    /// the lines for the log).
     pub fn check_applied(&self) -> Vec<TuningState> {
+        self.check_applied_logged().0
+    }
+
+    /// [`Engine::check_applied`], with the lines for the service log of
+    /// every limit above the factory maximum that the safeguard set aside in
+    /// this call. Such an apply, found changed (a driver reset, or another
+    /// program), is put back at once, **which writes to hardware** where
+    /// something differs, the platform controller's GPU target first; the
+    /// profile it came from is `suspect` and loses its start mark; and the
+    /// incident is `set_aside`, not `dropped`. Its new state is among the
+    /// states returned.
+    pub fn check_applied_logged(&self) -> (Vec<TuningState>, Vec<String>) {
         self.tuning.check_applied(&self.tuning_home(), &self.tuning_targets())
     }
 

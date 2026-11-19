@@ -35,6 +35,7 @@ use crate::usage;
 
 mod options;
 mod pick;
+mod raised;
 mod text;
 
 /// What `profile` should do.
@@ -349,6 +350,10 @@ pub fn run(
         }
         Action::AtStart { name: typed, on } => {
             let profiles = stored(source)?;
+            // The GPUs by id and model, for reading a control's factory
+            // maximum should the mark be refused.
+            let models: Vec<(String, Option<Value>)> =
+                gpus.iter().map(|gpu| (gpu.id.clone(), gpu.model.clone())).collect();
             let profile = pick::by_name(gpus, wanted, &profiles, typed, "profile at-start")?;
             let draft = json!({
                 "id": profile["id"],
@@ -357,9 +362,13 @@ pub fn run(
                 "values": profile["values"],
                 "apply_at_start": on,
             });
-            let reply = source
-                .call(Method::PutProfile, json!({ "profile": draft }))
-                .map_err(|e| explain(e, Kind::Store))?;
+            let reply = match source.call(Method::PutProfile, json!({ "profile": draft })) {
+                Ok(reply) => reply,
+                Err(e) if *on && e.is_access_denied() => {
+                    return Err(raised::mark_denied(source, &models, wanted, profile, e))
+                }
+                Err(e) => return Err(explain(e, Kind::Store)),
+            };
             let profile = saved(&reply)?;
             if json {
                 return Ok(pretty(&json!({
@@ -422,13 +431,19 @@ fn show(
         }));
     }
     let combined = json!({ "source": source.name(), "profiles": profiles, "gpus": shown });
-    Ok(if json { pretty(&combined) } else { text::list(&combined) })
+    if json {
+        return Ok(pretty(&combined));
+    }
+    let raised = raised::suspects(source, &gpus, &profiles);
+    Ok(text::list(&combined, &raised))
 }
 
 #[cfg(test)]
 mod current_tests;
 #[cfg(test)]
 mod parse_tests;
+#[cfg(test)]
+mod raised_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

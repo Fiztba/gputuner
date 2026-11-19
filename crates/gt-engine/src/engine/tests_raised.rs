@@ -163,27 +163,31 @@ fn a_raised_limit_is_put_back_at_the_factory_maximum_and_the_hold_waits_for_it()
     assert_eq!(machine.limit.current(), Some(175_000));
     assert!(machine.hold().is_empty(), "held already");
     // A driver reset while it is applied: the policy reads the raised
-    // maximum, the watch drops the apply, and the hold takes over again.
+    // maximum, and the watch finds the apply changed. It is a raised one, so
+    // the safeguard sets it aside (slice 6, part (b)): the factory maximum
+    // is put back at once, and the hold finds nothing left to do.
     engine.apply(&id(), &power_limit(190_000), Override).unwrap();
     machine.limit.drop_own_limit();
     assert!(machine.hold().is_empty(), "applied: left to the apply's watch");
-    let dropped = engine.check_applied();
+    let (dropped, lines) = engine.check_applied_logged();
     assert_eq!(dropped.len(), 1, "dropped");
-    assert_eq!(engine.tuning_state(&id()).status, TuningStatus::None);
-    let lines = machine.hold();
-    assert!(has(&lines, "the power limit read 200.0 W, above the factory maximum of 175.0 W"), "{lines:?}");
-    assert!(has(&lines, "it was written at 175.0 W and reads back so"), "{lines:?}");
+    assert!(has(&lines, "was set aside"), "{lines:?}");
+    let state = engine.tuning_state(&id());
+    assert_eq!(state.status, TuningStatus::None);
+    assert_eq!(state.last_incident.map(|incident| incident.kind), Some(gt_core::IncidentKind::SetAside));
     assert_eq!(machine.limit.current(), Some(175_000));
-    // Another program changes the raised value: dropped too, and held.
+    assert!(machine.hold().is_empty(), "{:?}", machine.hold());
+    // Another program changes the raised value: set aside too, and put
+    // back.
     engine.apply(&id(), &power_limit(190_000), Override).unwrap();
     machine.limit.set_current(185_000);
     assert_eq!(engine.check_applied().len(), 1);
-    assert!(has(&machine.hold(), "the power limit read 185.0 W"));
     assert_eq!(machine.limit.current(), Some(175_000));
+    assert!(machine.hold().is_empty());
 }
 
 #[test]
-fn a_profile_with_a_raised_value_needs_override_and_is_not_applied_at_start() {
+fn a_profile_with_a_raised_value_needs_override_and_a_mark_without_it_is_not_applied_at_start() {
     // Without a ceiling in force such a profile is not even stored.
     let plain = Machine::new("raised-profile-plain");
     let error = plain.engine().put_profile(&draft("Raised", 190_000, false)).unwrap_err();
@@ -195,19 +199,14 @@ fn a_profile_with_a_raised_value_needs_override_and_is_not_applied_at_start() {
     let engine = machine.engine();
     // Stored with `tune` (storing writes the profiles file and nothing else).
     let raised = engine.put_profile(&draft("Raised", 190_000, false)).unwrap();
-    // Marking it to be applied at start is refused, and nothing changes.
+    // Marking it to be applied at start is refused with `tune` (part (b)
+    // allows it to `override`, once it is kept), and nothing changes.
     let marked = ProfileDraft { id: Some(raised.id.clone()), ..draft("Raised", 190_000, true) };
     let error = engine.put_profile(&marked).unwrap_err();
-    let ProfileError::Invalid(text) = &error else { panic!("{error:?}") };
-    assert_eq!(
-        text,
-        "this profile cannot be applied when the service starts: it holds the power limit of \
-         190.0 W, above its factory maximum of 175.0 W, and a limit above the factory maximum is \
-         not applied at start until it comes with the safeguard that switches it off when it may \
-         be causing trouble. Apply it by hand, as an elevated administrator"
-    );
+    assert!(matches!(&error, ProfileError::NeedsOverride(_)), "{error:?}");
+    assert_eq!(error.wire_code(), "access_denied");
     let error = engine.put_profile(&draft("Raised at start", 190_000, true)).unwrap_err();
-    assert!(matches!(&error, ProfileError::Invalid(_)), "a new one neither: {error:?}");
+    assert!(matches!(&error, ProfileError::NeedsOverride(_)), "a new one neither: {error:?}");
     assert!(engine.profiles().iter().all(|profile| !profile.apply_at_start));
     // Applied with `tune`: refused, and nothing written.
     let writes = machine.limit.writes();
@@ -221,9 +220,10 @@ fn a_profile_with_a_raised_value_needs_override_and_is_not_applied_at_start() {
     let (kept, _) = engine.keep(&id()).unwrap();
     assert_eq!(kept.state, ProfileState::Kept);
     engine.revert(&id()).unwrap();
-    // A mark that got there all the same (a factory maximum that was higher
-    // when the profile was marked, say) is passed over at start, with the
-    // reason, and the boot guard's record is not even written.
+    // A mark that got there without the `override` level (a factory
+    // maximum that was higher when the profile was marked, say) is passed
+    // over at start, with the reason, and the boot guard's record is not
+    // even written.
     let mut list = load_profiles(&machine.dir, &test_trust()).unwrap();
     list.iter_mut().find(|profile| profile.id == raised.id).unwrap().apply_at_start = true;
     save_profiles(&machine.dir, &test_trust(), &list).unwrap();
@@ -235,10 +235,9 @@ fn a_profile_with_a_raised_value_needs_override_and_is_not_applied_at_start() {
         line,
         &format!(
             "start-up apply for g0: the profile `Raised` ({}) is not applied: it holds the power \
-             limit of 190.0 W, above its factory maximum of 175.0 W, and a limit above the factory \
-             maximum is not applied at start until it comes with the safeguard that switches it \
-             off when it may be causing trouble; it can be applied by hand, as an elevated \
-             administrator",
+             limit of 190.0 W, above its factory maximum of 175.0 W, and its mark to be applied at \
+             start was not made by an elevated administrator (the `override` access level), which \
+             a limit above the factory maximum needs; an elevated administrator can mark it again",
             raised.id
         )
     );

@@ -19,7 +19,7 @@ use gt_core::{
 };
 
 use super::boot::BootSession;
-use super::store::{self, JournalEntry, Phase, TuningStoreError};
+use super::store::{self, JournalEntry, Phase, RaisedValue, TuningStoreError};
 use super::view::{self, Known, Seen};
 use super::above::{above_factory_max, needs_override, AboveMax};
 use super::target::{plan_for_limit, raise_refused, TargetPlan};
@@ -41,8 +41,9 @@ pub(crate) struct Request<'p> {
     /// The profile the values are those of; `None` for values named by
     /// hand.
     pub profile: Option<&'p Profile>,
-    /// The access level of the client the apply is made for; `Tune` for
-    /// the service's own apply at start.
+    /// The access level of the client the apply is made for; for the
+    /// service's own apply at start, `Tune`, or the level the profile's
+    /// start mark was made with for a limit above the factory maximum.
     pub level: ApplyLevel,
 }
 
@@ -472,8 +473,24 @@ impl Tuning {
             platform_target_before_mw: plan.before,
         };
 
+        // What lies above the factory maximum is written with the entry, so
+        // that the safeguard knows a raised entry for as long as it lasts.
+        let named_ids: Vec<ControlId> = named(values).into_iter().map(|(id, _)| id).collect();
+        let raised: Vec<RaisedValue> = above
+            .iter()
+            .filter_map(|above| {
+                let factory_max = above.max?;
+                let (gpu, control, value) = (target.id.clone(), above.id, above.value);
+                Some(RaisedValue { gpu, control, value, factory_max })
+            })
+            .collect();
+
         // 3. Journal first: on disk and flushed before the backend is called.
-        if let Err(reason) = self.commit(home, |journal| journal.set_entry(entry.clone())) {
+        let committed = self.commit(home, |journal| {
+            journal.set_entry(entry.clone());
+            journal.set_raised(target.id, &named_ids, raised);
+        });
+        if let Err(reason) = committed {
             let reason = format!(
                 "nothing can be applied here, because the journal that is written first cannot \
                  be kept: {reason}"

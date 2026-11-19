@@ -24,10 +24,18 @@
 //!   when it reads above that maximum, through the gate for changes. Every
 //!   write and every failure is logged; a look with nothing to do logs
 //!   nothing.
+//! - **The safeguard.** On every wait the same thread hands the engine the
+//!   limiter reasons of every sample the engine's sampler took
+//!   ([`feed_brakes`]): while a limit above the factory maximum is applied,
+//!   five samples in a row that report a hardware power brake or a hardware
+//!   thermal slowdown have the engine set it aside, which **puts it back**,
+//!   through the gate for changes. The watch's look sets such a limit aside
+//!   too when it finds it changed (a driver reset). Every line is logged.
 //! - **Stopping.** When the service is asked to stop, it first puts back
 //!   what it applied ([`settle_at_stop`]), so that the GPU is never left
 //!   tuned with nobody watching. At a Windows shutdown it writes nothing to
-//!   hardware: the values go with the driver. A stop request or a shutdown
+//!   hardware: the values go with the driver; but a limit above the factory
+//!   maximum is put back there as well. A stop request or a shutdown
 //!   that arrives inside the two minutes of a start-up apply first settles
 //!   its record as "stopped", so that an ordinary shutdown soon after start
 //!   is not mistaken for a crash; that writes the service's own file only.
@@ -42,12 +50,16 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use gt_core::{ControlId, TuningState, TuningValues};
+use gt_core::{ControlId, IncidentKind, TuningState, TuningValues};
 use gt_engine::{Engine, OverrideTick, Settle};
 
 use crate::log;
 use crate::slot::EngineSlot;
 use crate::stop::Stop;
+
+mod brakes;
+
+pub use brakes::{feed_brakes, Samples};
 
 /// How often what is applied is read back while the service runs.
 pub const CHECK_EVERY: Duration = Duration::from_secs(5);
@@ -100,13 +112,23 @@ pub fn dropped_line(state: &TuningState) -> String {
 /// Reads back what is applied through `engine`, and logs every GPU whose
 /// values were found gone. Each incident is logged once: the engine reports
 /// a drop in the one look that finds it and closes its journal entry, so no
-/// later look reports it again. Nothing is written to hardware. Returns how
-/// many GPUs dropped in this look.
+/// later look reports it again. Nothing is written to hardware, with one
+/// exception: values that held a limit above the factory maximum are set
+/// aside by the engine's safeguard, which puts back what is still applied;
+/// the log then has the safeguard's lines in place of the drop's. Returns
+/// how many GPUs dropped in this look.
 ///
 /// A look that panics is this look's loss only; the panic is in the log.
 pub fn look(engine: &Engine) -> usize {
-    let dropped = catch_unwind(AssertUnwindSafe(|| engine.check_applied())).unwrap_or_default();
-    for state in &dropped {
+    let looked = catch_unwind(AssertUnwindSafe(|| engine.check_applied_logged()));
+    let (dropped, lines) = looked.unwrap_or_default();
+    for line in &lines {
+        log::line(line);
+    }
+    let set_aside = |state: &TuningState| {
+        state.last_incident.as_ref().is_some_and(|incident| incident.kind == IncidentKind::SetAside)
+    };
+    for state in dropped.iter().filter(|state| !set_aside(state)) {
         log::line(&dropped_line(state));
     }
     dropped.len()
@@ -253,11 +275,19 @@ impl Watch {
         let mut survival = Survival::new(self.settle_after);
         // Counted in waits, like the two minutes.
         let mut since_start = Duration::ZERO;
+        let mut samples = Samples::default();
         while !self.stop.is_set() {
+            // Every sample the engine took since the last wait, for the
+            // safeguard's count of hardware brakes.
+            if let Some(engine) = self.slot.get() {
+                feed_brakes(&engine, &self.slot, samples.of(&engine));
+            }
             if Instant::now() >= next {
-                // With nothing applied this is one look at memory.
+                // With nothing applied this is one look at memory. A look
+                // may put back a limit above the factory maximum, so it
+                // passes through the gate for changes, like the hold.
                 if let Some(engine) = self.slot.get() {
-                    look(&engine);
+                    let _ = self.slot.change_hardware(|| look(&engine));
                     // After the look: a power limit that was found dropped
                     // is no longer applied, and the hold may be needed.
                     if !self.stop.is_set() {
@@ -344,6 +374,13 @@ const START_UP_LEFT_IN_PROGRESS: &str = "start-up apply: the service stops by it
     stays in progress: the boot guard trips at the next start of Windows, and the profile then \
     has to be applied and kept again";
 
+/// What the log says before a Windows shutdown puts back a limit above the
+/// factory maximum; the GPU follows.
+pub const SHUTDOWN_PUTS_BACK_RAISED: &str = "stopping: Windows is shutting down, and what is \
+    applied holds a limit above the factory maximum, so it is put back all the same, and its \
+    journal entry closed, as an orderly stop does: an entry left behind is the safeguard's sign \
+    of a run that did not end in an orderly way";
+
 /// What a stop does about the applied values, on the calling thread.
 ///
 /// First the gate for changes to hardware is closed
@@ -362,7 +399,11 @@ const START_UP_LEFT_IN_PROGRESS: &str = "start-up apply: the service stops by it
 /// before this app's first change, read back by the engine, and logged.
 /// When Windows is shutting down nothing is written to hardware: the values
 /// go with the driver, the journal keeps its entries, and the next start of
-/// the service closes them from what the hardware then holds.
+/// the service closes them from what the hardware then holds. The one
+/// exception is an apply that holds a limit above the factory maximum: it
+/// is put back at a shutdown too, and its entry closed, because the
+/// safeguard takes such an entry found at the next start for the sign of a
+/// run that did not end in an orderly way, and sets it aside.
 ///
 /// It can take as long as a driver call, so the stop runs it on a thread of
 /// its own ([`spawn_settle`]) and waits for it within a limit.
@@ -386,7 +427,8 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
         log::line("stopping: the service has nothing applied, so nothing has to be put back");
     }
     for state in &applied {
-        if stopping == Stopping::Shutdown {
+        let raised = engine.holds_raised_limit(&state.gpu);
+        if stopping == Stopping::Shutdown && !raised {
             log::line(&format!(
                 "stopping: Windows is shutting down, so what is applied to GPU {} ({}) is left \
                  as it is and nothing is written: the values go with the driver",
@@ -394,6 +436,11 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
                 applied_text(state)
             ));
         } else {
+            if stopping == Stopping::Shutdown {
+                // Its entry, left in the journal, would be taken at the next
+                // start for one that a crash left behind, and set aside.
+                log::line(&format!("{SHUTDOWN_PUTS_BACK_RAISED} on GPU {}", state.gpu));
+            }
             log::line(&put_back(&engine, state));
         }
     }
@@ -445,6 +492,8 @@ mod hold_tests;
 mod override_tests;
 #[cfg(test)]
 mod power_tests;
+#[cfg(test)]
+mod safeguard_tests;
 #[cfg(test)]
 mod start_up_tests;
 #[cfg(test)]

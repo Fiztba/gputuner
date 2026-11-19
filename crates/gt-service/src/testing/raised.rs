@@ -7,7 +7,9 @@ use std::path::Path;
 
 use gt_core::GpuId;
 use gt_engine::discovery::{DiscoveredGpu, Guarded};
-use gt_engine::testing::{identity, Fake as LimitFake, FakeCeiling, FakeControls, FakePlatform};
+use gt_engine::testing::{
+    identity, Fake as LimitFake, FakeCeiling, FakeControls, FakeLimiter, FakePlatform,
+};
 use gt_engine::Engine;
 
 use super::{engine_in, test_trust};
@@ -21,12 +23,14 @@ fn raised_gpu(
     controls: &FakeControls,
     ceiling: &FakeCeiling,
     platform: Option<&FakePlatform>,
+    limiter: Option<&FakeLimiter>,
 ) -> DiscoveredGpu {
     let backend = LimitFake {
         name: "fake",
         controls: Some(controls.clone()),
         ceiling: Some(ceiling.clone()),
         platform: platform.cloned(),
+        limiter: limiter.cloned(),
         ..LimitFake::default()
     };
     DiscoveredGpu {
@@ -60,8 +64,22 @@ pub fn raised_engine_with(
     dir: &Path,
     id: &str,
     controls: &FakeControls,
+    raised: (u32, u32),
+    platform: Option<&FakePlatform>,
+) -> Engine {
+    raised_engine_sampled(dir, id, controls, raised, platform, None)
+}
+
+/// [`raised_engine_with`], whose samples carry the limiter reasons that
+/// `limiter` holds at the moment each is taken, when one is given. The
+/// reasons live in memory; nothing is read from any hardware.
+pub fn raised_engine_sampled(
+    dir: &Path,
+    id: &str,
+    controls: &FakeControls,
     (factory_mw, ceiling_mw): (u32, u32),
     platform: Option<&FakePlatform>,
+    limiter: Option<&FakeLimiter>,
 ) -> Engine {
     use gt_core::{PowerPolicyRole, PowerPolicyUnit};
     use gt_engine::testing::{fake_ceiling_on_trial, fake_key_of, fake_map, fake_raised_value};
@@ -76,7 +94,7 @@ pub fn raised_engine_with(
     ceiling.set_key_values(fake_key_of(&written));
     let journal = fake_ceiling_on_trial(id, written);
     gt_engine::ceiling::journal::save(dir, &test_trust(), &journal).unwrap();
-    let engine = engine_in(dir, vec![raised_gpu(id, controls, &ceiling, platform)]);
+    let engine = engine_in(dir, vec![raised_gpu(id, controls, &ceiling, platform, limiter)]);
     engine.put_firmware_image(&GpuId::new(id), &image).unwrap();
     engine
 }

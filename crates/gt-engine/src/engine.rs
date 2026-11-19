@@ -64,6 +64,7 @@ mod override_write;
 mod power;
 mod profiles;
 mod report;
+mod safeguard;
 mod settings;
 mod start;
 mod tuning;
@@ -443,6 +444,10 @@ mod tests_profiles_apply;
 mod tests_profiles_recovery;
 #[cfg(test)]
 mod tests_raised;
+#[cfg(test)]
+mod tests_raised_start;
+#[cfg(test)]
+mod tests_safeguard;
 #[cfg(test)]
 mod tests_retake;
 #[cfg(test)]

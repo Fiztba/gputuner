@@ -93,7 +93,8 @@ fn a_tune_client_is_refused_above_the_factory_maximum_with_access_denied() {
         )
     );
     // A profile that holds 190 W is stored with `tune`, and not applied
-    // with it; marking it to be applied at start is refused.
+    // with it; marking it to be applied at start is refused with the
+    // access-denied answer, which `override` alone may make.
     let draft = ProfileDraft {
         id: None,
         name: "Raised".into(),
@@ -106,8 +107,8 @@ fn a_tune_client_is_refused_above_the_factory_maximum_with_access_denied() {
     assert_eq!((error.code, error.message.as_str()), (ErrorCode::AccessDenied, NEEDS_OVERRIDE));
     let marked = ProfileDraft { id: Some(stored.id.clone()), apply_at_start: true, ..draft };
     let error = client.refused(m::PutProfile::NAME, json!({ "profile": marked }));
-    assert_eq!(error.code, ErrorCode::InvalidParams);
-    assert!(error.message.contains("is not applied at start until it comes with the safeguard"), "{}", error.message);
+    assert_eq!(error.code, ErrorCode::AccessDenied);
+    assert!(error.message.contains("marking a limit above the factory maximum to be applied when the service starts needs an elevated administrator"), "{}", error.message);
     assert!(rig.controls.writes().iter().all(|&(_, value)| value <= 175_000), "nothing above");
     drop(client);
     rig.finish();

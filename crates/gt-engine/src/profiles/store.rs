@@ -31,12 +31,33 @@ pub struct StoredProfiles {
     pub version: u32,
     /// Every profile, oldest first.
     pub profiles: Vec<Profile>,
+    /// The profiles whose "apply at start" mark was made by a client with
+    /// the `override` level, for a limit above the factory maximum: they
+    /// are applied at start with that level. Every other mark was made with
+    /// `tune`. An id counts only while its profile is marked. Left out of
+    /// the file when there is none, so that a file without one reads the
+    /// same to a build that knows no such marks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub override_marks: Vec<String>,
 }
 
 impl Default for StoredProfiles {
     fn default() -> Self {
-        Self { version: TUNING_FILE_VERSION, profiles: Vec::new() }
+        Self { version: TUNING_FILE_VERSION, profiles: Vec::new(), override_marks: Vec::new() }
     }
+}
+
+/// `marks` without the ids of profiles in `profiles` that are not marked
+/// "apply at start", or not there at all. Pure.
+pub(crate) fn standing_marks(profiles: &[Profile], marks: &[String]) -> Vec<String> {
+    let marked = |id: &&String| profiles.iter().any(|p| &p.id == *id && p.apply_at_start);
+    let mut standing: Vec<String> = Vec::new();
+    for id in marks.iter().filter(marked) {
+        if !standing.contains(id) {
+            standing.push(id.clone());
+        }
+    }
+    standing
 }
 
 impl Versioned for StoredProfiles {
@@ -95,6 +116,12 @@ pub struct StartRecord {
     /// When the record was last written, in seconds since the Unix epoch.
     /// For people who read the file; nothing is decided from it.
     pub at_unix_s: u64,
+    /// Whether the apply brought a limit above its control's factory
+    /// maximum: the boot guard then sets it aside as the safeguard does.
+    /// Left out of the file when false, so that such a record reads the
+    /// same to a build that knows no raised limits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raised: bool,
 }
 
 /// The contents of the start-apply file.
@@ -142,18 +169,43 @@ impl StartRecords {
 /// there. Read-only. What a profile says about being applicable at start is
 /// worked out from its values, never taken from the file.
 pub fn load_profiles(dir: &Path, trust: &Trust) -> Result<Vec<Profile>, TuningStoreError> {
-    let mut stored: StoredProfiles = store::load(dir, PROFILES_FILE, trust)?;
-    stored.profiles.iter_mut().for_each(Profile::refresh_computed);
-    Ok(stored.profiles)
+    load_stored(dir, trust).map(|stored| stored.profiles)
 }
 
-/// Writes `profiles` into `dir` and flushes them.
+/// Reads the profiles in `dir` with the marks made with the `override`
+/// level; none when the folder or the file is not there. Read-only. A mark
+/// of a profile that is not marked, or not there, is left out.
+pub fn load_stored(dir: &Path, trust: &Trust) -> Result<StoredProfiles, TuningStoreError> {
+    let mut stored: StoredProfiles = store::load(dir, PROFILES_FILE, trust)?;
+    stored.profiles.iter_mut().for_each(Profile::refresh_computed);
+    stored.override_marks = standing_marks(&stored.profiles, &stored.override_marks);
+    Ok(stored)
+}
+
+/// Writes `profiles` into `dir` and flushes them, with no mark made with
+/// the `override` level.
 pub fn save_profiles(
     dir: &Path,
     trust: &Trust,
     profiles: &[Profile],
 ) -> Result<(), TuningStoreError> {
-    let stored = StoredProfiles { version: TUNING_FILE_VERSION, profiles: profiles.to_vec() };
+    save_stored(dir, trust, profiles, &[])
+}
+
+/// Writes `profiles` into `dir` with `override_marks`, the profiles whose
+/// mark was made with the `override` level, and flushes them. A mark of a
+/// profile that is not marked is left out.
+pub fn save_stored(
+    dir: &Path,
+    trust: &Trust,
+    profiles: &[Profile],
+    override_marks: &[String],
+) -> Result<(), TuningStoreError> {
+    let stored = StoredProfiles {
+        version: TUNING_FILE_VERSION,
+        profiles: profiles.to_vec(),
+        override_marks: standing_marks(profiles, override_marks),
+    };
     store::save(dir, PROFILES_FILE, trust, &stored)
 }
 

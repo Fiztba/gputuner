@@ -237,6 +237,7 @@ fn every_refusal_of_a_profile_has_its_wire_code_and_its_plain_message() {
         (ProfileError::OutOfRange(text()), "out_of_range"),
         (ProfileError::NotAvailable(text()), "not_available"),
         (ProfileError::GpuMismatch(text()), "gpu_mismatch"),
+        (ProfileError::NeedsOverride(text()), "access_denied"),
     ];
     for (error, name) in cases {
         let (code, message) = profile_failure(&error);

@@ -262,10 +262,37 @@ fn state_lines(
     let kind = incident["kind"].as_str().map_or_else(|| NA.to_owned(), |k| k.replace('_', " "));
     let at = when::moment(&incident["at_unix_s"], now_unix_s);
     let _ = writeln!(out, "  last incident: {kind}, {at}");
+    if incident["kind"] == "set_aside" {
+        // Said once: an unknown status already gave the detail as its reason.
+        let detail = if status == Some("unknown") { &Value::Null } else { &incident["detail"] };
+        set_aside_lines(out, detail);
+        return;
+    }
     // Said once: an unknown status already gave the detail as its reason.
     if status != Some("unknown") || incident["detail"].as_str().is_none() {
         let _ = writeln!(out, "    {}", scalar("detail", &incident["detail"]));
     }
+}
+
+/// How a limit above the factory maximum that the safeguard set aside comes
+/// back, as a sentence. `tune` says it under the incident `set_aside`, and the
+/// profile listing under a `suspect` profile that holds such a limit.
+pub(crate) const BRING_BACK: &str = "To bring it back, apply it and keep it again from an \
+                                     elevated administrator terminal.";
+
+/// The lines under an incident `set_aside`: what the safeguard did, in
+/// words, then the service's detail (when it sent one), then what brings the
+/// limit back.
+fn set_aside_lines(out: &mut String, detail: &Value) {
+    let _ = writeln!(
+        out,
+        "    The safeguard set a limit above the factory maximum aside, because it may have been \
+         causing trouble."
+    );
+    if let Some(detail) = detail.as_str().filter(|detail| !detail.is_empty()) {
+        let _ = writeln!(out, "    {detail}");
+    }
+    let _ = writeln!(out, "    {BRING_BACK}");
 }
 
 /// `tune`: every GPU with its controls and its tuning state. `combined` is

@@ -80,6 +80,12 @@ pub enum IncidentKind {
     /// end in an orderly way: the machine may have gone down under it.
     /// Nothing was applied and the profile was marked `suspect`.
     SuspectAtStart,
+    /// The safeguard set a limit above the factory maximum aside, because
+    /// it may have been causing trouble: it was put back where it was still
+    /// applied, and its profile, when it came from one, was marked
+    /// `suspect` and is not applied at start again. The detail says what
+    /// was seen.
+    SetAside,
 }
 
 /// The newest incident of one GPU.
@@ -248,6 +254,7 @@ mod tests {
         assert_eq!(name(IncidentKind::UnknownAtStart), "unknown_at_start");
         assert_eq!(name(IncidentKind::JournalUnreadable), "journal_unreadable");
         assert_eq!(name(IncidentKind::StartApplyRefused), "start_apply_refused");
+        assert_eq!(name(IncidentKind::SetAside), "set_aside");
         assert_eq!(name(IncidentKind::SuspectAtStart), "suspect_at_start");
     }
 

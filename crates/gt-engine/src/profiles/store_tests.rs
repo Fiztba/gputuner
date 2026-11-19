@@ -104,7 +104,7 @@ fn a_profiles_file_that_cannot_be_used_is_refused_and_left_untouched() {
     let dir = temp_dir("unusable");
     ensure_dir(&dir, &trust()).unwrap();
     let stored = |profiles: Vec<Profile>| {
-        serde_json::to_vec(&StoredProfiles { version: 1, profiles }).unwrap()
+        serde_json::to_vec(&StoredProfiles { version: 1, profiles, override_marks: Vec::new() }).unwrap()
     };
     let mut no_id = profile(1, "Quiet");
     no_id.id = "quiet".into();
@@ -158,7 +158,7 @@ fn a_folder_that_is_not_trusted_is_neither_read_nor_written() {
     // by the rule the service uses.
     let dir = temp_dir("planted");
     fs::create_dir_all(&dir).unwrap();
-    let planted = serde_json::to_vec(&StoredProfiles { version: 1, profiles: vec![profile(1, "Hot")] });
+    let planted = serde_json::to_vec(&StoredProfiles { version: 1, profiles: vec![profile(1, "Hot")], override_marks: Vec::new() });
     fs::write(dir.join(PROFILES_FILE), planted.as_ref().unwrap()).unwrap();
     let machine = Trust::machine();
     let error = load_profiles(&dir, &machine).unwrap_err();
@@ -175,6 +175,34 @@ fn a_folder_that_is_not_trusted_is_neither_read_nor_written() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn the_marks_made_with_override_are_kept_only_for_marked_profiles() {
+    let dir = temp_dir("override-marks");
+    ensure_dir(&dir, &trust()).unwrap();
+    let (marked, mut unmarked) = (profile(1, "Raised"), profile(2, "Quiet"));
+    unmarked.apply_at_start = false;
+    let gone = profile_id_from(3);
+    let marks = [marked.id.clone(), unmarked.id.clone(), gone, marked.id.clone()];
+    save_stored(&dir, &trust(), &[marked.clone(), unmarked.clone()], &marks).unwrap();
+    let stored = load_stored(&dir, &trust()).unwrap();
+    assert_eq!(stored.override_marks, [marked.id.clone()]);
+    assert_eq!(stored.profiles, [marked.clone(), unmarked.clone()]);
+    // Without any, the file has no such field, as a build that knows none
+    // writes it; and the plain save writes none.
+    save_profiles(&dir, &trust(), &[marked.clone()]).unwrap();
+    let raw = fs::read_to_string(dir.join(PROFILES_FILE)).unwrap();
+    assert!(!raw.contains("override_marks"), "{raw}");
+    assert!(load_stored(&dir, &trust()).unwrap().override_marks.is_empty());
+    // A record of a raised start-up apply says so; any other does not.
+    let plain = serde_json::to_string(&record("g0", StartPhase::InProgress)).unwrap();
+    assert!(!plain.contains("raised"), "{plain}");
+    let raised = StartRecord { raised: true, ..record("g0", StartPhase::InProgress) };
+    let json = serde_json::to_string(&raised).unwrap();
+    assert!(json.contains("\"raised\":true"), "{json}");
+    assert_eq!(serde_json::from_str::<StartRecord>(&json).unwrap(), raised);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 fn record(gpu: &str, phase: StartPhase) -> StartRecord {
     StartRecord {
         gpu: GpuId::new(gpu),
@@ -183,6 +211,7 @@ fn record(gpu: &str, phase: StartPhase) -> StartRecord {
         boot_session: 134_072_352_000_000_123,
         phase,
         at_unix_s: 1_762_790_401,
+        raised: false,
     }
 }
 

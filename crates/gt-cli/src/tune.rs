@@ -263,7 +263,7 @@ pub(crate) fn explain_apply(
 /// Whether `values` name a value above the `max` of its control in a
 /// `get_controls` reply: the factory maximum, which `tune` may reach and
 /// only `override` may pass.
-fn above_factory_maximum(controls: &Value, values: &TuningValues) -> bool {
+pub(crate) fn above_factory_maximum(controls: &Value, values: &TuningValues) -> bool {
     let above = |control: &Value| {
         let id = control["id"].as_str()?;
         let id = gt_core::ControlId::ALL.into_iter().find(|known| known.as_str() == id)?;

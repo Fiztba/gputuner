@@ -127,6 +127,7 @@ fn each_gpu_is_decided_on_its_own() {
         boot_session: MONDAY,
         phase: StartPhase::InProgress,
         at_unix_s: 1,
+        raised: false,
     });
     store::save_start_records(&dir, &test_trust(), &records).unwrap();
 

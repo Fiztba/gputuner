@@ -1,16 +1,19 @@
 //! Watching what is applied.
 //!
 //! The values these controls change live in the driver and are lost when
-//! the driver restarts. [`Tuning::check_applied`] reads them back, writes
-//! nothing at all, and never applies anything again: values that are gone
-//! are marked dropped, and a profile that was on trial with them has
-//! failed.
+//! the driver restarts. [`Tuning::check_applied`] reads them back and never
+//! applies anything again: values that are gone are marked dropped, and a
+//! profile that was on trial with them has failed. It writes nothing, with
+//! one exception: a raised entry (one that holds a value above its control's
+//! factory maximum) that is found changed is set aside by the safeguard,
+//! which puts back what is still applied ([`super::safeguard`]).
 
 use gt_core::{
     ControlReading, IncidentKind, Partial, ProfileEvent, TuningState, TuningValues,
 };
 
 use super::recover::describe;
+use super::safeguard::{Aside, Done};
 use super::store::{JournalEntry, Phase};
 use super::write::{current_of, named, show};
 use super::{unix_now, Home, Target, Tuning};
@@ -78,24 +81,33 @@ impl Tuning {
     ///
     /// While the journal cannot be read, each call tries to read it again,
     /// so that the state stops being `unknown` once the file can be used.
+    ///
+    /// A raised entry (one that holds a value above its control's factory
+    /// maximum) that is found changed is not merely dropped: the safeguard
+    /// sets it aside ([`Tuning::set_aside`]). What it applied is put back at
+    /// once, which **writes to hardware** where something differs (the
+    /// platform controller's GPU target first), the profile it came from is
+    /// `suspect` and loses its start mark, and the incident is `set_aside`.
+    /// Its state is among those returned, and the second list holds the
+    /// lines for the log of every set aside.
     pub(crate) fn check_applied(
         &self,
         home: &Home<'_>,
         targets: &[Target<'_>],
-    ) -> Vec<TuningState> {
+    ) -> (Vec<TuningState>, Vec<String>) {
         let (watched, mut generation) = {
             let mem = self.mem();
             let Ok(journal) = &mem.journal else {
                 drop(mem);
                 self.look_for_the_journal(home, targets);
-                return Vec::new();
+                return (Vec::new(), Vec::new());
             };
             let seen = |entry: &&JournalEntry| mem.unknown_because(&entry.gpu).is_none();
             let watched =
                 journal.entries.iter().filter(|entry| entry.phase == Phase::Applied).filter(seen);
             (watched.cloned().collect::<Vec<JournalEntry>>(), mem.generation)
         };
-        let mut dropped = Vec::new();
+        let (mut dropped, mut lines) = (Vec::new(), Vec::new());
         for entry in watched {
             let Some(target) = targets.iter().find(|target| target.id == &entry.gpu) else {
                 continue;
@@ -107,6 +119,22 @@ impl Tuning {
             // hardware on purpose.
             let Some(_op) = self.try_begin() else { continue };
             if self.mem().generation != generation {
+                continue;
+            }
+            let raised = self.raised_now(&entry.gpu);
+            if !raised.is_empty() {
+                let aside = Aside {
+                    gpu: entry.gpu.clone(),
+                    raised,
+                    profile: self.profile_of(&entry).map(|profile| profile.id),
+                    seen: format!(
+                        "what was applied changed behind GPUTuner's back while it was watched \
+                         ({detail})"
+                    ),
+                };
+                lines.extend(self.set_aside(home, Some(target), aside, Done::PutBackNow, |_| {}));
+                generation = self.mem().generation;
+                dropped.push(self.state(&entry.gpu));
                 continue;
             }
             // The profile first, so that the list a listener asks for after
@@ -121,7 +149,7 @@ impl Tuning {
             generation = self.mem().generation;
             dropped.push(state);
         }
-        dropped
+        (dropped, lines)
     }
 
     /// Tries to read a journal that could not be read. When it can be read

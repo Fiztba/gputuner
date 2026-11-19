@@ -525,6 +525,8 @@ fn serve_claimed(
 #[cfg(test)]
 mod safe_mode_tests;
 #[cfg(test)]
+mod safeguard_tests;
+#[cfg(test)]
 mod start_up_tests;
 #[cfg(test)]
 mod tests;

@@ -53,6 +53,47 @@ fn the_target_from_before_is_written_only_when_there_is_one_and_read_back_as_it_
     assert_eq!(serde_json::from_str::<JournalEntry>(&json).unwrap(), raised);
 }
 
+#[test]
+fn a_raised_value_counts_while_the_entry_holds_it_and_goes_with_the_entry() {
+    let g0 = GpuId::new("g0");
+    let power = |mw: u32| TuningValues { power_limit_mw: Some(mw), ..TuningValues::default() };
+    let raised = |mw: i64| RaisedValue {
+        gpu: g0.clone(),
+        control: ControlId::PowerLimit,
+        value: mw,
+        factory_max: 175_000,
+    };
+    let mut journal = Journal::default();
+    // None recorded: none in the file either, so that it reads the same to
+    // a build that knows no raised values.
+    journal.set_entry(JournalEntry { applied: power(190_000), ..entry("g0", 80_000) });
+    assert!(journal.raised_of(&g0).is_empty());
+    assert!(!serde_json::to_string(&journal).unwrap().contains("raised"));
+    journal.set_raised(&g0, &[ControlId::PowerLimit], vec![raised(190_000)]);
+    assert_eq!(journal.raised_of(&g0), [raised(190_000)]);
+    // Through a change of the entry's phase, and through an apply of another
+    // control on top of it.
+    let mut applied = journal.entry(&g0).unwrap().clone();
+    applied.phase = Phase::Applied;
+    applied.applied.gpu_temp_limit_mc = Some(80_000);
+    journal.set_entry(applied.clone());
+    journal.set_raised(&g0, &[ControlId::GpuTempLimit], Vec::new());
+    assert_eq!(journal.raised_of(&g0), [raised(190_000)]);
+    let json = serde_json::to_string(&journal).unwrap();
+    assert_eq!(serde_json::from_str::<Journal>(&json).unwrap(), journal);
+    // Not once the entry holds another value for the control: put back in
+    // part, or applied again at or below the factory maximum.
+    journal.set_entry(JournalEntry { applied: power(170_000), ..applied.clone() });
+    assert!(journal.raised_of(&g0).is_empty());
+    journal.set_entry(applied);
+    journal.set_raised(&g0, &[ControlId::PowerLimit], Vec::new());
+    assert!(journal.raised_of(&g0).is_empty(), "an apply of the control at or below replaces it");
+    // Closing the entry takes what is recorded with it.
+    journal.set_raised(&g0, &[ControlId::PowerLimit], vec![raised(190_000)]);
+    assert!(journal.close_entry(&g0));
+    assert!(journal.raised.is_empty() && journal.raised_of(&g0).is_empty());
+}
+
 fn incident(detail: &str) -> TuningIncident {
     TuningIncident { at_unix_s: 5, kind: IncidentKind::Dropped, detail: detail.into() }
 }

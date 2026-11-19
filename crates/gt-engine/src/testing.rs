@@ -29,8 +29,8 @@ use gt_core::limits::PowerLimits;
 use gt_core::{
     BackendDescription, BackendHealth, CapabilitySet, ControlId, ControlReading,
     ExternalModification, GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor,
-    MapError, OverrideValue, Partial, PciIds, PowerMap, PowerReading, SystemSample,
-    TelemetrySample, TuningValues, VfCurve,
+    LimiterReason, LimiterReasons, MapError, OverrideValue, Partial, PciIds, PowerMap,
+    PowerReading, SystemSample, TelemetrySample, TuningValues, VfCurve,
 };
 
 use crate::sampler::SystemSource;
@@ -156,6 +156,31 @@ pub struct Fake {
     /// `write_platform_target` changes. `None` is a machine without one,
     /// whose `write_platform_target` refuses as the trait's default does.
     pub platform: Option<FakePlatform>,
+    /// The limiter reasons every sample carries, which a test changes while
+    /// the sampler runs; `None` is a backend whose samples carry none, as
+    /// one that cannot read them.
+    pub limiter: Option<FakeLimiter>,
+}
+
+/// The limiter reasons a [`Fake`]'s samples carry, shared with the test
+/// that changes them. Nothing here touches hardware.
+#[derive(Debug, Clone, Default)]
+pub struct FakeLimiter {
+    reasons: Arc<Mutex<Option<LimiterReasons>>>,
+}
+
+impl FakeLimiter {
+    /// Samples that carry `reasons` from now on; `None` is a sample whose
+    /// reasons could not be read.
+    pub fn set(&self, reasons: Option<&[LimiterReason]>) {
+        let reasons = reasons.map(|reasons| LimiterReasons::new(reasons.iter().copied(), 0));
+        *self.reasons.lock().unwrap_or_else(PoisonError::into_inner) = reasons;
+    }
+
+    /// What a sample carries now.
+    pub fn now(&self) -> Option<LimiterReasons> {
+        self.reasons.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 }
 
 impl Fake {
@@ -210,7 +235,9 @@ impl GpuBackend for Fake {
     }
     fn sample(&self, _: &GpuId, timestamp_ms: u64) -> Partial<TelemetrySample> {
         self.trip();
-        Partial::complete(TelemetrySample::empty(timestamp_ms))
+        let mut sample = TelemetrySample::empty(timestamp_ms);
+        sample.limiter = self.limiter.as_ref().and_then(FakeLimiter::now);
+        Partial::complete(sample)
     }
     fn read_limits(&self, _: &GpuId) -> Partial<GpuLimits> {
         self.trip();
