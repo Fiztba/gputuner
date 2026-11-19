@@ -32,10 +32,15 @@
 //! 5. There is no map, so no factory maximum to hold at: the hold cannot
 //!    run (a failure). So too when the map holds no board power policy in
 //!    milliwatts.
-//! 6. The power limit reads at or below the factory maximum: it is held.
+//! 6. The platform controller's GPU target reads above the factory
+//!    maximum (on a machine whose backend reports one): it is written back
+//!    to the factory maximum and read back, and since that write clears
+//!    the policy's own limit, the power limit is then held by the two
+//!    steps below in the same look. The hold never raises a target.
+//! 7. The power limit reads at or below the factory maximum: it is held.
 //!    A policy that holds no limit of its own reads as its maximum, which
 //!    with a raised ceiling lies above the factory maximum.
-//! 7. Otherwise the power limit is written at the factory maximum.
+//! 8. Otherwise the power limit is written at the factory maximum.
 
 use gt_core::{PowerMap, PowerPolicyRole, PowerPolicyUnit, TuningState, TuningStatus};
 
@@ -61,6 +66,17 @@ pub enum Hold {
         /// What the power limit reads, in milliwatts.
         reading_mw: i64,
         /// The factory maximum of the board power, in milliwatts.
+        factory_mw: u32,
+    },
+    /// The platform controller's GPU target reads above the factory
+    /// maximum: it is written back to the factory maximum and read back,
+    /// and the power limit is then held as [`Hold::Held`] and
+    /// [`Hold::Write`] say, from a fresh read.
+    Target {
+        /// What the GPU target reads, in milliwatts.
+        target_mw: u32,
+        /// The factory maximum of the board power, in milliwatts: the value
+        /// to write.
         factory_mw: u32,
     },
     /// The power limit reads above the factory maximum: it is written at
@@ -92,6 +108,11 @@ pub struct HoldInputs<'a> {
     /// What the backend's `power_limit` control reads, in milliwatts, or
     /// why it could not be read (the GPU does not answer).
     pub reading_mw: Result<i64, String>,
+    /// What the platform controller's GPU target reads, in milliwatts;
+    /// `None` on a machine without one, or when it could not be read. Only
+    /// looked at once steps 1 to 5 have passed, so the caller may read it
+    /// only then.
+    pub target_mw: Option<u32>,
 }
 
 /// Why there is no ceiling to hold: the journal and the key alone decide
@@ -170,6 +191,9 @@ pub fn decide_hold(inputs: &HoldInputs<'_>, map: Result<&PowerMap, String>) -> H
     let Ok(reading_mw) = inputs.reading_mw else {
         return Hold::Waits("the GPU does not answer".to_owned());
     };
+    if let Some(target_mw) = inputs.target_mw.filter(|&target| target > factory_mw) {
+        return Hold::Target { target_mw, factory_mw };
+    }
     if reading_mw <= i64::from(factory_mw) {
         Hold::Held { reading_mw, factory_mw }
     } else {

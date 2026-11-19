@@ -37,7 +37,20 @@ fn entry(gpu: &str, applied_mc: i32) -> JournalEntry {
         source: TuningSource::Manual,
         profile: None,
         boot_session: Some(BootSession { started_unix_s: 1_762_700_000 }),
+        platform_target_before_mw: None,
     }
+}
+
+#[test]
+fn the_target_from_before_is_written_only_when_there_is_one_and_read_back_as_it_was() {
+    let plain = entry("g0", 80_000);
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("platform_target_before_mw"), "{json}");
+    assert_eq!(serde_json::from_str::<JournalEntry>(&json).unwrap(), plain);
+    let raised = JournalEntry { platform_target_before_mw: Some(175_000), ..plain };
+    let json = serde_json::to_string(&raised).unwrap();
+    assert!(json.contains("\"platform_target_before_mw\":175000"), "{json}");
+    assert_eq!(serde_json::from_str::<JournalEntry>(&json).unwrap(), raised);
 }
 
 fn incident(detail: &str) -> TuningIncident {

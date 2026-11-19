@@ -23,7 +23,8 @@ use gt_core::{
 
 use super::boot::BootSession;
 use super::store::{JournalEntry, Phase};
-use super::write::{current_of, named, put_back, show, without, PutBack};
+use super::revert::settled_out;
+use super::write::{current_of, named, put_back, show, PutBack};
 use super::{unix_now, Home, Target, Tuning};
 
 /// Why a profile is `failed` after its values were found gone at start.
@@ -249,7 +250,7 @@ impl Tuning {
             }
             Found::StillThere => {
                 let before = plain(&entry.before);
-                let outcome = put_back(target, &entry.before);
+                let outcome = put_back(target, &entry.before, entry.platform_target_before_mw);
                 self.profile_at_start(home, entry, ProfileEvent::StillThereAtStart, LEFT_UNWATCHED);
                 match outcome {
                     PutBack::NotNeeded | PutBack::Done => close(
@@ -264,10 +265,8 @@ impl Tuning {
                         // stays so that a revert can put it back. It stays
                         // for what is not back; what is back is no longer
                         // applied, and the entry stops naming it.
-                        let mut kept = entry.clone();
+                        let mut kept = settled_out(entry, &settled);
                         kept.phase = Phase::Applied;
-                        kept.applied = without(&entry.applied, &settled);
-                        kept.before = without(&entry.before, &settled);
                         let detail = if named(&entry.applied).len() > 1 {
                             format!(
                                 "{what} were still applied when the service started and could \

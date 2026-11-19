@@ -139,7 +139,9 @@ impl Tuning {
     /// The end of an apply that failed. **Writes to hardware**: what the
     /// journal says was there before is put back, for every control the
     /// entry names, so that nothing stays applied (a control that already
-    /// holds its value is not written). The entry is closed, the control
+    /// holds its value is not written). An entry that records the platform
+    /// controller's GPU target from before has the target written back to
+    /// it first, and the power limit after it. The entry is closed, the control
     /// that failed falls to read-only for this run, and the incident is
     /// recorded. A profile that was on trial here is untested again:
     /// nothing of it stays applied. Returns the error for the client.
@@ -150,8 +152,8 @@ impl Tuning {
         entry: &JournalEntry,
         failure: Failure,
     ) -> TuningError {
-        let outcome = put_back(target, &entry.before);
-        let refused = matches!(failure, Failure::Call { .. });
+        let outcome = put_back(target, &entry.before, entry.platform_target_before_mw);
+        let refused = failure.refused();
         let (ending, kind) = match &outcome {
             // The driver refused and nothing changed.
             PutBack::NotNeeded if refused => (
@@ -199,6 +201,14 @@ impl Tuning {
                 let detail =
                     format!("{asked}: the driver did not accept the write ({error}){ending}");
                 (TuningError::Backend(error), detail)
+            }
+            // The controller's GPU target, written for the power limit
+            // before the policy's own limit: a read-back mismatch, whether
+            // the call failed or the target reads something else, and the
+            // sentence names the target and both numbers.
+            Failure::Target(fault) => {
+                let message = format!("{fault}{ending}");
+                (TuningError::ReadbackMismatch(message.clone()), message)
             }
         };
         self.mark_failed(target.id, failed, &detail);

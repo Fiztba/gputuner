@@ -14,7 +14,7 @@
 //! journal says what the hardware holds, and the watch does not take a
 //! value that was put back for one that was dropped.
 
-use gt_core::{IncidentKind, Reverted, TuningValues};
+use gt_core::{ControlId, IncidentKind, Reverted, TuningValues};
 
 use super::above::{above_factory_max, AboveMax};
 use super::finish::left_behind;
@@ -94,7 +94,8 @@ impl Tuning {
                     .to_owned(),
             ));
         }
-        let (failure, settled) = match put_back(target, &entry.before) {
+        let outcome = put_back(target, &entry.before, entry.platform_target_before_mw);
+        let (failure, settled) = match outcome {
             PutBack::NotNeeded | PutBack::Done => {
                 self.record(home, |journal| {
                     journal.close_entry(target.id);
@@ -119,11 +120,7 @@ impl Tuning {
         );
         self.mark_failed(target.id, stuck, &detail);
         // What is back is no longer applied, and the entry stops naming it.
-        let rest = (!settled.is_empty()).then(|| JournalEntry {
-            applied: without(&entry.applied, &settled),
-            before: without(&entry.before, &settled),
-            ..entry.clone()
-        });
+        let rest = (!settled.is_empty()).then(|| settled_out(&entry, &settled));
         self.incident(home, target.id, IncidentKind::PutBackFailed, detail.clone(), |journal| {
             if let Some(rest) = rest {
                 journal.set_entry(rest);
@@ -131,8 +128,22 @@ impl Tuning {
         });
         Err(match failure {
             Failure::Call { error, .. } => TuningError::Backend(error),
-            Failure::Mismatch { .. } => TuningError::ReadbackMismatch(detail),
+            Failure::Mismatch { .. } | Failure::Target(_) => TuningError::ReadbackMismatch(detail),
             Failure::OutsideRange { .. } => TuningError::OutOfRange(detail),
         })
+    }
+}
+
+/// `entry` without the controls in `settled`, which hold their value from
+/// before again: what the entry still stands for after a put-back that
+/// failed part of the way. The platform controller's GPU target from before
+/// goes with the power limit: once that is back, the target is too. Pure.
+pub(super) fn settled_out(entry: &JournalEntry, settled: &[ControlId]) -> JournalEntry {
+    let target_back = settled.contains(&ControlId::PowerLimit);
+    JournalEntry {
+        applied: without(&entry.applied, settled),
+        before: without(&entry.before, settled),
+        platform_target_before_mw: entry.platform_target_before_mw.filter(|_| !target_back),
+        ..entry.clone()
     }
 }

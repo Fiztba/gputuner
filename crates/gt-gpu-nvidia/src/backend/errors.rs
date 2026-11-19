@@ -47,7 +47,10 @@ impl From<NvapiError> for GpuError {
             // the caller's mistake; a value that cannot be set is.
             NvapiError::PacketRefused(refusal) => match refusal {
                 PacketRefusal::StateUnknown => GpuError::other(refusal.to_string()),
-                PacketRefusal::Zero | PacketRefusal::EnvelopeBelowTarget { .. } => {
+                PacketRefusal::Zero
+                | PacketRefusal::EnvelopeBelowTarget { .. }
+                | PacketRefusal::TargetZero
+                | PacketRefusal::TargetAboveEnvelope { .. } => {
                     GpuError::InvalidArgument { what: refusal.to_string() }
                 }
             },

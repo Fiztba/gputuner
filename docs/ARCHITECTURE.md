@@ -1887,8 +1887,38 @@ changes: the policy alone is written and the target is left alone. The watch goe
 watching the policy's limit; what the controller does to its target under load is not
 known, and is not made a reason to drop an apply before it has been seen. The hold gains
 one case: with nothing applied, a target above the factory maximum is written back to it,
-and the policy's limit after it. The target is never written above the envelope, above
-the maximum the policy reports, or above the value applied.
+and the policy's limit after it. The target is never raised above the envelope, above
+the maximum the policy reports, or above the value applied; put back, it is written to
+what it was before, whatever lower limit is applied by then.
+
+That rule is built (2026-11-19), tested against fakes: `write_platform_target` in the
+NVIDIA backend, which refuses a target of zero, one above the envelope, and one above the
+maximum the board power policy reports; and in the engine the target written before the
+controls of an apply, the journal's `platform_target_before_mw`, the put-backs with the
+target first, and the hold's new case. As built: a raise that would lie above the
+envelope or the reported maximum, or for which either cannot be read, is refused before
+anything is written; when a target's put-back fails, the put-back stops there and the
+entry keeps both values; the engine's wrapper around a backend passes the new call on,
+which it did not at first. Left open: a target left raised when no ceiling is in force
+any more is corrected by nothing but a restart of Windows.
+
+The first run of it on the development laptop (2026-11-19) was dropped by the watch
+within seconds: the controller clears the policy's limit a fraction of a second after it
+has taken a target, and the engine had written the limit before that moment. It read back
+and was then cleared; the watch dropped the apply and the hold wrote 175 W, so nothing
+stayed raised. The NVIDIA backend's write of the target therefore waits for the
+controller before it returns: it looks at the policy's limit every 50 ms until it is gone,
+for two seconds at most, and where the policy held no limit before, so that nothing can be
+seen to go, it waits one second.
+
+**The first limit that stayed raised (2026-11-19).** With that wait built and the service
+upgraded, the owner applied 180 W again from an administrator terminal, the ceiling of
+185 W still in force. Read from an ordinary terminal: the controller's GPU target 180 W,
+the policy's own limit 180 W, the driver enforcing 180 W, the power limit in force 180 W,
+all unchanged over more than a minute with the GPU idle. `tune revert` from the ordinary
+terminal put it back: target and policy at 175 W at once, the enforced limit about a
+second later. Not yet seen: the GPU under load at a raised limit, and what the controller
+does to its target then.
 
 As built, where the text above does not say:
 

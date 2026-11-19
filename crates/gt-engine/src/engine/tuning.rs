@@ -167,6 +167,22 @@ impl Engine {
     /// Applying while something is applied keeps the original "before"
     /// values. One apply or revert runs at a time; the sampler keeps going.
     ///
+    /// On a GPU whose backend reports a platform controller's GPU target, a
+    /// power limit above the factory maximum **also writes the controller's
+    /// target**: the journal entry records the target there before (the
+    /// first one stays), the target is written to the new limit and read
+    /// back, and only then is the policy's own limit written, because the
+    /// target's write clears it. While an entry records such a target, every
+    /// write of the power limit makes the target right first (the new limit
+    /// above the factory maximum, the recorded value at or below it), and
+    /// every put-back writes the target back to the recorded value first. A
+    /// raise is refused before anything is written when it would lie above
+    /// the platform power budget or the maximum the driver reports. At or
+    /// below the factory maximum, with nothing recorded, the target is left
+    /// alone. A target that fails or reads back otherwise is undone as any
+    /// failed write is, and is a [`TuningError::ReadbackMismatch`] naming
+    /// the target and both numbers.
+    ///
     /// `level` is the access level of the client the apply is made for, as
     /// the service decided it from the client's token. A value above its
     /// control's factory maximum (`max`) is out of range unless the control
@@ -221,6 +237,17 @@ impl Engine {
     /// why, and no values are reported.
     pub fn tuning_state(&self, gpu: &GpuId) -> TuningState {
         self.tuning.state(gpu)
+    }
+
+    /// The platform controller's GPU target, in milliwatts, that the apply
+    /// in force on a GPU recorded from before it raised the target for a
+    /// power limit above the factory maximum: what a put-back writes the
+    /// target back to. `None` when nothing is applied, or the apply never
+    /// raised a target (at or below the factory maximum, or on a machine
+    /// without such a controller). From memory: no hardware and no file is
+    /// read.
+    pub fn platform_target_before(&self, gpu: &GpuId) -> Option<u32> {
+        self.tuning.platform_target_before(gpu)
     }
 
     /// Reads back the controls of every GPU that has something applied. A

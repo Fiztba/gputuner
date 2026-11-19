@@ -7,8 +7,11 @@
 //! through its own policy's limit (see [`crate::nvapi::power::write`]),
 //! and the platform power budget through the envelope of the platform power
 //! controller's packet (see [`crate::nvapi::platform`]); the `controls`
-//! submodule holds all three. Nothing else is written to the driver or the
-//! hardware. The registry is written in one place only: the power-ceiling
+//! submodule holds all three. [`GpuBackend::write_platform_target`] sets the
+//! platform controller's GPU target through the same packet (the `target`
+//! submodule): only the engine calls it, for an apply of the power limit
+//! above the factory maximum, its put-back and the hold, and no test or
+//! example does. Nothing else is written to the driver or the hardware. The registry is written in one place only: the power-ceiling
 //! override's values in this GPU's driver key, through
 //! [`GpuBackend::write_override_values`] and
 //! [`GpuBackend::delete_override_values`] (see [`ceiling`]). The power side ([`power`],
@@ -50,6 +53,7 @@ mod limiter;
 pub mod policies;
 pub mod power;
 mod readings;
+mod target;
 
 pub use ceiling::{override_deletions, override_values, override_writes, power_map, MapInputs};
 pub use limiter::decode_limiter_mask;
@@ -145,9 +149,10 @@ fn keep<T>(errors: &mut Vec<ItemError>, item: CapabilityId, r: Result<T, GpuErro
 /// hardware through [`GpuBackend::write_control`] alone: the GPU
 /// temperature limit, the power limit in the `total_board_power` policy,
 /// the current limits in their own policies, and the platform power budget
-/// in the platform controller's packet. To the registry it writes the
-/// override values in its own GPU's driver key alone, through the trait's
-/// two override writes.
+/// in the platform controller's packet; and through
+/// [`GpuBackend::write_platform_target`], the platform controller's GPU
+/// target. To the registry it writes the override values in its own GPU's
+/// driver key alone, through the trait's two override writes.
 pub struct NvidiaBackend {
     libs: Arc<Mutex<Libs>>,
     id: GpuId,
@@ -513,6 +518,20 @@ impl GpuBackend for NvidiaBackend {
     fn write_control(&self, gpu: &GpuId, values: &TuningValues) -> Result<(), GpuError> {
         self.check(gpu)?;
         self.write_controls(values)
+    }
+
+    /// Sets the platform controller's GPU target, in milliwatts.
+    /// **Writes to the platform controller.** Only the engine calls this:
+    /// for an apply of the power limit above the factory maximum, for the
+    /// put-back of one, and for the hold. Another GPU's id is refused; then,
+    /// with get calls only, a client that is not open or does not offer the
+    /// set call, and a target above the maximum the `total_board_power`
+    /// policy reports now (or no such policy, or no such maximum); and only
+    /// then is the packet read again and the target written (see the
+    /// `target` submodule). Nothing is read back here.
+    fn write_platform_target(&self, gpu: &GpuId, target_mw: u32) -> Result<(), GpuError> {
+        self.check(gpu)?;
+        self.write_target(target_mw)
     }
 }
 

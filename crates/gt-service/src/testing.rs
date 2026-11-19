@@ -28,7 +28,7 @@ use crate::pipe_server::{live_identify, Identify, Pipe};
 mod raised;
 mod start_up;
 
-pub use raised::raised_engine;
+pub use raised::{raised_engine, raised_engine_with};
 pub use start_up::{
     draft, in_session, kept_and_marked, leave_start_record, limit_gpu_of_model, start_record,
     MONDAY, TUESDAY,

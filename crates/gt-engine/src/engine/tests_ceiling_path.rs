@@ -24,7 +24,9 @@ use super::tests_store::start;
 use super::*;
 use crate::ceiling::journal::{self, Closing, JournalStatus, OverrideJournal};
 use crate::ceiling::OverrideError;
-use crate::testing::{fake_map, fake_policies, Fake, FakeCeiling, FakeControls, FakeLimit};
+use crate::testing::{
+    fake_map, fake_policies, Fake, FakeCeiling, FakeControls, FakeLimit, FakePlatform,
+};
 
 pub(super) const FRIDAY: u64 = 1_005;
 pub(super) const SATURDAY: u64 = 1_006;
@@ -42,6 +44,9 @@ pub(super) struct Machine {
     pub dir: PathBuf,
     pub ceiling: FakeCeiling,
     pub limit: FakeLimit,
+    /// The platform controller, on a machine that has one
+    /// ([`Machine::with_controller`]); its target writes clear `limit`.
+    pub platform: Option<FakePlatform>,
     session: Arc<AtomicU64>,
     engine: Option<Engine>,
 }
@@ -50,13 +55,26 @@ impl Machine {
     /// The machine in the run of Windows MONDAY, with the firmware image
     /// taken and nothing written.
     pub(super) fn new(tag: &str) -> Self {
+        Self::build(tag, None)
+    }
+
+    /// [`Machine::new`] on a laptop with a platform power controller whose
+    /// GPU target reads `target_mw`, whose envelope is 305 W, and whose
+    /// target writes clear the power limit's own limit, as the real one's
+    /// do.
+    pub(super) fn with_controller(tag: &str, target_mw: u32) -> Self {
+        Self::build(tag, Some(target_mw))
+    }
+
+    fn build(tag: &str, target_mw: Option<u32>) -> Self {
         let (dir, ceiling) = (temp_dir(tag), FakeCeiling::new());
         let bytes = image(5, 4096);
         ceiling.set_map(&bytes, Ok(fake_map()));
         ceiling.set_power(Some(fake_policies()));
         let limit = FakeLimit::following(&ceiling, 5_000, 150_000);
+        let platform = target_mw.map(|mw| FakePlatform::clearing(&limit, mw));
         let session = Arc::new(AtomicU64::new(MONDAY));
-        let mut machine = Self { dir, ceiling, limit, session, engine: None };
+        let mut machine = Self { dir, ceiling, limit, platform, session, engine: None };
         let gpus = vec![machine.whole()];
         machine.restart_with(MONDAY, gpus);
         machine.engine().put_firmware_image(&id(), &bytes).unwrap();
@@ -70,6 +88,7 @@ impl Machine {
             name: "fake",
             ceiling: Some(self.ceiling.clone()),
             controls: Some(controls),
+            platform: self.platform.clone(),
             health,
             ..Fake::default()
         };

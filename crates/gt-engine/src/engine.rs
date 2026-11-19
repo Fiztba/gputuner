@@ -454,6 +454,8 @@ mod tests_startup_gate;
 #[cfg(test)]
 mod tests_store;
 #[cfg(test)]
+mod tests_target;
+#[cfg(test)]
 mod tests_tuning;
 #[cfg(test)]
 mod tests_tuning_faults;

@@ -21,7 +21,35 @@ fn nothing_applied() -> TuningState {
 /// A later run of Windows (8), the values in the key, nothing applied, and
 /// the power limit reading `reading_mw`.
 fn inputs<'a>(journal: &'a OverrideJournal, applied: &'a TuningState, reading_mw: i64) -> HoldInputs<'a> {
-    HoldInputs { journal: Some(journal), values_in_key: true, now: Some(8), applied, reading_mw: Ok(reading_mw) }
+    HoldInputs { journal: Some(journal), values_in_key: true, now: Some(8), applied, reading_mw: Ok(reading_mw), target_mw: None }
+}
+
+#[test]
+fn a_target_above_the_factory_maximum_is_written_back_before_the_power_limit_is_looked_at() {
+    let (journal, applied, map) = (journal(), nothing_applied(), fake_map());
+    for reading in [200_000, 175_000, 150_000] {
+        let raised = HoldInputs { target_mw: Some(180_000), ..inputs(&journal, &applied, reading) };
+        assert_eq!(decide_hold(&raised, Ok(&map)), Hold::Target { target_mw: 180_000, factory_mw: 175_000 });
+    }
+    // At or below the factory maximum the target is left alone, and the
+    // power limit decides as before.
+    for target in [175_000, 150_000] {
+        let held = HoldInputs { target_mw: Some(target), ..inputs(&journal, &applied, 175_000) };
+        assert_eq!(decide_hold(&held, Ok(&map)), Hold::Held { reading_mw: 175_000, factory_mw: 175_000 });
+        let above = HoldInputs { target_mw: Some(target), ..inputs(&journal, &applied, 200_000) };
+        assert_eq!(decide_hold(&above, Ok(&map)), Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
+    }
+    // Never while a power limit is applied, never without a ceiling, and
+    // never without a map.
+    let mut limited = nothing_applied();
+    limited.status = TuningStatus::Applied;
+    limited.applied = Some(TuningValues { power_limit_mw: Some(180_000), ..TuningValues::default() });
+    let applied_now = HoldInputs { target_mw: Some(180_000), ..inputs(&journal, &limited, 180_000) };
+    assert_eq!(decide_hold(&applied_now, Ok(&map)), Hold::Waits("GPUTuner has a power limit applied".into()));
+    let gone = HoldInputs { values_in_key: false, target_mw: Some(180_000), ..inputs(&journal, &applied, 200_000) };
+    assert!(matches!(decide_hold(&gone, Ok(&map)), Hold::NoCeiling(_)));
+    let unmapped = HoldInputs { target_mw: Some(180_000), ..inputs(&journal, &applied, 200_000) };
+    assert!(matches!(decide_hold(&unmapped, Err("x".into())), Hold::Cannot(_)));
 }
 
 #[test]

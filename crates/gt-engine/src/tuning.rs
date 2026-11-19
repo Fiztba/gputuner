@@ -34,6 +34,9 @@
 //! - `above`: values above a control's factory maximum, which only a
 //!   client with the `override` level ([`ApplyLevel`]) may apply, within
 //!   the ceiling in force.
+//! - `target`: the platform controller's GPU target, which an apply of the
+//!   power limit above the factory maximum raises first, and every
+//!   put-back of such an apply writes back first.
 //! - `finish`: the two endings of an apply.
 //! - `revert`: revert, and the put-back of a limit above the factory
 //!   maximum before an override is removed.
@@ -75,6 +78,7 @@ mod journal;
 mod recover;
 mod revert;
 pub mod store;
+pub(crate) mod target;
 mod view;
 mod watch;
 mod write;
@@ -403,6 +407,16 @@ impl Tuning {
             Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
             Err(TryLockError::WouldBlock) => None,
         }
+    }
+
+    /// The platform controller's GPU target the applied entry of `gpu`
+    /// records from before this app raised it; `None` when nothing is
+    /// applied there or the entry records none. From memory: no file and no
+    /// hardware is read.
+    pub(crate) fn platform_target_before(&self, gpu: &GpuId) -> Option<u32> {
+        let mem = self.mem();
+        let entry = mem.journal.as_ref().ok()?.entry(gpu)?;
+        entry.platform_target_before_mw.filter(|_| entry.phase == Phase::Applied)
     }
 
     /// What is applied to `gpu`, and its newest incident. From memory: no

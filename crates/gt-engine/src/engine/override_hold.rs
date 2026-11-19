@@ -1,6 +1,8 @@
 //! The hold, carried out: [`Engine::hold_ceilings`]. **Writes to
 //! hardware**: the `power_limit` control, through the GPU's backend, at the
-//! factory maximum of the board power and never above it. The decision is
+//! factory maximum of the board power and never above it; and, before it,
+//! **the platform controller's GPU target** when it reads above that
+//! maximum, written back down to it and never raised. The decision is
 //! [`crate::ceiling::hold`]'s; this module reads what it needs, writes,
 //! reads back, counts the failures and logs.
 //!
@@ -18,6 +20,7 @@ use super::{Engine, EngineGpu};
 use crate::ceiling::hold::{before_map, ceiling_in_force, decide_hold, Hold, HoldInputs};
 use crate::ceiling::journal::{self, Closing};
 use crate::ceiling::{Held, HOLD_FAILURES, NO_IMAGE};
+use crate::tuning::target::{show, target_now, write_target};
 
 /// A power value as text, in the unit people use: `175.0 W`.
 fn watts(mw: i64) -> String {
@@ -67,8 +70,11 @@ impl Engine {
     /// in force, keeps the power limit at the factory maximum of the board
     /// power ([`crate::ceiling::hold`] decides). **Writes to hardware**: the
     /// `power_limit` control, at that maximum and never above it, and reads
-    /// it back. Returns the lines for the service log; none when nothing
-    /// needed writing and nothing failed.
+    /// it back; first, where the platform controller's GPU target reads
+    /// above that maximum, the target, written back to it and read back
+    /// (that write clears the policy's own limit, which is then written in
+    /// the same look). Returns the lines for the service log; none when
+    /// nothing needed writing and nothing failed.
     ///
     /// To be called by the service at its start, once the GPU's backend has
     /// answered and the decisions at start are made, and at every tick of
@@ -117,60 +123,36 @@ impl Engine {
             return Vec::new();
         }
         let applied = self.tuning.state(gpu);
-        let inputs = HoldInputs {
+        let mut inputs = HoldInputs {
             journal: entry.as_ref(),
             values_in_key,
             now,
             applied: &applied,
             reading_mw: power_limit_now(found),
+            target_mw: None,
         };
         let hold = match before_map(&inputs) {
             Some(decided) => decided,
-            None => decide_hold(&inputs, self.hold_map(found).as_ref().map_err(Clone::clone)),
+            None => {
+                // Only now: nothing is applied, and the GPU answers.
+                inputs.target_mw = target_now(backend, gpu).ok();
+                decide_hold(&inputs, self.hold_map(found).as_ref().map_err(Clone::clone))
+            }
         };
-        // What failed: the sentence for the log, and the bare reason.
-        let (failure, why) = match hold {
-            Hold::NoCeiling(_) | Hold::Held { .. } => {
-                watched.hold_cleared(gpu);
-                return Vec::new();
-            }
-            Hold::Waits(_) => return Vec::new(),
-            Hold::Cannot(why) => (
-                format!("{}: the power limit cannot be held at the factory maximum: {why}", on(gpu)),
-                why,
-            ),
-            Hold::Write { reading_mw, factory_mw } => {
-                let (read, factory) = (watts(reading_mw), watts(i64::from(factory_mw)));
-                match self.hold_write(found, factory_mw) {
-                    Ok(()) => {
-                        watched.hold_cleared(gpu);
-                        return vec![format!(
-                            "{}: the power limit read {read}, above the factory maximum of \
-                             {factory}, while a power ceiling of GPUTuner's is in force and no \
-                             power limit is applied; it was written at {factory} and reads back so",
-                            on(gpu)
-                        )];
-                    }
-                    Err(why) => (
-                        format!(
-                            "{}: the power limit read {read}, above the factory maximum of \
-                             {factory}, and could not be held there: {why}",
-                            on(gpu)
-                        ),
-                        why,
-                    ),
-                }
-            }
+        let mut lines = Vec::new();
+        let Some((failure, why)) = self.carry_out(found, hold, &mut lines) else {
+            return lines;
         };
         let count = watched.hold_failed(gpu);
         if count < HOLD_FAILURES {
-            return vec![format!(
+            lines.push(format!(
                 "{failure}; it is tried again at the next tick (failure {count} of {HOLD_FAILURES} \
                  in a row)"
-            )];
+            ));
+            return lines;
         }
         watched.hold_cleared(gpu);
-        let mut lines = vec![format!("{failure} (failure {count} of {HOLD_FAILURES} in a row)")];
+        lines.push(format!("{failure} (failure {count} of {HOLD_FAILURES} in a row)"));
         let Some(entry) = entry else { return lines };
         let reason = format!(
             "the power limit could not be held at the factory maximum {HOLD_FAILURES} times in a \
@@ -179,6 +161,91 @@ impl Engine {
         );
         lines.extend(self.delete_and_close(dir, trust, Some(found), entry, Closing::Unexpected, &reason));
         lines
+    }
+
+    /// Carries out `hold` on `found`. **Writes to hardware** (and to the
+    /// platform controller) as `hold` says. Adds the lines of what was
+    /// written and read back to `lines`. Returns what failed, as the
+    /// sentence for the log and the bare reason, or `None` when nothing
+    /// failed; the count of failures is cleared then, except while the hold
+    /// waits.
+    fn carry_out(
+        &self,
+        found: &EngineGpu,
+        hold: Hold,
+        lines: &mut Vec<String>,
+    ) -> Option<(String, String)> {
+        let gpu = &found.identity.id;
+        let watched = &self.tuning.overrides;
+        match hold {
+            Hold::NoCeiling(_) | Hold::Held { .. } => {
+                watched.hold_cleared(gpu);
+                None
+            }
+            Hold::Waits(_) => None,
+            Hold::Cannot(why) => Some((
+                format!("{}: the power limit cannot be held at the factory maximum: {why}", on(gpu)),
+                why,
+            )),
+            Hold::Target { target_mw, factory_mw } => {
+                let (read, factory) = (show(target_mw), show(factory_mw));
+                let backend: &dyn GpuBackend = found.backend.as_ref();
+                if let Err(fault) = write_target(backend, gpu, factory_mw) {
+                    let why = fault.to_string();
+                    return Some((
+                        format!(
+                            "{}: the platform controller's GPU target read {read}, above the \
+                             factory maximum of {factory}, and could not be written back to it: \
+                             {why}",
+                            on(gpu)
+                        ),
+                        why,
+                    ));
+                }
+                lines.push(format!(
+                    "{}: the platform controller's GPU target read {read}, above the factory \
+                     maximum of {factory}, while a power ceiling of GPUTuner's is in force and no \
+                     power limit is applied; it was written at {factory} and reads back so",
+                    on(gpu)
+                ));
+                // The target's write clears the policy's own limit: the
+                // power limit is held in the same look, from a fresh read.
+                let after = match power_limit_now(found) {
+                    Ok(reading_mw) if reading_mw <= i64::from(factory_mw) => {
+                        Hold::Held { reading_mw, factory_mw }
+                    }
+                    Ok(reading_mw) => Hold::Write { reading_mw, factory_mw },
+                    Err(why) => {
+                        let why = format!("after the GPU target was written, its power limit {why}");
+                        Hold::Cannot(why)
+                    }
+                };
+                self.carry_out(found, after, lines)
+            }
+            Hold::Write { reading_mw, factory_mw } => {
+                let (read, factory) = (watts(reading_mw), watts(i64::from(factory_mw)));
+                match self.hold_write(found, factory_mw) {
+                    Ok(()) => {
+                        watched.hold_cleared(gpu);
+                        lines.push(format!(
+                            "{}: the power limit read {read}, above the factory maximum of \
+                             {factory}, while a power ceiling of GPUTuner's is in force and no \
+                             power limit is applied; it was written at {factory} and reads back so",
+                            on(gpu)
+                        ));
+                        None
+                    }
+                    Err(why) => Some((
+                        format!(
+                            "{}: the power limit read {read}, above the factory maximum of \
+                             {factory}, and could not be held there: {why}",
+                            on(gpu)
+                        ),
+                        why,
+                    )),
+                }
+            }
+        }
     }
 
     /// Writes the power limit of `found` at `factory_mw` and reads it back.

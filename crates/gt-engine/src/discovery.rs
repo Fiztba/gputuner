@@ -131,6 +131,14 @@ impl GpuBackend for Guarded {
             .and_then(|result| result)
     }
 
+    /// **Writes to the platform controller**, through the backend. A panic
+    /// inside the write comes back as a failed write: the engine then reads
+    /// the target back and puts back what was there.
+    fn write_platform_target(&self, gpu: &GpuId, target_mw: u32) -> Result<(), GpuError> {
+        guard("platform target write", || self.inner.write_platform_target(gpu, target_mw))
+            .and_then(|result| result)
+    }
+
     fn current_identity(&self, gpu: &GpuId) -> Option<gt_core::GpuIdentity> {
         guard("identity", || self.inner.current_identity(gpu)).ok().flatten()
     }
@@ -426,6 +434,24 @@ mod tests {
         assert!(!guarded.read_curve(&gpu).is_complete());
         assert!(!guarded.read_power(&gpu).is_complete());
         assert!(!guarded.detect_modifications(&gpu).is_complete());
+    }
+
+    #[test]
+    fn the_wrapper_passes_the_platform_target_write_on_and_contains_a_panic_in_it() {
+        use crate::testing::FakePlatform;
+        let gpu = GpuId::new("g0");
+        let platform = FakePlatform::new(175_000, 305_000);
+        let fake = Fake { platform: Some(platform.clone()), ..Fake::default() };
+        // Without this the engine would only ever reach the trait's default,
+        // which refuses.
+        Guarded::new(Box::new(fake)).write_platform_target(&gpu, 180_000).unwrap();
+        assert_eq!((platform.writes(), platform.target()), (vec![180_000], Some(180_000)));
+        let plain = Guarded::new(Box::new(Fake::default()));
+        let refused = plain.write_platform_target(&gpu, 180_000).unwrap_err();
+        assert!(matches!(refused, GpuError::NotSupported { .. }), "{refused:?}");
+        let broken = Guarded::new(Box::new(Fake { panics: true, ..Fake::default() }));
+        let error = broken.write_platform_target(&gpu, 180_000).unwrap_err();
+        assert!(error.to_string().contains("panicked in platform target write"), "{error}");
     }
 
     #[test]

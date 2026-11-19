@@ -222,7 +222,24 @@ fn above_text(engine: &Engine, gpu: &GpuId, values: &TuningValues) -> String {
     if parts.is_empty() {
         return String::new();
     }
-    format!("; above the factory maximum, with the override level: {}", parts.join(", "))
+    let power_above = above(ControlId::PowerLimit).is_some();
+    let target = if power_above { target_text(engine, gpu, values) } else { String::new() };
+    format!("; above the factory maximum, with the override level: {}{target}", parts.join(", "))
+}
+
+/// The part of the log line of an apply of a power limit above the factory
+/// maximum that names the platform controller's GPU target, from what it
+/// read before this app raised it to the limit now applied: `; the
+/// platform controller's GPU target 175.0 W -> 180.0 W`. Empty when the
+/// apply raised no target (a machine without such a controller). From the
+/// engine's memory: nothing is read or written.
+fn target_text(engine: &Engine, gpu: &GpuId, values: &TuningValues) -> String {
+    let (Some(before), Some(now)) = (engine.platform_target_before(gpu), values.power_limit_mw)
+    else {
+        return String::new();
+    };
+    let show = |mw: u32| ControlId::PowerLimit.unit().format(i64::from(mw));
+    format!("; the platform controller's GPU target {} -> {}", show(before), show(now))
 }
 
 /// The end of the log line of an apply whose write was the first on this

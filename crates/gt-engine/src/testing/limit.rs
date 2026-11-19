@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use gt_core::limits::{PowerLimits, ThermalLimits};
 use gt_core::{ControlId, ControlReading, GpuError, Partial};
 
+use super::platform::{FakeWrite, WriteOrder};
 use super::FakeCeiling;
 
 /// What a test wants to happen when the fake limit is written.
@@ -30,6 +31,9 @@ struct LimitState {
     /// driver whose board power maximum it reads, and the top of its range,
     /// while it holds no limit of its own (`current` is then `None`).
     follows: Option<FakeCeiling>,
+    /// The record of writes in order across this limit and a platform
+    /// controller's GPU target, when a [`super::FakePlatform`] clears it.
+    order: Option<WriteOrder>,
 }
 
 /// A limit that lives in memory, for a [`super::Fake`] backend: one control
@@ -84,6 +88,7 @@ impl FakeLimit {
             reads: 0,
             writes: Vec::new(),
             follows: None,
+            order: None,
         };
         Self { state: Arc::new(Mutex::new(state)) }
     }
@@ -110,6 +115,21 @@ impl FakeLimit {
     /// loses the limit of its own, and reads as the maximum again.
     pub fn drop_own_limit(&self) {
         self.lock().current = None;
+    }
+
+    /// What writing the platform controller's GPU target does to the board
+    /// power policy's own limit on the real controller: it is cleared. A
+    /// power limit made with [`FakeLimit::following`] then holds none and
+    /// reads as the maximum; any other reads as the maximum it reports.
+    pub fn clear_own_limit(&self) {
+        let mut state = self.lock();
+        state.current = if state.follows.is_some() { None } else { state.max };
+    }
+
+    /// Records every write of this limit from now on in `order`, beside
+    /// the writes of a platform controller's GPU target.
+    pub(super) fn record_in(&self, order: WriteOrder) {
+        self.lock().order = Some(order);
     }
 
     /// The limit of its own a power limit made with
@@ -312,6 +332,9 @@ impl FakeLimit {
         }
         let mut state = self.lock();
         state.writes.push(mc);
+        if let Some(order) = &state.order {
+            order.lock().unwrap_or_else(PoisonError::into_inner).push(FakeWrite::Policy(mc));
+        }
         if let Some((left, error)) = state.failing_writes.take() {
             if left > 1 {
                 state.failing_writes = Some((left - 1, error.clone()));

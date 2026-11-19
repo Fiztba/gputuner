@@ -13,6 +13,9 @@
 //! and which the backend's two writing calls change (with faults on
 //! request), builds the map a test chose for each firmware image, and
 //! encodes override values in the driver's form (or refuses to, when told).
+//! With a [`FakePlatform`] it has a laptop's platform power controller,
+//! whose GPU target `write_platform_target` changes, clearing the board
+//! power policy's own limit as the real controller does.
 //! A [`CeilingRegistry`] is a display class key over that driver key, for
 //! the offline removal and the removal in Safe Mode. A ceiling of this
 //! app's in force can be made up in memory ([`fake_ceiling_on_trial`]):
@@ -36,6 +39,7 @@ mod ceiling;
 mod controls;
 mod limit;
 mod offline;
+mod platform;
 mod raised;
 
 pub use raised::{fake_ceiling_on_trial, fake_key_of, fake_raised_value};
@@ -46,6 +50,7 @@ pub use ceiling::{
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use limit::FakeLimit;
 pub use offline::{CeilingRegistry, FAKE_SUBKEY};
+pub use platform::{FakePlatform, FakeWrite};
 
 /// A system source whose answer the test chooses and can change while the
 /// sampler runs. The default is a machine with no battery, on mains power.
@@ -146,6 +151,11 @@ pub struct Fake {
     /// gets; `None` is a backend that has no such key and builds no map, as
     /// every backend but NVIDIA's is.
     pub ceiling: Option<FakeCeiling>,
+    /// The laptop's platform power controller: its GPU target and envelope,
+    /// put into every read of the power side, and the target that
+    /// `write_platform_target` changes. `None` is a machine without one,
+    /// whose `write_platform_target` refuses as the trait's default does.
+    pub platform: Option<FakePlatform>,
 }
 
 impl Fake {
@@ -236,7 +246,18 @@ impl GpuBackend for Fake {
     fn read_power(&self, _: &GpuId) -> Partial<PowerReading> {
         self.trip();
         let from_ceiling = || self.ceiling.as_ref()?.power();
-        self.power.clone().or_else(from_ceiling).unwrap_or_default()
+        let mut reading = self.power.clone().or_else(from_ceiling).unwrap_or_default();
+        if let Some(platform) = &self.platform {
+            platform.overlay(&mut reading);
+        }
+        reading
+    }
+    fn write_platform_target(&self, _: &GpuId, target_mw: u32) -> Result<(), GpuError> {
+        self.trip();
+        match &self.platform {
+            Some(platform) => platform.write(target_mw),
+            None => Err(GpuError::not_supported("this machine has no platform power controller")),
+        }
     }
     fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {
         self.trip();

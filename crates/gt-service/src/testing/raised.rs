@@ -7,19 +7,26 @@ use std::path::Path;
 
 use gt_core::GpuId;
 use gt_engine::discovery::{DiscoveredGpu, Guarded};
-use gt_engine::testing::{identity, Fake as LimitFake, FakeCeiling, FakeControls};
+use gt_engine::testing::{identity, Fake as LimitFake, FakeCeiling, FakeControls, FakePlatform};
 use gt_engine::Engine;
 
 use super::{engine_in, test_trust};
 
 /// A GPU on the engine crate's fake backend with `controls` as its controls
-/// and `ceiling` as its power-ceiling side: both live in memory. Nothing is
-/// read from any hardware, the registry or a real image.
-fn raised_gpu(id: &str, controls: &FakeControls, ceiling: &FakeCeiling) -> DiscoveredGpu {
+/// and `ceiling` as its power-ceiling side, and `platform` as its platform
+/// power controller when it has one: all live in memory. Nothing is read
+/// from any hardware, the registry or a real image.
+fn raised_gpu(
+    id: &str,
+    controls: &FakeControls,
+    ceiling: &FakeCeiling,
+    platform: Option<&FakePlatform>,
+) -> DiscoveredGpu {
     let backend = LimitFake {
         name: "fake",
         controls: Some(controls.clone()),
         ceiling: Some(ceiling.clone()),
+        platform: platform.cloned(),
         ..LimitFake::default()
     };
     DiscoveredGpu {
@@ -41,7 +48,20 @@ pub fn raised_engine(
     dir: &Path,
     id: &str,
     controls: &FakeControls,
+    raised: (u32, u32),
+) -> Engine {
+    raised_engine_with(dir, id, controls, raised, None)
+}
+
+/// [`raised_engine`] on a laptop with `platform` as its platform power
+/// controller, when one is given: its GPU target lives in memory, and a
+/// write of it clears whatever limit the platform was made to clear.
+pub fn raised_engine_with(
+    dir: &Path,
+    id: &str,
+    controls: &FakeControls,
     (factory_mw, ceiling_mw): (u32, u32),
+    platform: Option<&FakePlatform>,
 ) -> Engine {
     use gt_core::{PowerPolicyRole, PowerPolicyUnit};
     use gt_engine::testing::{fake_ceiling_on_trial, fake_key_of, fake_map, fake_raised_value};
@@ -56,7 +76,7 @@ pub fn raised_engine(
     ceiling.set_key_values(fake_key_of(&written));
     let journal = fake_ceiling_on_trial(id, written);
     gt_engine::ceiling::journal::save(dir, &test_trust(), &journal).unwrap();
-    let engine = engine_in(dir, vec![raised_gpu(id, controls, &ceiling)]);
+    let engine = engine_in(dir, vec![raised_gpu(id, controls, &ceiling, platform)]);
     engine.put_firmware_image(&GpuId::new(id), &image).unwrap();
     engine
 }

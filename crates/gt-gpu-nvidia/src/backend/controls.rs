@@ -20,9 +20,11 @@
 //!   minimum is the controller's GPU target: the lowest envelope the
 //!   controller keeps.
 //!
-//! Those writes and the one in [`crate::nvapi::tuning`] are the only three
-//! places in this crate that change driver state, and `write_controls` here
-//! is the only caller of any of them.
+//! Those writes and the one in [`crate::nvapi::tuning`] are three of the
+//! four places in this crate that change driver state, and `write_controls`
+//! here is the only caller of any of them. The fourth, the platform
+//! controller's GPU target, is no control: it is written for the engine
+//! through `write_platform_target` alone ([`super::target`]).
 
 use gt_core::backend::{ItemError, Partial};
 use gt_core::control::{ControlId, ControlReading, TuningValues};
@@ -185,12 +187,18 @@ pub(super) fn writable_client<C>(
 /// elevated; that is said in those words. Everything else is reported as
 /// for any other NVAPI call. Pure.
 pub(super) fn write_error(control: ControlId, error: NvapiError) -> GpuError {
+    failed_write(control.label(), error)
+}
+
+/// What a failed write of the value named `what` is reported as, by the
+/// rule of [`write_error`]: also for a value that is no control, such as
+/// the platform controller's GPU target. Pure.
+pub(super) fn failed_write(what: &str, error: NvapiError) -> GpuError {
     match error {
         NvapiError::NoPermission => GpuError::AccessDenied {
             what: format!(
-                "the graphics driver answered \"invalid user privilege\" to setting {}, as it \
-                 does to a process that is not elevated",
-                control.label()
+                "the graphics driver answered \"invalid user privilege\" to setting {what}, as \
+                 it does to a process that is not elevated"
             ),
         },
         other => GpuError::from(other),

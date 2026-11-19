@@ -219,3 +219,38 @@ fn a_stop_puts_a_limit_above_the_factory_maximum_back_at_the_factory_maximum() {
     drop(engine);
     tidy(&slot, &dir);
 }
+
+#[test]
+fn a_stop_puts_the_platform_target_back_first_and_the_policy_after_it() {
+    use gt_engine::testing::FakePlatform;
+    use gt_engine::testing::FakeWrite::{Policy, Target};
+    let dir = temp_dir("applied-raised-target-stop");
+    let gpu = unique_gpu("raised-target-stop");
+    let controls = FakeControls::laptop();
+    controls.power_limit().set_range(Some(5_000), Some(150_000), Some(200_000));
+    let platform = FakePlatform::clearing(&controls.power_limit(), 175_000);
+    let slot = EngineSlot::new();
+    let raised = crate::testing::raised_engine_with(
+        &dir,
+        &gpu,
+        &controls,
+        (175_000, 200_000),
+        Some(&platform),
+    );
+    let (engine, _) = slot.install(raised);
+    let id = GpuId::new(gpu.as_str());
+    let raised = TuningValues { power_limit_mw: Some(190_000), ..TuningValues::default() };
+    engine.apply(&id, &raised, gt_engine::ApplyLevel::Override).unwrap();
+    assert_eq!((platform.target(), controls.power_limit().current()), (Some(190_000), Some(190_000)));
+    platform.forget_writes();
+
+    settle_at_stop(&slot, Stopping::Requested);
+
+    assert_eq!(platform.order(), [Target(175_000), Policy(175_000)]);
+    assert_eq!((platform.target(), controls.power_limit().current()), (Some(175_000), Some(175_000)));
+    assert!(load_journal(&dir, &test_trust()).unwrap().entries.is_empty());
+    let put_back = lines(&gpu, "was put back");
+    assert_eq!(put_back.len(), 1, "{put_back:?}");
+    drop(engine);
+    tidy(&slot, &dir);
+}

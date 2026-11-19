@@ -185,3 +185,52 @@ fn an_override_client_applies_a_profile_that_holds_a_raised_value() {
     drop(client);
     rig.finish();
 }
+
+#[test]
+fn on_a_laptop_with_a_platform_controller_the_log_names_the_target_as_well() {
+    use gt_engine::testing::FakePlatform;
+    use gt_engine::testing::FakeWrite::{Policy, Target};
+    let (tag, identify) = ("raised-target", elevated_administrator(ADMIN_SID));
+    let controls = FakeControls::laptop();
+    controls.power_limit().set_range(Some(5_000), Some(150_000), Some(200_000));
+    let platform = FakePlatform::clearing(&controls.power_limit(), 175_000);
+    let (dir, gpu) = (temp_dir(tag), unique_gpu(tag));
+    record_confirmed(&dir, &gpu, &[LIMIT]);
+    let engine = crate::testing::raised_engine_with(
+        &dir,
+        &gpu,
+        &controls,
+        (175_000, 200_000),
+        Some(&platform),
+    );
+    let server = Server::start(tag, Some(engine), identify);
+    let rig = Rig { dir, gpu, controls, server };
+    let gpu = rig.gpu.clone();
+    let mut client = rig.server.connect();
+    let raw = client.call(m::Apply::NAME, rig.apply(json!({ "power_limit_mw": 180_000 })));
+    assert_eq!(raw.outcome.unwrap()["state"]["status"], "applied");
+    assert_eq!(platform.order(), [Target(180_000), Policy(180_000)]);
+    assert_eq!(
+        rig.line("(power_limit 180.0 W): applied"),
+        format!(
+            "tuning: apply by {ADMIN_SID} to GPU {gpu} (power_limit 180.0 W): applied; before: \
+             power_limit 175.0 W; above the factory maximum, with the override level: the power \
+             limit of 180.0 W, above its factory maximum of 175.0 W; the platform controller's \
+             GPU target 175.0 W -> 180.0 W"
+        )
+    );
+    // The revert: the target back first, then the policy's limit.
+    platform.forget_writes();
+    client.ok::<m::Revert>(rig.params());
+    assert_eq!(platform.order(), [Target(175_000), Policy(175_000)]);
+    assert_eq!(platform.target(), Some(175_000));
+    // At or below the factory maximum: no target, and the line names none.
+    platform.forget_writes();
+    client.ok::<m::Apply>(rig.apply(json!({ "power_limit_mw": 170_000 })));
+    assert_eq!(platform.order(), [Policy(170_000)]);
+    let line = rig.line("(power_limit 170.0 W): applied");
+    assert!(!line.contains("GPU target"), "{line}");
+    client.ok::<m::Revert>(rig.params());
+    drop(client);
+    rig.finish();
+}

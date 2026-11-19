@@ -22,7 +22,8 @@ use super::boot::BootSession;
 use super::store::{self, JournalEntry, Phase, TuningStoreError};
 use super::view::{self, Known, Seen};
 use super::above::{above_factory_max, needs_override, AboveMax};
-use super::write::{current_of, named, write_and_verify, Stopped};
+use super::target::{plan_for_limit, raise_refused, TargetPlan};
+use super::write::{current_of, named, write_with_target, Stopped};
 use super::{unix_now, ApplyLevel, Home, Target, Tuning, TuningError};
 
 /// What a profile of another GPU model is refused with.
@@ -187,6 +188,47 @@ fn validate(
         }
     }
     Ok(Checked { unverified, above })
+}
+
+/// What this apply does with the platform controller's GPU target
+/// ([`plan_for_limit`]): only an apply that names the power limit can do
+/// anything with it, and `recorded` is the target the entry being replaced
+/// holds from before. The factory maximum is the power limit's `max` as
+/// `seen` shows it. The target, and the platform power budget beside it,
+/// are read only when the limit lies above the factory maximum or a target
+/// is recorded; on a machine without a controller nothing is written.
+///
+/// A raise of the target above the factory maximum is refused, before
+/// anything is written, when it would lie above the platform power budget
+/// or above the maximum the driver reports for the power limit now
+/// ([`raise_refused`]).
+fn plan_target(
+    target: &Target<'_>,
+    seen: &[Seen],
+    read: &Partial<Vec<ControlReading>>,
+    values: &TuningValues,
+    recorded: Option<u32>,
+) -> Result<TargetPlan, TuningError> {
+    let kept = TargetPlan { write: None, before: recorded };
+    let Some(limit) = values.power_limit_mw else { return Ok(kept) };
+    let own = seen.iter().find(|one| one.info.id == ControlId::PowerLimit);
+    // Validation found the power limit's range, so it is there.
+    let factory = own.and_then(|one| one.own.as_ref()).and_then(|own| u32::try_from(own.max).ok());
+    let Some(factory) = factory else { return Ok(kept) };
+    if recorded.is_none() && limit <= factory {
+        return Ok(kept);
+    }
+    let platform = target.backend.read_power(target.id).value.platform;
+    let now = platform.and_then(|platform| platform.target_mw);
+    let plan = plan_for_limit(limit, factory, recorded, now);
+    if let Some(raised) = plan.write.filter(|&wanted| wanted > factory) {
+        let envelope = platform.and_then(|platform| platform.envelope_mw);
+        let reading = read.value.iter().find(|reading| reading.id == ControlId::PowerLimit);
+        if let Some(refusal) = raise_refused(raised, envelope, reading.and_then(|r| r.max)) {
+            return Err(TuningError::OutOfRange(refusal));
+        }
+    }
+    Ok(plan)
 }
 
 /// The values the hardware holds now for the controls `values` names.
@@ -415,6 +457,8 @@ impl Tuning {
         let previous = journal.entry(target.id);
         // An entry that names another GPU model under this id is not built on.
         let existing = previous.filter(|entry| entry.pci == target.pci);
+        let recorded = existing.and_then(|entry| entry.platform_target_before_mw);
+        let plan = plan_target(target, &seen, &read, values, recorded)?;
         let entry = JournalEntry {
             gpu: target.id.clone(),
             pci: target.pci,
@@ -425,6 +469,7 @@ impl Tuning {
             source: request.source,
             profile: request.profile.map(|profile| profile.id.clone()),
             boot_session: BootSession::current(),
+            platform_target_before_mw: plan.before,
         };
 
         // 3. Journal first: on disk and flushed before the backend is called.
@@ -441,8 +486,10 @@ impl Tuning {
         self.settle(target.id);
         self.replaced(home, previous, entry.profile.as_deref());
 
-        // 4. Write and read back, control by control, in the fixed order.
-        match write_and_verify(target, values) {
+        // 4. Write and read back: the platform controller's GPU target
+        //    first, when it is to be made right, then control by control in
+        //    the fixed order.
+        match write_with_target(target, values, plan.write) {
             Ok(()) => Ok(self.finish(home, target, entry, unverified)),
             Err(Stopped { failure, .. }) => Err(self.undo(home, target, &entry, failure)),
         }

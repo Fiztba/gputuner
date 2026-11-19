@@ -1,6 +1,6 @@
 //! The platform power controller's client: opening it, reading the
-//! controller's packet through it, setting the one value this app owns in
-//! that packet (the envelope), and closing it.
+//! controller's packet through it, setting the two values this app writes in
+//! that packet (the envelope, and the GPU target), and closing it.
 //!
 //! On a laptop that shares one power budget between CPU and GPU, NVIDIA's
 //! platform controller decides the GPU's power limit from moment to moment.
@@ -25,8 +25,12 @@
 //!   4, the envelope at 0x2C, the GPU target at 0x38, and whatever else the
 //!   read returned. The controller keeps its envelope at or above its GPU
 //!   target: an envelope written below the target reads back as the target
-//!   (2026-11-18). The target written alone is answered with success and
-//!   ignored, which is one reason this app never writes it.
+//!   (2026-11-18). A target written below the value at 0x34 was answered
+//!   with success and ignored; a target raised from 175 W to 180 W was
+//!   taken, read back at once, and the driver's enforced limit followed it
+//!   about a second later. Writing the target cleared the board power
+//!   policy's own limit; writing the envelope does not (2026-11-19, "The
+//!   first limit above the factory maximum" in the contract).
 //!
 //! Seen on the development laptop (RTX 4090 Laptop GPU, driver 621.14,
 //! 2026-11-14), from an ordinary process: a second client that was opened
@@ -38,32 +42,48 @@
 //! GPU they are about. Callers use them only on a machine with exactly one
 //! NVIDIA GPU.
 //!
-//! # The write
+//! # The writes
 //!
 //! This file holds one of the three function ids of this crate that change
 //! driver state: the call that sets the controller's packet. The others set
 //! the GPU temperature limit (see [`crate::nvapi::tuning`]) and a power
-//! policy's limit (see [`crate::nvapi::power::write`]).
+//! policy's limit (see [`crate::nvapi::power::write`]). The packet's set
+//! call is used for two fields, through two writes, so the crate has four
+//! places that change state: the temperature limit, a policy's limit, the
+//! envelope (`PlatformClient::write`) and the GPU target
+//! (`PlatformClient::write_target`).
 //!
-//! This app changes the envelope and nothing else in the packet: the GPU
-//! target and the two values beside it are the controller's, and are left
-//! alone ("The platform power budget" in `docs/ARCHITECTURE.md`). The write
-//! is a read-modify-write (hard rule 4): the packet is read with the read
-//! call immediately before, the four bytes of the envelope are replaced,
-//! and that same buffer is sent to the set call. Every other byte goes back
-//! exactly as it was read, so fields this app does not know keep whatever
-//! the controller put in them. It refuses rather than repairs: an envelope
-//! below the GPU target read in the same packet is never sent (the
-//! controller would answer such a write by raising the envelope to the
-//! target), and the target is never moved to make room (see
-//! [`crate::nvapi::platform::packet_to_send`]).
+//! Each write changes its one field and nothing else in the packet: the two
+//! values beside the target, and everything this build does not know, are
+//! the controller's ("The platform power budget" in `docs/ARCHITECTURE.md`).
+//! Each is a read-modify-write (hard rule 4): the packet is read with the
+//! read call immediately before, the four bytes of the one field are
+//! replaced, and that same buffer is sent to the set call. Every other byte
+//! goes back exactly as it was read, so fields this app does not know keep
+//! whatever the controller put in them. Each refuses rather than repairs:
+//! an envelope below the GPU target read in the same packet is never sent
+//! (the controller would answer such a write by raising the envelope to the
+//! target), nor a target above the envelope read in the same packet; and
+//! neither value is ever moved to make room for the other (see
+//! [`crate::nvapi::platform::packet_to_send`] and
+//! [`crate::nvapi::platform::target_packet_to_send`]).
 //!
-//! Beyond that one rule, nothing here judges whether a value is allowed.
-//! The engine's apply does that: it validates against the range read at
-//! that moment, writes its journal first, and reads the packet back
-//! afterwards. `PlatformClient::write` is called by the backend's
-//! `write_controls`, for the engine's apply, and by nothing else: it cannot
-//! be reached from outside this crate, and no test or example calls it.
+//! Beyond those rules, nothing here judges whether a value is allowed. The
+//! engine does that: it validates against the range read at that moment,
+//! writes its journal first, and reads the packet back afterwards.
+//!
+//! - `PlatformClient::write` (the envelope) is called by the backend's
+//!   `write_controls`, for the engine's apply, and by nothing else.
+//! - `PlatformClient::write_target` (the GPU target) is called by the
+//!   backend's `write_platform_target`, which checks the target against the
+//!   maximum the `total_board_power` policy reports first, and by nothing
+//!   else. The engine calls that for three things only: an apply of the
+//!   power limit above the factory maximum, the put-back of one, and the
+//!   hold ("The rule for a raised power limit on a machine with a platform
+//!   controller" in the contract).
+//!
+//! Neither can be reached from outside this crate, and no test or example
+//! calls either of them.
 //!
 //! Seen on the development laptop on 2026-11-18: to a process that is not
 //! elevated the set call answered "invalid user privilege" (-137) for a
@@ -74,10 +94,14 @@
 use std::ffi::c_void;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use gt_core::control::ControlUnit;
 use gt_core::decode::read_u32_le;
 
 use super::{map_status, Nvapi, NvapiError, NvapiResult};
+
+#[path = "nvapi_platform_packet.rs"]
+mod packet;
+
+pub use packet::{packet_to_send, target_packet_to_send, PacketRefusal};
 
 // Function ids: initialise with a mode, its inverse, and the packet read.
 const ID_INITIALIZE_MODE: u32 = 0xAD29_8D3F;
@@ -173,81 +197,6 @@ pub fn decode_packet(buf: &[u8]) -> NvapiResult<PlatformPacket> {
         target_high_mw: milliwatts(TARGET_HIGH_OFFSET)?,
         target_mw: milliwatts(TARGET_OFFSET)?,
     })
-}
-
-/// Milliwatts as text for a message: `175.0 W`.
-fn watts(milliwatts: u32) -> String {
-    ControlUnit::Milliwatts.format(i64::from(milliwatts))
-}
-
-/// Why a new envelope for the controller's packet is refused. Nothing is
-/// sent then. The texts are plain sentences for whoever asked: they call the
-/// envelope the platform power budget, as the app does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum PacketRefusal {
-    /// The new envelope is zero. Zero is how the packet says "no value", so
-    /// it is never sent as one.
-    #[error("a platform power budget of 0 W is never set")]
-    Zero,
-    /// The envelope or the GPU target reads zero now. What the controller
-    /// holds is then not known, and the rule that the envelope is never
-    /// below the target cannot be checked.
-    #[error(
-        "the platform power controller reports no platform power budget or no GPU target right \
-         now, so what it holds is not known"
-    )]
-    StateUnknown,
-    /// The new envelope is below the GPU target the packet holds.
-    #[error(
-        "a platform power budget of {} would be below the {} the platform power controller \
-         grants the GPU, which is the lowest budget it keeps",
-        watts(*.envelope_mw), watts(*.target_mw)
-    )]
-    EnvelopeBelowTarget {
-        /// The envelope that was asked for.
-        envelope_mw: u32,
-        /// The GPU target the packet holds.
-        target_mw: u32,
-    },
-}
-
-/// Builds the buffer to send to the set call from the buffer the read call
-/// returned and a new envelope, in milliwatts. Pure.
-///
-/// Only the four bytes of the envelope differ from `read`; every other byte
-/// goes back as it was (hard rule 4), the GPU target included. An envelope
-/// that is already there gives the packet back unchanged.
-///
-/// It refuses, and nothing may then be sent:
-///
-/// - an envelope of zero, before the buffer is looked at;
-/// - a buffer that is not the packet this build prepares and reads: its
-///   length, the controllers asked for, and the version word
-///   ([`NvapiError::MalformedData`]);
-/// - a packet whose envelope or GPU target reads zero now: what the
-///   controller holds is not known;
-/// - an envelope below the GPU target read in the same packet. Nothing is
-///   repaired: the target is never moved to make the envelope fit.
-pub fn packet_to_send(read: &[u8], envelope_mw: u32) -> NvapiResult<PacketBuffer> {
-    if envelope_mw == 0 {
-        return Err(PacketRefusal::Zero.into());
-    }
-    let bytes: [u8; PACKET_BUFFER_LEN] = read.try_into().map_err(|_| NvapiError::MalformedData)?;
-    if read_u32_le(&bytes, CONTROLLERS_OFFSET) != Some(PACKET_CONTROLLERS) {
-        return Err(NvapiError::MalformedData);
-    }
-    // Checks the version word as well.
-    let now = decode_packet(&bytes)?;
-    let (Some(_), Some(target_mw)) = (now.envelope_mw, now.target_mw) else {
-        return Err(PacketRefusal::StateUnknown.into());
-    };
-    if envelope_mw < target_mw {
-        return Err(PacketRefusal::EnvelopeBelowTarget { envelope_mw, target_mw }.into());
-    }
-    let mut send = PacketBuffer(bytes);
-    let field = send.0.get_mut(ENVELOPE_OFFSET..ENVELOPE_OFFSET + 4);
-    field.ok_or(NvapiError::MalformedData)?.copy_from_slice(&envelope_mw.to_le_bytes());
-    Ok(send)
 }
 
 type FnMode = unsafe extern "C" fn(u32) -> i32;
@@ -380,26 +329,73 @@ impl PlatformClient {
     /// apply. It is visible inside this crate alone, so no example and no
     /// other crate can call it; and no test does.
     pub(crate) fn write(&self, envelope_mw: u32) -> NvapiResult<()> {
+        self.read_modify_set(envelope_mw, PacketRefusal::Zero, packet_to_send)
+    }
+
+    /// Sets the GPU target in the controller's packet, in milliwatts.
+    /// **Writes to the platform controller.** On the one machine it has
+    /// been seen on, the driver's enforced power limit follows the target
+    /// about a second later, so this can raise the GPU's power limit above
+    /// its factory maximum; and the write clears the `total_board_power`
+    /// policy's own limit, which the caller writes again afterwards.
+    ///
+    /// Built exactly as the envelope's write ([`PlatformClient::write`]):
+    /// a client whose driver does not offer the set call answers
+    /// [`NvapiError::FunctionUnavailable`], and a target of zero is
+    /// refused, before anything is called. The packet is then read with the
+    /// read call, only the target is replaced ([`target_packet_to_send`]),
+    /// and that buffer is sent to the set call, with no other
+    /// platform-controller call of this process between the read and the
+    /// set.
+    ///
+    /// No range is checked here beyond the rule that the target is never
+    /// above the envelope read in the same packet, and the packet is not
+    /// read back: the backend checks the target against the policy's
+    /// maximum first, and the engine reads back. To a process that is not
+    /// elevated the driver answers status -137, which comes back as
+    /// [`NvapiError::NoPermission`].
+    ///
+    /// Only the backend's `write_platform_target` calls this, for the
+    /// engine (an apply of the power limit above the factory maximum, its
+    /// put-back, and the hold). It is visible inside this crate alone, so
+    /// no example and no other crate can call it; and no test does.
+    pub(crate) fn write_target(&self, target_mw: u32) -> NvapiResult<()> {
+        self.read_modify_set(target_mw, PacketRefusal::TargetZero, target_packet_to_send)
+    }
+
+    /// The one read-modify-write of the packet that both writes are: the
+    /// set call must be offered, `value_mw` must not be zero (`zero` is the
+    /// refusal then), and with the gate held from the read to the set, the
+    /// packet is read, `build` makes the buffer to send from it and
+    /// `value_mw`, and that buffer is sent. **Writes to the platform
+    /// controller.** Nothing is read back.
+    fn read_modify_set(
+        &self,
+        value_mw: u32,
+        zero: PacketRefusal,
+        build: fn(&[u8], u32) -> NvapiResult<PacketBuffer>,
+    ) -> NvapiResult<()> {
         let set_packet = self.set_packet.ok_or(NvapiError::FunctionUnavailable(SET_PACKET_NAME))?;
-        if envelope_mw == 0 {
-            return Err(PacketRefusal::Zero.into());
+        if value_mw == 0 {
+            return Err(zero.into());
         }
         let one = one_call_at_a_time();
         // Read immediately before the write, so that whatever the
-        // controller holds in the fields this app does not own is what goes
-        // back.
+        // controller holds in the fields this write does not change is what
+        // goes back.
         let read = self.read_buffer_while(&one)?;
-        let mut send = packet_to_send(read.as_bytes(), envelope_mw)?;
+        let mut send = build(read.as_bytes(), value_mw)?;
         // SAFETY: `set_packet` was resolved from a library that is never
         // unloaded (see `Nvapi`), so it is still valid, and the id maps to
         // `int (void* packet)`, the signature of the read call for the same
         // packet. The pointer is to a live, writable, 8-byte aligned buffer
         // of `PACKET_BUFFER_LEN` bytes. It holds the packet as the read
         // call left it a moment ago, with the version word this build
-        // prepares (`packet_to_send` checked it) and nothing changed but
-        // the envelope; the buffer is larger than either size claimed
-        // for the packet with that version word, so the library reads and
-        // writes inside it. The gate `one` is still held, so no other
+        // prepares (`build` is `packet_to_send` or `target_packet_to_send`,
+        // and both check it) and nothing changed but the one field `build`
+        // replaces; the buffer is larger than either size claimed for the
+        // packet with that version word, so the library reads and writes
+        // inside it. The gate `one` is still held, so no other
         // platform-controller call of this process runs during this one.
         map_status(unsafe { set_packet((&raw mut send).cast()) })
     }
@@ -433,3 +429,6 @@ impl Drop for PlatformClient {
 #[cfg(test)]
 #[path = "nvapi_platform_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "nvapi_platform_target_tests.rs"]
+mod target_tests;

@@ -74,6 +74,15 @@ pub struct JournalEntry {
     pub profile: Option<String>,
     /// The run of Windows the entry was written in, when it could be told.
     pub boot_session: Option<BootSession>,
+    /// The platform controller's GPU target, in milliwatts, as it read
+    /// before this app first raised it for a power limit above the factory
+    /// maximum: what every put-back of the entry writes the target back to,
+    /// before the policy's limit. Like `before`, the first one recorded
+    /// stays. Left out of the file when there is none, so that an entry
+    /// without one reads the same to a build that knows no such value; an
+    /// entry such a build wrote has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_target_before_mw: Option<u32>,
 }
 
 /// The newest incident of one GPU, as stored.

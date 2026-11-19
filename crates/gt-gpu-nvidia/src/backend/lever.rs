@@ -16,9 +16,11 @@
 //! lever, and that lever is not built: the control is read and never
 //! written. A `total_board_power` policy that holds no limit of its own is
 //! still its lever beside a platform controller's GPU target. The platform
-//! controller is never the lever of this control: its GPU target is not
-//! written by this app. NVML and the platform controller play no part in
-//! the current limits.
+//! controller is never the lever of this control: its GPU target is written
+//! only when the engine asks for it on its own, through
+//! `write_platform_target` (see `super::target`), for a power limit above
+//! the factory maximum, its put-back and the hold. NVML and the platform
+//! controller play no part in the current limits.
 
 use gt_core::backend::Partial;
 use gt_core::control::ControlId;

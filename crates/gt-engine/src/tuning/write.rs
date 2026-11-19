@@ -11,6 +11,7 @@
 
 use gt_core::{ControlId, ControlReading, GpuError, Partial, TuningValues};
 
+use super::target::{plan_for_put_back, target_now, write_target, TargetFault};
 use super::Target;
 
 /// A value of a control as text for a message, in the unit people use:
@@ -59,16 +60,28 @@ pub(super) enum Failure {
     /// The value to put back is outside the range the hardware reports
     /// now. Nothing was written.
     OutsideRange { control: ControlId, value: i64, min: i64, max: i64 },
+    /// The write of the platform controller's GPU target, made for the
+    /// power limit before the policy's own limit, failed or did not read
+    /// back. It counts as a failure of the power limit.
+    Target(TargetFault),
 }
 
 impl Failure {
-    /// The control whose write failed.
+    /// The control whose write failed: for the controller's GPU target,
+    /// the power limit it was written for.
     pub(super) fn control(&self) -> ControlId {
         match self {
             Self::Call { control, .. }
             | Self::Mismatch { control, .. }
             | Self::OutsideRange { control, .. } => *control,
+            Self::Target(_) => ControlId::PowerLimit,
         }
+    }
+
+    /// Whether the driver refused the write outright, so that nothing it
+    /// was asked for changed.
+    pub(super) fn refused(&self) -> bool {
+        matches!(self, Self::Call { .. } | Self::Target(TargetFault::Call { .. }))
     }
 
     /// The failure as a sentence about one control out of several: it
@@ -96,6 +109,7 @@ impl std::fmt::Display for Failure {
                 show(*control, *min),
                 show(*control, *max)
             ),
+            Self::Target(fault) => write!(f, "{fault}"),
         }
     }
 }
@@ -107,6 +121,28 @@ pub(super) struct Stopped {
     /// The controls written and read back before it, in the order they
     /// were written.
     pub written: Vec<ControlId>,
+}
+
+/// **Writes to hardware, and to the platform controller when
+/// `target_first` names a value.** Writes the controller's GPU target as
+/// `target_first` and reads it back (see [`super::target`]), then `values`
+/// as [`write_and_verify`] does. The target's write clears the policy's own
+/// limit, which is why it comes first: the power limit is written after it.
+/// A target that fails or does not read back stops everything before any
+/// control is written.
+///
+/// Only apply calls this, with the journal already written.
+pub(super) fn write_with_target(
+    target: &Target<'_>,
+    values: &TuningValues,
+    target_first: Option<u32>,
+) -> Result<(), Stopped> {
+    if let Some(wanted) = target_first {
+        if let Err(fault) = write_target(target.backend, target.id, wanted) {
+            return Err(Stopped { failure: Failure::Target(fault), written: Vec::new() });
+        }
+    }
+    write_and_verify(target, values)
 }
 
 /// **Writes to hardware.** Writes `values` control by control and reads
@@ -167,9 +203,45 @@ pub(super) fn without(values: &TuningValues, settled: &[ControlId]) -> TuningVal
 /// even to put it back: what was there before may have been put there by a
 /// tool that knew no limit. Each write is read back, in the order of
 /// [`write_and_verify`].
-pub(super) fn put_back(target: &Target<'_>, before: &TuningValues) -> PutBack {
+///
+/// **Writes to the platform controller** when `target_before` names the
+/// GPU target recorded for the entry and `before` names the power limit:
+/// before anything else, the target is written back to that value (unless
+/// it reads it already) and read back. The target's write clears the
+/// policy's own limit, so the power limit is then written after it even
+/// where it read its value before. A target that fails or does not read
+/// back stops the put-back there, as any control that fails does, and the
+/// power limit is not settled.
+pub(super) fn put_back(
+    target: &Target<'_>,
+    before: &TuningValues,
+    target_before: Option<u32>,
+) -> PutBack {
+    let mut target_written = false;
+    if let Some(recorded) = target_before.filter(|_| before.power_limit_mw.is_some()) {
+        let now = target_now(target.backend, target.id).ok();
+        if let Some(wanted) = plan_for_put_back(Some(recorded), now) {
+            if let Err(fault) = write_target(target.backend, target.id, wanted) {
+                // What already holds its value from before is back all the
+                // same; the power limit is not, whatever it reads.
+                let read = target.backend.read_controls(target.id);
+                let settled = named(before)
+                    .into_iter()
+                    .filter(|(id, value)| {
+                        *id != ControlId::PowerLimit && current_of(&read, *id) == Ok(*value)
+                    })
+                    .map(|(id, _)| id)
+                    .collect();
+                return PutBack::Failed { failure: Failure::Target(fault), settled };
+            }
+            target_written = true;
+        }
+    }
     let read = target.backend.read_controls(target.id);
-    let holds = |(id, value): &(ControlId, i64)| current_of(&read, *id) == Ok(*value);
+    let holds = |(id, value): &(ControlId, i64)| {
+        let cleared = target_written && *id == ControlId::PowerLimit;
+        !cleared && current_of(&read, *id) == Ok(*value)
+    };
     let (held, owed): (Vec<_>, Vec<_>) = named(before).into_iter().partition(holds);
     if owed.is_empty() {
         return PutBack::NotNeeded;
