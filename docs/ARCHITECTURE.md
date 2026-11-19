@@ -1773,8 +1773,21 @@ Left open: the hold stops when the values are removed, although the driver keeps
 raised maximum until Windows restarts, so a driver reset in that time is not held down;
 the `override` event is still not built.
 
-Part (c), the ways out, is built (2026-11-18), tested against fakes; the checks on the
-development laptop are recorded below when they have been made.
+Part (c), the ways out, is built (2026-11-18). On the development laptop the same day,
+the owner upgraded the service, wrote the proof value and removed it with `override
+remove --offline --yes`, without a restart. Read from an ordinary terminal afterwards: the
+service is registered for Safe Mode (both `SafeBoot` keys hold the default value
+`Service`), the key is empty and the status `none`.
+
+The owner then started Windows in Safe Mode once (2026-11-19), with no override written.
+The service's log of that run shows: the service started there, which the registration is
+for; it found itself in Safe Mode; before anything else it looked for the app's override
+values and found no open journal, so it deleted nothing; discovery found no GPU, the
+vendor's library not answering, as expected without the driver; and tuning recovery, the
+decision about the override, the hold and the start-up apply were each passed over with
+their Safe Mode line. The next normal start was as usual. Not yet seen: a value actually
+deleted in Safe Mode. The deletion itself is the offline removal's, which was seen to work
+outside Safe Mode.
 
 - *Offline removal:* `gputuner override remove --offline [--all] [--yes]`, from an
   elevated terminal, without the service and without the vendor's libraries. It finds the
