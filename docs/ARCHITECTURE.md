@@ -1917,8 +1917,22 @@ upgraded, the owner applied 180 W again from an administrator terminal, the ceil
 the policy's own limit 180 W, the driver enforcing 180 W, the power limit in force 180 W,
 all unchanged over more than a minute with the GPU idle. `tune revert` from the ordinary
 terminal put it back: target and policy at 175 W at once, the enforced limit about a
-second later. Not yet seen: the GPU under load at a raised limit, and what the controller
-does to its target then.
+second later.
+
+**Under load (2026-11-19).** The owner applied 180 W again and ran a program that kept the
+GPU at 100 % utilisation. Read from an ordinary terminal twice a second:
+
+| Limit | Seconds | Draw, mean | Draw, highest | Controller's target | Temperature |
+|---|---|---|---|---|---|
+| 180 W | 75 | 179.4 W | 180.1 W | 180 W throughout | 66 to 70 °C |
+| 175 W, after `tune revert` under the same load | 60 | 174.4 W | 176.1 W, in the first sample | 175 W throughout | 70 °C |
+
+So the raised limit is real: the GPU drew 5 W more, up to the limit, and came back down
+with it. The controller did not move its target in either minute, with the GPU loaded and
+the CPU not; the policy's limit and the enforced limit stayed with it. Not yet seen: the
+controller with the CPU loaded as well, and a limit further above the factory maximum. Afterwards
+the owner removed the ceiling and restarted: the key empty, the status `none`, the maximum,
+the target and the enforced limit at 175 W.
 
 As built, where the text above does not say:
 
