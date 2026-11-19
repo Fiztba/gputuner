@@ -117,9 +117,19 @@ impl Engine {
     /// that is not kept is on trial, and a kept one stays kept. A profile
     /// that was on trial on this GPU before, and is replaced, is untested
     /// again.
-    pub fn apply_profile(&self, gpu: &GpuId, id: &str) -> Result<Applied, TuningError> {
+    ///
+    /// `level` is the access level of the client, as for [`Engine::apply`]:
+    /// a profile that holds a value above its control's factory maximum is
+    /// applied only with [`crate::ApplyLevel::Override`], and only within
+    /// the ceiling in force.
+    pub fn apply_profile(
+        &self,
+        gpu: &GpuId,
+        id: &str,
+        level: crate::ApplyLevel,
+    ) -> Result<Applied, TuningError> {
         let found = self.tuning_gpu(gpu)?;
-        self.tuning.apply_profile(&self.tuning_home(), || self.tuning_target(found), id)
+        self.tuning.apply_profile(&self.tuning_home(), || self.tuning_target(found), id, level)
     }
 
     /// Marks the profile that is applied to `gpu` as kept: the user

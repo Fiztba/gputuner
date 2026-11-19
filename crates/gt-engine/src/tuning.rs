@@ -31,8 +31,12 @@
 //! - `write`: writing with read-back and putting values back, which apply,
 //!   revert and recovery share.
 //! - `apply`: apply, for values named by hand, a profile, or start-up.
+//! - `above`: values above a control's factory maximum, which only a
+//!   client with the `override` level ([`ApplyLevel`]) may apply, within
+//!   the ceiling in force.
 //! - `finish`: the two endings of an apply.
-//! - `revert`: revert.
+//! - `revert`: revert, and the put-back of a limit above the factory
+//!   maximum before an override is removed.
 //! - `watch`: the check of applied values.
 //! - `recover`: sorting out, at start, what a previous run left behind.
 //! - [`boot`]: which run of Windows a journal entry was written in.
@@ -63,6 +67,7 @@ use gt_platform::secure_dir::Trust;
 use crate::events::Subscribers;
 use crate::profiles::{Profiles, StartUp};
 
+mod above;
 mod apply;
 pub mod boot;
 mod finish;
@@ -74,6 +79,7 @@ mod view;
 mod watch;
 mod write;
 
+pub(crate) use above::AboveMax;
 pub(crate) use apply::Request;
 pub use boot::BootSession;
 pub(crate) use recover::{describe, plain};
@@ -84,7 +90,22 @@ pub use store::{
     Confirmed, ConfirmedWrite, Journal, JournalEntry, Phase, StoredIncident, TuningStoreError,
     CONFIRMED_FILE, JOURNAL_FILE, MAX_TUNING_FILE_BYTES, TUNING_FILE_VERSION,
 };
+pub(crate) use view::Raised;
 pub use view::{NO_RANGE_NOTE, UNVERIFIED_NOTE};
+
+/// The access level of the client an apply is made for, as the service
+/// decided it from the client's token: the engine never works it out
+/// itself. Ordered: `Override` allows everything `Tune` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ApplyLevel {
+    /// Changes within the machine's own limits: up to a control's factory
+    /// maximum. What the service itself applies at start is made at this
+    /// level.
+    Tune,
+    /// An elevated administrator: also above a control's factory maximum,
+    /// up to the ceiling of this app's that is in force for it.
+    Override,
+}
 
 /// Why nothing was applied, put back or kept. The texts are plain sentences
 /// for the client; each of the first five is one error code on the wire.
@@ -125,6 +146,11 @@ pub enum TuningError {
     /// The journal cannot be read, so what is applied is not known.
     #[error("what is applied is not known, because the tuning journal cannot be used: {0}")]
     Store(TuningStoreError),
+    /// A value lies above its control's factory maximum, within the ceiling
+    /// in force, and the client does not hold the `override` level
+    /// (`access_denied`). Nothing was written.
+    #[error("{0}")]
+    NeedsOverride(String),
 }
 
 /// What an operation needs to know about the engine it runs in.
@@ -176,10 +202,25 @@ pub(crate) struct Target<'a> {
     /// asks at most once, and only when a control it read can use the map
     /// (`view::wants_map`). Read-only.
     pub map: MapSource<'a>,
+    /// Lists, now, the maxima that a ceiling of this app's in force wrote
+    /// for this GPU: empty when no override journal of ceilings is
+    /// `on_trial` or `kept` there. Reads the override journal and the
+    /// GPU's driver key, so an operation asks at most once, and only when
+    /// the map is asked for too. Read-only.
+    pub raised: RaisedSource<'a>,
 }
 
 /// Where an operation gets the map of a GPU's firmware image from.
 pub(crate) type MapSource<'a> = Box<dyn Fn() -> Option<PowerMap> + 'a>;
+
+/// Where an operation gets the maxima a ceiling in force wrote from.
+pub(crate) type RaisedSource<'a> = Box<dyn Fn() -> Vec<Raised> + 'a>;
+
+/// The source of a GPU for which no ceiling is ever looked up: an operation
+/// that only reads back, or puts back, what a journal entry names.
+pub(crate) fn no_raised<'a>() -> RaisedSource<'a> {
+    Box::new(Vec::new)
+}
 
 /// The source of a GPU for which no map is ever built: an operation that
 /// only reads back, or puts back, what a journal entry names.

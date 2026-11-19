@@ -38,7 +38,8 @@ public sealed record ControlInfo(
     long? Current,
     long? Applied,
     bool ReduceOnly,
-    string? Note)
+    string? Note,
+    long? Ceiling = null)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Reason { get; init; }

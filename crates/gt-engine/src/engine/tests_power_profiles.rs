@@ -89,7 +89,7 @@ fn the_values_of_a_profile_are_checked_the_way_an_apply_checks_them() {
 fn a_profile_with_both_values_is_applied_on_trial_and_kept() {
     let rig = power_rig("power-profile-apply");
     let quiet = rig.save("Quiet", both(100_000, 200_000));
-    let applied = rig.engine.apply_profile(&id(), &quiet.id).unwrap();
+    let applied = rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap();
     // The same apply as values named by hand: the fixed order,
     // read back, and the first write of each control is its test.
     assert_eq!(rig.written(), [(LIMIT, 100_000), (BUDGET, 200_000)]);
@@ -154,7 +154,7 @@ fn a_start_up_apply_that_the_platform_no_longer_allows_is_refused_and_nothing_is
     // Kept and marked while the budget stood at 305 W.
     let rig = power_rig("power-start-refused");
     let quiet = rig.save("Quiet", both(100_000, 250_000));
-    rig.engine.apply_profile(&id(), &quiet.id).unwrap();
+    rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap();
     rig.engine.keep(&id()).unwrap();
     let marked = ProfileDraft {
         id: Some(quiet.id.clone()),
@@ -229,7 +229,7 @@ fn the_factory_maximum_comes_from_the_map_of_the_image_the_engine_holds() {
     assert_eq!(ceiling.handed().len(), handed + 1, "the map is built once for one look");
     assert_eq!(ceiling.handed().last(), Some(&image));
     // An apply goes by it too, and builds it once.
-    let refused = engine.apply(&id(), &power(Some(176_000), None)).unwrap_err();
+    let refused = engine.apply(&id(), &power(Some(176_000), None), crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(refused, TuningError::OutOfRange(_)), "{refused:?}");
     assert_eq!(
         refused.to_string(),
@@ -237,7 +237,7 @@ fn the_factory_maximum_comes_from_the_map_of_the_image_the_engine_holds() {
     );
     assert_eq!(ceiling.handed().len(), handed + 2);
     assert!(controls.writes().is_empty());
-    engine.apply(&id(), &power(Some(170_000), None)).unwrap();
+    engine.apply(&id(), &power(Some(170_000), None), crate::ApplyLevel::Tune).unwrap();
     assert_eq!(ceiling.handed().len(), handed + 3);
     assert_eq!(controls.writes(), [(LIMIT, 170_000)]);
     // So does the check of a profile's values.
@@ -285,7 +285,7 @@ fn a_gpu_without_a_power_limit_never_has_its_map_built_for_a_look_at_its_control
     let handed = ceiling.handed().len();
     assert_eq!(engine.controls(&id()).unwrap().len(), 1);
     let values = TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() };
-    engine.apply(&id(), &values).unwrap();
+    engine.apply(&id(), &values, crate::ApplyLevel::Tune).unwrap();
     engine.revert(&id()).unwrap();
     assert_eq!(ceiling.handed().len(), handed, "the temperature limit has no factory value in a map");
     assert_eq!(limit.writes(), [80_000, 87_000]);

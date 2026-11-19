@@ -142,6 +142,12 @@ impl Session {
         self.client.user_sid.as_deref().unwrap_or("a client whose account is not known")
     }
 
+    /// The highest access level the client holds, from its token
+    /// ([`access::level_of`]): `read` until it has been identified.
+    pub(super) fn level(&self) -> gt_ipc::Access {
+        access::level_of(self.client.caller)
+    }
+
     /// Reads who the client is, once per connection; `false` means the
     /// connection must be dropped.
     ///

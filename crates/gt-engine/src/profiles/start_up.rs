@@ -3,6 +3,10 @@
 //! A profile marked "apply at start" is applied when the service starts,
 //! once per run of Windows at most, and only when it is `kept`, holds only
 //! values that cannot make the GPU unstable, and the boot guard is clear.
+//! A profile that holds a value above its control's factory maximum is
+//! passed over in this build, whatever its marks say, and the log says
+//! why: that comes with the safeguard. The apply at start is made at the
+//! `tune` level.
 //!
 //! The boot guard is a record in the data folder (`start-apply.json`),
 //! written and flushed *before* the apply: "in progress", with the run of
@@ -25,7 +29,9 @@ use gt_platform::secure_dir::Trust;
 use super::rules;
 use super::store::{self, StartPhase, StartRecord, StartRecords};
 use crate::tuning::store::{self as tuning_store, Phase, TuningStoreError};
-use crate::tuning::{describe, in_place, plain, unix_now, Home, Request, Target, Tuning};
+use crate::tuning::{
+    describe, in_place, plain, unix_now, ApplyLevel, Home, Request, Target, Tuning,
+};
 
 /// Why a profile is `suspect` after the boot guard tripped on it.
 pub const BOOT_GUARD_TRIPPED: &str = "the last start-up apply of this profile did not end in an \
@@ -299,6 +305,18 @@ impl Tuning {
         if state.is_applied() {
             return Some(refused("values are already applied to this GPU"));
         }
+        // A limit above the factory maximum is not applied at start in this
+        // build: that comes with the safeguard. Passed over before the boot
+        // guard's record is written, so nothing at all is done.
+        let above = self.above_max_now(home, &target, &profile.values);
+        if let Some(first) = above.iter().find(|above| above.max.is_some()) {
+            return Some(skipped(&format!(
+                "it holds {}, and a limit above the factory maximum is not applied at start until \
+                 it comes with the safeguard that switches it off when it may be causing trouble; \
+                 it can be applied by hand, as an elevated administrator",
+                first.words()
+            )));
+        }
         // The record first, written and flushed before the hardware is
         // touched.
         records.set(StartRecord {
@@ -315,7 +333,9 @@ impl Tuning {
             )));
         }
         let incident_before = state.last_incident;
-        let request = Request::of_profile(profile, TuningSource::StartUp);
+        // At the `tune` level: whatever came between the look above and the
+        // apply, nothing above a factory maximum is written at start.
+        let request = Request::of_profile(profile, TuningSource::StartUp, ApplyLevel::Tune);
         let gpu = gpu.clone();
         match self.apply_locked(home, move || target, &request) {
             Ok(applied) => {

@@ -23,6 +23,16 @@
 //! whatever the step. Each limit is judged on its own reading: no limit's
 //! range takes anything from another control.
 //!
+//! **A raised ceiling.** The power limit, the core rail current limit and
+//! the input current limit may be raised by the power-ceiling override; the
+//! memory rail's is never raised. While a ceiling of this app's is in force
+//! for one of them (an override journal of ceilings, not the proof, that is
+//! `on_trial` or `kept` and names a value for the maximum of the control's
+//! policy: [`Raised`]), the control has a *ceiling*: that value, and never
+//! more than the maximum the hardware reports for the control now. It is
+//! shown, and used, only when it lies above the factory maximum, which
+//! stays `max`. The ceiling itself is accepted whatever the step.
+//!
 //! **The platform power budget** (the platform controller's envelope) may
 //! be set from the minimum the backend reports for it, which is the
 //! controller's GPU target: the lowest envelope the controller keeps, since
@@ -83,6 +93,36 @@ struct FactoryLimit {
     baseline_max: Option<&'static str>,
     /// The step between the values this app applies.
     step: i64,
+    /// Whether the power-ceiling override raises the maximum of its policy.
+    raisable: bool,
+}
+
+/// One maximum a ceiling of this app's in force wrote: the policy's role
+/// and unit, and the value written there, raw. The engine lists them from
+/// the override journal; which control each one is for is decided here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Raised {
+    /// What the policy governs.
+    pub role: PowerPolicyRole,
+    /// The unit of its values.
+    pub unit: PowerPolicyUnit,
+    /// The maximum written for it, in that unit.
+    pub max: u32,
+}
+
+/// Whether `id` is a limit whose factory maximum the power-ceiling override
+/// raises: the power limit, the core rail and the input current limit. Pure.
+pub(crate) fn raisable(id: ControlId) -> bool {
+    FACTORY_LIMITS.iter().any(|limit| limit.id == id && limit.raisable)
+}
+
+/// The maximum written for the policy of `id` among `raised`, when `id` is
+/// a limit that an override raises and one of them is for its policy, in
+/// its unit. `None` for every other control. Pure.
+pub(crate) fn raised_value(id: ControlId, raised: &[Raised]) -> Option<i64> {
+    let limit = FACTORY_LIMITS.iter().find(|limit| limit.id == id && limit.raisable)?;
+    let ours = |one: &&Raised| one.role == limit.role && one.unit == limit.unit;
+    raised.iter().find(ours).map(|one| i64::from(one.max))
 }
 
 /// The power limit: the factory maximum of the board power policy, in whole
@@ -93,32 +133,36 @@ const POWER_LIMIT: FactoryLimit = FactoryLimit {
     unit: PowerPolicyUnit::Milliwatt,
     baseline_max: Some(BASELINE_POWER_LIMIT_MAX),
     step: POWER_STEP_MW,
+    raisable: true,
 };
 
 /// A current limit: the factory maximum of the policy with `role`, in
 /// milliamperes, applied in tenths of an ampere. Baselines record no
-/// maximum for a current limit.
-const fn current_limit(id: ControlId, role: PowerPolicyRole) -> FactoryLimit {
+/// maximum for a current limit. `raisable` when the power-ceiling override
+/// raises the maximum of that policy.
+const fn current_limit(id: ControlId, role: PowerPolicyRole, raisable: bool) -> FactoryLimit {
     FactoryLimit {
         id,
         role,
         unit: PowerPolicyUnit::Milliampere,
         baseline_max: None,
         step: CURRENT_STEP_MA,
+        raisable,
     }
 }
 
 /// The limit of the current on the GPU core rail.
 const CORE_RAIL_CURRENT_LIMIT: FactoryLimit =
-    current_limit(ControlId::CoreRailCurrentLimit, PowerPolicyRole::CoreRail);
+    current_limit(ControlId::CoreRailCurrentLimit, PowerPolicyRole::CoreRail, true);
 
 /// The limit of the current drawn at the board input.
 const INPUT_CURRENT_LIMIT: FactoryLimit =
-    current_limit(ControlId::InputCurrentLimit, PowerPolicyRole::BoardInputCurrent);
+    current_limit(ControlId::InputCurrentLimit, PowerPolicyRole::BoardInputCurrent, true);
 
-/// The limit of the current on the video memory rail.
+/// The limit of the current on the video memory rail. No override raises
+/// it: it stays within its factory range.
 const MEMORY_RAIL_CURRENT_LIMIT: FactoryLimit =
-    current_limit(ControlId::MemoryRailCurrentLimit, PowerPolicyRole::MemoryRail);
+    current_limit(ControlId::MemoryRailCurrentLimit, PowerPolicyRole::MemoryRail, false);
 
 /// Every limit with a factory maximum that this build knows. A further one
 /// is a further entry here.
@@ -176,6 +220,19 @@ impl FactoryLimit {
         };
         let there_before = || known.before.or(reading.current);
         from_map().or_else(reported).or_else(there_before)
+    }
+
+    /// The ceiling of the control: the maximum a ceiling in force wrote for
+    /// its policy (`known.raised`), never more than the maximum the hardware
+    /// reports now, and only when that lies above `factory`, the factory
+    /// maximum. A reading that reports no maximum has no ceiling (fail
+    /// closed).
+    fn ceiling(&self, reading: &ControlReading, known: &Known<'_>, factory: i64) -> Option<i64> {
+        if !self.raisable {
+            return None;
+        }
+        let capped = known.raised.zip(reading.max).map(|(written, reported)| written.min(reported));
+        capped.filter(|&ceiling| ceiling > factory)
     }
 }
 
@@ -254,6 +311,9 @@ impl FactoryLimit {
             no_write_path: NO_WRITE_PATH_NOTE,
         };
         let (state, note) = state_of(reading, range, wording, known);
+        // Only a control with a range that holds a value has a ceiling.
+        let usable = range.filter(|(min, max)| min <= max);
+        let ceiling = usable.and_then(|(_, max)| self.ceiling(reading, known, max));
         let info = ControlInfo {
             id,
             state,
@@ -265,11 +325,14 @@ impl FactoryLimit {
             applied: known.applied,
             reduce_only: id.reduce_only(),
             note,
+            ceiling,
         };
         // What the hardware itself reports for the control is accepted as
-        // it is.
-        let off_grid = [reading.min, reading.default, reading.max].into_iter().flatten().collect();
-        let own = range.map(|(min, max)| Own { min, max, step: self.step, reported: off_grid });
+        // it is, and so is the ceiling.
+        let off_grid =
+            [reading.min, reading.default, reading.max, ceiling].into_iter().flatten().collect();
+        let own =
+            range.map(|(min, max)| Own { min, max, step: self.step, reported: off_grid, ceiling });
         Some(Seen { info, own })
     }
 }
@@ -333,11 +396,17 @@ pub(super) fn platform_budget(
         applied: known.applied,
         reduce_only: id.reduce_only(),
         note,
+        ceiling: None,
     };
     // Both ends are accepted as they are: the controller's target and the
     // value from before are whatever the hardware held, off the grid or not.
-    let own =
-        range.map(|(min, max)| Own { min, max, step: POWER_STEP_MW, reported: vec![min, max] });
+    let own = range.map(|(min, max)| Own {
+        min,
+        max,
+        step: POWER_STEP_MW,
+        reported: vec![min, max],
+        ceiling: None,
+    });
     Some(Seen { info, own })
 }
 
@@ -348,3 +417,7 @@ mod tests;
 #[cfg(test)]
 #[path = "limits_current_tests.rs"]
 mod current_tests;
+
+#[cfg(test)]
+#[path = "limits_ceiling_tests.rs"]
+mod ceiling_tests;

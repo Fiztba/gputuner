@@ -79,7 +79,7 @@ fn an_entry_a_degraded_discovery_could_not_look_at_is_settled_by_the_engine_that
     assert!(lines[1].contains("was still applied when the service started"), "{lines:?}");
     assert!(lines[1].contains("it was put back to 87.0 C"), "{lines:?}");
     // From here on the control works again.
-    better.apply(&id, &crate::testing::limit_mc(79_000)).unwrap();
+    better.apply(&id, &crate::testing::limit_mc(79_000), gt_engine::ApplyLevel::Tune).unwrap();
     better.revert(&id).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2, "a complete result is not repeated");
     assert!(!rig.stop.is_set(), "{:?}", rig.stop.failures());
@@ -134,7 +134,7 @@ fn the_start_up_apply_is_made_on_the_first_engine_only_and_not_again_on_a_replac
     assert!(logged(&format!("start-up apply for {gpu}")).is_empty());
     // The profile is as it was: kept, marked, and applied by hand when asked.
     assert_eq!(load_profiles(&dir, &test_trust()).unwrap(), [quiet.clone()]);
-    let applied = better.apply_profile(&id, &quiet.id).unwrap();
+    let applied = better.apply_profile(&id, &quiet.id, gt_engine::ApplyLevel::Tune).unwrap();
     assert_eq!(applied.state.source, Some(TuningSource::Profile));
     better.revert(&id).unwrap();
     assert!(!rig.stop.is_set(), "{:?}", rig.stop.failures());

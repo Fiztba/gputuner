@@ -14,7 +14,8 @@
         "current": 87000,
         "applied": null,
         "reduce_only": true,
-        "note": "not yet confirmed on this GPU model and driver: the first change is a test that is read back and can be put back"
+        "note": "not yet confirmed on this GPU model and driver: the first change is a test that is read back and can be put back",
+        "ceiling": null
       },
       {
         "id": "power_limit",
@@ -26,7 +27,8 @@
         "current": 115000,
         "applied": null,
         "reduce_only": false,
-        "note": "not yet confirmed on this GPU model and driver: the first change is a test that is read back and can be put back"
+        "note": "not yet confirmed on this GPU model and driver: the first change is a test that is read back and can be put back",
+        "ceiling": 150000
       },
       {
         "id": "core_rail_current_limit",
@@ -38,7 +40,8 @@
         "current": 120000,
         "applied": null,
         "reduce_only": false,
-        "note": null
+        "note": null,
+        "ceiling": null
       },
       {
         "id": "platform_envelope",
@@ -51,7 +54,8 @@
         "current": null,
         "applied": null,
         "reduce_only": false,
-        "note": null
+        "note": null,
+        "ceiling": null
       }
     ]
   }

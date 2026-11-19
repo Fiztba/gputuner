@@ -69,7 +69,7 @@ pub(super) fn power_rig(name: &str) -> PowerRig {
 
 impl PowerRig {
     pub(super) fn apply(&self, values: TuningValues) -> Result<gt_core::Applied, TuningError> {
-        self.engine.apply(&id(), &values)
+        self.engine.apply(&id(), &values, crate::ApplyLevel::Tune)
     }
 
     pub(super) fn state(&self) -> TuningState {
@@ -163,14 +163,14 @@ fn a_backend_with_a_temperature_limit_only_has_no_power_controls() {
         (power(Some(150_000), None), "the power limit"),
         (power(None, Some(250_000)), "the platform power budget"),
     ] {
-        let refused = rig.engine.apply(&id(), &values).unwrap_err();
+        let refused = rig.engine.apply(&id(), &values, crate::ApplyLevel::Tune).unwrap_err();
         assert!(matches!(refused, TuningError::NotAvailable(_)), "{refused:?}");
         let expected = format!("{label} cannot be changed here: this GPU has no such control");
         assert_eq!(refused.to_string(), expected);
     }
     // One value that cannot be applied refuses the whole request.
     let mixed = TuningValues { gpu_temp_limit_mc: Some(80_000), ..power(Some(150_000), None) };
-    assert!(matches!(rig.engine.apply(&id(), &mixed), Err(TuningError::NotAvailable(_))));
+    assert!(matches!(rig.engine.apply(&id(), &mixed, crate::ApplyLevel::Tune), Err(TuningError::NotAvailable(_))));
     assert!(rig.limit.writes().is_empty());
     assert!(!rig.dir.join(JOURNAL_FILE).exists());
     rig.finish();

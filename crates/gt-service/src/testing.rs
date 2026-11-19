@@ -25,8 +25,10 @@ use gt_engine::{BaselineStore, Engine, JournalFinding, SamplerConfig, SystemSour
 use crate::access::{Caller, Identification};
 use crate::pipe_server::{live_identify, Identify, Pipe};
 
+mod raised;
 mod start_up;
 
+pub use raised::raised_engine;
 pub use start_up::{
     draft, in_session, kept_and_marked, leave_start_record, limit_gpu_of_model, start_record,
     MONDAY, TUESDAY,

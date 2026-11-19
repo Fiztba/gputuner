@@ -80,6 +80,12 @@ pub enum OverrideError {
     /// written.
     #[error("{0}")]
     NotKept(String),
+    /// [`crate::Engine::remove_override`] deleted nothing: a limit above
+    /// the factory maximum is applied, and putting it back first failed, or
+    /// whether one is applied is not known because the tuning journal
+    /// cannot be read. The text says which.
+    #[error("{0}")]
+    NotPutBack(String),
 }
 
 impl OverrideError {

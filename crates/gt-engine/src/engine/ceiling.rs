@@ -10,11 +10,13 @@
 //! else, and the other two write nothing.
 
 use gt_core::{
-    GpuBackend, GpuId, KeyValue, MapError, OverridePlan, OverrideRequest, OverrideState,
-    OverrideValue, ProofRecord, FIRMWARE_IMAGE_MAX_BYTES,
+    GpuBackend, GpuId, KeyValue, MapError, MapFieldKind, OverridePlan, OverrideRequest,
+    OverrideState, OverrideStatus, OverrideValue, PlannedValue, ProofRecord,
+    FIRMWARE_IMAGE_MAX_BYTES,
 };
 
 use super::{Engine, EngineGpu};
+use crate::tuning::Raised;
 use crate::ceiling::plan::{self, Gates, PlanError};
 use crate::ceiling::{
     journal, proofs, state, CeilingError, Held, OverrideJournal, ProofKey, NO_IMAGE,
@@ -85,6 +87,34 @@ impl Engine {
             None => Ok(None),
             Some((dir, trust)) => journal::load(dir, trust, gpu).map_err(|error| error.to_string()),
         }
+    }
+
+    /// The maxima a ceiling of this app's in force wrote on `found`: the
+    /// maximum fields among the values of its override journal, when that
+    /// journal is of ceilings (not the proof) and the override is `on_trial`
+    /// or `kept` (judged from the journal, the key and the run of Windows,
+    /// as [`Engine::override_state`] judges it). Empty otherwise, and when
+    /// the journal or the key cannot be read (fail closed). Read-only: it
+    /// reads the override journal and asks the GPU's backend for the key.
+    pub(super) fn raised_ceilings(&self, found: &EngineGpu) -> Vec<Raised> {
+        let gpu = &found.identity.id;
+        let Ok(Some(entry)) = self.override_journal(gpu) else { return Vec::new() };
+        if entry.proof || !entry.on_trial() {
+            return Vec::new();
+        }
+        let backend: &dyn GpuBackend = found.backend.as_ref();
+        let key = backend.read_override_values(gpu).map_err(|error| error.to_string());
+        let judged = state::judge(&Ok(Some(entry.clone())), &key, (self.boot_session)());
+        if !matches!(judged.status, OverrideStatus::OnTrial | OverrideStatus::Kept) {
+            return Vec::new();
+        }
+        let maximum = |value: &&PlannedValue| value.touches.field == MapFieldKind::Maximum;
+        let raised = |value: &PlannedValue| Raised {
+            role: value.touches.role,
+            unit: value.touches.unit,
+            max: value.value,
+        };
+        entry.written.iter().filter(maximum).map(raised).collect()
     }
 
     /// The override's state on `found` with what it was worked out from,

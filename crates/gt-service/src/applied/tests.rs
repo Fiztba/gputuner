@@ -68,7 +68,7 @@ fn a_look_logs_a_dropped_value_once_and_writes_nothing() {
     assert_eq!(look(&engine), 0);
     assert_eq!(limit.reads(), reads);
 
-    engine.apply(&id, &limit_mc(80_000)).unwrap();
+    engine.apply(&id, &limit_mc(80_000), gt_engine::ApplyLevel::Tune).unwrap();
     // Still there: read back, nothing to report.
     let reads = limit.reads();
     assert_eq!(look(&engine), 0);
@@ -129,7 +129,7 @@ fn the_watch_reads_back_at_its_pace_and_logs_a_drop_once() {
     thread::sleep(Duration::from_millis(150));
     assert_eq!(limit.reads(), reads);
 
-    engine.apply(&id, &limit_mc(80_000)).unwrap();
+    engine.apply(&id, &limit_mc(80_000), gt_engine::ApplyLevel::Tune).unwrap();
     // What is applied is read back again and again.
     let reads = limit.reads();
     wait_for("the watch to read the limit back three times", || limit.reads() >= reads + 3);
@@ -164,7 +164,7 @@ fn a_stop_puts_back_what_was_applied_and_a_shutdown_writes_nothing() {
         let slot = EngineSlot::new();
         let (engine, _) = slot.install(tuning_engine(&dir, &gpu, &limit));
         let id = GpuId::new(gpu.as_str());
-        engine.apply(&id, &limit_mc(80_000)).unwrap();
+        engine.apply(&id, &limit_mc(80_000), gt_engine::ApplyLevel::Tune).unwrap();
         let reads = limit.reads();
 
         let stopping = if shutdown { Stopping::Shutdown } else { Stopping::Requested };
@@ -235,7 +235,7 @@ fn a_put_back_that_fails_at_stop_is_logged_and_kept_for_the_next_start() {
     let slot = EngineSlot::new();
     let (engine, _) = slot.install(tuning_engine(&dir, &gpu, &limit));
     let id = GpuId::new(gpu.as_str());
-    engine.apply(&id, &limit_mc(80_000)).unwrap();
+    engine.apply(&id, &limit_mc(80_000), gt_engine::ApplyLevel::Tune).unwrap();
     // The driver refuses the write that would put the value back.
     limit.fail_next_writes(1, GpuError::vendor_call("NVAPI", -5));
 
@@ -266,7 +266,7 @@ fn a_run_that_ends_without_winding_down_says_what_stays_applied() {
     note_left_applied(&slot);
     assert!(lines(&gpu, "left as it is").is_empty());
 
-    engine.apply(&id, &limit_mc(80_000)).unwrap();
+    engine.apply(&id, &limit_mc(80_000), gt_engine::ApplyLevel::Tune).unwrap();
     let reads = limit.reads();
     note_left_applied(&slot);
     let left = lines(&gpu, "left as it is");

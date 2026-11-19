@@ -19,7 +19,7 @@ use ProfileState::{Failed, Kept, OnTrial, Untested};
 impl Rig {
     /// Applies the profile with this id to `g0`.
     pub(super) fn apply_profile(&self, id: &str) -> gt_core::Applied {
-        self.engine.apply_profile(&super::tests_tuning::id(), id).unwrap()
+        self.engine.apply_profile(&super::tests_tuning::id(), id, crate::ApplyLevel::Tune).unwrap()
     }
 
     /// Stores a profile for `g0`, applies it and keeps it.
@@ -81,8 +81,8 @@ fn applying_a_profile_puts_it_on_trial_and_names_it_in_the_state_and_the_journal
 
     // Requests that name nothing that is there.
     let nobody = GpuId::new("nope");
-    assert!(matches!(rig.engine.apply_profile(&nobody, &quiet.id), Err(TuningError::UnknownGpu(_))));
-    let missing = rig.engine.apply_profile(&id(), "p-0000000000000000").unwrap_err();
+    assert!(matches!(rig.engine.apply_profile(&nobody, &quiet.id, crate::ApplyLevel::Tune), Err(TuningError::UnknownGpu(_))));
+    let missing = rig.engine.apply_profile(&id(), "p-0000000000000000", crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(&missing, TuningError::NoSuchProfile(id) if id == "p-0000000000000000"));
     assert_eq!(missing.to_string(), "there is no profile with the id p-0000000000000000");
     assert_eq!(rig.limit.writes(), [80_000, 80_000]);
@@ -245,7 +245,7 @@ fn an_apply_that_fails_leaves_no_profile_on_trial() {
     // The write does not read back: nothing stays applied, and the profile
     // was never on trial.
     rig.limit.ignore_next_writes(1);
-    let error = rig.engine.apply_profile(&id(), &quiet.id).unwrap_err();
+    let error = rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(error, TuningError::ReadbackMismatch(_)), "{error:?}");
     assert_eq!(rig.state().status, TuningStatus::None);
     assert_eq!(rig.profile_state(&quiet.id), (Untested, None));
@@ -256,7 +256,7 @@ fn an_apply_that_fails_leaves_no_profile_on_trial() {
     let rig = super::tests_tuning::rig("profile-apply-refused");
     let quiet = rig.save("Quiet", 80_000);
     rig.limit.set_range(Some(82_000), Some(87_000), Some(87_000));
-    let error = rig.engine.apply_profile(&id(), &quiet.id).unwrap_err();
+    let error = rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(error, TuningError::OutOfRange(_)), "{error:?}");
     assert_eq!(rig.profile_state(&quiet.id), (Untested, None));
     assert!(rig.limit.writes().is_empty());
@@ -266,7 +266,7 @@ fn an_apply_that_fails_leaves_no_profile_on_trial() {
     // the first change is put back, so the profile is not applied any more.
     rig.apply_profile(&quiet.id);
     rig.limit.next_write_lands_on(83_000);
-    let error = rig.engine.apply_profile(&id(), &quiet.id).unwrap_err();
+    let error = rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(error, TuningError::ReadbackMismatch(_)), "{error:?}");
     assert_eq!(rig.limit.current(), Some(87_000));
     assert_eq!(rig.state().status, TuningStatus::None);

@@ -24,7 +24,11 @@
 //! the group and the elevation alone, not at the account. The methods that
 //! need `override` are `put_firmware_image`, `apply_override` and
 //! `remove_override`; a client without it is told that it takes an
-//! elevated administrator.
+//! elevated administrator. `apply` needs `tune`, and a value in it above a
+//! control's factory maximum needs `override` as well: the service hands
+//! the client's level to the engine with every apply ([`apply_level`]), and
+//! the engine refuses such a value for a client below it, which the client
+//! is answered with `access_denied`.
 //!
 //! A token the client only offered for identification (or anonymously) says
 //! who the client claims to act for but gives the server no right to act as
@@ -52,6 +56,7 @@ use std::fmt;
 use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
 
 use gt_engine::settings_store::SettingsStoreError;
+use gt_engine::ApplyLevel;
 use gt_ipc::Access;
 use gt_platform::token::{self, ImpersonationLevel, TokenFacts};
 use windows::Win32::Foundation::{ERROR_NO_TOKEN, HANDLE};
@@ -104,6 +109,19 @@ pub fn level_of(caller: Option<Caller>) -> Access {
         }
         Some(c) if c.is_system || c.is_service_user || c.in_administrators_group => Access::Tune,
         _ => Access::Read,
+    }
+}
+
+/// The level an apply is made at for a client holding `held`: `override`
+/// for a client that holds it, and `tune` otherwise. The engine is told this
+/// with every apply, and decides from it whether a value above a control's
+/// factory maximum may be applied; it never works the level out itself.
+/// Only a client that holds `tune` reaches an apply at all.
+pub fn apply_level(held: Access) -> ApplyLevel {
+    if held.allows(Access::Override) {
+        ApplyLevel::Override
+    } else {
+        ApplyLevel::Tune
     }
 }
 

@@ -1388,8 +1388,17 @@ built with slice 2 of this section.
    value; then everything that happens after a restart. On the command line `override
    apply` writes only with `--yes`; without it it shows the plan and the steps for a
    machine that does not come back.
-6. *Limits beyond the factory maximum:* start-up, the safeguard, the soft limits, the
-   window's page and the safety warning.
+6. *Limits beyond the factory maximum,* in three parts. (a) Applying one: while a
+   ceiling of this app's is in force (`on_trial` or `kept`), a control whose maximum it
+   raised may be applied above the factory maximum, up to the ceiling's value and never
+   above the maximum the driver reports at that moment, by a client with the `override`
+   level. `get_controls` shows that value as the control's `ceiling`; `max` stays the
+   factory maximum, and at or below it `tune` is enough, as before. A profile that holds
+   such a value is applied only with the `override` level, and is not applied at the
+   service's start until part (b) exists. `remove_override` first puts back what is
+   applied when any applied value is above the factory maximum. (b) Start-up and the
+   safeguard. (c) The window's page, the safety warning, the soft limit that needs the
+   adapter rating, and the `override` event.
 
 The total draw limit belongs to the adapter budget and is built with it in milestone 4. Its
 setting, and the soft limit that uses it, come with slice 6.
@@ -1826,6 +1835,30 @@ journal `removed_externally` before it looks at what is owed, so the values that
 become somebody else's; with `--all`, a journal whose adapter cannot be matched is left
 unmarked although its values may be deleted; whether the Safe Mode detection and the
 class key walk behave as expected in a real Safe Mode has not been seen.
+
+Part (a) of slice 6 is built (2026-11-19), tested against fakes: a limit above the
+factory maximum can be applied by a client with the `override` level while a ceiling of
+this app's is in force. The first one on the development laptop is recorded below when it
+has been made.
+
+As built, where the text above does not say:
+
+- The service reads the client's level from its token and passes it to the engine's
+  apply; the engine does not guess it. The start-up apply always runs with `tune`.
+- A control shows a `ceiling` only when it lies above its `max`. Only the power limit, the
+  core rail and the input current can have one.
+- A value above `max` is checked against the range and the step first, then against the
+  level: a `tune` client is answered `access_denied`, with both numbers.
+- Storing a profile with a raised value needs only `tune`, while the value lies within the
+  ceiling in force; applying it needs `override`. Marking it to be applied at start is
+  refused, and the start-up apply passes over it with a line in the log.
+- `remove_override` waits for an apply or revert in progress. When something applied is
+  above its factory maximum, or cannot be told to be below it, the whole apply is put back
+  first; when that fails nothing is deleted.
+
+Left open: `Profile::can_apply_at_start` still says yes for a profile with a raised
+value, although the service refuses the mark; the command line tells the two kinds of
+`access_denied` apart by reading the controls again.
 
 **Live tests on the development laptop.** Reads, and writes that only lower a limit and put
 it back, may run without asking (the owner's rule of 2026-11-12). Before each test that

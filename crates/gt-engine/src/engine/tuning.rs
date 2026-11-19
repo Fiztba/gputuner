@@ -15,7 +15,7 @@ use gt_core::{
 use super::{Engine, EngineGpu};
 use crate::ceiling::Held;
 use crate::events::EngineEvent;
-use crate::tuning::{no_map, Home, Request, Target, TuningError};
+use crate::tuning::{no_map, no_raised, ApplyLevel, Home, Request, Target, TuningError};
 
 impl Engine {
     pub(super) fn tuning_home(&self) -> Home<'_> {
@@ -59,6 +59,7 @@ impl Engine {
             backend: found.backend.as_ref(),
             baseline: self.baseline(gpu),
             map: Box::new(move || self.factory_map(found)),
+            raised: Box::new(move || self.raised_ceilings(found)),
         }
     }
 
@@ -74,6 +75,7 @@ impl Engine {
                 backend: gpu.backend.as_ref(),
                 baseline: None,
                 map: no_map(),
+                raised: no_raised(),
             }
         }
         self.gpus.iter().map(target).collect()
@@ -116,6 +118,17 @@ impl Engine {
     /// control. The minimum, default and maximum the hardware reports for a
     /// limit are accepted whatever the step.
     ///
+    /// The power limit, the core rail and the input current limit have a
+    /// `ceiling` while a ceiling of this app's is in force for them: the
+    /// override journal of the GPU is of ceilings (not the proof), is
+    /// `on_trial` or `kept`, and names a value for the maximum of the
+    /// control's policy. The ceiling is that value, never more than the
+    /// maximum the hardware reports for the control now, and it is there
+    /// only when it lies above `max`, which stays the factory maximum. Every
+    /// other control, and every control while no such ceiling is in force,
+    /// has none. It is worked out from a fresh read of the override journal
+    /// and the GPU's driver key, so it is gone as soon as the override is.
+    ///
     /// All but the temperature limit are listed when the GPU's backend
     /// reports them: a reading, or the reason there is none. A control the
     /// machine does not have (no platform power controller, no policy for
@@ -154,16 +167,30 @@ impl Engine {
     /// Applying while something is applied keeps the original "before"
     /// values. One apply or revert runs at a time; the sampler keeps going.
     ///
+    /// `level` is the access level of the client the apply is made for, as
+    /// the service decided it from the client's token. A value above its
+    /// control's factory maximum (`max`) is out of range unless the control
+    /// has a `ceiling` and the value is at most that and on the step (the
+    /// ceiling itself whatever the grid); in range, it needs
+    /// [`ApplyLevel::Override`], and a lower level is refused with
+    /// [`TuningError::NeedsOverride`] before anything is written. At or
+    /// below `max`, [`ApplyLevel::Tune`] is enough.
+    ///
     /// The values are named by hand: the source is `manual` and the tuning
     /// state names no profile. Applied on top of a profile's values, they
     /// end that profile's hold on what is applied, and a profile that was
     /// on trial there is untested again. Nothing is applied on top of
     /// values whose fate is not known ([`TuningError::NotAvailable`]).
-    pub fn apply(&self, gpu: &GpuId, values: &TuningValues) -> Result<Applied, TuningError> {
+    pub fn apply(
+        &self,
+        gpu: &GpuId,
+        values: &TuningValues,
+        level: ApplyLevel,
+    ) -> Result<Applied, TuningError> {
         let found = self.tuning_gpu(gpu)?;
         // The backend is first asked (for the identity, then the controls)
         // once the journal is known to have a home.
-        let request = Request::manual(values);
+        let request = Request::manual(values, level);
         self.tuning.apply(&self.tuning_home(), || self.tuning_target(found), &request)
     }
 

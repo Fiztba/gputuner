@@ -63,7 +63,7 @@ fn an_apply_finds_the_factory_maximum_and_a_revert_puts_it_back() {
     let mut machine = Machine::new("hold-apply");
     machine.ceiling_on_trial();
     let engine = machine.engine();
-    let applied = engine.apply(&id(), &power_limit(160_000)).unwrap();
+    let applied = engine.apply(&id(), &power_limit(160_000), crate::ApplyLevel::Tune).unwrap();
     assert_eq!(applied.state.before.and_then(|before| before.power_limit_mw), Some(175_000));
     // While a power limit is applied the hold leaves it alone.
     let writes = machine.limit.writes().len();
@@ -78,7 +78,7 @@ fn an_apply_finds_the_factory_maximum_and_a_revert_puts_it_back() {
     assert!(machine.hold().is_empty());
     // A driver reset while a limit is applied: the watch finds it gone and
     // closes the entry; then the hold holds.
-    engine.apply(&id(), &power_limit(160_000)).unwrap();
+    engine.apply(&id(), &power_limit(160_000), crate::ApplyLevel::Tune).unwrap();
     machine.limit.drop_own_limit();
     assert!(machine.hold().is_empty(), "applied: left to the apply's watch");
     assert_eq!(engine.check_applied().len(), 1, "dropped");

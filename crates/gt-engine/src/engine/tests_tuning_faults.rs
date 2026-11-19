@@ -198,7 +198,7 @@ fn a_revert_that_fails_keeps_the_entry_so_that_it_can_be_tried_again() {
 /// text holds every one of `parts`, and that no backend was asked anything.
 fn refuses_without_asking(engine: &Engine, limit: &FakeLimit, parts: &[&str]) -> String {
     let (reads, writes) = (limit.reads(), limit.writes());
-    let error = engine.apply(&id(), &limit_mc(80_000)).unwrap_err();
+    let error = engine.apply(&id(), &limit_mc(80_000), crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(error, TuningError::NotAvailable(_)), "{error:?}");
     let text = error.to_string();
     for part in parts {
@@ -258,7 +258,7 @@ fn an_engine_that_only_reads_never_applies() {
     let limit = FakeLimit::laptop();
     // What the service left behind: something applied.
     let service = engine_in(&dir, &limit);
-    service.apply(&id(), &limit_mc(80_000)).unwrap();
+    service.apply(&id(), &limit_mc(80_000), crate::ApplyLevel::Tune).unwrap();
     drop(service);
     limit.set_current(87_000);
 
@@ -275,7 +275,7 @@ fn an_engine_that_only_reads_never_applies() {
     // ...and writes neither the hardware nor the folder, whatever is asked.
     let (reads, writes) = (limit.reads(), limit.writes());
     let before = fs::read(dir.join(JOURNAL_FILE)).unwrap();
-    let refused = engine.apply(&id(), &limit_mc(79_000)).unwrap_err();
+    let refused = engine.apply(&id(), &limit_mc(79_000), crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(&refused, TuningError::NotAvailable(text) if text.contains("only reads")));
     assert_eq!(limit.reads(), reads, "no backend call");
     let refused = engine.revert(&id()).unwrap_err();
@@ -342,7 +342,7 @@ fn a_journal_that_cannot_be_understood_blocks_applying_and_is_left_alone() {
     assert_eq!(tuning_events(&events), [TuningState::none(id())]);
     assert_eq!(engine.tuning_state(&id()), TuningState::none(id()));
     // The same engine applies again.
-    engine.apply(&id(), &limit_mc(80_000)).unwrap();
+    engine.apply(&id(), &limit_mc(80_000), crate::ApplyLevel::Tune).unwrap();
     assert_eq!(engine.controls(&id()).unwrap()[0].state, CapabilityState::Available);
     engine.revert(&id()).unwrap();
     drop(engine);

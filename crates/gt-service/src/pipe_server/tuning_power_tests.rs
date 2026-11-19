@@ -68,16 +68,7 @@ impl Rig {
         identify: Arc<Identify>,
     ) -> Self {
         let (dir, gpu) = (temp_dir(tag), unique_gpu(tag));
-        if !confirmed.is_empty() {
-            let model = identity(&gpu, 0x10de, "1.0");
-            let (pci, branch) = (model.pci.as_ref(), model.driver.branch.as_deref());
-            let mut record = Confirmed::default();
-            for control in confirmed {
-                assert!(record.add(pci, branch, *control, 1_763_000_000));
-            }
-            store::ensure_dir(&dir, &test_trust()).unwrap();
-            store::save_confirmed(&dir, &test_trust(), &record).unwrap();
-        }
+        record_confirmed(&dir, &gpu, confirmed);
         let engine = controls_engine(&dir, &gpu, &controls);
         Self { dir, gpu, controls, server: Server::start(tag, Some(engine), identify) }
     }
@@ -116,6 +107,23 @@ impl Rig {
     }
 }
 
+/// Records in `dir` a write of each of `confirmed` as confirmed on the model
+/// and driver of the GPU `gpu`: what an earlier run of the service left
+/// there. Nothing when `confirmed` is empty.
+pub(super) fn record_confirmed(dir: &std::path::Path, gpu: &str, confirmed: &[ControlId]) {
+    if confirmed.is_empty() {
+        return;
+    }
+    let model = identity(gpu, 0x10de, "1.0");
+    let (pci, branch) = (model.pci.as_ref(), model.driver.branch.as_deref());
+    let mut record = Confirmed::default();
+    for control in confirmed {
+        assert!(record.add(pci, branch, *control, 1_763_000_000));
+    }
+    store::ensure_dir(dir, &test_trust()).unwrap();
+    store::save_confirmed(dir, &test_trust(), &record).unwrap();
+}
+
 /// The one log line that names `key` (a GPU's or a profile's id of this
 /// test's own) and contains `part`, without its time stamp.
 pub(super) fn line_about(key: &str, part: &str) -> String {
@@ -127,18 +135,21 @@ pub(super) fn line_about(key: &str, part: &str) -> String {
 
 #[test]
 fn any_client_reads_the_controls_as_the_wire_example_shows_them() {
-    // The machine of the example: a power limit of 35 to 140 W at 115 W, a
-    // core rail current limit of 120 A whose writes an earlier run
-    // confirmed, and no platform power controller.
+    // The machine of the example: a power limit of 35 to 140 W at 115 W
+    // whose factory maximum of 140 W a power ceiling of 150 W in force
+    // raised (the driver reports 150 W), a core rail current limit of 120 A
+    // whose writes an earlier run confirmed, and no platform power
+    // controller.
     let no_controller = GpuError::not_supported("this machine has no platform power controller");
     let core_rail = FakeLimit::current_limit(CORE, 1, 120_000, 120_000, 120_000);
     let controls = FakeControls::new()
         .with(FakeLimit::laptop())
-        .with(FakeLimit::power(35_000, 115_000, 140_000, 115_000))
+        .with(FakeLimit::power(35_000, 115_000, 150_000, 115_000))
         .with(core_rail)
         .without(BUDGET, no_controller);
     // A standard user: read access and nothing more.
-    let rig = Rig::confirmed_over("power-read", controls, &[CORE], standard_user(USER_SID));
+    let ceiling = (140_000, 150_000);
+    let rig = Rig::raised("power-read", controls, &[CORE], ceiling, standard_user(USER_SID));
     let mut client = rig.server.connect();
 
     let raw = client.call(m::GetControls::NAME, rig.params()).outcome.unwrap();
@@ -150,6 +161,7 @@ fn any_client_reads_the_controls_as_the_wire_example_shows_them() {
     let ids: Vec<ControlId> = listed.iter().map(|control| control.id).collect();
     assert_eq!(ids, [ControlId::GpuTempLimit, LIMIT, CORE, BUDGET]);
     assert_eq!(listed[1].state, CapabilityState::Unverified);
+    assert_eq!((listed[1].max, listed[1].ceiling), (Some(140_000), Some(150_000)));
     assert_eq!(listed[2].state, CapabilityState::Available, "confirmed by the earlier run");
     assert_eq!(
         listed[3].state.reason(),

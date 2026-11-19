@@ -267,6 +267,8 @@ mod tuning_fault_tests;
 #[cfg(test)]
 mod tuning_power_tests;
 #[cfg(test)]
+mod tuning_raised_tests;
+#[cfg(test)]
 mod tuning_tests;
 #[cfg(test)]
 pub(crate) mod wire_tests;

@@ -23,9 +23,12 @@
 //!    is done now.
 //! 3. What this app has applied to the GPU is not known: the hold cannot
 //!    run (a failure).
-//! 4. This app has a power limit applied: nothing is done. In this build an
-//!    applied limit is at or below the factory maximum, and it is the
-//!    apply's watch that looks after it.
+//! 4. This app has a power limit applied: nothing is done, whatever its
+//!    value, above the factory maximum included (a client with the
+//!    `override` level may apply one up to the ceiling). It is the apply's
+//!    watch that looks after it; once the apply is dropped (its value
+//!    changed, a driver reset) or put back, nothing is applied any more and
+//!    the next look holds again.
 //! 5. There is no map, so no factory maximum to hold at: the hold cannot
 //!    run (a failure). So too when the map holds no board power policy in
 //!    milliwatts.

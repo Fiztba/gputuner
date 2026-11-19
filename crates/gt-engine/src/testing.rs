@@ -14,7 +14,10 @@
 //! request), builds the map a test chose for each firmware image, and
 //! encodes override values in the driver's form (or refuses to, when told).
 //! A [`CeilingRegistry`] is a display class key over that driver key, for
-//! the offline removal and the removal in Safe Mode.
+//! the offline removal and the removal in Safe Mode. A ceiling of this
+//! app's in force can be made up in memory ([`fake_ceiling_on_trial`]):
+//! together with a power limit whose reported maximum is raised above the
+//! factory maximum of the map, it gives a control with a ceiling.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -33,7 +36,9 @@ mod ceiling;
 mod controls;
 mod limit;
 mod offline;
+mod raised;
 
+pub use raised::{fake_ceiling_on_trial, fake_key_of, fake_raised_value};
 pub use ceiling::{
     fake_current_map, fake_key_value, fake_map, fake_policies, fake_version_bytes, DeleteFault,
     FakeCeiling, KeyCheck, WriteFault, UNKNOWN_IMAGE,

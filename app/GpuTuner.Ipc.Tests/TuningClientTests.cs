@@ -73,6 +73,10 @@ public sealed class TuningClientTests
         Assert.Equal(115000, power.Current);
         Assert.Null(power.Applied);
         Assert.False(power.ReduceOnly);
+        // With a raised ceiling in force, an elevated caller may go above the factory maximum,
+        // up to the ceiling. Every other control has none.
+        Assert.Equal(150000, power.Ceiling);
+        Assert.Null(limit.Ceiling);
 
         // A current limit comes in milliamperes. Its lowest value is the machine's own and
         // need not lie on the step.

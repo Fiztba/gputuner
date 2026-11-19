@@ -154,7 +154,7 @@ fn one_changed_value_drops_the_apply_and_the_sentence_says_what_is_still_in_plac
 fn a_profile_on_trial_fails_when_its_power_limit_is_dropped_and_a_kept_one_stays_kept() {
     let rig = power_rig("power-dropped-profile");
     let quiet = rig.save("Quiet", both(150_000, 250_000));
-    rig.engine.apply_profile(&id(), &quiet.id).unwrap();
+    rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap();
     assert_eq!(rig.profile_state(&quiet.id), (ProfileState::OnTrial, None));
     rig.controls.power_limit().set_current(175_000);
     assert_eq!(rig.engine.check_applied().len(), 1);
@@ -164,7 +164,7 @@ fn a_profile_on_trial_fails_when_its_power_limit_is_dropped_and_a_kept_one_stays
     );
     // Applied again by hand, and kept: a later drop leaves it kept.
     rig.controls.budget().set_current(305_000);
-    rig.engine.apply_profile(&id(), &quiet.id).unwrap();
+    rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap();
     rig.engine.keep(&id()).unwrap();
     rig.controls.power_limit().set_current(175_000);
     let dropped = rig.engine.check_applied();
@@ -302,7 +302,7 @@ fn a_put_back_at_start_that_gets_part_of_the_way_keeps_what_is_left_applied_and_
 fn a_profile_left_applied_with_both_values_is_suspect_after_the_put_back() {
     let first = power_rig("power-recover-profile");
     let quiet = first.save("Quiet", both(100_000, 200_000));
-    first.engine.apply_profile(&id(), &quiet.id).unwrap();
+    first.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap();
     first.engine.keep(&id()).unwrap();
     let rig = first.restarted();
     rig.written();

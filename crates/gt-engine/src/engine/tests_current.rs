@@ -310,14 +310,14 @@ fn the_core_rail_factory_maximum_comes_from_the_map_then_a_trusted_baseline() {
     let max = |id: ControlId| listed.iter().find(|info| info.id == id).and_then(|info| info.max);
     assert_eq!((max(CORE), max(INPUT)), (Some(189_000), Some(12_434)));
     // An apply goes by it, and builds it once.
-    let refused = engine.apply(&id(), &one(CORE, 195_000)).unwrap_err();
+    let refused = engine.apply(&id(), &one(CORE, 195_000), crate::ApplyLevel::Tune).unwrap_err();
     assert_eq!(
         refused.to_string(),
         "195.0 A is outside the 0.001 A to 189.0 A this GPU allows for the core rail current limit"
     );
     assert_eq!(ceiling.handed().len(), handed + 2);
     assert!(controls.writes().is_empty());
-    engine.apply(&id(), &one(CORE, 188_000)).unwrap();
+    engine.apply(&id(), &one(CORE, 188_000), crate::ApplyLevel::Tune).unwrap();
     assert_eq!(ceiling.handed().len(), handed + 3);
     // Putting back what was there needs no range and no map: 200 A.
     assert_eq!(engine.revert(&id()).unwrap().restored, one(CORE, 200_000));
@@ -343,14 +343,14 @@ fn without_a_map_or_a_trusted_baseline_a_current_limit_cannot_be_raised_above_wh
     // Something lowered the core rail to 180 A: it can only go down from there.
     controls.current_limit(CORE).set_current(180_000);
     assert_eq!(control_of(&engine, CORE).max, Some(180_000));
-    let refused = engine.apply(&id(), &one(CORE, 185_000)).unwrap_err();
+    let refused = engine.apply(&id(), &one(CORE, 185_000), crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(refused, TuningError::OutOfRange(_)), "{refused:?}");
     assert!(controls.writes().is_empty());
-    engine.apply(&id(), &one(CORE, 170_000)).unwrap();
+    engine.apply(&id(), &one(CORE, 170_000), crate::ApplyLevel::Tune).unwrap();
     // While applied, "before" is what the journal recorded.
     let core = control_of(&engine, CORE);
     assert_eq!((core.current, core.max), (Some(170_000), Some(180_000)));
-    engine.apply(&id(), &one(CORE, 180_000)).unwrap();
+    engine.apply(&id(), &one(CORE, 180_000), crate::ApplyLevel::Tune).unwrap();
     assert_eq!(engine.revert(&id()).unwrap().restored, one(CORE, 180_000));
     assert_eq!(controls.writes(), [(CORE, 170_000), (CORE, 180_000)], "the revert found it in place");
     drop(engine);

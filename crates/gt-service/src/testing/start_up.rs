@@ -54,7 +54,7 @@ pub fn kept_and_marked(dir: &Path, gpu: &str, limit: &FakeLimit) -> Profile {
     let engine = tuning_engine(dir, gpu, limit);
     let id = GpuId::new(gpu);
     let quiet = engine.put_profile(&draft("Quiet", gpu, 80_000)).unwrap();
-    engine.apply_profile(&id, &quiet.id).unwrap();
+    engine.apply_profile(&id, &quiet.id, gt_engine::ApplyLevel::Tune).unwrap();
     engine.keep(&id).unwrap();
     let quiet = engine.put_profile(&marked(&quiet, true)).unwrap();
     engine.revert(&id).unwrap();

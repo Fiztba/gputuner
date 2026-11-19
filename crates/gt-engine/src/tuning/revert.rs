@@ -16,6 +16,7 @@
 
 use gt_core::{IncidentKind, Reverted, TuningValues};
 
+use super::above::{above_factory_max, AboveMax};
 use super::finish::left_behind;
 use super::store::JournalEntry;
 use super::write::{put_back, show, without, Failure, PutBack};
@@ -32,6 +33,52 @@ impl Tuning {
         target: &Target<'_>,
     ) -> Result<Reverted, TuningError> {
         let _op = self.begin();
+        self.revert_locked(home, target)
+    }
+
+    /// When anything the journal names as applied to `target` lies above its
+    /// control's factory maximum, puts back the whole apply, as
+    /// [`Tuning::revert`] does, and returns what was put back with the
+    /// values that lay above. **Writes to hardware** then. `None` when
+    /// nothing applied lies above, and nothing is written. An entry still
+    /// pending, or one that could not be looked at at start, counts as
+    /// applied; so does a control whose factory maximum cannot be read now
+    /// (fail closed). The caller holds the operation ([`Tuning::begin`]).
+    ///
+    /// `Err` when the journal cannot be read, so that whether anything lies
+    /// above is not known, or when the put-back failed: nothing more may be
+    /// done then.
+    pub(crate) fn put_back_above_max(
+        &self,
+        home: &Home<'_>,
+        target: &Target<'_>,
+    ) -> Result<Option<(Reverted, Vec<AboveMax>)>, TuningError> {
+        self.reload_if_unknown(home).map_err(TuningError::Store)?;
+        let journal = self.journal().ok_or_else(|| {
+            TuningError::NotAvailable(
+                "whether a limit above the factory maximum is applied is not known, because the \
+                 tuning journal cannot be used"
+                    .to_owned(),
+            )
+        })?;
+        let Some(entry) = journal.entry(target.id) else { return Ok(None) };
+        let read = target.backend.read_controls(target.id);
+        let above = above_factory_max(&self.seen(home, target, &read), &entry.applied);
+        if above.is_empty() {
+            return Ok(None);
+        }
+        let reverted = self.revert_locked(home, target)?;
+        Ok(Some((reverted, above)))
+    }
+
+    /// [`Tuning::revert`], for a caller that holds the operation
+    /// ([`Tuning::begin`]) already: the removal of an override, which puts
+    /// back a limit above the factory maximum before it deletes anything.
+    pub(crate) fn revert_locked(
+        &self,
+        home: &Home<'_>,
+        target: &Target<'_>,
+    ) -> Result<Reverted, TuningError> {
         self.reload_if_unknown(home).map_err(TuningError::Store)?;
         let entry = self.journal().and_then(|journal| journal.entry(target.id).cloned());
         let Some(entry) = entry else {

@@ -297,7 +297,7 @@ fn a_put_back_that_hangs_holds_up_the_stop_no_longer_than_the_engines_limit() {
     let id = GpuId::new(gpu.as_str());
     let ctx = context();
     let (engine, _) = ctx.slot.install(tuning_engine(&dir, &gpu, &limit));
-    engine.apply(&id, &limit_mc(80_000)).unwrap();
+    engine.apply(&id, &limit_mc(80_000), gt_engine::ApplyLevel::Tune).unwrap();
     // The driver call that would put the value back does not return.
     let gate = Gate::new();
     let held = gate.clone();
@@ -337,7 +337,7 @@ fn a_service_that_stops_by_itself_puts_back_too_unless_it_has_to_end_its_process
     let id = GpuId::new(gpu.as_str());
     let ctx = context();
     let (engine, _) = ctx.slot.install(tuning_engine(&dir, &gpu, &limit));
-    engine.apply(&id, &limit_mc(80_000)).unwrap();
+    engine.apply(&id, &limit_mc(80_000), gt_engine::ApplyLevel::Tune).unwrap();
     drop(engine);
     ctx.stop.fail(ServiceExit::PipeInstanceNotCreated, "no pipe instance could be made (a test)");
     let outcome = finish(&ctx, Threads::default(), &AtomicBool::new(false), fast());
@@ -355,7 +355,7 @@ fn a_service_that_stops_by_itself_puts_back_too_unless_it_has_to_end_its_process
     let id = GpuId::new(gpu.as_str());
     let ctx = context();
     let (engine, _) = ctx.slot.install(tuning_engine(&dir, &gpu, &limit));
-    engine.apply(&id, &limit_mc(80_000)).unwrap();
+    engine.apply(&id, &limit_mc(80_000), gt_engine::ApplyLevel::Tune).unwrap();
     let reads = limit.reads();
     ctx.stop.fail_and_abandon(ServiceExit::DiscoveryTimedOut, "a discovery hangs (a test)");
     let outcome = finish(&ctx, Threads::default(), &AtomicBool::new(false), fast());

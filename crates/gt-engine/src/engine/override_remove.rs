@@ -14,8 +14,10 @@ use gt_core::{
 use gt_platform::secure_dir::Trust;
 
 use super::ceiling::OverrideView;
+use super::override_after::on;
 use super::override_write::values_text;
-use super::{unix_now, Engine};
+use super::{unix_now, Engine, EngineGpu};
+use crate::tuning::{describe, AboveMax};
 use crate::ceiling::journal::{self, Closing, JournalStatus, OverrideJournal};
 use crate::ceiling::state::same_session;
 use crate::ceiling::OverrideError;
@@ -105,13 +107,94 @@ impl Engine {
     ///
     /// An engine without a data folder it may write refuses whatever would
     /// change the journal ([`OverrideError::NoJournal`]).
+    ///
+    /// Before anything is deleted, a limit above its control's factory
+    /// maximum that is applied is put back: see
+    /// [`Engine::remove_override_logged`], which also returns the log lines
+    /// of that put-back.
     pub fn remove_override(
         &self,
         gpu: &GpuId,
         who: &str,
     ) -> Result<(OverrideState, Vec<KeyValue>), OverrideError> {
-        let found = self.override_gpu(gpu)?;
+        self.remove_override_logged(gpu, who).0
+    }
+
+    /// [`Engine::remove_override`], with the lines for the service log of
+    /// what was put back first. **Writes to hardware** then, and **writes
+    /// the registry** as `remove_override` does.
+    ///
+    /// While the status is `written`, `on_trial` or `kept`: when anything
+    /// the tuning journal names as applied to the GPU lies above its
+    /// control's factory maximum (or that maximum cannot be read now), the
+    /// whole apply is put back first, as a revert does, and logged. Only
+    /// once that has read back are the values deleted. When the put-back
+    /// fails, or the tuning journal cannot be read, nothing is deleted
+    /// ([`OverrideError::NotPutBack`]).
+    ///
+    /// Waits for an apply, revert or other change of tuning in progress,
+    /// and holds the next until it is done, as the hold does.
+    pub fn remove_override_logged(
+        &self,
+        gpu: &GpuId,
+        who: &str,
+    ) -> (Result<(OverrideState, Vec<KeyValue>), OverrideError>, Vec<String>) {
+        let found = match self.override_gpu(gpu) {
+            Ok(found) => found,
+            Err(error) => return (Err(error), Vec::new()),
+        };
+        // In the hold's order: the tuning operation, then the override's.
+        let _op = self.tuning.begin();
         let _one = journal::lock();
+        let mut lines = Vec::new();
+        let removed = self.remove_locked(found, who, &mut lines);
+        (removed, lines)
+    }
+
+    /// Puts back a limit above the factory maximum that is applied to
+    /// `found`, before its override's values are deleted. Adds the log
+    /// lines to `lines`. Both locks are held.
+    fn put_back_first(
+        &self,
+        found: &EngineGpu,
+        who: &str,
+        lines: &mut Vec<String>,
+    ) -> Result<(), OverrideError> {
+        let gpu = &found.identity.id;
+        let target = self.tuning_target(found);
+        match self.tuning.put_back_above_max(&self.tuning_home(), &target) {
+            Ok(None) => Ok(()),
+            Ok(Some((reverted, above))) => {
+                let above: Vec<String> = above.iter().map(AboveMax::words).collect();
+                lines.push(format!(
+                    "{}: {who} removes the override while {}, is applied, so what is applied is put \
+                     back first: {}",
+                    on(gpu),
+                    above.join(" and "),
+                    describe(&reverted.restored)
+                ));
+                Ok(())
+            }
+            Err(error) => {
+                let why = format!(
+                    "the override was not removed, and nothing was deleted: a limit above the \
+                     factory maximum is put back before the values are deleted, and that could \
+                     not be done: {error}"
+                );
+                lines.push(format!("{}: {why}", on(gpu)));
+                Err(OverrideError::NotPutBack(why))
+            }
+        }
+    }
+
+    /// The removal, with both locks held.
+    fn remove_locked(
+        &self,
+        found: &EngineGpu,
+        who: &str,
+        lines: &mut Vec<String>,
+    ) -> Result<(OverrideState, Vec<KeyValue>), OverrideError> {
+        let gpu = &found.identity.id;
         let view = self.override_view(found);
         match view.state.status {
             OverrideStatus::None
@@ -136,6 +219,7 @@ impl Engine {
         let Some(mut entry) = view.journal.clone() else {
             return Err(OverrideError::StateUnknown("the override journal is gone".to_owned()));
         };
+        self.put_back_first(found, who, lines)?;
         let backend: &dyn GpuBackend = found.backend.as_ref();
         let key = backend
             .read_override_values(gpu)

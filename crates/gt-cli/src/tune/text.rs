@@ -105,7 +105,8 @@ pub(crate) fn values(set: &Value) -> String {
 }
 
 /// The lines of one control: its state with the reason or the note, the
-/// value now, the value this app applied, the range and the step.
+/// value now, the value this app applied, the range, the ceiling when a
+/// raised one is in force, and the step.
 /// `applied_known` is false when what is applied could not be read: a
 /// control that names no applied value is then not said to have none.
 fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
@@ -137,6 +138,9 @@ fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
     } else {
         let _ = writeln!(out, "      range: {} to {}", value("min"), value("max"));
     }
+    if !control["ceiling"].is_null() {
+        ceiling_line(out, control, &value("ceiling"), &value("max"));
+    }
     let _ = writeln!(out, "      step: {}", value("step"));
     if control["reduce_only"] == true {
         let _ = writeln!(
@@ -145,6 +149,29 @@ fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
              above it"
         );
     }
+}
+
+/// The line of a control whose ceiling a raised override has put above its
+/// factory maximum: the ceiling in the control's unit (`ceiling`), that it may
+/// be set up to there from an elevated administrator terminal, and that up to
+/// the range's top (`max`, `n/a` when not reported) an ordinary terminal is
+/// enough. Which ceiling is raised is said by the control's unit.
+fn ceiling_line(out: &mut String, control: &Value, ceiling: &str, max: &str) {
+    let raised = match serde_json::from_value(control["unit"].clone()) {
+        Ok(ControlUnit::Milliwatts) => "a raised power ceiling",
+        Ok(ControlUnit::Milliamperes) => "a raised current ceiling",
+        _ => "a raised ceiling",
+    };
+    let ordinary = if max == NA {
+        "within the range an ordinary terminal is enough".to_owned()
+    } else {
+        format!("up to {max} an ordinary terminal is enough")
+    };
+    let _ = writeln!(
+        out,
+        "      ceiling: {ceiling} ({raised} is in force: it may be set up to {ceiling} from an \
+         elevated administrator terminal; {ordinary})"
+    );
 }
 
 /// Who asked for what is applied, in words.

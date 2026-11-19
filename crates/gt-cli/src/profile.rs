@@ -293,7 +293,17 @@ pub fn run(
             let profiles = stored(source)?;
             let (gpu, profile) = pick::for_gpu(gpus, wanted, &profiles, typed, "profile apply")?;
             let params = json!({ "gpu": gpu.id, "profile": profile["id"] });
-            let reply = source.call(Method::Apply, params).map_err(|e| explain(e, Kind::Tune))?;
+            let reply = match source.call(Method::Apply, params) {
+                Ok(reply) => reply,
+                Err(e @ CliError::Service { .. }) if e.is_access_denied() => {
+                    // Values this build cannot read leave the refusal as it is.
+                    let values: Option<TuningValues> =
+                        serde_json::from_value(profile["values"].clone()).ok();
+                    let command = "profile apply";
+                    return Err(tune::explain_apply(source, &gpu.id, values.as_ref(), command, e));
+                }
+                Err(e) => return Err(explain(e, Kind::Tune)),
+            };
             if !reply["state"]["applied"].is_object() {
                 return Err(CliError::Data(
                     "the service accepted the profile, but its reply does not say what is \

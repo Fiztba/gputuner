@@ -6,6 +6,12 @@
 //! control is read back after every write; and a write that fails or does
 //! not read back is undone by writing what was there before, read back in
 //! its turn (`finish` holds both endings).
+//!
+//! A value above a control's factory maximum is accepted only while a
+//! ceiling of this app's is in force for the control, up to that ceiling
+//! (`view::Own::ceiling`), and only for a client with the `override` level
+//! ([`ApplyLevel::Override`]). The level is decided by the service and
+//! handed in with the request; the engine never works it out.
 
 use gt_core::{
     validate_gpu_temp_limit, validate_value, Applied, CapabilityState, ControlId, ControlInfo,
@@ -15,8 +21,9 @@ use gt_core::{
 use super::boot::BootSession;
 use super::store::{self, JournalEntry, Phase, TuningStoreError};
 use super::view::{self, Known, Seen};
+use super::above::{above_factory_max, needs_override, AboveMax};
 use super::write::{current_of, named, write_and_verify, Stopped};
-use super::{unix_now, Home, Target, Tuning, TuningError};
+use super::{unix_now, ApplyLevel, Home, Target, Tuning, TuningError};
 
 /// What a profile of another GPU model is refused with.
 const GPU_MISMATCH: &str =
@@ -33,18 +40,34 @@ pub(crate) struct Request<'p> {
     /// The profile the values are those of; `None` for values named by
     /// hand.
     pub profile: Option<&'p Profile>,
+    /// The access level of the client the apply is made for; `Tune` for
+    /// the service's own apply at start.
+    pub level: ApplyLevel,
 }
 
 impl<'p> Request<'p> {
-    /// Values a client named directly.
-    pub(crate) fn manual(values: &TuningValues) -> Self {
-        Self { values: *values, source: TuningSource::Manual, profile: None }
+    /// Values a client with `level` named directly.
+    pub(crate) fn manual(values: &TuningValues, level: ApplyLevel) -> Self {
+        Self { values: *values, source: TuningSource::Manual, profile: None, level }
     }
 
-    /// The values of `profile`, asked for by `source`.
-    pub(crate) fn of_profile(profile: &'p Profile, source: TuningSource) -> Self {
-        Self { values: profile.values, source, profile: Some(profile) }
+    /// The values of `profile`, asked for by `source` at `level`.
+    pub(crate) fn of_profile(
+        profile: &'p Profile,
+        source: TuningSource,
+        level: ApplyLevel,
+    ) -> Self {
+        Self { values: profile.values, source, profile: Some(profile), level }
     }
+}
+
+/// What the check of a request comes to when nothing in it is refused.
+struct Checked {
+    /// The controls named whose write would be their first test.
+    unverified: Vec<ControlId>,
+    /// The values above their control's factory maximum, each within its
+    /// ceiling.
+    above: Vec<AboveMax>,
 }
 
 /// Why nothing is applied to a GPU whose journal entry could not be looked
@@ -87,14 +110,21 @@ fn blocked_by(error: &TuningStoreError) -> String {
 /// tenths of an ampere; for the platform power budget, from the
 /// lowest envelope the platform controller keeps up to the value that was
 /// there before this app's first change.
-fn check_value(seen: &Seen, value: i64) -> Result<(), TuningError> {
+///
+/// Above the factory maximum a value is accepted only while the control has
+/// a ceiling, up to that ceiling and on the step (the ceiling itself
+/// whatever the grid); such a value is returned, for the check of the
+/// client's level. Without a ceiling, or above it, it is out of range.
+fn check_value(seen: &Seen, value: i64) -> Result<Option<AboveMax>, TuningError> {
     let info = &seen.info;
     let refused = |refusal: String| TuningError::OutOfRange(refusal);
     if info.id == ControlId::GpuTempLimit {
         let (Some(min), Some(upper), Some(step)) = (info.min, info.max, info.step) else {
             return Err(not_available(info.id, view::NO_RANGE_NOTE));
         };
-        return validate_gpu_temp_limit(value, min, upper, step).map_err(|e| refused(e.to_string()));
+        return validate_gpu_temp_limit(value, min, upper, step)
+            .map(|()| None)
+            .map_err(|e| refused(e.to_string()));
     }
     // A control without a range says in its note why it has none.
     let no_range = || {
@@ -102,8 +132,11 @@ fn check_value(seen: &Seen, value: i64) -> Result<(), TuningError> {
         not_available(info.id, &why)
     };
     let Some(own) = &seen.own else { return Err(no_range()) };
-    validate_value(info.id, value, own.min, own.max, own.step, &own.reported)
-        .map_err(|e| refused(e.to_string()))
+    let raised = own.ceiling.filter(|_| value > own.max);
+    let top = raised.unwrap_or(own.max);
+    validate_value(info.id, value, own.min, top, own.step, &own.reported)
+        .map_err(|e| refused(e.to_string()))?;
+    Ok(raised.map(|_| AboveMax { id: info.id, value, max: Some(own.max) }))
 }
 
 /// Checks `values` against what was read, the way an apply does before it
@@ -111,19 +144,24 @@ fn check_value(seen: &Seen, value: i64) -> Result<(), TuningError> {
 ///
 /// 1. every control named is there, and can be read; `to_apply` asks more:
 ///    that it can be written at this moment;
-/// 2. every value is inside the range of its control and on its step.
+/// 2. every value is inside the range of its control and on its step, or,
+///    above the factory maximum, within the ceiling in force and on the
+///    step.
 ///
 /// A request that names several controls is checked control by control and
-/// nothing else: there is no rule across them.
+/// nothing else: there is no rule across them. Whether the client may ask
+/// for a value above the factory maximum is the caller's to decide, from
+/// what this returns.
 ///
-/// Returns the controls named whose write would be their first test.
-/// Pure: `seen` is what the engine sees of each control in `read`.
+/// Returns the controls named whose write would be their first test, and
+/// the values above their factory maximum. Pure: `seen` is what the engine
+/// sees of each control in `read`.
 fn validate(
     seen: &[Seen],
     read: &Partial<Vec<ControlReading>>,
     values: &TuningValues,
     to_apply: bool,
-) -> Result<Vec<ControlId>, TuningError> {
+) -> Result<Checked, TuningError> {
     let find = |id: ControlId| seen.iter().find(|one| one.info.id == id);
     let mut unverified = Vec::new();
     for (id, _) in named(values) {
@@ -142,12 +180,13 @@ fn validate(
             unverified.push(id);
         }
     }
+    let mut above = Vec::new();
     for (id, value) in named(values) {
         if let Some(one) = find(id) {
-            check_value(one, value)?;
+            above.extend(check_value(one, value)?);
         }
     }
-    Ok(unverified)
+    Ok(Checked { unverified, above })
 }
 
 /// The values the hardware holds now for the controls `values` names.
@@ -175,15 +214,21 @@ impl Tuning {
     /// Turns what the backend read into what the engine sees of each
     /// control: what clients are shown, and what a value is checked
     /// against. The map of the GPU's firmware image is built at most once,
-    /// and only when the read holds a control that can use it.
-    fn seen(
+    /// and only when the read holds a control that can use it; the ceilings
+    /// in force are looked up in the same case, once.
+    pub(crate) fn seen(
         &self,
         home: &Home<'_>,
         target: &Target<'_>,
         read: &Partial<Vec<ControlReading>>,
     ) -> Vec<Seen> {
-        // Before the lock is taken: building the map asks the backend.
-        let map = if view::wants_map(read) { (target.map)() } else { None };
+        // Before the lock is taken: building the map asks the backend, and
+        // so does the look at the ceilings.
+        let (map, raised) = if view::wants_map(read) {
+            ((target.map)(), (target.raised)())
+        } else {
+            (None, Vec::new())
+        };
         let mem = self.mem();
         let journal = mem.journal.as_ref();
         let entry = journal.ok().and_then(|journal| journal.entry(target.id));
@@ -212,6 +257,7 @@ impl Tuning {
                 failed: failed.map(|(_, _, reason)| reason.as_str()),
                 blocked: blocked.as_deref(),
                 unrecorded: mem.unrecorded.as_deref(),
+                raised: view::raised_value(id, &raised),
             }
         };
         view::all(read, known, map.as_ref())
@@ -219,18 +265,34 @@ impl Tuning {
 
     /// Checks `values` against what `target` allows now, the way an apply
     /// does before it writes anything: every control named must be there
-    /// with its range, and every value inside the range and on the step.
-    /// Reads the controls and writes nothing. Whether the control can
-    /// be written at this moment is not asked: that is for the apply to say.
+    /// with its range, and every value inside the range and on the step, or
+    /// within the ceiling in force above the factory maximum. Reads the
+    /// controls and writes nothing. Whether the control can be written at
+    /// this moment is not asked: that is for the apply to say; nor is the
+    /// client's level, which only an apply needs. Returns the values above
+    /// their control's factory maximum.
     pub(crate) fn check_values(
         &self,
         home: &Home<'_>,
         target: &Target<'_>,
         values: &TuningValues,
-    ) -> Result<(), TuningError> {
+    ) -> Result<Vec<AboveMax>, TuningError> {
         let read = target.backend.read_controls(target.id);
         let seen = self.seen(home, target, &read);
-        validate(&seen, &read, values, false).map(|_| ())
+        validate(&seen, &read, values, false).map(|checked| checked.above)
+    }
+
+    /// The values of `values` above their control's factory maximum on
+    /// `target`, from a fresh read; a control whose factory maximum is not
+    /// known counts as above it (fail closed). Reads only.
+    pub(crate) fn above_max_now(
+        &self,
+        home: &Home<'_>,
+        target: &Target<'_>,
+        values: &TuningValues,
+    ) -> Vec<AboveMax> {
+        let read = target.backend.read_controls(target.id);
+        above_factory_max(&self.seen(home, target, &read), values)
     }
 
     /// Makes sure the journal has a home before anything else happens: the
@@ -270,14 +332,15 @@ impl Tuning {
     }
 
     /// Applies the stored profile `id` to `target`, with the source
-    /// `profile`. The profile is looked up once the operation is held, so
-    /// that its values cannot change between the look and the apply.
-    /// See [`Tuning::apply_locked`].
+    /// `profile`, for a client with `level`. The profile is looked up once
+    /// the operation is held, so that its values cannot change between the
+    /// look and the apply. See [`Tuning::apply_locked`].
     pub(crate) fn apply_profile<'a>(
         &self,
         home: &Home<'_>,
         target: impl FnOnce() -> Target<'a>,
         id: &str,
+        level: ApplyLevel,
     ) -> Result<Applied, TuningError> {
         let _op = self.begin();
         self.profiles.reload_if_unreadable(home);
@@ -289,7 +352,8 @@ impl Tuning {
         }
         let found = self.profiles.get(id);
         let profile = found.ok_or_else(|| TuningError::NoSuchProfile(id.to_owned()))?;
-        self.apply_locked(home, target, &Request::of_profile(&profile, TuningSource::Profile))
+        let request = Request::of_profile(&profile, TuningSource::Profile, level);
+        self.apply_locked(home, target, &request)
     }
 
     /// Applies the values of `request` to `target`: validates them against
@@ -304,6 +368,11 @@ impl Tuning {
     /// that applying by hand on top of a profile ends the profile's hold on
     /// what is applied. Nothing is applied on top of values whose fate is
     /// not known.
+    ///
+    /// A value above its control's factory maximum, within the ceiling in
+    /// force, is applied only when the request's level is `override`;
+    /// otherwise the apply is refused ([`TuningError::NeedsOverride`]) once
+    /// every value has been found in range, and nothing is written.
     ///
     /// `target` is asked for only once the journal has a home, so that an
     /// engine with no usable data folder refuses before any backend is
@@ -333,7 +402,12 @@ impl Tuning {
         // 1. Validate against what the hardware reports now.
         let read = target.backend.read_controls(target.id);
         let seen = self.seen(home, target, &read);
-        let unverified = validate(&seen, &read, values, true)?;
+        let Checked { unverified, above } = validate(&seen, &read, values, true)?;
+        if request.level < ApplyLevel::Override {
+            if let Some(first) = above.first() {
+                return Err(needs_override(first));
+            }
+        }
 
         // 2. The present values, read just now.
         let present = present_values(&read, values)?;

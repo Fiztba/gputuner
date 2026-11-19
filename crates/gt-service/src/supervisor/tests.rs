@@ -306,7 +306,7 @@ fn the_supervisor_ends_promptly_when_the_service_stops() {
 /// without putting back what it had applied: 80 C over the 87 C of `limit`.
 pub(super) fn left_applied(dir: &std::path::Path, gpu: &str, limit: &FakeLimit) {
     let engine = tuning_engine(dir, gpu, limit);
-    engine.apply(&GpuId::new(gpu), &limit_mc(80_000)).unwrap();
+    engine.apply(&GpuId::new(gpu), &limit_mc(80_000), gt_engine::ApplyLevel::Tune).unwrap();
     stop_engine(&engine);
     drop(engine);
     assert_eq!(limit.current(), Some(80_000));

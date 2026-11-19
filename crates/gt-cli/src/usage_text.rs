@@ -34,6 +34,7 @@ Commands:
                      Several go in one command, in any order, and are checked and applied
                      together (needs the service; with several GPUs, --gpu <id>):
                      tune set power-limit 150 core-current 180 input-current 12
+                     Above factory maximum: a raised ceiling (gputuner override), elevated terminal
   tune revert        put back what was there before this app's first change (needs the
                      service; with several GPUs, --gpu <id>)
   profile            the stored profiles: what each sets, its state, whether it applies when

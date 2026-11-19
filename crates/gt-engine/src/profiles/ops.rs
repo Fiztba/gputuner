@@ -1,6 +1,7 @@
 //! Storing, deleting and keeping a profile. None of them writes to
 //! hardware; storing reads the ranges the GPU reports, to check the values.
 
+use std::cell::Cell;
 use std::hash::{BuildHasher, RandomState};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,7 +14,7 @@ use gt_core::{
 use super::rules::{self, DraftGpu};
 use super::ProfileError;
 use crate::tuning::store::Phase;
-use crate::tuning::{unix_now, Home, Target, Tuning, TuningError};
+use crate::tuning::{unix_now, AboveMax, Home, Target, Tuning, TuningError};
 
 /// A new profile id: `p-` and 16 hexadecimal digits that do not repeat.
 /// They need not be secret; the randomness is the operating system's,
@@ -21,6 +22,18 @@ use crate::tuning::{unix_now, Home, Target, Tuning, TuningError};
 fn new_profile_id() -> String {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     profile_id_from(RandomState::new().hash_one((nanos, std::process::id())))
+}
+
+/// Why a profile that holds a value above its control's factory maximum
+/// cannot be marked "apply at start" in this build.
+pub(crate) fn not_at_start(above: &AboveMax) -> String {
+    format!(
+        "this profile cannot be applied when the service starts: it holds {}, and a limit above \
+         the factory maximum is not applied at start until it comes with the safeguard that \
+         switches it off when it may be causing trouble. Apply it by hand, as an elevated \
+         administrator",
+        above.words()
+    )
 }
 
 /// The sentence for a `keep` that has nothing to keep.
@@ -42,15 +55,25 @@ impl Tuning {
     /// that is applied change, what is applied is no longer that profile:
     /// the tuning state of the GPU names no profile from then on, and its
     /// source is `manual`.
+    ///
+    /// A value above its control's factory maximum is stored when it lies
+    /// within the ceiling in force, as an apply would take it; storing needs
+    /// no more than `tune`, applying needs `override`. Such a profile is not
+    /// applied at start in this build, so marking it "apply at start" is
+    /// refused ([`ProfileError::Invalid`]) while a GPU of its model is
+    /// present to tell; the start-up apply passes over it either way.
     pub(crate) fn put_profile<'a>(
         &self,
         home: &Home<'_>,
         draft: &ProfileDraft,
         gpu: Option<&DraftGpu>,
-        target_of: impl FnOnce(&PciIds) -> Option<Target<'a>>,
+        target_of: impl Fn(&PciIds) -> Option<Target<'a>>,
     ) -> Result<Profile, ProfileError> {
         let _op = self.begin();
         let put = self.profiles.change(home, |list| {
+            // The values above the factory maximum, when the values were
+            // checked against the ranges now.
+            let checked: Cell<Option<Vec<AboveMax>>> = Cell::new(None);
             let check = |model: &PciIds, values: &TuningValues| {
                 let Some(target) = target_of(model) else {
                     return Err(ProfileError::NotAvailable(
@@ -59,12 +82,29 @@ impl Tuning {
                             .to_owned(),
                     ));
                 };
-                self.check_values(home, &target, values).map_err(|refusal| match refusal {
-                    TuningError::OutOfRange(text) => ProfileError::OutOfRange(text),
-                    other => ProfileError::NotAvailable(other.to_string()),
-                })
+                let above = self.check_values(home, &target, values).map_err(|refusal| {
+                    match refusal {
+                        TuningError::OutOfRange(text) => ProfileError::OutOfRange(text),
+                        other => ProfileError::NotAvailable(other.to_string()),
+                    }
+                })?;
+                checked.set(Some(above));
+                Ok(())
             };
             let put = rules::put(list, draft, gpu, check, new_profile_id, unix_now())?;
+            if put.profile.apply_at_start {
+                let profile = &put.profile;
+                let above = checked.take().unwrap_or_else(|| {
+                    target_of(&profile.gpu_model).map_or_else(Vec::new, |target| {
+                        self.above_max_now(home, &target, &profile.values)
+                    })
+                });
+                // Only what is known to lie above: a maximum that cannot be
+                // read now is the start-up apply's to judge.
+                if let Some(first) = above.iter().find(|above| above.max.is_some()) {
+                    return Err(ProfileError::Invalid(not_at_start(first)));
+                }
+            }
             let changed = put.changed;
             Ok((put, changed))
         })?;

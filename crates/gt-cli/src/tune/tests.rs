@@ -163,6 +163,8 @@ a test that is read back and can be put back)
       now: 115.0 W
       applied by GPUTuner: nothing
       range: 35.0 W to 140.0 W
+      ceiling: 150.0 W (a raised power ceiling is in force: it may be set up to 150.0 W from an \
+elevated administrator terminal; up to 140.0 W an ordinary terminal is enough)
       step: 1.0 W
     core rail current limit:
       state: available
@@ -247,6 +249,8 @@ fn what_is_applied_is_shown_with_what_was_there_before_since_when_and_who_asked(
          power limit:\n      state: unverified (not yet confirmed on this GPU model and driver: \
          the first change is a test that is read back and can be put back)\n      \
          now: 115.0 W\n      applied by GPUTuner: nothing\n      range: 35.0 W to 140.0 W\n      \
+         ceiling: 150.0 W (a raised power ceiling is in force: it may be set up to 150.0 W from \
+         an elevated administrator terminal; up to 140.0 W an ordinary terminal is enough)\n      \
          step: 1.0 W\n    \
          core rail current limit:\n      state: available\n      now: 120.0 A\n      \
          applied by GPUTuner: nothing\n      range: 0.001 A to 120.0 A\n      \

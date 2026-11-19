@@ -111,7 +111,7 @@ fn an_entry_for_a_gpu_on_a_backend_without_the_control_is_kept_until_a_better_en
     let detail = kept_as_unknown(&degraded, &dir);
     assert!(detail.contains("could not be read (the driver returned no value)"), "{detail}");
     // Nothing is applied on top of what is not known.
-    let refused = degraded.apply(&id(), &limit_mc(79_000)).unwrap_err();
+    let refused = degraded.apply(&id(), &limit_mc(79_000), crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(refused, TuningError::NotAvailable(_)), "{refused:?}");
 
     // The vendor backend comes up: the entry is closed as lost.
@@ -122,7 +122,7 @@ fn an_entry_for_a_gpu_on_a_backend_without_the_control_is_kept_until_a_better_en
     assert_eq!((state.status, state.last_incident.unwrap().kind), (TuningStatus::None, IncidentKind::Lost));
     assert!(limit.writes().is_empty(), "nothing was written at any point");
     // What is known again can be tuned again.
-    better.apply(&id(), &limit_mc(80_000)).unwrap();
+    better.apply(&id(), &limit_mc(80_000), crate::ApplyLevel::Tune).unwrap();
     better.revert(&id()).unwrap();
     drop((degraded, better));
     fs::remove_dir_all(&dir).unwrap();
@@ -156,7 +156,7 @@ fn nothing_is_applied_kept_or_watched_while_the_state_is_unknown() {
     assert_eq!((rig.limit.reads(), rig.limit.writes()), (reads, writes), "no backend call");
     // A profile is refused the same way, and stays untested.
     let quiet = rig.save("Quiet", 79_000);
-    let refused = rig.engine.apply_profile(&id(), &quiet.id).unwrap_err();
+    let refused = rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(refused, TuningError::NotAvailable(_)), "{refused:?}");
     assert_eq!(rig.profile(&quiet.id).state, ProfileState::Untested);
     let refused = rig.engine.keep(&id()).unwrap_err().to_string();

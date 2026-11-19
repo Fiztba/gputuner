@@ -305,7 +305,7 @@ fn a_profile_belongs_to_one_gpu_model() {
     assert_eq!(rig.engine.put_profile(&cooler).unwrap().values, limit_mc(62_000));
 
     // It is never applied to a GPU of another model.
-    let error = rig.engine.apply_profile(&id(), &hot.id).unwrap_err();
+    let error = rig.engine.apply_profile(&id(), &hot.id, crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(error, TuningError::GpuMismatch(_)), "{error:?}");
     assert_eq!(
         error.to_string(),
@@ -314,7 +314,7 @@ fn a_profile_belongs_to_one_gpu_model() {
     assert!(rig.limit.writes().is_empty() && other_limit.writes().is_empty());
     assert!(!rig.dir.join(JOURNAL_FILE).exists(), "refused before the journal was written");
     // On its own model it applies.
-    let applied = rig.engine.apply_profile(&g1, &hot.id).unwrap();
+    let applied = rig.engine.apply_profile(&g1, &hot.id, crate::ApplyLevel::Tune).unwrap();
     assert_eq!(applied.state.profile.as_deref(), Some(hot.id.as_str()));
     assert_eq!(other_limit.current(), Some(62_000));
     assert_eq!(rig.limit.current(), Some(87_000));
@@ -340,7 +340,7 @@ fn without_a_data_folder_profiles_cannot_be_stored_and_no_backend_is_asked() {
     let error = engine.delete_profile("p-0000000000000000").unwrap_err();
     assert!(matches!(error, ProfileError::NotAvailable(_)), "{error:?}");
     // There is no profile to apply or to keep, and nothing was asked of the GPU.
-    let error = engine.apply_profile(&id(), "p-0000000000000000").unwrap_err();
+    let error = engine.apply_profile(&id(), "p-0000000000000000", crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(error, TuningError::NoSuchProfile(_)), "{error:?}");
     assert_eq!(error.to_string(), "there is no profile with the id p-0000000000000000");
     assert!(matches!(engine.keep(&id()), Err(TuningError::NotAvailable(_))));
@@ -375,7 +375,7 @@ fn an_engine_that_only_reads_lists_the_profiles_and_changes_nothing() {
         assert!(matches!(&error, ProfileError::NotAvailable(text) if text.contains("only reads")), "{error:?}");
     }
     // It applies nothing, at a client's word or at start.
-    let refused = engine.apply_profile(&id(), &quiet.id).unwrap_err();
+    let refused = engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(&refused, TuningError::NotAvailable(text) if text.contains("only reads")));
     assert!(engine.start_up_apply()[0].contains("only reads"));
     assert!(limit.writes().is_empty());
@@ -403,7 +403,7 @@ fn a_profiles_file_that_cannot_be_read_lists_nothing_and_is_never_rewritten() {
     let error = rig.engine.put_profile(&draft("Quiet", 80_000)).unwrap_err();
     assert!(matches!(&error, ProfileError::NotAvailable(text) if text.contains(PROFILES_FILE)), "{error:?}");
     assert!(!error.to_string().to_lowercase().contains("repair"), "{error}");
-    let error = rig.engine.apply_profile(&id(), "p-0000000000000000").unwrap_err();
+    let error = rig.engine.apply_profile(&id(), "p-0000000000000000", crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(&error, TuningError::NotAvailable(text) if text.contains("cannot be read")), "{error:?}");
     let [line] = &rig.engine.start_up_apply()[..] else { panic!("one line") };
     assert!(line.contains("the stored profiles cannot be read"), "{line}");

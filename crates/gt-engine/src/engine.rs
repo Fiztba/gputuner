@@ -442,6 +442,8 @@ mod tests_profiles_apply;
 #[cfg(test)]
 mod tests_profiles_recovery;
 #[cfg(test)]
+mod tests_raised;
+#[cfg(test)]
 mod tests_retake;
 #[cfg(test)]
 mod tests_retake_rules;

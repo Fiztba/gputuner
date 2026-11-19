@@ -41,7 +41,7 @@ pub use profiles::{ProfileError, ProfilesUnreadable, Settle};
 pub use sampler::{
     PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig, SystemSource,
 };
-pub use tuning::{TuningError, TuningStoreError};
+pub use tuning::{ApplyLevel, TuningError, TuningStoreError};
 
 /// Fake backends for tests: this crate's own, and (with the `testing`
 /// feature) those of the crates that run this engine. They touch no

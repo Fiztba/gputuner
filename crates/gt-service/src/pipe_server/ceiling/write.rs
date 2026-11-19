@@ -56,8 +56,9 @@ pub const OVERRIDE_TEXT_CHARS: usize = 2_000;
 ///   proof) is `not_available`, with the sentence that says why.
 /// - Everything else that keeps the engine from writing (an override that
 ///   is already written, a state that is not known, no data folder, a
-///   journal that cannot be saved, no snapshot, a key that cannot be read)
-///   is `not_available`.
+///   journal that cannot be saved, no snapshot, a key that cannot be read,
+///   a limit above the factory maximum that could not be put back before a
+///   removal) is `not_available`.
 pub fn override_failure(error: &OverrideError) -> Failure {
     let code = match error {
         OverrideError::UnknownGpu(gpu) => {
@@ -82,7 +83,8 @@ pub fn override_failure(error: &OverrideError) -> Failure {
         | OverrideError::NotSaved(_)
         | OverrideError::NoSnapshot(_)
         | OverrideError::KeyUnreadable(_)
-        | OverrideError::NotKept(_) => ErrorCode::NotAvailable,
+        | OverrideError::NotKept(_)
+        | OverrideError::NotPutBack(_) => ErrorCode::NotAvailable,
     };
     (code, error.to_string())
 }
@@ -231,13 +233,17 @@ impl Session {
         // What was written, read under the same gate, so that no other
         // change comes between: the values deleted are those of it that
         // are no longer in the key.
-        let (before, removed) = self
+        let (before, (removed, put_back)) = self
             .ctx
             .slot
             .change_hardware(|| {
-                (engine.override_state(&p.gpu).ok(), engine.remove_override(&p.gpu, &who))
+                (engine.override_state(&p.gpu).ok(), engine.remove_override_logged(&p.gpu, &who))
             })
             .map_err(|why| not_made(&asked, why))?;
+        // What was put back first, if anything, whatever came of the rest.
+        for line in &put_back {
+            log::line(&format!("override: {asked}: {line}"));
+        }
         let (state, left) = removed.map_err(|error| refused(&asked, "not removed", &error))?;
         let still = |value: &PlannedValue| {
             let same = |held: &KeyValue| held.name == value.name && held.data_hex == value.data_hex;

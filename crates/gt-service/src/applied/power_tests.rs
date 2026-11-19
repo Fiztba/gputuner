@@ -73,7 +73,7 @@ fn a_stop_puts_current_limits_back_in_the_fixed_order() {
         input_current_limit_ma: Some(12_000),
         ..power_mw(100_000, 200_000)
     };
-    engine.apply(&id, &values).unwrap();
+    engine.apply(&id, &values, gt_engine::ApplyLevel::Tune).unwrap();
     controls.forget_writes();
 
     settle_at_stop(&slot, Stopping::Requested);
@@ -108,7 +108,7 @@ fn a_stop_puts_both_back_in_the_fixed_order_and_a_shutdown_writes_nothing() {
         let slot = EngineSlot::new();
         let (engine, _) = slot.install(controls_engine(&dir, &gpu, &controls));
         let id = GpuId::new(gpu.as_str());
-        engine.apply(&id, &power_mw(100_000, 200_000)).unwrap();
+        engine.apply(&id, &power_mw(100_000, 200_000), gt_engine::ApplyLevel::Tune).unwrap();
         controls.forget_writes();
 
         let stopping = if shutdown { Stopping::Shutdown } else { Stopping::Requested };
@@ -157,7 +157,7 @@ fn a_look_logs_a_power_limit_the_platform_changed_once_and_writes_nothing() {
     let (gpu, controls) = (unique_gpu("power-look"), FakeControls::laptop());
     let engine = controls_engine(&dir, &gpu, &controls);
     let id = GpuId::new(gpu.as_str());
-    engine.apply(&id, &power_mw(150_000, 250_000)).unwrap();
+    engine.apply(&id, &power_mw(150_000, 250_000), gt_engine::ApplyLevel::Tune).unwrap();
     controls.forget_writes();
     assert_eq!(look(&engine), 0);
     assert!(lines(&gpu, "is gone").is_empty());
@@ -183,4 +183,39 @@ fn a_look_logs_a_power_limit_the_platform_changed_once_and_writes_nothing() {
     assert_eq!(state.last_incident.map(|incident| incident.kind), Some(IncidentKind::Dropped));
     drop(engine);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_stop_puts_a_limit_above_the_factory_maximum_back_at_the_factory_maximum() {
+    let dir = temp_dir("applied-raised-stop");
+    let gpu = unique_gpu("raised-stop");
+    // A power ceiling of 200 W in force over a factory maximum of 175 W; the
+    // driver reports the raised maximum, and the power limit is at 175 W.
+    let controls = FakeControls::laptop();
+    controls.power_limit().set_range(Some(5_000), Some(150_000), Some(200_000));
+    let slot = EngineSlot::new();
+    let raised = crate::testing::raised_engine(&dir, &gpu, &controls, (175_000, 200_000));
+    let (engine, _) = slot.install(raised);
+    let id = GpuId::new(gpu.as_str());
+    let raised = TuningValues { power_limit_mw: Some(190_000), ..TuningValues::default() };
+    engine.apply(&id, &raised, gt_engine::ApplyLevel::Override).unwrap();
+    assert_eq!(controls.power_limit().current(), Some(190_000));
+    controls.forget_writes();
+
+    settle_at_stop(&slot, Stopping::Requested);
+
+    assert_eq!(controls.writes(), [(LIMIT, 175_000)], "the factory maximum, read back");
+    assert!(!engine.tuning_state(&id).is_applied());
+    assert!(load_journal(&dir, &test_trust()).unwrap().entries.is_empty());
+    let put_back = lines(&gpu, "was put back");
+    assert_eq!(put_back.len(), 1, "{put_back:?}");
+    assert!(
+        put_back[0].ends_with(&format!(
+            "stopping: what was applied to GPU {gpu} (power_limit 190.0 W) was put back: \
+             power_limit 175.0 W"
+        )),
+        "{put_back:?}"
+    );
+    drop(engine);
+    tidy(&slot, &dir);
 }

@@ -61,7 +61,7 @@ fn a_tune_client_reads_the_current_limits_in_milliamperes() {
         json!({
             "id": "core_rail_current_limit", "state": "unverified", "unit": "milliamperes",
             "min": 1, "max": 189_000, "step": 100, "current": 189_000, "applied": null,
-            "reduce_only": false, "note": unverified
+            "reduce_only": false, "note": unverified, "ceiling": null
         })
     );
     assert_eq!(
@@ -69,7 +69,7 @@ fn a_tune_client_reads_the_current_limits_in_milliamperes() {
         json!({
             "id": "input_current_limit", "state": "unverified", "unit": "milliamperes",
             "min": 1_000, "max": 12_434, "step": 100, "current": 12_434, "applied": null,
-            "reduce_only": false, "note": unverified
+            "reduce_only": false, "note": unverified, "ceiling": null
         })
     );
     assert_eq!(
@@ -78,7 +78,7 @@ fn a_tune_client_reads_the_current_limits_in_milliamperes() {
             "id": "memory_rail_current_limit", "state": "unavailable",
             "reason": NO_MEMORY_RAIL_POLICY, "unit": "milliamperes",
             "min": null, "max": null, "step": null, "current": null, "applied": null,
-            "reduce_only": false, "note": null
+            "reduce_only": false, "note": null, "ceiling": null
         })
     );
     assert!(rig.controls.writes().is_empty());

@@ -446,7 +446,9 @@ fn run_client(
 fn failure_code(error: &CliError) -> u8 {
     match error {
         CliError::Usage(_) | CliError::WhichGpu(_) => 2,
-        CliError::OverrideNeedsElevation { .. } | CliError::OfflineNeedsElevation => 3,
+        CliError::OverrideNeedsElevation { .. }
+        | CliError::OfflineNeedsElevation
+        | CliError::LimitNeedsElevation { .. } => 3,
         _ => 1,
     }
 }

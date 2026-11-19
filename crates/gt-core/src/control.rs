@@ -332,6 +332,11 @@ pub struct ControlInfo {
     /// A plain sentence about the state: what an unverified control's first
     /// change means, or why a read-only control cannot be changed.
     pub note: Option<String>,
+    /// The highest value that may be applied with the `override` level,
+    /// while a raised ceiling of this app's is in force for the control:
+    /// above `max`, which stays the factory maximum. `None` otherwise.
+    #[serde(default)]
+    pub ceiling: Option<i64>,
 }
 
 /// The upper bound of a reduce-only control: the machine's own factory

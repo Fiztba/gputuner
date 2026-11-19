@@ -93,7 +93,7 @@ fn a_profile_with_a_current_limit_is_stored_applied_kept_and_applied_at_start() 
     assert_eq!((rails.state, rails.can_apply_at_start), (ProfileState::Untested, true));
     assert!(rig.written().is_empty(), "storing writes nothing to hardware");
 
-    let applied = rig.engine.apply_profile(&id(), &rails.id).unwrap();
+    let applied = rig.engine.apply_profile(&id(), &rails.id, crate::ApplyLevel::Tune).unwrap();
     assert_eq!(rig.written(), [(CORE, 188_000), (INPUT, 12_000)]);
     assert_eq!(applied.first_confirmed, [CORE, INPUT]);
     assert_eq!(applied.state.profile.as_deref(), Some(rails.id.as_str()));

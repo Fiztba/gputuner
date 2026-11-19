@@ -227,6 +227,51 @@ pub(crate) fn explain_change(error: CliError) -> CliError {
     }
 }
 
+/// What the user is told when `apply` of `values` to `gpu` fails, from
+/// `command` (`tune set`, `profile apply`).
+///
+/// `access_denied` comes for two reasons: the account lacks `tune`, or a
+/// value is above its control's factory maximum and the client lacks the
+/// `override` level, which only an elevated administrator holds. The second
+/// is told apart by reading the controls again, which only reads: when a
+/// value named is above its control's `max`, the refusal is
+/// [`CliError::LimitNeedsElevation`], with the service's sentence (exit code
+/// 3). Otherwise, and when the controls cannot be read, it is what
+/// [`explain_change`] makes of it. `values` is `None` when what is applied is
+/// not known to this program (a profile whose values it cannot read).
+pub(crate) fn explain_apply(
+    source: &mut dyn Source,
+    gpu: &str,
+    values: Option<&TuningValues>,
+    command: &'static str,
+    error: CliError,
+) -> CliError {
+    let said = match &error {
+        CliError::Service { message, .. } if error.is_access_denied() => message.clone(),
+        _ => return explain_change(error),
+    };
+    let Some(values) = values else { return explain_change(error) };
+    let Ok(reply) = source.call(Method::GetControls, json!({ "gpu": gpu })) else {
+        return explain_change(error);
+    };
+    if above_factory_maximum(&reply, values) {
+        return CliError::LimitNeedsElevation { command, said };
+    }
+    explain_change(error)
+}
+
+/// Whether `values` name a value above the `max` of its control in a
+/// `get_controls` reply: the factory maximum, which `tune` may reach and
+/// only `override` may pass.
+fn above_factory_maximum(controls: &Value, values: &TuningValues) -> bool {
+    let above = |control: &Value| {
+        let id = control["id"].as_str()?;
+        let id = gt_core::ControlId::ALL.into_iter().find(|known| known.as_str() == id)?;
+        Some(values.value(id)? > control["max"].as_i64()?)
+    };
+    list(&controls["controls"]).iter().any(|control| above(control) == Some(true))
+}
+
 /// Runs a `tune` command against `source` and returns the text to print.
 pub fn run(source: &mut dyn Source, tune: &Tune, json: bool) -> Result<String, CliError> {
     // A clock set before 1970 reads as 0, and ages are then left out.
@@ -327,7 +372,10 @@ fn set(
     json: bool,
 ) -> Result<String, CliError> {
     let params = json!({ "gpu": gpu.id, "values": values });
-    let reply = source.call(Method::Apply, params).map_err(explain_change)?;
+    let reply = match source.call(Method::Apply, params) {
+        Ok(reply) => reply,
+        Err(e) => return Err(explain_apply(source, &gpu.id, Some(&values), "tune set", e)),
+    };
     let state = &reply["state"];
     if !state["applied"].is_object() {
         return Err(CliError::Data(
@@ -374,6 +422,8 @@ fn revert(source: &mut dyn Source, gpu: &Gpu, json: bool) -> Result<String, CliE
     Ok(text::revert(source.name(), &gpu.label(), &reply))
 }
 
+#[cfg(test)]
+mod ceiling_tests;
 #[cfg(test)]
 mod current_tests;
 #[cfg(test)]

@@ -113,7 +113,7 @@ fn each_gpu_is_decided_on_its_own() {
             apply_at_start: true,
         };
         let profile = first.put_profile(&draft).unwrap();
-        first.apply_profile(&gpu, &profile.id).unwrap();
+        first.apply_profile(&gpu, &profile.id, crate::ApplyLevel::Tune).unwrap();
         first.keep(&gpu).unwrap();
         first.revert(&gpu).unwrap();
         ids.push(profile.id);

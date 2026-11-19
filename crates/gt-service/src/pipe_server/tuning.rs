@@ -6,7 +6,10 @@
 //! through [`Session::tuning_write`] like the two here.
 //!
 //! The service adds no rule of its own to the engine's. It decides who may
-//! ask (`tune`, see [`crate::access`]), hands the request to the engine,
+//! ask (`tune`, see [`crate::access`]), hands the request to the engine
+//! with the level the client holds (a value above a control's factory
+//! maximum needs `override`, and the engine refuses it otherwise; the line
+//! of an apply above the factory maximum says so),
 //! turns the engine's answer into the wire's ([`failure_for`]), and writes
 //! one log line for every apply and revert: the client's account, the GPU,
 //! the values or the profile (its name and id), and what came of it. A
@@ -19,8 +22,8 @@
 
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
-use gt_core::{ControlId, TuningState, TuningValues};
-use gt_engine::{Engine, TuningError};
+use gt_core::{ControlId, GpuId, TuningState, TuningValues};
+use gt_engine::{ApplyLevel, Engine, TuningError};
 use gt_ipc::methods as m;
 use gt_ipc::{ErrorCode, Method};
 use gt_platform::token::TokenFacts;
@@ -78,6 +81,9 @@ pub(super) fn code_name(code: ErrorCode) -> String {
 ///
 /// - The first four kinds have a code of their own, with the engine's
 ///   sentence.
+/// - A value above the factory maximum asked for by a client without the
+///   `override` level is `access_denied`, with the engine's sentence: the
+///   client lacks the level, as for every other `access_denied`.
 /// - A profile id that names no stored profile is `not_found`.
 /// - A GPU the engine does not know, and values that name no control, are
 ///   mistakes in the request: `invalid_params`.
@@ -98,6 +104,10 @@ pub fn failure_for(error: &TuningError, service: Option<&TokenFacts>) -> Failure
         TuningError::GpuMismatch(_) => ErrorCode::GpuMismatch,
         TuningError::NoSuchProfile(_) => ErrorCode::NotFound,
         TuningError::UnknownGpu(_) | TuningError::NothingToApply => ErrorCode::InvalidParams,
+        // The client lacks the level for a value above the factory maximum:
+        // the wire's answer for a client without access, with the engine's
+        // sentence, which says who has it.
+        TuningError::NeedsOverride(_) => ErrorCode::AccessDenied,
         TuningError::Backend(cause) => match ErrorCode::from(cause) {
             ErrorCode::AccessDenied => ErrorCode::Internal,
             code => code,
@@ -194,6 +204,27 @@ fn before_text(state: &TuningState) -> String {
     state.before.as_ref().map_or_else(|| "not recorded".to_owned(), values_text)
 }
 
+/// The part of the log line of an apply that says which of `values` lie
+/// above their control's factory maximum, as the controls of `gpu` read
+/// now give it; empty when none does, or the controls cannot be read. Reads
+/// the controls, and writes nothing.
+fn above_text(engine: &Engine, gpu: &GpuId, values: &TuningValues) -> String {
+    let Ok(controls) = engine.controls(gpu) else { return String::new() };
+    let above = |id: ControlId| {
+        let value = values.value(id)?;
+        let max = controls.iter().find(|control| control.id == id)?.max?;
+        (value > max).then(|| {
+            let show = |v: i64| id.unit().format(v);
+            format!("{} of {}, above its factory maximum of {}", id.label(), show(value), show(max))
+        })
+    };
+    let parts: Vec<String> = values.controls().into_iter().filter_map(above).collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("; above the factory maximum, with the override level: {}", parts.join(", "))
+}
+
 /// The end of the log line of an apply whose write was the first on this
 /// GPU model and driver to read back correctly.
 fn first_confirmed_text(controls: &[ControlId]) -> String {
@@ -283,21 +314,35 @@ impl Session {
             m::ApplyWhat::Profile(id) => stored_text(engine, id),
         };
         let asked = format!("{call} to GPU {gpu} ({what})");
+        // Decided from the client's token, never from the request.
+        let level = access::apply_level(self.level());
         let applied = self
             .ctx
             .slot
             .change_hardware(|| match &p.what {
-                m::ApplyWhat::Values(values) => engine.apply(&p.gpu, values),
-                m::ApplyWhat::Profile(id) => engine.apply_profile(&p.gpu, id),
+                m::ApplyWhat::Values(values) => engine.apply(&p.gpu, values, level),
+                m::ApplyWhat::Profile(id) => engine.apply_profile(&p.gpu, id, level),
             })
             .map_err(|why| not_made(&asked, why))?
             .map_err(|error| failed(&asked, "not applied", &error))?;
         let (before, first) =
             (before_text(&applied.state), first_confirmed_text(&applied.first_confirmed));
+        // Only a client with `override` can have applied a value above the
+        // factory maximum; for it, the line says so.
+        let named = match &p.what {
+            m::ApplyWhat::Values(values) => Some(*values),
+            m::ApplyWhat::Profile(id) => {
+                engine.profiles().into_iter().find(|profile| &profile.id == id).map(|p| p.values)
+            }
+        };
+        let above = match (level, named) {
+            (ApplyLevel::Override, Some(values)) => above_text(engine, &p.gpu, &values),
+            _ => String::new(),
+        };
         let line = match &p.what {
-            m::ApplyWhat::Values(_) => format!("{asked}: applied; before: {before}{first}"),
+            m::ApplyWhat::Values(_) => format!("{asked}: applied; before: {before}{first}{above}"),
             m::ApplyWhat::Profile(id) => format!(
-                "{asked}: applied {}; before: {before}{first}{}",
+                "{asked}: applied {}; before: {before}{first}{above}{}",
                 applied.state.applied.as_ref().map_or_else(|| "no values".to_owned(), values_text),
                 state_after_text(engine, id)
             ),

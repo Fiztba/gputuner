@@ -62,7 +62,7 @@ pub(super) fn rig(name: &str) -> Rig {
 
 impl Rig {
     pub(super) fn apply(&self, mc: i32) -> Result<gt_core::Applied, TuningError> {
-        self.engine.apply(&id(), &limit_mc(mc))
+        self.engine.apply(&id(), &limit_mc(mc), crate::ApplyLevel::Tune)
     }
 
     pub(super) fn state(&self) -> TuningState {
@@ -171,8 +171,8 @@ fn a_refused_value_writes_nothing_and_leaves_no_journal() {
     rig.limit.set_writable(true);
     // Requests that are not requests.
     let nobody = GpuId::new("nope");
-    assert!(matches!(rig.engine.apply(&nobody, &limit_mc(80_000)), Err(TuningError::UnknownGpu(_))));
-    let nothing = rig.engine.apply(&id(), &TuningValues::default()).unwrap_err();
+    assert!(matches!(rig.engine.apply(&nobody, &limit_mc(80_000), crate::ApplyLevel::Tune), Err(TuningError::UnknownGpu(_))));
+    let nothing = rig.engine.apply(&id(), &TuningValues::default(), crate::ApplyLevel::Tune).unwrap_err();
     assert!(matches!(nothing, TuningError::NothingToApply), "{nothing:?}");
 
     // Nothing was written to the hardware, no journal was started, nothing

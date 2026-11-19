@@ -23,7 +23,7 @@ use super::write::error_about;
 
 mod limits;
 
-pub(crate) use limits::wants_map;
+pub(crate) use limits::{raisable, raised_value, wants_map, Raised};
 
 /// The note of a control that has a write path and has never been written
 /// and read back on this GPU model and driver branch.
@@ -60,6 +60,12 @@ pub(crate) struct Known<'a> {
     /// Why the newest confirmed write could not be recorded, if it could
     /// not.
     pub unrecorded: Option<&'a str>,
+    /// The maximum a ceiling of this app's in force wrote for the policy of
+    /// this control, when there is one: an override journal of ceilings
+    /// (not the proof) that is `on_trial` or `kept` names a value for it.
+    /// Only a limit with a factory maximum that an override raises makes
+    /// anything of it (see `limits`).
+    pub raised: Option<i64>,
 }
 
 /// The range a control's own rule gives it, for the check of a value that
@@ -77,6 +83,10 @@ pub(crate) struct Own {
     /// itself reports for the control, and the ends of a range that is not
     /// on the grid.
     pub reported: Vec<i64>,
+    /// The highest value that may be applied above `max` with the
+    /// `override` level, while a raised ceiling is in force for the
+    /// control; `None` otherwise. Always above `max` when it is there.
+    pub ceiling: Option<i64>,
 }
 
 /// One control as the engine sees it in one read.
@@ -120,6 +130,7 @@ fn unavailable(id: ControlId, reason: String) -> ControlInfo {
         applied: None,
         reduce_only: id.reduce_only(),
         note: None,
+        ceiling: None,
     }
 }
 
@@ -230,6 +241,7 @@ pub(crate) fn temp_limit_info(
         applied: known.applied,
         reduce_only: id.reduce_only(),
         note,
+        ceiling: None,
     }
 }
 

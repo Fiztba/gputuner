@@ -79,6 +79,13 @@ pub enum CliError {
          (the service said: {0})"
     )]
     TuneNotPermitted(String),
+    /// The service answered `access_denied` to an `apply` from `tune set` or
+    /// `profile apply` (`command` says which) that names a value above its
+    /// control's factory maximum: such a value needs the `override` level,
+    /// which only an elevated administrator holds. `said` is the service's
+    /// sentence, printed as it is. Exit code 3.
+    #[error("{}", limit_needs_elevation(command, said))]
+    LimitNeedsElevation { command: &'static str, said: String },
     /// The service answered `unknown_method` to a method this program knows.
     #[error(
         "the GPUTuner service that answered is an older version than this program: it does not \
@@ -273,6 +280,14 @@ pub enum CliError {
     OfflineIncomplete,
 }
 
+impl CliError {
+    /// Whether this is the service's `access_denied`: the client lacks the
+    /// access level the request needs.
+    pub(crate) fn is_access_denied(&self) -> bool {
+        matches!(self, Self::Service { code, .. } if code == "access_denied")
+    }
+}
+
 /// The command that takes a firmware image, as typed after `gputuner`.
 const IMAGE: &str = "override image";
 
@@ -331,6 +346,16 @@ fn needs_elevation(command: &str, said: Option<&str>) -> String {
          administrator whose terminal runs elevated. Run it from an administrator terminal{direct}\
          {said}",
         override_work(command)
+    )
+}
+
+/// The message of [`CliError::LimitNeedsElevation`]: the service's sentence,
+/// then that nothing was changed and where the same command would be taken.
+fn limit_needs_elevation(command: &str, said: &str) -> String {
+    let said = said.trim_end().trim_end_matches('.');
+    format!(
+        "{said}. Nothing was changed: run 'gputuner {command}' again from an elevated \
+         administrator terminal"
     )
 }
 

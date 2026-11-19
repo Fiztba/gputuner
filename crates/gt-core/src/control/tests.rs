@@ -267,6 +267,7 @@ fn control_info_is_flat_on_the_wire_and_keeps_its_nulls() {
         applied: None,
         reduce_only: true,
         note: Some("the first change is a test".into()),
+        ceiling: None,
     };
     let json = serde_json::to_value(&info).unwrap();
     assert_eq!(
@@ -274,7 +275,7 @@ fn control_info_is_flat_on_the_wire_and_keeps_its_nulls() {
         serde_json::json!({
             "id": "gpu_temp_limit", "state": "unverified", "unit": "millidegrees_c",
             "min": 75000, "max": 87000, "step": 1000, "current": 87000, "applied": null,
-            "reduce_only": true, "note": "the first change is a test"
+            "reduce_only": true, "note": "the first change is a test", "ceiling": null
         })
     );
     assert_eq!(serde_json::from_value::<ControlInfo>(json).unwrap(), info);
@@ -290,12 +291,13 @@ fn control_info_is_flat_on_the_wire_and_keeps_its_nulls() {
         applied: None,
         reduce_only: false,
         note: None,
+        ceiling: None,
     };
     let json = serde_json::to_value(&gone).unwrap();
     assert_eq!(json["state"], "unavailable");
     assert_eq!(json["reason"], "not settable here");
     assert!(json["min"].is_null() && json["note"].is_null());
-    assert_eq!(json.as_object().unwrap().len(), 11);
+    assert_eq!(json.as_object().unwrap().len(), 12);
     assert_eq!(serde_json::from_value::<ControlInfo>(json).unwrap(), gone);
 }
 
