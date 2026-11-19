@@ -182,6 +182,20 @@ pub trait GpuBackend: Send + Sync {
         Err(GpuError::not_supported("the power-ceiling override"))
     }
 
+    /// Writes the platform controller's GPU target, in milliwatts. **Writes
+    /// to the platform controller.** Only the engine calls this: for an
+    /// apply of the power limit above the factory maximum, for the put-back
+    /// of one, and for the hold. Nothing is read back here: that is the
+    /// caller's job, from [`GpuBackend::read_power`]. On the one machine it
+    /// has been seen on, the controller takes a target at or above the value
+    /// beside it and ignores a lower one, and writing the target clears the
+    /// board power policy's own limit, so the caller writes that limit
+    /// afterwards. The default is a backend without such a controller.
+    fn write_platform_target(&self, gpu: &GpuId, target_mw: u32) -> Result<(), GpuError> {
+        let _ = (gpu, target_mw);
+        Err(GpuError::not_supported("this machine has no platform power controller"))
+    }
+
     /// Encodes the override values that would put `changes` in force on the
     /// firmware version `map` names. A change is an offset into the firmware
     /// image and the value to put there. There is one value per change, in

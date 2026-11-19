@@ -1838,8 +1838,57 @@ class key walk behave as expected in a real Safe Mode has not been seen.
 
 Part (a) of slice 6 is built (2026-11-19), tested against fakes: a limit above the
 factory maximum can be applied by a client with the `override` level while a ceiling of
-this app's is in force. The first one on the development laptop is recorded below when it
-has been made.
+this app's is in force.
+
+**The first limit above the factory maximum (2026-11-19).** The owner agreed to it, wrote a
+ceiling of 185 W and restarted; the override was `on_trial`, the hold at 175 W, and the
+power limit showed a `ceiling` of 185 W. From an administrator terminal the owner then
+applied a power limit of 180 W.
+
+- *The apply worked.* The `total_board_power` policy took 180 W, read back exactly, and
+  held; the revert put 175 W back. The same request from an ordinary terminal was refused
+  with `access_denied` and exit code 3, and nothing was written.
+- *The GPU's limit did not rise.* The platform controller's GPU target stayed at 175 W,
+  and the driver went on enforcing 175 W, the lower of the two. So on this laptop the
+  controller is a second limiter with a ceiling of its own, 175 W, which does not come
+  from the GPU's firmware image and is not moved by the override: with the maximum at
+  174 W the target read 174 W, with it at 180 W and at 185 W it read 175 W.
+- *What follows.* Above the factory maximum the policy's limit is not enough on a machine
+  with a platform controller: the controller's target has to be raised as well, which is
+  the one value of the controller the old app wrote and this app has left alone. Every
+  earlier observation fits a controller that takes a target at or above the value beside
+  it at 0x34 and ignores a lower one, so a raise should be taken where a lowering was
+  not. A development probe that raises the target to the applied limit, reads, and puts it
+  back was run by the owner, who agreed to it, the same day:
+
+  - *A raise is taken.* The target written from 175 W to 180 W read 180 W at once and for
+    the ten seconds it was left, and went back to 175 W when written back.
+  - *The enforced limit follows the target,* about a second late: 175 W at once and after
+    0.3 s, 180 W from one second on. For those seconds the GPU's limit really was 180 W.
+  - *Writing the target clears the policy's own limit.* 0.3 s after the write the
+    `total_board_power` policy held none (0xFFFFFFFF), where it had held 180 W; the same
+    after the write that put the target back. An envelope write does not do this.
+  - *The service reacted as designed.* Its watch found the applied 180 W gone and dropped
+    the apply, and the hold wrote 175 W at its next look: five seconds after the target
+    was raised the driver enforced 175 W again, although the target still read 180 W.
+
+  So above the factory maximum the controller's target is the limit that counts, and the
+  policy's own limit has to be written after it, because the target's write clears it.
+
+**The rule for a raised power limit on a machine with a platform controller** (to be
+built; it replaces "this app leaves the controller's target alone" for this one case).
+An apply of `power_limit` above the factory maximum, which needs the `override` level and
+a ceiling in force, writes two values in this order: the controller's GPU target, then the
+policy's own limit, each read back. The journal records the target that was there before,
+beside the limit that was there before, before either is written. Every put-back (revert,
+stop, a failed apply, recovery at start, the removal of the override) writes the target
+back first and the policy's limit after it. At or below the factory maximum nothing
+changes: the policy alone is written and the target is left alone. The watch goes on
+watching the policy's limit; what the controller does to its target under load is not
+known, and is not made a reason to drop an apply before it has been seen. The hold gains
+one case: with nothing applied, a target above the factory maximum is written back to it,
+and the policy's limit after it. The target is never written above the envelope, above
+the maximum the policy reports, or above the value applied.
 
 As built, where the text above does not say:
 
