@@ -1951,8 +1951,28 @@ the owner removed the ceiling and restarted: the key empty, the status `none`, t
 the target and the enforced limit at 175 W.
 
 Part (b) of slice 6 is built (2026-11-19), tested against fakes: start-up of a raised
-limit, and the safeguard, as item 6 (b) of "Slices" says. The checks on the development
-laptop are recorded below when they have been made.
+limit, and the safeguard, as item 6 (b) of "Slices" says.
+
+**Start-up and the safeguard on the development laptop (2026-11-19).** The owner agreed to
+it, wrote a ceiling of 185 W and restarted, then from an administrator terminal stored a
+profile with a power limit of 180 W, applied it, kept it and marked it to be applied at
+start.
+
+- *Start-up.* After the next restart of Windows, with nobody applying anything, the
+  service had applied the profile ("requested by the service when it started"): the
+  controller's target, the policy's limit and the enforced limit read 180 W, and six
+  minutes later it was still applied with no incident. That is the owner's first
+  requirement, seen.
+- *The safeguard.* The owner then ended the service's process. Windows started it again,
+  and within seconds: the limit was back at 175 W (target, policy and enforced limit); the
+  incident `set_aside` said that the limit was found in the tuning journal at start, so
+  the run that applied it had not ended with it put back, and that it was still applied
+  and was put back; the profile was `suspect`, with its start mark gone.
+
+Not yet seen on hardware: a driver reset under a raised limit, the boot guard tripping,
+the brake count, and a start of Windows after a set-aside (the profile had no mark left,
+so there was nothing for it to apply). Afterwards the test profile was deleted, and the
+owner removed the ceiling and restarted: the machine was at factory again.
 
 As built, where the text above does not say:
 
