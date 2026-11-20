@@ -2258,10 +2258,30 @@ run against it yet.**
   discovery when it is. The three-second wait does not cover the engine's own start
   (opening the libraries, a first baseline).
 
+*The first live run (2026-11-20).* The owner upgraded the service to this build (started
+16:41:31 local time, process 21136) and restarted the adapter with `pnputil` ten seconds
+later (the device arrived at 16:41:41). The service kept its process: half a minute later
+it was still process 21136, Windows' logs held no failure of it, and it answered with the
+hardware's values again (175.0 W in force and enforced, nothing applied). Every earlier
+restart of the adapter that day had ended it. The service's log (the owner saved it) shows
+the designed path, in UTC:
+
+| At | The log says |
+|---|---|
+| 21:41:31 | The watch is on the engine's one adapter, and "Windows asks the service before it stops the display adapter": LocalSystem can open the adapter's interface |
+| 21:41:39 | "Windows is about to stop the display adapter … and waits for the service; the engine in use was closed", in 7 ms; the service answered Windows after 7 ms and refused nothing |
+| 21:41:41 | The adapter has gone; the engine was closed before it went |
+| 21:41:43 | The adapter is there; discovery runs now, and what its engine decides waits until 3 s after the arrival |
+| 21:41:46 | The repeated discovery's engine (1 GPU, complete) replaced the closed one; the connected clients were disconnected so that they read the system again; recovery found nothing applied; the watch is on the adapter again |
+
+So from the stop's announcement to a working engine the service was without its hardware
+for seven seconds, three of them the wait after the arrival.
+
 Left open: a shutdown of Windows in the middle of an adapter's restart leaves a raised
-limit's journal entry, which the next start takes for a crash and sets aside; whether
-LocalSystem can open the adapter's interface, as an administrator can, is seen at the
-first live run; a machine whose interface cannot be opened is only told after the fact.
+limit's journal entry, which the next start takes for a crash and sets aside; a machine
+whose interface cannot be opened is only told after the fact. Not seen: a restart of the
+adapter with something applied, with an override in the key, or while a client is in the
+middle of a request.
 
 As built, where the text above does not say:
 
