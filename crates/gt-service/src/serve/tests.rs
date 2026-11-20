@@ -134,6 +134,20 @@ impl Run {
         identify: Arc<Identify>,
         start_engine: impl Fn() -> io::Result<Engine> + Send + Sync + 'static,
     ) -> Self {
+        let watcher = crate::testing::HandWatcher::new(Vec::new());
+        Self::start_watched(tag, limits, timing, identify, watcher, start_engine)
+    }
+
+    /// As [`Run::start_identifying`], with the watch over display adapters
+    /// that `watcher` gives, which the test drives.
+    pub(super) fn start_watched(
+        tag: &str,
+        limits: Limits,
+        timing: Timing,
+        identify: Arc<Identify>,
+        watcher: Arc<dyn crate::adapters::AdapterWatcher>,
+        start_engine: impl Fn() -> io::Result<Engine> + Send + Sync + 'static,
+    ) -> Self {
         let name = test_pipe_name(tag);
         let stop = Stop::new();
         let ready = Arc::new(AtomicBool::new(false));
@@ -145,6 +159,7 @@ impl Run {
             identify,
             limits,
             timing,
+            adapters: watcher,
         };
         let became_ready = Arc::clone(&ready);
         let thread = thread::spawn(move || {
@@ -415,7 +430,8 @@ fn a_pipe_instance_that_cannot_be_created_while_running_stops_the_service_with_e
             let claimed = pipe_server::claim_with(&name, &ctx, descriptor);
             let start: Arc<StartEngine> = Arc::new(|| Ok(engine_without_gpus()));
             let on_ready = || ready.store(true, Ordering::SeqCst);
-            serve_claimed(claimed, &name, &ctx, start, fast(), on_ready)
+            let adapters = Adapters::new(crate::testing::HandWatcher::new(Vec::new()), fast().adapter_close);
+            serve_claimed(claimed, &name, &ctx, start, adapters, fast(), on_ready)
         })
     };
     wait_for("the service to own its pipe", || ready.load(Ordering::SeqCst));

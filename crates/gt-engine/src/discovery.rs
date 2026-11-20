@@ -148,6 +148,13 @@ impl GpuBackend for Guarded {
             .unwrap_or_else(|error| BackendHealth::Degraded(error.to_string()))
     }
 
+    /// A panic while the backend closes comes back as a backend that did
+    /// not close: nothing is taken to be safe that the backend did not say
+    /// is.
+    fn close_within(&self, limit: std::time::Duration) -> bool {
+        guard("close", || self.inner.close_within(limit)).unwrap_or(false)
+    }
+
     fn read_controls(&self, gpu: &GpuId) -> Partial<Vec<ControlReading>> {
         self.partial("controls", || self.inner.read_controls(gpu))
     }

@@ -79,6 +79,9 @@ pub fn override_failure(error: &OverrideError) -> Failure {
             | PlanBlockerId::ProofFailed => ErrorCode::NotAvailable,
         },
         OverrideError::RestartNeeded => ErrorCode::RestartNeeded,
+        // The engine closed its hardware while a display adapter restarts:
+        // the "not now" of a stopping service.
+        OverrideError::AdapterRestarting => ErrorCode::Unavailable,
         OverrideError::ReadbackMismatch(_) => ErrorCode::ReadbackMismatch,
         OverrideError::AlreadyWritten
         | OverrideError::StateUnknown(_)
@@ -366,3 +369,6 @@ mod tests;
 #[cfg(test)]
 #[path = "foreign_tests.rs"]
 pub(super) mod foreign_tests;
+#[cfg(test)]
+#[path = "restarting_tests.rs"]
+mod restarting_tests;

@@ -19,6 +19,7 @@ impl From<NvmlError> for GpuError {
             NvmlError::NoPermission => GpuError::AccessDenied { what: "NVML query".into() },
             NvmlError::DeviceNotFound | NvmlError::GpuLost => GpuError::DeviceNotFound,
             NvmlError::MalformedData => GpuError::other("NVML returned malformed data"),
+            NvmlError::AdapterRestarting => super::restarting(),
             NvmlError::Other(code) => GpuError::vendor_call("NVML", i64::from(code)),
         }
     }
@@ -67,6 +68,7 @@ impl From<NvapiError> for GpuError {
                     GpuError::other(refusal.to_string())
                 }
             },
+            NvapiError::AdapterRestarting => super::restarting(),
             NvapiError::Other(status) => GpuError::vendor_call("NVAPI", i64::from(status)),
         }
     }

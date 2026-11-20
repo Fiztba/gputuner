@@ -30,6 +30,7 @@ use gt_platform::secure_dir::{self, Trust};
 use gt_platform::token::TokenFacts;
 
 use crate::access;
+use crate::adapters::{AdapterWatcher, Adapters, PlatformWatcher};
 use crate::applied::{self, Stopping, Watch};
 use crate::exit::{self, ServiceExit};
 use crate::log;
@@ -66,6 +67,9 @@ pub struct Service {
     pub limits: Limits,
     /// The supervisor's limits.
     pub timing: Timing,
+    /// Where the watch over the display adapters of the engine in use comes
+    /// from: Windows for the installed service, a test's own hand in tests.
+    pub adapters: Arc<dyn AdapterWatcher>,
 }
 
 impl Service {
@@ -87,6 +91,7 @@ impl Service {
             identify: pipe_server::live_identify(),
             limits: Limits::default(),
             timing: Timing::default(),
+            adapters: Arc::new(PlatformWatcher),
         }
     }
 }
@@ -417,8 +422,16 @@ pub fn serve(service: Service, on_ready: impl FnOnce()) -> Outcome {
 /// The caller reports "stopped" with [`Outcome::exit_code`] and, when
 /// [`Outcome::abandon`] is set, ends the process at once.
 pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl FnOnce()) -> Outcome {
-    let Service { pipe_name, stop, start_engine, reload_settings, identify, limits, timing } =
-        service;
+    let Service {
+        pipe_name,
+        stop,
+        start_engine,
+        reload_settings,
+        identify,
+        limits,
+        timing,
+        adapters,
+    } = service;
     log_start();
     let ctx = Arc::new(Context {
         slot: Arc::new(EngineSlot::reloading(reload_settings).with_safe_mode(safe_mode.is_some())),
@@ -436,7 +449,8 @@ pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl Fn
             }
         }
     };
-    serve_claimed(claimed, &pipe_name, &ctx, start_engine, timing, on_ready)
+    let adapters = Adapters::new(adapters, timing.adapter_close);
+    serve_claimed(claimed, &pipe_name, &ctx, start_engine, adapters, timing, on_ready)
 }
 
 /// The run from the moment the claim of the pipe name has come to
@@ -448,6 +462,7 @@ fn serve_claimed(
     pipe_name: &str,
     ctx: &Arc<Context>,
     start_engine: Arc<StartEngine>,
+    adapters: Arc<Adapters>,
     timing: Timing,
     on_ready: impl FnOnce(),
 ) -> Outcome {
@@ -465,6 +480,7 @@ fn serve_claimed(
                 start: start_engine,
                 timing,
                 discovering: Arc::clone(&discovering),
+                adapters,
             };
             match background.spawn() {
                 Ok(thread) => threads.supervisor = Some(thread),
@@ -527,6 +543,8 @@ fn serve_claimed(
     finish(ctx, threads, &discovering, timing)
 }
 
+#[cfg(test)]
+mod adapter_tests;
 #[cfg(test)]
 mod safe_mode_tests;
 #[cfg(test)]

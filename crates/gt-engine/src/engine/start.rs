@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use gt_core::{Baseline, GpuBackend, ItemError, MachineSettings};
 
 use super::baselines::{Lookout, Pass};
+use super::close::Closing;
 use super::{health, BootSessionSource, Engine, EngineGpu, Live, SettingsHome};
 use crate::baseline_store::{self, BaselineStore, Book, JournalFinding, StoreError};
 use crate::ceiling::Images;
@@ -208,6 +209,12 @@ fn assemble(
     // one still running shares that engine's tuning state.
     let tuning = Tuning::for_store(store.as_ref());
     let sampler = Sampler::start(sources, system.clone(), config)?;
+    let closing = Closing::new(
+        sampler.closed_flag(),
+        gpus.iter().map(|gpu| {
+            (gpu.identity.id.clone(), gpu.backend_name.clone(), Arc::clone(&gpu.backend))
+        }),
+    );
     Ok(Engine {
         system: discovery.system,
         gpus,
@@ -230,6 +237,7 @@ fn assemble(
         tuning,
         boot_session,
         class_key: None,
+        closing: Arc::new(closing),
         sampler,
     })
 }

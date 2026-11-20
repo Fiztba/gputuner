@@ -92,6 +92,9 @@ pub(super) fn code_name(code: ErrorCode) -> String {
 ///   lacks the access level, and clients then tell the user who may tune; a
 ///   driver that denied the *service* access is sent as `internal`, with the
 ///   sentence that says so.
+/// - While a display adapter restarts and the engine has closed its
+///   hardware, every change is `unavailable`, the code a stopping service
+///   answers with, with the sentence that says to try again in a moment.
 /// - A journal that cannot be read is `service_not_elevated` when the cause
 ///   is one that administrator rights cure and the service has none (the
 ///   client then says that the service has to be installed), and `internal`
@@ -108,6 +111,9 @@ pub fn failure_for(error: &TuningError, service: Option<&TokenFacts>) -> Failure
         // the wire's answer for a client without access, with the engine's
         // sentence, which says who has it.
         TuningError::NeedsOverride(_) => ErrorCode::AccessDenied,
+        // The engine closed its hardware while a display adapter restarts:
+        // the "not now" of a stopping service, with the engine's sentence.
+        TuningError::AdapterRestarting => ErrorCode::Unavailable,
         TuningError::Backend(cause) => match ErrorCode::from(cause) {
             ErrorCode::AccessDenied => ErrorCode::Internal,
             code => code,

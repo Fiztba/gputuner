@@ -32,6 +32,17 @@ impl Engine {
         found.ok_or_else(|| TuningError::UnknownGpu(gpu.clone()))
     }
 
+    /// [`Engine::tuning_gpu`] for a call that writes to hardware: refused
+    /// with [`TuningError::AdapterRestarting`] once the engine has closed
+    /// its hardware.
+    pub(super) fn tuning_gpu_to_write(&self, gpu: &GpuId) -> Result<&EngineGpu, TuningError> {
+        let found = self.tuning_gpu(gpu)?;
+        if self.is_closed() {
+            return Err(TuningError::AdapterRestarting);
+        }
+        Ok(found)
+    }
+
     /// Builds, now, the map of the firmware image the engine holds for the
     /// model of `found`: the image is read through the trust gate and
     /// checked against its record, and the GPU's backend compares it with a
@@ -139,7 +150,9 @@ impl Engine {
     }
 
     /// Applies `values` to a GPU. **Writes to hardware.** The one function
-    /// that does, for the window, the command line and start-up alike:
+    /// that does, for the window, the command line and start-up alike.
+    /// Refused with [`TuningError::AdapterRestarting`] on a closed engine
+    /// ([`Engine::close_hardware`]), as every write is:
     ///
     /// 1. The values are validated against ranges read now, the reduce-only
     ///    rule and each control's state, control by control: a request that
@@ -203,7 +216,7 @@ impl Engine {
         values: &TuningValues,
         level: ApplyLevel,
     ) -> Result<Applied, TuningError> {
-        let found = self.tuning_gpu(gpu)?;
+        let found = self.tuning_gpu_to_write(gpu)?;
         // The backend is first asked (for the identity, then the controls)
         // once the journal is known to have a home.
         let request = Request::manual(values, level);
@@ -220,7 +233,7 @@ impl Engine {
     /// settles a state that is `unknown` because the journal entry could
     /// not be looked at when the service started.
     pub fn revert(&self, gpu: &GpuId) -> Result<Reverted, TuningError> {
-        let target = self.tuning_target(self.tuning_gpu(gpu)?);
+        let target = self.tuning_target(self.tuning_gpu_to_write(gpu)?);
         self.tuning.revert(&self.tuning_home(), &target)
     }
 
@@ -285,6 +298,11 @@ impl Engine {
     /// incident is `set_aside`, not `dropped`. Its new state is among the
     /// states returned.
     pub fn check_applied_logged(&self) -> (Vec<TuningState>, Vec<String>) {
+        // A closed engine reads nothing, and a read that would fail now is
+        // not taken for values that dropped.
+        if self.is_closed() {
+            return (Vec::new(), Vec::new());
+        }
         self.tuning.check_applied(&self.tuning_home(), &self.tuning_targets())
     }
 
@@ -321,6 +339,9 @@ impl Engine {
     /// The override journals are settled beside it, by
     /// [`Engine::override_at_start`].
     pub fn recover_tuning_at_start(&self) -> Vec<String> {
+        if self.is_closed() {
+            return Vec::new();
+        }
         self.tuning.recover_at_start(&self.tuning_home(), &self.tuning_targets())
     }
 

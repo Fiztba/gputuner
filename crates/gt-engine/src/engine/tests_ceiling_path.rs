@@ -25,7 +25,7 @@ use super::*;
 use crate::ceiling::journal::{self, Closing, JournalStatus, OverrideJournal};
 use crate::ceiling::OverrideError;
 use crate::testing::{
-    fake_map, fake_policies, Fake, FakeCeiling, FakeControls, FakeLimit, FakePlatform,
+    fake_map, fake_policies, Fake, FakeCeiling, FakeClose, FakeControls, FakeLimit, FakePlatform,
 };
 
 pub(super) const FRIDAY: u64 = 1_005;
@@ -53,6 +53,9 @@ pub(super) struct Machine {
     /// The platform controller, on a machine that has one
     /// ([`Machine::with_controller`]); its target writes clear `limit`.
     pub platform: Option<FakePlatform>,
+    /// The backend's closing, shared by every backend of `g0` this machine
+    /// hands out: it closes when asked, unless a test says otherwise.
+    pub close: FakeClose,
     session: Arc<AtomicU64>,
     engine: Option<Engine>,
 }
@@ -80,7 +83,8 @@ impl Machine {
         let limit = FakeLimit::following(&ceiling, 5_000, 150_000);
         let platform = target_mw.map(|mw| FakePlatform::clearing(&limit, mw));
         let session = Arc::new(AtomicU64::new(MONDAY));
-        let mut machine = Self { dir, ceiling, limit, platform, session, engine: None };
+        let close = FakeClose::closing();
+        let mut machine = Self { dir, ceiling, limit, platform, close, session, engine: None };
         let gpus = vec![machine.whole()];
         machine.restart_with(MONDAY, gpus);
         machine.engine().put_firmware_image(&id(), &bytes).unwrap();
@@ -96,6 +100,7 @@ impl Machine {
             controls: Some(controls),
             platform: self.platform.clone(),
             health,
+            close: Some(self.close.clone()),
             ..Fake::default()
         };
         let mut found = gpu("g0", fake);
@@ -128,6 +133,20 @@ impl Machine {
             Some(session.load(Ordering::SeqCst)).filter(|&marker| marker != 0)
         }));
         self.engine = Some(engine);
+    }
+
+    /// The engine a discovery brings while the one in use is still there
+    /// (after the adapter came back, in the same run of Windows): built
+    /// beside it over the same data folder, so that the two share what is
+    /// applied, then put in its place. Returns the engine it replaced.
+    pub(super) fn replace_beside(&mut self, gpus: Vec<DiscoveredGpu>) -> Option<Engine> {
+        let mut engine = start(gpus, in_dir(&self.dir), JournalFinding::default());
+        engine.use_settings_dir(self.dir.clone(), test_trust());
+        let session = Arc::clone(&self.session);
+        engine.set_boot_session_source(Arc::new(move || {
+            Some(session.load(Ordering::SeqCst)).filter(|&marker| marker != 0)
+        }));
+        self.engine.replace(engine)
     }
 
     /// A restart of Windows into `marker`, after which the driver reports

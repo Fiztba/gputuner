@@ -46,6 +46,11 @@ impl Engine {
     ///   state on a GPU of this engine sends the `override` event to the
     ///   engine's listeners with the state afterwards.
     pub fn override_tick(&self, tick: OverrideTick) -> Vec<String> {
+        // A closed engine's backends answer as degraded, which is no reason
+        // to delete anything; its time does not count towards a check.
+        if self.is_closed() {
+            return Vec::new();
+        }
         let watched = &self.tuning.overrides;
         let mut lines = Vec::new();
         if tick.discovery_had_a_minute && watched.decision_waits() {

@@ -34,6 +34,7 @@
 //! nothing else (`safe_mode`).
 
 mod access;
+mod adapters;
 mod applied;
 mod exit;
 mod log;

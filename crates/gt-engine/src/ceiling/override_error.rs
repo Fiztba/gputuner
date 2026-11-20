@@ -94,6 +94,10 @@ pub enum OverrideError {
     /// be saved to a file first. The text says which.
     #[error("{0}")]
     NotRemoved(String),
+    /// The engine has closed its hardware, because Windows is restarting
+    /// the graphics adapter: a "not now". Nothing was read or written.
+    #[error("{}", crate::ADAPTER_RESTARTING)]
+    AdapterRestarting,
 }
 
 impl OverrideError {

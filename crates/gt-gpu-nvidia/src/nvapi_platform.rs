@@ -92,11 +92,11 @@
 //! answered success, and an envelope written that way read back exactly.
 
 use std::ffi::c_void;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gt_core::decode::read_u32_le;
 
-use super::{map_status, Nvapi, NvapiError, NvapiResult};
+use super::{map_status, Library, Nvapi, NvapiError, NvapiResult};
 
 #[path = "nvapi_platform_packet.rs"]
 mod packet;
@@ -218,7 +218,10 @@ static CALLS: Mutex<()> = Mutex::new(());
 /// process runs.
 type OneCall = MutexGuard<'static, ()>;
 
-fn one_call_at_a_time() -> OneCall {
+/// Takes the gate. The NVAPI library's unload takes it as well (see
+/// `Library` in the parent module), so that no client is opened, read, set
+/// or closed while a set of the libraries is being unloaded.
+pub(super) fn one_call_at_a_time() -> OneCall {
     CALLS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -227,15 +230,22 @@ fn one_call_at_a_time() -> OneCall {
 /// the client again when it is dropped.
 ///
 /// It keeps the resolved function pointers and no borrow of the [`Nvapi`]
-/// it was opened through, so that it can be stored beside it. The client is
-/// the library's, not a thread's: one opened on one thread can be read and
-/// dropped on another.
+/// it was opened through, so that it can be stored beside it. It keeps a
+/// share of that library instead: the library is not unloaded while the
+/// client exists, and the client's `drop` closes it before that share is
+/// let go, so the client is always closed before the library is unloaded.
+/// The client is the library's, not a thread's: one opened on one thread
+/// can be read and dropped on another.
 pub struct PlatformClient {
     read_packet: FnPacket,
     /// The call that sets the packet; `None` on a driver that does not
     /// offer it.
     set_packet: Option<FnPacket>,
     uninitialize: FnMode,
+    /// The library the three pointers were resolved from, kept loaded for
+    /// them. The last field, and dropped only after `drop` has closed the
+    /// client.
+    _library: Arc<Library>,
 }
 
 impl PlatformClient {
@@ -274,7 +284,7 @@ impl PlatformClient {
         // knows: it opens the platform controller's device and registers a
         // client with it. The call is given nothing but the mode.
         map_status(unsafe { initialize(MODE_PLATFORM_CLIENT) })?;
-        Ok(Self { read_packet, set_packet, uninitialize })
+        Ok(Self { read_packet, set_packet, uninitialize, _library: api.library() })
     }
 
     /// Reads the controller's packet and returns the whole buffer as the
@@ -287,8 +297,8 @@ impl PlatformClient {
     /// The packet read itself, for a caller that holds the gate already.
     fn read_buffer_while(&self, _one: &OneCall) -> NvapiResult<PacketBuffer> {
         let mut packet = PacketBuffer::prepared();
-        // SAFETY: `read_packet` was resolved from a library that is never
-        // unloaded (see `Nvapi`), so it is still valid. The pointer is to a
+        // SAFETY: `read_packet` was resolved from the library this client
+        // keeps loaded (`_library`), so it is still valid. The pointer is to a
         // live, writable, 8-byte aligned buffer of `PACKET_BUFFER_LEN`
         // bytes, which is larger than either size claimed for the packet
         // with this version word, so the library reads and writes inside it.
@@ -385,8 +395,8 @@ impl PlatformClient {
         // goes back.
         let read = self.read_buffer_while(&one)?;
         let mut send = build(read.as_bytes(), value_mw)?;
-        // SAFETY: `set_packet` was resolved from a library that is never
-        // unloaded (see `Nvapi`), so it is still valid, and the id maps to
+        // SAFETY: `set_packet` was resolved from the library this client
+        // keeps loaded (`_library`), so it is still valid, and the id maps to
         // `int (void* packet)`, the signature of the read call for the same
         // packet. The pointer is to a live, writable, 8-byte aligned buffer
         // of `PACKET_BUFFER_LEN` bytes. It holds the packet as the read
@@ -406,10 +416,10 @@ impl PlatformClient {
     fn close(&self) -> NvapiResult<()> {
         let _one = one_call_at_a_time();
         // SAFETY: `uninitialize` was resolved from the library that `open`
-        // initialised. That library is never unloaded: `Nvapi` keeps the
-        // module loaded for the life of the process, so the pointer is
-        // valid whenever this runs, also after the `Nvapi` value it was
-        // resolved through is gone. The signature is `int (u32 mode)`.
+        // initialised, and this client keeps that library loaded
+        // (`_library`) until after `drop` has run this: the pointer is valid
+        // whenever this runs, also after the `Nvapi` value it was resolved
+        // through is gone. The signature is `int (u32 mode)`.
         // The call undoes exactly one initialise of mode 1: a
         // `PlatformClient` exists only when that initialise returned
         // success, and this runs once for it, so the library's count of the

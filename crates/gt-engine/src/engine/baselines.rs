@@ -270,6 +270,10 @@ impl Engine {
     /// afresh each time. A stored baseline is never changed, and a trusted
     /// one is never built again or replaced.
     fn refresh(&self, live: &mut Live) {
+        // A closed engine builds nothing from what its backends answer now.
+        if self.is_closed() {
+            return;
+        }
         let asked = std::mem::take(&mut live.look_now);
         if !asked && live.checked.is_some_and(|t| t.elapsed() < IDENTITY_RECHECK) {
             return;

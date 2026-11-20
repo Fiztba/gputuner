@@ -55,6 +55,10 @@ pub enum NvmlError {
     /// NVML reported success but returned data that failed validation.
     #[error("NVML returned malformed data")]
     MalformedData,
+    /// The libraries were closed because the graphics adapter is
+    /// restarting, and nothing was called. What a closed backend answers.
+    #[error("{}", crate::backend::ADAPTER_RESTARTING)]
+    AdapterRestarting,
     /// Any other NVML return code.
     #[error("NVML error code {0}")]
     Other(u32),

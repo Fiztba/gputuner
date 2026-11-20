@@ -162,6 +162,10 @@ pub enum TuningError {
     /// (`access_denied`). Nothing was written.
     #[error("{0}")]
     NeedsOverride(String),
+    /// The engine has closed its hardware, because Windows is restarting
+    /// the graphics adapter: a "not now". Nothing was read or written.
+    #[error("{}", crate::ADAPTER_RESTARTING)]
+    AdapterRestarting,
 }
 
 /// What an operation needs to know about the engine it runs in.

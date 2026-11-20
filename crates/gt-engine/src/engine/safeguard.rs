@@ -28,6 +28,10 @@ impl Engine {
     /// To be called by the service for every sample, where it already reads
     /// them. With nothing raised applied it costs one look at memory.
     pub fn brake_sample(&self, gpu: &GpuId, reasons: Option<&LimiterReasons>) -> Vec<String> {
+        // A closed engine counts nothing: the count stays where it was.
+        if self.is_closed() {
+            return Vec::new();
+        }
         self.tuning.brake_sample(&self.tuning_home(), &self.tuning_targets(), gpu, reasons)
     }
 

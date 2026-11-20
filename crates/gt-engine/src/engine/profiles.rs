@@ -150,7 +150,7 @@ impl Engine {
         id: &str,
         level: crate::ApplyLevel,
     ) -> Result<Applied, TuningError> {
-        let found = self.tuning_gpu(gpu)?;
+        let found = self.tuning_gpu_to_write(gpu)?;
         self.tuning.apply_profile(&self.tuning_home(), || self.tuning_target(found), id, level)
     }
 
@@ -210,6 +210,9 @@ impl Engine {
     /// progress" at a later start of Windows (the profile becomes `suspect`
     /// and loses its mark, and the incident is `set_aside`).
     pub fn start_up_apply(&self) -> Vec<String> {
+        if self.is_closed() {
+            return Vec::new();
+        }
         let session = (self.boot_session)();
         let targets = || self.gpus.iter().map(|gpu| self.tuning_target(gpu)).collect();
         let ceiling_now = |gpu: &GpuId| self.ceiling_in_force_now(gpu);
@@ -247,6 +250,12 @@ impl Engine {
     /// One whose values were put back or replaced on purpose within its two
     /// minutes has already been settled as "stopped".
     pub fn settle_start_up_apply(&self, how: Settle) -> Vec<String> {
+        // "Survived" reads the controls back, which a closed engine does
+        // not: the record stays owed, for the next engine. "Stopped" writes
+        // the service's own record only.
+        if how == Settle::Survived && self.is_closed() {
+            return Vec::new();
+        }
         self.tuning.settle_start_up(&self.tuning_home(), &self.tuning_targets(), how)
     }
 }

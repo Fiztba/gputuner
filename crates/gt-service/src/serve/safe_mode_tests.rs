@@ -80,6 +80,7 @@ fn in_safe_mode_the_override_is_removed_at_start_and_nothing_is_applied_or_writt
         identify: system_client(),
         limits: Limits::default(),
         timing: fast(),
+        adapters: crate::testing::HandWatcher::new(Vec::new()),
     };
     let safe = SafeMode {
         data_dir: Ok(dir.clone()),

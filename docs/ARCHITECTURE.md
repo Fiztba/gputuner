@@ -1380,6 +1380,26 @@ that says "restart" describes what is built; this paragraph is what replaces it.
   closes the vendor's libraries, and when it is back it opens them and repeats discovery.
   This is the "Discovery on events" item of the build order, owed since the service ended
   inside `nvml.dll` on 2026-11-14, and it is built first because the reload depends on it.
+  As the probe of 2026-11-20 showed it has to be done: the service holds a handle to each
+  display adapter's interface, opened with no access rights, and registers for that
+  handle's events. On *query remove* it closes every backend before it answers: once
+  `close` has returned, no call reaches a vendor library, and a call made later gets an
+  error that says the adapter is restarting. It waits for a call in flight at most three
+  seconds, then answers all the same, and it never refuses the removal: Windows and the
+  user decide about the device. It then closes its handle. On the interface's arrival, or
+  when Windows says the removal did not happen, it runs discovery at once; the engine that
+  discovery brings replaces the closed one, and the journals are settled on it as on
+  every engine taken into use. Applied values are gone with the driver: an entry of the
+  tuning journal is closed as dropped, and one with a limit above the factory maximum is
+  set aside, as "The safeguard" says for a driver reset. While the engine is closed, the
+  watch, the hold and the override's ticks do nothing, so that a hold which cannot be
+  written for a few seconds removes no override. Where the interface cannot be opened,
+  the service is told only after the adapter has gone, closes then, and says in its log
+  that it may not survive a reload.
+- *After a reload the platform controller needs a moment.* The enforced limit reads the
+  default for about 2.4 s after the interface arrives. The check of the policies' numbers
+  does not depend on it; what is read of the controller for the record is read after it
+  has settled, at the earliest three seconds after the arrival.
 - *The proof* becomes a matter of a minute: write, reload, check, remove, reload, check
   that the factory value is back. A proof that passes this way also proves the reload on
   that machine; where Windows asks for a restart, the proof goes the long way and the
@@ -2168,8 +2188,80 @@ the service to the build with the `override` event and ran the window as adminis
 
 So the design's premise holds on the development laptop: a restart of the adapter's device
 loads the values and unloads them. Not seen: a reload with a raised maximum in the key, a
-reload while a program is using the GPU heavily, a reload the service itself makes, and
-what the service's recovery settings do after a third failure.
+reload while a program is using the GPU heavily, and a reload the service itself makes.
+
+**What a process sees across a reload (probe of 2026-11-20).** An owner-run script
+(`probe_reload.py`, read-only but for one `pnputil /restart-device`) ran five small
+processes through a third reload, with the key empty. Times are seconds after `pnputil`
+began; it returned after 2.2 s with "Device restarted successfully".
+
+| At | Seen |
+|---|---|
+| 0.04 | A process that holds the adapter's display interface open is asked: *query remove*. Windows waits for its answer. It closed NVML, the platform controller's client and NVAPI, freed both libraries and closed its handle in under 0.1 s; *remove pending* followed |
+| 0.2 to 0.3 | NVML's enforced limit reads the default, 150 W, where it read 175 W. The process that only polls NVML ends at its next call (the installed service ended inside `nvml.dll` again) |
+| 2.0 | *Interface removal* and *instance enumerated*, the first thing a process without a handle is told. The process that only polls NVAPI gets "device not found" and "not initialized" here and nothing worse |
+| 2.2 | *Instance started* |
+| 3.4 | *Interface arrival*. NVML and NVAPI load and initialise again in the same process and read; the NVAPI-only process reads again with its old handle |
+| 5.8 | The enforced limit, 150 W since the libraries opened, is 175 W again: the platform controller needs about 2.4 s after the arrival |
+
+- *Closing and opening again in one process works,* for NVML, NVAPI and the platform
+  controller's client, in all three processes that did it.
+- *Windows asks first,* but only a process that holds a handle to the adapter's display
+  interface, which an administrator can open and an ordinary user cannot (access denied).
+  A process that closes only when it is told the adapter has gone came through by luck:
+  an NVAPI call of its own happened to block through the dangerous time.
+- *NVML is what ends a process,* at a call made while the driver is being taken down, not
+  after it is back. NVAPI answers with errors there and recovers.
+- *The platform controller's packet read as before throughout,* also while the adapter was
+  gone: its envelope and target are not the display adapter's to lose.
+- The interface arrival, not the instance's start, is when the libraries can be opened.
+- The service's third failure of the day made Windows wait five minutes before starting it.
+
+**The first step of part (d) is built (2026-11-20): the service is meant to survive a
+restart of its adapter.** Tested against fakes (1787 Rust tests) and, read-only, on the
+development laptop. It writes nothing anywhere. **No real restart of the adapter has been
+run against it yet.**
+
+- *The watch* (`gt-platform`, `adapter_watch`) registers with Windows for the display
+  adapter interface class and, for each adapter it is given, for a handle to that
+  adapter's interface, opened with no access rights. It tells its handler `Stopping`
+  inside Windows' own callback, before it closes its handle; `StopCancelled`, `Gone` (once
+  per removal) and `Arrived`. It never refuses a removal. Whatever must not be done inside
+  a callback (releasing a registration, opening the interface again) is done on a thread
+  of the watch's own.
+- *Closing* (`GpuBackend::close_within`). The NVIDIA backend waits for the lock every call
+  takes, then closes NVML, the platform controller's client and NVAPI in the probe's
+  order, and leaves "the graphics adapter is restarting" in their place for every later
+  call of every backend that shared them. NVAPI is unloaded and freed now; it never was
+  before. On the laptop a close took under 5 ms and discovery read everything again
+  afterwards. `nvml.dll` is still loaded in the process after its shutdown and the free,
+  as it was in the probe's processes, which came through.
+- *The engine* is marked closed first and then closes its backends. Closed, it takes no
+  samples and its watch, hold, override ticks and brake count return at once; every
+  request that would write is refused as `unavailable` with "the graphics adapter is
+  restarting, so nothing was changed; try again in a moment"; its shutdown writes nothing
+  and leaves the journal for the next engine.
+- *The service* starts a watch for the adapters behind the engine's GPUs each time an
+  engine is taken into use, and says in its log which adapters Windows will ask about
+  first. On `Stopping` it closes the engine in use, and any engine a discovery has built
+  but not yet handed over, within three seconds, and returns. `Arrived` and
+  `StopCancelled` wake the supervisor, which runs discovery at once; the new engine
+  replaces the closed one. Before anything is decided from the new engine it waits until
+  three seconds have passed since the arrival.
+- *As built, where the design does not say:* applied values that went with the driver are
+  settled by the new engine's first look at them, within five seconds of its being taken
+  into use (dropped; a raised limit set aside and its profile suspect), not by recovery,
+  which only looks at what an earlier run left. While the adapter is gone no discovery
+  runs on a timer, because opening NVML while the driver goes is what ends the process.
+  If no notice of the arrival comes within ten seconds of a close, the supervisor asks
+  Windows every five seconds whether the adapter's interface is present, and runs
+  discovery when it is. The three-second wait does not cover the engine's own start
+  (opening the libraries, a first baseline).
+
+Left open: a shutdown of Windows in the middle of an adapter's restart leaves a raised
+limit's journal entry, which the next start takes for a crash and sets aside; whether
+LocalSystem can open the adapter's interface, as an administrator can, is seen at the
+first live run; a machine whose interface cannot be opened is only told after the fact.
 
 As built, where the text above does not say:
 

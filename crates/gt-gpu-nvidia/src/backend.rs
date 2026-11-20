@@ -22,6 +22,11 @@
 //! reads the values in the GPU's driver key and builds the map of a
 //! firmware image the caller hands in; it encodes the values a plan would
 //! write, and writes and deletes them only when the engine asks.
+//!
+//! [`GpuBackend::close_within`] closes both libraries and the platform
+//! controller's client for good, when the graphics adapter is about to
+//! restart; every later call then answers without touching a library, in
+//! words that say the adapter is restarting (see the `close` submodule).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -32,7 +37,7 @@ use gt_core::ceiling::{MapError, OverrideValue, PowerMap};
 use gt_core::control::{ControlReading, TuningValues};
 use gt_core::curve::VfCurve;
 use gt_core::error::GpuError;
-use gt_core::identity::{BusLocation, DriverInfo, GpuId, GpuIdentity, GpuVendor, PciIds};
+use gt_core::identity::{BusLocation, GpuId, GpuIdentity, GpuVendor};
 use gt_core::limits::GpuLimits;
 use gt_core::power_policy::PowerReading;
 use gt_core::telemetry::TelemetrySample;
@@ -40,14 +45,16 @@ use gt_platform::adapter_registry::binary_values_with_prefix;
 use gt_platform::devices::{enumerate_display_adapters, DisplayAdapter};
 
 use crate::nvapi::platform::PlatformClient;
-use crate::nvapi::{format_driver_version, Nvapi, NvapiError, PhysicalGpu};
-use crate::nvml::{Device, Nvml, NvmlError};
+use crate::nvapi::{format_driver_version, Nvapi, NvapiError};
+use crate::nvml::{Nvml, NvmlError};
 
 mod capabilities;
 pub mod ceiling;
+mod close;
 mod controls;
 mod currents;
 mod errors;
+mod identity;
 mod lever;
 mod limiter;
 pub mod policies;
@@ -56,6 +63,8 @@ mod readings;
 mod target;
 
 pub use ceiling::{override_deletions, override_values, override_writes, power_map, MapInputs};
+use close::{restarting, write_refused};
+pub use close::{ADAPTER_RESTARTING, WRITE_REFUSED_RESTARTING};
 pub use limiter::decode_limiter_mask;
 pub use power::{PlatformUnavailable, OVERRIDE_NOT_BUILT};
 
@@ -68,11 +77,17 @@ pub const ROM_OVERRIDE_PREFIX: &str = "romOverride";
 
 /// The two vendor libraries, each loaded once and shared by every backend,
 /// and the platform controller's client that was opened through NVAPI.
+///
+/// They are closed together, for good, in one order (see the `close`
+/// submodule): by [`GpuBackend::close_within`] when the graphics adapter is
+/// about to restart, and when the last backend is dropped. Closed, each
+/// field holds the "adapter restarting" error of its kind.
 struct Libs {
     /// The platform controller's client, or why there is none. It is opened
     /// once, when the libraries are loaded, and only on a machine with
-    /// exactly one NVIDIA GPU. Dropping it closes it, once. It is the first
-    /// field, so it is closed before anything else here goes.
+    /// exactly one NVIDIA GPU. Dropping it closes it, once. It keeps NVAPI
+    /// loaded until it is closed, so it is always closed before NVAPI is
+    /// unloaded.
     platform: Result<PlatformClient, PlatformUnavailable>,
     nvml: Result<Nvml, NvmlError>,
     nvapi: Result<Nvapi, NvapiError>,
@@ -111,7 +126,9 @@ fn library_health(nvml: Option<&NvmlError>, nvapi: Option<&NvapiError>) -> Backe
 // packet as the read, and nothing that belongs to a thread. `Libs` is only
 // reachable through a `Mutex`, so calls are additionally serialised, and
 // the platform controller's calls are serialised across every `Libs` of the
-// process as well (see `nvapi::platform`).
+// process as well (see `nvapi::platform`). Closing (the `close` submodule)
+// runs with the same `Mutex` held, so no call is in flight while a library
+// goes, and leaves nothing behind that a later call could reach.
 unsafe impl Send for Libs {}
 
 /// Runs `f` on a handle, or reports why the handle could not be obtained.
@@ -225,100 +242,6 @@ impl NvidiaBackend {
     }
 }
 
-impl NvidiaBackend {
-    fn nvml_device<'a>(&self, libs: &'a Libs) -> Result<Device<'a>, GpuError> {
-        let nvml = libs.nvml.as_ref().map_err(|e| GpuError::from(e.clone()))?;
-        Ok(nvml.device(self.bus().as_ref(), self.index)?)
-    }
-
-    fn nvapi_gpu<'a>(&self, libs: &'a Libs) -> Result<PhysicalGpu<'a>, GpuError> {
-        let api = libs.nvapi.as_ref().map_err(|e| GpuError::from(e.clone()))?;
-        let gpus = api.physical_gpus()?;
-        // With a known bus location the index is never used: enumeration
-        // order of Windows and NVAPI need not agree on a multi-GPU machine.
-        let pick = match self.bus() {
-            Some(bus) => pick_by_bus(gpus.iter().map(|g| g.bus_id().ok()), u32::from(bus.bus)),
-            None => Some(self.index as usize),
-        };
-        pick.and_then(|i| gpus.get(i)).copied().ok_or(GpuError::DeviceNotFound)
-    }
-
-    /// Identity of this GPU. NVAPI is asked first; NVML and then the Windows
-    /// adapter record fill whatever NVAPI could not give. An error is
-    /// recorded only for a field that no source could provide.
-    pub fn identity(&self) -> Partial<GpuIdentity> {
-        let libs = self.lock();
-        let gpu = self.nvapi_gpu(&libs);
-        let dev = self.nvml_device(&libs);
-        let adapter = self.adapter.as_ref();
-        let mut errors = Vec::new();
-        let mut field = |item: &str, r: Result<String, GpuError>| match r {
-            Ok(v) if !v.is_empty() => Some(v),
-            Ok(_) => None,
-            Err(e) => {
-                errors.push(ItemError::new(item, e));
-                None
-            }
-        };
-
-        let name = via(&gpu, |g| g.full_name()).or_else(|_| via(&dev, |d| d.name()));
-        let name = field("name", name).or_else(|| adapter.and_then(|a| a.description.clone()));
-        let vbios = via(&gpu, |g| g.vbios_version()).or_else(|_| via(&dev, |d| d.vbios_version()));
-        let vbios_version = field("vbios_version", vbios);
-
-        let pci = adapter.and_then(|a| a.pci).or_else(|| {
-            let p = via(&gpu, |g| g.pci_identifiers()).ok()?;
-            Some(PciIds {
-                vendor_id: p.device_id as u16,
-                device_id: (p.device_id >> 16) as u16,
-                subsystem_vendor_id: Some(p.subsystem_id as u16),
-                subsystem_device_id: Some((p.subsystem_id >> 16) as u16),
-                revision_id: Some(p.revision_id as u8),
-            })
-        });
-
-        let driver = match &libs.nvapi {
-            Ok(api) => api.driver_version().map_err(GpuError::from),
-            Err(e) => Err(GpuError::from(e.clone())),
-        };
-        let (version, branch) = match driver {
-            Ok(d) => (Some(format_driver_version(d.packed)), Some(d.branch)),
-            Err(e) => {
-                let windows = adapter.and_then(|a| a.driver_version.clone());
-                if windows.is_none() {
-                    errors.push(ItemError::new("driver_version", e));
-                }
-                (windows, None)
-            }
-        };
-        let memory = via(&dev, |d| d.memory_info()).map(|m| m.total_bytes);
-        let memory_total_bytes = match memory {
-            Ok(v) => Some(v),
-            Err(e) => {
-                errors.push(ItemError::new("memory_total_bytes", e));
-                None
-            }
-        };
-
-        let identity = GpuIdentity {
-            id: self.id.clone(),
-            vendor: GpuVendor::Nvidia,
-            name,
-            pci,
-            bus: self.bus(),
-            vbios_version,
-            driver: DriverInfo {
-                version,
-                branch: branch.filter(|b| !b.is_empty()),
-                date: adapter.and_then(|a| a.driver_date.clone()),
-            },
-            memory_total_bytes,
-            is_mobile: None,
-        };
-        Partial::with_errors(identity, errors)
-    }
-}
-
 /// Turns "the driver answered, but with nothing plausible" into an error.
 fn plausible<T>(r: Result<Option<T>, GpuError>, what: &str) -> Result<T, GpuError> {
     r?.ok_or_else(|| GpuError::other(format!("no plausible {what} value was returned")))
@@ -348,6 +271,9 @@ impl NvidiaBackend {
 
     fn read_modifications(&self) -> Partial<Vec<ExternalModification>> {
         let item = CapabilityId::ExternalModifications.as_str();
+        if self.is_closed() {
+            return Partial::failed(item, restarting());
+        }
         let Some(adapter) = self.adapter.as_ref() else {
             return Partial::failed(item, GpuError::other("the display adapter was not found"));
         };
@@ -363,8 +289,13 @@ impl NvidiaBackend {
 }
 
 impl GpuBackend for NvidiaBackend {
+    /// `None` once the libraries are closed: the identity cannot be re-read
+    /// then, and the one read at start is kept.
     fn current_identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {
         self.check(gpu).ok()?;
+        if self.is_closed() {
+            return None;
+        }
         Some(self.identity().value)
     }
 
@@ -439,6 +370,9 @@ impl GpuBackend for NvidiaBackend {
     /// alone.
     fn read_override_values(&self, gpu: &GpuId) -> Result<Vec<OverrideValue>, GpuError> {
         self.check(gpu)?;
+        if self.is_closed() {
+            return Err(restarting());
+        }
         self.read_key_values()
     }
 
@@ -448,6 +382,7 @@ impl GpuBackend for NvidiaBackend {
     /// kept.
     fn build_power_map(&self, gpu: &GpuId, image: &[u8]) -> Result<PowerMap, MapError> {
         match self.check(gpu) {
+            Ok(()) if self.is_closed() => Err(MapError::CannotRead(ADAPTER_RESTARTING.into())),
             Ok(()) => self.build_map(image),
             Err(error) => Err(MapError::CannotRead(error.to_string())),
         }
@@ -455,7 +390,9 @@ impl GpuBackend for NvidiaBackend {
 
     /// The override values that would put `changes` in force on the
     /// firmware version of `map` ([`ceiling::override_values`]). Pure:
-    /// nothing is read or written, and no vendor library is needed.
+    /// nothing is read or written, and no vendor library is needed. A
+    /// closed backend encodes nothing: it stays closed, and the values are
+    /// for the backend that discovery brings.
     fn encode_override_values(
         &self,
         gpu: &GpuId,
@@ -463,37 +400,71 @@ impl GpuBackend for NvidiaBackend {
         changes: &[(u32, u32)],
     ) -> Result<Vec<OverrideValue>, GpuError> {
         self.check(gpu)?;
+        if self.is_closed() {
+            return Err(restarting());
+        }
         override_values(map, changes)
     }
 
     /// Writes `values` to this GPU's driver key. **Writes the registry.**
     /// Another GPU's id is refused, then whatever [`override_writes`]
-    /// refuses, and only then is anything written (see [`ceiling`]).
+    /// refuses, and only then is anything written (see [`ceiling`]). A
+    /// closed backend refuses before anything. The lock of the libraries is
+    /// held through the write, so a close waits for it and no write starts
+    /// after a close.
     fn write_override_values(
         &self,
         gpu: &GpuId,
         values: &[OverrideValue],
     ) -> Result<(), GpuError> {
+        let libs = self.lock();
+        if libs.is_closed() {
+            return Err(write_refused());
+        }
         self.check(gpu)?;
-        self.write_key_values(values)
+        let written = self.write_key_values(values);
+        drop(libs);
+        written
     }
 
     /// Deletes the values named in `names` from this GPU's driver key.
     /// **Writes the registry.** Another GPU's id is refused, then whatever
     /// [`override_deletions`] refuses, and only then is anything deleted; a
-    /// value that is not there is not an error (see [`ceiling`]).
+    /// value that is not there is not an error (see [`ceiling`]). A closed
+    /// backend refuses before anything; the lock is held through the
+    /// deletion, as for the write.
     fn delete_override_values(&self, gpu: &GpuId, names: &[String]) -> Result<(), GpuError> {
+        let libs = self.lock();
+        if libs.is_closed() {
+            return Err(write_refused());
+        }
         self.check(gpu)?;
-        self.delete_key_values(names)
+        let deleted = self.delete_key_values(names);
+        drop(libs);
+        deleted
     }
 
     /// Degraded when either vendor library failed to load or start. The
     /// backend can still be usable through the other one (see `describe`),
     /// but every reading that needs the missing library fails until the
-    /// backend is opened again.
+    /// backend is opened again. Degraded with [`ADAPTER_RESTARTING`] once
+    /// the libraries are closed.
     fn health(&self) -> BackendHealth {
         let libs = self.lock();
+        if libs.is_closed() {
+            return BackendHealth::Degraded(ADAPTER_RESTARTING.into());
+        }
         library_health(libs.nvml.as_ref().err(), libs.nvapi.as_ref().err())
+    }
+
+    /// Closes NVML, the platform controller's client and NVAPI, in that
+    /// order, with the lock every call takes held; waits at most `limit`
+    /// for a call in flight, and answers false with nothing changed when it
+    /// did not end in time. Every backend of the same discovery shares
+    /// these libraries, so all of them are closed. Closing again closes
+    /// nothing and answers true (see the `close` submodule).
+    fn close_within(&self, limit: std::time::Duration) -> bool {
+        self.close_libraries_within(limit)
     }
 
     /// One reading for each control this GPU has, in the order they are
@@ -516,6 +487,7 @@ impl GpuBackend for NvidiaBackend {
     /// engine's apply calls this, after it has validated the values and
     /// written its journal.
     fn write_control(&self, gpu: &GpuId, values: &TuningValues) -> Result<(), GpuError> {
+        self.refuse_write_if_closed()?;
         self.check(gpu)?;
         self.write_controls(values)
     }
@@ -530,6 +502,7 @@ impl GpuBackend for NvidiaBackend {
     /// then is the packet read again and the target written (see the
     /// `target` submodule). Nothing is read back here.
     fn write_platform_target(&self, gpu: &GpuId, target_mw: u32) -> Result<(), GpuError> {
+        self.refuse_write_if_closed()?;
         self.check(gpu)?;
         self.write_target(target_mw)
     }

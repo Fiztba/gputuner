@@ -16,6 +16,10 @@
 //!   through [`safe_mode`], for the command line's `service install` and
 //!   `service uninstall`.
 //!
+//! It listens to Windows' notifications about display adapters through
+//! [`adapter_watch`], holding each adapter's display interface open with no
+//! access rights; that changes nothing and never refuses a removal.
+//!
 //! Apart from that it writes nothing outside the app's own two folders (see
 //! [`dirs`]), and every read and write under them goes through
 //! [`secure_dir`].
@@ -54,6 +58,7 @@ pub const SERVICE_LOG_NAME: &str = "service.log";
 pub const PIPE_NAME: &str = r"\\.\pipe\GPUTuner2.Service";
 
 pub mod adapter_registry;
+pub mod adapter_watch;
 pub mod battery;
 pub mod class_key;
 pub mod devices;

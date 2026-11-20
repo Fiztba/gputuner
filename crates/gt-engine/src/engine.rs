@@ -18,6 +18,8 @@
 //! - `health` says whether discovery should be repeated and gives the lines
 //!   for the service log.
 //! - `report` builds the compatibility report.
+//! - `close` closes the hardware when Windows is about to stop a display
+//!   adapter; a closed engine does nothing to hardware from then on.
 //! - `settings` keeps the machine settings.
 //! - `tuning` holds the controls, apply, revert and the watch on what is
 //!   applied.
@@ -58,6 +60,7 @@ use crate::tuning::Tuning;
 
 mod baselines;
 mod ceiling;
+mod close;
 mod health;
 mod override_after;
 mod override_check;
@@ -74,6 +77,7 @@ mod settings;
 mod start;
 mod tuning;
 
+pub use close::{CloseReport, EngineCloser, ADAPTER_RESTARTING};
 pub use override_after::{OverrideTick, OVERRIDE_CHECK_AFTER};
 pub use override_foreign::{ForeignRemoval, NO_CLASS_KEY};
 pub use override_keep::PROOF_NOT_KEPT;
@@ -214,6 +218,9 @@ pub struct Engine {
     /// ([`Engine::use_class_key`]): no engine reaches the registry that way
     /// unless it is told to.
     class_key: Option<Arc<dyn OfflineRegistry + Send + Sync>>,
+    /// Closing the hardware ([`Engine::close_hardware`]): the flag, shared
+    /// with the sampler, and the backends to close.
+    closing: Arc<close::Closing>,
     sampler: Sampler,
 }
 
@@ -397,7 +404,9 @@ impl Engine {
     }
 
     /// Stops sampling and waits for the sampler thread, however long that
-    /// takes. Dropping the engine does the same.
+    /// takes. Dropping the engine does the same. Writes nothing, also on a
+    /// closed engine: putting back what was applied is the service's
+    /// call, and a closed engine refuses it.
     pub fn shutdown(&mut self) {
         self.sampler.shutdown();
     }
@@ -415,6 +424,8 @@ impl Engine {
 mod tests;
 #[cfg(test)]
 mod tests_ceiling;
+#[cfg(test)]
+mod tests_close;
 #[cfg(test)]
 mod tests_ceiling_path;
 #[cfg(test)]

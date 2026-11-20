@@ -160,6 +160,48 @@ pub struct Fake {
     /// the sampler runs; `None` is a backend whose samples carry none, as
     /// one that cannot read them.
     pub limiter: Option<FakeLimiter>,
+    /// What `close_within` answers, and a record of every call; `None` is a
+    /// backend with nothing to close, as the trait's default.
+    pub close: Option<FakeClose>,
+}
+
+/// The closing of a [`Fake`]: every limit it was given, and whether it
+/// answers that it closed. Shared with the test. Nothing here touches
+/// hardware.
+#[derive(Debug, Clone, Default)]
+pub struct FakeClose {
+    state: Arc<Mutex<(Vec<std::time::Duration>, bool)>>,
+}
+
+impl FakeClose {
+    /// A backend that closes when asked.
+    pub fn closing() -> Self {
+        Self::default()
+    }
+
+    /// A backend whose call in flight does not end in time: it answers that
+    /// it did not close.
+    pub fn refusing() -> Self {
+        let close = Self::default();
+        close.refuse(true);
+        close
+    }
+
+    /// Whether later calls answer that the backend did not close.
+    pub fn refuse(&self, refuse: bool) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).1 = refuse;
+    }
+
+    /// The limit of every call so far, oldest first.
+    pub fn calls(&self) -> Vec<std::time::Duration> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).0.clone()
+    }
+
+    fn close(&self, limit: std::time::Duration) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0.push(limit);
+        !state.1
+    }
 }
 
 /// The limiter reasons a [`Fake`]'s samples carry, shared with the test
@@ -345,6 +387,9 @@ impl GpuBackend for Fake {
     }
     fn health(&self) -> BackendHealth {
         self.health.clone()
+    }
+    fn close_within(&self, limit: std::time::Duration) -> bool {
+        self.close.as_ref().is_none_or(|close| close.close(limit))
     }
     fn read_controls(&self, _: &GpuId) -> Partial<Vec<ControlReading>> {
         self.trip();

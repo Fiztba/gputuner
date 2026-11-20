@@ -3,7 +3,8 @@
 //! One thread samples every GPU at a fixed interval into a per-GPU ring
 //! buffer holding the last 30 minutes. A pass that overruns its interval does
 //! not delay the schedule further: the next pass starts at once and its
-//! samples are marked late. Sampling only reads from the backends.
+//! samples are marked late. Sampling only reads from the backends, and
+//! once the engine has closed its hardware it reads nothing at all.
 //!
 //! Each pass also takes one system sample (mains and battery) into its own
 //! ring buffer of the same length, and publishes it after the pass's GPU
@@ -185,6 +186,9 @@ struct Shared {
     progress: Mutex<Progress>,
     stop: Mutex<bool>,
     wake: Condvar,
+    /// Set when the engine that owns the sampler has closed its hardware:
+    /// from then on a pass takes no sample at all (see [`Sampler::closed_flag`]).
+    closed: Arc<AtomicBool>,
 }
 
 /// Locks a mutex, carrying on with the data if another thread panicked.
@@ -215,6 +219,12 @@ impl Shared {
     /// reading absent, so history shows the gap instead of hiding it. Every
     /// sample is stamped by `stamper`, so stamps only ever grow.
     fn pass(&self, interval: Duration, stamper: &mut Stamper) -> bool {
+        // The engine has closed its hardware: nothing is read, stored or
+        // published, and the pass counts as completed, so that a sampler
+        // with nothing to do is not taken for one that is stuck.
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
         let started = Instant::now();
         let system_at_ms = stamper.next((self.clock)());
         let system = self
@@ -362,6 +372,7 @@ impl Sampler {
             progress: Mutex::new(progress),
             stop: Mutex::new(false),
             wake: Condvar::new(),
+            closed: Arc::new(AtomicBool::new(false)),
         });
         let worker = Arc::clone(&shared);
         let interval = Duration::from_millis(config.interval_ms());
@@ -443,6 +454,14 @@ impl Sampler {
     /// subscription carries both in the order they happen.
     pub(crate) fn subscribers(&self) -> Arc<Subscribers> {
         Arc::clone(&self.shared.subscribers)
+    }
+
+    /// The flag that makes every later pass take no sample: GPU samples and
+    /// the system sample alike. The engine that owns the sampler sets it
+    /// when it closes its hardware; it is never cleared. A pass in flight
+    /// when it is set ends as it began.
+    pub(crate) fn closed_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shared.closed)
     }
 
     /// How long ago a sampling pass last ran to its end, counting only the

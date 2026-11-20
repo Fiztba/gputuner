@@ -42,8 +42,17 @@ pub(super) fn holds_exactly(key: &[OverrideValue], values: &[OverrideValue]) -> 
 
 impl Engine {
     /// The GPU `gpu`, or the error that says there is none.
+    /// The GPU `gpu`, or the error that says there is none. For the calls
+    /// that write the registry or the journal (apply, removal, keep and the
+    /// removal of another tool's values): refused with
+    /// [`OverrideError::AdapterRestarting`] once the engine has closed its
+    /// hardware.
     pub(super) fn override_gpu(&self, gpu: &GpuId) -> Result<&EngineGpu, OverrideError> {
-        self.ceiling_gpu(gpu).map_err(|_| OverrideError::UnknownGpu(gpu.clone()))
+        let found = self.ceiling_gpu(gpu).map_err(|_| OverrideError::UnknownGpu(gpu.clone()))?;
+        if self.is_closed() {
+            return Err(OverrideError::AdapterRestarting);
+        }
+        Ok(found)
     }
 
     /// The data folder the override journal is kept in, or why there is

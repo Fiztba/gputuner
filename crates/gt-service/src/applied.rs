@@ -58,8 +58,10 @@ use crate::slot::EngineSlot;
 use crate::stop::Stop;
 
 mod brakes;
+mod closed;
 
 pub use brakes::{feed_brakes, Samples};
+use closed::settle_while_closed;
 
 /// How often what is applied is read back while the service runs.
 pub const CHECK_EVERY: Duration = Duration::from_secs(5);
@@ -415,6 +417,10 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
         );
         return;
     };
+    if engine.is_closed() {
+        settle_while_closed(&engine, stopping);
+        return;
+    }
     // Before anything is asked of the driver: a put-back that hangs must
     // not keep the record from being settled.
     if stopping != Stopping::Failed {

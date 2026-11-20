@@ -17,6 +17,10 @@ pub struct Quality {
     /// How many of them run on the generic backend because their vendor
     /// backend did not start.
     pub fallbacks: usize,
+    /// The engine has closed its hardware, because a display adapter was
+    /// stopped ([`Engine::close_hardware`]): worse than any engine that is
+    /// not closed.
+    pub closed: bool,
 }
 
 impl Quality {
@@ -35,19 +39,27 @@ impl Quality {
             count => format!(", {count} on the generic backend as a fallback"),
         };
         let state = if self.degraded { "degraded" } else { "complete" };
-        format!("{gpus}{fallbacks}, {state}")
+        let closed = if self.closed { ", closed while a display adapter restarts" } else { "" };
+        format!("{gpus}{fallbacks}, {state}{closed}")
     }
 }
 
 /// Whether the result `new` of a repeated discovery should replace the
 /// engine in use, whose discovery came to `current`. Pure.
 ///
-/// A result that is not degraded replaces a degraded one. Between two
+/// An engine that is not closed replaces a closed one, whatever either
+/// found, and a closed one replaces nothing: the engine of the discovery
+/// after a display adapter came back always replaces the one that was
+/// closed for it. Otherwise a result that is not degraded replaces a
+/// degraded one. Between two
 /// degraded results the new one wins only when it is better in one respect
 /// and worse in none: it found at least as many GPUs, at least as many of
 /// them without a fallback, and more of one or the other. Equal results
 /// never replace, so clients are not disconnected for nothing.
 pub fn is_better(current: &Quality, new: &Quality) -> bool {
+    if current.closed || new.closed {
+        return current.closed && !new.closed;
+    }
     if !new.degraded {
         return current.degraded;
     }
@@ -70,5 +82,6 @@ pub fn quality_of(engine: &Engine) -> Quality {
         degraded: engine.degraded().is_some(),
         gpus: engine.system().gpus.len(),
         fallbacks: report.gpus.iter().filter(|gpu| fell_back(gpu)).count(),
+        closed: engine.is_closed(),
     }
 }

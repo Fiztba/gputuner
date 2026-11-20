@@ -68,6 +68,10 @@ pub enum PlatformUnavailable {
     /// The client is open and a read of the packet failed.
     #[error("the platform power controller could not be read ({0})")]
     ReadFailed(NvapiError),
+    /// The client was closed because the graphics adapter is restarting.
+    /// What a closed backend answers.
+    #[error("{}", super::ADAPTER_RESTARTING)]
+    AdapterRestarting,
 }
 
 impl PlatformUnavailable {
@@ -80,6 +84,7 @@ impl PlatformUnavailable {
             Self::NvapiNotLoaded(e) | Self::OpenFailed(e) | Self::ReadFailed(e) => {
                 Some(GpuError::from(e.clone()))
             }
+            Self::AdapterRestarting => Some(super::restarting()),
         }
     }
 }

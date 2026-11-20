@@ -96,6 +96,11 @@ impl Engine {
     ///
     /// Nothing is done by an engine that may not write its folder.
     pub fn hold_ceilings(&self) -> Vec<String> {
+        // A closed engine holds nothing: a hold that cannot be written
+        // while the adapter restarts is no failure.
+        if self.is_closed() {
+            return Vec::new();
+        }
         let Ok((dir, trust)) = self.override_home() else { return Vec::new() };
         let mut lines = Vec::new();
         for found in &self.gpus {

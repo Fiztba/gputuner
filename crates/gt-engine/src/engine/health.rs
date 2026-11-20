@@ -6,6 +6,10 @@ use gt_core::{BaselineKey, GpuIdentity, ItemError};
 use super::{Engine, EngineGpu, Live};
 use crate::baseline_store::{Kept, BASELINE_FILE};
 
+/// Why a closed engine is degraded.
+pub const CLOSED_REASON: &str =
+    "the engine has closed its hardware, because Windows is restarting the graphics adapter";
+
 /// Why a discovery that found `gpus` and met `discovery_errors` should be
 /// repeated, or `None` when it is as good as it gets: no GPU was found, a
 /// GPU runs on the generic backend because its vendor backend did not start,
@@ -73,8 +77,18 @@ impl Engine {
     /// discovery dropped a candidate. `None` when nothing would be gained by
     /// trying again. Worked out once, when the engine started: a backend
     /// loads its libraries when it is opened and never again.
+    ///
+    /// Once the engine has closed its hardware ([`Engine::close_hardware`])
+    /// it is always degraded, with [`CLOSED_REASON`] first: discovery is to
+    /// bring the next engine.
     pub fn degraded(&self) -> Option<String> {
-        self.degraded.clone()
+        if !self.is_closed() {
+            return self.degraded.clone();
+        }
+        Some(match &self.degraded {
+            Some(before) => format!("{CLOSED_REASON}; {before}"),
+            None => CLOSED_REASON.to_owned(),
+        })
     }
 
     /// Why the baseline for `identity` is in memory and not in the file.

@@ -80,6 +80,9 @@ impl Engine {
     /// state afterwards. A journal of a GPU that was not found has no state
     /// to send.
     pub fn override_at_start(&self, discovery_had_a_minute: bool) -> Vec<String> {
+        if self.is_closed() {
+            return Vec::new();
+        }
         let Ok((dir, trust)) = self.override_home() else { return Vec::new() };
         let mut lines = Vec::new();
         let mut waits = false;

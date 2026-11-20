@@ -24,7 +24,7 @@ fn discovery_is_repeated_after_5_15_and_60_seconds_and_then_every_5_minutes() {
 }
 
 fn quality(degraded: bool, gpus: usize, fallbacks: usize) -> Quality {
-    Quality { degraded, gpus, fallbacks }
+    Quality { degraded, gpus, fallbacks, closed: false }
 }
 
 #[test]
@@ -123,6 +123,17 @@ impl Rig {
         timing: Timing,
         start: impl Fn() -> io::Result<Engine> + Send + Sync + 'static,
     ) -> Self {
+        let watcher = crate::testing::HandWatcher::new(Vec::new());
+        Self::start_watched(timing, watcher, start)
+    }
+
+    /// As [`Rig::start`], with the watch over display adapters that
+    /// `watcher` gives, which the test drives.
+    pub(super) fn start_watched(
+        timing: Timing,
+        watcher: Arc<dyn crate::adapters::AdapterWatcher>,
+        start: impl Fn() -> io::Result<Engine> + Send + Sync + 'static,
+    ) -> Self {
         let slot = Arc::new(EngineSlot::new());
         let stop = Stop::new();
         let sessions = Arc::new(Sessions::new());
@@ -134,6 +145,7 @@ impl Rig {
             start: Arc::new(start),
             timing,
             discovering: Arc::clone(&discovering),
+            adapters: crate::adapters::Adapters::new(watcher, timing.adapter_close),
         };
         Self { slot, stop, sessions, discovering, thread: supervisor.spawn().unwrap() }
     }

@@ -16,14 +16,21 @@
 //! in [`platform`], which also opens and closes the library's
 //! platform-controller client and reads through it.
 //!
+//! Besides those, the library's own initialise and its inverse, the unload,
+//! are called: the first in [`Nvapi::load`], the second when the last share
+//! of the loaded library goes (see `Library`). Neither changes anything on
+//! the GPU.
+//!
 //! The library is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: whatever it
 //! imports is then looked for in the system directory only, never in the
 //! program folder, the current directory or the `PATH`.
 //! <https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw>
 
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use windows::core::{PCSTR, PCWSTR};
+use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
@@ -37,6 +44,12 @@ const ID_GET_VBIOS_VERSION: u32 = 0xA561_FD7D;
 const ID_GET_PCI_IDENTIFIERS: u32 = 0x2DDF_B66E;
 const ID_GET_BUS_ID: u32 = 0x1BE0_B8E5;
 const ID_GET_DRIVER_VERSION: u32 = 0x2926_AAAD;
+/// The library's unload: the inverse of [`ID_INITIALIZE`], no arguments.
+/// It is in both id tables of the library this project examined
+/// (`local/analysis/nvapi-621.14/shim_idtable.tsv` and `impl_idtable.tsv`),
+/// and the reload probe of 2026-11-20 called it three times with status 0
+/// and loaded the library again afterwards. It changes nothing on the GPU.
+const ID_UNLOAD: u32 = 0xD22B_DD7E;
 
 /// Length of an NVAPI short string buffer, terminator included (NVAPI SDK).
 pub const SHORT_STRING_LEN: usize = 64;
@@ -89,6 +102,10 @@ pub enum NvapiError {
     /// refusal says why.
     #[error(transparent)]
     PolicyLimitRefused(#[from] power::PolicyLimitRefusal),
+    /// The libraries were closed because the graphics adapter is
+    /// restarting, and nothing was called. What a closed backend answers.
+    #[error("{}", crate::backend::ADAPTER_RESTARTING)]
+    AdapterRestarting,
     /// Any other NVAPI status.
     #[error("NVAPI status {0}")]
     Other(i32),
@@ -186,13 +203,84 @@ type FnGpuPci = unsafe extern "C" fn(RawGpu, *mut u32, *mut u32, *mut u32, *mut 
 type FnGpuU32 = unsafe extern "C" fn(RawGpu, *mut u32) -> i32;
 type FnDriver = unsafe extern "C" fn(*mut u32, *mut u8) -> i32;
 
-/// A loaded and initialised NVAPI library.
-///
-/// The module is deliberately kept loaded for the life of the process: the
-/// verified table has no unload entry, and freeing an initialised vendor
-/// library without unloading it is not safe.
+/// A loaded and initialised NVAPI library. Dropping it unloads the library
+/// (its unload call, then the module is freed) once nothing opened through
+/// it is left: the platform controller's client keeps the library loaded
+/// until it has been closed (see `Library`).
 pub struct Nvapi {
+    library: Arc<Library>,
+}
+
+/// The module of one [`Nvapi`] and its query entry point, with the one
+/// successful initialise that came with it.
+///
+/// It is shared by the [`Nvapi`] value and by every platform controller's
+/// client opened through it, and goes when the last of them goes. A client
+/// gives back its use of the platform-controller mode in its own `drop`,
+/// before its share of the library is let go, so **the client is always
+/// closed before the library is unloaded**, whichever of the two is dropped
+/// first.
+///
+/// Dropping it calls the library's unload (the inverse of the initialise in
+/// [`Nvapi::load`]) and then frees the module, in the order the reload
+/// probe of 2026-11-20 used and that worked. Nothing resolved through the
+/// library is called afterwards: every pointer resolved through it is
+/// either called at once and not kept, or kept inside a value that holds a
+/// share of this `Library` (the client).
+pub(crate) struct Library {
     query: QueryFn,
+    module: HMODULE,
+}
+
+// SAFETY: the module handle and the query entry point are process-wide and
+// not tied to the thread that loaded the library, and NVAPI accepts calls
+// from any thread (see the `SAFETY` comment on `Libs` in `backend`). A
+// `Library` is never changed after it is built; its one action, the unload
+// in `drop`, runs once, when the last share of it goes, and is serialised
+// with the platform controller's calls of the process.
+unsafe impl Send for Library {}
+// SAFETY: as for `Send`: through a shared reference only the query entry
+// point is called, which only looks an id up.
+unsafe impl Sync for Library {}
+
+impl Library {
+    /// Resolves a function id; null means the function is unavailable.
+    fn resolve(&self, id: u32, name: &'static str) -> NvapiResult<*mut c_void> {
+        // SAFETY: `query` is the library's query entry point, valid while
+        // this `Library` exists (the module is freed only in its `drop`); it
+        // only looks the id up and returns a pointer or null.
+        let p = unsafe { (self.query)(id) };
+        if p.is_null() {
+            return Err(NvapiError::FunctionUnavailable(name));
+        }
+        Ok(p)
+    }
+}
+
+impl Drop for Library {
+    /// Unloads the library, then frees the module. A library whose unload
+    /// is not offered, or answers anything but success, is not freed: it
+    /// may still be initialised, and freeing an initialised vendor library
+    /// is not safe. It is then left loaded, as every library was before it
+    /// could be unloaded; nothing calls into it any more either way.
+    fn drop(&mut self) {
+        // Serialised with the platform controller's calls of the process,
+        // so that no client of another set of libraries is opened, read or
+        // closed while this one unloads.
+        let _one = platform::one_call_at_a_time();
+        let Ok(unload) = self.resolve(ID_UNLOAD, "Unload") else { return };
+        // SAFETY: non-null; the id maps to `int ()` in both id tables.
+        let unload: FnInit = unsafe { std::mem::transmute::<*mut c_void, FnInit>(unload) };
+        // SAFETY: the library is loaded and the signature matches. The call
+        // takes no argument and pairs with the one initialise that
+        // succeeded in `Nvapi::load` for this `Library`; it runs once, here.
+        if map_status(unsafe { unload() }).is_ok() {
+            // SAFETY: `module` came from `LoadLibraryExW` in `Nvapi::load`
+            // and is released exactly once, here, after the unload, with no
+            // pointer resolved through it left to be called.
+            let _ = unsafe { FreeLibrary(self.module) };
+        }
+    }
 }
 
 /// Handle of one physical GPU, valid while its [`Nvapi`] is alive.
@@ -235,25 +323,33 @@ impl Nvapi {
         // SAFETY: the export is a cdecl function taking a 32-bit function id
         // and returning a function pointer or null.
         let query: QueryFn = unsafe { std::mem::transmute::<RawFn, QueryFn>(entry) };
-        let api = Self { query };
-        let init = api.resolve(ID_INITIALIZE, "Initialize")?;
-        // SAFETY: the id maps to `int ()` in the verified table.
+        // SAFETY: `query` is the entry point just resolved from the loaded
+        // module; it only looks the id up and returns a pointer or null.
+        let init = unsafe { query(ID_INITIALIZE) };
+        if init.is_null() {
+            return Err(NvapiError::FunctionUnavailable("Initialize"));
+        }
+        // SAFETY: non-null; the id maps to `int ()` in the verified table.
         let init: FnInit = unsafe { std::mem::transmute::<*mut c_void, FnInit>(init) };
         // SAFETY: the library is loaded and the signature matches.
         map_status(unsafe { init() })?;
-        Ok(api)
+        // Only an initialise that succeeded makes a `Library`, whose drop
+        // unloads. A library that did not initialise is left loaded, as
+        // before: nothing is known about freeing one in that state.
+        Ok(Self { library: Arc::new(Library { query, module }) })
     }
 
     /// Resolves a function id; null means the function is unavailable.
     /// `name` is only what the error calls the function.
     pub(crate) fn resolve(&self, id: u32, name: &'static str) -> NvapiResult<*mut c_void> {
-        // SAFETY: `query` is the library's query entry point; it only looks
-        // the id up and returns a pointer or null.
-        let p = unsafe { (self.query)(id) };
-        if p.is_null() {
-            return Err(NvapiError::FunctionUnavailable(name));
-        }
-        Ok(p)
+        self.library.resolve(id, name)
+    }
+
+    /// A share of the library, for a value that keeps pointers resolved
+    /// through it (the platform controller's client): the library stays
+    /// loaded while that value exists.
+    pub(crate) fn library(&self) -> Arc<Library> {
+        Arc::clone(&self.library)
     }
 
     /// Enumerates the physical GPU handles.

@@ -268,6 +268,25 @@ pub trait GpuBackend: Send + Sync {
         BackendHealth::Ready
     }
 
+    /// Stops using the hardware, for good: Windows is about to stop the
+    /// display adapter, or the service is about to restart it. Waits at most
+    /// `limit` for a call of this backend that is in flight. Returns true
+    /// once **no call of this backend can reach a vendor library or the
+    /// driver any more**: every library it held is closed, and every later
+    /// call answers with an error or with nothing, in words that say the
+    /// graphics adapter is restarting. A closed backend stays closed;
+    /// discovery brings a new one. [`GpuBackend::health`] is then
+    /// [`BackendHealth::Degraded`].
+    ///
+    /// Returns false when the call in flight did not end in time; the
+    /// backend is then not closed. The default is for a backend that holds
+    /// nothing a restart of the adapter could invalidate: it has nothing to
+    /// close and answers true.
+    fn close_within(&self, limit: std::time::Duration) -> bool {
+        let _ = limit;
+        true
+    }
+
     /// Reads the controls of `gpu` as they are now: range, default and
     /// current value of each. Read-only. A control that could not be read
     /// is explained in the errors under its wire name (for example
