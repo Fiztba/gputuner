@@ -31,9 +31,15 @@ use crate::testing::{
 pub(super) const FRIDAY: u64 = 1_005;
 pub(super) const SATURDAY: u64 = 1_006;
 
-/// The ceiling the tests write: 200 W on a factory maximum of 175 W.
+/// The ceiling the tests write: 200 W on a factory maximum of 175 W, with
+/// the soft limit every power ceiling passes until the CPU module exists
+/// (`adapter_rating`) acknowledged.
 pub(super) fn ceiling_request() -> OverrideRequest {
-    OverrideRequest { power_ceiling_mw: Some(200_000), ..OverrideRequest::default() }
+    OverrideRequest {
+        power_ceiling_mw: Some(200_000),
+        acknowledged: vec![gt_core::OverrideWarningId::AdapterRating],
+        ..OverrideRequest::default()
+    }
 }
 
 /// One machine with the GPU `g0` on the fake backend: its driver key, its

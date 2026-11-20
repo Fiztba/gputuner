@@ -51,17 +51,24 @@ pub enum PlanError {
     OutOfRange(String),
 }
 
-/// The two questions a plan asks besides the state. The engine answers
-/// them from the record of proofs and from the machine settings, both read
-/// for each plan; they are parameters so that the rules can be tested
-/// either way.
+/// What a plan asks besides the state. The engine answers it from the
+/// record of proofs and from the machine settings, both read for each plan;
+/// it is a parameter so that the rules can be tested either way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Gates {
     /// Whether a proof has passed for this GPU.
     pub proof_passed: bool,
     /// Whether "allow unvalidated overrides" is switched on.
     pub unvalidated_allowed: bool,
+    /// The power adapter's rating stored for this machine, in milliwatts;
+    /// `None` when none is stored. Only the soft limit `adapter_rating`
+    /// reads it.
+    pub adapter_rating_mw: Option<u32>,
 }
+
+/// How the rating is stored, for the warning `adapter_rating` when none is:
+/// the command line's own words for it.
+pub const STORE_ADAPTER_RATING: &str = "gputuner adapter set <watts>";
 
 /// The blocker `proof_needed`'s sentence.
 pub const PROOF_NEEDED: &str = "no proof has passed on this GPU model, firmware version and \
@@ -149,7 +156,8 @@ pub(crate) fn plan_encoded(
         })
         .collect();
 
-    let warnings = if request.proof { Vec::new() } else { warnings(map, request) };
+    let warnings =
+        if request.proof { Vec::new() } else { warnings(map, request, gates.adapter_rating_mw) };
     let mut blockers: Vec<PlanBlocker> = foreign.collect();
     for (policy, _) in touched.iter().filter(|(policy, _)| !policy.max.confirmed) {
         blockers.push(blocker(PlanBlockerId::UnconfirmedField, unconfirmed_text(policy)));
@@ -301,9 +309,45 @@ fn ratio_text(numerator: u32, denominator: u32) -> String {
     format!("{}.{:02}", hundredths / 100, hundredths % 100)
 }
 
+/// The sentence of the soft limit `adapter_rating` for a power ceiling of
+/// `ceiling_mw`, with the rating stored for the machine, if any. Until the
+/// CPU module exists, the CPU's minimum and the system reserve are missing,
+/// so the warning is there for every power ceiling and says which case it
+/// is: no rating stored; the ceiling by itself above the rating; or within
+/// it, with what is not counted yet. Pure.
+pub fn adapter_rating_text(ceiling_mw: u32, rating_mw: Option<u32>) -> String {
+    let watts = |mw: u32| format_policy_value(PowerPolicyUnit::Milliwatt, mw);
+    let shown = watts(ceiling_mw);
+    match rating_mw {
+        None => format!(
+            "no power adapter rating is stored for this machine, so it cannot be told whether a \
+             power ceiling of {shown} fits the power adapter; the rating on the adapter's label \
+             is stored with \"{STORE_ADAPTER_RATING}\""
+        ),
+        Some(rating) if ceiling_mw > rating => format!(
+            "a power ceiling of {shown} is {} above the power adapter's stored rating of {}, \
+             before anything the CPU and the rest of the machine draw is counted",
+            watts(ceiling_mw - rating),
+            watts(rating)
+        ),
+        Some(rating) => format!(
+            "a power ceiling of {shown} is within the power adapter's stored rating of {}, but \
+             what the CPU and the rest of the machine draw is not counted yet, so it is not shown \
+             to fit the power adapter",
+            watts(rating)
+        ),
+    }
+}
+
 /// The soft limits the ceilings of `request` pass, each with whether the
-/// request acknowledges it. Every ceiling has been checked against `map`.
-fn warnings(map: &PowerMap, request: &OverrideRequest) -> Vec<OverrideWarning> {
+/// request acknowledges it, in the contract's order: far above factory,
+/// the adapter rating, then the currents. Every ceiling has been checked
+/// against `map`; `rating_mw` is the adapter rating stored, if any.
+fn warnings(
+    map: &PowerMap,
+    request: &OverrideRequest,
+    rating_mw: Option<u32>,
+) -> Vec<OverrideWarning> {
     let warning = |id: OverrideWarningId, text: String| OverrideWarning {
         id,
         text,
@@ -328,6 +372,8 @@ fn warnings(map: &PowerMap, request: &OverrideRequest) -> Vec<OverrideWarning> {
             };
             found.push(warning(OverrideWarningId::FarAboveFactory, text));
         }
+        let text = adapter_rating_text(ceiling, rating_mw);
+        found.push(warning(OverrideWarningId::AdapterRating, text));
     }
     let currents = [
         (PowerPolicyRole::CoreRail, request.core_rail_ceiling_ma),
@@ -370,3 +416,7 @@ fn warnings(map: &PowerMap, request: &OverrideRequest) -> Vec<OverrideWarning> {
 #[cfg(test)]
 #[path = "plan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "plan_rating_tests.rs"]
+mod rating_tests;

@@ -6,7 +6,7 @@ namespace GpuTuner.Ipc;
 /// A soft limit of the power-ceiling override: a warning a request has to acknowledge by name.
 /// <see cref="Other"/> stands for a warning a newer service added.
 /// </summary>
-public enum OverrideWarningId { FarAboveFactory, CurrentBeyondProportion, Other }
+public enum OverrideWarningId { FarAboveFactory, CurrentBeyondProportion, AdapterRating, Other }
 
 /// <summary>
 /// Something that keeps a plan from being applied now. <see cref="Other"/> stands for a reason a

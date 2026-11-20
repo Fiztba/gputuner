@@ -7,7 +7,9 @@
 //! change the stored profiles or to apply or keep one, `override image`
 //! hands it a firmware image file to keep, `override apply --yes` and
 //! `override remove` ask it to write or delete this app's power-ceiling
-//! override values in a GPU's driver key, `override keep` asks it to keep
+//! override values in a GPU's driver key, `override remove-foreign --yes`
+//! asks it to save and delete the values in that key that another tool
+//! wrote, `override keep` asks it to keep
 //! the override on trial, and `override allow-unvalidated` asks it to
 //! switch "allow unvalidated overrides" in its settings file. The
 //! in-process engine never
@@ -302,6 +304,9 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             let only = match chosen.action {
                 ceiling::Action::Keep => "keeps a power-ceiling override",
                 ceiling::Action::AllowUnvalidated(_) => "stores the machine settings",
+                ceiling::Action::RemoveForeign { .. } => {
+                    "saves and removes override values another tool wrote"
+                }
                 _ => "writes or removes a power-ceiling override",
             };
             return Err(usage(format!(
@@ -337,8 +342,9 @@ fn check_rights(
 /// commands fall back to the in-process engine, which only reads. A command
 /// that only the service can carry out (`adapter set`, `adapter clear`,
 /// `tune set`, `tune revert`, the `profile` commands but the list,
-/// `override image`, `override apply`, `override remove`, `override keep`,
-/// `override allow-unvalidated`) never falls back:
+/// `override image`, `override apply`, `override remove`, `override
+/// remove-foreign`, `override keep`, `override allow-unvalidated`) never
+/// falls back:
 /// without the service it is refused before any hardware is read
 /// in-process. The pipe is opened at the identification level, and at the
 /// impersonation level only for such a command, which needs `configure`,

@@ -97,7 +97,8 @@ fn each_usage_error_is_refused_with_exit_code_2() {
     );
     assert_eq!(
         usage_error(&["override", "allow-unvalidated", "on", "--yes"]),
-        "--yes applies only to 'override apply' and 'override remove --offline'"
+        "--yes applies only to 'override apply', 'override remove --offline' and 'override \
+         remove-foreign'"
     );
     assert_eq!(
         usage_error(&["override", "allow-unvalidated", "on", "--power", "200"]),

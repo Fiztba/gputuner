@@ -153,6 +153,45 @@ pub struct SetAllowUnvalidatedOverridesResult {
     pub settings: MachineSettings,
 }
 
+/// Name of the event sent to subscribed clients on every change of the
+/// power-ceiling override's state on a GPU.
+pub const OVERRIDE_EVENT: &str = "override";
+
+/// `data` of the [`OVERRIDE_EVENT`] event: the new state on one GPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverrideEvent {
+    /// The state after the change, as `get_override` gives it.
+    pub state: OverrideState,
+}
+
+method_spec!(
+    /** `remove_foreign_override`. */
+    RemoveForeignOverride,
+    "remove_foreign_override",
+    RemoveForeignOverrideParams,
+    RemoveForeignOverrideResult
+);
+
+/// Parameters of `remove_foreign_override`. Needs the `override` level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveForeignOverrideParams {
+    /// The GPU.
+    pub gpu: GpuId,
+}
+
+/// Result of `remove_foreign_override`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveForeignOverrideResult {
+    /// The state afterwards, as `get_override` gives it.
+    pub state: OverrideState,
+    /// The values that were deleted: those in the key this app did not
+    /// write. Empty when there were none.
+    pub removed: Vec<KeyValue>,
+    /// The name of the file in the service's data folder they were saved to
+    /// before anything was deleted. `None` when there was nothing to save.
+    pub saved_as: Option<String>,
+}
+
 /// Parameters of `get_override`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetOverrideParams {

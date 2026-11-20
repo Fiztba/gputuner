@@ -21,6 +21,11 @@
 //!   service, from an elevated administrator terminal (see [`offline`]). It
 //!   never goes through a [`Source`]: `main` sends it to [`offline::run`]
 //!   before any is opened. Without `--yes` it only reads.
+//! - `override remove-foreign [--yes] [--gpu <id>]` deals with the values in
+//!   the key that this app did not write, another tool's. Without `--yes` it
+//!   only reads and shows them; with `--yes` it asks the service to save them
+//!   to a file in its data folder and delete them (`remove_foreign_override`;
+//!   see [`foreign`]). Needs the `override` level.
 //! - `override keep [--gpu <id>]` asks the service to keep the override
 //!   that is on trial (`keep_override`; see [`keep`]). Needs the `override`
 //!   level.
@@ -36,13 +41,16 @@
 //! for `override` (one `get_override` state per GPU, and the machine settings
 //! or why they could not be read) and `{"gpus": [ ... ]}` for `override
 //! image`; for `override plan`, and for `override apply` without `--yes`,
-//! the plan; for `override apply --yes`, `override remove`, `override keep`
-//! and `override allow-unvalidated`, the service's result as it came.
+//! the plan; for `override remove-foreign` without `--yes`, `{"gpu": ...,
+//! "foreign": [ ... ]}`, the values it would remove; for `override apply
+//! --yes`, `override remove`, `override remove-foreign --yes`, `override
+//! keep` and `override allow-unvalidated`, the service's result as it came.
 //!
 //! This program writes nothing to hardware, the driver, the registry or the
 //! settings itself, but for `override remove --offline --yes`: otherwise
 //! only the service writes, when `override apply --yes`, `override remove`,
-//! `override keep` or `override allow-unvalidated` asks it to. Nothing here
+//! `override remove-foreign --yes`, `override keep` or `override
+//! allow-unvalidated` asks it to. Nothing here
 //! knows a firmware format: what
 //! an image gives is the backend's answer, printed as it came.
 
@@ -59,6 +67,7 @@ use crate::usage;
 
 pub(crate) mod apply;
 pub(crate) mod check;
+pub(crate) mod foreign;
 pub(crate) mod image;
 pub(crate) mod keep;
 pub(crate) mod offline;
@@ -100,6 +109,13 @@ pub enum Action {
         /// `--yes` was given.
         delete: bool,
     },
+    /// Delete the values in the key that this app did not write, after the
+    /// service has saved them, when `delete` (`--yes`) says so; otherwise
+    /// only show them.
+    RemoveForeign {
+        /// `--yes` was given: the service is asked to save and delete them.
+        delete: bool,
+    },
     /// Keep the override that is on trial.
     Keep,
     /// Switch "allow unvalidated overrides" for this machine on (`true`) or
@@ -123,6 +139,7 @@ impl Override {
     /// of the service (an elevated administrator): `override image`,
     /// `override apply` (also without `--yes`: it is the same command, run
     /// from the terminal that would write it), `override remove`, `override
+    /// remove-foreign` (also without `--yes`, for the same reason), `override
     /// keep` and `override allow-unvalidated`. `None` for a command that
     /// only reads, and for `override remove --offline`, which goes to no
     /// service and checks the terminal's rights itself.
@@ -131,6 +148,7 @@ impl Override {
             Action::Image(_) => Some(IMAGE_COMMAND),
             Action::Apply { .. } => Some(apply::APPLY_COMMAND),
             Action::Remove => Some(remove::REMOVE_COMMAND),
+            Action::RemoveForeign { .. } => Some(foreign::FOREIGN_COMMAND),
             Action::Keep => Some(keep::KEEP_COMMAND),
             Action::AllowUnvalidated(_) => Some(switch::SWITCH_COMMAND),
             Action::Show | Action::Plan(_) | Action::RemoveOffline { .. } => None,
@@ -153,13 +171,16 @@ impl Override {
     }
 
     /// The command as the user types it, when it has no `--direct` form:
-    /// `override apply`, `override remove`, `override keep` and `override
-    /// allow-unvalidated`, which only the service carries out.
+    /// `override apply`, `override remove`, `override remove-foreign`,
+    /// `override keep` and `override allow-unvalidated`, which only the
+    /// service carries out.
     pub fn service_only(&self) -> Option<&'static str> {
         match self.action {
-            Action::Apply { .. } | Action::Remove | Action::Keep | Action::AllowUnvalidated(_) => {
-                self.override_command()
-            }
+            Action::Apply { .. }
+            | Action::Remove
+            | Action::RemoveForeign { .. }
+            | Action::Keep
+            | Action::AllowUnvalidated(_) => self.override_command(),
             _ => None,
         }
     }
@@ -187,6 +208,10 @@ pub fn parse(
         ["apply", ..] => return Err(usage("too many arguments for 'override apply'")),
         ["remove"] => remove_action(gpu, options)?,
         ["remove", ..] => return Err(usage("too many arguments for 'override remove'")),
+        ["remove-foreign"] => Action::RemoveForeign { delete: options.yes() },
+        ["remove-foreign", ..] => {
+            return Err(usage("too many arguments for 'override remove-foreign'"))
+        }
         ["keep"] => Action::Keep,
         ["keep", ..] => return Err(usage("too many arguments for 'override keep'")),
         ["allow-unvalidated"] => {
@@ -218,8 +243,8 @@ pub fn parse(
         ["image", ..] => return Err(usage("too many arguments for 'override image'")),
         [other, ..] => {
             return Err(usage(format!(
-                "unknown override action '{other}' (use: image <file>, plan, apply, remove, keep, \
-                 allow-unvalidated <on|off>)"
+                "unknown override action '{other}' (use: image <file>, plan, apply, remove, \
+                 remove-foreign, keep, allow-unvalidated <on|off>)"
             )))
         }
     };
@@ -314,6 +339,10 @@ pub fn run(source: &mut dyn Source, command: &Override, json: bool) -> Result<St
         Action::Remove => {
             let gpu = the_one(gpus, wanted, remove::REMOVE_COMMAND)?;
             remove::run(source, &gpu, json)
+        }
+        Action::RemoveForeign { delete } => {
+            let gpu = the_one(gpus, wanted, foreign::FOREIGN_COMMAND)?;
+            foreign::run(source, &gpu, wanted.is_some(), *delete, json)
         }
         Action::Keep => {
             let gpu = the_one(gpus, wanted, keep::KEEP_COMMAND)?;

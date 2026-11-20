@@ -74,10 +74,11 @@ Commands:
   override plan [--power <watts>] [--core-amps <amperes>] [--input-amps <amperes>]
                 [--acknowledge <warning>]...
                      plan raised ceilings, with at least one of the three values; acknowledge
-                     a warning by its name (far_above_factory, current_beyond_proportion),
-                     once for each. A plan shows the values that would be written, every
-                     warning, what stands in the way and whether it could be applied now.
-                     It only reads and writes nothing (with several GPUs, --gpu <id>)
+                     a warning by its name (far_above_factory, current_beyond_proportion,
+                     adapter_rating), once for each. A plan shows the values that would be
+                     written, every warning, what stands in the way and whether it could be
+                     applied now. It only reads and writes nothing (with several GPUs,
+                     --gpu <id>)
   override apply --proof [--yes]
   override apply [--power <watts>] [--core-amps <amperes>] [--input-amps <amperes>]
                  [--acknowledge <warning>]... [--yes]
@@ -99,6 +100,15 @@ Commands:
                      --yes it deletes the values GPUTuner wrote. With --all it deletes every
                      romOverride value of every NVIDIA adapter, another tool's included,
                      after saving them all to a file in the data folder
+  override remove-foreign [--yes]
+                     delete the romOverride values in the GPU's driver key that GPUTuner did
+                     not write, another tool's, which stand in the way of every override
+                     (needs the service and an elevated administrator terminal; with several
+                     GPUs, --gpu <id>). Without --yes it writes nothing: it shows them. With
+                     --yes the service saves them to a file in its data folder first, then
+                     deletes them. Where the other tool has its own way back to the factory
+                     values, that is the better one. Restart Windows afterwards, before
+                     GPUTuner writes an override. It has no --direct form
   override keep      keep raised ceilings that are on trial, once the machine has run well
                      with them; the proof cannot be kept (needs the service and an elevated
                      administrator terminal; with several GPUs, --gpu <id>)

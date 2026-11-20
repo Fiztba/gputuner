@@ -134,6 +134,10 @@ impl Engine {
     ///
     /// Waits for an apply, revert or other change of tuning in progress,
     /// and holds the next until it is done, as the hold does.
+    ///
+    /// Whenever the override's state is not what it was before the call,
+    /// the `override` event goes to the engine's listeners with the state
+    /// afterwards; a removal that had nothing to do sends none.
     pub fn remove_override_logged(
         &self,
         gpu: &GpuId,
@@ -147,7 +151,17 @@ impl Engine {
         let _op = self.tuning.begin();
         let _one = journal::lock();
         let mut lines = Vec::new();
-        let removed = self.remove_locked(found, who, &mut lines);
+        let view = self.override_view(found);
+        let before = view.state.clone();
+        let removed = self.remove_locked(found, view, who, &mut lines);
+        match &removed {
+            Ok((state, _)) => self.tell_override(Some(&before), state),
+            // Values may have been deleted before it went wrong.
+            Err(OverrideError::ReadbackMismatch(_) | OverrideError::NotSaved(_)) => {
+                self.override_after(found, &before);
+            }
+            Err(_) => {}
+        }
         (removed, lines)
     }
 
@@ -187,15 +201,15 @@ impl Engine {
         }
     }
 
-    /// The removal, with both locks held.
+    /// The removal from `view`, read with both locks held.
     fn remove_locked(
         &self,
         found: &EngineGpu,
+        view: OverrideView,
         who: &str,
         lines: &mut Vec<String>,
     ) -> Result<(OverrideState, Vec<KeyValue>), OverrideError> {
         let gpu = &found.identity.id;
-        let view = self.override_view(found);
         match view.state.status {
             OverrideStatus::None
             | OverrideStatus::RemovalPending

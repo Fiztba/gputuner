@@ -32,18 +32,27 @@ pub enum OverrideWarningId {
     /// A current ceiling is raised by more than the power ceiling's
     /// proportion.
     CurrentBeyondProportion,
+    /// The power ceiling cannot be shown to fit the power adapter: no
+    /// adapter rating is stored, or the ceiling by itself is above it. What
+    /// the CPU and the rest of the machine draw is not counted yet, and the
+    /// warning says so.
+    AdapterRating,
 }
 
 impl OverrideWarningId {
     /// Every soft limit this build knows.
-    pub const ALL: [OverrideWarningId; 2] =
-        [OverrideWarningId::FarAboveFactory, OverrideWarningId::CurrentBeyondProportion];
+    pub const ALL: [OverrideWarningId; 3] = [
+        OverrideWarningId::FarAboveFactory,
+        OverrideWarningId::CurrentBeyondProportion,
+        OverrideWarningId::AdapterRating,
+    ];
 
     /// The wire name, identical to the JSON string.
     pub const fn as_str(self) -> &'static str {
         match self {
             OverrideWarningId::FarAboveFactory => "far_above_factory",
             OverrideWarningId::CurrentBeyondProportion => "current_beyond_proportion",
+            OverrideWarningId::AdapterRating => "adapter_rating",
         }
     }
 }

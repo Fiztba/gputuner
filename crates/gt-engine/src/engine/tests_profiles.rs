@@ -68,7 +68,7 @@ impl Rig {
 pub(super) fn profile_events(events: &Receiver<EngineEvent>) -> Vec<Vec<Profile>> {
     let lists = |event| match event {
         EngineEvent::Profiles { profiles } => Some(profiles),
-        EngineEvent::Sample(_) | EngineEvent::Tuning { .. } => None,
+        EngineEvent::Sample(_) | EngineEvent::Tuning { .. } | EngineEvent::Override { .. } => None,
     };
     events.try_iter().filter_map(lists).collect()
 }

@@ -112,6 +112,7 @@ fn in_safe_mode_the_override_is_removed_at_start_and_nothing_is_applied_or_writt
         (m::ApplyOverride::NAME, json!({ "gpu": gpu, "request": { "proof": true } })),
         (m::RemoveOverride::NAME, json!({ "gpu": gpu })),
         (m::KeepOverride::NAME, json!({ "gpu": gpu })),
+        (m::RemoveForeignOverride::NAME, json!({ "gpu": gpu })),
     ];
     for (method, params) in writes {
         let error = client.call(method, params).outcome.unwrap_err();
@@ -138,7 +139,7 @@ fn in_safe_mode_the_override_is_removed_at_start_and_nothing_is_applied_or_writt
     let refused = log::capture::containing(&format!("GPU {gpu}"));
     let refused: Vec<&String> =
         refused.iter().filter(|line| line.contains("refused: Windows is running in Safe Mode")).collect();
-    assert_eq!(refused.len(), 5, "{refused:?}");
+    assert_eq!(refused.len(), 6, "{refused:?}");
 
     drop(client);
     stop.request();

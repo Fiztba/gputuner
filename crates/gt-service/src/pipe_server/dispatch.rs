@@ -8,8 +8,8 @@
 //! The four tuning methods are answered in `tuning`, the profile methods in
 //! `profiles`, `get_power_policies` in `power`, and `get_override`,
 //! `plan_override`, `put_firmware_image`, `apply_override`,
-//! `remove_override`, `keep_override` and `set_allow_unvalidated_overrides`
-//! in `ceiling`.
+//! `remove_override`, `keep_override`, `remove_foreign_override` and
+//! `set_allow_unvalidated_overrides` in `ceiling`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -140,6 +140,11 @@ impl Session {
             // the registry**: the GPU's driver key, through the engine in
             // use and nowhere else, override journal first.
             Method::ApplyOverride | Method::RemoveOverride => self.override_write(method, params),
+            // Reached only by a client found to hold `override`. **Writes
+            // the registry**: deletes the values in the GPU's driver key
+            // that this app did not write, once they are saved to a file in
+            // the data folder, through the engine in use and nowhere else.
+            Method::RemoveForeignOverride => self.override_write(method, params),
             // Reached only by a client found to hold `override`. Writes the
             // override journal and nothing else.
             Method::KeepOverride => self.override_write(method, params),
@@ -290,7 +295,8 @@ impl Session {
             | Method::ApplyOverride
             | Method::RemoveOverride
             | Method::KeepOverride
-            | Method::SetAllowUnvalidatedOverrides => {
+            | Method::SetAllowUnvalidatedOverrides
+            | Method::RemoveForeignOverride => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

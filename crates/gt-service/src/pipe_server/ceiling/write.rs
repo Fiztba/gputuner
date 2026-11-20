@@ -1,11 +1,14 @@
-//! `apply_override` and `remove_override`, the two methods that change the
-//! registry: **they write the GPU's driver key**, through the engine in use
-//! and nowhere else ([`gt_engine::Engine::apply_override`],
+//! `apply_override` and `remove_override`, two of the methods that change
+//! the registry: **they write the GPU's driver key**, through the engine in
+//! use and nowhere else ([`gt_engine::Engine::apply_override`],
 //! [`gt_engine::Engine::remove_override`]), which keeps the override
-//! journal first and reads the key back; and `keep_override`, which keeps
-//! an override on trial and writes the override journal only
-//! ([`gt_engine::Engine::keep_override`]). All three need `override`, and
-//! all three pass through the gate for changes
+//! journal first and reads the key back; `remove_foreign_override`, the
+//! third, which **deletes the values in the key that this app did not
+//! write**, after saving them to a file in the data folder
+//! ([`gt_engine::Engine::remove_foreign_override`]); and `keep_override`,
+//! which keeps an override on trial and writes the override journal only
+//! ([`gt_engine::Engine::keep_override`]). All four need `override`, and
+//! all four pass through the gate for changes
 //! ([`crate::slot::EngineSlot::tune`]): once the service has begun to stop,
 //! they change nothing.
 //!
@@ -84,7 +87,8 @@ pub fn override_failure(error: &OverrideError) -> Failure {
         | OverrideError::NoSnapshot(_)
         | OverrideError::KeyUnreadable(_)
         | OverrideError::NotKept(_)
-        | OverrideError::NotPutBack(_) => ErrorCode::NotAvailable,
+        | OverrideError::NotPutBack(_)
+        | OverrideError::NotRemoved(_) => ErrorCode::NotAvailable,
     };
     (code, error.to_string())
 }
@@ -164,10 +168,11 @@ fn refused(asked: &str, outcome: &str, error: &OverrideError) -> (String, Failur
 type Changed = Result<(Vec<String>, Value), (String, Failure)>;
 
 impl Session {
-    /// Answers `apply_override`, `remove_override` or `keep_override`.
-    /// Reached only by a client found to hold `override`. The first two
-    /// **write the registry**, through the engine in use; the third writes
-    /// the override journal only. Every request leaves its lines in the log,
+    /// Answers `apply_override`, `remove_override`, `keep_override` or
+    /// `remove_foreign_override`. Reached only by a client found to hold
+    /// `override`. The first, the second and the fourth **write the
+    /// registry**, through the engine in use; the third writes the override
+    /// journal only. Every request leaves its lines in the log,
     /// whatever comes of it, before the answer is sent.
     pub(in super::super) fn override_write(
         &self,
@@ -183,6 +188,7 @@ impl Session {
             Method::ApplyOverride => self.apply_override(&engine, &call, params),
             Method::RemoveOverride => self.remove_override(&engine, &call, params),
             Method::KeepOverride => self.keep_override(&engine, &call, params),
+            Method::RemoveForeignOverride => self.remove_foreign_override(&engine, &call, params),
             // `dispatch` sends no other method here.
             _ => Err((
                 format!("{call}: not attempted: this method does not change the override"),
@@ -300,6 +306,63 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Deletes the override values in the GPU's driver key that this app
+    /// did not write, once they are saved to a file in the data folder.
+    /// **Writes the registry**, through the engine in use. Logs the file,
+    /// every value deleted with its bytes, and what the request came to,
+    /// each with the client's account.
+    fn remove_foreign_override(&self, engine: &Engine, call: &str, params: Value) -> Changed {
+        let p =
+            parse::<m::RemoveForeignOverride>(params).map_err(|failure| unread(call, failure))?;
+        let asked = format!("{call} on GPU {}", shown(p.gpu.as_str(), SHOWN_ID_CHARS));
+        let done = self
+            .ctx
+            .slot
+            .change_hardware(|| engine.remove_foreign_override(&p.gpu))
+            .map_err(|why| not_made(&asked, why))?
+            .map_err(|error| refused(&asked, "not removed", &error))?;
+        let mut lines = Vec::new();
+        if let Some(file) = &done.saved_as {
+            lines.push(format!(
+                "{asked}: saved the values GPUTuner did not write to {file} in the data folder \
+                 first"
+            ));
+        }
+        for value in &done.removed {
+            lines.push(format!(
+                "{asked}: deleted {} = {}, which GPUTuner did not write",
+                value.name, value.data_hex
+            ));
+        }
+        let end = if done.removed.is_empty() {
+            format!(
+                "nothing was deleted: the key holds no value that GPUTuner did not write; {}",
+                state_text(&done.state)
+            )
+        } else {
+            format!(
+                "done; {}; the driver keeps what it loaded from the deleted values until it next \
+                 loads",
+                state_text(&done.state)
+            )
+        };
+        lines.push(format!("{asked}: {end}"));
+        let result = m::RemoveForeignOverrideResult {
+            state: done.state,
+            removed: done.removed,
+            saved_as: done.saved_as,
+        };
+        let answer =
+            reply::<m::RemoveForeignOverride>(result).map_err(|failure| unsent(&asked, failure))?;
+        Ok((lines, answer))
+    }
+}
+
 #[cfg(test)]
 #[path = "write_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "foreign_tests.rs"]
+pub(super) mod foreign_tests;

@@ -5,20 +5,20 @@
 //! - [`SampleEvent`]s only ([`crate::Engine::subscribe`]): every sample the
 //!   sampler takes. What a monitor wants.
 //! - [`EngineEvent`]s ([`crate::Engine::subscribe_events`]): the same
-//!   samples, every change of a GPU's tuning state and every change of the
-//!   stored profiles, in the order they happen. What the service forwards
-//!   to its clients.
+//!   samples, every change of a GPU's tuning state, every change of the
+//!   stored profiles and every change of a GPU's power-ceiling override, in
+//!   the order they happen. What the service forwards to its clients.
 //!
 //! A listener that went away is dropped from the list. One whose queue is
 //! full misses the event: a stalled reader costs a bounded amount of memory
 //! and never blocks the sampler or an apply. A missed tuning event is made
 //! good by asking for the tuning state, a missed profiles event by asking
-//! for the list.
+//! for the list, a missed override event by asking for the override's state.
 
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use gt_core::{Profile, TuningState};
+use gt_core::{OverrideState, Profile, TuningState};
 
 use crate::sampler::{SampleEvent, SUBSCRIBER_QUEUE};
 
@@ -39,6 +39,14 @@ pub enum EngineEvent {
     Profiles {
         /// The whole list after the change, oldest first.
         profiles: Vec<Profile>,
+    },
+    /// The power-ceiling override's state on a GPU changed: values were
+    /// written, deleted or kept, a firmware image was taken, or the service
+    /// decided something by itself (at start, the check after the driver
+    /// loaded, a removal by the hold).
+    Override {
+        /// The state after the change, as `get_override` gives it.
+        state: OverrideState,
     },
 }
 
@@ -95,6 +103,12 @@ impl Subscribers {
     /// whole list as it is now.
     pub(crate) fn publish_profiles(&self, profiles: &[Profile]) {
         send_to_all(&self.events, &EngineEvent::Profiles { profiles: profiles.to_vec() });
+    }
+
+    /// Tells the same listeners about the new state of a GPU's power-ceiling
+    /// override.
+    pub(crate) fn publish_override(&self, state: &OverrideState) {
+        send_to_all(&self.events, &EngineEvent::Override { state: state.clone() });
     }
 
     /// How many listeners for samples only are still sent to.

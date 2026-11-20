@@ -69,7 +69,7 @@ GPU {NVIDIA_LABEL}
     assert!(text.starts_with(&start), "{text}");
     let end = format!(
         "
-This plan could not be applied now: 5 things stand in the way.
+This plan could not be applied now: 6 things stand in the way.
 
 {RECOVERY}
 
@@ -129,6 +129,51 @@ fn the_steps_name_safe_mode_the_removal_and_the_registry_editor() {
     )));
     let widest = RECOVERY.lines().map(str::len).max().unwrap();
     assert!(widest <= 100, "a line of the steps is {widest} columns wide");
+}
+
+#[test]
+fn the_adapter_warning_reads_well_in_the_preview_and_its_acknowledgement_is_carried() {
+    use crate::ceiling::plan::text_tests::ADAPTER_TEXT;
+    let mut plan = example_plan();
+    plan.blockers.clear();
+    plan.warnings = vec![gt_core::OverrideWarning {
+        id: OverrideWarningId::AdapterRating,
+        text: ADAPTER_TEXT.into(),
+        acknowledged: true,
+    }];
+    let request = OverrideRequest {
+        power_ceiling_mw: Some(230_000),
+        acknowledged: vec![OverrideWarningId::AdapterRating],
+        ..Default::default()
+    };
+    let mut fake = planning(&plan);
+    let text = run_override(&mut fake, &apply_command(request.clone(), false, None), false).unwrap();
+    assert!(
+        text.contains(&format!("\n    adapter_rating: {ADAPTER_TEXT}\n      acknowledged\n")),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n  gputuner override apply --power 230 --acknowledge adapter_rating --yes\n"),
+        "{text}"
+    );
+    // Not acknowledged: the preview says how.
+    plan.warnings[0].acknowledged = false;
+    let mut fake = planning(&plan);
+    let text = run_override(&mut fake, &apply_command(request, false, None), false).unwrap();
+    assert!(
+        text.contains("\n      not acknowledged: add --acknowledge adapter_rating to acknowledge it\n"),
+        "{text}"
+    );
+    // The command line reads back with the acknowledgement.
+    let line = "gputuner override apply --power 230 --acknowledge adapter_rating --yes";
+    let args: Vec<String> = line.split(' ').skip(1).map(str::to_owned).collect();
+    let Ok(crate::Invocation::Client(parsed)) = crate::parse(&args) else { panic!("{line}") };
+    let expected = OverrideRequest {
+        power_ceiling_mw: Some(230_000),
+        acknowledged: vec![OverrideWarningId::AdapterRating],
+        ..Default::default()
+    };
+    assert_eq!(parsed.command, crate::Command::Override(apply_command(expected, true, None)));
 }
 
 #[test]

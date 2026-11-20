@@ -43,7 +43,7 @@ const TUESDAY: u64 = 2_002;
 /// The map the wire examples were made from: the board power (policy 2,
 /// 35, 115 and 140 W), the board input current (policy 9, 9.8 A) and the
 /// core rail (policy 13, 150 A), on firmware version 95.06.25.00.4A.
-fn example_map(key_effect: KeyEffect) -> PowerMap {
+pub(super) fn example_map(key_effect: KeyEffect) -> PowerMap {
     let field = |offset, factory| MapField { offset, factory, confirmed: true };
     let policy = |index, role, unit, base: u32, (min, default, max)| MapPolicy {
         index,

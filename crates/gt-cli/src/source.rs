@@ -290,6 +290,9 @@ impl Source for Direct {
             Method::KeepOverride => {
                 return Err(CliError::OverrideNeedsService { command: "override keep" })
             }
+            Method::RemoveForeignOverride => {
+                return Err(CliError::OverrideNeedsService { command: "override remove-foreign" })
+            }
             // The machine settings are stored by the service alone.
             Method::SetAllowUnvalidatedOverrides => {
                 return Err(CliError::OverrideNeedsService {

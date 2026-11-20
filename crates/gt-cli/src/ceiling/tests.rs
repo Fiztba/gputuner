@@ -78,8 +78,8 @@ fn the_command_line_is_read() {
     };
     assert!(error(&["override", "image"]).starts_with("override image needs the firmware image"));
     assert_eq!(error(&["override", "image", "a", "b"]), "too many arguments for 'override image'");
-    let unknown = "unknown override action 'nope' (use: image <file>, plan, apply, remove, keep, \
-                   allow-unvalidated <on|off>)";
+    let unknown = "unknown override action 'nope' (use: image <file>, plan, apply, remove, \
+                   remove-foreign, keep, allow-unvalidated <on|off>)";
     assert_eq!(error(&["override", "nope"]), unknown);
     assert_eq!(
         error(&["status", "--gpu", "g1"]),

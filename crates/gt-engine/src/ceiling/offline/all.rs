@@ -51,10 +51,34 @@ impl Versioned for SavedOverrides {
     }
 }
 
+/// The value `name` with `data` in `adapter`, as the file of saved values
+/// holds it. Pure.
+pub(super) fn saved_value(adapter: &ClassKeyAdapter, name: &str, data: &[u8]) -> SavedValue {
+    SavedValue {
+        subkey: adapter.subkey.clone(),
+        matching_device_id: adapter.matching_device_id.clone(),
+        driver_desc: adapter.driver_desc.clone(),
+        name: name.to_owned(),
+        data_hex: hex(data),
+    }
+}
+
+/// The file of saved values, with nothing in it yet, as of now. Reads the
+/// run of Windows from `registry`.
+pub(super) fn saved_now(registry: &dyn OfflineRegistry) -> SavedOverrides {
+    SavedOverrides {
+        version: TUNING_FILE_VERSION,
+        saved_at_unix_s: unix_now(),
+        boot_session: registry.boot_session(),
+        values: Vec::new(),
+    }
+}
+
 /// Writes `saved` to a new file in `dir`, named with the time, and flushes
 /// it. Returns its path. A file of the same name that is there already is
-/// never replaced.
-fn write_saved(dir: &Path, trust: &Trust, saved: &SavedOverrides) -> Result<PathBuf, String> {
+/// never replaced. Also the file of `remove_foreign_override`
+/// ([`super::foreign`]).
+pub(super) fn write_saved(dir: &Path, trust: &Trust, saved: &SavedOverrides) -> Result<PathBuf, String> {
     let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let name = format!("{SAVED_OVERRIDES_PREFIX}{millis}.json");
     let path = trusted::file_in(dir, &name);
@@ -98,22 +122,11 @@ pub(super) fn remove_all(
         }
     };
     let nvidia: Vec<&ClassKeyAdapter> = adapters.iter().filter(|a| is_nvidia(a)).collect();
-    let mut saved = SavedOverrides {
-        version: TUNING_FILE_VERSION,
-        saved_at_unix_s: unix_now(),
-        boot_session: registry.boot_session(),
-        values: Vec::new(),
-    };
+    let mut saved = saved_now(registry);
     let mut targets = Vec::new();
     for adapter in &nvidia {
         for value in &adapter.override_values {
-            saved.values.push(SavedValue {
-                subkey: adapter.subkey.clone(),
-                matching_device_id: adapter.matching_device_id.clone(),
-                driver_desc: adapter.driver_desc.clone(),
-                name: value.name.clone(),
-                data_hex: hex(&value.data),
-            });
+            saved.values.push(saved_value(adapter, &value.name, &value.data));
             targets.push(value_of(adapter, &value.name, &value.data));
         }
     }

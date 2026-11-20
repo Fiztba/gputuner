@@ -37,7 +37,7 @@ pub const APPLY_COMMAND: &str = "override apply";
 /// `foreign_values`, `proof_needed`, `restart_needed` and
 /// `unacknowledged_warning` are the override's own; the others are the
 /// refusals of every change.
-const REFUSALS: [&str; 9] = [
+pub(crate) const REFUSALS: [&str; 9] = [
     "no_map",
     "foreign_values",
     "proof_needed",
@@ -50,8 +50,8 @@ const REFUSALS: [&str; 9] = [
 ];
 
 /// What the user is told when the service refuses `apply_override`,
-/// `remove_override` or `keep_override` (`command` says which, as the user
-/// typed it).
+/// `remove_override`, `remove_foreign_override` or `keep_override`
+/// (`command` says which, as the user typed it).
 ///
 /// - A refusal ([`REFUSALS`]): the service's sentence, as it is.
 /// - `access_denied`: this account does not hold `override`; reported as a

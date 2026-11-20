@@ -119,6 +119,20 @@ fn each_form_is_read() {
     assert_eq!(command(&line), Command::Override(plan_command(all, Some("g1"))));
     let Ok(Invocation::Client(args)) = parsed(&line) else { panic!() };
     assert!(args.json && !args.direct);
+    // The adapter's warning is acknowledged by its name, as the others are.
+    let adapter = OverrideRequest {
+        power_ceiling_mw: Some(200_000),
+        acknowledged: vec![OverrideWarningId::AdapterRating],
+        ..Default::default()
+    };
+    assert_eq!(
+        command(&["override", "plan", "--power", "200", "--acknowledge", "adapter_rating"]),
+        Command::Override(plan_command(adapter.clone(), None))
+    );
+    assert_eq!(
+        command(&["override", "plan", "--power=200", "--acknowledge=adapter_rating"]),
+        Command::Override(plan_command(adapter, None))
+    );
     // The example's request is one of these forms.
     let example_line = [
         "override",
@@ -153,10 +167,10 @@ fn each_usage_error_is_refused_with_exit_code_2() {
     assert_eq!(usage_error(&["override", "plan", "--proof=yes"]), "--proof takes no value");
 
     let unknown = "'too_hot' is not a warning --acknowledge knows (use: far_above_factory, \
-                   current_beyond_proportion)";
+                   current_beyond_proportion, adapter_rating)";
     assert_eq!(usage_error(&["override", "plan", "--power", "200", "--acknowledge", "too_hot"]), unknown);
     let no_name = "--acknowledge needs the name of a warning (use: far_above_factory, \
-                   current_beyond_proportion)";
+                   current_beyond_proportion, adapter_rating)";
     assert_eq!(usage_error(&["override", "plan", "--power", "200", "--acknowledge"]), no_name);
     assert_eq!(usage_error(&["override", "plan", "--acknowledge", "--power", "200"]), no_name);
 
@@ -215,7 +229,8 @@ fn each_usage_error_is_refused_with_exit_code_2() {
     // `--yes` belongs to `override apply` alone.
     assert_eq!(
         usage_error(&["override", "plan", "--proof", "--yes"]),
-        "--yes applies only to 'override apply' and 'override remove --offline'"
+        "--yes applies only to 'override apply', 'override remove --offline' and 'override \
+         remove-foreign'"
     );
 }
 
@@ -225,7 +240,8 @@ fn the_usage_text_lists_the_forms_within_100_columns() {
         "\n  override plan --proof\n",
         "\n  override plan [--power <watts>] [--core-amps <amperes>] [--input-amps <amperes>]\n",
         "\n                [--acknowledge <warning>]...\n",
-        "(far_above_factory, current_beyond_proportion)",
+        "(far_above_factory, current_beyond_proportion,\n                     adapter_rating), once \
+         for each.",
         "It only reads and writes nothing",
     ] {
         assert!(USAGE.contains(part), "{part:?} missing from the usage text:\n{USAGE}");

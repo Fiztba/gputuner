@@ -21,12 +21,14 @@ fn ids(plan: &gt_core::OverridePlan) -> Vec<PlanBlockerId> {
     plan.blockers.iter().map(|blocker| blocker.id).collect()
 }
 
-/// What the old app applied: 250 W, 270 A and 17.8 A.
+/// What the old app applied: 250 W, 270 A and 17.8 A, acknowledging the
+/// soft limit every power ceiling passes until the CPU module exists.
 fn three_ceilings() -> OverrideRequest {
     OverrideRequest {
         power_ceiling_mw: Some(250_000),
         core_rail_ceiling_ma: Some(270_000),
         input_current_ceiling_ma: Some(17_800),
+        acknowledged: vec![OverrideWarningId::AdapterRating],
         ..OverrideRequest::default()
     }
 }
@@ -86,7 +88,9 @@ fn with_an_image_the_plan_is_built_from_a_fresh_map_and_the_backends_encoding() 
     let expected =
         [PowerPolicyRole::TotalBoardPower, PowerPolicyRole::CoreRail, PowerPolicyRole::BoardInputCurrent];
     assert_eq!(roles, expected);
-    assert!(plan.warnings.is_empty(), "{plan:?}");
+    // No adapter rating is stored: the one warning, acknowledged.
+    let warned: Vec<_> = plan.warnings.iter().map(|w| (w.id, w.acknowledged)).collect();
+    assert_eq!(warned, [(OverrideWarningId::AdapterRating, true)], "{plan:?}");
     // In this build no proof has passed and the switch is off, always.
     let texts: Vec<_> = plan.blockers.iter().map(|blocker| blocker.text.as_str()).collect();
     assert_eq!(texts, [PROOF_NEEDED, UNVALIDATED_NOT_ALLOWED]);
@@ -101,7 +105,8 @@ fn with_an_image_the_plan_is_built_from_a_fresh_map_and_the_backends_encoding() 
     let plan = engine.plan_override(&id(), &far).unwrap();
     assert_eq!(plan.warnings[0].id, OverrideWarningId::FarAboveFactory);
     assert_eq!(ids(&plan).last(), Some(&PlanBlockerId::UnacknowledgedWarning));
-    let acknowledged = OverrideRequest { acknowledged: vec![OverrideWarningId::FarAboveFactory], ..far };
+    let both = vec![OverrideWarningId::FarAboveFactory, OverrideWarningId::AdapterRating];
+    let acknowledged = OverrideRequest { acknowledged: both, ..far };
     let plan = engine.plan_override(&id(), &acknowledged).unwrap();
     assert_eq!(ids(&plan), [PlanBlockerId::ProofNeeded, PlanBlockerId::UnvalidatedNotAllowed]);
 
@@ -187,4 +192,25 @@ fn a_plan_works_in_direct_mode_from_an_image_given_to_that_engine_and_writes_not
     assert_eq!(plan.values[0].value, 179_000);
     drop(direct);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_plan_reads_the_adapter_rating_stored_now() {
+    let (engine, ceiling) = one_gpu();
+    let bytes = image(4, 256);
+    ceiling.set_map(&bytes, Ok(fake_current_map()));
+    engine.put_firmware_image(&id(), &bytes).unwrap();
+    let request = OverrideRequest { power_ceiling_mw: Some(200_000), ..OverrideRequest::default() };
+    let text = |engine: &Engine| {
+        let plan = engine.plan_override(&id(), &request).unwrap();
+        let found = plan.warnings.iter().find(|w| w.id == OverrideWarningId::AdapterRating);
+        found.map(|w| w.text.clone()).unwrap()
+    };
+    assert!(text(&engine).starts_with("no power adapter rating is stored for this machine"));
+    engine.set_adapter_rating(Some(180_000)).unwrap();
+    assert!(text(&engine).starts_with("a power ceiling of 200.0 W is 20.0 W above"), "{}", text(&engine));
+    engine.set_adapter_rating(Some(330_000)).unwrap();
+    assert!(text(&engine).contains("is within the power adapter's stored rating of 330.0 W"));
+    engine.set_adapter_rating(None).unwrap();
+    assert!(text(&engine).starts_with("no power adapter rating is stored"));
 }

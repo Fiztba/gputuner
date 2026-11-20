@@ -47,6 +47,10 @@ const PROOF: &str = "--proof";
 /// The option of `override apply` that writes what it plans.
 const YES: &str = "--yes";
 
+/// What is said when `--yes` was given to a command that does not take it.
+pub(crate) const YES_ONLY: &str = "--yes applies only to 'override apply', 'override remove \
+                                   --offline' and 'override remove-foreign'";
+
 /// The option of `override remove` that deletes without the service.
 pub(crate) const OFFLINE: &str = "--offline";
 
@@ -56,7 +60,8 @@ pub(crate) const ALL: &str = "--all";
 
 /// The options of `override plan` and `override apply` as they were typed,
 /// before they are read: the request, and `--yes`, which belongs to
-/// `override apply` and `override remove --offline` alone; also `--offline`
+/// `override apply`, `override remove --offline` and `override
+/// remove-foreign` alone; also `--offline`
 /// and `--all`, which belong to `override remove`. They are gathered
 /// wherever they stand on the command line and read once the command is
 /// known.
@@ -167,8 +172,9 @@ impl<'a> PlanOptions<'a> {
 
     /// What is wrong when these options were given to a command they do not
     /// belong to: the request's options belong to `override plan` and
-    /// `override apply`, `--yes` to `override apply` and `override remove`
-    /// (which takes it only with `--offline`, as [`super::parse`] says),
+    /// `override apply`, `--yes` to `override apply`, `override
+    /// remove-foreign` and `override remove` (which takes it only with
+    /// `--offline`, as [`super::parse`] says),
     /// and `--offline` and `--all` to `override remove`. `action` is the
     /// word after `override`, and `None` for any other command or for
     /// `override` alone. `None` when nothing is out of place.
@@ -184,10 +190,8 @@ impl<'a> PlanOptions<'a> {
         if self.all && !remove {
             return Some(format!("{ALL} applies only to 'override remove --offline'"));
         }
-        if self.yes && !matches!(action, Some("apply" | "remove")) {
-            return Some(format!(
-                "{YES} applies only to 'override apply' and 'override remove --offline'"
-            ));
+        if self.yes && !matches!(action, Some("apply" | "remove" | "remove-foreign")) {
+            return Some(YES_ONLY.to_owned());
         }
         None
     }
@@ -341,4 +345,4 @@ pub(crate) fn run(
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
-mod text_tests;
+pub(crate) mod text_tests;

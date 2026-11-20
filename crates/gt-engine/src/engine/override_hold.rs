@@ -88,7 +88,8 @@ impl Engine {
     ///   the next call. The [`HOLD_FAILURES`]th in a row has the override
     ///   removed: its values are deleted journal-first, as every deletion
     ///   at start is, and the journal is closed as `unexpected`, with the
-    ///   failure as the reason.
+    ///   failure as the reason; the `override` event then goes to the
+    ///   engine's listeners with the state afterwards.
     /// - Nothing is journalled in the tuning journal, and what is applied
     ///   stays as it is: the factory maximum is what an apply then finds
     ///   there and records as "before".
@@ -159,7 +160,9 @@ impl Engine {
              row (the last time: {why}), and a ceiling GPUTuner cannot hold down is not left in \
              force"
         );
+        let before = self.override_view(found).state;
         lines.extend(self.delete_and_close(dir, trust, Some(found), entry, Closing::Unexpected, &reason));
+        self.override_after(found, &before);
         lines
     }
 

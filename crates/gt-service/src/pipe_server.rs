@@ -15,16 +15,17 @@
 //! - `power`: `get_power_policies`, which reads the power policies afresh.
 //! - `ceiling`: `get_override`, `plan_override`, `put_firmware_image`,
 //!   which takes a firmware image in pieces (put together in `image`) and
-//!   hands it to the engine, `apply_override` and `remove_override`,
-//!   which write the GPU's driver key through the engine, `keep_override`
-//!   and `set_allow_unvalidated_overrides`.
+//!   hands it to the engine, `apply_override`, `remove_override` and
+//!   `remove_foreign_override`, which write the GPU's driver key through
+//!   the engine, `keep_override` and `set_allow_unvalidated_overrides`.
 //! - `history`: fitting history results into one frame, and turning what
 //!   the engine publishes into events.
 //!
-//! Two methods change hardware, `apply` and `revert`, and two the registry,
-//! `apply_override` and `remove_override` (the GPU's driver key, for
-//! `override` clients only), and only through the engine in use, which
-//! validates, journals first and reads back. Seven
+//! Two methods change hardware, `apply` and `revert`, and three the
+//! registry, `apply_override`, `remove_override` and
+//! `remove_foreign_override` (the GPU's driver key, for `override` clients
+//! only), and only through the engine in use, which validates, journals or
+//! saves first and reads back. Seven
 //! change the service's own files and nothing else: `set_adapter_rating`
 //! (the settings), `put_profile`, `delete_profile` and `keep` (the
 //! profiles), and, for `override` clients only, `put_firmware_image` (the

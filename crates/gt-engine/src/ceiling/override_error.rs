@@ -4,8 +4,10 @@
 
 use gt_core::{GpuId, PlanBlocker, PlanBlockerId};
 
-/// Why [`crate::Engine::apply_override`], [`crate::Engine::remove_override`]
-/// or [`crate::Engine::keep_override`] did not do what was asked. Unless the
+/// Why [`crate::Engine::apply_override`], [`crate::Engine::remove_override`],
+/// [`crate::Engine::keep_override`] or
+/// [`crate::Engine::remove_foreign_override`] did not do what was asked.
+/// Unless the
 /// text says otherwise, nothing was written to the registry.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OverrideError {
@@ -86,6 +88,12 @@ pub enum OverrideError {
     /// cannot be read. The text says which.
     #[error("{0}")]
     NotPutBack(String),
+    /// [`crate::Engine::remove_foreign_override`] deleted nothing: the
+    /// engine cannot reach the display class key, the GPU's adapter cannot
+    /// be found there or told apart from another, or the values could not
+    /// be saved to a file first. The text says which.
+    #[error("{0}")]
+    NotRemoved(String),
 }
 
 impl OverrideError {

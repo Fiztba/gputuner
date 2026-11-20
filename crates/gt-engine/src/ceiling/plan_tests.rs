@@ -35,7 +35,7 @@ fn state() -> OverrideState {
     state_with(Some(fake_current_map()))
 }
 
-const OPEN: Gates = Gates { proof_passed: true, unvalidated_allowed: true };
+const OPEN: Gates = Gates { proof_passed: true, unvalidated_allowed: true, adapter_rating_mw: None };
 
 /// An encoder that records every list of changes and names each value
 /// after its offset.
@@ -61,13 +61,22 @@ fn run(state: &OverrideState, request: &OverrideRequest, gates: Gates) -> Result
     plan(state, request, gates, |map, changes| encoder.encode(map, changes))
 }
 
+/// A request of these ceilings that acknowledges `adapter_rating`, the
+/// soft limit every power ceiling passes until the CPU module exists, so
+/// that the other rules can be seen alone.
 fn ceilings(power: Option<u32>, core: Option<u32>, input: Option<u32>) -> OverrideRequest {
     OverrideRequest {
         power_ceiling_mw: power,
         core_rail_ceiling_ma: core,
         input_current_ceiling_ma: input,
+        acknowledged: vec![OverrideWarningId::AdapterRating],
         ..OverrideRequest::default()
     }
+}
+
+/// The warnings of `plan` but `adapter_rating`.
+fn others(plan: &OverridePlan) -> Vec<&gt_core::OverrideWarning> {
+    plan.warnings.iter().filter(|w| w.id != OverrideWarningId::AdapterRating).collect()
 }
 
 fn ids(plan: &OverridePlan) -> Vec<PlanBlockerId> {
@@ -107,7 +116,7 @@ fn one_two_and_three_ceilings_touch_their_maximums_in_the_order_of_the_request()
     let one = run(&state(), &ceilings(Some(200_000), None, None), OPEN).unwrap();
     assert!(!one.proof);
     assert_eq!(one.values.iter().map(|v| (v.touches.policy, v.value)).collect::<Vec<_>>(), [(0, 200_000)]);
-    assert!(one.warnings.is_empty() && one.can_apply(), "{one:?}");
+    assert!(others(&one).is_empty() && one.can_apply(), "{one:?}");
 
     let two = run(&state(), &ceilings(Some(250_000), Some(270_000), None), OPEN).unwrap();
     let touched: Vec<_> = two.values.iter().map(|v| (v.touches.role, v.touches.factory, v.value)).collect();
@@ -116,7 +125,7 @@ fn one_two_and_three_ceilings_touch_their_maximums_in_the_order_of_the_request()
         (PowerPolicyRole::CoreRail, 189_000, 270_000),
     ];
     assert_eq!(touched, expected);
-    assert!(two.warnings.is_empty() && two.can_apply(), "{two:?}");
+    assert!(others(&two).is_empty() && two.can_apply(), "{two:?}");
 
     // What the old app applied: 250 W, 270 A and 17.8 A, within proportion.
     let encoder = Encoder::default();
@@ -127,7 +136,7 @@ fn one_two_and_three_ceilings_touch_their_maximums_in_the_order_of_the_request()
     assert_eq!(names, ["romOverride00", "romOverride01", "romOverride02"]);
     assert!(three.values.iter().all(|v| v.touches.field == MapFieldKind::Maximum));
     assert_eq!(three.values[2].touches.unit, PowerPolicyUnit::Milliampere);
-    assert!(three.warnings.is_empty() && three.can_apply(), "{three:?}");
+    assert!(others(&three).is_empty() && three.can_apply(), "{three:?}");
 
     // A current ceiling alone. Without a raised power the proportion is the
     // factory current rounded up to 0.1 A: 189.1 A passes that soft limit,
@@ -198,7 +207,7 @@ fn each_blocker_alone_says_what_to_do_about_it() {
     assert_eq!(ids(&found), [PlanBlockerId::UnconfirmedField], "the proof has it as well");
 
     // The two gates, each closed alone.
-    let closed = Gates { proof_passed: false, unvalidated_allowed: true };
+    let closed = Gates { proof_passed: false, ..OPEN };
     let found = run(&state(), &power, closed).unwrap();
     assert_eq!(ids(&found), [PlanBlockerId::ProofNeeded]);
     assert_eq!(texts(&found, PlanBlockerId::ProofNeeded), [PROOF_NEEDED]);
@@ -207,7 +216,7 @@ fn each_blocker_alone_says_what_to_do_about_it() {
         "no proof has passed on this GPU model, firmware version and driver yet; the first \
          override raises nothing"
     );
-    let closed = Gates { proof_passed: true, unvalidated_allowed: false };
+    let closed = Gates { unvalidated_allowed: false, ..OPEN };
     let found = run(&state(), &power, closed).unwrap();
     assert_eq!(ids(&found), [PlanBlockerId::UnvalidatedNotAllowed]);
     assert_eq!(
@@ -235,7 +244,7 @@ fn every_blocker_together_comes_in_one_order() {
     all.key_values = vec![foreign_value("romOverride00", 0x104A)];
     // Far above factory, acknowledged; both currents beyond proportion, not.
     let request = OverrideRequest {
-        acknowledged: vec![OverrideWarningId::FarAboveFactory],
+        acknowledged: vec![OverrideWarningId::FarAboveFactory, OverrideWarningId::AdapterRating],
         ..ceilings(Some(300_000), Some(400_000), Some(30_000))
     };
     let found = run(&all, &request, Gates::default()).unwrap();
@@ -251,6 +260,7 @@ fn every_blocker_together_comes_in_one_order() {
     let acknowledged: Vec<_> = found.warnings.iter().map(|w| (w.id, w.acknowledged)).collect();
     let expected_warnings = [
         (OverrideWarningId::FarAboveFactory, true),
+        (OverrideWarningId::AdapterRating, true),
         (OverrideWarningId::CurrentBeyondProportion, false),
         (OverrideWarningId::CurrentBeyondProportion, false),
     ];
@@ -267,9 +277,9 @@ fn every_blocker_together_comes_in_one_order() {
 fn far_above_factory_states_the_ceiling_the_factory_maximum_and_how_many_times() {
     // On the fake's 175 W the soft limit begins above 262.5 W.
     let at = run(&state(), &ceilings(Some(262_000), None, None), OPEN).unwrap();
-    assert!(at.warnings.is_empty(), "{at:?}");
+    assert!(others(&at).is_empty(), "{at:?}");
     let above = run(&state(), &ceilings(Some(263_000), None, None), OPEN).unwrap();
-    let [warning] = &above.warnings[..] else { panic!("one warning: {above:?}") };
+    let [warning] = &others(&above)[..] else { panic!("one warning: {above:?}") };
     assert_eq!(warning.id, OverrideWarningId::FarAboveFactory);
     let text = "a power ceiling of 263.0 W is 1.50 times the factory maximum of 175.0 W";
     assert_eq!(warning.text, text);
@@ -283,7 +293,7 @@ fn far_above_factory_states_the_ceiling_the_factory_maximum_and_how_many_times()
     assert_eq!(far.warnings[0].text, text);
     // Acknowledged by name: the warning stays, the blocker goes.
     let request = OverrideRequest {
-        acknowledged: vec![OverrideWarningId::FarAboveFactory],
+        acknowledged: vec![OverrideWarningId::FarAboveFactory, OverrideWarningId::AdapterRating],
         ..ceilings(Some(263_000), None, None)
     };
     let acknowledged = run(&state(), &request, OPEN).unwrap();
@@ -301,7 +311,7 @@ fn far_above_factory_states_the_ceiling_the_factory_maximum_and_how_many_times()
 fn a_current_beyond_the_powers_proportion_states_the_ceiling_and_the_proportion() {
     // 189 A raised as 175 W to 250 W comes to 270 A.
     let found = run(&state(), &ceilings(Some(250_000), Some(280_000), None), OPEN).unwrap();
-    let [warning] = &found.warnings[..] else { panic!("one warning: {found:?}") };
+    let [warning] = &others(&found)[..] else { panic!("one warning: {found:?}") };
     assert_eq!(warning.id, OverrideWarningId::CurrentBeyondProportion);
     let text = "a core rail ceiling of 280.0 A is more than the 270.0 A that raising the power \
                 from 175.0 W to 250.0 W comes to";
@@ -326,11 +336,14 @@ fn a_current_beyond_the_powers_proportion_states_the_ceiling_and_the_proportion(
     assert_eq!(found.warnings[0].text, text);
     // Acknowledged.
     let request = OverrideRequest {
-        acknowledged: vec![OverrideWarningId::CurrentBeyondProportion],
+        acknowledged: vec![
+            OverrideWarningId::CurrentBeyondProportion,
+            OverrideWarningId::AdapterRating,
+        ],
         ..ceilings(Some(250_000), Some(280_000), None)
     };
     let found = run(&state(), &request, OPEN).unwrap();
-    assert!(found.warnings[0].acknowledged && found.can_apply(), "{found:?}");
+    assert!(others(&found)[0].acknowledged && found.can_apply(), "{found:?}");
 }
 
 #[test]

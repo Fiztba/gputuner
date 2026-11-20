@@ -229,6 +229,7 @@ fn assemble(
         events: sampler.subscribers(),
         tuning,
         boot_session,
+        class_key: None,
         sampler,
     })
 }

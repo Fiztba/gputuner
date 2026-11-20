@@ -157,6 +157,26 @@ impl Engine {
         OverrideView { state, journal, key, unknown: judged.unknown }
     }
 
+    /// Sends the `override` event ([`crate::EngineEvent::Override`]) with
+    /// `now` to the engine's listeners, unless it is the same as `before`:
+    /// the event goes out on every change of the override's state, and only
+    /// then. `before` is `None` when the caller knows that something changed
+    /// without having the state from before (an image taken).
+    pub(super) fn tell_override(&self, before: Option<&OverrideState>, now: &OverrideState) {
+        if before != Some(now) {
+            self.events.publish_override(now);
+        }
+    }
+
+    /// The override's state on `found` now, from a fresh read, sent to the
+    /// listeners when it is not `before` ([`Engine::tell_override`]).
+    /// Read-only but for the event.
+    pub(super) fn override_after(&self, found: &EngineGpu, before: &OverrideState) -> OverrideState {
+        let now = self.override_view(found).state;
+        self.tell_override(Some(before), &now);
+        now
+    }
+
     /// Takes `image`, a firmware image file a user gave, for a GPU, and
     /// returns the override's state as [`Engine::override_state`] gives it
     /// afterwards. It writes nothing but the app's own copy of the image
@@ -181,8 +201,10 @@ impl Engine {
     ///   holds the image in memory until it goes, and says so with
     ///   `stored: false`.
     ///
-    /// When an image was kept, the baselines are looked at again at the
-    /// next refresh without waiting for their usual pace: an untrusted
+    /// When an image was kept, the `override` event goes to the engine's
+    /// listeners with the state afterwards, and the baselines are looked at
+    /// again at the next refresh without waiting for their usual pace: an
+    /// untrusted
     /// baseline is taken again as soon as the image's map proves that the
     /// machine is at factory.
     pub fn put_firmware_image(
@@ -214,7 +236,11 @@ impl Engine {
         };
         self.images.keep(self.store.as_ref(), self.writes, model, image)?;
         self.live().look_now = true;
-        self.override_state(gpu)
+        let state = self.override_view(found).state;
+        // An image was taken: the state's `image` (and, with it, the map)
+        // is that of the new image.
+        self.tell_override(None, &state);
+        Ok(state)
     }
 
     /// Works out what `request` would write on `gpu`. Reads only: it takes
@@ -239,10 +265,7 @@ impl Engine {
             CeilingError::UnknownGpu(gpu) => PlanError::UnknownGpu(gpu),
             other => PlanError::Invalid(other.to_string()),
         })?;
-        let gates = Gates {
-            proof_passed: self.proof_passed(gpu),
-            unvalidated_allowed: self.unvalidated_overrides_allowed(),
-        };
+        let gates = self.plan_gates(gpu);
         let backend: &dyn GpuBackend = found.backend.as_ref();
         plan::plan(&state, request, gates, |map, changes| {
             backend.encode_override_values(gpu, map, changes)
@@ -280,11 +303,18 @@ impl Engine {
         self.proof_record(found).is_some_and(|record| record.passed)
     }
 
-    /// Whether "allow unvalidated overrides" is switched on for this
-    /// machine: the machine settings as they stand now
-    /// ([`Engine::set_allow_unvalidated_overrides`]). Off, every ceiling is
-    /// blocked by `unvalidated_not_allowed`; the proof needs no switch.
-    pub(super) fn unvalidated_overrides_allowed(&self) -> bool {
-        self.settings().allow_unvalidated_overrides
+    /// What a plan of `gpu` asks besides the state, read now: whether a
+    /// proof has passed; whether "allow unvalidated overrides" is switched
+    /// on for this machine ([`Engine::set_allow_unvalidated_overrides`]; off,
+    /// every ceiling is blocked by `unvalidated_not_allowed`, and the proof
+    /// needs no switch); and the adapter rating stored in the machine
+    /// settings, for the soft limit `adapter_rating`. Read-only.
+    pub(super) fn plan_gates(&self, gpu: &GpuId) -> Gates {
+        let settings = self.settings();
+        Gates {
+            proof_passed: self.proof_passed(gpu),
+            unvalidated_allowed: settings.allow_unvalidated_overrides,
+            adapter_rating_mw: settings.adapter_rating_mw,
+        }
     }
 }

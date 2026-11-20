@@ -57,6 +57,10 @@ GPU {NVIDIA_LABEL}
   warnings:
     far_above_factory: a power ceiling of 230.0 W is 1.64 times the factory maximum of 140.0 W
       acknowledged
+    adapter_rating: no power adapter rating is stored for this machine, so it cannot be told \
+whether a power ceiling of 230.0 W fits the power adapter; the rating on the adapter's label is \
+stored with \"gputuner adapter set <watts>\"
+      not acknowledged: add --acknowledge adapter_rating to acknowledge it
     current_beyond_proportion: a core rail ceiling of 250.0 A is more than the 246.5 A that \
 raising the power from 140.0 W to 230.0 W comes to
       not acknowledged: add --acknowledge current_beyond_proportion to acknowledge it
@@ -68,9 +72,10 @@ firmware image), so that field is not written
     no proof has passed on this GPU model, firmware version and driver yet; the first override \
 raises nothing
     raising a ceiling needs \"allow unvalidated overrides\" switched on for this machine
+    the request does not acknowledge the warning adapter_rating
     the request does not acknowledge the warning current_beyond_proportion
 
-This plan could not be applied now: 5 things stand in the way.
+This plan could not be applied now: 6 things stand in the way.
 {WRITES_NOTHING}
 "
     );
@@ -145,6 +150,35 @@ fn a_failed_proof_is_printed_like_the_other_blockers() {
     // The wire name is the contract's.
     let id = serde_json::to_value(gt_core::PlanBlockerId::ProofFailed).unwrap();
     assert_eq!(id, "proof_failed");
+}
+
+/// A sentence of the kind the service sends for the adapter's warning. The
+/// service writes the sentence; this program only prints it.
+pub(crate) const ADAPTER_TEXT: &str = "a power ceiling of 230.0 W cannot be shown to fit the \
+                                       power adapter: no adapter rating is stored";
+
+#[test]
+fn the_adapter_warning_is_shown_with_how_to_acknowledge_it() {
+    let mut plan = example_plan();
+    plan.warnings = vec![gt_core::OverrideWarning {
+        id: gt_core::OverrideWarningId::AdapterRating,
+        text: ADAPTER_TEXT.into(),
+        acknowledged: false,
+    }];
+    let text = printed(&plan, example_request());
+    assert!(
+        text.contains(&format!(
+            "\n  warnings:\n    adapter_rating: {ADAPTER_TEXT}\n      not acknowledged: add \
+             --acknowledge adapter_rating to acknowledge it\n  in the way:\n"
+        )),
+        "{text}"
+    );
+    plan.warnings[0].acknowledged = true;
+    let text = printed(&plan, example_request());
+    assert!(
+        text.contains(&format!("\n    adapter_rating: {ADAPTER_TEXT}\n      acknowledged\n")),
+        "{text}"
+    );
 }
 
 #[test]

@@ -76,8 +76,11 @@ fn a_read_client_gets_the_wire_example_exactly() {
     let request = schema("plan_override.request.json");
     assert_eq!(request["method"], m::PlanOverride::NAME);
     let answer = client.call(m::PlanOverride::NAME, request["params"].clone()).outcome.unwrap();
-    let example = schema("plan_override.response.json");
-    assert_eq!(answer, example["result"], "the answer is the example, byte for byte");
+    // The example carries the soft limit every power ceiling passes until the
+    // CPU module exists: no adapter rating is stored here, and the request
+    // does not acknowledge it.
+    let example = schema("plan_override.response.json")["result"].clone();
+    assert_eq!(answer, example, "the answer is the example");
     assert_eq!(ceiling.encoded(), [vec![(0x8_A3F4, 230_000), (0x8_A7DD, 250_000)]]);
     // A plan writes nothing, so nothing about it is logged.
     let lines = log::capture::containing(EXAMPLE_GPU);

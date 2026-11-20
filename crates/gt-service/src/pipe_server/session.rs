@@ -294,9 +294,10 @@ impl Session {
 
     /// Starts (or replaces) this client's event stream from `engine`: the
     /// samples, every change of a GPU's tuning state as a `tuning` event,
-    /// and every change of the stored profiles as a `profiles` event.
-    /// `filter` limits the GPU events (samples and tuning changes) to the
-    /// listed GPUs; `None` means all of them. The system event of every
+    /// every change of the stored profiles as a `profiles` event, and every
+    /// change of a GPU's power-ceiling override as an `override` event.
+    /// `filter` limits the GPU events (samples, tuning changes and override
+    /// changes) to the listed GPUs; `None` means all of them. The system event of every
     /// sampling pass and the `profiles` event are sent whatever the filter.
     pub(super) fn start_stream(
         &mut self,

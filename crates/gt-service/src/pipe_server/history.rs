@@ -1,8 +1,9 @@
 //! Fitting history results into one frame, and turning what the engine
-//! publishes (samples, changes of a GPU's tuning state, and changes of the
-//! stored profiles) into events.
+//! publishes (samples, changes of a GPU's tuning state, changes of the
+//! stored profiles, and changes of a GPU's power-ceiling override) into
+//! events.
 
-use gt_core::{BatteryAssistStats, Profile, TuningState};
+use gt_core::{BatteryAssistStats, OverrideState, Profile, TuningState};
 use gt_engine::{EngineEvent, SampleEvent};
 use gt_ipc::methods as m;
 use gt_ipc::Event;
@@ -117,6 +118,19 @@ pub fn profiles_event(profiles: Vec<Profile>) -> Option<Event> {
     Some(Event::new(gt_ipc::PROFILES_EVENT, data))
 }
 
+/// The `override` event a subscriber is sent when the power-ceiling
+/// override's state on a GPU has changed (see `schemas/override.event.json`),
+/// or `None` when it is the state of a GPU the client did not ask for: like
+/// the `tuning` event, it is an event of that GPU, and `filter` narrows it
+/// the same way.
+pub fn override_event(state: OverrideState, filter: Option<&[gt_core::GpuId]>) -> Option<Event> {
+    if filter.is_some_and(|wanted| !wanted.contains(&state.gpu)) {
+        return None;
+    }
+    let data = serde_json::to_value(m::OverrideEvent { state }).ok()?;
+    Some(Event::new(m::OVERRIDE_EVENT, data))
+}
+
 /// The event a subscriber is sent for something the engine published, in
 /// the order the engine published it; `None` when the client did not ask
 /// for it. `filter` narrows the events of single GPUs only: the system
@@ -126,5 +140,6 @@ pub fn message_for(event: EngineEvent, filter: Option<&[gt_core::GpuId]>) -> Opt
         EngineEvent::Sample(sample) => event_for(sample, filter),
         EngineEvent::Tuning { state } => tuning_event(state, filter),
         EngineEvent::Profiles { profiles } => profiles_event(profiles),
+        EngineEvent::Override { state } => override_event(state, filter),
     }
 }

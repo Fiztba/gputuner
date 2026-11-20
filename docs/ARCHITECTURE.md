@@ -1843,8 +1843,7 @@ As built, where the text above does not say:
   included: without journals and a place for the backup it does nothing.
 - In Safe Mode, changes that only write the app's own files (profiles, settings, a
   firmware image) are not refused.
-- `remove_foreign_override` is not built: `--offline --all` covers another tool's values
-  from the command line, and the method comes with the window's page.
+- `remove_foreign_override` came later, with the first half of slice 6 (c).
 
 Left open: after a removal that failed part-way the next start of the service judges the
 journal `removed_externally` before it looks at what is owed, so the values that are left
@@ -1973,6 +1972,19 @@ Not yet seen on hardware: a driver reset under a raised limit, the boot guard tr
 the brake count, and a start of Windows after a set-aside (the profile had no mark left,
 so there was nothing for it to apply). Afterwards the test profile was deleted, and the
 owner removed the ceiling and restarted: the machine was at factory again.
+
+The first half of part (c) of slice 6 is built (2026-11-19), tested against fakes: the
+`override` event, sent to subscribed clients after every change of the override's state
+that a method or the service itself makes; `remove_foreign_override` and `gputuner
+override remove-foreign [--yes]`, which save another tool's values to a file in the data
+folder and only then delete them, in the one adapter that holds them; and the soft limit
+`adapter_rating`. Until the CPU's part of the adapter budget exists that warning comes
+with every power ceiling, because two of its inputs are missing, and it says which case
+it is: no rating stored, a ceiling above the rating by itself, or one within it that is
+not shown to fit. As built: the decisions at the service's start are made before any
+client can be subscribed, so their events reach nobody, like recovery's `tuning` events;
+after a foreign removal the answer does not say that a restart is needed, only the log
+and the command line do. The second half is the window.
 
 As built, where the text above does not say:
 

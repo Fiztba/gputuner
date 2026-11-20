@@ -351,7 +351,7 @@ fn a_check_that_cannot_read_is_tried_again_and_told_once() {
 fn the_record_of_proofs_answers_for_its_gpu_model_firmware_and_driver_and_survives_a_restart() {
     let mut rig = After::new("after-proofs");
     rig.checked_with(174_000);
-    let ceiling = OverrideRequest { power_ceiling_mw: Some(200_000), ..OverrideRequest::default() };
+    let ceiling = super::tests_ceiling_path::ceiling_request();
     let blockers = |rig: &After| -> Vec<PlanBlockerId> {
         let plan = rig.engine().plan_override(&id(), &ceiling).unwrap();
         plan.blockers.iter().map(|blocker| blocker.id).collect()

@@ -306,6 +306,15 @@ fn every_schema_file_round_trips_through_its_type() {
     let own = kept_override.own.as_ref().expect("a kept override says what was written");
     assert!(!own.proof && !own.restart_needed);
     assert!(own.values.iter().all(|value| value.value > value.touches.factory));
+    let foreign = check_method::<gt_ipc::methods::RemoveForeignOverride>(&mut seen);
+    assert!(!foreign.removed.is_empty() && foreign.removed.iter().all(|value| !value.own));
+    assert!(foreign.saved_as.is_some() && foreign.state.key_values.is_empty());
+    // The `override` event carries the state `keep_override` returned.
+    let name = "override.event.json";
+    let event: Event = round_trip(name, &load(name));
+    assert_eq!(event.event, gt_ipc::methods::OVERRIDE_EVENT);
+    let data: gt_ipc::methods::OverrideEvent = round_trip(name, &event.data);
+    assert_eq!(data.state, kept_override);
     let switched = check_method::<gt_ipc::methods::SetAllowUnvalidatedOverrides>(&mut seen);
     assert!(switched.settings.allow_unvalidated_overrides);
     let plan = check_method::<gt_ipc::methods::PlanOverride>(&mut seen).plan;
@@ -320,6 +329,8 @@ fn every_schema_file_round_trips_through_its_type() {
     assert!(plan.warnings.iter().any(|w| w.acknowledged) && plan.warnings.iter().any(|w| !w.acknowledged));
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
+    // The `override` event's example was checked above, beside the state it carries.
+    seen.insert("override.event.json".to_owned());
     assert!(deleted.deleted);
     check_profile_examples(&mut seen, &listed, &stored_profile, &kept);
 
@@ -496,7 +507,8 @@ fn access_levels_follow_the_contract() {
             | Method::ApplyOverride
             | Method::RemoveOverride
             | Method::KeepOverride
-            | Method::SetAllowUnvalidatedOverrides => Access::Override,
+            | Method::SetAllowUnvalidatedOverrides
+            | Method::RemoveForeignOverride => Access::Override,
             _ => Access::Read,
         };
         assert_eq!(method.access(), expected, "{}", method.name());
@@ -518,6 +530,7 @@ fn access_levels_follow_the_contract() {
         Method::RemoveOverride,
         Method::KeepOverride,
         Method::SetAllowUnvalidatedOverrides,
+        Method::RemoveForeignOverride,
     ];
     assert_eq!(beyond, expected);
     assert_eq!(Method::PlanOverride.access(), Access::Read);

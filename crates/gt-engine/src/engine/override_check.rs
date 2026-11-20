@@ -42,6 +42,9 @@ impl Engine {
     ///   deleted and the journal closed as `ineffective`; anything else, as
     ///   `unexpected`. For the proof the verdict is also recorded in the
     ///   record of proofs, for the GPU model, firmware version and driver.
+    /// - Every verdict, and every deletion, that changed the override's
+    ///   state on a GPU of this engine sends the `override` event to the
+    ///   engine's listeners with the state afterwards.
     pub fn override_tick(&self, tick: OverrideTick) -> Vec<String> {
         let watched = &self.tuning.overrides;
         let mut lines = Vec::new();
@@ -104,7 +107,10 @@ impl Engine {
                  ({why})"
             );
             let how = Closing::RemovedAtStart;
-            return self.delete_and_close(dir, trust, Some(found), entry, how, &reason);
+            let before = self.override_view(found).state;
+            let lines = self.delete_and_close(dir, trust, Some(found), entry, how, &reason);
+            self.override_after(found, &before);
+            return lines;
         }
         let backend: &dyn GpuBackend = found.backend.as_ref();
         let power = backend.read_power(gpu);
@@ -124,6 +130,8 @@ impl Engine {
             )];
         }
         watched.forget(gpu);
+        // A verdict is made: what the clients were shown before it.
+        let before = self.override_view(found).state;
         let finding = judge_check(&entry.policies, &entry.written, &power.value.policies);
         let platform = platform_words(
             entry.platform.as_ref(),
@@ -171,6 +179,7 @@ impl Engine {
                 lines.extend(self.delete_and_close(dir, trust, Some(found), entry, how, reason));
             }
         }
+        self.override_after(found, &before);
         lines
     }
 

@@ -94,7 +94,7 @@ impl Rig {
 pub(super) fn tuning_events(events: &Receiver<EngineEvent>) -> Vec<TuningState> {
     let tuning = |event| match event {
         EngineEvent::Tuning { state } => Some(state),
-        EngineEvent::Sample(_) | EngineEvent::Profiles { .. } => None,
+        EngineEvent::Sample(_) | EngineEvent::Profiles { .. } | EngineEvent::Override { .. } => None,
     };
     events.try_iter().filter_map(tuning).collect()
 }

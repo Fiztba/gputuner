@@ -14,7 +14,7 @@ use gt_platform::secure_dir::Trust;
 
 use super::{unix_now, Engine, EngineGpu};
 use crate::ceiling::journal::{self, Closing, JournalIdentity, JournalStatus, OverrideJournal};
-use crate::ceiling::plan::{self, Gates, PlanError};
+use crate::ceiling::plan::{self, PlanError};
 use crate::ceiling::OverrideError;
 
 /// The values of `values` as text for a sentence: each name with its
@@ -106,6 +106,11 @@ impl Engine {
     ///    byte for byte: it then stays open, so that the value is the app's
     ///    own and can be removed.
     /// 9. The answer is the state, as [`Engine::override_state`] gives it.
+    ///
+    /// Whenever the override's state is not what it was before the call,
+    /// the `override` event goes to the engine's listeners with the state
+    /// afterwards, also when the apply failed after it had changed
+    /// something.
     pub fn apply_override(
         &self,
         gpu: &GpuId,
@@ -115,10 +120,35 @@ impl Engine {
         let found = self.override_gpu(gpu)?;
         request.check_shape().map_err(|error| OverrideError::Invalid(error.to_string()))?;
         let _one = journal::lock();
-        let mut view = self.override_view(found);
+        let view = self.override_view(found);
+        let before = view.state.clone();
+        let mut touched = false;
+        let applied = self.apply_locked(found, request, who, view, &mut touched);
+        match &applied {
+            Ok(state) => self.tell_override(Some(&before), state),
+            Err(_) if touched => {
+                self.override_after(found, &before);
+            }
+            Err(_) => {}
+        }
+        applied
+    }
+
+    /// The apply, with the journal's lock held, from `view`, read under it.
+    /// `touched` is set once the journal or the key may have changed.
+    fn apply_locked(
+        &self,
+        found: &EngineGpu,
+        request: &OverrideRequest,
+        who: &str,
+        mut view: super::ceiling::OverrideView,
+        touched: &mut bool,
+    ) -> Result<OverrideState, OverrideError> {
+        let gpu = &found.identity.id;
         if view.state.status == OverrideStatus::RemovedExternally {
             if let Ok((dir, trust)) = self.override_home() {
                 self.close_removed_externally(dir, trust, &view, who)?;
+                *touched = true;
                 view = self.override_view(found);
             }
         }
@@ -127,10 +157,7 @@ impl Engine {
         if view.state.status == OverrideStatus::Unknown {
             return Err(OverrideError::StateUnknown(view.unknown.unwrap_or_default()));
         }
-        let gates = Gates {
-            proof_passed: self.proof_passed(gpu),
-            unvalidated_allowed: self.unvalidated_overrides_allowed(),
-        };
+        let gates = self.plan_gates(gpu);
         let backend: &dyn GpuBackend = found.backend.as_ref();
         let encode =
             |map: &_, changes: &[(u32, u32)]| backend.encode_override_values(gpu, map, changes);
@@ -201,6 +228,7 @@ impl Engine {
                 "nothing was written, because the override journal could not be saved: {error}"
             ))
         })?;
+        *touched = true;
         let wrote = backend.write_override_values(gpu, &encoded);
         let after = backend.read_override_values(gpu);
         let problem = match (&wrote, &after) {

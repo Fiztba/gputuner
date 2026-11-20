@@ -120,7 +120,8 @@ fn each_usage_error_is_refused_with_exit_code_2() {
         "too many arguments for 'override apply'"
     );
     assert_eq!(usage_error(&["override", "apply", "--proof", "--yes=1"]), "--yes takes no value");
-    let yes_only = "--yes applies only to 'override apply' and 'override remove --offline'";
+    let yes_only = "--yes applies only to 'override apply', 'override remove --offline' and \
+                    'override remove-foreign'";
     for line in [
         &["override", "--yes"][..],
         &["override", "image", "a.rom", "--yes"],

@@ -294,6 +294,10 @@ const IMAGE: &str = "override image";
 /// The command that keeps an override, as typed after `gputuner`.
 const KEEP: &str = "override keep";
 
+/// The command that removes another tool's override values, as typed after
+/// `gputuner`.
+const FOREIGN: &str = "override remove-foreign";
+
 /// The command that switches "allow unvalidated overrides", as typed after
 /// `gputuner`.
 const SWITCH: &str = "override allow-unvalidated";
@@ -305,6 +309,7 @@ fn override_work(command: &str) -> &'static str {
         IMAGE => "takes a firmware image",
         "override apply" => "writes a power-ceiling override",
         "override remove" => "removes a power-ceiling override",
+        FOREIGN => "shows and removes override values another tool wrote",
         KEEP => "keeps a power-ceiling override",
         SWITCH => "switches \"allow unvalidated overrides\"",
         _ => "does this",
@@ -317,6 +322,7 @@ fn too_old_work(method: &str) -> &'static str {
     match method {
         "keep_override" => "keep a power-ceiling override",
         "set_allow_unvalidated_overrides" => "switch \"allow unvalidated overrides\"",
+        "remove_foreign_override" => "remove override values another tool wrote",
         _ => "write or remove a power-ceiling override",
     }
 }
@@ -364,6 +370,10 @@ fn needs_service(command: &str) -> String {
     let what = match command {
         IMAGE => "only the service keeps a firmware image",
         KEEP => "only the service keeps a power-ceiling override, and it has no --direct form",
+        FOREIGN => {
+            "only the service saves and removes override values another tool wrote, and the \
+             command has no --direct form"
+        }
         SWITCH => {
             "only the service stores the machine settings, and the command has no --direct form"
         }

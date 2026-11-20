@@ -74,6 +74,11 @@ impl Engine {
     /// nothing else, and says so for a journal that cannot be read
     /// (`unknown`), which changes nothing. Nothing is done by an engine that
     /// may not write its folder.
+    ///
+    /// Every decision that changed the override's state on a GPU of this
+    /// engine sends the `override` event to the engine's listeners with the
+    /// state afterwards. A journal of a GPU that was not found has no state
+    /// to send.
     pub fn override_at_start(&self, discovery_had_a_minute: bool) -> Vec<String> {
         let Ok((dir, trust)) = self.override_home() else { return Vec::new() };
         let mut lines = Vec::new();
@@ -125,6 +130,7 @@ impl Engine {
     ) -> bool {
         let gpu = &found.identity.id;
         let view = self.override_view(found);
+        let before = view.state.clone();
         match view.state.status {
             OverrideStatus::Unknown => {
                 lines.push(format!(
@@ -146,6 +152,7 @@ impl Engine {
                     Err(error) => format!("{}: {error}", on(gpu)),
                 };
                 lines.push(line);
+                self.override_after(found, &before);
                 return false;
             }
             OverrideStatus::Written | OverrideStatus::OnTrial | OverrideStatus::Kept => {}
@@ -173,6 +180,7 @@ impl Engine {
                             on(gpu),
                             names(&entry)
                         ));
+                        self.override_after(found, &before);
                     }
                     Err(error) => lines.push(format!(
                         "{}: this is the first run of Windows under the values GPUTuner wrote, and \
@@ -191,6 +199,7 @@ impl Engine {
             }
             Decision::Delete { how, reason } => {
                 lines.extend(self.delete_and_close(dir, trust, Some(found), journal, how, &reason));
+                self.override_after(found, &before);
             }
         }
         false

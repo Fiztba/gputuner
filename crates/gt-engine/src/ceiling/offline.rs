@@ -38,6 +38,10 @@
 //! - The data folder is used only through its checked functions. When it
 //!   does not pass its check or cannot be read, the removal refuses and
 //!   says why.
+//!
+//! The service's `remove_foreign_override` shares the file and the deletion
+//! of `--all` for one GPU's adapter, and the values it did not write only
+//! (`foreign`, through [`crate::Engine::remove_foreign_override`]).
 
 use std::path::Path;
 
@@ -48,11 +52,13 @@ use gt_platform::secure_dir::Trust;
 use super::journal::{self, Closing, OverrideJournal};
 
 mod all;
+mod foreign;
 mod report;
 mod steps;
 
 pub use all::{SavedOverrides, SavedValue};
 use all::remove_all;
+pub(crate) use foreign::{delete_foreign, ForeignDeletion};
 use steps::{delete_all, record_first, settle};
 
 pub use report::{JournalOutcome, NotDeleted, OfflineMode, OfflineReport, OfflineValue};

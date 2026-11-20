@@ -151,6 +151,22 @@ public sealed record ApplyOverrideParams(string Gpu, OverrideRequest Request);
 /// <summary>The answer to <c>apply_override</c>: the state after the write.</summary>
 public sealed record ApplyOverrideResult(OverrideState? State);
 
+/// <summary><c>data</c> of the <c>override</c> event: the override's new state on one GPU.</summary>
+public sealed record OverrideEvent(OverrideState? State);
+
+/// <summary>Parameters of <c>remove_foreign_override</c>. The window does not send it yet.</summary>
+public sealed record RemoveForeignOverrideParams(string Gpu);
+
+/// <summary>
+/// The answer to <c>remove_foreign_override</c>: the state afterwards, the values another tool
+/// had written that were deleted, and the name of the file in the service's data folder they
+/// were saved to first (null when there was nothing to save).
+/// </summary>
+public sealed record RemoveForeignOverrideResult(
+    OverrideState? State,
+    IReadOnlyList<KeyValue>? Removed,
+    string? SavedAs);
+
 /// <summary>Parameters of <c>keep_override</c>. The window does not send it yet.</summary>
 public sealed record KeepOverrideParams(string Gpu);
 

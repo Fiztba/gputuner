@@ -30,7 +30,11 @@
 //!   minutes into the first of them; both delete the values when they go.
 //!   `override_keep` keeps an override on trial; `override_hold` holds the
 //!   power limit at the factory maximum while a ceiling is in force, which
-//!   writes the `power_limit` control.
+//!   writes the `power_limit` control; `override_foreign` deletes the
+//!   values in a GPU's driver key that this app did not write, through the
+//!   display class key, once they are saved to a file. Every change of an
+//!   override's state is sent to the engine's listeners as
+//!   [`crate::EngineEvent::Override`].
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -45,7 +49,7 @@ use gt_core::{
 };
 
 use crate::baseline_store::{self, Book, Built, JournalFinding, StoreError};
-use crate::ceiling::{state, Images, OverrideJournal};
+use crate::ceiling::{state, Images, OfflineRegistry, OverrideJournal};
 use crate::discovery::{DiscoveredGpu, Guarded};
 use crate::events::Subscribers;
 use crate::sampler::{PassPanics, SampleEvent, Sampler, SamplerConfig, SystemSource};
@@ -57,6 +61,7 @@ mod ceiling;
 mod health;
 mod override_after;
 mod override_check;
+mod override_foreign;
 mod override_hold;
 mod override_keep;
 mod override_remove;
@@ -70,6 +75,7 @@ mod start;
 mod tuning;
 
 pub use override_after::{OverrideTick, OVERRIDE_CHECK_AFTER};
+pub use override_foreign::{ForeignRemoval, NO_CLASS_KEY};
 pub use override_keep::PROOF_NOT_KEPT;
 pub use profiles::BootSessionSource;
 
@@ -203,6 +209,11 @@ pub struct Engine {
     /// Tells this run of Windows from the last one, for start-up apply and
     /// for taking an untrusted baseline again.
     boot_session: BootSessionSource,
+    /// The display class key, through which `remove_foreign_override`
+    /// deletes. `None` until the service gives the real one
+    /// ([`Engine::use_class_key`]): no engine reaches the registry that way
+    /// unless it is told to.
+    class_key: Option<Arc<dyn OfflineRegistry + Send + Sync>>,
     sampler: Sampler,
 }
 
@@ -420,6 +431,10 @@ mod tests_health;
 mod tests_override;
 #[cfg(test)]
 mod tests_override_after;
+#[cfg(test)]
+mod tests_override_event;
+#[cfg(test)]
+mod tests_override_foreign;
 #[cfg(test)]
 mod tests_override_remove;
 #[cfg(test)]

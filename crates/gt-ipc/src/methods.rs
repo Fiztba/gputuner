@@ -120,11 +120,14 @@ pub enum Method {
     KeepOverride,
     /// Switch "allow unvalidated overrides" for this machine on or off.
     SetAllowUnvalidatedOverrides,
+    /// Save and delete the override values in one GPU's driver key that
+    /// this app did not write.
+    RemoveForeignOverride,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 27] = [
+    pub const ALL: [Method; 28] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -152,6 +155,7 @@ impl Method {
         Method::RemoveOverride,
         Method::KeepOverride,
         Method::SetAllowUnvalidatedOverrides,
+        Method::RemoveForeignOverride,
     ];
 
     /// The name used in the request's `method` field.
@@ -184,6 +188,7 @@ impl Method {
             Method::RemoveOverride => RemoveOverride::NAME,
             Method::KeepOverride => KeepOverride::NAME,
             Method::SetAllowUnvalidatedOverrides => SetAllowUnvalidatedOverrides::NAME,
+            Method::RemoveForeignOverride => RemoveForeignOverride::NAME,
         }
     }
 
@@ -217,7 +222,8 @@ impl Method {
             | Method::ApplyOverride
             | Method::RemoveOverride
             | Method::KeepOverride
-            | Method::SetAllowUnvalidatedOverrides => Access::Override,
+            | Method::SetAllowUnvalidatedOverrides
+            | Method::RemoveForeignOverride => Access::Override,
         }
     }
 
@@ -273,7 +279,9 @@ mod tuning;
 
 pub use ceiling::{
     ApplyOverride, ApplyOverrideParams, ApplyOverrideResult, GetOverride, GetOverrideParams,
-    GetOverrideResult, KeepOverride, KeepOverrideParams, KeepOverrideResult,
+    GetOverrideResult, KeepOverride, KeepOverrideParams, KeepOverrideResult, OverrideEvent,
+    RemoveForeignOverride, RemoveForeignOverrideParams, RemoveForeignOverrideResult,
+    OVERRIDE_EVENT,
     SetAllowUnvalidatedOverrides, SetAllowUnvalidatedOverridesParams,
     SetAllowUnvalidatedOverridesResult, PlanOverride, PlanOverrideParams, PlanOverrideResult, PutFirmwareImage,
     PutFirmwareImageParams, PutFirmwareImageResult, RemoveOverride, RemoveOverrideParams,

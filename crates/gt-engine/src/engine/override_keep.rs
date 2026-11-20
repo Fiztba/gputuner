@@ -65,6 +65,9 @@ impl Engine {
     /// - An engine without a data folder it may write refuses
     ///   ([`OverrideError::NoJournal`]); a journal that cannot be saved is
     ///   [`OverrideError::NotSaved`], and nothing is kept.
+    ///
+    /// Once it is kept, the `override` event goes to the engine's listeners
+    /// with the state afterwards.
     pub fn keep_override(&self, gpu: &GpuId, who: &str) -> Result<OverrideState, OverrideError> {
         let found = self.override_gpu(gpu)?;
         let _one = journal::lock();
@@ -95,6 +98,6 @@ impl Engine {
                  {error}"
             ))
         })?;
-        Ok(self.override_view(found).state)
+        Ok(self.override_after(found, &view.state))
     }
 }

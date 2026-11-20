@@ -293,3 +293,33 @@ fn a_switch_is_named_plainly() {
     assert_eq!(switched_text(true, false), "\"allow unvalidated overrides\" is switched off (it was on)");
     assert_eq!(switched_text(false, false), "\"allow unvalidated overrides\" stays off");
 }
+
+#[test]
+fn keep_override_sends_the_override_event_of_the_wire_example() {
+    let sid = unique_gpu("S-1-5-21-keep-event");
+    let rig = KeepRig::start("ovr-keep-event", EXAMPLE_GPU.to_owned(), elevated_administrator(&sid));
+    rig.on_trial();
+    let mut watcher = rig.server.connect();
+    watcher.ok::<m::Subscribe>(json!({}));
+    let mut client = rig.server.connect();
+    let kept = client.ok::<m::KeepOverride>(json!({ "gpu": rig.gpu })).state;
+    let event = super::write::foreign_tests::next_override_event(&mut watcher);
+    let mut sent = serde_json::to_value(&event).unwrap();
+    let example = schema("override.event.json");
+    // The fake image's hash, size and time cannot be made to match.
+    assert_eq!(sent["data"]["state"]["image"]["stored"], true);
+    sent["data"]["state"]["image"] = example["data"]["state"]["image"].clone();
+    assert_eq!(sent, example, "the event is the example");
+    let data: m::OverrideEvent = serde_json::from_value(event.data).unwrap();
+    assert_eq!(data.state, kept);
+    // A keep that is refused changes nothing, and sends nothing: the next
+    // override event is the one of the removal after it.
+    client.refused(m::KeepOverride::NAME, json!({ "gpu": rig.gpu }));
+    let removed = client.ok::<m::RemoveOverride>(json!({ "gpu": rig.gpu })).state;
+    let next = super::write::foreign_tests::next_override_event(&mut watcher);
+    let data: m::OverrideEvent = serde_json::from_value(next.data).unwrap();
+    assert_eq!(data.state, removed);
+    assert_eq!(removed.status, OverrideStatus::RemovalPending);
+    drop((watcher, client));
+    rig.finish();
+}
