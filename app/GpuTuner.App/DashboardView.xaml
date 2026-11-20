@@ -97,8 +97,10 @@
                                Foreground="{StaticResource MutedTextBrush}" />
                 </StackPanel>
             </Border>
-            <!-- Tuning: the temperature limit of the selected GPU. The window only asks; the
-                 service validates, writes and reads back. -->
+            <!-- Tuning: the limits of the selected GPU (the temperature limit, then the power
+                 limit, the current limits and the platform power budget as the service lists
+                 them), and its profiles. The window only asks; the service validates, writes and
+                 reads back. -->
             <Border x:Name="TuningPanel" Style="{StaticResource Card}" DataContext="{Binding TuningCard}">
                 <StackPanel>
                     <TextBlock Text="Tuning" Style="{StaticResource Heading}" />
@@ -118,15 +120,22 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
+                    <!-- The note that a first change is a test, said once for the other limits
+                         where the line above does not say it already -->
+                    <TextBlock Text="{Binding TestNote}" TextWrapping="Wrap" Margin="0,0,0,8"
+                               Visibility="{Binding HasTestNote, Converter={StaticResource BoolToVisibility}}" />
                     <!-- Wraps instead of clipping when the window is narrow -->
                     <WrapPanel>
-                        <TextBlock Text="GPU temperature limit" VerticalAlignment="Center"
+                        <!-- The name and the lower end take the same room in every row, so that
+                             the sliders line up -->
+                        <TextBlock Text="GPU temperature limit" VerticalAlignment="Center" MinWidth="150"
                                    Margin="0,0,12,6" Foreground="{StaticResource MutedTextBrush}" />
                         <StackPanel Orientation="Horizontal" Margin="0,0,14,6">
                             <TextBlock Text="{Binding MinimumText}" VerticalAlignment="Center"
+                                       MinWidth="48" TextAlignment="Right"
                                        Margin="0,0,8,0" Foreground="{StaticResource MutedTextBrush}" />
                             <!-- Ends are bound before the position, which must lie between them -->
-                            <Slider x:Name="TempLimitSlider" Width="260" VerticalAlignment="Center"
+                            <Slider x:Name="TempLimitSlider" Width="240" VerticalAlignment="Center"
                                     Minimum="{Binding SliderMinimum, Mode=OneWay}"
                                     Maximum="{Binding SliderMaximum, Mode=OneWay}"
                                     TickFrequency="{Binding SliderStep, Mode=OneWay}"
@@ -161,11 +170,38 @@
                     </WrapPanel>
                     <TextBlock Text="{Binding ReduceOnlyNoteText}" TextWrapping="Wrap" Margin="0,2,0,0"
                                Foreground="{StaticResource MutedTextBrush}" />
+                    <!-- One row per other limit, in the order of the service's answer -->
+                    <ItemsControl x:Name="LimitList" ItemsSource="{Binding Limits}" IsTabStop="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <local:LimitRowView />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <!-- What an apply does with the limits that were not moved -->
+                    <TextBlock Text="{Binding ApplyNoteText}" TextWrapping="Wrap" Margin="0,10,0,0"
+                               Foreground="{StaticResource MutedTextBrush}"
+                               Visibility="{Binding HasApplyNote, Converter={StaticResource BoolToVisibility}}" />
                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                         <Button Content="Apply" Click="OnApplyTuning" IsDefault="False"
                                 IsEnabled="{Binding CanApply}" Margin="0,0,8,0" />
                         <Button Content="Put back" Click="OnPutBackTuning"
                                 IsEnabled="{Binding CanPutBack}" />
+                    </StackPanel>
+                    <!-- Why something on the card needs the window run as administrator, with the
+                         way up and what came of it -->
+                    <StackPanel Margin="0,8,0,0"
+                                Visibility="{Binding ShowElevation, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Text="{Binding ElevationText}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Foreground="{StaticResource CautionBrush}" FontWeight="SemiBold" />
+                        <DockPanel LastChildFill="True">
+                            <Button x:Name="RestartForApply" DockPanel.Dock="Left"
+                                    Content="{x:Static local:Elevation.RestartLabel}"
+                                    Click="OnRestartElevated" IsDefault="False" Margin="0,0,10,0" VerticalAlignment="Top" />
+                            <TextBlock Text="{Binding RestartMessage}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                       Foreground="{StaticResource CautionBrush}"
+                                       Visibility="{Binding HasRestartMessage, Converter={StaticResource BoolToVisibility}}" />
+                        </DockPanel>
                     </StackPanel>
                     <!-- What the last Apply or Put back came to -->
                     <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Margin="0,6,0,0"
@@ -201,6 +237,17 @@
                     <TextBlock Text="{Binding IncidentLine}" TextWrapping="Wrap" Margin="0,2,0,0"
                                Foreground="{StaticResource MutedTextBrush}"
                                Visibility="{Binding HasIncidentLine, Converter={StaticResource BoolToVisibility}}" />
+                    <!-- A limit the safeguard set aside comes back only through the window run as
+                         administrator -->
+                    <DockPanel Margin="0,6,0,0" LastChildFill="True"
+                               Visibility="{Binding ShowIncidentRestart, Converter={StaticResource BoolToVisibility}}">
+                        <Button x:Name="RestartForIncident" DockPanel.Dock="Left"
+                                Content="{x:Static local:Elevation.RestartLabel}"
+                                Click="OnRestartElevated" IsDefault="False" Margin="0,0,10,0" VerticalAlignment="Top" />
+                        <TextBlock Text="{Binding RestartMessage}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                   Foreground="{StaticResource CautionBrush}"
+                                   Visibility="{Binding HasRestartMessage, Converter={StaticResource BoolToVisibility}}" />
+                    </DockPanel>
                     <!-- Profiles: named sets of values for the selected GPU's model. The
                          service stores them; the window asks it to store, apply, keep or
                          delete one, and shows what it answers. -->
@@ -267,6 +314,22 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
+                                            <!-- A limit above the factory maximum: Apply and the start mark
+                                                 need the window run as administrator -->
+                                            <StackPanel Margin="0,4,0,0"
+                                                        Visibility="{Binding NeedsElevation, Converter={StaticResource BoolToVisibility}}">
+                                                <TextBlock Text="{Binding ElevationText}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                                           Foreground="{StaticResource CautionBrush}" />
+                                                <DockPanel LastChildFill="True">
+                                                    <Button DockPanel.Dock="Left" Content="{x:Static local:Elevation.RestartLabel}"
+                                                            Click="OnRestartElevated" IsDefault="False" Padding="14,5"
+                                                            Margin="0,0,10,0" VerticalAlignment="Top" />
+                                                    <TextBlock TextWrapping="Wrap" VerticalAlignment="Center"
+                                                               Foreground="{StaticResource CautionBrush}"
+                                                               Text="{Binding DataContext.RestartMessage, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                               Visibility="{Binding DataContext.HasRestartMessage, RelativeSource={RelativeSource AncestorType=ItemsControl}, Converter={StaticResource BoolToVisibility}}" />
+                                                </DockPanel>
+                                            </StackPanel>
                                             <!-- Shows what the service has stored; a click asks it -->
                                             <CheckBox Content="Apply when Windows starts" Click="OnProfileAtStart"
                                                       IsChecked="{Binding ApplyAtStart, Mode=OneWay}"
@@ -294,7 +357,7 @@
                                  it is far above what the service allows, so that a name that is
                                  too long still gets the service's own sentence. -->
                             <WrapPanel Visibility="{Binding ShowProfileSave, Converter={StaticResource BoolToVisibility}}">
-                                <TextBlock Text="Save the slider's value as a profile named"
+                                <TextBlock Text="Save these limits as a profile named"
                                            VerticalAlignment="Center" Margin="0,0,10,6"
                                            Foreground="{StaticResource MutedTextBrush}" />
                                 <TextBox x:Name="ProfileNameBox" Width="220" MaxLength="256" Margin="0,0,10,6"
@@ -328,6 +391,10 @@
                             <TextBlock Text="{Binding AtStartNoteText}" TextWrapping="Wrap" Margin="0,8,0,0"
                                        Foreground="{StaticResource MutedTextBrush}"
                                        Visibility="{Binding HasProfiles, Converter={StaticResource BoolToVisibility}}" />
+                            <!-- The rule for a profile above the factory maximum (slice 6, part b) -->
+                            <TextBlock Text="{Binding RaisedAtStartNoteText}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Foreground="{StaticResource MutedTextBrush}"
+                                       Visibility="{Binding HasRaisedProfile, Converter={StaticResource BoolToVisibility}}" />
                         </StackPanel>
                     </Border>
                 </StackPanel>

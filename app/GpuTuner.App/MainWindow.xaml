@@ -60,7 +60,8 @@
             <TextBlock Visibility="{Binding HasNoGpus, Converter={StaticResource BoolToVisibility}}"
                        Text="The service is running but reported no GPUs."
                        HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" />
-            <local:DashboardView
+            <!-- The strip with its two pages: the dashboard, and "Beyond factory limits" -->
+            <local:PagesView x:Name="PagesArea"
                 Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}" />
         </Grid>
     </DockPanel>

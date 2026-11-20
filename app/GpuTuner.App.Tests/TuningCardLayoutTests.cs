@@ -177,7 +177,7 @@ public sealed class TuningCardLayoutTests
         string[] noProfiles =
         [
             "Profiles", "No profile is stored for this GPU model yet.",
-            "Save the slider's value as a profile named",
+            "Save these limits as a profile named",
         ];
         List<string> expected = state switch
         {

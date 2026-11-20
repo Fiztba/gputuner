@@ -33,6 +33,12 @@ public static class Protocol
     /// </summary>
     public const string ProfilesEvent = "profiles";
 
+    /// <summary>
+    /// Name of the event pushed, with the new state, whenever the power-ceiling override's
+    /// state on a GPU changes.
+    /// </summary>
+    public const string OverrideEvent = "override";
+
     /// <summary>The only folder the window may write to.</summary>
     public static string UserDataFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolderName);
@@ -44,7 +50,9 @@ public static class Protocol
 /// and those that need the <c>tune</c> access level: <see cref="Apply"/> and
 /// <see cref="Revert"/>, which make the service change a hardware value within the machine's
 /// own limits, and <see cref="PutProfile"/>, <see cref="DeleteProfile"/> and <see cref="Keep"/>,
-/// which change the service's stored profiles.
+/// which change the service's stored profiles. The override methods other than
+/// <see cref="GetOverride"/> and <see cref="PlanOverride"/>, which only read, need the
+/// <c>override</c> level: an elevated administrator.
 /// </summary>
 public static class Methods
 {
@@ -68,4 +76,25 @@ public static class Methods
     public const string PutProfile = "put_profile";
     public const string DeleteProfile = "delete_profile";
     public const string GetPowerPolicies = "get_power_policies";
+
+    /// <summary>The power-ceiling override's state on one GPU. Only reads.</summary>
+    public const string GetOverride = "get_override";
+
+    /// <summary>What an override request would write, and what stands in the way. Only reads.</summary>
+    public const string PlanOverride = "plan_override";
+
+    /// <summary>Writes an override to a GPU's driver key (<c>override</c> level).</summary>
+    public const string ApplyOverride = "apply_override";
+
+    /// <summary>Keeps an override that is on trial (<c>override</c> level).</summary>
+    public const string KeepOverride = "keep_override";
+
+    /// <summary>Deletes this app's override values (<c>override</c> level).</summary>
+    public const string RemoveOverride = "remove_override";
+
+    /// <summary>Saves, then deletes, the override values another program wrote (<c>override</c> level).</summary>
+    public const string RemoveForeignOverride = "remove_foreign_override";
+
+    /// <summary>The machine switch "allow unvalidated overrides" (<c>override</c> level).</summary>
+    public const string SetAllowUnvalidatedOverrides = "set_allow_unvalidated_overrides";
 }

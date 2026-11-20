@@ -1,0 +1,257 @@
+using System.Collections.ObjectModel;
+using System.Windows;
+using GpuTuner.Ipc;
+
+namespace GpuTuner.App.ViewModels;
+
+public sealed partial class TuningViewModel
+{
+    private readonly HashSet<(string Gpu, ControlId Id)> _raiseConfirmed = [];
+    private string _testNote = string.Empty;
+    private string _elevationText = string.Empty;
+    private string _restartMessage = string.Empty;
+    private bool _refusedForRights;
+    private bool _showIncidentRestart;
+
+    /// <summary>
+    /// The limits under the temperature limit (the power limit, the current limits, the
+    /// platform power budget), one row each, in the order of the service's answer. A control
+    /// this window does not know is not offered.
+    /// </summary>
+    public ObservableCollection<LimitRowViewModel> Limits { get; } = [];
+
+    /// <summary>True when the selected GPU has any limit besides the temperature limit.</summary>
+    public bool HasLimits => Limits.Count > 0;
+
+    /// <summary>
+    /// Asks the user the one question before a slider goes above its factory maximum for the
+    /// first time, and returns the answer. The window sets it; with nobody to ask, the answer
+    /// is "No".
+    /// </summary>
+    public Func<string, bool>? ConfirmAboveFactory { get; set; }
+
+    /// <summary>Whether this window runs as an elevated administrator. Tests put their own answer here.</summary>
+    public Func<bool> IsElevated { get; set; } = () => Elevation.IsElevated;
+
+    /// <summary>Starts the window again as administrator. Tests put a function of their own here.</summary>
+    public Func<ElevatedRestart> RestartElevated { get; set; } = Elevation.Restart;
+
+    /// <summary>What ends this window once the one started as administrator is running.</summary>
+    public Action ShutDown { get; set; } = () => Application.Current?.Shutdown();
+
+    /// <summary>
+    /// The note that a first change is a test, said once for the limits that say it; empty
+    /// when the note at the top of the card says it already, or no limit is unverified.
+    /// </summary>
+    public string TestNote
+    {
+        get => _testNote;
+        private set
+        {
+            if (!Set(ref _testNote, value)) return;
+            Raise(nameof(HasTestNote));
+        }
+    }
+
+    /// <summary>True while <see cref="TestNote"/> has something to say.</summary>
+    public bool HasTestNote => _testNote.Length > 0;
+
+    /// <summary>What every button that starts the window again as administrator says.</summary>
+    public string RestartLabel => Elevation.RestartLabel;
+
+    /// <summary>
+    /// The line under Apply and Put back that says why something on the card needs the window
+    /// run as administrator; empty when nothing does, or the window already runs so.
+    /// </summary>
+    public string ElevationText
+    {
+        get => _elevationText;
+        private set
+        {
+            if (!Set(ref _elevationText, value)) return;
+            Raise(nameof(ShowElevation));
+        }
+    }
+
+    /// <summary>True while the line and its "Restart as administrator" button are shown.</summary>
+    public bool ShowElevation => _elevationText.Length > 0;
+
+    /// <summary>
+    /// True while the incident line says that the safeguard set a limit aside and the window
+    /// does not run as administrator: the button to restart it so stands beside the line.
+    /// </summary>
+    public bool ShowIncidentRestart
+    {
+        get => _showIncidentRestart;
+        private set => Set(ref _showIncidentRestart, value);
+    }
+
+    /// <summary>What came of the last "Restart as administrator": that it was declined or failed; empty otherwise.</summary>
+    public string RestartMessage
+    {
+        get => _restartMessage;
+        private set
+        {
+            if (!Set(ref _restartMessage, value)) return;
+            Raise(nameof(HasRestartMessage));
+        }
+    }
+
+    /// <summary>True while <see cref="RestartMessage"/> has something to say.</summary>
+    public bool HasRestartMessage => _restartMessage.Length > 0;
+
+    /// <summary>The muted line beside Apply: what an apply does with the limits that were not moved.</summary>
+    public string ApplyNoteText => ApplyNote;
+
+    /// <summary>True when the card shows any limit besides the temperature limit, and so the note beside Apply.</summary>
+    public bool HasApplyNote => HasLimits;
+
+    /// <summary>
+    /// Starts the window again as administrator, through the function the card was given. Once
+    /// the new window has started this one shuts down; otherwise the line beside the button
+    /// says why it did not. Never throws.
+    /// </summary>
+    public void RestartAsAdministrator()
+    {
+        ElevatedRestart outcome;
+        try
+        {
+            outcome = RestartElevated();
+        }
+        // Deliberately broad: the caller is a button's handler, and whatever went wrong, the
+        // window was not started.
+        catch (Exception)
+        {
+            outcome = ElevatedRestart.Failed;
+        }
+
+        switch (outcome)
+        {
+            case ElevatedRestart.Started:
+                RestartMessage = string.Empty;
+                ShutDown();
+                break;
+            case ElevatedRestart.Declined:
+                RestartMessage = Elevation.DeclinedText;
+                break;
+            default:
+                RestartMessage = Elevation.FailedText;
+                break;
+        }
+    }
+
+    /// <summary>The limits whose sliders the user moved and that may be sent, in the order of their rows.</summary>
+    private List<LimitRowViewModel> MovedLimits() => Limits.Where(row => row is { Moved: true, CanChange: true }).ToList();
+
+    /// <summary>The first moved slider that stands above its factory maximum; null when none does.</summary>
+    private LimitRowViewModel? MovedAbove() =>
+        MovedLimits().FirstOrDefault(row => row.Range is { } range && range.IsAbove(row.Value));
+
+    /// <summary>True while the window runs as administrator; false when the function cannot say.</summary>
+    private bool Elevated()
+    {
+        try
+        {
+            return IsElevated();
+        }
+        // Deliberately broad: not knowing counts as not elevated, which only disables.
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Asked before a slider goes above its factory maximum: once per control and GPU for as
+    /// long as the window runs, a "Yes" is remembered. Without a question to ask, the answer
+    /// is "No".
+    /// </summary>
+    private bool MayGoAbove(LimitRowViewModel row, long value)
+    {
+        if (_gpu is not { } gpu || row.Range is not { } range) return false;
+        if (_raiseConfirmed.Contains((gpu, row.Id))) return true;
+        bool yes;
+        try
+        {
+            yes = ConfirmAboveFactory?.Invoke(AboveFactoryQuestion(row.Kind, value, range.Max)) == true;
+        }
+        // Deliberately broad: a question that could not be asked was not answered "Yes".
+        catch (Exception)
+        {
+            yes = false;
+        }
+
+        if (yes) _raiseConfirmed.Add((gpu, row.Id));
+        return yes;
+    }
+
+    /// <summary>A slider of a limit moved: Apply and the line about rights follow it.</summary>
+    private void OnLimitMoved()
+    {
+        Raise(nameof(CanApply));
+        Raise(nameof(CanNameProfile));
+        Raise(nameof(CanSaveProfile));
+        ShowElevationLine();
+    }
+
+    /// <summary>
+    /// Shows the selected GPU's limits, whole. A row stays the same object for as long as its
+    /// control is listed. Makes no call.
+    /// </summary>
+    private void RenderLimits(TuningLoad? load)
+    {
+        var listed = load?.Kind == TuningLoadKind.Loaded
+            ? load.Limits.Where(control => LimitKinds.Row(control.Id) is not null).ToList()
+            : [];
+        if (!listed.Select(c => c.Id).SequenceEqual(Limits.Select(row => row.Id)))
+        {
+            var known = Limits.ToDictionary(row => row.Id);
+            Limits.Clear();
+            foreach (var control in listed)
+            {
+                Limits.Add(known.TryGetValue(control.Id, out var row)
+                    ? row
+                    : new LimitRowViewModel(LimitKinds.Row(control.Id)!, MayGoAbove, OnLimitMoved));
+            }
+
+            Raise(nameof(HasLimits));
+            Raise(nameof(HasApplyNote));
+        }
+
+        for (var i = 0; i < listed.Count; i++) Limits[i].Show(listed[i]);
+
+        // Said once for the card, and not again where the note at the top says it already.
+        var notes = Limits.Select(row => row.TestNote).OfType<string>().Distinct(StringComparer.Ordinal)
+            .Where(note => !string.Equals(note, StateNote, StringComparison.Ordinal));
+        TestNote = string.Join(" ", notes);
+    }
+
+    /// <summary>Lets the limits' sliders be moved while the card is idle and connected.</summary>
+    private void ShowLimitSwitches()
+    {
+        var mayAct = _client is not null && !_calling;
+        foreach (var row in Limits) row.Allow(mayAct);
+        ShowElevationLine();
+    }
+
+    /// <summary>Puts every limit's slider back on what the service reports.</summary>
+    private void RestLimits()
+    {
+        foreach (var row in Limits) row.Rest();
+    }
+
+    /// <summary>
+    /// The line under the buttons: a moved slider above its factory maximum, or a refusal for
+    /// want of rights, while the window does not run as administrator.
+    /// </summary>
+    private void ShowElevationLine()
+    {
+        var elevated = Elevated();
+        ElevationText = elevated ? string.Empty
+            : MovedAbove() is { Range: { } range } above ? AboveNeedsElevation(above.Kind, above.Value, range.Max)
+            : _refusedForRights ? NotPermittedNeedsElevation
+            : string.Empty;
+        ShowIncidentRestart = !elevated && !_unknown
+                              && Selected()?.State?.LastIncident is { Kind: TuningIncidentKind.SetAside };
+    }
+}

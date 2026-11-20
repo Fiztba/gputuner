@@ -20,6 +20,19 @@ public partial class MainWindow : Window
         _viewModel.TuningCard.ConfirmDelete = question => MessageBox.Show(
             this, question, "Delete profile", MessageBoxButton.YesNo, MessageBoxImage.Question,
             MessageBoxResult.No) == MessageBoxResult.Yes;
+        // The first move of a limit slider above its factory maximum is asked about here.
+        // Without an answer of "Yes" the slider goes back to the factory maximum.
+        _viewModel.TuningCard.ConfirmAboveFactory = question => MessageBox.Show(
+            this, question, "Above the factory maximum", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+            MessageBoxResult.No) == MessageBoxResult.Yes;
+        // Everything on the "Beyond factory limits" page that writes asks here first, once per
+        // question, with the caution icon. "No" is the default button, so that Enter alone
+        // sends nothing.
+        _viewModel.OverrideCard.Confirm = question => MessageBox.Show(
+            this, question, "Beyond factory limits", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+            MessageBoxResult.No) == MessageBoxResult.Yes;
+        // Once Windows has started the window again as administrator, this one closes.
+        _viewModel.OverrideCard.Shutdown = () => Application.Current.Shutdown();
         DataContext = _viewModel;
         // Posted, not called inline: the warning is modal and must not hold up the session.
         _viewModel.HardwareIdentified += (_, key) => Dispatcher.BeginInvoke(

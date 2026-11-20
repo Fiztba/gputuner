@@ -51,6 +51,7 @@ public sealed class ProfilePanelTests
                 "WrapPanel|",                             // Save as profile
                 "TextBlock|{Binding ProfileMessage}",
                 "TextBlock|{Binding AtStartNoteText}",
+                "TextBlock|{Binding RaisedAtStartNoteText}",   // a profile above the factory maximum
             ],
             parts.Select(p => p.Kind + "|" + p.Text));
 
@@ -64,6 +65,9 @@ public sealed class ProfilePanelTests
         // The rule for the box is said once, muted, and only while there is a box to tick.
         Assert.Contains("HasProfiles", Attr(parts[5].Element, "Visibility"));
         Assert.Equal("{StaticResource MutedTextBrush}", Attr(parts[5].Element, "Foreground"));
+        // The rule for a profile above the factory maximum only where one is listed.
+        Assert.Contains("HasRaisedProfile", Attr(parts[6].Element, "Visibility"));
+        Assert.Equal("{StaticResource MutedTextBrush}", Attr(parts[6].Element, "Foreground"));
 
         // The note and the result line turn to the caution colour when they report a problem.
         AssertTurnsCaution(parts[1].Element, "ProfilesNoteIsCaution");
@@ -76,8 +80,16 @@ public sealed class ProfilePanelTests
         var texts = Row().Descendants(Wpf + "TextBlock").ToList();
 
         Assert.Equal(
-            ["{Binding Name}", "Applied now", "{Binding ValuesText}", "{Binding StateText}"],
+            [
+                "{Binding Name}", "Applied now", "{Binding ValuesText}", "{Binding StateText}",
+                // A profile above the factory maximum: why it needs the window run as
+                // administrator, and what came of the way up.
+                "{Binding ElevationText}",
+                "{Binding DataContext.RestartMessage, RelativeSource={RelativeSource AncestorType=ItemsControl}}",
+            ],
             texts.Select(t => Attr(t, "Text")));
+        Assert.Contains("NeedsElevation", Attr(texts[4].Parent!, "Visibility"));
+        Assert.Equal("Wrap", Attr(texts[4], "TextWrapping"));
         // The mark shows only on the profile that is applied now.
         Assert.Contains("IsApplied", Attr(texts[1], "Visibility"));
         Assert.Equal("{StaticResource AccentBrush}", Attr(texts[1], "Foreground"));
@@ -97,6 +109,7 @@ public sealed class ProfilePanelTests
                 "Apply|OnApplyProfile|{Binding CanApply}|{Binding ApplyLabel}",
                 "Keep|OnKeepProfile|{Binding CanKeep}|{Binding KeepLabel}",
                 "Delete|OnDeleteProfile|{Binding CanDelete}|{Binding DeleteLabel}",
+                "{x:Static local:Elevation.RestartLabel}|OnRestartElevated||",
             ],
             buttons.Select(b =>
                 $"{Attr(b, "Content")}|{Attr(b, "Click")}|{Attr(b, "IsEnabled")}|{Attr(b, "AutomationProperties.Name")}"));
@@ -128,7 +141,7 @@ public sealed class ProfilePanelTests
         var box = save.Elements(Wpf + "TextBox").Single();
         var button = save.Elements(Wpf + "Button").Single();
 
-        Assert.Equal("Save the slider's value as a profile named", Attr(save.Elements(Wpf + "TextBlock").Single(), "Text"));
+        Assert.Equal("Save these limits as a profile named", Attr(save.Elements(Wpf + "TextBlock").Single(), "Text"));
         Assert.Equal("{Binding ProfileName, UpdateSourceTrigger=PropertyChanged}", Attr(box, "Text"));
         // Following what may be named, not every moment a call runs: typing is not interrupted.
         Assert.Equal("{Binding CanNameProfile}", Attr(box, "IsEnabled"));

@@ -61,6 +61,7 @@ internal sealed class LaidOutDashboard
         Card = (FrameworkElement)View.FindName("TuningPanel");
         Slider = (Slider)View.FindName("TempLimitSlider");
         ProfileList = (ItemsControl)View.FindName("ProfileList");
+        LimitList = (ItemsControl)View.FindName("LimitList");
         NameBox = (TextBox)View.FindName("ProfileNameBox");
     }
 
@@ -73,6 +74,30 @@ internal sealed class LaidOutDashboard
 
     /// <summary>The list of profiles: one row, built from the row template, per profile.</summary>
     public ItemsControl ProfileList { get; }
+
+    /// <summary>The rows of the limits under the temperature limit: one per limit.</summary>
+    public ItemsControl LimitList { get; }
+
+    /// <summary>The elements of the row of the limit named <paramref name="name"/> ("Power limit"), in order.</summary>
+    public List<FrameworkElement> LimitRow(string name)
+    {
+        for (var i = 0; i < LimitList.Items.Count; i++)
+        {
+            if (LimitList.Items[i] is LimitRowViewModel row && row.Name == name
+                && LimitList.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement container)
+            {
+                return Built(container).ToList();
+            }
+        }
+
+        throw new InvalidOperationException($"No row is laid out for the limit '{name}'.");
+    }
+
+    /// <summary>A button of the card's own XAML by its name (x:Name).</summary>
+    public Button Named(string name) => (Button)View.FindName(name);
+
+    /// <summary>True when <paramref name="element"/> and everything above it up to the card is shown.</summary>
+    public bool IsVisible(FrameworkElement element) => IsShown(element);
 
     /// <summary>The name box of "Save as profile".</summary>
     public TextBox NameBox { get; }

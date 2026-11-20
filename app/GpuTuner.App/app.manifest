@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity version="1.0.0.0" name="GPUTuner.app" />
-  <!-- The window is a pipe client only. It never needs elevation. -->
+  <!-- The window is a pipe client only and starts without elevation. It needs elevation only
+       for what goes beyond factory limits, and gets it by being started again as administrator
+       ("Restart as administrator"), never by asking for it here. -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">

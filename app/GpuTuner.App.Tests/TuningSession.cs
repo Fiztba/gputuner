@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using GpuTuner.App.ViewModels;
+using GpuTuner.Ipc;
 
 namespace GpuTuner.App.Tests;
 
@@ -29,6 +30,35 @@ internal sealed record CardShot(
         card.MinimumText, card.MaximumText, card.CurrentText, card.AppliedText,
         card.StateNote, card.StateNoteIsCaution, card.AppliedLine, card.IncidentLine,
         card.Message, card.MessageIsError, card.CanMoveSlider, card.CanApply, card.CanPutBack);
+}
+
+/// <summary>One limit's row as the card shows it.</summary>
+internal sealed record LimitShot(
+    string Name,
+    bool IsUnavailable,
+    string UnavailableText,
+    bool HasSlider,
+    double Minimum,
+    double Maximum,
+    double Position,
+    string ValueText,
+    string MinimumText,
+    string MaximumText,
+    string CurrentText,
+    string AppliedText,
+    string Note,
+    bool CanMove,
+    bool HasRaise,
+    double CautionFrom,
+    double CautionTo,
+    string FactoryMaximumText,
+    bool IsAboveFactory)
+{
+    public static LimitShot Of(LimitRowViewModel row) => new(
+        row.Name, row.IsUnavailable, row.UnavailableText, row.HasSlider, row.SliderMinimum, row.SliderMaximum,
+        row.Position, row.ValueText, row.MinimumText, row.MaximumText, row.CurrentText, row.AppliedText,
+        row.Note, row.CanMove, row.HasRaise, row.CautionFrom, row.CautionTo, row.FactoryMaximumText,
+        row.IsAboveFactory);
 }
 
 /// <summary>One profile's row as the card lists it.</summary>
@@ -113,6 +143,23 @@ internal sealed class TuningSession : IAsyncDisposable
     /// <summary>What the user answers to that question; yes unless a test says otherwise.</summary>
     public bool AnswerYes { get; set; } = true;
 
+    /// <summary>Every question asked before a slider went above its factory maximum, in order.</summary>
+    public List<string> RaiseQuestions { get; } = [];
+
+    /// <summary>What the user answers to that question; yes unless a test says otherwise.</summary>
+    public bool RaiseAnswer { get; set; } = true;
+
+    /// <summary>Whether the window counts as run as administrator; not, unless a test says otherwise.</summary>
+    public bool Elevated { get; set; }
+
+    /// <summary>What "Restart as administrator" comes to. It never starts anything.</summary>
+    public ElevatedRestart RestartOutcome { get; set; } = ElevatedRestart.Declined;
+
+    /// <summary>How often the card asked to be started again as administrator, and how often it shut the window down.</summary>
+    public int Restarts { get; private set; }
+
+    public int ShutDowns { get; private set; }
+
     /// <summary>The connection the window is on now (the latest one accepted).</summary>
     public NamedPipeServerStream Connection { get; private set; } = null!;
 
@@ -139,6 +186,19 @@ internal sealed class TuningSession : IAsyncDisposable
                     session.Questions.Add(question);
                     return session.AnswerYes;
                 };
+                window.TuningCard.ConfirmAboveFactory = question =>
+                {
+                    session.RaiseQuestions.Add(question);
+                    return session.RaiseAnswer;
+                };
+                // Nothing here may start a process with other rights or end the test's application.
+                window.TuningCard.IsElevated = () => session.Elevated;
+                window.TuningCard.RestartElevated = () =>
+                {
+                    session.Restarts++;
+                    return session.RestartOutcome;
+                };
+                window.TuningCard.ShutDown = () => session.ShutDowns++;
                 window.Start();
                 return window;
             });
@@ -161,6 +221,17 @@ internal sealed class TuningSession : IAsyncDisposable
     }
 
     public Task<CardShot> Shot() => Ui.Run(() => CardShot.Of(Card));
+
+    /// <summary>The row of the limit <paramref name="id"/>, as the card shows it now.</summary>
+    public Task<LimitShot> LimitRow(ControlId id) => Ui.Run(() => LimitShot.Of(Card.Limits.Single(row => row.Id == id)));
+
+    /// <summary>Moves a limit's slider as a user would; returns where it came to rest.</summary>
+    public Task<double> MoveLimit(ControlId id, double position) => Ui.Run(() =>
+    {
+        var row = Card.Limits.Single(r => r.Id == id);
+        row.Position = position;
+        return row.Position;
+    });
 
     /// <summary>Moves the slider as a user would; returns where it came to rest, in degrees.</summary>
     public Task<double> MoveSlider(double degrees) => Ui.Run(() =>

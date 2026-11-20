@@ -32,7 +32,7 @@ public sealed partial class TuningViewModel
         string Method,
         Func<ServiceClient, CancellationToken, Task<CallAnswer>> Send,
         string RefusedPrefix,
-        string NotPermitted,
+        string? NotPermitted,
         string OutcomeUnknown,
         string ConnectionLost)
     {
@@ -68,19 +68,31 @@ public sealed partial class TuningViewModel
         Pump();
     }
 
-    /// <summary>Sends the slider's value to the service. Reports its outcome on the card; never throws.</summary>
+    /// <summary>
+    /// Sends the value of every slider the user moved since it last rested, in one apply; with
+    /// none moved, the temperature limit's slider, as before there were other limits. Reports
+    /// its outcome on the card; never throws.
+    /// </summary>
     public Task ApplyAsync()
     {
         if (!CanApply || _client is not { } client || _gpu is not { } gpu) return Task.CompletedTask;
-        var values = new TuningValues { GpuTempLimitMc = _sliderMc };
+        var sent = new List<(LimitKind Kind, long Value)>();
+        var moved = MovedLimits();
+        if (_canChange && (_sliderMoved || moved.Count == 0)) sent.Add((LimitKinds.Temp, _sliderMc));
+        sent.AddRange(moved.Select(row => (row.Kind, row.Value)));
+        // A refusal of a value above the factory maximum is given in the service's words: it
+        // says what it needs, which the window's sentence about tuning rights would not.
+        var raised = moved.Any(row => row.Range is { } range && range.IsAbove(row.Value));
+        var values = LimitValues.Make(sent);
+        var kinds = sent.Select(entry => entry.Kind).ToList();
         return RunAsync(client, gpu, new CardCall(
             Methods.Apply,
             async (service, ct) =>
             {
                 var result = await service.ApplyAsync(gpu, values, ct);
-                return new CallAnswer(AppliedMessage(result), result.State);
+                return new CallAnswer(AppliedMessage(result, kinds), result.State);
             },
-            "Not applied. ", NotPermitted, OutcomeUnknown, ConnectionLost) { ChangesTuning = true });
+            "Not applied. ", raised ? null : NotPermitted, OutcomeUnknown, ConnectionLost) { ChangesTuning = true });
     }
 
     /// <summary>
@@ -123,8 +135,15 @@ public sealed partial class TuningViewModel
                 return TuningLoad.Unreadable(WrongGpuAnswer);
             }
 
+            // Each limit once, the first the service listed; a control this window does not know
+            // (it reads as Other) or has no row for is left out, and costs nothing else.
+            var limits = controls.Controls
+                .Where(c => c is not null && LimitKinds.Row(c.Id) is not null)
+                .GroupBy(c => c.Id)
+                .Select(group => group.First())
+                .ToList();
             return TuningLoad.Loaded(
-                controls.Controls.FirstOrDefault(c => c is { Id: ControlId.GpuTempLimit }), state);
+                controls.Controls.FirstOrDefault(c => c is { Id: ControlId.GpuTempLimit }), state, limits);
         }
         catch (OlderServiceException)
         {
@@ -160,6 +179,7 @@ public sealed partial class TuningViewModel
     private async Task RunAsync(ServiceClient client, string gpu, CardCall call)
     {
         _calling = true;
+        _refusedForRights = false;
         RaiseEnabled();
         try
         {
@@ -201,8 +221,10 @@ public sealed partial class TuningViewModel
             }
             catch (ServiceErrorException ex)
             {
-                // An answer: the service refused, or wrote and put back. It says which.
+                // An answer: the service refused, or wrote and put back. It says which. A
+                // refusal for want of rights also gets the line that offers the way up.
                 message = RefusedMessage(call.RefusedPrefix, call.NotPermitted, ex);
+                _refusedForRights = ex is NotPermittedException;
             }
             catch (TimeoutException ex)
             {
@@ -275,7 +297,11 @@ public sealed partial class TuningViewModel
             }
 
             // After a change of what is applied that held, the slider rests on the new value again.
-            if (carriedOut && call.ChangesTuning) _sliderMoved = false;
+            if (carriedOut && call.ChangesTuning)
+            {
+                _sliderMoved = false;
+                RestLimits();
+            }
             if (carriedOut && call.Method == Methods.Apply
                 && profiles?.Find(call.Profile) is { State: ProfileState.OnTrial })
             {

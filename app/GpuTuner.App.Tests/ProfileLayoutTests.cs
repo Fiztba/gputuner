@@ -28,7 +28,7 @@ public sealed class ProfileLayoutTests
     private const string ReduceOnlyNote =
         "The limit can only be lowered from the machine's own value, never raised.";
 
-    private const string SaveLabel = "Save the slider's value as a profile named";
+    private const string SaveLabel = "Save these limits as a profile named";
 
     private const string BoxLabel = "Apply when Windows starts";
 

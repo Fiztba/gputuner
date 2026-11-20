@@ -20,6 +20,12 @@ public enum CapabilityId
 
     // System-scoped: these appear only in system_capabilities, never in a GPU's list.
     BatteryTelemetry, AdapterBudget,
+
+    /// <summary>
+    /// A capability a newer service lists that this version does not know. The entry keeps
+    /// the wire name it came with (<see cref="Capability.WireId"/>), and is shown by it.
+    /// </summary>
+    Other,
 }
 
 public enum CapabilityState { Available, ReadOnly, Unavailable, Unverified }

@@ -2,9 +2,17 @@ using GpuTuner.Ipc;
 
 namespace GpuTuner.App.ViewModels;
 
-/// <summary>What a profile's row may do right now. The Tuning card decides; the row only shows it.</summary>
+/// <summary>
+/// What a profile's row may do right now. The Tuning card decides; the row only shows it.
+/// <see cref="ElevationText"/> says why Apply and the start mark need the window run as
+/// administrator; empty when they do not.
+/// </summary>
 internal readonly record struct ProfileSwitches(
-    bool IsApplied, bool CanApply, bool CanKeep, bool CanDelete, bool CanSetAtStart);
+    bool IsApplied, bool CanApply, bool CanKeep, bool CanDelete, bool CanSetAtStart, string ElevationText = "")
+{
+    /// <summary>The line about rights, never null (a default value of the struct has none).</summary>
+    public string Elevation => ElevationText ?? string.Empty;
+}
 
 /// <summary>
 /// One stored profile as the Tuning card lists it: its name, what it sets, its state in plain
@@ -28,6 +36,15 @@ public sealed class ProfileRowViewModel : ObservableObject
         Profile = profile;
         Show(profile);
     }
+
+    /// <summary>
+    /// The line that says why Apply and "Apply when Windows starts" need the window run as
+    /// administrator: the profile holds a limit above its factory maximum. Empty otherwise.
+    /// </summary>
+    public string ElevationText => _switches.Elevation;
+
+    /// <summary>True while that line and its "Restart as administrator" button are shown.</summary>
+    public bool NeedsElevation => _switches.Elevation.Length > 0;
 
     /// <summary>The profile's id, which never changes; requests name the profile by it.</summary>
     public string Id { get; }
@@ -93,12 +110,16 @@ public sealed class ProfileRowViewModel : ObservableObject
 
     public string AtStartLabel => "Apply " + TuningViewModel.ProfileNamed(_name) + " when Windows starts";
 
-    /// <summary>Shows <paramref name="profile"/> (the same profile, as the service sent it now).</summary>
-    internal void Show(Profile profile)
+    /// <summary>
+    /// Shows <paramref name="profile"/> (the same profile, as the service sent it now).
+    /// <paramref name="controls"/> gives the selected GPU's controls, by which a value above its
+    /// factory maximum is marked as such.
+    /// </summary>
+    internal void Show(Profile profile, Func<ControlId, ControlInfo?>? controls = null)
     {
         Profile = profile;
         Name = profile.Name;
-        ValuesText = TuningViewModel.DescribeProfileValues(profile.Values);
+        ValuesText = TuningViewModel.DescribeProfileValues(profile.Values, controls);
         StateText = TuningViewModel.DescribeProfileState(profile);
         StateIsCaution = profile.State is ProfileState.Failed or ProfileState.Suspect;
         ApplyAtStart = profile.ApplyAtStart;
@@ -115,6 +136,11 @@ public sealed class ProfileRowViewModel : ObservableObject
         if (before.CanKeep != switches.CanKeep) Raise(nameof(CanKeep));
         if (before.CanDelete != switches.CanDelete) Raise(nameof(CanDelete));
         if (before.CanSetAtStart != switches.CanSetAtStart) Raise(nameof(CanSetAtStart));
+        if (before.Elevation != switches.Elevation)
+        {
+            Raise(nameof(ElevationText));
+            Raise(nameof(NeedsElevation));
+        }
     }
 
     /// <summary>

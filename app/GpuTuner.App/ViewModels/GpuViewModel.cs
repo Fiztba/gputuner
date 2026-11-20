@@ -27,7 +27,7 @@ public sealed partial class GpuViewModel : ObservableObject
         Backend = Format.Text(gpu.Backend);
         Capabilities = (gpu.Capabilities ?? [])
             .Select(c => new CapabilityRow(
-                Format.Words(c.Id.ToString()),
+                CapabilityName(c),
                 Format.State(c.State),
                 c.Reason ?? string.Empty,
                 c.State == CapabilityState.Unverified))
@@ -45,6 +45,13 @@ public sealed partial class GpuViewModel : ObservableObject
             Limiters,
         ];
     }
+
+    /// <summary>
+    /// A capability's name as the list shows it: a known one in words ("Power draw"); one this
+    /// version does not know by the service's own wire name, as it came.
+    /// </summary>
+    internal static string CapabilityName(Capability capability) =>
+        capability.Id == CapabilityId.Other ? capability.WireId : Format.Words(capability.Id.ToString());
 
     public string Id { get; }
     public string Name { get; }

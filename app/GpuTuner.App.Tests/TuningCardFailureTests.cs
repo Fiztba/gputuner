@@ -252,7 +252,7 @@ public sealed class TuningCardFailureTests
             {
                 SliderDegrees = 80, SliderText = "80 °C",
                 Message = "The GPUTuner service did not answer in time, so it is not known whether " +
-                          "the limit was changed. Reconnecting to read what is applied.",
+                          "the limits were changed. Reconnecting to read what is applied.",
                 MessageIsError = true,
                 CanMoveSlider = false, CanApply = false, CanPutBack = false,
             },
@@ -291,7 +291,7 @@ public sealed class TuningCardFailureTests
             {
                 SliderDegrees = 80, SliderText = "80 °C",
                 Message = "The connection to the GPUTuner service was lost before it answered, so it " +
-                          "is not known whether the limit was changed. The window reads what is " +
+                          "is not known whether the limits were changed. The window reads what is " +
                           "applied when it reconnects.",
                 MessageIsError = true,
                 CanMoveSlider = false, CanApply = false, CanPutBack = false,

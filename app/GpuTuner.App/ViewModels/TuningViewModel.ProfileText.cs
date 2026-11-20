@@ -38,8 +38,19 @@ public sealed partial class TuningViewModel
     internal static string DeleteQuestion(string? name) => "Delete " + ProfileNamed(name) + "?";
 
     /// <summary>What a profile sets, as a line of its row.</summary>
-    internal static string DescribeProfileValues(TuningValues? values) =>
-        DescribeValues(values) is { } what ? char.ToUpperInvariant(what[0]) + what[1..] : "Sets no value";
+    internal static string DescribeProfileValues(TuningValues? values) => DescribeProfileValues(values, null);
+
+    /// <summary>
+    /// What a profile sets, as a line of its row, with each value above its control's factory
+    /// maximum on the selected GPU (<paramref name="controls"/>) marked as such.
+    /// </summary>
+    internal static string DescribeProfileValues(TuningValues? values, Func<ControlId, ControlInfo?>? controls) =>
+        DescribeValues(values, controls) is { } what ? char.ToUpperInvariant(what[0]) + what[1..] : "Sets no value";
+
+    /// <summary>The line in a profile's row when a value above its factory maximum needs the window run as administrator.</summary>
+    internal static string RaisedProfileNeedsElevation((LimitKind Kind, long Value, long? Max) raised) =>
+        "It holds " + AboveWords(raised.Kind, raised.Value, raised.Max) + ". Applying it, or marking it " +
+        "to be applied when Windows starts, needs the window to run as administrator.";
 
     /// <summary>
     /// A profile's state in plain words, followed by the service's sentence about it where it
@@ -73,16 +84,16 @@ public sealed partial class TuningViewModel
             _ => (anyListed ? string.Empty : NoProfiles, false),
         };
 
-    /// <summary>The result line after the service applied a profile.</summary>
-    internal static string ProfileAppliedMessage(string? name, ApplyResult result)
-    {
-        var text = result?.State?.Applied?.GpuTempLimitMc is { } mc
-            ? $"Applied {ProfileNamed(name)} and read back: the GPU temperature limit is now {Format.Degrees(mc)}."
-            : $"Applied {ProfileNamed(name)} and read back.";
-        return (result?.FirstConfirmed ?? []).Contains(ControlId.GpuTempLimit)
-            ? text + " " + FirstConfirmed
-            : text;
-    }
+    /// <summary>The result line after the service applied a profile that sets the temperature limit alone.</summary>
+    internal static string ProfileAppliedMessage(string? name, ApplyResult result) =>
+        ProfileAppliedMessage(name, result, [LimitKinds.Temp]);
+
+    /// <summary>
+    /// The result line after the service applied a profile: each of <paramref name="sent"/>,
+    /// the controls the profile sets, with the value the service read back.
+    /// </summary>
+    internal static string ProfileAppliedMessage(string? name, ApplyResult result, IReadOnlyList<LimitKind> sent) =>
+        AppliedWords($"Applied {ProfileNamed(name)} and read back", result, sent);
 
     /// <summary>The result line after the service marked the applied profile as kept.</summary>
     internal static string ProfileKeptMessage(string? name, KeepResult result) =>

@@ -51,12 +51,12 @@ public sealed partial class TuningViewModel
         "administrator terminal. Nothing was changed.";
 
     internal const string OutcomeUnknown =
-        "The GPUTuner service did not answer in time, so it is not known whether the limit " +
-        "was changed. Reconnecting to read what is applied.";
+        "The GPUTuner service did not answer in time, so it is not known whether the limits " +
+        "were changed. Reconnecting to read what is applied.";
 
     internal const string ConnectionLost =
         "The connection to the GPUTuner service was lost before it answered, so it is not " +
-        "known whether the limit was changed. The window reads what is applied when it " +
+        "known whether the limits were changed. The window reads what is applied when it " +
         "reconnects.";
 
     internal const string ThenSilent =
@@ -71,30 +71,32 @@ public sealed partial class TuningViewModel
     internal const string UnreadableResult =
         "The service answered, but this version of the window cannot read what it did.";
 
-    /// <summary>The result line after an apply the service carried out.</summary>
-    internal static string AppliedMessage(ApplyResult result)
-    {
-        var text = result.State?.Applied?.GpuTempLimitMc is { } mc
-            ? $"Applied and read back: the GPU temperature limit is now {Format.Degrees(mc)}."
-            : "Applied and read back.";
-        return (result.FirstConfirmed ?? []).Contains(ControlId.GpuTempLimit)
-            ? text + " " + FirstConfirmed
-            : text;
-    }
+    /// <summary>The result line after an apply of the temperature limit alone that the service carried out.</summary>
+    internal static string AppliedMessage(ApplyResult result) => AppliedMessage(result, [LimitKinds.Temp]);
+
+    /// <summary>
+    /// The result line after an apply the service carried out: every control that was sent,
+    /// with the value the service read back; which of them were confirmed for the first time;
+    /// and what stays applied from before.
+    /// </summary>
+    internal static string AppliedMessage(ApplyResult result, IReadOnlyList<LimitKind> sent) =>
+        AppliedWords("Applied and read back", result, sent);
 
     /// <summary>The result line after a put back the service carried out.</summary>
     internal static string RestoredMessage(RevertResult result)
     {
-        if (result.Restored is not { IsEmpty: false } restored)
+        if (result.Restored is not { } restored || LimitValues.IsEmpty(restored))
         {
             // "Nothing was applied" is not for the window to say while the service does not know.
             return result.State is { Status: TuningStatus.Unknown } ? NothingPutBackStillUnknown : NothingToPutBack;
         }
 
-        return restored.GpuTempLimitMc is { } mc
-            ? $"Put back: the GPU temperature limit is {Format.Degrees(mc)} again, as it was " +
-              "before this app's first change."
-            : "Put back: the values from before this app's first change are in force again.";
+        var known = LimitValues.Known(restored);
+        if (known.Count == 0) return "Put back: the values from before this app's first change are in force again.";
+        var what = LimitKinds.Join(known.Select(v => $"{v.Kind.InSentence} is {v.Kind.Show(v.Value)}").ToList());
+        return known.Count == 1
+            ? $"Put back: {what} again, as it was before this app's first change."
+            : $"Put back: {what} again, as they were before this app's first change.";
     }
 
     /// <summary>
@@ -108,12 +110,14 @@ public sealed partial class TuningViewModel
     /// <summary>
     /// The result line after the service refused any request of the card.
     /// <paramref name="prefix"/> says what did not happen ("Not saved. ");
-    /// <paramref name="notPermitted"/> is the sentence for an account that may not tune.
+    /// <paramref name="notPermitted"/> is the sentence for an account that may not tune; null
+    /// gives that refusal in the service's words too, for a request beyond factory limits,
+    /// where the service says what it needs.
     /// </summary>
-    internal static string RefusedMessage(string prefix, string notPermitted, ServiceErrorException refusal) =>
+    internal static string RefusedMessage(string prefix, string? notPermitted, ServiceErrorException refusal) =>
         refusal switch
         {
-            NotPermittedException => notPermitted,
+            NotPermittedException when notPermitted is not null => notPermitted,
             ServiceNotElevatedException => prefix + NeedsInstalledService,
             _ when MainViewModel.RetryAfter(refusal.Code) is not null =>
                 prefix + MainViewModel.WaitingMessage(refusal.Code) + " Nothing was changed.",
@@ -166,10 +170,22 @@ public sealed partial class TuningViewModel
         var text = "Applied by this app" + DescribeSource(state, profiles) + ": " + what;
         if (state.AppliedAtUnixS is not null) text += ", since " + Format.LocalTime(state.AppliedAtUnixS);
         text += ".";
-        if (state.Before?.GpuTempLimitMc is { } before)
+        var before = LimitValues.Known(state.Before);
+        if (before is [{ Kind: var only, Value: var value }] && only == LimitKinds.Temp)
         {
-            text += $" Put back returns the limit to {Format.Degrees(before)}, the value from before " +
+            text += $" Put back returns the limit to {Format.Degrees(value)}, the value from before " +
                     "this app's first change.";
+        }
+        else if (before.Count == 1)
+        {
+            text += $" Put back returns {before[0].Kind.InSentence} to {before[0].Kind.Show(before[0].Value)}, " +
+                    "the value from before this app's first change.";
+        }
+        else if (before.Count > 1)
+        {
+            text += " Put back returns " +
+                    LimitKinds.Join(before.Select(v => $"{v.Kind.InSentence} to {v.Kind.Show(v.Value)}").ToList()) +
+                    ", the values from before this app's first change.";
         }
 
         return text;
@@ -179,12 +195,27 @@ public sealed partial class TuningViewModel
     /// What a set of values sets, as it is said inside a sentence; null when it names nothing.
     /// Values of a newer service that this window cannot show are at least mentioned.
     /// </summary>
-    internal static string? DescribeValues(TuningValues? values)
+    internal static string? DescribeValues(TuningValues? values) => DescribeValues(values, null);
+
+    /// <summary>
+    /// The same, with every value above its control's factory maximum marked as such, as the
+    /// selected GPU's <paramref name="controls"/> give that maximum: "power limit 145 W (above
+    /// the factory maximum of 140 W)".
+    /// </summary>
+    internal static string? DescribeValues(TuningValues? values, Func<ControlId, ControlInfo?>? controls)
     {
-        if (values is not { IsEmpty: false }) return null;
-        var limit = values.GpuTempLimitMc is { } mc ? "GPU temperature limit " + Format.Degrees(mc) : null;
-        if (!values.HasOther) return limit;
-        return limit is null ? "values this window does not show" : limit + " and values this window does not show";
+        if (LimitValues.IsEmpty(values)) return null;
+        var parts = LimitValues.Known(values).Select(v =>
+        {
+            var text = v.Kind.Name + " " + v.Kind.Show(v.Value);
+            if (!v.Kind.Raisable || controls is null) return text;
+            return controls(v.Kind.Id)?.Max is { } max
+                ? v.Value > max ? text + $" (above the factory maximum of {v.Kind.Show(max)})" : text
+                : text + " (its factory maximum is not known here)";
+        }).ToList();
+        var known = parts.Count == 0 ? null : string.Join(", ", parts);
+        if (!LimitValues.HasUnknown(values)) return known;
+        return known is null ? "values this window does not show" : known + " and values this window does not show";
     }
 
     /// <summary>
@@ -209,9 +240,10 @@ public sealed partial class TuningViewModel
         Format.WithStop(state.LastIncident?.Detail) +
         " Nothing more is applied here until that is settled.";
 
-    private static string DescribeIncident(TuningIncident? incident)
+    private string DescribeIncident(TuningIncident? incident)
     {
         if (incident is null) return string.Empty;
+        if (incident.Kind == TuningIncidentKind.SetAside) return SetAsideLine(incident, Elevated());
         var detail = !string.IsNullOrWhiteSpace(incident.Detail) ? Format.WithStop(incident.Detail)
             : incident.Kind == TuningIncidentKind.Dropped
                 ? "what this app had applied was dropped: the driver was reset or another program changed it."

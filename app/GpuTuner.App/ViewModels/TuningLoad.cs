@@ -19,15 +19,42 @@ internal enum TuningLoadKind
 /// One complete answer about tuning on one GPU. The Tuning card shows nothing else: an answer
 /// is read in full and then replaces the one before it, so the card never holds half of one
 /// and half of another. <see cref="TempLimit"/> is null when the GPU has no such control;
-/// <see cref="Problem"/> is a sentence, set only when <see cref="Kind"/> is
+/// <see cref="Limits"/> holds the other limits the card has a row for, in the order of the
+/// service's answer. <see cref="Problem"/> is a sentence, set only when <see cref="Kind"/> is
 /// <see cref="TuningLoadKind.Unreadable"/>.
 /// </summary>
 internal sealed record TuningLoad(TuningLoadKind Kind, ControlInfo? TempLimit, TuningState? State, string? Problem)
 {
     public static TuningLoad OlderService { get; } = new(TuningLoadKind.OlderService, null, null, null);
 
-    public static TuningLoad Loaded(ControlInfo? tempLimit, TuningState state) =>
-        new(TuningLoadKind.Loaded, tempLimit, state, null);
+    /// <summary>
+    /// The power limit, the current limits and the platform power budget, as the service listed
+    /// them, each once; empty when the GPU has none or the answer was not read.
+    /// </summary>
+    public IReadOnlyList<ControlInfo> Limits { get; init; } = [];
+
+    public static TuningLoad Loaded(ControlInfo? tempLimit, TuningState state, IReadOnlyList<ControlInfo>? limits = null) =>
+        new(TuningLoadKind.Loaded, tempLimit, state, null) { Limits = limits ?? [] };
+
+    /// <summary>The limit <paramref name="id"/> as the service listed it; null when it did not.</summary>
+    public ControlInfo? Limit(ControlId id) =>
+        id == ControlId.GpuTempLimit ? TempLimit : Limits.FirstOrDefault(control => control.Id == id);
+
+    /// <summary>
+    /// Equal when everything is: the limits are compared one by one and the states as they go
+    /// out on the wire (values of the limits the service added included), so that an answer
+    /// read again that says the same counts as no change.
+    /// </summary>
+    public bool Equals(TuningLoad? other) =>
+        other is not null && Kind == other.Kind && Equals(TempLimit, other.TempLimit)
+        && string.Equals(Wire(State), Wire(other.State), StringComparison.Ordinal)
+        && string.Equals(Problem, other.Problem, StringComparison.Ordinal)
+        && Limits.SequenceEqual(other.Limits);
+
+    public override int GetHashCode() => HashCode.Combine(Kind, TempLimit, Problem, Limits.Count);
+
+    private static string Wire(TuningState? state) =>
+        state is null ? string.Empty : System.Text.Json.JsonSerializer.Serialize(state, JsonOptions.Wire);
 
     /// <summary>
     /// <paramref name="state"/> is what the service last said is applied, when an apply or a

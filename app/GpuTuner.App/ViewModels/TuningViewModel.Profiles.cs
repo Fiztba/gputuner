@@ -59,6 +59,14 @@ public sealed partial class TuningViewModel
 
     public string AtStartNoteText => AtStartNote;
 
+    private bool _hasRaisedProfile;
+
+    /// <summary>True when a listed profile holds a limit above its factory maximum: the rule for it is shown under the list.</summary>
+    public bool HasRaisedProfile { get => _hasRaisedProfile; private set => Set(ref _hasRaisedProfile, value); }
+
+    /// <summary>The rule for a profile above the factory maximum and "Apply when Windows starts".</summary>
+    public string RaisedAtStartNoteText => RaisedAtStartNote;
+
     /// <summary>
     /// The name box. Whatever is typed is sent as it is: the service decides whether a name is
     /// empty, too long or already used, and its sentence is shown.
@@ -66,12 +74,13 @@ public sealed partial class TuningViewModel
     public string ProfileName { get => _profileName; set => Set(ref _profileName, value ?? string.Empty); }
 
     /// <summary>
-    /// True while a name may be typed: the slider has a value of the user's choosing to store
+    /// True while a name may be typed: a slider has a value of the user's choosing to store
     /// and the list of profiles is known. It does not follow the card's own reads, so that the
     /// box does not lose the keyboard while a name is being typed.
     /// </summary>
     public bool CanNameProfile =>
-        _client is not null && _canChange && _profiles is { Kind: ProfilesLoadKind.Loaded };
+        _client is not null && (_canChange || Limits.Any(row => row.CanChange))
+        && _profiles is { Kind: ProfilesLoadKind.Loaded };
 
     /// <summary>True while "Save as profile" may be pressed. False during any call.</summary>
     public bool CanSaveProfile => CanNameProfile && !_calling && !_reading;
@@ -148,7 +157,9 @@ public sealed partial class TuningViewModel
             Raise(nameof(HasProfiles));
         }
 
-        for (var i = 0; i < listed.Count; i++) Profiles[i].Show(listed[i]);
+        var controls = Controls(load);
+        for (var i = 0; i < listed.Count; i++) Profiles[i].Show(listed[i], controls);
+        HasRaisedProfile = listed.Any(profile => Raised(profile, load) is not null);
 
         var (note, caution) = DescribeProfiles(shown, listed.Count > 0);
         ProfilesNoteIsCaution = caution;
@@ -179,12 +190,39 @@ public sealed partial class TuningViewModel
         // where the card would let the slider set that limit (hard rule 6).
         var canApply = idle && load is { Kind: TuningLoadKind.Loaded, IsUnknown: false }
                        && (profile.Values.GpuTempLimitMc is null || _canChange);
+        // A limit above the factory maximum is applied, and marked to be applied at start, only
+        // for an elevated administrator. Taking the mark away needs no more than tuning does.
+        var raised = Raised(profile, load);
+        var needsElevation = raised is not null && !Elevated();
         return new ProfileSwitches(
             IsApplied: applied,
-            CanApply: canApply,
+            CanApply: canApply && !needsElevation,
             CanKeep: idle && applied && profile.State == ProfileState.OnTrial,
             // Not while its values are, or may still be, on any GPU: the service would refuse.
             CanDelete: idle && !_loads.Values.Any(other => other.Holds(profile.Id)),
-            CanSetAtStart: idle && profile.CanApplyAtStart);
+            CanSetAtStart: idle && profile.CanApplyAtStart && (!needsElevation || profile.ApplyAtStart),
+            ElevationText: needsElevation ? RaisedProfileNeedsElevation(raised!.Value) : string.Empty);
+    }
+
+    /// <summary>The selected GPU's controls by id, as its answer lists them; null for one it does not list.</summary>
+    private static Func<ControlId, ControlInfo?> Controls(TuningLoad? load) =>
+        id => load?.Kind == TuningLoadKind.Loaded ? load.Limit(id) : null;
+
+    /// <summary>
+    /// The first value of <paramref name="profile"/> that lies above its control's factory
+    /// maximum on the selected GPU, with that maximum; null when none does. A limit the
+    /// override can raise whose factory maximum is not known here counts as above it: what
+    /// cannot be told is treated as needing the most.
+    /// </summary>
+    private static (LimitKind Kind, long Value, long? Max)? Raised(Profile profile, TuningLoad? load)
+    {
+        foreach (var (kind, value) in LimitValues.Known(profile.Values))
+        {
+            if (!kind.Raisable) continue;
+            var max = Controls(load)(kind.Id)?.Max;
+            if (max is null || value > max) return (kind, value, max);
+        }
+
+        return null;
     }
 }

@@ -1,0 +1,273 @@
+using System.Text.Json;
+using GpuTuner.App.ViewModels;
+using GpuTuner.Ipc;
+using Xunit;
+
+namespace GpuTuner.App.Tests;
+
+/// <summary>
+/// The words of the "Beyond factory limits" page, pinned: a sentence for every status, and each
+/// section as the wire examples give it.
+/// </summary>
+public sealed class OverrideTextTests
+{
+    private static T Result<T>(string method) =>
+        FakeService.Example(method)["result"]!.Deserialize<T>(JsonOptions.Wire)!;
+
+    private static OverrideState State(string method) => Result<GetOverrideResult>(method).State!;
+
+    private static OverrideState WithStatus(OverrideStatus status, bool? proof = null, bool restartNeeded = true)
+    {
+        var state = State(Methods.ApplyOverride) with { Status = status };
+        return proof is null ? state : state with { Own = state.Own! with { Proof = proof.Value, RestartNeeded = restartNeeded } };
+    }
+
+    public static TheoryData<OverrideStatus, bool?, bool, string> Sentences() => new()
+    {
+        { OverrideStatus.None, null, true, "GPUTuner has written no override on this GPU." },
+        {
+            OverrideStatus.Written, false, true,
+            "Written: GPUTuner's values are in the driver's settings exactly as it wrote them, but nothing has " +
+            "changed for the GPU yet: the driver reads them only when it loads. Windows has to be restarted for " +
+            "them to take effect; this window does not restart it."
+        },
+        {
+            OverrideStatus.Written, false, false,
+            "Written: GPUTuner's values are in the driver's settings, and Windows has been restarted since. The " +
+            "service checks what the driver reports a few minutes after it started, and removes the values by " +
+            "itself if that is not exactly the planned change."
+        },
+        {
+            OverrideStatus.RemovalPending, null, true,
+            "Removal pending: GPUTuner has deleted its values, but the driver keeps the maximum it loaded until " +
+            "Windows is restarted. Restart Windows to be back at the factory values."
+        },
+        {
+            OverrideStatus.OnTrial, false, false,
+            "On trial: the check after the driver loaded passed, the driver reports exactly the raised maximum " +
+            "and no other change. The service holds the power limit at the factory maximum until a higher limit " +
+            "is applied on the dashboard. Keep it once you are satisfied with it, or remove it."
+        },
+        {
+            OverrideStatus.OnTrial, true, false,
+            "The proof passed: after the restart the driver reported exactly the planned change and no other. " +
+            "The proof raises nothing and cannot be kept; it has done its work. Remove takes it back, and a " +
+            "restart of Windows after that is at the factory values."
+        },
+        {
+            OverrideStatus.Kept, false, false,
+            "Kept: the raised ceiling passed its check and was kept after its trial. The service holds the power " +
+            "limit at the factory maximum unless a higher limit is applied on the dashboard."
+        },
+        {
+            OverrideStatus.Ineffective, null, true,
+            "Ineffective: the service removed GPUTuner's values, because after the driver loaded them the maximum " +
+            "they set did not move. The override does not work on this machine."
+        },
+        {
+            OverrideStatus.Unexpected, null, true,
+            "Unexpected: the service removed GPUTuner's values, because after the driver loaded them it reported " +
+            "a change that was not planned. A restart of Windows brings the factory values back."
+        },
+        {
+            OverrideStatus.RemovedAtStart, null, true,
+            "Removed at start: the service removed GPUTuner's values when it started, because the first run of " +
+            "Windows under them did not end in an orderly way, or the GPU was missing or reported a problem. A " +
+            "restart of Windows brings the factory values back."
+        },
+        {
+            OverrideStatus.IdentityChanged, null, true,
+            "Identity changed: the service removed GPUTuner's values, because the GPU or its firmware version is " +
+            "no longer the one they were written for. A restart of Windows brings the factory values back."
+        },
+        {
+            OverrideStatus.RemovedInSafeMode, null, true,
+            "Removed in Safe Mode: Windows was started in Safe Mode, where the NVIDIA driver is not loaded, and " +
+            "the service removed GPUTuner's values there without being asked. The next normal start of Windows " +
+            "is at the factory values."
+        },
+        {
+            OverrideStatus.RemovedExternally, null, true,
+            "Removed by something else: the values GPUTuner wrote are gone from the driver's settings, or " +
+            "somebody else changed them. The service does not write them again by itself."
+        },
+        {
+            OverrideStatus.Unknown, null, true,
+            "Not known: the service cannot read its override journal, so it does not know what GPUTuner has " +
+            "written. Nothing is written until that is sorted out."
+        },
+        {
+            OverrideStatus.Other, null, true,
+            "The service reports a state of the override that this version of the window does not know."
+        },
+    };
+
+    [Theory]
+    [MemberData(nameof(Sentences))]
+    public void EveryStatusHasItsSentence(OverrideStatus status, bool? proof, bool restartNeeded, string expected) =>
+        Assert.Equal(expected, OverrideViewModel.StatusText(WithStatus(status, proof, restartNeeded)));
+
+    [Fact]
+    public void EveryStatusIsCovered()
+    {
+        var covered = Sentences().Select(row => (OverrideStatus)row[0]).ToHashSet();
+        Assert.Equal(Enum.GetValues<OverrideStatus>().ToHashSet(), covered);
+        // Each says something of its own.
+        var texts = Sentences().Select(row => (string)row[3]).ToList();
+        Assert.Equal(texts.Count, texts.Distinct().Count());
+    }
+
+    [Fact]
+    public void TheApplyExampleSaysWhatWasWrittenAndThatWindowsHasToBeRestarted()
+    {
+        var state = State(Methods.ApplyOverride);
+
+        Assert.Equal(
+            [
+                $"What GPUTuner wrote, {Format.LocalTime(1763467200)}: the proof, which raises nothing.",
+                "  romOverride00: total board power maximum, factory 140.0 W, new 139.0 W.",
+            ],
+            OverrideViewModel.WrittenLinesOf(state.Own));
+        Assert.Contains("Windows has to be restarted", OverrideViewModel.StatusText(state));
+        Assert.Equal(
+            "The proof was written. Nothing changes for the GPU until Windows is restarted; restart Windows " +
+            "when you are ready.",
+            OverrideViewModel.WrittenMessage(state));
+        Assert.Equal(
+            "romOverride00, GPUTuner's: sets the total board power maximum to 139.0 W (factory 140.0 W). " +
+            "Bytes 950625004af4a3080004f81e0200.",
+            OverrideViewModel.KeyLine(state.KeyValues![0], hasMap: true));
+        Assert.Equal(
+            "They are not in effect: the driver reports the factory values, because it has not loaded them " +
+            "since they were written, or it passes them over.",
+            OverrideViewModel.EffectText(state.Map, hasValues: true));
+    }
+
+    [Fact]
+    public void TheKeepExampleSaysTheCheckAndTheProofInTheServicesSentences()
+    {
+        var state = State(Methods.KeepOverride);
+
+        Assert.Equal(
+            [
+                $"Check after the driver loaded the values, {Format.LocalTime(1763557320)}: passed.",
+                "  The check after the driver loaded passed: the maximum of policy 2 (total board power) reads " +
+                "150.0 W, as written (140.0 W in the firmware); every other minimum, default and maximum of the 3 " +
+                "policies reads as before, and no policy appeared or went.",
+                $"Proof on this GPU model, firmware version and driver, {Format.LocalTime(1763470920)}: passed.",
+                "  The check after the driver loaded passed: the maximum of policy 2 (total board power) reads " +
+                "139.0 W, as written (140.0 W in the firmware).",
+            ],
+            OverrideViewModel.AfterLinesOf(state));
+        Assert.Equal(
+            "Kept: GPUTuner's override stays in place, and it is no longer on trial.",
+            OverrideViewModel.KeptMessage(state));
+
+        var failed = state with { Proof = state.Proof! with { Passed = false } };
+        Assert.Contains(
+            "failed. The override is unavailable on this machine, and nothing was ever raised here.",
+            OverrideViewModel.AfterLinesOf(failed)[2]);
+    }
+
+    [Fact]
+    public void TheGetOverrideExampleGivesTheImageTheFactoryValuesAndTheKey()
+    {
+        var state = State(Methods.GetOverride);
+
+        var (rows, unconfirmed) = OverrideViewModel.FactoryRowsOf(state.Map!);
+        Assert.Equal(
+            [
+                "Total board power: minimum 35.0 W, default 115.0 W, maximum 140.0 W (not confirmed by the driver).",
+                "Board input current: minimum 1.0 A, default 9.8 A, maximum 9.8 A.",
+                "Core rail: minimum 0.001 A, default 150.0 A, maximum 150.0 A.",
+            ],
+            rows);
+        Assert.True(unconfirmed);
+        Assert.Equal(
+            "romOverride01, another program's: what it touches is not known without a map. Bytes 000000000041a408000498ab0200.",
+            OverrideViewModel.KeyLine(state.KeyValues![1], hasMap: false));
+        Assert.Equal(
+            "romOverride01, another program's: in a form this version does not decode. Bytes 000000000041a408000498ab0200.",
+            OverrideViewModel.KeyLine(state.KeyValues![1] with { Record = null }, hasMap: true));
+        Assert.Equal(
+            "Firmware image: 262148 bytes, SHA-256 5f2c1d0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d, " +
+            $"taken {Format.LocalTime(1762790400)}, held in memory only, not stored.",
+            OverrideViewModel.ImageText(state.Image! with { Stored = false }));
+        Assert.Equal(string.Empty, OverrideViewModel.EffectText(state.Map, hasValues: false));
+        Assert.Equal(
+            "Whether they are in effect cannot be told without a map.",
+            OverrideViewModel.EffectText(null, hasValues: true));
+    }
+
+    [Fact]
+    public void TheRemoveExamplesSayWhatHappenedAndWhatIsLeft()
+    {
+        var removed = Result<RemoveOverrideResult>(Methods.RemoveOverride);
+        Assert.Equal(
+            "Done: every value that was still as GPUTuner wrote it was deleted.",
+            OverrideViewModel.RemovedMessage(removed.State, removed.Left!));
+
+        var pending = removed.State! with { Status = OverrideStatus.RemovalPending };
+        var left = State(Methods.GetOverride).KeyValues!.Take(1).ToList();
+        Assert.Equal(
+            "Done: every value that was still as GPUTuner wrote it was deleted. Left alone, because somebody " +
+            "else changed them after GPUTuner wrote them: romOverride00. The driver keeps the values it loaded " +
+            "until Windows is restarted; restart Windows to be back at the factory values.",
+            OverrideViewModel.RemovedMessage(pending, left));
+
+        var foreign = Result<RemoveForeignOverrideResult>(Methods.RemoveForeignOverride);
+        Assert.Equal(
+            "Removed 2 values that GPUTuner did not write: romOverride00, romOverride01. They were saved first, " +
+            "to saved-overrides-1763640000000.json in the service's data folder. Restart Windows now: the driver " +
+            "keeps what it loaded until then, and GPUTuner writes no override before that.",
+            OverrideViewModel.ForeignRemovedMessage(foreign));
+        Assert.Equal(
+            "Nothing was removed: the driver's settings hold no value that GPUTuner did not write.",
+            OverrideViewModel.ForeignRemovedMessage(foreign with { Removed = [] }));
+    }
+
+    [Fact]
+    public void TheSwitchsAnswerIsSaidAsTheServiceStoredIt()
+    {
+        var settings = Result<SetAllowUnvalidatedOverridesResult>(Methods.SetAllowUnvalidatedOverrides).Settings;
+        Assert.Equal("Switched on for this machine.", OverrideViewModel.AllowOutcome(true, settings));
+        Assert.Equal(
+            "The service was asked to switch it off, but its settings say it is on.",
+            OverrideViewModel.AllowOutcome(false, settings));
+    }
+
+    [Fact]
+    public void ThePlanExampleIsSaidInTheServicesSentences()
+    {
+        var plan = Result<PlanOverrideResult>(Methods.PlanOverride).Plan!;
+
+        Assert.Equal("Plan: raised ceilings.", OverrideViewModel.PlanHeading(plan));
+        Assert.Equal("It cannot be written now: see what stands in the way.", OverrideViewModel.PlanVerdict(plan));
+        Assert.Equal(
+            "Nothing stands in the way of writing it.",
+            OverrideViewModel.PlanVerdict(plan with { Blockers = [] }));
+        Assert.Equal(
+            "Warning: No power adapter rating is stored for this machine, so it cannot be told whether a power " +
+            "ceiling of 230.0 W fits the power adapter; the rating on the adapter's label is stored with " +
+            "\"gputuner adapter set <watts>\".\n\nGo on in spite of this?",
+            OverrideViewModel.WarningQuestion(plan.Warnings![1]));
+    }
+
+    [Fact]
+    public void ARefusalIsSaidInTheServicesSentenceAndNotPermittedAsNeedsAdministrator()
+    {
+        Assert.Equal(
+            "Not written. No proof has passed on this GPU model.",
+            OverrideViewModel.Refused(
+                "Not written. ",
+                new ServiceErrorException(Methods.ApplyOverride, ErrorCode.ProofNeeded, "no proof has passed on this GPU model")));
+        Assert.Equal(
+            "Needs administrator: This needs an elevated administrator.",
+            OverrideViewModel.Refused(
+                "Not written. ", new NotPermittedException(Methods.ApplyOverride, "this needs an elevated administrator")));
+        Assert.Equal(
+            "Not kept. The GPUTuner service is starting and still finding the hardware. Nothing was changed.",
+            OverrideViewModel.Refused(
+                "Not kept. ", new ServiceErrorException(Methods.KeepOverride, ErrorCode.Starting, "starting")));
+    }
+}

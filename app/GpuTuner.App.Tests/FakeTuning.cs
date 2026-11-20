@@ -6,11 +6,15 @@ namespace GpuTuner.App.Tests;
 /// <summary>
 /// The tuning side of the fake service: what a service that knows the tuning methods would
 /// answer. The first GPU of the <c>get_system</c> example has the temperature-limit control of
-/// the <c>get_controls</c> example; the second GPU has no controls. Apply and revert happen in
-/// memory only, in the shapes of the examples in <c>schemas/</c>. A test stages a state with
-/// <see cref="Control"/> and <see cref="State"/>, and may put an answer of its own in front
-/// with <see cref="Respond"/>. The stored profiles and what the service does with them are in
-/// FakeTuning.Profiles.cs.
+/// the <c>get_controls</c> example and, once a test calls <see cref="ServeLimits"/>, the other
+/// controls of that example after it; the second GPU has no controls. Apply and revert happen
+/// in memory only, in the shapes of the examples in <c>schemas/</c>, with the service's rules
+/// as far as the window can see them: an apply keeps what was applied before to a control it
+/// does not name, a value above a control's factory maximum is taken only up to its ceiling
+/// and only from a client with the <c>override</c> level (<see cref="OverrideLevel"/>), and a
+/// revert puts back everything. A test stages a state with <see cref="Control"/>,
+/// <see cref="LimitControl"/> and <see cref="State"/>, and may put an answer of its own in front with
+/// <see cref="Respond"/>. The stored profiles are in FakeTuning.Profiles.cs.
 /// </summary>
 internal sealed partial class FakeTuning
 {
@@ -21,14 +25,15 @@ internal sealed partial class FakeTuning
     private readonly object _gate = new();
     private readonly List<JsonNode> _requests = [];
     private readonly JsonObject _control;
-    private readonly JsonObject _powerLimit;
+    private readonly List<JsonObject> _limits = [];
+    private readonly List<JsonObject> _exampleLimits = [];
     private JsonObject _state;
 
     public FakeTuning()
     {
         var controls = FakeService.Example(Methods.GetControls)["result"]!["controls"]!.AsArray();
         _control = controls[0]!.DeepClone().AsObject();
-        _powerLimit = controls[1]!.DeepClone().AsObject();
+        _exampleLimits.AddRange(controls.Skip(1).Select(c => c!.DeepClone().AsObject()));
         _state = NothingApplied(Gpu);
     }
 
@@ -38,10 +43,45 @@ internal sealed partial class FakeTuning
     /// </summary>
     public Func<JsonNode, Task<JsonNode?>>? Respond { get; set; }
 
+    /// <summary>True when the window's client holds the <c>override</c> level: it may apply above a factory maximum.</summary>
+    public bool OverrideLevel { get; set; }
+
+    /// <summary>The power-limit control of the <c>get_controls</c> example: a ceiling of 150 W above a factory maximum of 140 W.</summary>
+    public static JsonObject ExamplePowerLimit() =>
+        FakeService.Example(Methods.GetControls)["result"]!["controls"]![1]!.DeepClone().AsObject();
+
+    /// <summary>Lists the other controls of the <c>get_controls</c> example after the temperature limit, in its order.</summary>
+    public void ServeLimits()
+    {
+        lock (_gate)
+        {
+            _limits.Clear();
+            _limits.AddRange(_exampleLimits.Select(c => c.DeepClone().AsObject()));
+        }
+    }
+
+    /// <summary>
+    /// The controls the second GPU lists; none unless a test gives some. They are only shown:
+    /// the fake applies nothing to that GPU.
+    /// </summary>
+    public JsonArray? OtherGpuControls { get; set; }
+
+    /// <summary>Lists one more control after the others, as a newer or another service would.</summary>
+    public void AddControl(JsonObject control)
+    {
+        lock (_gate) _limits.Add(control);
+    }
+
     /// <summary>Changes the temperature-limit control the fake reports.</summary>
     public void Control(Action<JsonObject> change)
     {
         lock (_gate) change(_control);
+    }
+
+    /// <summary>Changes the control <paramref name="id"/> (wire id, such as <c>power_limit</c>) the fake reports.</summary>
+    public void LimitControl(string id, Action<JsonObject> change)
+    {
+        lock (_gate) change(_limits.Single(c => c["id"]!.GetValue<string>() == id));
     }
 
     /// <summary>Changes the tuning state the fake reports for the first GPU.</summary>
@@ -79,24 +119,27 @@ internal sealed partial class FakeTuning
     /// Stages an apply made by someone else (another client, or the CLI): the hardware holds
     /// <paramref name="valueMc"/> and the journal says this app put it there.
     /// </summary>
-    public void ApplyElsewhere(long valueMc)
+    public void ApplyElsewhere(long valueMc) => ApplyElsewhere(new JsonObject { [Limit] = valueMc });
+
+    /// <summary>The same for any set of values, by their wire names.</summary>
+    public void ApplyElsewhere(JsonObject values)
     {
         lock (_gate)
         {
             TakeOffTrialLocked();
-            ApplyLocked(valueMc);
+            ApplyLocked(values);
         }
     }
 
     /// <summary>
     /// Stages what the service finds when the driver was reset: the hardware is back at the
-    /// value from before, nothing is applied, and the incident is recorded.
+    /// values from before, nothing is applied, and the incident is recorded.
     /// </summary>
     public void DropApplied()
     {
         lock (_gate)
         {
-            var before = _state["before"]?[Limit]?.GetValue<long>();
+            var before = _state["before"]?.DeepClone().AsObject();
             var incident = FakeService.Example(Methods.GetTuningState)["result"]!["state"]!["last_incident"]!;
             // Values dropped while their profile was on trial make it failed; a kept one stays kept.
             if (AppliedProfileLocked() is { } dropped && dropped["state"]!.GetValue<string>() == "on_trial")
@@ -107,8 +150,7 @@ internal sealed partial class FakeTuning
 
             _state = NothingApplied(Gpu);
             _state["last_incident"] = incident.DeepClone();
-            _control["applied"] = null;
-            if (before is { } value) _control["current"] = value;
+            PutBackLocked(before);
         }
     }
 
@@ -138,43 +180,41 @@ internal sealed partial class FakeTuning
                 return ApplyProfileLocked(gpu, profile.GetValue<string>());
             }
 
+            if (gpu == OtherGpu && method == Methods.GetControls && OtherGpuControls is { } other)
+            {
+                return Ok(new JsonObject { ["gpu"] = OtherGpu, ["controls"] = other.DeepClone() });
+            }
+
             if (gpu == OtherGpu) return AnswerForGpuWithoutControls(method);
             if (gpu != Gpu) return FakeService.Error("invalid_params");
             switch (method)
             {
                 case Methods.GetControls:
-                    return Ok(new JsonObject
-                    {
-                        ["gpu"] = Gpu,
-                        ["controls"] = new JsonArray(_control.DeepClone(), _powerLimit.DeepClone()),
-                    });
+                    var controls = new JsonArray(_control.DeepClone());
+                    foreach (var limit in _limits) controls.Add(limit.DeepClone());
+                    return Ok(new JsonObject { ["gpu"] = Gpu, ["controls"] = controls });
                 case Methods.GetTuningState:
                     return Ok(new JsonObject { ["state"] = _state.DeepClone() });
                 case Methods.Apply:
-                    var value = request["params"]!["values"]![Limit]!.GetValue<long>();
-                    if (value < _control["min"]!.GetValue<long>() || value > _control["max"]!.GetValue<long>())
-                    {
-                        return FakeService.Error("out_of_range");
-                    }
-
+                    var values = request["params"]!["values"]!.AsObject();
+                    if (RefuseLocked(values) is { } refusal) return refusal;
                     // Values named by hand take the place of a profile's: one on trial is untested again.
                     TakeOffTrialLocked();
-                    var first = ApplyLocked(value);
+                    var first = ApplyLocked(values);
                     return Ok(new JsonObject
                     {
                         ["state"] = _state.DeepClone(),
-                        ["first_confirmed"] = first ? new JsonArray("gpu_temp_limit") : new JsonArray(),
+                        ["first_confirmed"] = new JsonArray(first.Select(id => (JsonNode)id).ToArray()),
                     });
                 default:
                     var restored = _state["before"]?.DeepClone();
                     if (restored is not null)
                     {
                         TakeOffTrialLocked();
-                        _control["current"] = restored[Limit]!.GetValue<long>();
-                        _control["applied"] = null;
                         var incident = _state["last_incident"]?.DeepClone();
                         _state = NothingApplied(Gpu);
                         _state["last_incident"] = incident;
+                        PutBackLocked(restored.AsObject());
                     }
 
                     return Ok(new JsonObject { ["state"] = _state.DeepClone(), ["restored"] = restored });
@@ -182,22 +222,82 @@ internal sealed partial class FakeTuning
         }
     }
 
-    /// <summary>True when this apply confirmed the control for the first time.</summary>
-    private bool ApplyLocked(long valueMc)
+    /// <summary>The control a field of a set of values belongs to: <c>power_limit_mw</c> is <c>power_limit</c>'s.</summary>
+    private JsonObject? ControlOfLocked(string key)
     {
-        var first = _control["state"]!.GetValue<string>() == "unverified";
+        var id = key[..key.LastIndexOf('_')];
+        return id == "gpu_temp_limit" ? _control : _limits.FirstOrDefault(c => c["id"]!.GetValue<string>() == id);
+    }
+
+    /// <summary>
+    /// The service's refusal of <paramref name="values"/>, or null when it would apply them: a
+    /// control it does not list, a value outside the range (up to the ceiling when one is above
+    /// the factory maximum), or a value above the factory maximum without the override level.
+    /// </summary>
+    private JsonNode? RefuseLocked(JsonObject values)
+    {
+        foreach (var (key, node) in values)
+        {
+            if (ControlOfLocked(key) is not { } control || control["max"] is null)
+            {
+                return Refusal("not_available", $"{key} cannot be changed here");
+            }
+
+            var value = Long(node!);
+            var max = Long(control["max"]!);
+            var top = (control["ceiling"] is { } high ? Long(high) : (long?)null) is { } ceiling && ceiling > max ? ceiling : max;
+            if (value < Long(control["min"]!) || value > top) return FakeService.Error("out_of_range");
+            if (value > max && !OverrideLevel)
+            {
+                return Refusal(
+                    "access_denied",
+                    "nothing was applied: a limit above the factory maximum needs an elevated administrator");
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Applies <paramref name="values"/> on top of what is applied, as the service's journal does,
+    /// and returns the ids of the controls confirmed for the first time.
+    /// </summary>
+    private List<string> ApplyLocked(JsonObject values)
+    {
+        var first = new List<string>();
+        var wasApplied = _state["status"]!.GetValue<string>() == "applied";
+        var applied = wasApplied ? _state["applied"]?.DeepClone().AsObject() ?? [] : [];
         // A revert always goes back to what was there before this app's first change.
-        var before = _state["before"]?[Limit]?.GetValue<long>() ?? _control["current"]!.GetValue<long>();
+        var before = wasApplied ? _state["before"]?.DeepClone().AsObject() ?? [] : [];
+        foreach (var (key, node) in values)
+        {
+            var control = ControlOfLocked(key)!;
+            var value = Long(node!);
+            if (control["state"]!.GetValue<string>() == "unverified") first.Add(control["id"]!.GetValue<string>());
+            if (!before.ContainsKey(key)) before[key] = control["current"]?.DeepClone();
+            applied[key] = value;
+            control["current"] = value;
+            control["applied"] = value;
+            control["state"] = "available";
+            control["note"] = null;
+        }
+
         var incident = _state["last_incident"]?.DeepClone();
         _state = FakeService.Example(Methods.Apply)["result"]!["state"]!.DeepClone().AsObject();
-        _state["applied"] = new JsonObject { [Limit] = valueMc };
-        _state["before"] = new JsonObject { [Limit] = before };
+        _state["applied"] = applied;
+        _state["before"] = before;
         _state["last_incident"] = incident;
-        _control["current"] = valueMc;
-        _control["applied"] = valueMc;
-        _control["state"] = "available";
-        _control["note"] = null;
         return first;
+    }
+
+    /// <summary>Writes <paramref name="before"/> back to the controls, which then hold nothing of this app's.</summary>
+    private void PutBackLocked(JsonObject? before)
+    {
+        foreach (var control in _limits.Prepend(_control)) control["applied"] = null;
+        foreach (var (key, node) in before ?? [])
+        {
+            if (ControlOfLocked(key) is { } control && node is not null) control["current"] = Long(node);
+        }
     }
 
     private static JsonNode AnswerForGpuWithoutControls(string method) => method switch
@@ -213,6 +313,9 @@ internal sealed partial class FakeTuning
         state["gpu"] = gpu;
         return state;
     }
+
+    /// <summary>A whole number of a node, whether it was read from the wire or put there by a test.</summary>
+    private static long Long(JsonNode node) => long.Parse(node.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture);
 
     private static JsonNode Ok(JsonObject result) =>
         new JsonObject { ["id"] = 0, ["ok"] = true, ["result"] = result };

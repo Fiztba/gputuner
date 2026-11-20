@@ -1,0 +1,266 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace GpuTuner.Ipc.Tests;
+
+/// <summary>
+/// The power-ceiling override's methods and the <c>override</c> event of
+/// <see cref="ServiceClient"/>, against a pipe the test serves itself. Nothing here reaches a
+/// real service, the registry or any hardware.
+/// </summary>
+public sealed class OverrideClientTests
+{
+    private const string Gpu = "pci-10de-2860-0100";
+
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
+
+    private static JsonNode Example(string name) => TuningClientTests.Example(name);
+
+    private static Task<JsonNode> AnswerAsync(Stream server, string requestExample, JsonNode reply) =>
+        TuningClientTests.AnswerAsync(server, requestExample, reply);
+
+    [Fact]
+    public async Task GetOverrideSendsTheGpuAndReadsTheMapAndTheKey()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var call = client.GetOverrideAsync(Gpu);
+        await AnswerAsync(server, "get_override.request.json", Example("get_override.response.json"));
+        var state = (await call.WaitAsync(Patience)).State!;
+
+        Assert.Equal(Gpu, state.Gpu);
+        Assert.Equal(OverrideStatus.None, state.Status);
+        Assert.Equal(262148, state.Image!.Bytes);
+        Assert.Equal("95.06.25.00.4A", state.Map!.FirmwareVersion);
+        Assert.Equal(KeyEffect.InEffect, state.Map.KeyEffect);
+        Assert.Equal(
+            [PowerPolicyRole.TotalBoardPower, PowerPolicyRole.BoardInputCurrent, PowerPolicyRole.CoreRail],
+            state.Map.Policies!.Select(p => p.Role));
+        Assert.False(state.Map.Policies![0].Max.Confirmed);
+        Assert.Equal(140000, state.Map.Policies![0].Max.Factory);
+        Assert.Equal(["romOverride00", "romOverride01"], state.KeyValues!.Select(v => v.Name));
+        Assert.All(state.KeyValues!, v => Assert.False(v.Own));
+        Assert.Equal(MapFieldKind.Maximum, state.KeyValues![0].Touches!.Field);
+        Assert.Null(state.KeyValues![1].Touches);
+        Assert.Null(state.Own);
+    }
+
+    [Fact]
+    public async Task PlanOverrideSendsTheRequestAsTheExampleHasItAndReadsThePlan()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var request = new OverrideRequest
+        {
+            PowerCeilingMw = 230000,
+            CoreRailCeilingMa = 250000,
+            Acknowledged = [OverrideWarningId.FarAboveFactory],
+        };
+        var call = client.PlanOverrideAsync(Gpu, request);
+        await AnswerAsync(server, "plan_override.request.json", Example("plan_override.response.json"));
+        var plan = (await call.WaitAsync(Patience)).Plan!;
+
+        Assert.False(plan.Proof);
+        Assert.Equal([230000L, 250000L], plan.Values!.Select(v => v.Value));
+        Assert.Equal(
+            [OverrideWarningId.FarAboveFactory, OverrideWarningId.AdapterRating, OverrideWarningId.CurrentBeyondProportion],
+            plan.Warnings!.Select(w => w.Id));
+        Assert.Equal([true, false, false], plan.Warnings!.Select(w => w.Acknowledged));
+        Assert.Equal(
+            [
+                PlanBlockerId.ForeignValues, PlanBlockerId.UnconfirmedField, PlanBlockerId.ProofNeeded,
+                PlanBlockerId.UnvalidatedNotAllowed, PlanBlockerId.UnacknowledgedWarning,
+                PlanBlockerId.UnacknowledgedWarning,
+            ],
+            plan.Blockers!.Select(b => b.Id));
+    }
+
+    [Fact]
+    public async Task ApplyOverrideSendsTheProofAndReadsWhatWasWritten()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var call = client.ApplyOverrideAsync(Gpu, new OverrideRequest { Proof = true });
+        await AnswerAsync(server, "apply_override.request.json", Example("apply_override.response.json"));
+        var state = (await call.WaitAsync(Patience)).State!;
+
+        Assert.Equal(OverrideStatus.Written, state.Status);
+        Assert.True(state.Own!.Proof);
+        Assert.True(state.Own.RestartNeeded);
+        Assert.Equal(139000, Assert.Single(state.Own.Values!).Value);
+        Assert.True(Assert.Single(state.KeyValues!).Own);
+    }
+
+    [Fact]
+    public async Task KeepRemoveRemoveForeignAndTheSwitchSendWhatTheExamplesHaveAndReadTheirAnswers()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var keep = client.KeepOverrideAsync(Gpu);
+        await AnswerAsync(server, "keep_override.request.json", Example("keep_override.response.json"));
+        var kept = (await keep.WaitAsync(Patience)).State!;
+        Assert.Equal(OverrideStatus.Kept, kept.Status);
+        Assert.True(kept.Check!.Passed);
+        Assert.True(kept.Proof!.Passed);
+        Assert.Equal(140000, kept.Check.EnforcedLimitMw);
+
+        var remove = client.RemoveOverrideAsync(Gpu);
+        await AnswerAsync(server, "remove_override.request.json", Example("remove_override.response.json"));
+        var removed = await remove.WaitAsync(Patience);
+        Assert.Equal(OverrideStatus.None, removed.State!.Status);
+        Assert.Empty(removed.Left!);
+        Assert.Equal(KeyEffect.NoValues, removed.State.Map!.KeyEffect);
+
+        var foreign = client.RemoveForeignOverrideAsync(Gpu);
+        await AnswerAsync(
+            server, "remove_foreign_override.request.json", Example("remove_foreign_override.response.json"));
+        var cleared = await foreign.WaitAsync(Patience);
+        Assert.Equal(["romOverride00", "romOverride01"], cleared.Removed!.Select(v => v.Name));
+        Assert.Equal("saved-overrides-1763640000000.json", cleared.SavedAs);
+        Assert.Empty(cleared.State!.KeyValues!);
+
+        var allow = client.SetAllowUnvalidatedOverridesAsync(true);
+        await AnswerAsync(
+            server, "set_allow_unvalidated_overrides.request.json",
+            Example("set_allow_unvalidated_overrides.response.json"));
+        var settings = (await allow.WaitAsync(Patience)).Settings!;
+        Assert.True(settings.AllowUnvalidatedOverrides);
+        Assert.Equal(330000, settings.AdapterRatingMw);
+    }
+
+    [Fact]
+    public async Task EachRefusalReachesTheCallerWithItsCodeAndTheServicesSentence()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        foreach (var code in new[]
+                 {
+                     "no_map", "foreign_values", "proof_needed", "restart_needed", "unacknowledged_warning",
+                     "invalid_params", "out_of_range", "not_available",
+                 })
+        {
+            var refusal = Example("error.response.json");
+            refusal["error"]!["code"] = code;
+            refusal["error"]!["message"] = "the service's own sentence about " + code;
+            var apply = client.ApplyOverrideAsync(Gpu, new OverrideRequest { Proof = true });
+            await AnswerAsync(server, "apply_override.request.json", refusal);
+
+            var ex = await Assert.ThrowsAsync<ServiceErrorException>(() => apply.WaitAsync(Patience));
+            Assert.Equal(JsonSerializer.Deserialize<ErrorCode>($"\"{code}\"", JsonOptions.Wire), ex.Code);
+            Assert.Equal(Methods.ApplyOverride, ex.Method);
+            Assert.Equal("the service's own sentence about " + code, ex.Message);
+            Assert.True(client.IsConnected);
+        }
+
+        // Without the override level: a type of its own, for every method that needs it.
+        var denied = Example("error.response.json");
+        denied["error"]!["code"] = "access_denied";
+        denied["error"]!["message"] = "this needs an elevated administrator";
+        var keep = client.KeepOverrideAsync(Gpu);
+        await AnswerAsync(server, "keep_override.request.json", denied.DeepClone());
+        Assert.Equal(
+            Methods.KeepOverride,
+            (await Assert.ThrowsAsync<NotPermittedException>(() => keep.WaitAsync(Patience))).Method);
+        var allow = client.SetAllowUnvalidatedOverridesAsync(true);
+        await AnswerAsync(server, "set_allow_unvalidated_overrides.request.json", denied.DeepClone());
+        await Assert.ThrowsAsync<NotPermittedException>(() => allow.WaitAsync(Patience));
+    }
+
+    [Fact]
+    public async Task AnOlderServiceThatDoesNotKnowAMethodLeavesTheConnectionUsable()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var calls = new (string Request, Func<Task> Call)[]
+        {
+            ("get_override.request.json", () => client.GetOverrideAsync(Gpu)),
+            ("apply_override.request.json", () => client.ApplyOverrideAsync(Gpu, new OverrideRequest { Proof = true })),
+            ("keep_override.request.json", () => client.KeepOverrideAsync(Gpu)),
+            ("remove_override.request.json", () => client.RemoveOverrideAsync(Gpu)),
+            ("remove_foreign_override.request.json", () => client.RemoveForeignOverrideAsync(Gpu)),
+            ("set_allow_unvalidated_overrides.request.json", () => client.SetAllowUnvalidatedOverridesAsync(true)),
+        };
+        foreach (var (requestExample, start) in calls)
+        {
+            var call = start();
+            var request = await AnswerAsync(server, requestExample, Example("error.response.json"));
+            var ex = await Assert.ThrowsAsync<OlderServiceException>(() => call.WaitAsync(Patience));
+            Assert.Equal(request["method"]!.GetValue<string>(), ex.Method);
+            Assert.True(client.IsConnected);
+        }
+
+        var plan = client.PlanOverrideAsync(Gpu, new OverrideRequest { PowerCeilingMw = 230000 });
+        var asked = await ServiceClientTests.Receive(server);
+        Assert.Equal(Methods.PlanOverride, asked["method"]!.GetValue<string>());
+        var reply = Example("error.response.json");
+        reply["id"] = asked["id"]!.GetValue<ulong>();
+        await ServiceClientTests.Send(server, reply);
+        await Assert.ThrowsAsync<OlderServiceException>(() => plan.WaitAsync(Patience));
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task TheOverrideEventIsRaisedAndAnUnreadableOneIsSkippedWithTheConnectionKept()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var tuning = 0;
+        var seen = new List<OverrideEvent>();
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.TuningChanged += (_, _) => Interlocked.Increment(ref tuning);
+        client.OverrideChanged += (_, e) =>
+        {
+            lock (seen) seen.Add(e);
+            if (e.State!.Status == OverrideStatus.Written) second.TrySetResult();
+        };
+
+        await ServiceClientTests.Send(server, Example("override.event.json"));
+        var noState = Example("override.event.json");
+        noState["data"]!["state"] = null;                        // skipped: names no GPU state
+        await ServiceClientTests.Send(server, noState);
+        var noGpu = Example("override.event.json");
+        noGpu["data"]!["state"]!.AsObject().Remove("gpu");       // skipped: cannot be routed
+        await ServiceClientTests.Send(server, noGpu);
+        var wrongShape = Example("override.event.json");
+        wrongShape["data"]!["state"]!["status"] = 7;             // skipped: not a status
+        await ServiceClientTests.Send(server, wrongShape);
+        var later = Example("override.event.json");
+        later["data"]!["state"] = Example("apply_override.response.json")["result"]!["state"]!.DeepClone();
+        await ServiceClientTests.Send(server, later);
+
+        await second.Task.WaitAsync(Patience);
+        Assert.Equal(2, seen.Count);
+        Assert.Equal(Gpu, seen[0].State!.Gpu);
+        Assert.Equal(OverrideStatus.Kept, seen[0].State!.Status);
+        Assert.Equal(OverrideStatus.Written, seen[1].State!.Status);
+        Assert.Equal(0, tuning);
+        Assert.Equal(3, client.SkippedEvents);
+        Assert.True(client.IsConnected);
+        Assert.Equal("override", Protocol.OverrideEvent);
+    }
+
+    [Fact]
+    public void AStatusAWarningOrABlockerOfANewerServiceReadsAsOther()
+    {
+        Assert.Equal(OverrideStatus.Other, JsonSerializer.Deserialize<OverrideStatus>("\"newer\"", JsonOptions.Wire));
+        Assert.Equal(OverrideStatus.Unknown, JsonSerializer.Deserialize<OverrideStatus>("\"unknown\"", JsonOptions.Wire));
+        Assert.Equal(
+            OverrideWarningId.Other, JsonSerializer.Deserialize<OverrideWarningId>("\"newer\"", JsonOptions.Wire));
+        Assert.Equal(PlanBlockerId.Other, JsonSerializer.Deserialize<PlanBlockerId>("\"newer\"", JsonOptions.Wire));
+    }
+}

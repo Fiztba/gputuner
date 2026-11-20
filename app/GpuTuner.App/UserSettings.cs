@@ -9,8 +9,11 @@ namespace GpuTuner.App;
 /// </summary>
 public sealed class UserSettings
 {
-    /// <summary>Bump when a release adds a setting that can exceed factory limits.</summary>
-    public const int CurrentWarningVersion = 1;
+    /// <summary>
+    /// Bump when a release adds a setting that can exceed factory limits. 2: the "Beyond factory
+    /// limits" page, which raises power and current ceilings above the factory values.
+    /// </summary>
+    public const int CurrentWarningVersion = 2;
 
     private static readonly JsonSerializerOptions Options = new()
     {

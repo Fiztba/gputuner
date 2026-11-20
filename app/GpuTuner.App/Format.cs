@@ -24,6 +24,12 @@ public static class Format
     /// </summary>
     public static string WattsExact(long? milliwatts) => Scaled(milliwatts, 1000.0, "0.0##", "W");
 
+    /// <summary>
+    /// A power limit that is set rather than measured, from milliwatts: with no more digits than
+    /// it has ("175 W", "175.5 W", "0.001 W").
+    /// </summary>
+    public static string LimitWatts(long? milliwatts) => Scaled(milliwatts, 1000.0, "0.###", "W");
+
     /// <summary>A current from milliamperes: up to three decimals and at least one ("12.434 A", "189.0 A").</summary>
     public static string Amperes(long? milliamperes) => Scaled(milliamperes, 1000.0, "0.0##", "A");
 

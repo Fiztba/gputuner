@@ -109,6 +109,7 @@ public sealed partial class MainViewModel
         PowerCard.SetClient(null);
         TuningCard.SetClient(null);
         PowerLimitsCard.SetClient(null);
+        OverrideCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
         IsConnected = false;
@@ -125,6 +126,7 @@ public sealed partial class MainViewModel
         PowerCard.SetClient(null);
         TuningCard.SetClient(null);
         PowerLimitsCard.SetClient(null);
+        OverrideCard.SetClient(null);
         Status = reason;
         IsConnected = false;
         WaitingReason = reason;
@@ -153,7 +155,11 @@ public sealed partial class MainViewModel
         client.TelemetryReceived += onTelemetry;
         client.SystemTelemetryReceived += onSystemTelemetry;
         client.TuningChanged += onTuning;
+        // The override's state comes whole with its event, and is shown as it came.
+        EventHandler<OverrideEvent> onOverride = (_, e) =>
+            _postToUi(() => OverrideCard.OnOverrideEvent(e.State));
         client.ProfilesChanged += onProfiles;
+        client.OverrideChanged += onOverride;
         try
         {
             // Everything is read before any of it is shown: see SessionData.
@@ -171,6 +177,9 @@ public sealed partial class MainViewModel
             // The power limits card reads the selected GPU now; its read, too, ends the
             // session when it goes unanswered.
             PowerLimitsCard.SetClient(client, ex => lost.TrySetResult(ex));
+            // The override page reads the selected GPU now, and any call of its own that goes
+            // unanswered ends the session in the same way.
+            OverrideCard.SetClient(client, ex => lost.TrySetResult(ex));
             ServiceVersion = data.Hello.Build is null
                 ? data.Hello.ServiceVersion
                 : $"{data.Hello.ServiceVersion} ({data.Hello.Build})";
@@ -207,10 +216,12 @@ public sealed partial class MainViewModel
             client.SystemTelemetryReceived -= onSystemTelemetry;
             client.TuningChanged -= onTuning;
             client.ProfilesChanged -= onProfiles;
+            client.OverrideChanged -= onOverride;
             _client = null;
             PowerCard.SetClient(null);
             TuningCard.SetClient(null);
             PowerLimitsCard.SetClient(null);
+            OverrideCard.SetClient(null);
         }
     }
 

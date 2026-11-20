@@ -11,7 +11,9 @@ namespace GpuTuner.App.ViewModels;
 /// <see cref="PowerCard"/> stores the adapter rating (set_adapter_rating, the service's own
 /// settings file only), and <see cref="TuningCard"/> asks the service to apply or put back a
 /// hardware value (apply, revert) and to store, keep or delete a profile (put_profile, keep,
-/// delete_profile, the service's own list only). The window itself never touches hardware.
+/// delete_profile, the service's own list only). <see cref="OverrideCard"/> asks it to write,
+/// keep or remove the power-ceiling override and to switch "allow unvalidated overrides"
+/// (each needs the window to run as administrator). The window itself never touches hardware.
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
@@ -66,6 +68,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         _postToUi = postToUi;
         _pipeName = pipeName;
+        // The override decides how far a limit slider goes: each change of it has the Tuning
+        // card read that GPU again.
+        OverrideCard.ReadTuningAgain = gpu => TuningCard.ReadAgain(gpu);
     }
 
     public ObservableCollection<GpuViewModel> Gpus { get; } = [];
@@ -147,6 +152,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// </summary>
     public PowerLimitsViewModel PowerLimitsCard { get; } = new();
 
+    /// <summary>
+    /// The "Beyond factory limits" page of the selected GPU: the power-ceiling override's state,
+    /// its plan, and the requests that write, keep or remove it.
+    /// </summary>
+    public OverrideViewModel OverrideCard { get; } = new();
+
     public GpuViewModel? SelectedGpu
     {
         get => _selectedGpu;
@@ -156,6 +167,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             PowerCard.SetGpuPower(value?.PowerMw);
             TuningCard.SetGpu(value?.Id);
             PowerLimitsCard.SetGpu(value?.Id);
+            OverrideCard.SetGpu(value?.Id);
         }
     }
 

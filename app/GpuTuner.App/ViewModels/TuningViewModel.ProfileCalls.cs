@@ -39,17 +39,19 @@ public sealed partial class TuningViewModel
     }
 
     /// <summary>
-    /// Asks the service to store the slider's value as a new profile for the selected GPU's
-    /// model, under the name in the box. The name goes out as typed; a name the service does
-    /// not accept comes back with its sentence. Reports its outcome under the profiles; never
-    /// throws.
+    /// Asks the service to store what the GPU would hold after Apply as a new profile for the
+    /// selected GPU's model, under the name in the box: the temperature limit's slider as
+    /// before, every limit this app has applied now, and every limit whose slider was moved
+    /// (the moved value wins). The name goes out as typed; a name the service does not accept
+    /// comes back with its sentence. Reports its outcome under the profiles; never throws.
     /// </summary>
     public async Task SaveProfileAsync()
     {
-        if (!CanSaveProfile || _client is not { } client || _gpu is not { } gpu || _range is null) return;
+        if (!CanSaveProfile || _client is not { } client || _gpu is not { } gpu) return;
+        var values = ProfileValues();
+        if (LimitValues.IsEmpty(values)) return;
         var name = ProfileName;
-        var draft = new ProfileDraft(
-            Id: null, name, gpu, new TuningValues { GpuTempLimitMc = _sliderMc }, ApplyAtStart: false);
+        var draft = new ProfileDraft(Id: null, name, gpu, values, ApplyAtStart: false);
         var stored = false;
         await RunAsync(client, gpu, new CardCall(
             Methods.PutProfile,
@@ -79,14 +81,17 @@ public sealed partial class TuningViewModel
         }
 
         var name = row.Name;
+        var kinds = KindsOf(row.Profile.Values);
+        // A profile above the factory maximum is refused in the service's words: it says what it needs.
+        var raised = Raised(row.Profile, Selected()) is not null;
         return RunAsync(client, gpu, new CardCall(
             Methods.Apply,
             async (service, ct) =>
             {
                 var result = await service.ApplyProfileAsync(gpu, id, ct);
-                return new CallAnswer(ProfileAppliedMessage(name, result), result.State);
+                return new CallAnswer(ProfileAppliedMessage(name, result, kinds), result.State);
             },
-            "Not applied. ", NotPermitted,
+            "Not applied. ", raised ? null : NotPermitted,
             ProfileOutcomeUnknown("the profile was applied"), ProfileConnectionLost("the profile was applied"))
         {
             ChangesTuning = true,
@@ -190,5 +195,23 @@ public sealed partial class TuningViewModel
         {
             Profile = id,
         });
+    }
+
+    /// <summary>
+    /// What a new profile stores: what the GPU would hold after Apply. The temperature limit's
+    /// slider where it can be set; the limits this app has applied now; the moved sliders,
+    /// whose value wins.
+    /// </summary>
+    private TuningValues ProfileValues()
+    {
+        var entries = new List<(LimitKind Kind, long Value)>();
+        if (_canChange && _range is not null) entries.Add((LimitKinds.Temp, _sliderMc));
+        if (Selected() is { IsApplied: true, State: { } state })
+        {
+            entries.AddRange(LimitValues.Known(state.Applied).Where(v => v.Kind != LimitKinds.Temp));
+        }
+
+        entries.AddRange(MovedLimits().Select(row => (row.Kind, row.Value)));
+        return LimitValues.Make(entries);
     }
 }

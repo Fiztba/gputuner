@@ -41,7 +41,8 @@ public sealed class TuningPanelTests
     [Fact]
     public void TheSliderIsBoundToTheRangeThePositionAndWhetherItMayMove()
     {
-        var slider = TuningCard().Descendants(Wpf + "Slider").Single();
+        // The temperature limit's slider; the other limits have theirs in the rows of LimitList.
+        var slider = TuningCard().Descendants(Wpf + "Slider").Single(s => (string?)s.Attribute(X + "Name") == "TempLimitSlider");
 
         Assert.Equal("{Binding SliderMinimum, Mode=OneWay}", Attr(slider, "Minimum"));
         Assert.Equal("{Binding SliderMaximum, Mode=OneWay}", Attr(slider, "Maximum"));
@@ -81,8 +82,13 @@ public sealed class TuningPanelTests
             .Select(b => $"{Attr(b, "Content")}|{Attr(b, "Click")}|{Attr(b, "IsEnabled")}")
             .ToList();
 
+        // Besides them only the way up: under the buttons, and beside a limit the safeguard set aside.
         Assert.Equal(
-            ["Apply|OnApplyTuning|{Binding CanApply}", "Put back|OnPutBackTuning|{Binding CanPutBack}"],
+            [
+                "Apply|OnApplyTuning|{Binding CanApply}", "Put back|OnPutBackTuning|{Binding CanPutBack}",
+                "{x:Static local:Elevation.RestartLabel}|OnRestartElevated|",
+                "{x:Static local:Elevation.RestartLabel}|OnRestartElevated|",
+            ],
             buttons);
         // No button of the card is the window's default button: Enter must not apply anything.
         Assert.DoesNotContain(TuningCard().Descendants(Wpf + "Button"), b => Attr(b, "IsDefault") == "True");
@@ -99,13 +105,18 @@ public sealed class TuningPanelTests
             [
                 "TextBlock|Tuning",
                 "TextBlock|{Binding StateNote}",
+                "TextBlock|{Binding TestNote}",          // the first change is a test, once
                 "WrapPanel|",
                 "TextBlock|{Binding ReduceOnlyNoteText}",
+                "ItemsControl|",                         // the other limits, one row each
+                "TextBlock|{Binding ApplyNoteText}",
                 "StackPanel|",                           // Apply and Put back
+                "StackPanel|",                           // why it needs the window run as administrator
                 "TextBlock|{Binding Message}",
                 "TextBlock|{Binding AppliedLine}",
                 "TextBlock|{Binding IncidentLine}",
-                "Border|",                               // the profiles, under the temperature limit
+                "DockPanel|",                            // the way up beside a limit set aside
+                "Border|",                               // the profiles, under the limits
             ],
             lines.Select(l => l.Kind + "|" + l.Text));
 
@@ -113,14 +124,15 @@ public sealed class TuningPanelTests
         Assert.All(
             lines.Where(l => l.Kind == "TextBlock" && l.Text.StartsWith("{Binding", StringComparison.Ordinal)),
             l => Assert.Equal("Wrap", Attr(l.Element, "TextWrapping")));
-        // The line under the slider is muted.
-        Assert.Equal("{StaticResource MutedTextBrush}", Attr(lines[3].Element, "Foreground"));
+        // The line under the slider is muted, and so is the one beside Apply.
+        Assert.Equal("{StaticResource MutedTextBrush}", Attr(lines[4].Element, "Foreground"));
+        Assert.Equal("{StaticResource MutedTextBrush}", Attr(lines[6].Element, "Foreground"));
 
         // The result line and the note turn to the caution colour when they report a problem,
         // and so does the line about what is applied when the service does not know it.
         foreach (var (index, flag) in new[]
                  {
-                     (5, "MessageIsError"), (1, "StateNoteIsCaution"), (6, "AppliedLineIsCaution"),
+                     (9, "MessageIsError"), (1, "StateNoteIsCaution"), (10, "AppliedLineIsCaution"),
                  })
         {
             var trigger = lines[index].Element.Descendants(Wpf + "DataTrigger").Single();
@@ -131,7 +143,11 @@ public sealed class TuningPanelTests
         }
 
         // Lines with nothing to say take no room.
-        foreach (var (index, flag) in new[] { (1, "HasStateNote"), (5, "HasMessage"), (6, "HasAppliedLine"), (7, "HasIncidentLine") })
+        foreach (var (index, flag) in new[]
+                 {
+                     (1, "HasStateNote"), (2, "HasTestNote"), (6, "HasApplyNote"), (8, "ShowElevation"),
+                     (9, "HasMessage"), (10, "HasAppliedLine"), (11, "HasIncidentLine"), (12, "ShowIncidentRestart"),
+                 })
         {
             Assert.Contains(flag, Attr(lines[index].Element, "Visibility"));
         }

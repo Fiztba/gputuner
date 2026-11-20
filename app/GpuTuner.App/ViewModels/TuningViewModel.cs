@@ -3,8 +3,10 @@ using GpuTuner.Ipc;
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// The dashboard's Tuning card: the temperature limit of the selected GPU, and under it the
-/// profiles stored for that GPU's model. The card itself changes nothing. Apply and Put back
+/// The dashboard's Tuning card: the limits of the selected GPU (the temperature limit, and
+/// under it the power limit, the current limits and the platform power budget, as the service
+/// lists them), and under those the profiles stored for that GPU's model. The card itself
+/// changes nothing. Apply and Put back
 /// ask the service, which validates, journals, writes and reads back; the profile buttons ask
 /// it to store, apply, keep or delete a profile. The card shows what the service answers.
 /// Every member must be used on the UI thread.
@@ -14,7 +16,9 @@ namespace GpuTuner.App.ViewModels;
 /// about the stored profiles (<see cref="ProfilesLoad"/>), each read in full and then put in
 /// place of the one before it. A call that fails, or a connection that drops, therefore leaves
 /// the card exactly as it was. This file holds what is shown of the temperature limit; the
-/// calls are in TuningViewModel.Calls.cs and the sentences in TuningViewModel.Text.cs. The
+/// other limits are in TuningViewModel.Limits.cs (their rows in LimitRowViewModel.cs, the
+/// sentences in TuningViewModel.LimitText.cs); the calls are in TuningViewModel.Calls.cs and
+/// the sentences in TuningViewModel.Text.cs. The
 /// profile section has the same three parts in TuningViewModel.Profiles.cs,
 /// TuningViewModel.ProfileCalls.cs and TuningViewModel.ProfileText.cs.
 /// </remarks>
@@ -173,10 +177,16 @@ public sealed partial class TuningViewModel : ObservableObject
     public bool CanMoveSlider => _client is not null && _canChange && !_calling;
 
     /// <summary>
-    /// True while Apply may be pressed. False during any call, the card's own reads included,
-    /// and while the service does not know what is applied: it applies nothing on top of that.
+    /// True while Apply may be pressed: there is something to send (a moved slider, or else the
+    /// temperature limit as today). False during any call, the card's own reads included, while
+    /// the service does not know what is applied (it applies nothing on top of that), and while
+    /// a moved slider stands above its factory maximum and the window does not run as
+    /// administrator (the service would refuse it).
     /// </summary>
-    public bool CanApply => CanMoveSlider && !_reading && !_unknown;
+    public bool CanApply =>
+        _client is not null && !_calling && !_reading && !_unknown
+        && (_canChange || MovedLimits().Count > 0)
+        && (MovedAbove() is null || Elevated());
 
     /// <summary>
     /// True while Put back may be pressed: the service says something of this app is applied,
@@ -210,6 +220,8 @@ public sealed partial class TuningViewModel : ObservableObject
         _live.Clear();
         _lastLive.Clear();
         _sliderMoved = false;
+        _refusedForRights = false;
+        RestLimits();
         Report(string.Empty, isError: false);
         Render();
     }
@@ -220,6 +232,8 @@ public sealed partial class TuningViewModel : ObservableObject
         if (string.Equals(_gpu, gpu, StringComparison.Ordinal)) return;
         _gpu = gpu;
         _sliderMoved = false;
+        _refusedForRights = false;
+        RestLimits();
         // The result line was about the GPU that was selected before.
         Report(string.Empty, isError: false);
         Render();
@@ -257,6 +271,17 @@ public sealed partial class TuningViewModel : ObservableObject
         Pump();
     }
 
+    /// <summary>
+    /// Something outside the card changed what a GPU's controls offer: the power-ceiling
+    /// override's state, which decides how far a limit may go. The card reads that GPU again.
+    /// </summary>
+    internal void ReadAgain(string? gpu)
+    {
+        if (gpu is null) return;
+        _stale.Add(gpu);
+        Pump();
+    }
+
     private TuningLoad? Selected() =>
         _gpu is { } gpu && _loads.TryGetValue(gpu, out var load) ? load : null;
 
@@ -279,6 +304,7 @@ public sealed partial class TuningViewModel : ObservableObject
         Raise(nameof(CanPutBack));
         Raise(nameof(CanNameProfile));
         Raise(nameof(CanSaveProfile));
+        ShowLimitSwitches();
         ShowProfileSwitches(Selected());
     }
 
@@ -322,6 +348,7 @@ public sealed partial class TuningViewModel : ObservableObject
         var (note, caution) = DescribeState(load, control, range is not null);
         StateNoteIsCaution = caution;
         StateNote = note;
+        RenderLimits(load);
         AppliedLineIsCaution = _unknown;
         AppliedLine = DescribeApplied(load, _profiles);
         // While what is applied is not known, the last incident is the service's reason, and

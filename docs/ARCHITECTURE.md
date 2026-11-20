@@ -41,7 +41,7 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
 |---|---|---|
 | `gputuner-service.exe` | Rust | Owns all hardware access. Samples telemetry in the background, keeps the baseline, serves clients over a named pipe. Installed, it is a Windows service that runs as LocalSystem and starts with Windows; `--console` runs it in the foreground for development. |
 | `gputuner.exe` | Rust | Command line client. Talks to the service; with `--direct` it runs the same engine in-process for read-only commands when no service is running. `gputuner service ...` installs and manages the service. |
-| `GPUTuner.exe` | C# / WPF / .NET 10 | The window. A pipe client only: no hardware access, runs unelevated. |
+| `GPUTuner.exe` | C# / WPF / .NET 10 | The window. A pipe client only: no hardware access, runs unelevated. What needs the `override` level is disabled there with the reason and a "Restart as administrator" button, which starts a second, elevated window after Windows has asked the user. |
 | overlay hook (later) | Rust | Native code drawn inside games. Reads draw data the service publishes. |
 
 The service is small and native because it runs during games: no runtime to load,
@@ -1461,6 +1461,7 @@ Left open by slice 1:
 - The window refuses a capability id it does not know, and with it the whole answer. A
   window older than the service therefore stops working when the service gains a
   capability. It has to show an unknown id by its name. Owed before any public release.
+  (Done with the window of slice 6: an unknown id is kept and shown by its wire name.)
 - The window shows the kind of an error item where the command line shows its sentence.
 
 Slice 2 is built (2026-11-18), and it writes nothing to the driver, the hardware or the
@@ -1985,6 +1986,61 @@ not shown to fit. As built: the decisions at the service's start are made before
 client can be subscribed, so their events reach nobody, like recovery's `tuning` events;
 after a foreign removal the answer does not say that a restart is needed, only the log
 and the command line do. The second half is the window.
+
+The window of slice 6 is built (2026-11-19), tested against fakes (524 C# tests) and
+looked at against the installed service, which is one build older than it.
+
+- *Two pages.* A strip under the menu chooses between the dashboard and "Beyond factory
+  limits". The page is about the GPU selected on the dashboard. It shows, from the top:
+  that changing anything needs administrator rights, when the window has none; the state
+  in sentences, with what this app wrote, the check after the driver's load and the
+  proof's record; the factory values and the image they come from; what is in the key and
+  whose each value is, with the removal of another program's values; the request (power
+  ceiling in watts, the two current ceilings in amperes), its plan from `plan_override`
+  and the write; keep and remove; and the "allow ceilings that have not been validated"
+  switch. It reads `get_override` when a GPU is selected, when the connection comes up,
+  on an `override` event and after each call of its own, and never polls.
+- *Confirmations.* The write asks once per warning of the plan, in the service's sentence,
+  which names the number, and then once more with what will be written, that nothing
+  changes before a restart, how it is taken back and what to do if Windows does not come
+  back. Declining any of them sends nothing. The acknowledged warnings are named in the
+  request. A plan with a warning this version does not know cannot be written from it.
+  The proof, the removal, the removal of another program's values and switching "allow"
+  on each ask once. "No" is the default button everywhere.
+- *Limit sliders.* The Tuning card has a row for each limit the service lists: power
+  limit, the current limits, the platform power budget. A slider offers the minimum, the
+  maximum, the ceiling and the grid between them. Apply sends the sliders that were moved,
+  in one apply; what was applied before to the others stays applied. With a ceiling in
+  force the slider runs to it, the stretch above the factory maximum is coloured, and the
+  first move into it asks, with the safety warning's words; an answer of "Yes" is
+  remembered per control and GPU for as long as the window runs, a "No" is asked again.
+  A profile stores the temperature limit, what this app has applied and what was moved,
+  and its row says what it holds and which value is above the factory maximum.
+- *Administrator rights.* The window does not send what it knows will be refused. Without
+  elevation, everything on the page that writes, Apply with a value above the factory
+  maximum, and applying or marking a raised profile are disabled, with one line that says
+  why and the "Restart as administrator" button. Clearing a start mark stays possible.
+- *The safeguard.* A `set_aside` incident is said in its own words on the Tuning card,
+  with the service's detail and how to bring the limit back.
+- *The safety warning* is shown again (warning version 2). Its text did not change: every
+  sentence of it was still true.
+- *Unknown capability ids* are kept and shown by their wire name.
+
+Seen on the development laptop, from a window that was not elevated: both pages at the
+default size; the state, the two records, the factory values and the empty key as the
+command line gives them; a plan for 300 W and 400 A from the installed service, with both
+warnings in its sentences and the write disabled; the power limit lowered to 170 W from
+its slider, read back, in force, and put back to 175 W from the window.
+
+Not seen yet: anything from an elevated window (the write, the proof, keep, remove, the
+"allow" switch, a slider above the factory maximum and its question, a raised profile);
+the `override` event, which the installed service does not send; the coloured stretch.
+
+Left open: the window takes no firmware image (`gputuner override image` does); the
+"allow" switch and the adapter rating each keep their own copy of the machine settings
+until the next connection; the `set_aside` line stays for as long as that incident is the
+service's last one, also after the profile is kept again; a limit row puts "Now:" on a
+line of its own where the temperature row has it beside the slider.
 
 As built, where the text above does not say:
 

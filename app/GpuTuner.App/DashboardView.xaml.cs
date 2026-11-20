@@ -7,9 +7,9 @@ namespace GpuTuner.App;
 /// <summary>
 /// The dashboard. Its DataContext is the window's MainViewModel. It reads, except for its
 /// buttons: Save and Clear store the adapter rating in the service's settings; Apply and Put
-/// back ask the service to change or restore the GPU temperature limit; and the profile
-/// buttons ask it to store, apply, keep or delete a profile, or to mark one as applied when
-/// Windows starts.
+/// back ask the service to change or restore the GPU's limits; the profile buttons ask it to
+/// store, apply, keep or delete a profile, or to mark one as applied when Windows starts; and
+/// "Restart as administrator" asks Windows to start the window again with those rights.
 /// </summary>
 public partial class DashboardView : UserControl
 {
@@ -43,6 +43,10 @@ public partial class DashboardView : UserControl
     {
         if (TuningCard is { } card) await card.PutBackAsync();
     }
+
+    // Windows asks the user; the card closes this window once the new one has started, and
+    // otherwise says why it did not.
+    private void OnRestartElevated(object sender, RoutedEventArgs e) => TuningCard?.RestartAsAdministrator();
 
     private async void OnSaveProfile(object sender, RoutedEventArgs e)
     {

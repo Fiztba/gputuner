@@ -56,6 +56,25 @@ internal sealed partial class FakeTuning
         }
     }
 
+    /// <summary>
+    /// Stages a stored profile for the first GPU's model with any values, by their wire names,
+    /// and the service's judgement whether it may be applied at start. Returns its id.
+    /// </summary>
+    public string AddProfile(
+        string name, JsonObject values, string state = "untested", bool applyAtStart = false,
+        bool canApplyAtStart = false, string? detail = null)
+    {
+        lock (_gate)
+        {
+            var profile = NewProfileLocked(name, Model, values);
+            profile["state"] = state;
+            profile["state_detail"] = detail;
+            profile["apply_at_start"] = applyAtStart;
+            profile["can_apply_at_start"] = canApplyAtStart;
+            return profile["id"]!.GetValue<string>();
+        }
+    }
+
     /// <summary>Changes the stored profile named <paramref name="name"/>.</summary>
     public void Profile(string name, Action<JsonObject> change)
     {
@@ -229,8 +248,8 @@ internal sealed partial class FakeTuning
             return Refusal("invalid_params", $"there are already {MostProfiles} profiles; delete one before saving another");
         }
 
-        if (values[Limit]?.GetValue<long>() is { } limit
-            && (limit < _control["min"]!.GetValue<long>() || limit > _control["max"]!.GetValue<long>()))
+        if (values[Limit] is { } given && Long(given) is var limit
+            && (limit < Long(_control["min"]!) || limit > Long(_control["max"]!)))
         {
             return FakeService.Error("out_of_range");
         }
@@ -278,15 +297,12 @@ internal sealed partial class FakeTuning
     {
         if (FindLocked(id) is not { } profile) return NotFound(id);
         if (gpu != Gpu || !JsonNode.DeepEquals(profile["gpu_model"], Model)) return FakeService.Error("gpu_mismatch");
-        var value = profile["values"]![Limit]!.GetValue<long>();
-        if (value < _control["min"]!.GetValue<long>() || value > _control["max"]!.GetValue<long>())
-        {
-            return FakeService.Error("out_of_range");
-        }
+        var values = profile["values"]!.AsObject();
+        if (RefuseLocked(values) is { } refusal) return refusal;
 
         // Another profile's values make way; if it was on trial it is untested again.
         if (!ReferenceEquals(AppliedProfileLocked(), profile)) TakeOffTrialLocked();
-        var first = ApplyLocked(value);
+        var first = ApplyLocked(values);
         _state["source"] = "profile";
         _state["profile"] = id;
         if (profile["state"]!.GetValue<string>() != "kept")
@@ -299,7 +315,7 @@ internal sealed partial class FakeTuning
         return Ok(new JsonObject
         {
             ["state"] = _state.DeepClone(),
-            ["first_confirmed"] = first ? new JsonArray("gpu_temp_limit") : new JsonArray(),
+            ["first_confirmed"] = new JsonArray(first.Select(c => (JsonNode)c).ToArray()),
         });
     }
 }

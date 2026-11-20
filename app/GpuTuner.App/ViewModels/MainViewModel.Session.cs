@@ -119,6 +119,8 @@ public sealed partial class MainViewModel
         TuningCard.ShowSession(data.Tuning, data.Profiles, models);
         // The capability lists give the reasons the card shows for what a GPU does not have.
         PowerLimitsCard.ShowSession(data.System.Gpus ?? []);
+        // The page names the GPU, says where another is chosen, and shows the machine switch.
+        OverrideCard.ShowSession(data.System.Gpus ?? [], data.Settings);
 
         var previous = SelectedGpu?.Id;
         Gpus.Clear();

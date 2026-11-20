@@ -19,7 +19,8 @@ public sealed record ConnectResult(ServiceClient? Client, string? Reason)
 /// settings file, and <see cref="ApplyAsync"/> and <see cref="RevertAsync"/>, which ask the
 /// service to change a hardware value. The service validates, journals, writes and reads back;
 /// this client only carries the request and the answer. The profile methods are in
-/// ServiceClient.Profiles.cs.
+/// ServiceClient.Profiles.cs, and the power-ceiling override's methods, which ask the service
+/// to write or delete values in a GPU's driver key, in ServiceClient.Override.cs.
 /// </summary>
 public sealed partial class ServiceClient : IAsyncDisposable
 {
@@ -62,6 +63,13 @@ public sealed partial class ServiceClient : IAsyncDisposable
     /// list. Sent only after <see cref="SubscribeAsync"/>.
     /// </summary>
     public event EventHandler<ProfilesEvent>? ProfilesChanged;
+
+    /// <summary>
+    /// Raised on a thread-pool thread for every "override" event: the power-ceiling override's
+    /// state on one GPU has changed, through this client or any other, or by the service
+    /// itself. It carries the new state. Sent only after <see cref="SubscribeAsync"/>.
+    /// </summary>
+    public event EventHandler<OverrideEvent>? OverrideChanged;
 
     /// <summary>Raised once when the connection ends for any reason other than disposal.</summary>
     public event EventHandler<Exception>? Disconnected;
@@ -390,6 +398,15 @@ public sealed partial class ServiceClient : IAsyncDisposable
                             }
 
                             ProfilesChanged?.Invoke(this, profiles);
+                            break;
+                        case Protocol.OverrideEvent:
+                            // A state without a GPU cannot be routed: counted as unreadable.
+                            if (payload.Deserialize<OverrideEvent>(JsonOptions.Wire) is not { State.Gpu: not null } changed)
+                            {
+                                throw new JsonException("The override event names no GPU state.");
+                            }
+
+                            OverrideChanged?.Invoke(this, changed);
                             break;
                     }
                 }
