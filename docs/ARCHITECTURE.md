@@ -1308,6 +1308,93 @@ undo an override:
 
 The clients show these steps before every override is written, and Help always has them.
 
+*Without a restart of Windows* (owner, 2026-11-20: the finished program reloads only the
+GPU's driver; it must not need a restart of the computer to put an override in force or to
+take it away). **Designed, not built, and not yet tried by this app.** Everything above
+that says "restart" describes what is built; this paragraph is what replaces it.
+
+- *What a reload is.* The driver reads its key when it loads. Windows can stop the display
+  adapter's device and start it again, which loads the driver afresh; a restart of Windows
+  is only the longest way to the same thing. The one observation so far: on 2026-11-14
+  another tool reloaded the driver after the old values were deleted, and the driver
+  reported the factory numbers at once. The service restarts the device of the GPU the
+  journal names, through Windows' own device-installation interface (a property change of
+  that one device instance), as LocalSystem. Nothing of the vendor is involved in it.
+- *What the user sees.* The screen goes black for a moment (one to two seconds on the
+  development laptop, 2026-11-20), and a program that is
+  using the GPU at that moment may lose its picture or end. The clients say so in the
+  confirmation, name the GPU's utilisation when it is not idle, and offer "at the next
+  restart of Windows" as the other way, which stays as built. The service waits on no
+  answer (rule 7): a reload is a request of its own.
+- *The request.* A new method `reload_driver` (`override` level) for a GPU whose override
+  is `written` or `removal_pending`. The clients send it after the write or the removal
+  when the user chose "now"; on the command line it is `override apply --now`,
+  `override remove --now` and `override reload`.
+- *The sequence,* one function in the engine:
+  1. Checks: the state is one of the two; Windows is not in Safe Mode; the device instance
+     is found and is the GPU of the journal; exactly one NVIDIA GPU answers (the platform
+     controller's calls take no handle).
+  2. What this app has applied is put back, as at a stop of the service.
+  3. *Journal first:* the override journal records that a reload has begun, with the boot
+     session, and is flushed. It is the same record the boot guard keeps for the first run
+     under an override.
+  4. The sampler, the watch and the hold stop, and the backend closes the vendor's
+     libraries and the platform controller's client.
+  5. The device is restarted. Windows answers: done, a restart of Windows is needed (the
+     device could not be stopped now), or failed.
+  6. The service waits until the device has started without a problem, at most thirty
+     seconds, opens the libraries again and repeats discovery. The GPU's identity must be
+     the journal's.
+  7. *The hold comes first,* as at a start: a raised maximum is in force as soon as the
+     driver has loaded where the platform controller follows it.
+  8. *The check* of "In force" is made at once: every touched maximum at its new value and
+     every other number of the snapshot unchanged makes the override `on_trial`. After a
+     removal, every touched maximum back at its factory value makes the state `none`.
+  9. The record of step 3 stays "in progress" for two minutes with the GPU answering, and
+     is then settled. Found unsettled at a later start, it is the third row of the table
+     under "At start": the values are deleted.
+- *When it goes wrong.* A maximum that did not move: the values are deleted and the driver
+  is reloaded once more, closed as `ineffective`. Anything else moved: the same, closed as
+  `unexpected`. The device does not come back within the wait, comes back with a problem,
+  or the GPU's backend is degraded: the values are deleted, the device is restarted once
+  more, and the override is closed with a new status `reload_failed`; if the device is
+  still not back, the clients ask for a restart of Windows, where "At start" and "If the
+  machine does not come back" hold as before. Windows answers that a restart is needed:
+  nothing else is done, the state stays `written` or `removal_pending`, and the clients
+  say that this machine needs the restart.
+- *The service decides from what the driver reports, not from the run of Windows.* A
+  driver can load without this app: an update, the device manager, a reset. So the first
+  row of the table under "At start" changes. `written`, and the driver reports every
+  touched maximum at its factory value: nothing, it is still waiting for a driver load.
+  `written`, and the driver reports the planned values: this is the first run under the
+  override, whatever the run of Windows. `removal_pending`, and the driver reports the
+  factory values: `none`. The service looks at this at its start and whenever the adapter
+  comes back.
+- *The hold* is tied to the same evidence: whenever the driver reports a
+  `total_board_power` maximum above the map's factory maximum, this app has nothing
+  applied there, and the journal says the raise is this app's, the limit is held at the
+  factory maximum. That also covers the time between a removal and the next driver load,
+  which the built hold does not.
+- *The adapter goes away and comes back* without this app's doing as well. The service
+  asks Windows to be told about its display adapters: when one is about to be stopped it
+  closes the vendor's libraries, and when it is back it opens them and repeats discovery.
+  This is the "Discovery on events" item of the build order, owed since the service ended
+  inside `nvml.dll` on 2026-11-14, and it is built first because the reload depends on it.
+- *The proof* becomes a matter of a minute: write, reload, check, remove, reload, check
+  that the factory value is back. A proof that passes this way also proves the reload on
+  that machine; where Windows asks for a restart, the proof goes the long way and the
+  record says so.
+- *What stays.* A restart of Windows does everything a reload does. The boot guard, the
+  removal in Safe Mode and the offline removal are unchanged: they are what covers a
+  machine that does not come back.
+- *First, an experiment* on the development laptop, which raises nothing: with the proof's
+  value in the key (the board power maximum lowered by 1 W), Windows' own
+  `pnputil /restart-device` on the adapter, from an administrator terminal. To be read
+  before and after: the policies' maximum (174 W would show that a reload reads the key),
+  the platform controller's values, how long the screen is black, whether Windows asks for
+  a restart, and what the installed service does (it is expected to end inside `nvml.dll`
+  and be started again). Then the removal and a second reload: 175 W again.
+
 *Adapter budget.* Before a ceiling is written, the service works out whether that ceiling
 plus the CPU minimum plus the system reserve exceeds the total draw limit: the adapter
 rating, or the lower limit the user has set (see "Adapter power budget"). That is one of the
@@ -1414,7 +1501,11 @@ built with slice 2 of this section.
    incident `set_aside` says what was seen. Applying and keeping the profile again, by
    hand and with the `override` level, is what brings it back. The battery's part of the
    safeguard comes with the adapter budget. (c) The window's page, the safety warning,
-   the soft limit that needs the adapter rating, and the `override` event.
+   the soft limit that needs the adapter rating, and the `override` event. (d) The
+   reload of the driver in place of a restart of Windows (see "Without a restart of
+   Windows"): first the experiment; then the service that survives its adapter going
+   away and coming back; then `reload_driver`, the decisions from what the driver
+   reports and the wider hold; then the command line and the window.
 
 The total draw limit belongs to the adapter budget and is built with it in milestone 4. Its
 setting, and the soft limit that uses it, come with slice 6.
@@ -2041,6 +2132,44 @@ Left open: the window takes no firmware image (`gputuner override image` does); 
 until the next connection; the `set_aside` line stays for as long as that incident is the
 service's last one, also after the profile is kept again; a limit row puts "Now:" on a
 line of its own where the temperature row has it beside the slider.
+
+**The first elevated window and the reload experiment (2026-11-20).** The owner upgraded
+the service to the build with the `override` event and ran the window as administrator.
+
+- *The page's write.* A ceiling of 185 W was written from the page, after its two
+  questions (the adapter warning, then what is written): `romOverride00`, bytes
+  `95034000121b73090004a8d20200`, as the plan said. It was never loaded: the owner removed
+  it from the page again and wrote the proof from the page instead (`romOverride00`,
+  bytes `95034000121b73090004b0a70200`, the maximum at 174 W). The "Restart as
+  administrator" button was not seen: the window had been started elevated.
+- *A reload reads the key.* The owner then ran `pnputil /restart-device` on the display
+  adapter from an administrator terminal, with no restart of Windows. The device arrived
+  again at 14:14:26 local time with no problem code. Read afterwards: the maximum of
+  policy 2 is 174.0 W and every other policy as before; the platform controller's target
+  is 174.0 W (envelope 350 W, 150 W and 150 W beside the target); the driver enforces
+  174.0 W; the policy holds no limit of its own. That is what the proof's restart of
+  Windows gave on 2026-11-18.
+- *The service did not survive it,* as expected: one second after the device arrived it
+  ended with an access violation inside `nvml.dll` (the Application log, fault offset
+  0xfd6e0, the same module as on 2026-11-14), and Windows started it again five seconds
+  later. Started again, it still says `written` and "a restart of Windows is still
+  needed", while its own reading of the key says the values are in effect: the run of
+  Windows is the wrong evidence, as the design says.
+- *A reload takes it away as well.* The owner removed the proof from the page and
+  restarted the adapter a second time (14:18:50). Read afterwards: the maximum of policy 2
+  is 175.0 W, the controller's target 175.0 W, the enforced limit 175.0 W, the key empty,
+  the state `none`, nothing applied. No restart of Windows was made from the first write
+  to the last read. The service ended inside `nvml.dll` again; Windows waited thirty
+  seconds this time before starting it (its second failure), and in between the command
+  line read the hardware directly.
+- *What the owner saw:* the screen was black for one to two seconds each time, nowhere
+  near the thirty the design allows as its longest wait. Windows did not ask for a
+  restart.
+
+So the design's premise holds on the development laptop: a restart of the adapter's device
+loads the values and unloads them. Not seen: a reload with a raised maximum in the key, a
+reload while a program is using the GPU heavily, a reload the service itself makes, and
+what the service's recovery settings do after a third failure.
 
 As built, where the text above does not say:
 
