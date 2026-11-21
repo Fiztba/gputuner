@@ -26,8 +26,9 @@ byte as it wrote them (written)
     romOverride00: total board power maximum: factory value 140.0 W, new value 139.0 W
       bytes 950625004af4a3080004f81e0200
 
-Nothing changes for the GPU until Windows is restarted: the driver reads these values only when \
-it loads.
+Nothing changes for the GPU until the driver loads again: it reads these values only when it \
+loads. It loads again with gputuner override reload, which reloads the graphics driver now (the \
+screen goes black for a moment), or the next restart of Windows.
 {TAKE_BACK}
 
 {RECOVERY}
@@ -42,12 +43,13 @@ fn an_answer_without_what_was_written_still_says_the_restart_and_how_to_take_it_
     state.own = None;
     let text = written("service", NVIDIA_LABEL, &state);
     assert!(text.contains("  the service's answer does not say what was written;"), "{text}");
-    assert!(text.contains("\nNothing changes for the GPU until Windows is restarted"), "{text}");
+    assert!(text.contains("\nNothing changes for the GPU until the driver loads again"), "{text}");
+    assert!(text.contains(crate::ceiling::text::BOTH_WAYS), "{text}");
     assert!(text.contains(TAKE_BACK) && text.ends_with(&format!("\n{RECOVERY}\n")), "{text}");
     let mut state = written_state();
     state.own.as_mut().unwrap().restart_needed = false;
     let text = written("service", NVIDIA_LABEL, &state);
-    assert!(text.contains("\nRestart of Windows: done: Windows has been restarted"), "{text}");
+    assert!(text.contains("\nLoad of the driver: done: the driver has loaded again"), "{text}");
 }
 
 #[test]

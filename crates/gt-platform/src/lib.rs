@@ -2,8 +2,14 @@
 //! app's two folders and their access control, pipe peer checks, process
 //! helpers, the event log and SHA-256 hashing.
 //!
-//! Towards hardware this crate only reads. In the registry it writes two
-//! things, and no test calls any function that does:
+//! Towards hardware this crate reads, with one exception: **it restarts a
+//! display adapter's device** through [`adapter_restart`], for the
+//! service's reload of the driver under the power-ceiling override. No test
+//! calls it with an id that could pass its check, and a test build cannot
+//! reach the class installer at all.
+//!
+//! In the registry it writes two things, and no test calls any function
+//! that does:
 //!
 //! - The power-ceiling override's values in a display adapter's driver key:
 //!   `romOverride00` to `romOverride09` created and deleted through
@@ -58,6 +64,7 @@ pub const SERVICE_LOG_NAME: &str = "service.log";
 pub const PIPE_NAME: &str = r"\\.\pipe\GPUTuner2.Service";
 
 pub mod adapter_registry;
+pub mod adapter_restart;
 pub mod adapter_watch;
 pub mod battery;
 pub mod class_key;

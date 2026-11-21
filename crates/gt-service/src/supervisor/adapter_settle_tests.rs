@@ -82,6 +82,8 @@ fn an_applied_value_that_went_with_the_driver_is_dropped_by_the_new_engine() {
         Rig::start_watched(quiet(), folder.watcher.clone(), move || Ok(tuning_engine(&dir, &gpu, &limit)))
     };
     wait_for("the engine", || rig.slot.get().is_some());
+    // The watch is started once the engine is in use.
+    wait_for("the watch", || folder.watcher.live() == 1);
     let first = rig.slot.get().unwrap();
     first.apply(&folder.id(), &limit_mc(80_000), ApplyLevel::Tune).unwrap();
     // The driver goes and comes back at its default.
@@ -108,6 +110,8 @@ fn a_raised_limit_that_went_with_the_driver_is_set_aside_and_its_profile_is_susp
         })
     };
     wait_for("the engine", || rig.slot.get().is_some());
+    // The watch is started once the engine is in use.
+    wait_for("the watch", || folder.watcher.live() == 1);
     let first = rig.slot.get().unwrap();
     let draft = ProfileDraft {
         id: None,
@@ -146,6 +150,8 @@ fn the_hold_of_the_new_engine_waits_until_the_moment_after_the_arrival() {
         })
     };
     wait_for("the engine", || rig.slot.get().is_some());
+    // The watch is started once the engine is in use.
+    wait_for("the watch", || folder.watcher.live() == 1);
     let first = rig.slot.get().unwrap();
     assert!(controls.power_limit().writes().is_empty(), "nothing to hold at the start");
     let writes = Arc::new(Mutex::new(Vec::new()));

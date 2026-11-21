@@ -264,12 +264,16 @@ fn the_status_refuses_a_second_override_a_pending_removal_and_an_unknown_journal
     assert_eq!(error.to_string(), "an override of GPUTuner is already written to this GPU's driver key; remove it first");
     // Removed in a later run of Windows: pending until the next one.
     rig.run_of_windows(TUESDAY);
+    // The driver loaded the values in that run (brief P18-S: the driver's
+    // report, not the run of Windows, says whether it holds them).
+    rig.ceiling.set_power(Some(super::tests_override_after::driver_with_max(174_000)));
     rig.engine.remove_override(&id(), WHO).unwrap();
     assert_eq!(rig.state().status, OverrideStatus::RemovalPending);
     let error = rig.proof().unwrap_err();
     assert_eq!(error, OverrideError::RestartNeeded);
     assert!(error.to_string().ends_with("a restart of Windows is needed first"), "{error}");
     rig.run_of_windows(WEDNESDAY);
+    rig.ceiling.set_power(Some(crate::testing::fake_policies()));
     assert_eq!(rig.state().status, OverrideStatus::None);
     assert_eq!(rig.proof().unwrap().status, OverrideStatus::Written);
     // A journal that cannot be read.

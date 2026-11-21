@@ -146,6 +146,7 @@ impl KeepRig {
             owed: None,
             deleted_after_load: None,
             kept: None,
+            reload: None,
         };
         journal::save(&self.dir, &test_trust(), &entry).unwrap();
         let key = ProofKey::of(gpu.pci.as_ref(), gpu.vbios_version.as_deref(), gpu.driver.branch.as_deref()).unwrap();

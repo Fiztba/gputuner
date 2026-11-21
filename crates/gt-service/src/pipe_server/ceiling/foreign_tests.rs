@@ -263,6 +263,7 @@ fn the_override_event_is_an_event_of_its_gpu_and_the_filter_holds_it_back() {
         own: None,
         check: None,
         proof: None,
+        reload_begun_at_unix_s: None,
     };
     let sent = override_event(state.clone(), None).expect("no filter");
     assert_eq!(sent.event, m::OVERRIDE_EVENT);

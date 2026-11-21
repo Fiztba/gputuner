@@ -120,8 +120,8 @@ fn each_usage_error_is_refused_with_exit_code_2() {
         "too many arguments for 'override apply'"
     );
     assert_eq!(usage_error(&["override", "apply", "--proof", "--yes=1"]), "--yes takes no value");
-    let yes_only = "--yes applies only to 'override apply', 'override remove --offline' and \
-                    'override remove-foreign'";
+    let yes_only = "--yes applies only to 'override apply', 'override reload', 'override remove \
+                    --now', 'override remove --offline' and 'override remove-foreign'";
     for line in [
         &["override", "--yes"][..],
         &["override", "image", "a.rom", "--yes"],
@@ -161,11 +161,11 @@ fn each_usage_error_is_refused_with_exit_code_2() {
 #[test]
 fn the_usage_text_lists_both_commands_within_100_columns() {
     for part in [
-        "\n  override apply --proof [--yes]\n",
+        "\n  override apply --proof [--now] [--yes]\n",
         "\n  override apply [--power <watts>] [--core-amps <amperes>] [--input-amps <amperes>]\n",
-        "\n                 [--acknowledge <warning>]... [--yes]\n",
+        "\n                 [--acknowledge <warning>]... [--now] [--yes]\n",
         "Without --yes it writes nothing",
-        "nothing changes for the GPU until\n                     Windows is restarted",
+        "nothing changes for the GPU until the\n                     driver loads again",
         "It has no --direct form",
         "\n  override remove    delete this app's override values from the GPU's driver key",
     ] {

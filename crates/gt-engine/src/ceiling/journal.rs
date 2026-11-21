@@ -36,6 +36,10 @@ use serde::{Deserialize, Serialize};
 use crate::trusted;
 use crate::tuning::store::{self as tuning_store, TuningStoreError, Versioned, TUNING_FILE_VERSION};
 
+mod reload;
+
+pub use reload::{process_token, ReloadPurpose, ReloadRecord};
+
 /// What the name of every override journal starts with.
 pub const OVERRIDE_FILE_PREFIX: &str = "override-";
 
@@ -107,6 +111,10 @@ pub enum Closing {
     /// loaded, and the service deleted this app's values there without
     /// being asked ([`crate::ceiling::offline`]).
     RemovedInSafeMode,
+    /// This app restarted the display adapter, and no engine with the GPU
+    /// came back within the wait: the values were deleted through the
+    /// registry alone ([`crate::ceiling::offline`]).
+    ReloadFailed,
 }
 
 impl Closing {
@@ -121,6 +129,7 @@ impl Closing {
             Self::RemovedAtStart => Some(S::RemovedAtStart),
             Self::IdentityChanged => Some(S::IdentityChanged),
             Self::RemovedInSafeMode => Some(S::RemovedInSafeMode),
+            Self::ReloadFailed => Some(S::ReloadFailed),
         }
     }
 
@@ -135,6 +144,7 @@ impl Closing {
             Self::RemovedAtStart => "removed at start",
             Self::IdentityChanged => "identity changed",
             Self::RemovedInSafeMode => "removed in Safe Mode",
+            Self::ReloadFailed => "reload failed",
         }
     }
 }
@@ -250,6 +260,10 @@ pub struct OverrideJournal {
     /// ([`crate::Engine::keep_override`]). Never set for the proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<KeptBy>,
+    /// The reload of the graphics driver this app began for these values,
+    /// while it is open ([`ReloadRecord`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload: Option<ReloadRecord>,
 }
 
 /// When an override on trial was kept, and who said so.
@@ -284,6 +298,24 @@ impl OverrideJournal {
     /// and no check has been made yet.
     pub fn first_run_in_progress(&self) -> bool {
         self.is_written() && self.first_run.is_some() && self.check.is_none()
+    }
+
+    /// The reload this app began for these values, while it is under way
+    /// (begun, and the driver's load not yet looked at).
+    pub fn reload_under_way(&self) -> Option<&ReloadRecord> {
+        self.reload.as_ref().filter(|record| record.under_way())
+    }
+
+    /// The board power maximum this journal says was written, in
+    /// milliwatts; `None` when it wrote none.
+    pub fn board_max_written(&self) -> Option<u32> {
+        self.written
+            .iter()
+            .find(|value| {
+                value.touches.role == gt_core::PowerPolicyRole::TotalBoardPower
+                    && value.touches.field == gt_core::MapFieldKind::Maximum
+            })
+            .map(|value| value.value)
     }
 
     /// Whether `key` holds every value this journal says was written, byte

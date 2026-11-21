@@ -46,8 +46,10 @@ fn raised_gpu(
 /// gives the board power the factory maximum `factory_mw` (and holds no
 /// other policy), and an override journal of ceilings whose check has
 /// passed, saved to `dir`, raised it to `ceiling_mw`; the driver key, held
-/// in memory, holds what that journal names. The maximum the driver reports
-/// is whatever `controls` report. Nothing touches hardware or the registry.
+/// in memory, holds what that journal names, and the driver's power
+/// policies report the board power maximum at `ceiling_mw` (it loaded
+/// them). The power limit is whatever `controls` report. Nothing touches
+/// hardware or the registry.
 pub fn raised_engine(
     dir: &Path,
     id: &str,
@@ -92,6 +94,12 @@ pub fn raised_engine_sampled(
     let (role, unit) = (PowerPolicyRole::TotalBoardPower, PowerPolicyUnit::Milliwatt);
     let written = vec![fake_raised_value(0, role, unit, factory_mw, ceiling_mw)];
     ceiling.set_key_values(fake_key_of(&written));
+    // The driver loaded the raise: it reports the board power maximum at the
+    // ceiling, which is what the hold goes by.
+    let mut power = gt_engine::testing::fake_policies();
+    power.policies.retain(|policy| policy.role == PowerPolicyRole::TotalBoardPower);
+    power.policies[0].max_raw = Some(ceiling_mw);
+    ceiling.set_power(Some(power));
     let journal = fake_ceiling_on_trial(id, written);
     gt_engine::ceiling::journal::save(dir, &test_trust(), &journal).unwrap();
     let engine = engine_in(dir, vec![raised_gpu(id, controls, &ceiling, platform, limiter)]);

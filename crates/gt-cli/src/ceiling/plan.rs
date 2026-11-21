@@ -48,8 +48,17 @@ const PROOF: &str = "--proof";
 const YES: &str = "--yes";
 
 /// What is said when `--yes` was given to a command that does not take it.
-pub(crate) const YES_ONLY: &str = "--yes applies only to 'override apply', 'override remove \
-                                   --offline' and 'override remove-foreign'";
+pub(crate) const YES_ONLY: &str = "--yes applies only to 'override apply', 'override reload', \
+                                   'override remove --now', 'override remove --offline' and \
+                                   'override remove-foreign'";
+
+/// The option of `override apply` and `override remove` that reloads the
+/// graphics driver once the write or the removal has succeeded.
+pub(crate) const NOW: &str = "--now";
+
+/// What is said when `--now` was given to a command that does not take it.
+pub(crate) const NOW_ONLY: &str = "--now applies only to 'override apply' and 'override remove'; \
+                                   'override reload' reloads the graphics driver by itself";
 
 /// The option of `override remove` that deletes without the service.
 pub(crate) const OFFLINE: &str = "--offline";
@@ -82,6 +91,8 @@ pub struct PlanOptions<'a> {
     first: Option<&'static str>,
     /// `--yes` was given.
     yes: bool,
+    /// `--now` was given.
+    now: bool,
 }
 
 impl<'a> PlanOptions<'a> {
@@ -100,8 +111,13 @@ impl<'a> PlanOptions<'a> {
             Some((name, value)) => (name, Some(value)),
             None => (arg, None),
         };
-        for (flag, set) in [(YES, &mut self.yes), (OFFLINE, &mut self.offline), (ALL, &mut self.all)]
-        {
+        let flags = [
+            (YES, &mut self.yes),
+            (OFFLINE, &mut self.offline),
+            (ALL, &mut self.all),
+            (NOW, &mut self.now),
+        ];
+        for (flag, set) in flags {
             if name == flag {
                 if written.is_some() {
                     return Err(usage(format!("{flag} takes no value")));
@@ -160,6 +176,11 @@ impl<'a> PlanOptions<'a> {
         self.yes
     }
 
+    /// Whether `--now` was given.
+    pub fn now(&self) -> bool {
+        self.now
+    }
+
     /// Whether `--offline` was given.
     pub fn offline(&self) -> bool {
         self.offline
@@ -172,10 +193,11 @@ impl<'a> PlanOptions<'a> {
 
     /// What is wrong when these options were given to a command they do not
     /// belong to: the request's options belong to `override plan` and
-    /// `override apply`, `--yes` to `override apply`, `override
-    /// remove-foreign` and `override remove` (which takes it only with
-    /// `--offline`, as [`super::parse`] says),
-    /// and `--offline` and `--all` to `override remove`. `action` is the
+    /// `override apply`, `--yes` to `override apply`, `override reload`,
+    /// `override remove-foreign` and `override remove` (which takes it only
+    /// with `--now` or `--offline`, as [`super::parse`] says),
+    /// `--offline` and `--all` to `override remove`, and `--now` to
+    /// `override apply` and `override remove`. `action` is the
     /// word after `override`, and `None` for any other command or for
     /// `override` alone. `None` when nothing is out of place.
     pub fn misplaced(&self, action: Option<&str>) -> Option<String> {
@@ -190,8 +212,11 @@ impl<'a> PlanOptions<'a> {
         if self.all && !remove {
             return Some(format!("{ALL} applies only to 'override remove --offline'"));
         }
-        if self.yes && !matches!(action, Some("apply" | "remove" | "remove-foreign")) {
+        if self.yes && !matches!(action, Some("apply" | "remove" | "remove-foreign" | "reload")) {
             return Some(YES_ONLY.to_owned());
+        }
+        if self.now && !matches!(action, Some("apply" | "remove")) {
+            return Some(NOW_ONLY.to_owned());
         }
         None
     }

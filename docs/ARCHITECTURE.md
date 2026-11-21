@@ -1407,6 +1407,23 @@ that says "restart" describes what is built; this paragraph is what replaces it.
 - *What stays.* A restart of Windows does everything a reload does. The boot guard, the
   removal in Safe Mode and the offline removal are unchanged: they are what covers a
   machine that does not come back.
+- *How the sequence is carried out* (settled with the build of 2026-11-20, after the
+  first step showed what a restart of the adapter does to the service). The request does
+  steps 1 to 5 and is answered as soon as Windows has answered the restart, with
+  `restarting` or `windows_restart_needed`: a client is not kept waiting through the
+  reload, and could not be, because every client is disconnected when the engine is
+  replaced. Steps 6 to 9 are not a second mechanism. The adapter's arrival brings a new
+  engine as after any restart of the adapter, and that engine decides from the journal
+  and from what the driver reports, as "The service decides from what the driver reports"
+  says. The journal's record that this app began a reload changes two things: the check
+  is made at once, where a driver load this app did not make waits its two minutes as a
+  start of Windows does; and a check that fails has the values deleted and the adapter
+  restarted once more, where otherwise the values are deleted and the driver keeps what
+  it loaded until it next loads. While a reload is under way the override's state says
+  when it began (`reload_begun_at_unix_s`), and the clients wait on the state. The
+  thirty seconds of step 6 are counted by the supervisor from Windows' answer; when they
+  pass without the adapter's interface, the values are deleted through the registry
+  alone, as the offline removal does it, and the adapter is restarted once more.
 - *First, an experiment* on the development laptop, which raises nothing: with the proof's
   value in the key (the board power maximum lowered by 1 W), Windows' own
   `pnputil /restart-device` on the adapter, from an administrator terminal. To be read
@@ -2276,6 +2293,60 @@ the designed path, in UTC:
 
 So from the stop's announcement to a working engine the service was without its hardware
 for seven seconds, three of them the wait after the arrival.
+
+**The second step of part (d) is built (2026-11-20): the reload itself.** Tested against
+fakes (1857 Rust tests, 527 C# tests). **The service has not restarted a real adapter
+yet,** and no agent ever ran the code that does.
+
+- *The restart* (`gt-platform`, `adapter_restart`) is Windows' device installation call
+  with a property change for one device instance in the current hardware profile. Before
+  it asks Windows anything it refuses an id that is not a present device of the display
+  class. The calls that change something are left out of test builds altogether.
+- *The request* `reload_driver` does the sequence's steps 1 to 5 and answers `restarting`
+  or `windows_restart_needed`. Its refusals: `not_available` when the override is neither
+  `written` nor `removal_pending`, when not exactly one NVIDIA GPU answers, when the
+  adapter is not found, when the put-back or the journal fails, and in Safe Mode;
+  `unavailable` when a reload is under way, a backend did not close in time, the engine
+  is closed or the service is stopping; `gpu_mismatch` when the GPU is not the journal's;
+  `internal` when the restart failed before anything was restarted. A restart call that
+  reports failure after Windows may already have carried it out is answered `restarting`,
+  and the arrival or the thirty seconds decide.
+- *The journal* holds the reload's record: when it began, the boot session, the attempt,
+  whether it loads or unloads, the client's account, and the service's process. A record
+  left by another process means the reload did not end in an orderly way.
+- *The decisions* are the table of brief P18-S, as "The service decides from what the
+  driver reports" has them. After a reload of this app's every report of the driver goes
+  through the check at once, so that the proof's outcome is always recorded: the planned
+  change is `on_trial`; nothing moved is `ineffective` with no second restart; anything
+  else, a change in part included, is deleted and the adapter restarted once more.
+  Without a reload record a driver that loaded the planned values is the first run under
+  the override, with its check after two minutes, as at a start of Windows.
+- *The thirty seconds* run from Windows' answer until an engine is in use that has the
+  journal's GPU and is well: not on the generic backend, not degraded, its firmware
+  version and power policies readable. If they pass, the values are deleted through the
+  registry alone, the override is closed as `reload_failed`, and the adapter is restarted
+  once more; after thirty more seconds nothing further is done. A request causes two
+  restarts at most.
+- *The hold* is written wherever the driver reports exactly the board power maximum the
+  journal wrote and the state is `written`, `on_trial`, `kept` or `removal_pending`, and
+  it is written before the decisions as well as after them.
+- *Whether the driver still holds deleted values* is read from the driver, also at a
+  removal: it decides between `removal_pending` and closed. Where it cannot be read, the
+  run of Windows decides as before.
+- *Command line:* `override reload [--yes]`; `--now` on `override apply` and `override
+  remove`; `override apply --proof --now --yes` runs write, reload, check, remove, reload,
+  check, and stops with the state and the way back where a step does not end as it
+  should. After a reload the command connects again and reads the state once a second
+  until the reload is over, for ninety seconds at most. Where the state said "restart of
+  Windows" it says that the driver has to load again and gives both ways. A reload that
+  does not end where it was meant to is exit code 1.
+
+Left open by this step: after an override is closed as `unexpected` following a driver
+load this app did not make, the driver holds what it loaded until it next loads, and
+`reload_driver` is refused in that state, so only a restart of Windows clears it; a proof
+on a machine where Windows asks for a restart does not say in its record that it went the
+long way; the thirty seconds' removal sends no `override` event; a reload record left by
+another process keeps the built wait of a minute.
 
 Left open: a shutdown of Windows in the middle of an adapter's restart leaves a raised
 limit's journal entry, which the next start takes for a crash and sets aside; a machine

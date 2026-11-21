@@ -123,11 +123,15 @@ pub enum Method {
     /// Save and delete the override values in one GPU's driver key that
     /// this app did not write.
     RemoveForeignOverride,
+    /// Restart one GPU's display adapter, so that the graphics driver loads
+    /// again and reads its key: what puts a written override in force, and
+    /// takes a removed one away, without a restart of Windows.
+    ReloadDriver,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 28] = [
+    pub const ALL: [Method; 29] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -156,6 +160,7 @@ impl Method {
         Method::KeepOverride,
         Method::SetAllowUnvalidatedOverrides,
         Method::RemoveForeignOverride,
+        Method::ReloadDriver,
     ];
 
     /// The name used in the request's `method` field.
@@ -189,6 +194,7 @@ impl Method {
             Method::KeepOverride => KeepOverride::NAME,
             Method::SetAllowUnvalidatedOverrides => SetAllowUnvalidatedOverrides::NAME,
             Method::RemoveForeignOverride => RemoveForeignOverride::NAME,
+            Method::ReloadDriver => ReloadDriver::NAME,
         }
     }
 
@@ -223,7 +229,8 @@ impl Method {
             | Method::RemoveOverride
             | Method::KeepOverride
             | Method::SetAllowUnvalidatedOverrides
-            | Method::RemoveForeignOverride => Access::Override,
+            | Method::RemoveForeignOverride
+            | Method::ReloadDriver => Access::Override,
         }
     }
 
@@ -281,6 +288,7 @@ pub use ceiling::{
     ApplyOverride, ApplyOverrideParams, ApplyOverrideResult, GetOverride, GetOverrideParams,
     GetOverrideResult, KeepOverride, KeepOverrideParams, KeepOverrideResult, OverrideEvent,
     RemoveForeignOverride, RemoveForeignOverrideParams, RemoveForeignOverrideResult,
+    ReloadDriver, ReloadDriverParams, ReloadDriverResult,
     OVERRIDE_EVENT,
     SetAllowUnvalidatedOverrides, SetAllowUnvalidatedOverridesParams,
     SetAllowUnvalidatedOverridesResult, PlanOverride, PlanOverrideParams, PlanOverrideResult, PutFirmwareImage,

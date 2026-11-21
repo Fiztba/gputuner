@@ -19,7 +19,6 @@ use super::override_write::values_text;
 use super::{unix_now, Engine, EngineGpu};
 use crate::tuning::{describe, AboveMax};
 use crate::ceiling::journal::{self, Closing, JournalStatus, OverrideJournal};
-use crate::ceiling::state::same_session;
 use crate::ceiling::OverrideError;
 
 /// The values `journal` names that are in `key` under their name with
@@ -217,6 +216,7 @@ impl Engine {
             | OverrideStatus::Unexpected
             | OverrideStatus::RemovedAtStart
             | OverrideStatus::IdentityChanged
+            | OverrideStatus::ReloadFailed
             | OverrideStatus::RemovedInSafeMode => return Ok((view.state, Vec::new())),
             OverrideStatus::Unknown => {
                 return Err(OverrideError::StateUnknown(view.unknown.unwrap_or_default()))
@@ -273,12 +273,15 @@ impl Engine {
         let left = self.explained(&view, &after);
         let session = (self.boot_session)();
         let deleted_text = if ours.is_empty() { "nothing".to_owned() } else { ours.join(", ") };
-        entry.status = if same_session(entry.boot_session, session) {
+        // The driver keeps what it loaded until it next loads: from what it
+        // reports, or else from the run of Windows and what is known of a
+        // reload.
+        entry.status = if !self.driver_may_hold(Some(found), &entry, session) {
             JournalStatus::Closed {
                 closed_at_unix_s: unix_now(),
                 how: Closing::Removed,
                 detail: format!(
-                    "{who} removed the override in the run of Windows it was written in: deleted \
+                    "{who} removed the override before the driver loaded it: deleted \
                      {deleted_text}"
                 ),
             }

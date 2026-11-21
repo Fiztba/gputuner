@@ -28,6 +28,7 @@ fn state_with(map: Option<PowerMap>) -> OverrideState {
         own: None,
         check: None,
         proof: None,
+        reload_begun_at_unix_s: None,
     }
 }
 

@@ -113,7 +113,9 @@ fn three_failures_in_a_row_remove_the_override_and_a_success_resets_the_count() 
     assert!(machine.ceiling.key_now().is_empty());
     assert_eq!(machine.closed_how(), Some(Closing::Unexpected));
     assert_eq!(machine.state().status, OverrideStatus::RemovalPending);
-    assert!(machine.hold().is_empty(), "nothing is held any more");
+    // The driver still holds the raise until it next loads, so the hold
+    // goes on (brief P18-S, part D, which replaces "nothing is held").
+    assert!(has(&machine.hold(), "reads back so"), "the hold goes on");
     machine.boot(FRIDAY, 175_000);
     assert_eq!(machine.state().status, OverrideStatus::Unexpected);
 }

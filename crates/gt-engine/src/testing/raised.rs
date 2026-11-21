@@ -80,5 +80,6 @@ pub fn fake_ceiling_on_trial(gpu: &str, written: Vec<PlannedValue>) -> OverrideJ
         owed: None,
         deleted_after_load: None,
         kept: None,
+        reload: None,
     }
 }

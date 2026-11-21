@@ -79,18 +79,22 @@ Commands:
                      written, every warning, what stands in the way and whether it could be
                      applied now. It only reads and writes nothing (with several GPUs,
                      --gpu <id>)
-  override apply --proof [--yes]
+  override apply --proof [--now] [--yes]
   override apply [--power <watts>] [--core-amps <amperes>] [--input-amps <amperes>]
-                 [--acknowledge <warning>]... [--yes]
+                 [--acknowledge <warning>]... [--now] [--yes]
                      write the override that 'override plan' with the same options plans
                      (needs the service and an elevated administrator terminal; with several
                      GPUs, --gpu <id>). Without --yes it writes nothing: it shows the plan and
                      what to do if the machine does not come back. With --yes it writes the
-                     values to the GPU's driver key; nothing changes for the GPU until
-                     Windows is restarted. It has no --direct form
+                     values to the GPU's driver key; nothing changes for the GPU until the
+                     driver loads again: 'override reload', or the next restart of Windows.
+                     With --now the driver is reloaded at once after the write, and the
+                     command waits for what came of it; --proof --now runs the whole proof:
+                     write, reload, check, remove, reload, check. It has no --direct form
   override remove    delete this app's override values from the GPU's driver key; a value
                      somebody else has changed is left alone (needs the service and an
-                     elevated administrator terminal; with several GPUs, --gpu <id>)
+                     elevated administrator terminal; with several GPUs, --gpu <id>). The
+                     driver holds the values until it loads again
   override remove --offline [--all] [--yes]
                      the same without the service or the NVIDIA driver, for a machine on
                      which the service does not run: the one command that changes something
@@ -100,6 +104,19 @@ Commands:
                      --yes it deletes the values GPUTuner wrote. With --all it deletes every
                      romOverride value of every NVIDIA adapter, another tool's included,
                      after saving them all to a file in the data folder
+  override remove --now [--yes]
+                     'override remove', then the graphics driver is reloaded at once and the
+                     command waits until it reports the factory values. Without --yes it
+                     changes nothing: it shows the state and what the reload does
+  override reload [--yes]
+                     reload the graphics driver, so that it loads the override written to its
+                     key, or lets go of one that was removed, without a restart of Windows:
+                     the service restarts the GPU's display adapter, the screen goes black for
+                     a moment, and a program that is using the GPU may lose its picture or
+                     end (needs the service and an elevated administrator terminal; with
+                     several GPUs, --gpu <id>; no --direct form). Without --yes it changes
+                     nothing: it shows the state, what a reload does and how busy the GPU is.
+                     With --yes it reloads and waits up to 90 s for what came of it
   override remove-foreign [--yes]
                      delete the romOverride values in the GPU's driver key that GPUTuner did
                      not write, another tool's, which stand in the way of every override
@@ -139,4 +156,5 @@ Options:
              'gputuner tune' shows the ids
   --help     show this text
 
-Exit codes: 0 done, 1 failed, 2 wrong usage, 3 administrator rights needed";
+Exit codes: 0 done, 1 failed (a reload that did not end where it was meant to included),
+            2 wrong usage, 3 administrator rights needed";

@@ -1,0 +1,7 @@
+{
+  "id": 48,
+  "method": "reload_driver",
+  "params": {
+    "gpu": "pci-10de-2860-0100"
+  }
+}

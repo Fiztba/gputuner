@@ -7,7 +7,9 @@
 //! change the stored profiles or to apply or keep one, `override image`
 //! hands it a firmware image file to keep, `override apply --yes` and
 //! `override remove` ask it to write or delete this app's power-ceiling
-//! override values in a GPU's driver key, `override remove-foreign --yes`
+//! override values in a GPU's driver key, `override reload --yes` (and
+//! `--now --yes` on `override apply` and `override remove`) asks it to
+//! reload the graphics driver, `override remove-foreign --yes`
 //! asks it to save and delete the values in that key that another tool
 //! wrote, `override keep` asks it to keep
 //! the override on trial, and `override allow-unvalidated` asks it to
@@ -301,6 +303,16 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     }
     if let (true, Command::Override(chosen)) = (direct, &command) {
         if let Some(name) = chosen.service_only() {
+            if chosen.reloads() {
+                let typed = match chosen.action {
+                    ceiling::Action::Reload { .. } => name.to_owned(),
+                    _ => format!("{name} --now"),
+                };
+                return Err(usage(format!(
+                    "--direct does not apply to '{typed}': it needs the installed service, which \
+                     alone reloads the graphics driver; --direct has no service and reloads nothing"
+                )));
+            }
             let only = match chosen.action {
                 ceiling::Action::Keep => "keeps a power-ceiling override",
                 ceiling::Action::AllowUnvalidated(_) => "stores the machine settings",
@@ -469,6 +481,12 @@ fn main() -> ExitCode {
                 // A GPU that was not named, or is not there, is wrong usage
                 // too, but its message lists the ids and needs nothing more.
                 CliError::Usage(message) => eprintln!("gputuner: {message}\n\n{USAGE}"),
+                // A reload that did not end where it was meant to: its
+                // report, the state included, goes where every report goes.
+                CliError::ReloadUnfinished { report, why } => {
+                    print!("{report}");
+                    eprintln!("gputuner: {why}");
+                }
                 other => eprintln!("gputuner: {other}"),
             }
             ExitCode::from(failure_code(&error))

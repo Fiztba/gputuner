@@ -22,8 +22,10 @@ use crate::tune::when;
 pub(crate) const PROOF_DONE: &str = "the proof has done its work: the driver took the value and \
                                      reported exactly the planned change. The value stays in the \
                                      GPU's driver key until it is removed. To take it back, run \
-                                     'gputuner override remove' from an elevated administrator \
-                                     terminal, then restart Windows.";
+                                     'gputuner override remove --now --yes' from an elevated \
+                                     administrator terminal: it removes the value and reloads the \
+                                     graphics driver. Without --now the driver lets go of it at \
+                                     the next restart of Windows.";
 
 /// A value of the platform controller in watts; `not read` when there is
 /// none.
@@ -101,9 +103,11 @@ pub(crate) fn proof_lines(out: &mut String, proof: &ProofRecord) {
 }
 
 /// How to take an override in force back.
-pub(crate) const TAKE_BACK_IN_FORCE: &str = "To take it back, run 'gputuner override remove' from \
-                                             an elevated administrator terminal, then restart \
-                                             Windows.";
+pub(crate) const TAKE_BACK_IN_FORCE: &str = "To take it back, run 'gputuner override remove --now \
+                                             --yes' from an elevated administrator terminal: it \
+                                             removes the values and reloads the graphics driver. \
+                                             Without --now the driver lets go of them at the next \
+                                             restart of Windows.";
 
 /// How to keep a ceiling that is on trial.
 pub(crate) const HOW_TO_KEEP: &str = "To keep it, run 'gputuner override keep' from an elevated \

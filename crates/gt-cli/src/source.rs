@@ -47,6 +47,13 @@ pub trait Source {
     fn name(&self) -> &'static str;
     /// Calls one method and returns its `result` object.
     fn call(&mut self, method: Method, params: Value) -> Result<Value, CliError>;
+    /// Calls one method once, as [`Source::call`] does, but without waiting
+    /// while the service answers `starting`: that answer comes back as the
+    /// service's refusal with the code `starting`. For a caller that keeps
+    /// its own clock, such as the wait for a reload of the graphics driver.
+    fn call_once(&mut self, method: Method, params: Value) -> Result<Value, CliError> {
+        self.call(method, params)
+    }
     /// Feeds telemetry to `on_sample` for `duration`; returns the interval in ms.
     fn stream(&mut self, duration: Duration, on_sample: OnSample<'_>) -> Result<u64, CliError>;
     /// Hands the firmware image `image` over for the GPU `gpu` and returns

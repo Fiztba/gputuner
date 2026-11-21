@@ -1,7 +1,7 @@
 //! The hold's decision, from journals, states and maps made up in memory.
 //! Nothing is read or written.
 
-use gt_core::{GpuId, TuningState, TuningStatus, TuningValues};
+use gt_core::{GpuId, OverrideStatus, TuningState, TuningStatus, TuningValues};
 
 use super::*;
 use crate::ceiling::journal::tests::{ceiling_journal, proof_journal};
@@ -18,10 +18,12 @@ fn nothing_applied() -> TuningState {
     TuningState::none(GpuId::new("g0"))
 }
 
-/// A later run of Windows (8), the values in the key, nothing applied, and
-/// the power limit reading `reading_mw`.
+/// The override `written`, the driver reporting the board power maximum
+/// the journal wrote (it has loaded it), nothing applied, and the power
+/// limit reading `reading_mw`.
 fn inputs<'a>(journal: &'a OverrideJournal, applied: &'a TuningState, reading_mw: i64) -> HoldInputs<'a> {
-    HoldInputs { journal: Some(journal), values_in_key: true, now: Some(8), applied, reading_mw: Ok(reading_mw), target_mw: None }
+    let driver_max_mw = journal.board_max_written();
+    HoldInputs { journal: Some(journal), status: OverrideStatus::Written, driver_max_mw, applied, reading_mw: Ok(reading_mw), target_mw: None }
 }
 
 #[test]
@@ -46,7 +48,7 @@ fn a_target_above_the_factory_maximum_is_written_back_before_the_power_limit_is_
     limited.applied = Some(TuningValues { power_limit_mw: Some(180_000), ..TuningValues::default() });
     let applied_now = HoldInputs { target_mw: Some(180_000), ..inputs(&journal, &limited, 180_000) };
     assert_eq!(decide_hold(&applied_now, Ok(&map)), Hold::Waits("GPUTuner has a power limit applied".into()));
-    let gone = HoldInputs { values_in_key: false, target_mw: Some(180_000), ..inputs(&journal, &applied, 200_000) };
+    let gone = HoldInputs { status: OverrideStatus::RemovedExternally, target_mw: Some(180_000), ..inputs(&journal, &applied, 200_000) };
     assert!(matches!(decide_hold(&gone, Ok(&map)), Hold::NoCeiling(_)));
     let unmapped = HoldInputs { target_mw: Some(180_000), ..inputs(&journal, &applied, 200_000) };
     assert!(matches!(decide_hold(&unmapped, Err("x".into())), Hold::Cannot(_)));
@@ -60,9 +62,6 @@ fn a_reading_above_the_factory_maximum_is_written_at_the_factory_maximum() {
     // One milliwatt above is above.
     let hold = decide_hold(&inputs(&journal, &applied, 175_001), Ok(&map));
     assert_eq!(hold, Hold::Write { reading_mw: 175_001, factory_mw: 175_000 });
-    // A run that cannot be told is never taken for the run of the write.
-    let unknown_run = HoldInputs { now: None, ..inputs(&journal, &applied, 200_000) };
-    assert!(matches!(decide_hold(&unknown_run, Ok(&map)), Hold::Write { .. }));
 }
 
 #[test]
@@ -82,22 +81,42 @@ fn the_proof_is_never_held() {
 }
 
 #[test]
-fn the_run_of_windows_of_the_write_is_not_held() {
+fn a_driver_that_has_not_loaded_the_raise_is_not_held() {
+    // Replaces "the run of Windows of the write is not held": the hold is
+    // tied to what the driver reports (brief P18-S, part D).
     let (journal, applied, map) = (journal(), nothing_applied(), fake_map());
-    let same = HoldInputs { now: Some(7), ..inputs(&journal, &applied, 200_000) };
-    assert_eq!(decide_hold(&same, Ok(&map)), Hold::NoCeiling("Windows has not started since the ceiling was written"));
+    for driver_max_mw in [Some(175_000), Some(190_000), None] {
+        let unloaded = HoldInputs { driver_max_mw, ..inputs(&journal, &applied, 200_000) };
+        assert_eq!(decide_hold(&unloaded, Ok(&map)), Hold::NoCeiling("the driver does not report the board power maximum GPUTuner wrote"));
+    }
+    // A journal that raised no board power maximum holds nothing.
+    let mut rails = journal.clone();
+    rails.written[0].touches.role = gt_core::PowerPolicyRole::CoreRail;
+    assert_eq!(decide_hold(&inputs(&rails, &applied, 200_000), Ok(&map)), Hold::NoCeiling("the override raises no board power maximum"));
 }
 
 #[test]
 fn values_not_in_the_key_or_a_closed_journal_or_none_are_not_held() {
     let (journal, applied, map) = (journal(), nothing_applied(), fake_map());
-    let gone = HoldInputs { values_in_key: false, ..inputs(&journal, &applied, 200_000) };
-    assert_eq!(decide_hold(&gone, Ok(&map)), Hold::NoCeiling("no ceiling of GPUTuner's is in the key"));
-    let mut closed = journal.clone();
-    closed.status = JournalStatus::Closed { closed_at_unix_s: 1, how: Closing::Removed, detail: "d".into() };
-    assert_eq!(decide_hold(&inputs(&closed, &applied, 200_000), Ok(&map)), Hold::NoCeiling("no ceiling of GPUTuner's is in the key"));
+    let not_ours = "no ceiling of GPUTuner's is in the key or held by the driver";
+    for status in [OverrideStatus::RemovedExternally, OverrideStatus::None, OverrideStatus::Unexpected, OverrideStatus::ReloadFailed, OverrideStatus::Unknown] {
+        let other = HoldInputs { status, ..inputs(&journal, &applied, 200_000) };
+        assert_eq!(decide_hold(&other, Ok(&map)), Hold::NoCeiling(not_ours), "{status:?}");
+    }
     let none = HoldInputs { journal: None, ..inputs(&journal, &applied, 200_000) };
     assert_eq!(decide_hold(&none, Ok(&map)), Hold::NoCeiling("there is no override journal"));
+}
+
+#[test]
+fn a_removal_pending_with_the_driver_still_holding_the_raise_is_held() {
+    let (mut journal, applied, map) = (journal(), nothing_applied(), fake_map());
+    journal.status = JournalStatus::RemovalPending { removed_at_unix_s: 1, removed_in_session: Some(7), removed_by: "w".into() };
+    let pending = HoldInputs { status: OverrideStatus::RemovalPending, ..inputs(&journal, &applied, 200_000) };
+    assert_eq!(decide_hold(&pending, Ok(&map)), Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
+    // Once the driver has loaded again without the values, nothing.
+    let let_go = HoldInputs { driver_max_mw: Some(175_000), ..pending.clone() };
+    assert!(matches!(decide_hold(&let_go, Ok(&map)), Hold::NoCeiling(_)));
+    let _ = Closing::Removed;
 }
 
 #[test]
@@ -151,7 +170,9 @@ fn on_trial_and_kept_ceilings_are_held_like_written_ones() {
         platform_after: None,
         enforced_limit_mw: None,
     });
-    assert!(matches!(decide_hold(&inputs(&journal, &applied, 200_000), Ok(&map)), Hold::Write { .. }));
+    let on_trial = HoldInputs { status: OverrideStatus::OnTrial, ..inputs(&journal, &applied, 200_000) };
+    assert!(matches!(decide_hold(&on_trial, Ok(&map)), Hold::Write { .. }));
     journal.kept = Some(crate::ceiling::KeptBy { at_unix_s: 2, by: "MACHINE\\owner".into() });
-    assert!(matches!(decide_hold(&inputs(&journal, &applied, 200_000), Ok(&map)), Hold::Write { .. }));
+    let kept = HoldInputs { status: OverrideStatus::Kept, ..inputs(&journal, &applied, 200_000) };
+    assert!(matches!(decide_hold(&kept, Ok(&map)), Hold::Write { .. }));
 }

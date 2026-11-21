@@ -433,12 +433,14 @@ pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl Fn
         adapters,
     } = service;
     log_start();
+    let adapters = Adapters::new(adapters, timing.adapter_close);
     let ctx = Arc::new(Context {
         slot: Arc::new(EngineSlot::reloading(reload_settings).with_safe_mode(safe_mode.is_some())),
         stop,
         sessions: Arc::new(Sessions::new()),
         identify,
         limits,
+        adapters: Arc::clone(&adapters),
     });
     let claimed = pipe_server::claim(&pipe_name, &ctx);
     let on_ready = move || {
@@ -449,7 +451,6 @@ pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl Fn
             }
         }
     };
-    let adapters = Adapters::new(adapters, timing.adapter_close);
     serve_claimed(claimed, &pipe_name, &ctx, start_engine, adapters, timing, on_ready)
 }
 

@@ -73,6 +73,9 @@ pub use pipe::Pipe;
 #[cfg(test)]
 pub use security::{pipe_sddl, Descriptor};
 pub use session::{live_identify, Identify};
+/// The request `reload_driver` without a session, for the supervisor's tests.
+#[cfg(test)]
+pub(crate) use ceiling::reload::reload_driver;
 
 /// How often blocked waits wake up to look at the stop flag, in
 /// milliseconds. Also the pace of the accept loop's tick.
@@ -202,6 +205,9 @@ pub struct Context {
     pub identify: Arc<Identify>,
     /// The limits in force.
     pub limits: Limits,
+    /// The watch over the display adapters, through which `reload_driver`
+    /// restarts one.
+    pub adapters: Arc<crate::adapters::Adapters>,
 }
 
 /// Why the server could not start or keep accepting clients.

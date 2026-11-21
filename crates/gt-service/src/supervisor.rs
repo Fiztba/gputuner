@@ -55,6 +55,7 @@ mod at_start;
 mod discover;
 mod power;
 mod quality;
+mod reload;
 
 pub use at_start::recover_tuning;
 use at_start::{start_up_apply, Found, FoundEngine};
@@ -128,7 +129,19 @@ pub struct Timing {
     pub notice_wait: Duration,
     /// How often it looks then (see [`PRESENCE_EVERY`]).
     pub presence_every: Duration,
+    /// How long after Windows answered a restart of a display adapter that
+    /// this app asked for an engine with the GPU must have been taken into
+    /// use (see [`RELOAD_WAIT`]).
+    pub reload_wait: Duration,
 }
+
+/// How long after Windows answered a restart of a display adapter that this
+/// app asked for (the reload of the power-ceiling override) an engine with
+/// the GPU must have been taken into use: thirty seconds. Otherwise this
+/// app's values are deleted through the registry alone and the adapter is
+/// restarted once more; after a second restart, nothing more is done by
+/// itself.
+pub const RELOAD_WAIT: Duration = Duration::from_secs(30);
 
 /// How long the supervisor waits for the notice that an adapter it closed
 /// the engine for is back, before it looks by itself.
@@ -153,6 +166,7 @@ impl Default for Timing {
             settle_after_arrival: crate::adapters::SETTLE_AFTER_ARRIVAL,
             notice_wait: NOTICE_WAIT,
             presence_every: PRESENCE_EVERY,
+            reload_wait: RELOAD_WAIT,
         }
     }
 }
@@ -262,7 +276,11 @@ impl Supervisor {
             }
             match self.discover(self.current(&notes), arrived.take()) {
                 Ok(Some(found)) => match self.adopt(found, &mut notes) {
-                    Some(engine) => self.adapters.watch_engine(&self.slot, &engine, &mut watch),
+                    Some(engine) => {
+                        self.adapters.watch_engine(&self.slot, &engine, &mut watch);
+                        // The reloads it answers, and the restarts it wants.
+                        self.reloads_taken(&engine);
+                    }
                     // The watch in force stays: after an adapter came back,
                     // what it holds now.
                     None if woken => watch.iter().for_each(|watch| {
@@ -446,6 +464,11 @@ impl Supervisor {
                     return Idle::Woken(woken);
                 }
             }
+            // A restart of an adapter this app asked for, with no engine
+            // with the GPU back within the wait.
+            for due in self.adapters.reloads_due(self.timing.reload_wait) {
+                self.not_back(&due);
+            }
             if let Some(woken) = self.adapters.take_wake(self.timing.poll) {
                 return Idle::Woken(woken);
             }
@@ -480,6 +503,8 @@ mod adapter_return_tests;
 mod adapter_settle_tests;
 #[cfg(test)]
 pub(crate) mod adapter_tests;
+#[cfg(test)]
+mod reload_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]

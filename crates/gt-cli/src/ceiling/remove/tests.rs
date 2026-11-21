@@ -66,7 +66,8 @@ is 140.0 W (only for the firmware version whose bytes are 950625004a)
     assert!(text.contains("  what this app has done: removal pending: it has deleted its override"));
     // Not marked as GPUTuner's own in the key.
     assert!(text.contains("\n    romOverride00: sets the maximum"), "{text}");
-    assert!(PENDING.contains("the driver holds the values it loaded until Windows is restarted"));
+    assert!(PENDING.contains("the driver holds the values it loaded until it loads again"));
+    assert!(PENDING.contains("gputuner override reload") && PENDING.contains("restart of Windows"));
 }
 
 #[test]

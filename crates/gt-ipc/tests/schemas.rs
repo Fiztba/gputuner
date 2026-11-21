@@ -315,6 +315,14 @@ fn every_schema_file_round_trips_through_its_type() {
     assert_eq!(event.event, gt_ipc::methods::OVERRIDE_EVENT);
     let data: gt_ipc::methods::OverrideEvent = round_trip(name, &event.data);
     assert_eq!(data.state, kept_override);
+    // A reload is answered while it is under way: the values are written, a
+    // restart of Windows is no longer what they wait for, and the state
+    // says when the reload began.
+    let reload = check_method::<gt_ipc::methods::ReloadDriver>(&mut seen);
+    assert_eq!(reload.answer, gt_core::ceiling::ReloadAnswer::Restarting);
+    assert_eq!(reload.state.status, OverrideStatus::Written);
+    assert!(reload.state.reload_begun_at_unix_s.is_some());
+    assert!(kept_override.reload_begun_at_unix_s.is_none());
     let switched = check_method::<gt_ipc::methods::SetAllowUnvalidatedOverrides>(&mut seen);
     assert!(switched.settings.allow_unvalidated_overrides);
     let plan = check_method::<gt_ipc::methods::PlanOverride>(&mut seen).plan;
@@ -508,7 +516,8 @@ fn access_levels_follow_the_contract() {
             | Method::RemoveOverride
             | Method::KeepOverride
             | Method::SetAllowUnvalidatedOverrides
-            | Method::RemoveForeignOverride => Access::Override,
+            | Method::RemoveForeignOverride
+            | Method::ReloadDriver => Access::Override,
             _ => Access::Read,
         };
         assert_eq!(method.access(), expected, "{}", method.name());
@@ -531,6 +540,7 @@ fn access_levels_follow_the_contract() {
         Method::KeepOverride,
         Method::SetAllowUnvalidatedOverrides,
         Method::RemoveForeignOverride,
+        Method::ReloadDriver,
     ];
     assert_eq!(beyond, expected);
     assert_eq!(Method::PlanOverride.access(), Access::Read);

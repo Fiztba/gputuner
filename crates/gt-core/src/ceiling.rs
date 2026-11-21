@@ -250,6 +250,10 @@ pub enum OverrideStatus {
     /// The values this app wrote are gone from the key, or somebody else
     /// changed them. This app never writes them again by itself.
     RemovedExternally,
+    /// This app restarted the display adapter to load or to unload its
+    /// values, and the adapter did not come back as it should. This app
+    /// deleted its values.
+    ReloadFailed,
     /// The override journal cannot be read. Nothing is written until that
     /// is sorted out.
     Unknown,
@@ -322,6 +326,19 @@ impl KeyValue {
     }
 }
 
+/// What Windows answered when this app asked it to restart a display
+/// adapter, so that the graphics driver loads again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReloadAnswer {
+    /// The adapter is being restarted. What comes of it is in the
+    /// override's state once the driver has loaded.
+    Restarting,
+    /// Windows could not stop the adapter now and asks for a restart of
+    /// the computer. Nothing has changed for the GPU.
+    WindowsRestartNeeded,
+}
+
 /// The override's state on one GPU: what this app has done, the firmware
 /// image it holds, the map built from it now, and what is in the key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +370,11 @@ pub struct OverrideState {
     /// version and driver. `None` when none was made.
     #[serde(default)]
     pub proof: Option<crate::ceiling_plan::ProofRecord>,
+    /// When this app began a reload of the graphics driver that is still
+    /// under way, in seconds since 1970. `None` when none is, and then left
+    /// out of the wire form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload_begun_at_unix_s: Option<u64>,
 }
 
 #[cfg(test)]
@@ -483,6 +505,7 @@ mod tests {
             own: None,
             check: None,
             proof: None,
+            reload_begun_at_unix_s: None,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<OverrideState>(&text).unwrap(), state);

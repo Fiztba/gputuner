@@ -81,6 +81,7 @@ impl Raised {
             owed: None,
             deleted_after_load: None,
             kept: None,
+            reload: None,
         };
         journal::save(&raised.dir, &test_trust(), &entry).unwrap();
         raised
@@ -124,7 +125,7 @@ impl Raised {
 const HELD: &str = "the power limit read 200.0 W, above the factory maximum of 175.0 W, while a power ceiling of GPUTuner's is in force and no power limit is applied; it was written at 175.0 W and reads back so";
 
 #[test]
-fn the_start_holds_the_power_limit_after_the_decisions_and_before_the_check() {
+fn the_start_holds_the_power_limit_before_the_decisions_and_the_check() {
     let raised = Raised::new("svc-hold-start");
     let (slot, stop) = (EngineSlot::new(), Stop::new());
     let engine = raised.engine();
@@ -133,7 +134,9 @@ fn the_start_holds_the_power_limit_after_the_decisions_and_before_the_check() {
     let gpu = &raised.gpu;
     let first = lines.iter().position(|line| line.starts_with(&format!("override on GPU {gpu}: this is the first run of Windows under the values GPUTuner wrote")));
     let held = lines.iter().position(|line| line == &format!("override on GPU {gpu}: {HELD}"));
-    assert!(matches!((first, held), (Some(first), Some(held)) if first < held), "{lines:?}");
+    // The hold comes first ("The sequence", step 7, as brief P18-S has it),
+    // which replaces "after the decisions".
+    assert!(matches!((first, held), (Some(first), Some(held)) if held < first), "{lines:?}");
     assert_eq!(raised.limit.own_limit(), Some(175_000));
     assert_eq!(engine.override_state(&GpuId::new(gpu.as_str())).unwrap().status, OverrideStatus::Written, "the check is not due yet");
     assert!(engine.tuning_state(&GpuId::new(gpu.as_str())).status == gt_core::TuningStatus::None, "nothing is applied");
@@ -200,7 +203,7 @@ fn a_hold_that_fails_three_times_in_a_row_removes_the_override_and_says_so() {
     assert_eq!(raised.lines("could not be held there: the driver did not accept the write (the driver refused the limit) (failure 3 of 3 in a row)").len(), 1);
     let reason = "the power limit could not be held at the factory maximum 3 times in a row (the last time: the driver did not accept the write (the driver refused the limit)), and a ceiling GPUTuner cannot hold down is not left in force, so the values GPUTuner wrote (romOverride00) are deleted and the override journal is closed as unexpected";
     assert_eq!(raised.lines(reason).len(), 1);
-    let closed = format!("override on GPU {}: the override journal is closed as unexpected; the driver may still hold them until Windows starts again, so a restart of Windows is needed", raised.gpu);
+    let closed = format!("override on GPU {}: the override journal is closed as unexpected; the driver may still hold them until it next loads, so a restart of Windows or a reload of the driver is needed", raised.gpu);
     assert_eq!(raised.lines(&closed).len(), 1);
     let deleted = raised.lines(&format!("override on GPU {}: deleted romOverride00 = 01000000000a10000004400d0300", raised.gpu));
     assert_eq!(deleted.len(), 1, "{deleted:?}");

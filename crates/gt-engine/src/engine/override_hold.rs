@@ -17,6 +17,8 @@ use gt_platform::secure_dir::Trust;
 
 use super::override_after::on;
 use super::{Engine, EngineGpu};
+use crate::ceiling::state;
+use gt_core::{OverrideStatus, PowerPolicyRole};
 use crate::ceiling::hold::{before_map, ceiling_in_force, decide_hold, Hold, HoldInputs};
 use crate::ceiling::journal::{self, Closing};
 use crate::ceiling::{Held, HOLD_FAILURES, NO_IMAGE};
@@ -43,6 +45,14 @@ fn power_limit_now(found: &EngineGpu) -> Result<i64, String> {
             ))
         }
     }
+}
+
+/// The `total_board_power` maximum the driver of `found` reports now, in
+/// milliwatts; `None` when it cannot be read. Reads only.
+fn board_max_now(found: &EngineGpu) -> Option<u32> {
+    let power = found.backend.read_power(&found.identity.id);
+    let board = power.value.policies.iter().find(|p| p.role == PowerPolicyRole::TotalBoardPower);
+    board.and_then(|board| board.max_raw)
 }
 
 impl Engine {
@@ -119,20 +129,29 @@ impl Engine {
         // sorted out.
         let Ok(entry) = journal::load(dir, trust, gpu) else { return Vec::new() };
         let backend: &dyn GpuBackend = found.backend.as_ref();
-        let open = entry.as_ref().filter(|entry| entry.is_written() && !entry.proof);
-        let values_in_key = open.is_some_and(|entry| {
-            backend.read_override_values(gpu).is_ok_and(|key| entry.all_in(&key))
-        });
-        let now = (self.boot_session)();
-        if ceiling_in_force(entry.as_ref(), values_in_key, now).is_err() {
+        // Only a journal of ceilings that raised the board power maximum
+        // can be held; the rest is read only for it.
+        let raises = entry.as_ref().is_some_and(|e| !e.proof && e.board_max_written().is_some());
+        let (status, driver_max_mw) = match &entry {
+            Some(open) if raises => {
+                let key = match open.is_written() {
+                    true => backend.read_override_values(gpu).map_err(|error| error.to_string()),
+                    false => Ok(Vec::new()),
+                };
+                let judged = state::judge(&Ok(Some(open.clone())), &key, (self.boot_session)());
+                (judged.status, board_max_now(found))
+            }
+            _ => (OverrideStatus::None, None),
+        };
+        if ceiling_in_force(entry.as_ref(), status, driver_max_mw).is_err() {
             watched.hold_cleared(gpu);
             return Vec::new();
         }
         let applied = self.tuning.state(gpu);
         let mut inputs = HoldInputs {
             journal: entry.as_ref(),
-            values_in_key,
-            now,
+            status,
+            driver_max_mw,
             applied: &applied,
             reading_mw: power_limit_now(found),
             target_mw: None,
@@ -160,6 +179,17 @@ impl Engine {
         watched.hold_cleared(gpu);
         lines.push(format!("{failure} (failure {count} of {HOLD_FAILURES} in a row)"));
         let Some(entry) = entry else { return lines };
+        if !entry.is_written() {
+            // Removed already: the driver holds the raise until it next
+            // loads, and there is nothing left in the key to delete.
+            lines.push(format!(
+                "{}: GPUTuner's values are already deleted, and the driver still holds the raise \
+                 until it next loads; a restart of Windows or a reload of the driver takes it \
+                 away",
+                on(gpu)
+            ));
+            return lines;
+        }
         let reason = format!(
             "the power limit could not be held at the factory maximum {HOLD_FAILURES} times in a \
              row (the last time: {why}), and a ceiling GPUTuner cannot hold down is not left in \

@@ -50,6 +50,9 @@ fn a_removal_in_a_later_run_of_windows_is_pending_until_the_next() {
     let rig = Rig::new("remove-later-run");
     rig.proof().unwrap();
     rig.run_of_windows(TUESDAY);
+    // The driver loaded the values in that run (brief P18-S: the driver's
+    // report, not the run of Windows, says whether it holds them).
+    rig.ceiling.set_power(Some(super::tests_override_after::driver_with_max(174_000)));
     assert!(!rig.state().own.unwrap().restart_needed, "the driver may have loaded them");
     let (state, left) = rig.engine.remove_override(&id(), WHO).unwrap();
     assert_eq!(state.status, OverrideStatus::RemovalPending);
@@ -67,11 +70,21 @@ fn a_removal_in_a_later_run_of_windows_is_pending_until_the_next() {
     assert_eq!(rig.state().status, OverrideStatus::None);
     // A run of Windows that cannot be told is never taken for the one it
     // was written in.
+    // That rule decides only while the driver's report cannot be read: the
+    // report decides first (brief P18-S).
     let rig = Rig::new("remove-untold-run");
     rig.proof().unwrap();
     rig.run_of_windows(0);
+    rig.ceiling.fail_power(Some(GpuError::other("the driver did not answer")));
     let (state, _) = rig.engine.remove_override(&id(), WHO).unwrap();
     assert_eq!(state.status, OverrideStatus::RemovalPending);
+    // A driver that reports the factory values holds nothing of them,
+    // whatever the run of Windows.
+    let rig = Rig::new("remove-untold-run-factory");
+    rig.proof().unwrap();
+    rig.run_of_windows(0);
+    let (state, _) = rig.engine.remove_override(&id(), WHO).unwrap();
+    assert_eq!(state.status, OverrideStatus::None);
 }
 
 #[test]
@@ -148,6 +161,9 @@ fn a_new_engine_over_the_same_folder_finds_the_same_state() {
     assert_eq!(again.override_state(&id()).unwrap(), written);
     drop(again);
     rig.run_of_windows(TUESDAY);
+    // The driver loaded the values in that run (brief P18-S: the driver's
+    // report, not the run of Windows, says whether it holds them).
+    rig.ceiling.set_power(Some(super::tests_override_after::driver_with_max(174_000)));
     rig.engine.remove_override(&id(), WHO).unwrap();
     let again = Rig::service(&rig.dir, &rig.ceiling, &rig.session);
     assert_eq!(again.override_state(&id()).unwrap().status, OverrideStatus::RemovalPending);

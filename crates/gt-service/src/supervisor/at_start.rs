@@ -94,10 +94,12 @@ pub(super) const RECOVERY_LEFT_FOR_LATER: &str = "tuning recovery: the service i
 /// ([`crate::applied::override_tick`]). That may **delete values from the
 /// registry**; every decision, and every value deleted, is in the lines.
 ///
-/// Then, under the same gate, the hold ([`Engine::hold_ceilings`]): while a
-/// power ceiling of this app's is in force and nothing holds the power
-/// limit, it is written at the factory maximum, which **writes to
-/// hardware**, so that the start-up apply after it finds that value there.
+/// The hold ([`Engine::hold_ceilings`]) comes before the decisions and
+/// again after them, under the same gate: while the driver holds a raise of
+/// this app's and nothing holds the power limit, it is written at the
+/// factory maximum, which **writes to hardware**, before the check that a
+/// reload of this app's has made at once, and so that the start-up apply
+/// after it finds that value there.
 ///
 /// In Safe Mode none of the three is made (the gate refuses them): the
 /// lines say so. The override's values were deleted at the service's start
@@ -108,9 +110,13 @@ pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<St
     }
     let done = slot.change_hardware(|| {
         let mut lines = engine.recover_tuning_at_start();
+        // The hold first, as soon as the GPU answers: a raised maximum is
+        // in force as soon as the driver has loaded, and after a reload of
+        // this app's the check is made at once.
+        lines.extend(engine.hold_ceilings());
         lines.extend(engine.override_at_start(false));
-        // As soon as the GPU answers, before the check is due and before
-        // anything is applied at start.
+        // Again after the decisions, before anything is applied at start:
+        // a removal leaves the raise with the driver until it next loads.
         lines.extend(engine.hold_ceilings());
         lines
     });

@@ -53,6 +53,12 @@ pub const OVERRIDE_TEXT_CHARS: usize = 2_000;
 ///   off, and a proof that failed on this GPU (`proof_failed`, for which
 ///   the wire has no code of its own) are `not_available`.
 /// - A removal that is still pending is `restart_needed`.
+/// - A reload (`reload_driver`): a GPU that is not the journal's is
+///   `gpu_mismatch`; a reload under way, or a backend that did not close
+///   in time, `unavailable`; a restart Windows refused or could not make,
+///   `internal`; an override that is neither `written` nor
+///   `removal_pending`, not exactly one NVIDIA GPU, and an adapter that is
+///   not found, `not_available`.
 /// - A write or a deletion that failed or did not read back is
 ///   `readback_mismatch`.
 /// - An override that cannot be kept (it is not on trial, or it is the
@@ -79,6 +85,12 @@ pub fn override_failure(error: &OverrideError) -> Failure {
             | PlanBlockerId::ProofFailed => ErrorCode::NotAvailable,
         },
         OverrideError::RestartNeeded => ErrorCode::RestartNeeded,
+        // A reload: one under way, or a backend that did not close in time,
+        // is a "not now".
+        OverrideError::ReloadUnderWay(_) | OverrideError::NotClosed(_) => ErrorCode::Unavailable,
+        OverrideError::NotTheJournalsGpu(_) => ErrorCode::GpuMismatch,
+        // Windows could not restart the adapter, or refused before it did.
+        OverrideError::RestartFailed(_) => ErrorCode::Internal,
         // The engine closed its hardware while a display adapter restarts:
         // the "not now" of a stopping service.
         OverrideError::AdapterRestarting => ErrorCode::Unavailable,
@@ -91,7 +103,10 @@ pub fn override_failure(error: &OverrideError) -> Failure {
         | OverrideError::KeyUnreadable(_)
         | OverrideError::NotKept(_)
         | OverrideError::NotPutBack(_)
-        | OverrideError::NotRemoved(_) => ErrorCode::NotAvailable,
+        | OverrideError::NotRemoved(_)
+        | OverrideError::NothingToReload(_)
+        | OverrideError::NotOneNvidiaGpu(_)
+        | OverrideError::AdapterNotFound(_) => ErrorCode::NotAvailable,
     };
     (code, error.to_string())
 }

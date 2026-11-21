@@ -76,8 +76,8 @@ fn each_usage_error_is_refused_with_exit_code_2() {
     );
     assert_eq!(
         usage_error(&["override", "remove", "--yes"]),
-        "--yes goes with 'override remove' only together with --offline; the service's removal \
-         asks for no --yes"
+        "--yes goes with 'override remove' only together with --now or --offline; the service's \
+         removal alone asks for no --yes"
     );
     assert_eq!(usage_error(&["override", "remove", "--offline=1"]), "--offline takes no value");
     assert_eq!(usage_error(&["override", "remove", "--offline", "--all=yes"]), "--all takes no value");

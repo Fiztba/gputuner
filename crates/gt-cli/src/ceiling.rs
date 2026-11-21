@@ -17,6 +17,11 @@
 //!   (`apply_override`; see [`apply`]). Needs the `override` level.
 //! - `override remove [--gpu <id>]` asks the service to delete this app's
 //!   values (`remove_override`; see [`remove`]). Needs the `override` level.
+//! - `override reload [--yes] [--gpu <id>]` asks the service to reload the
+//!   graphics driver (`reload_driver`) and waits for what came of it; without
+//!   `--yes` it only shows the state and what a reload does. `--now` on
+//!   `override apply` and `override remove` does the same after the write or
+//!   the removal (see [`reload`]). Needs the `override` level.
 //! - `override remove --offline [--all] [--yes]` deletes them without the
 //!   service, from an elevated administrator terminal (see [`offline`]). It
 //!   never goes through a [`Source`]: `main` sends it to [`offline::run`]
@@ -44,13 +49,20 @@
 //! the plan; for `override remove-foreign` without `--yes`, `{"gpu": ...,
 //! "foreign": [ ... ]}`, the values it would remove; for `override apply
 //! --yes`, `override remove`, `override remove-foreign --yes`, `override
-//! keep` and `override allow-unvalidated`, the service's result as it came.
+//! keep` and `override allow-unvalidated`, the service's result as it came;
+//! for `override reload` and `override remove --now` without `--yes`,
+//! `{"state": ..., "utilisation": ..., "utilisation_error": ...}`; for
+//! `override reload --yes` and `--now --yes`, `{"steps": [ ... ],
+//! "outcome": ..., "state": ...}`: each step's result as it came, how the
+//! last one ended by name, and the state it ended at.
 //!
 //! This program writes nothing to hardware, the driver, the registry or the
 //! settings itself, but for `override remove --offline --yes`: otherwise
 //! only the service writes, when `override apply --yes`, `override remove`,
 //! `override remove-foreign --yes`, `override keep` or `override
-//! allow-unvalidated` asks it to. Nothing here
+//! allow-unvalidated` asks it to, and only the service restarts the display
+//! adapter, when `override reload --yes` or `--now --yes` asks it to.
+//! Nothing here
 //! knows a firmware format: what
 //! an image gives is the backend's answer, printed as it came.
 
@@ -72,6 +84,7 @@ pub(crate) mod image;
 pub(crate) mod keep;
 pub(crate) mod offline;
 pub(crate) mod plan;
+pub(crate) mod reload;
 pub(crate) mod remove;
 pub(crate) mod switch;
 pub(crate) mod text;
@@ -98,8 +111,33 @@ pub enum Action {
         /// `--yes` was given: the service is asked to write it.
         write: bool,
     },
+    /// `override apply --now`: write this request and then reload the
+    /// graphics driver at once and wait for what came of it, when `write`
+    /// (`--yes`) says so; otherwise only print its plan and what the reload
+    /// does. For the proof, the whole proof: write, reload, check, remove,
+    /// reload, check.
+    ApplyNow {
+        /// What to write.
+        request: OverrideRequest,
+        /// `--yes` was given.
+        write: bool,
+    },
     /// Delete this app's override values.
     Remove,
+    /// `override remove --now`: delete this app's values and then reload
+    /// the graphics driver at once and wait for what came of it, when `yes`
+    /// (`--yes`) says so; otherwise only show the state and what that does.
+    RemoveNow {
+        /// `--yes` was given.
+        yes: bool,
+    },
+    /// `override reload`: reload the graphics driver and wait for what came
+    /// of it, when `yes` (`--yes`) says so; otherwise only show the state and
+    /// what a reload does.
+    Reload {
+        /// `--yes` was given.
+        yes: bool,
+    },
     /// Delete override values without the service (`--offline`): this
     /// app's, or with `all` (`--all`) every one of every NVIDIA adapter;
     /// only with `delete` (`--yes`), and otherwise only look.
@@ -146,8 +184,9 @@ impl Override {
     pub fn override_command(&self) -> Option<&'static str> {
         match self.action {
             Action::Image(_) => Some(IMAGE_COMMAND),
-            Action::Apply { .. } => Some(apply::APPLY_COMMAND),
-            Action::Remove => Some(remove::REMOVE_COMMAND),
+            Action::Apply { .. } | Action::ApplyNow { .. } => Some(apply::APPLY_COMMAND),
+            Action::Remove | Action::RemoveNow { .. } => Some(remove::REMOVE_COMMAND),
+            Action::Reload { .. } => Some(reload::RELOAD_COMMAND),
             Action::RemoveForeign { .. } => Some(foreign::FOREIGN_COMMAND),
             Action::Keep => Some(keep::KEEP_COMMAND),
             Action::AllowUnvalidated(_) => Some(switch::SWITCH_COMMAND),
@@ -177,12 +216,26 @@ impl Override {
     pub fn service_only(&self) -> Option<&'static str> {
         match self.action {
             Action::Apply { .. }
+            | Action::ApplyNow { .. }
             | Action::Remove
+            | Action::RemoveNow { .. }
+            | Action::Reload { .. }
             | Action::RemoveForeign { .. }
             | Action::Keep
             | Action::AllowUnvalidated(_) => self.override_command(),
             _ => None,
         }
+    }
+
+    /// Whether the command reloads the graphics driver, or would with
+    /// `--yes`: `override reload`, and `--now` on `override apply` and
+    /// `override remove`. `gputuner --direct` has no service and reloads
+    /// nothing.
+    pub fn reloads(&self) -> bool {
+        matches!(
+            self.action,
+            Action::ApplyNow { .. } | Action::RemoveNow { .. } | Action::Reload { .. }
+        )
     }
 }
 
@@ -201,13 +254,19 @@ pub fn parse(
         [] => Action::Show,
         ["plan"] => Action::Plan(options.request(plan::PLAN_COMMAND)?),
         ["plan", ..] => return Err(usage("too many arguments for 'override plan'")),
-        ["apply"] => Action::Apply {
-            request: options.request(apply::APPLY_COMMAND)?,
-            write: options.yes(),
-        },
+        ["apply"] => {
+            let (request, write) = (options.request(apply::APPLY_COMMAND)?, options.yes());
+            if options.now() {
+                Action::ApplyNow { request, write }
+            } else {
+                Action::Apply { request, write }
+            }
+        }
         ["apply", ..] => return Err(usage("too many arguments for 'override apply'")),
         ["remove"] => remove_action(gpu, options)?,
         ["remove", ..] => return Err(usage("too many arguments for 'override remove'")),
+        ["reload"] => Action::Reload { yes: options.yes() },
+        ["reload", ..] => return Err(usage("too many arguments for 'override reload'")),
         ["remove-foreign"] => Action::RemoveForeign { delete: options.yes() },
         ["remove-foreign", ..] => {
             return Err(usage("too many arguments for 'override remove-foreign'"))
@@ -244,7 +303,7 @@ pub fn parse(
         [other, ..] => {
             return Err(usage(format!(
                 "unknown override action '{other}' (use: image <file>, plan, apply, remove, \
-                 remove-foreign, keep, allow-unvalidated <on|off>)"
+                 remove-foreign, keep, reload, allow-unvalidated <on|off>)"
             )))
         }
     };
@@ -267,13 +326,23 @@ fn remove_action(gpu: Option<&str>, options: &PlanOptions<'_>) -> Result<Action,
                 "--all goes only with --offline: gputuner override remove --offline --all",
             ));
         }
+        if options.now() {
+            return Ok(Action::RemoveNow { yes: options.yes() });
+        }
         if options.yes() {
             return Err(usage(
-                "--yes goes with 'override remove' only together with --offline; the service's \
-                 removal asks for no --yes",
+                "--yes goes with 'override remove' only together with --now or --offline; the \
+                 service's removal alone asks for no --yes",
             ));
         }
         return Ok(Action::Remove);
+    }
+    if options.now() {
+        return Err(usage(format!(
+            "--now does not go with --offline: '{}' works on the registry without the service, \
+             and only the service reloads the graphics driver. Restart Windows afterwards",
+            offline::OFFLINE_COMMAND
+        )));
     }
     if gpu.is_some() {
         return Err(usage(format!(
@@ -316,6 +385,17 @@ pub(crate) fn state_of(reply: &Value, gpu: &str) -> Result<OverrideState, CliErr
 /// missing is refused before anything else is asked or sent; the machine
 /// switch is about no GPU and asks nothing first.
 pub fn run(source: &mut dyn Source, command: &Override, json: bool) -> Result<String, CliError> {
+    run_in(source, command, json, &mut reload::wait::Service::new())
+}
+
+/// [`run`], with `world` for what a reload of the graphics driver waits
+/// on: connecting to the service again, and the clock.
+pub(crate) fn run_in(
+    source: &mut dyn Source,
+    command: &Override,
+    json: bool,
+    world: &mut dyn reload::wait::World,
+) -> Result<String, CliError> {
     if let Action::AllowUnvalidated(allow) = command.action {
         return switch::run(source, allow, json);
     }
@@ -336,9 +416,24 @@ pub fn run(source: &mut dyn Source, command: &Override, json: bool) -> Result<St
             let gpu = the_one(gpus, wanted, apply::APPLY_COMMAND)?;
             apply::run(source, &gpu, wanted.is_some(), request, *write, json)
         }
+        Action::ApplyNow { request, write } => {
+            let gpu = the_one(gpus, wanted, apply::APPLY_COMMAND)?;
+            let asked = reload::Asked { gpu: &gpu, named: wanted.is_some(), json };
+            reload::now::apply(source, world, &asked, request, *write)
+        }
         Action::Remove => {
             let gpu = the_one(gpus, wanted, remove::REMOVE_COMMAND)?;
             remove::run(source, &gpu, json)
+        }
+        Action::RemoveNow { yes } => {
+            let gpu = the_one(gpus, wanted, remove::REMOVE_COMMAND)?;
+            let asked = reload::Asked { gpu: &gpu, named: wanted.is_some(), json };
+            reload::now::remove(source, world, &asked, *yes)
+        }
+        Action::Reload { yes } => {
+            let gpu = the_one(gpus, wanted, reload::RELOAD_COMMAND)?;
+            let asked = reload::Asked { gpu: &gpu, named: wanted.is_some(), json };
+            reload::run(source, world, &asked, *yes)
         }
         Action::RemoveForeign { delete } => {
             let gpu = the_one(gpus, wanted, foreign::FOREIGN_COMMAND)?;

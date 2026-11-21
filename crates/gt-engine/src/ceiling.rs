@@ -58,8 +58,9 @@ pub use files::{
     MAX_IMAGE_RECORD_BYTES,
 };
 pub use journal::{
-    journal_file_name, Closing, DeletedAfterLoad, FirstRun, JournalIdentity, JournalStatus,
-    KeptBy, Owed, OverrideFile, OverrideJournal, OVERRIDE_FILE_PREFIX,
+    journal_file_name, process_token, Closing, DeletedAfterLoad, FirstRun, JournalIdentity,
+    JournalStatus, KeptBy, Owed, OverrideFile, OverrideJournal, ReloadPurpose, ReloadRecord,
+    OVERRIDE_FILE_PREFIX,
 };
 pub use hold::{decide_hold, Hold, HoldInputs, HOLD_FAILURES};
 pub use offline::{

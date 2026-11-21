@@ -8,6 +8,13 @@
 //! exactly those bytes, and only after the journal says that they are to
 //! go. The rules are in [`crate::ceiling::at_start`] and
 //! [`crate::ceiling::check`]; this module reads, carries out and logs.
+//!
+//! The decisions turn on what the driver reports, compared with the
+//! journal's snapshot and the planned values, not on the run of Windows
+//! (brief P18-S): they are made at every start of the service and on every
+//! engine that the return of a display adapter brings, and a reload this
+//! app began has its check made at once. A removal whose driver reports the
+//! factory values again is closed (`none`).
 
 use std::path::Path;
 use std::time::Duration;
@@ -17,7 +24,7 @@ use gt_platform::secure_dir::Trust;
 
 use super::override_write::values_text;
 use super::{unix_now, Engine, EngineGpu};
-use crate::ceiling::at_start::{decide, Decision, GpuNow};
+use crate::ceiling::at_start::{decide, decide_removed, Decision, DriverHolds, GpuNow, Removed};
 use crate::ceiling::journal::{
     self, Closing, DeletedAfterLoad, FirstRun, JournalStatus, Owed, OverrideJournal,
 };
@@ -109,7 +116,7 @@ impl Engine {
     }
 
     /// What is known of `found` now, for a decision.
-    fn gpu_now(&self, found: &EngineGpu) -> GpuNow {
+    pub(super) fn gpu_now(&self, found: &EngineGpu) -> GpuNow {
         let identity = self.identity(&found.identity.id).unwrap_or_else(|| found.identity.clone());
         let fallback = found.fallback_reason.as_ref().map(|reason| {
             format!(
@@ -159,11 +166,19 @@ impl Engine {
                 return false;
             }
             OverrideStatus::Written | OverrideStatus::OnTrial | OverrideStatus::Kept => {}
-            _ => return false,
+            _ => {
+                self.decide_removed_on(dir, trust, found, view, lines);
+                return false;
+            }
         }
         let Some(journal) = view.journal else { return false };
         let now = (self.boot_session)();
-        match decide(&journal, now, Some(&self.gpu_now(found)), had_a_minute) {
+        // An override on trial needs nothing of the driver to be decided.
+        let driver = match journal.on_trial() {
+            true => DriverHolds::Unread("not read: the override is on trial".to_owned()),
+            false => self.driver_report(found, &journal),
+        };
+        match decide(&journal, now, Some(&self.gpu_now(found)), had_a_minute, &driver) {
             Decision::Nothing(why) => lines.push(format!("{}: nothing is done: {why}", on(gpu))),
             Decision::Wait(why) => {
                 lines.push(format!("{}: {why}", on(gpu)));
@@ -204,8 +219,84 @@ impl Engine {
                 lines.extend(self.delete_and_close(dir, trust, Some(found), journal, how, &reason));
                 self.override_after(found, &before);
             }
+            Decision::CheckNow => {
+                lines.extend(self.check_after_reload(dir, trust, found, journal));
+                self.override_after(found, &before);
+            }
+            Decision::GuardGoesOn => {
+                self.tuning.overrides.guard(gpu);
+                lines.push(format!(
+                    "{}: the check after the reload of the graphics driver passed in this run of \
+                     the service, and its record stays in progress until it has lasted two \
+                     minutes with the GPU answering",
+                    on(gpu)
+                ));
+            }
         }
         false
+    }
+
+    /// Decides about the journal of `found` whose values this app deleted
+    /// while the driver may still hold them (`removal_pending`), or which
+    /// is closed and still has a reload record, from what the driver
+    /// reports ([`decide_removed`]), and carries it out. Writes the journal
+    /// and nothing else.
+    fn decide_removed_on(
+        &self,
+        dir: &Path,
+        trust: &Trust,
+        found: &EngineGpu,
+        view: super::ceiling::OverrideView,
+        lines: &mut Vec<String>,
+    ) {
+        let gpu = &found.identity.id;
+        let Some(mut entry) = view.journal else { return };
+        let pending = view.state.status == OverrideStatus::RemovalPending;
+        if entry.is_written() || (!pending && entry.reload.is_none()) {
+            return;
+        }
+        let before = view.state;
+        let driver = self.driver_report(found, &entry);
+        let line = match decide_removed(&entry, pending, &driver) {
+            Removed::Nothing(None) => return,
+            Removed::Nothing(Some(why)) => {
+                lines.push(format!("{}: nothing is done: {why}", on(gpu)));
+                return;
+            }
+            Removed::Settled => {
+                entry.reload = None;
+                if let JournalStatus::RemovalPending { removed_by, .. } = &entry.status {
+                    let detail = format!(
+                        "{removed_by} removed the override, and the driver reports every maximum \
+                         it touched at its factory value again"
+                    );
+                    let (closed_at_unix_s, how) = (unix_now(), Closing::Removed);
+                    entry.status = JournalStatus::Closed { closed_at_unix_s, how, detail };
+                }
+                entry.deleted_after_load = None;
+                "the driver reports every maximum the values touched at its factory value: it \
+                 holds nothing of GPUTuner's override any more, and the removal is complete"
+                    .to_owned()
+            }
+            Removed::StillHeld(why) => {
+                entry.reload = None;
+                format!(
+                    "{why}; the override stays removal pending, and a restart of Windows is \
+                     needed after all"
+                )
+            }
+        };
+        match journal::save(dir, trust, &entry) {
+            Ok(()) => {
+                let after = self.override_after(found, &before);
+                let status = super::override_reload::status_words(after.status);
+                lines.push(format!("{}: {line}; the override is {status}", on(gpu)));
+            }
+            Err(error) => lines.push(format!(
+                "{}: {line}, and the override journal could not record it: {error}",
+                on(gpu)
+            )),
+        }
     }
 
     /// Decides about the journal in the file `name` of a GPU that was not
@@ -232,7 +323,8 @@ impl Engine {
             Ok(_) => return false,
         };
         let gpu = journal.gpu.clone();
-        match decide(&journal, (self.boot_session)(), None, had_a_minute) {
+        let unread = DriverHolds::Unread("the GPU was not found".to_owned());
+        match decide(&journal, (self.boot_session)(), None, had_a_minute, &unread) {
             Decision::Nothing(why) => lines.push(format!("{}: nothing is done: {why}", on(&gpu))),
             Decision::Wait(why) => {
                 lines.push(format!("{}: {why}", on(&gpu)));
@@ -241,8 +333,12 @@ impl Engine {
             Decision::Delete { how, reason } => {
                 lines.extend(self.delete_and_close(dir, trust, None, journal, how, &reason));
             }
-            // Only a GPU that is there can begin or owe a first run.
-            Decision::BeginFirstRun(_) | Decision::CheckOwed => {}
+            // Only a GPU that is there can begin or owe a first run, or be
+            // checked.
+            Decision::BeginFirstRun(_)
+            | Decision::CheckOwed
+            | Decision::CheckNow
+            | Decision::GuardGoesOn => {}
         }
         false
     }
@@ -333,10 +429,12 @@ impl Engine {
             ));
         }
         let now = (self.boot_session)();
-        let after_load = !same_session(entry.boot_session, now);
+        let after_load = self.driver_may_hold(Some(found), &entry, now);
         let deleted_text =
             if ours_names.is_empty() { "nothing".to_owned() } else { ours_names.join(", ") };
         entry.owed = None;
+        // A reload under way ends with the deletion.
+        entry.reload = None;
         entry.deleted_after_load = after_load.then_some(DeletedAfterLoad { in_session: now });
         entry.status = JournalStatus::Closed {
             closed_at_unix_s: unix_now(),
@@ -345,8 +443,8 @@ impl Engine {
         };
         self.tuning.overrides.forget(&gpu);
         let restart = if after_load {
-            "; the driver may still hold them until Windows starts again, so a restart of \
-             Windows is needed"
+            "; the driver may still hold them until it next loads, so a restart of Windows or \
+             a reload of the driver is needed"
         } else {
             ""
         };
@@ -363,6 +461,31 @@ impl Engine {
             )),
         }
         lines
+    }
+}
+
+impl Engine {
+    /// Whether the driver of `found` may hold the values of `entry`, which
+    /// were just deleted from the key: from what it reports when it can be
+    /// read (every touched maximum at its factory value: it holds nothing),
+    /// otherwise from what is known of a load (the run of Windows, a reload
+    /// begun, a first run recorded, a check made). Read-only.
+    pub(super) fn driver_may_hold(
+        &self,
+        found: Option<&EngineGpu>,
+        entry: &OverrideJournal,
+        now: Option<u64>,
+    ) -> bool {
+        match found.map(|found| self.driver_report(found, entry)) {
+            Some(DriverHolds::Factory) => false,
+            Some(DriverHolds::Planned | DriverHolds::Other(_)) => true,
+            None | Some(DriverHolds::Unread(_)) => {
+                !same_session(entry.boot_session, now)
+                    || entry.reload.is_some()
+                    || entry.first_run.is_some()
+                    || entry.check.is_some()
+            }
+        }
     }
 }
 

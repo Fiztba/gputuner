@@ -33,6 +33,12 @@ struct Mem {
     decision_waits: bool,
     /// For each GPU whose hold has failed, how many times in a row.
     hold_failures: Vec<(GpuId, u32)>,
+    /// The records of reloads whose check passed, each in progress for its
+    /// two minutes.
+    guards: Vec<Waiting>,
+    /// The GPUs whose display adapter an engine decided to restart once
+    /// more, which the service has not been told about yet.
+    wanted: Vec<GpuId>,
 }
 
 /// The first runs waiting for their check, and whether a decision at start
@@ -112,6 +118,48 @@ impl Watched {
     /// Starts the count of failures of the hold on `gpu` again.
     pub(crate) fn hold_cleared(&self, gpu: &GpuId) {
         self.mem().hold_failures.retain(|(one, _)| one != gpu);
+    }
+
+    /// Starts counting the two minutes of the record of a reload on `gpu`
+    /// whose check passed, unless they are counted already.
+    pub(crate) fn guard(&self, gpu: &GpuId) {
+        let mut mem = self.mem();
+        if !mem.guards.iter().any(|one| &one.gpu == gpu) {
+            let waiting = Waiting { gpu: gpu.clone(), waited: Duration::ZERO, unread_told: false };
+            mem.guards.push(waiting);
+        }
+    }
+
+    /// How many such records are counted.
+    pub(crate) fn guards(&self) -> usize {
+        self.mem().guards.len()
+    }
+
+    /// Adds `waited` to every such record, and takes out and returns those
+    /// that have waited at least `after`.
+    pub(crate) fn advance_guards(&self, waited: Duration, after: Duration) -> Vec<GpuId> {
+        let mut mem = self.mem();
+        for one in &mut mem.guards {
+            one.waited = one.waited.saturating_add(waited);
+        }
+        let (due, left): (Vec<Waiting>, Vec<Waiting>) =
+            mem.guards.drain(..).partition(|one| one.waited >= after);
+        mem.guards = left;
+        due.into_iter().map(|one| one.gpu).collect()
+    }
+
+    /// Notes that the display adapter of `gpu` is to be restarted once
+    /// more, for the service to do.
+    pub(crate) fn want_reload(&self, gpu: &GpuId) {
+        let mut mem = self.mem();
+        if !mem.wanted.contains(gpu) {
+            mem.wanted.push(gpu.clone());
+        }
+    }
+
+    /// Takes the GPUs whose display adapter is to be restarted once more.
+    pub(crate) fn take_wanted(&self) -> Vec<GpuId> {
+        std::mem::take(&mut self.mem().wanted)
     }
 }
 

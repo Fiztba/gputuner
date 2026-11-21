@@ -74,6 +74,20 @@ impl Server {
         identify: Arc<Identify>,
         limits: Limits,
     ) -> Self {
+        let watcher = crate::testing::HandWatcher::new(Vec::new());
+        let adapters = crate::adapters::Adapters::new(watcher, crate::adapters::CLOSE_LIMIT);
+        Self::start_watched(tag, engine, identify, limits, adapters)
+    }
+
+    /// As [`Server::start_with`], with the watch over display adapters of
+    /// `adapters`, through which `reload_driver` restarts one.
+    pub(crate) fn start_watched(
+        tag: &str,
+        engine: Option<Engine>,
+        identify: Arc<Identify>,
+        limits: Limits,
+        adapters: Arc<crate::adapters::Adapters>,
+    ) -> Self {
         let name = test_pipe_name(tag);
         let ctx = Arc::new(Context {
             slot: Arc::new(crate::slot::EngineSlot::new()),
@@ -81,6 +95,7 @@ impl Server {
             sessions: Arc::new(Sessions::new()),
             identify,
             limits,
+            adapters,
         });
         if let Some(engine) = engine {
             ctx.slot.install(engine);

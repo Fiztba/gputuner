@@ -36,6 +36,7 @@ use super::tuning::{
 };
 use crate::log;
 
+pub(crate) mod reload;
 mod switch;
 mod write;
 

@@ -29,6 +29,7 @@ pub(crate) fn bare() -> OverrideState {
         own: None,
         check: None,
         proof: None,
+        reload_begun_at_unix_s: None,
     }
 }
 
@@ -211,8 +212,9 @@ byte as it wrote them (written)
   what was written: the proof, which raises nothing, at 2025-11-18 12:00:00 UTC
     romOverride00: total board power maximum: factory value 140.0 W, new value 139.0 W
       bytes 950625004af4a3080004f81e0200
-  restart of Windows: still needed: nothing has changed for the GPU yet, because the driver \
-reads these values only when it loads, at the next restart of Windows
+  load of the driver: still needed: nothing has changed for the GPU yet, because the driver \
+reads these values only when it loads; it loads again with gputuner override reload, which reloads \
+the graphics driver now (the screen goes black for a moment), or the next restart of Windows
   firmware image: 262148 bytes, SHA-256 \
 5f2c1d0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d, taken 2025-11-10 16:00:00 UTC, \
 kept in the data folder
@@ -230,12 +232,12 @@ them since they were written, or it passes them over
 "
     );
     assert_eq!(text, expected);
-    // Once Windows has been restarted, that is said instead.
+    // Once the driver has loaded again, that is said instead.
     let mut state = crate::ceiling::apply::tests::written_state();
     state.own.as_mut().unwrap().restart_needed = false;
     has(
         &shown(state),
-        "\n  restart of Windows: done: Windows has been restarted since the values were written\n",
+        "\n  load of the driver: done: the driver has loaded again since the values were written\n",
     );
 }
 
@@ -247,7 +249,9 @@ fn each_status_is_said_in_words_with_its_wire_name() {
         (
             OverrideStatus::RemovalPending,
             "removal pending: it has deleted its override values, but the driver holds the values \
-             it loaded until Windows is restarted (removal_pending)\n",
+             it loaded until it loads again: gputuner override reload, which reloads the graphics \
+             driver now (the screen goes black for a moment), or the next restart of Windows \
+             (removal_pending)\n",
         ),
         (
             OverrideStatus::RemovedExternally,
@@ -266,7 +270,7 @@ fn each_status_is_said_in_words_with_its_wire_name() {
         let text = shown(state);
         has(&text, &format!("\n  what this app has done: {said}"));
         // Without what was written, nothing is said of it.
-        assert!(!text.contains("what was written") && !text.contains("restart of Windows"), "{text}");
+        assert!(!text.contains("what was written") && !text.contains("load of the driver"), "{text}");
     }
 }
 

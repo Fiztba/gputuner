@@ -6,7 +6,9 @@
 //! form: only the service deletes. It prints the state afterwards, each
 //! value that was left alone because somebody else had changed it, and,
 //! when the removal is pending, that the driver holds the old values until
-//! Windows is restarted. This program itself deletes nothing.
+//! it loads again, with the two ways to that (`gputuner override reload`,
+//! or the next restart of Windows). This program itself deletes nothing.
+//! With `--now` (see [`super::reload`]) the driver is reloaded at once.
 
 use std::fmt::Write as _;
 
@@ -26,12 +28,27 @@ pub const REMOVE_COMMAND: &str = "override remove";
 
 /// What a pending removal means, said when the state is `removal_pending`.
 pub(crate) const PENDING: &str = "The removal is pending: the driver holds the values it loaded \
-                                  until Windows is restarted. Restart Windows to be back at the \
-                                  factory values.";
+                                  until it loads again. To be back at the factory values: \
+                                  gputuner override reload, which reloads the graphics driver now \
+                                  (the screen goes black for a moment), or the next restart of \
+                                  Windows.";
 
 /// `override remove` for `gpu`: asks the service to delete this app's
 /// values, and prints what became of them.
 pub(crate) fn run(source: &mut dyn Source, gpu: &Gpu, json: bool) -> Result<String, CliError> {
+    let (reply, state, left) = send(source, gpu)?;
+    if json {
+        return Ok(pretty(&reply));
+    }
+    Ok(removed(source.name(), &gpu.label(), &state, &left))
+}
+
+/// Asks the service to delete this app's values on `gpu`: the reply as it
+/// came, the state in it and the values it left alone.
+pub(crate) fn send(
+    source: &mut dyn Source,
+    gpu: &Gpu,
+) -> Result<(serde_json::Value, OverrideState, Vec<KeyValue>), CliError> {
     let reply = source
         .call(Method::RemoveOverride, json!({ "gpu": gpu.id }))
         .map_err(|error| explain_change(REMOVE_COMMAND, error))?;
@@ -39,14 +56,11 @@ pub(crate) fn run(source: &mut dyn Source, gpu: &Gpu, json: bool) -> Result<Stri
     let left: Vec<KeyValue> = serde_json::from_value(reply["left"].clone()).map_err(|e| {
         CliError::Data(format!("the values the removal left alone on {}: {e}", gpu.id))
     })?;
-    if json {
-        return Ok(pretty(&reply));
-    }
-    Ok(removed(source.name(), &gpu.label(), &state, &left))
+    Ok((reply, state, left))
 }
 
 /// The first line after the heading: what the removal came to.
-fn outcome(status: OverrideStatus) -> &'static str {
+pub(crate) fn outcome(status: OverrideStatus) -> &'static str {
     match status {
         OverrideStatus::None | OverrideStatus::RemovalPending | OverrideStatus::RemovedExternally => {
             "Done: every value that was still as GPUTuner wrote it was deleted from the GPU's \
@@ -62,7 +76,8 @@ fn outcome(status: OverrideStatus) -> &'static str {
         | OverrideStatus::Unexpected
         | OverrideStatus::RemovedAtStart
         | OverrideStatus::IdentityChanged
-        | OverrideStatus::RemovedInSafeMode => {
+        | OverrideStatus::RemovedInSafeMode
+        | OverrideStatus::ReloadFailed => {
             "Nothing was left to delete: the service had already deleted GPUTuner's values when it \
              closed the override, as said below."
         }

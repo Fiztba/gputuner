@@ -104,10 +104,15 @@ fn the_start_records_the_first_run_and_the_tick_checks_it_after_two_minutes() {
 #[test]
 fn the_watch_deletes_an_ineffective_override_and_logs_every_value_deleted() {
     let written = Written::new("svc-ovr-ineffective");
-    // The driver reports the factory maximum: the value did not take.
+    // The driver loaded the value at the start, and by the check it
+    // reports the factory maximum: the value did not take. (A driver that
+    // reports the factory maximum at the start has not loaded the values,
+    // and nothing is checked: brief P18-S.)
+    written.driver_reports(174_000);
     let (slot, stop) = (Arc::new(EngineSlot::new()), Stop::new());
     let engine = written.engine(TUESDAY, true);
     recover_tuning(&engine, &slot, &stop);
+    written.driver_reports(175_000);
     slot.install(engine);
     let watch = Watch {
         slot: Arc::clone(&slot),
@@ -127,9 +132,12 @@ fn the_watch_deletes_an_ineffective_override_and_logs_every_value_deleted() {
     assert_eq!(written.lines("the proof failed, and that is recorded").len(), 1);
     let closed = written.lines(&format!("override on GPU {gpu}: the override journal is closed as ineffective"));
     assert_eq!(closed.len(), 1, "{closed:?}");
-    assert!(closed[0].ends_with("so a restart of Windows is needed"), "{}", closed[0]);
+    // The driver reports the factory maximum: it holds nothing of the
+    // values, so no restart is needed (brief P18-S: from what the driver
+    // reports, which replaces "a restart of Windows is needed").
+    assert!(closed[0].ends_with("closed as ineffective"), "{}", closed[0]);
     let engine = slot.get().unwrap();
-    assert_eq!(engine.override_state(&written.id()).unwrap().status, OverrideStatus::RemovalPending);
+    assert_eq!(engine.override_state(&written.id()).unwrap().status, OverrideStatus::Ineffective);
     stop.request();
     wait_for("the watch to end", || thread.is_finished());
     thread.join().unwrap();

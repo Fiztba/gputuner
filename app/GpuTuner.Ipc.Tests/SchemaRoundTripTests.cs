@@ -78,6 +78,8 @@ public sealed class SchemaRoundTripTests
         ["override.event.json"] = typeof(EventMessage<OverrideEvent>),
         ["remove_foreign_override.request.json"] = typeof(Request<RemoveForeignOverrideParams>),
         ["remove_foreign_override.response.json"] = typeof(Response<RemoveForeignOverrideResult>),
+        ["reload_driver.request.json"] = typeof(Request<ReloadDriverParams>),
+        ["reload_driver.response.json"] = typeof(Response<ReloadDriverResult>),
         ["keep_override.request.json"] = typeof(Request<KeepOverrideParams>),
         ["keep_override.response.json"] = typeof(Response<KeepOverrideResult>),
         ["set_allow_unvalidated_overrides.request.json"] = typeof(Request<SetAllowUnvalidatedOverridesParams>),

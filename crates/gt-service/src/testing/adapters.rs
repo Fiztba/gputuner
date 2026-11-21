@@ -1,16 +1,20 @@
 //! A watch over display adapters that a test drives by hand
 //! ([`HandWatcher`]): it lists the adapters the test gives it, keeps the
 //! handler of every watch it starts, and calls the newest when the test
-//! fires an event. Nothing here asks Windows anything.
+//! fires an event. A restart of an adapter is recorded and answered as the
+//! test says; nothing is restarted. Nothing here asks Windows anything.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+
+use gt_platform::adapter_restart::RestartOutcome;
 
 use gt_core::{BusLocation, PciIds};
 use gt_platform::adapter_watch::{AdapterEvent, AdapterHandler, WatchReport};
 use gt_platform::devices::DisplayAdapter;
 
-use crate::adapters::{AdapterWatcher, RunningWatch};
+use crate::adapters::{AdapterWatcher, RestartFailure, RunningWatch};
 
 /// One running watch of a [`HandWatcher`]: dropping it ends it, and the
 /// name of the thread that dropped it is recorded.
@@ -52,6 +56,14 @@ pub struct HandWatcher {
     present_interfaces: Mutex<Vec<String>>,
     /// How many times the presence of an interface was asked about.
     asked: AtomicUsize,
+    /// Every restart asked for, by instance id, oldest first.
+    restarts: Mutex<Vec<String>>,
+    /// The answers to the next restarts, in order; once they are used up,
+    /// "restarted".
+    answers: Mutex<VecDeque<Result<RestartOutcome, RestartFailure>>>,
+    /// Set: a restart tells the newest watch's handler `Stopping` about
+    /// the adapter first, on the restarting thread, as Windows does.
+    stops_on_restart: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -129,6 +141,22 @@ impl HandWatcher {
     pub fn dropped_on(&self) -> Vec<String> {
         lock(&self.dropped_on).clone()
     }
+
+    /// Says what the next restart answers, after those said before.
+    pub fn answer_restart(&self, answer: Result<RestartOutcome, RestartFailure>) {
+        lock(&self.answers).push_back(answer);
+    }
+
+    /// Every restart asked for, by instance id, oldest first.
+    pub fn restarts(&self) -> Vec<String> {
+        lock(&self.restarts).clone()
+    }
+
+    /// Makes every later restart tell the newest watch's handler that the
+    /// adapter is about to stop, before it answers.
+    pub fn stop_on_restart(&self, stops: bool) {
+        self.stops_on_restart.store(stops, Ordering::SeqCst);
+    }
 }
 
 impl AdapterWatcher for HandWatcher {
@@ -166,5 +194,15 @@ impl AdapterWatcher for HandWatcher {
     fn interface_present(&self, instance_id: &str) -> bool {
         self.asked.fetch_add(1, Ordering::SeqCst);
         lock(&self.present_interfaces).iter().any(|id| id == instance_id)
+    }
+
+    fn restart(&self, instance_id: &str) -> Result<RestartOutcome, RestartFailure> {
+        lock(&self.restarts).push(instance_id.to_owned());
+        let answer = lock(&self.answers).pop_front().unwrap_or(Ok(RestartOutcome::Restarted));
+        let restarted = matches!(answer, Ok(RestartOutcome::Restarted));
+        if restarted && self.stops_on_restart.load(Ordering::SeqCst) {
+            self.fire(AdapterEvent::Stopping, Some(instance_id));
+        }
+        answer
     }
 }

@@ -278,6 +278,20 @@ pub enum CliError {
          remove --offline' shows what is in the keys now"
     )]
     OfflineIncomplete,
+    /// A reload of the graphics driver (`override reload --yes`, `--now`,
+    /// the proof's chain) that did not end where the command meant it to:
+    /// closed as `ineffective`, `unexpected` or `reload_failed`, still
+    /// waiting, a restart of Windows asked for, ninety seconds without an
+    /// end, or a step that stopped. `report` is what the command has to say,
+    /// the state included, printed on standard output before the message.
+    /// Exit code 1, as for every refusal of the service.
+    #[error("{why}")]
+    ReloadUnfinished {
+        /// The command's report, printed first.
+        report: String,
+        /// One sentence on where it stopped.
+        why: String,
+    },
 }
 
 impl CliError {
@@ -302,11 +316,15 @@ const FOREIGN: &str = "override remove-foreign";
 /// `gputuner`.
 const SWITCH: &str = "override allow-unvalidated";
 
+/// The command that reloads the graphics driver, as typed after `gputuner`.
+const RELOAD: &str = "override reload";
+
 /// What the service does for `command` only at the `override` level, in a
 /// sentence's words.
 fn override_work(command: &str) -> &'static str {
     match command {
         IMAGE => "takes a firmware image",
+        RELOAD => "reloads the graphics driver",
         "override apply" => "writes a power-ceiling override",
         "override remove" => "removes a power-ceiling override",
         FOREIGN => "shows and removes override values another tool wrote",
@@ -323,6 +341,7 @@ fn too_old_work(method: &str) -> &'static str {
         "keep_override" => "keep a power-ceiling override",
         "set_allow_unvalidated_overrides" => "switch \"allow unvalidated overrides\"",
         "remove_foreign_override" => "remove override values another tool wrote",
+        "reload_driver" => "reload the graphics driver",
         _ => "write or remove a power-ceiling override",
     }
 }
@@ -331,7 +350,7 @@ fn too_old_work(method: &str) -> &'static str {
 /// complete, in a sentence's words.
 fn shows_now(command: &str) -> &'static str {
     match command {
-        KEEP => "the override's state now",
+        KEEP | RELOAD => "the override's state now",
         SWITCH => "whether \"allow unvalidated overrides\" is on now",
         _ => "what is in the GPU's driver key now",
     }
@@ -370,6 +389,9 @@ fn needs_service(command: &str) -> String {
     let what = match command {
         IMAGE => "only the service keeps a firmware image",
         KEEP => "only the service keeps a power-ceiling override, and it has no --direct form",
+        RELOAD => {
+            "only the service reloads the graphics driver, and the command has no --direct form"
+        }
         FOREIGN => {
             "only the service saves and removes override values another tool wrote, and the \
              command has no --direct form"

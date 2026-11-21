@@ -34,7 +34,7 @@ pub use ceiling::{
 };
 pub use engine::{
     power_source_from, BootSessionSource, CloseReport, Engine, EngineCloser, ForeignRemoval,
-    OverrideTick, ADAPTER_RESTARTING,
+    NotBack, OverrideTick, ReloadBegun, ADAPTER_RESTARTING,
     SetAdapterRatingError, SystemHistory, NO_CLASS_KEY, OVERRIDE_CHECK_AFTER, PROOF_NOT_KEPT,
 };
 pub use events::EngineEvent;

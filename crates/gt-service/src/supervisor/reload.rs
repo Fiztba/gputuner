@@ -1,0 +1,159 @@
+//! The supervisor's part of the power-ceiling override's reload (brief
+//! P18-S, part C, and the one more restart of table B): it counts the wait
+//! from Windows' answer to a restart of a display adapter this app asked
+//! for, and when no well engine with the GPU (not degraded, its power
+//! policies readable) has been taken into use by then, whether none came,
+//! the GPU is missing from it or it is unwell, it
+//! has the engine delete this app's values through the registry alone,
+//! close the override as `reload_failed`, and restarts the adapter once
+//! more. After the second restart nothing more is done by itself. An
+//! engine that decided after a reload that the driver must let go of what
+//! it loaded has its adapter restarted once more here, once it is in use.
+//!
+//! **Restarts a display adapter** through the watch's seam
+//! ([`crate::adapters::AdapterWatcher::restart`]), after the engine in use
+//! was closed for it. A request never causes more than two restarts.
+
+use gt_core::GpuId;
+use gt_engine::Engine;
+use gt_platform::adapter_restart::RestartOutcome;
+
+use super::Supervisor;
+use crate::adapters::Reloading;
+use crate::log;
+
+/// The start of every log line about the override on `gpu`, as the engine
+/// writes it.
+fn on(gpu: &GpuId) -> String {
+    format!("override on GPU {gpu}")
+}
+
+impl Supervisor {
+    /// An engine was taken into use: the restarts of adapters it answers
+    /// wait no longer, and the restarts it wants are made.
+    pub(super) fn reloads_taken(&self, engine: &Engine) {
+        for back in self.adapters.engine_taken(engine) {
+            log::line(&format!(
+                "{}: a well engine with the GPU was taken into use {} ms after Windows answered \
+                 restart {} of the display adapter {}",
+                on(&back.gpu),
+                back.answered.elapsed().as_millis(),
+                back.attempt,
+                back.instance_id
+            ));
+        }
+        for gpu in engine.wanted_reloads() {
+            let Some(identity) = engine.system().gpu(&gpu).cloned() else { continue };
+            match self.adapters.adapter_of(&identity) {
+                Ok(instance_id) => self.restart_again(engine, &gpu, &instance_id),
+                Err(why) => {
+                    let why = format!(
+                        "the display adapter is not restarted once more, because it is not found \
+                         among the present ones ({why}); a restart of Windows takes the values \
+                         away"
+                    );
+                    log::line(&format!("{}: {why}", on(&gpu)));
+                    for line in engine.take_back_reload(&gpu, &why) {
+                        log::line(&line);
+                    }
+                }
+            }
+        }
+    }
+
+    /// No engine with the GPU of `due` was taken into use within the wait
+    /// after Windows answered its restart.
+    pub(super) fn not_back(&self, due: &Reloading) {
+        let gpu = &due.gpu;
+        let Some(engine) = self.slot.get() else { return };
+        if due.attempt >= 2 {
+            let why = format!(
+                "the display adapter {} did not come back within {} s after the second restart \
+                 either; nothing more is done by itself: Windows has to be restarted",
+                due.instance_id,
+                self.timing.reload_wait.as_secs()
+            );
+            log::line(&format!("{}: {why}", on(gpu)));
+            for line in engine.take_back_reload(gpu, &why) {
+                log::line(&line);
+            }
+            return;
+        }
+        log::line(&format!(
+            "{}: no well engine with the GPU was taken into use within {} s after Windows answered \
+             the restart of the display adapter {}",
+            on(gpu),
+            self.timing.reload_wait.as_secs(),
+            due.instance_id
+        ));
+        // Through the registry alone: no backend, no vendor library.
+        match self.slot.change_hardware(|| engine.reload_not_back(gpu)) {
+            Ok(done) => {
+                for line in &done.lines {
+                    log::line(line);
+                }
+                if done.restart_again {
+                    self.restart_again(&engine, gpu, &due.instance_id);
+                }
+            }
+            Err(why) => log::line(&format!(
+                "{}: nothing was deleted, because the service is stopping or in Safe Mode \
+                 ({why:?}); the service decides about the values at its next start",
+                on(gpu)
+            )),
+        }
+    }
+
+    /// Restarts the display adapter `instance_id` of `gpu` once more
+    /// (restart 2 of the request), whose record the engine has written:
+    /// the engine in use is closed for it first, as for the request.
+    /// **Restarts a display adapter.** When no restart is made, the record
+    /// is taken back and discovery is woken.
+    fn restart_again(&self, engine: &Engine, gpu: &GpuId, instance_id: &str) {
+        let made = self.slot.change_hardware(|| {
+            let report = self.adapters.close_for_reload(engine, instance_id);
+            log::line(&format!(
+                "{}: the engine in use was closed before the display adapter {instance_id} is \
+                 restarted once more ({})",
+                on(gpu),
+                report.summary()
+            ));
+            if !report.complete() {
+                return Err("a call in flight did not end within the limit".to_owned());
+            }
+            match self.adapters.restart(instance_id) {
+                Ok(RestartOutcome::Restarted) => Ok(None),
+                Err(failure) if failure.may_have_restarted => Ok(Some(failure.text)),
+                Ok(RestartOutcome::WindowsRestartNeeded) => {
+                    Err("Windows asked for a restart of the computer instead".to_owned())
+                }
+                Err(failure) => Err(failure.text),
+            }
+        });
+        let made = made.unwrap_or_else(|why| Err(format!("the service is stopping ({why:?})")));
+        match made {
+            Ok(unread) => {
+                self.adapters.reload_answered(gpu, instance_id, 2);
+                let answer = unread.map_or_else(String::new, |why| {
+                    format!(" (its answer could not be read: {why}; it is taken to be restarting)")
+                });
+                log::line(&format!(
+                    "{}: Windows restarted the display adapter {instance_id} once more (restart 2 \
+                     of the request){answer}",
+                    on(gpu)
+                ));
+            }
+            Err(why) => {
+                let why = format!(
+                    "the display adapter {instance_id} was not restarted once more: {why}; \
+                     Windows has to be restarted"
+                );
+                log::line(&format!("{}: {why}", on(gpu)));
+                for line in engine.take_back_reload(gpu, &why) {
+                    log::line(&line);
+                }
+                self.adapters.wake(None);
+            }
+        }
+    }
+}

@@ -98,6 +98,37 @@ pub enum OverrideError {
     /// the graphics adapter: a "not now". Nothing was read or written.
     #[error("{}", crate::ADAPTER_RESTARTING)]
     AdapterRestarting,
+    /// [`crate::Engine::begin_reload`]: the override on the GPU is neither
+    /// `written` nor `removal_pending`, so a reload would load or unload
+    /// nothing. The text says what it is. Nothing was changed.
+    #[error("{0}")]
+    NothingToReload(String),
+    /// [`crate::Engine::begin_reload`]: a reload this app began on the GPU
+    /// is still under way. Nothing was changed.
+    #[error("{0}")]
+    ReloadUnderWay(String),
+    /// [`crate::Engine::begin_reload`]: the GPU is not the one the override
+    /// journal names (another firmware version or model). Nothing was
+    /// changed.
+    #[error("{0}")]
+    NotTheJournalsGpu(String),
+    /// [`crate::Engine::begin_reload`]: not exactly one NVIDIA GPU answers,
+    /// or the one that does is not this one. Nothing was changed.
+    #[error("{0}")]
+    NotOneNvidiaGpu(String),
+    /// [`crate::Engine::begin_reload`]: the GPU's display adapter is not
+    /// found among the present ones. Nothing was changed.
+    #[error("{0}")]
+    AdapterNotFound(String),
+    /// A reload: a backend did not close within the limit, so no restart
+    /// was made and the record of the reload was taken back.
+    #[error("{0}")]
+    NotClosed(String),
+    /// A reload: Windows could not be asked to restart the display adapter,
+    /// or refused; nothing was restarted, and the record of the reload was
+    /// taken back.
+    #[error("{0}")]
+    RestartFailed(String),
 }
 
 impl OverrideError {

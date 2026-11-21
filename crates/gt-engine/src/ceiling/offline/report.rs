@@ -17,6 +17,10 @@ pub enum OfflineMode {
     /// The removal of this app's own values by the service started in Safe
     /// Mode.
     SafeMode,
+    /// The removal of this app's own values of one GPU by the service,
+    /// through the registry alone, after a restart of its display adapter
+    /// that this app made did not bring the GPU back.
+    ReloadFailed,
 }
 
 /// One override value in one display adapter's driver key.
@@ -158,6 +162,10 @@ impl OfflineReport {
     /// The sentence about a restart of Windows.
     fn restart_line(&self) -> &'static str {
         match (self.mode, self.restart_needed, self.deleted.is_empty()) {
+            (OfflineMode::ReloadFailed, _, false) => {
+                "The display adapter is restarted once more, so that the graphics driver loads \
+                 without the values that were deleted; if it does not come back, restart Windows."
+            }
             (OfflineMode::SafeMode, _, false) => {
                 "Start Windows normally: the graphics driver is not loaded in Safe Mode, and when \
                  it next loads it no longer finds the values that were deleted."

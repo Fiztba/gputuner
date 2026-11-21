@@ -407,6 +407,10 @@ pub(super) fn context() -> Context {
         sessions: Arc::new(Sessions::new()),
         identify: pipe_server::live_identify(),
         limits: Limits::default(),
+        adapters: crate::adapters::Adapters::new(
+            crate::testing::HandWatcher::new(Vec::new()),
+            crate::adapters::CLOSE_LIMIT,
+        ),
     }
 }
 

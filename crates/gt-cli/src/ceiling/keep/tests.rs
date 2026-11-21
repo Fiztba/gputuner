@@ -72,8 +72,8 @@ fn each_usage_error_is_refused_with_exit_code_2() {
     assert_eq!(usage_error(&["override", "keep", "now"]), "too many arguments for 'override keep'");
     assert_eq!(
         usage_error(&["override", "keep", "--yes"]),
-        "--yes applies only to 'override apply', 'override remove --offline' and 'override \
-         remove-foreign'"
+        "--yes applies only to 'override apply', 'override reload', 'override remove --now', \
+         'override remove --offline' and 'override remove-foreign'"
     );
     assert_eq!(
         usage_error(&["override", "keep", "--proof"]),
@@ -175,7 +175,7 @@ was planned, and the override was kept after its trial (kept)
   what was written: raised ceilings, at 2025-11-19 12:00:00 UTC
     romOverride00: total board power maximum: factory value 140.0 W, new value 150.0 W
       bytes 950625004af4a3080004f0490200
-  restart of Windows: done: Windows has been restarted since the values were written
+  load of the driver: done: the driver has loaded again since the values were written
   check after the driver loaded the values: passed, at 2025-11-19 13:02:00 UTC
     The check after the driver loaded passed: the maximum of policy 2 (total board power) reads \
 150.0 W, as written (140.0 W in the firmware); every other minimum, default and maximum of the 3 \

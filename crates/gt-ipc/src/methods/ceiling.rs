@@ -124,6 +124,33 @@ method_spec!(
     SetAllowUnvalidatedOverridesResult
 );
 
+method_spec!(
+    /** `reload_driver`. */
+    ReloadDriver,
+    "reload_driver",
+    ReloadDriverParams,
+    ReloadDriverResult
+);
+
+/// Parameters of `reload_driver`. Needs the `override` level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadDriverParams {
+    /// The GPU whose display adapter is restarted.
+    pub gpu: GpuId,
+}
+
+/// Result of `reload_driver`. It is answered as soon as Windows has
+/// answered the restart, before the driver has loaded again: what comes of
+/// the reload is in the override's state afterwards, and in the `override`
+/// event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadDriverResult {
+    /// The state as the reload was begun, with the time it began.
+    pub state: OverrideState,
+    /// What Windows answered.
+    pub answer: gt_core::ceiling::ReloadAnswer,
+}
+
 /// Parameters of `keep_override`. Needs the `override` level.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeepOverrideParams {

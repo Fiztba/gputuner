@@ -30,15 +30,18 @@ pub enum DeviceError {
         /// HRESULT or Win32 error code.
         code: u32,
     },
-    /// No present display adapter has this instance id.
+    /// No present display adapter has this instance id. The text is the id,
+    /// with the reason where there is one.
     #[error("display adapter not found: {0}")]
     NotFound(String),
-    /// A registry write was refused before any key was opened. The text is
+    /// A registry write was refused before any key was opened, or a restart
+    /// of a display adapter before Windows was asked anything. The text is
     /// the whole sentence.
     #[error("{0}")]
     Refused(String),
     /// A registry change of more than one step failed part way (the Safe
-    /// Mode registration). The text is the whole sentence, with what was
+    /// Mode registration), or a restart of a display adapter whose answer
+    /// could not be read. The text is the whole sentence, with what was
     /// undone and what was left.
     #[error("{0}")]
     Failed(String),

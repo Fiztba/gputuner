@@ -205,7 +205,7 @@ fn every_method_is_decided_by_its_own_level() {
         assert_eq!(decide(admin, method.access()).is_err(), beyond, "{method:?}");
         assert!(decide(elevated, method.access()).is_ok(), "{method:?}");
         assert!(decide(system, method.access()).is_ok(), "{method:?}");
-        // The six methods of this build that need override.
+        // The seven methods of this build that need override.
         let override_methods = [
             Method::PutFirmwareImage,
             Method::ApplyOverride,
@@ -213,6 +213,7 @@ fn every_method_is_decided_by_its_own_level() {
             Method::KeepOverride,
             Method::SetAllowUnvalidatedOverrides,
             Method::RemoveForeignOverride,
+            Method::ReloadDriver,
         ];
         assert_eq!(beyond, override_methods.contains(&method), "{method:?}");
     }

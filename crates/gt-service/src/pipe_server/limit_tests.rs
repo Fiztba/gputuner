@@ -77,6 +77,10 @@ fn context(limits: Limits) -> Context {
         sessions: Arc::new(Sessions::new()),
         identify: live_identify(),
         limits,
+        adapters: crate::adapters::Adapters::new(
+            crate::testing::HandWatcher::new(Vec::new()),
+            crate::adapters::CLOSE_LIMIT,
+        ),
     }
 }
 

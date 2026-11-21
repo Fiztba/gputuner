@@ -79,7 +79,7 @@ exactly the planned change (on_trial)
   what was written: the proof, which raises nothing, at 2025-11-18 12:00:00 UTC
     romOverride00: total board power maximum: factory value 140.0 W, new value 139.0 W
       bytes 950625004af4a3080004f81e0200
-  restart of Windows: done: Windows has been restarted since the values were written
+  load of the driver: done: the driver has loaded again since the values were written
   check after the driver loaded the values: passed, at 2025-11-19 12:02:00 UTC
     The driver reports the total board power maximum at 139.0 W, as planned. Every other \
 minimum, default and maximum is as before.
@@ -112,8 +112,9 @@ factory value is 140.0 W (only for the firmware version whose bytes are 95062500
     assert_eq!(text, expected);
     for part in [
         "the proof has done its work",
-        "run 'gputuner override remove' from an elevated administrator terminal, then restart \
-         Windows",
+        "run 'gputuner override remove --now --yes' from an elevated administrator terminal",
+        "reloads the graphics driver",
+        "at the next restart of Windows",
     ] {
         has(PROOF_DONE, part);
     }
@@ -160,8 +161,9 @@ fn ceilings_on_trial_say_how_to_keep_them_and_how_to_take_them_back() {
         "\n    The proof passed: the total board power maximum moved from 140.0 W to 139.0 W and \
          nothing else moved.\n  in force: raised ceilings, on trial\n    To keep it, run \
          'gputuner override keep' from an elevated administrator terminal. To take it back, run \
-         'gputuner override remove' from an elevated administrator terminal, then restart \
-         Windows.\n  firmware image: ",
+         'gputuner override remove --now --yes' from an elevated administrator terminal: it \
+         removes the values and reloads the graphics driver. Without --now the driver lets go of \
+         them at the next restart of Windows.\n  firmware image: ",
     );
     assert!(!text.contains(PROOF_DONE), "{text}");
 }

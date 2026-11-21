@@ -121,11 +121,15 @@ impl After {
         }
     }
 
-    /// The start in TUESDAY with the driver reporting `max_mw`, and the
-    /// check two minutes later.
+    /// The start in TUESDAY with the driver reporting the planned value
+    /// (it loaded the values), and the check two minutes later with the
+    /// driver reporting `max_mw`. The service decides from what the driver
+    /// reports: a driver that reports the factory value at the start has
+    /// not loaded the values, and nothing is checked (brief P18-S).
     pub(super) fn checked_with(&mut self, max_mw: u32) -> Vec<String> {
-        self.ceiling.set_power(Some(driver_with_max(max_mw)));
+        self.ceiling.set_power(Some(driver_with_max(174_000)));
         let mut lines = self.restart(TUESDAY);
+        self.ceiling.set_power(Some(driver_with_max(max_mw)));
         lines.extend(self.tick(120));
         lines
     }
@@ -147,7 +151,9 @@ fn in_the_run_of_the_write_nothing_is_done() {
     let mut rig = After::new("after-same-run");
     let lines = rig.restart(MONDAY);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].starts_with("override on GPU g0: nothing is done: this is the run of Windows the values were written in"), "{}", lines[0]);
+    // The rule this pinned ("the run of the write waits") is replaced by
+    // what the driver reports (brief P18-S): it reports the factory value.
+    assert!(lines[0].starts_with("override on GPU g0: nothing is done: the driver reports every maximum the values touch at its factory value, so it has not loaded them"), "{}", lines[0]);
     assert_eq!(rig.journal().first_run, None);
     assert!(rig.tick(600).is_empty(), "no check is watched");
     assert_eq!(rig.ceiling.key_now(), [proof_value()]);
@@ -205,11 +211,12 @@ fn a_service_started_again_within_the_first_run_owes_its_check() {
 #[test]
 fn a_first_run_that_did_not_end_is_removed_at_start_and_a_restart_is_needed() {
     let mut rig = After::new("after-unfinished");
+    rig.ceiling.set_power(Some(driver_with_max(174_000)));
     rig.restart(TUESDAY);
     let lines = rig.restart(WEDNESDAY);
     assert!(has(&lines, "the first run of Windows under the values did not end in an orderly way"), "{lines:?}");
     assert!(has(&lines, "override on GPU g0: deleted romOverride00 = 01000000000a10000004b0a70200"), "{lines:?}");
-    assert!(has(&lines, "the override journal is closed as removed at start; the driver may still hold them until Windows starts again, so a restart of Windows is needed"), "{lines:?}");
+    assert!(has(&lines, "the override journal is closed as removed at start; the driver may still hold them until it next loads, so a restart of Windows or a reload of the driver is needed"), "{lines:?}");
     assert!(rig.ceiling.key_now().is_empty());
     assert_eq!(rig.closed_how(), Some(Closing::RemovedAtStart));
     assert_eq!(rig.journal().deleted_after_load.unwrap().in_session, Some(WEDNESDAY));
@@ -230,6 +237,8 @@ fn a_first_run_that_did_not_end_is_removed_at_start_and_a_restart_is_needed() {
 #[test]
 fn a_missing_gpu_waits_a_minute_and_its_deletion_is_owed_until_it_is_found() {
     let mut rig = After::new("after-missing");
+    // The driver loaded the values in this run of Windows.
+    rig.ceiling.set_power(Some(driver_with_max(174_000)));
     rig.restart_with(TUESDAY, Vec::new());
     let lines = rig.engine().override_at_start(false);
     assert_eq!(lines, ["override on GPU g0: the GPU was not found; the decision waits until discovery has had a minute"]);
@@ -302,7 +311,9 @@ fn a_maximum_that_did_not_move_is_ineffective_and_fails_the_proof() {
     assert!(rig.ceiling.key_now().is_empty());
     assert_eq!(rig.closed_how(), Some(Closing::Ineffective));
     assert!(!rig.journal().check.unwrap().passed);
-    assert_eq!(rig.state().status, OverrideStatus::RemovalPending, "the driver holds it in this run");
+    // The driver reports the factory value: it holds nothing of the values,
+    // so no restart is needed (brief P18-S: from what the driver reports).
+    assert_eq!(rig.state().status, OverrideStatus::Ineffective, "the driver holds nothing");
     rig.restart(WEDNESDAY);
     let state = rig.state();
     assert_eq!((state.status, state.own.clone()), (OverrideStatus::Ineffective, None));

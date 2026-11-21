@@ -3,7 +3,9 @@
 //! to the thousandth. The offsets are left to `--json`. The status is said
 //! in words with its wire name after it; a value in the key that this app
 //! wrote is marked as its own; while an override is written, what was
-//! written, when, and whether Windows still has to be restarted; after the
+//! written, when, and whether the driver still has to load them (with the
+//! two ways to that: a reload now, or the next restart of Windows); while a
+//! reload of the driver is under way, when it began; after the
 //! driver has loaded the values, the check, the proof's record and, while
 //! an override is in force, how to keep it or take it back (`check.rs`).
 //! Above the GPUs, whether "allow unvalidated overrides" is on for the
@@ -60,7 +62,9 @@ pub(crate) fn status_words(state: &OverrideState) -> &'static str {
         }
         OverrideStatus::RemovalPending => {
             "removal pending: it has deleted its override values, but the driver holds the values \
-             it loaded until Windows is restarted (removal_pending)"
+             it loaded until it loads again: gputuner override reload, which reloads the graphics \
+             driver now (the screen goes black for a moment), or the next restart of Windows \
+             (removal_pending)"
         }
         OverrideStatus::OnTrial if proof_on_trial(state) => {
             "on trial: the proof passed: the driver loaded the value and reported exactly the \
@@ -105,6 +109,12 @@ pub(crate) fn status_words(state: &OverrideState) -> &'static str {
              somebody else changed them; it does not write them again by itself \
              (removed_externally)"
         }
+        OverrideStatus::ReloadFailed => {
+            "reload failed: it restarted the display adapter to load or to unload its override \
+             values, and the adapter did not come back as it should; it deleted its values and \
+             restarted the adapter once more, and if the GPU is still not back, a restart of \
+             Windows brings the factory values back (reload_failed)"
+        }
         OverrideStatus::Unknown => {
             "not known: the override journal cannot be read, and nothing is written until that is \
              sorted out (unknown)"
@@ -138,13 +148,22 @@ pub(crate) fn own_kind(own: &OwnOverride) -> &'static str {
     }
 }
 
-/// The restart of Windows, in words: whether it is still needed.
-pub(crate) fn restart_words(restart_needed: bool) -> &'static str {
+/// The two ways to have the graphics driver load again, in a sentence's
+/// words: a reload now, or the next restart of Windows.
+pub(crate) const BOTH_WAYS: &str = "gputuner override reload, which reloads the graphics driver \
+                                    now (the screen goes black for a moment), or the next restart \
+                                    of Windows";
+
+/// The load of the driver that puts written values in effect, in words:
+/// whether it is still needed, and if so the two ways to it.
+pub(crate) fn restart_words(restart_needed: bool) -> String {
     if restart_needed {
-        "still needed: nothing has changed for the GPU yet, because the driver reads these values \
-         only when it loads, at the next restart of Windows"
+        format!(
+            "still needed: nothing has changed for the GPU yet, because the driver reads these \
+             values only when it loads; it loads again with {BOTH_WAYS}"
+        )
     } else {
-        "done: Windows has been restarted since the values were written"
+        "done: the driver has loaded again since the values were written".to_owned()
     }
 }
 
@@ -157,7 +176,20 @@ fn own_lines(out: &mut String, own: &OwnOverride) {
         when::utc(own.written_at_unix_s)
     );
     written_value_lines(out, &own.values, "    ");
-    let _ = writeln!(out, "  restart of Windows: {}", restart_words(own.restart_needed));
+    let _ = writeln!(out, "  load of the driver: {}", restart_words(own.restart_needed));
+}
+
+/// A reload of the graphics driver that this app began and that is still
+/// under way, when there is one.
+fn reload_line(out: &mut String, state: &OverrideState) {
+    if let Some(begun) = state.reload_begun_at_unix_s {
+        let _ = writeln!(
+            out,
+            "  reload of the graphics driver: begun at {}, and under way: the display adapter is \
+             being restarted, and what came of it is said here once the driver has loaded again",
+            when::utc(begun)
+        );
+    }
 }
 
 /// A firmware image in words: size, SHA-256, when it was taken and where
@@ -316,6 +348,7 @@ fn key_lines(out: &mut String, state: &OverrideState) {
 pub(crate) fn state_lines(out: &mut String, label: &str, state: &OverrideState) {
     let _ = writeln!(out, "\nGPU {label}");
     let _ = writeln!(out, "  what this app has done: {}", status_words(state));
+    reload_line(out, state);
     if let Some(own) = &state.own {
         own_lines(out, own);
     }

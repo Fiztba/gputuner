@@ -120,6 +120,10 @@ impl Machine {
         self.engine.as_ref().expect("an engine")
     }
 
+    pub(super) fn engine_mut(&mut self) -> &mut Engine {
+        self.engine.as_mut().expect("an engine")
+    }
+
     /// A start of the service in the run of Windows `marker` that found
     /// `gpus`, after the engine before it is gone. The settings are kept in
     /// the data folder.
@@ -342,12 +346,14 @@ fn a_ceiling_is_written_held_checked_kept_and_removed() {
     assert!(has(&lines, "nothing is done: the override is kept"), "{lines:?}");
     assert!(has(&lines, "it was written at 175.0 W"), "{lines:?}");
     assert_eq!(machine.state().status, OverrideStatus::Kept);
-    // Removal: pending until Windows starts again, and no hold meanwhile.
+    // Removal: pending until the driver loads again. The driver still
+    // holds the raise, so the hold goes on (brief P18-S, part D, which
+    // replaces "no hold meanwhile").
     let (state, left) = machine.engine().remove_override(&id(), WHO).unwrap();
     assert_eq!((state.status, left), (OverrideStatus::RemovalPending, Vec::new()));
     assert!(machine.ceiling.key_now().is_empty());
     machine.limit.drop_own_limit();
-    assert!(machine.hold().is_empty(), "no ceiling of GPUTuner's is in the key");
+    assert!(has(&machine.hold(), "it was written at 175.0 W and reads back so"), "the hold goes on");
     let lines = machine.boot(SATURDAY, 175_000);
     assert!(lines.iter().all(|line| !line.contains("power limit")), "{lines:?}");
     assert_eq!(machine.state().status, OverrideStatus::None);
@@ -429,8 +435,11 @@ fn keep_says_why_in_every_state_but_on_trial_and_never_keeps_the_proof() {
 fn a_closed_override_is_not_kept() {
     let mut machine = Machine::new("path-keep-closed");
     machine.ceiling_written();
-    // The maximum did not move: ineffective.
-    machine.boot(THURSDAY, 175_000);
+    // The driver loaded the values, and by the check the maximum reads its
+    // factory value: ineffective. (A driver that reports the factory value
+    // at the start has not loaded them, and nothing is checked.)
+    machine.boot(THURSDAY, 200_000);
+    machine.ceiling.set_power(Some(driver_with_max(175_000)));
     machine.tick(120);
     assert_eq!(machine.closed_how(), Some(Closing::Ineffective));
     machine.boot(FRIDAY, 175_000);

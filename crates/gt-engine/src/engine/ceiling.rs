@@ -17,6 +17,7 @@ use gt_core::{
 
 use super::{Engine, EngineGpu};
 use crate::tuning::Raised;
+use crate::ceiling::at_start::{driver_holds, DriverHolds};
 use crate::ceiling::plan::{self, Gates, PlanError};
 use crate::ceiling::{
     journal, proofs, state, CeilingError, Held, OverrideJournal, ProofKey, NO_IMAGE,
@@ -50,8 +51,12 @@ impl Engine {
     /// - `status` and `own` come from the override journal of the GPU (in
     ///   the data folder; an engine without one has none) and the key: see
     ///   [`crate::ceiling::state`]. `own` is there exactly while the status
-    ///   is `written`, `on_trial` or `kept`, with `restart_needed` true while this is the run of
-    ///   Windows the values were written in.
+    ///   is `written`, `on_trial` or `kept`, with `restart_needed` true while the driver has
+    ///   not loaded the values yet: from what it reports of every maximum they touch (the
+    ///   factory value: not loaded; the planned one: loaded), and, when that tells nothing,
+    ///   while this is the run of Windows they were written in.
+    /// - `reload_begun_at_unix_s` is when a reload of the graphics driver that this app
+    ///   began is under way, from the override journal's record of it.
     /// - `image` is the firmware image held for the GPU's model, or `None`.
     ///   A stored image is read through the trust gate and checked against
     ///   its record (size and SHA-256) now; one that cannot be read, or no
@@ -136,8 +141,22 @@ impl Engine {
         };
         let key = backend.read_override_values(gpu).map_err(|error| error.to_string());
         let journal = self.override_journal(gpu);
-        let judged = state::judge(&journal, &key, (self.boot_session)());
+        // Whether the driver has loaded the values, from what it reports,
+        // while they are meant to be in the key.
+        let loaded = match journal.as_ref().ok().and_then(Option::as_ref) {
+            Some(entry) if entry.is_written() => match self.driver_report(found, entry) {
+                DriverHolds::Planned => Some(true),
+                DriverHolds::Factory => Some(false),
+                DriverHolds::Other(_) | DriverHolds::Unread(_) => None,
+            },
+            _ => None,
+        };
+        let judged = state::judge_loaded(&journal, &key, (self.boot_session)(), loaded);
         let journal = journal.ok().flatten();
+        let reload_begun_at_unix_s = journal
+            .as_ref()
+            .and_then(OverrideJournal::reload_under_way)
+            .map(|record| record.begun_at_unix_s);
         let explain = |value: &OverrideValue| KeyValue::explain(value.clone(), map.as_ref());
         let mut key_values: Vec<KeyValue> =
             key.as_ref().map(|values| values.iter().map(explain).collect()).unwrap_or_default();
@@ -153,8 +172,26 @@ impl Engine {
             own: judged.own,
             check: journal.as_ref().and_then(|journal| journal.check.clone()),
             proof: self.proof_record(found),
+            reload_begun_at_unix_s,
         };
         OverrideView { state, journal, key, unknown: judged.unknown }
+    }
+
+    /// What the driver of `found` reports now of the values `journal`
+    /// names ([`crate::ceiling::at_start::driver_holds`]). Read-only: it
+    /// reads the power policies.
+    pub(super) fn driver_report(&self, found: &EngineGpu, journal: &OverrideJournal) -> DriverHolds {
+        let backend: &dyn GpuBackend = found.backend.as_ref();
+        let power = backend.read_power(&found.identity.id);
+        if power.value.policies.is_empty() {
+            let errors: Vec<String> = power.errors.iter().map(ToString::to_string).collect();
+            let why = match errors.is_empty() {
+                true => "the driver reported none".to_owned(),
+                false => errors.join("; "),
+            };
+            return driver_holds(journal, Err(why));
+        }
+        driver_holds(journal, Ok(&power.value.policies))
     }
 
     /// Sends the `override` event ([`crate::EngineEvent::Override`]) with

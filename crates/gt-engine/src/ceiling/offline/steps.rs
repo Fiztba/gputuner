@@ -124,7 +124,8 @@ pub(super) fn settle(
         let later = !same_session(entry_journal.boot_session, now);
         if !ours.iter().all(is_gone) {
             // What was deleted may still be held by the driver.
-            if later && removal.mode != OfflineMode::SafeMode && ours.iter().any(is_gone) {
+            let closes = matches!(removal.mode, OfflineMode::SafeMode | OfflineMode::ReloadFailed);
+            if later && !closes && ours.iter().any(is_gone) {
                 report.restart_needed = true;
             }
             let what = "not every value of it could be deleted, so it stays open and records \
@@ -138,7 +139,7 @@ pub(super) fn settle(
         let deleted = if names.is_empty() { "nothing".to_owned() } else { names.join(", ") };
         entry_journal.owed = None;
         let (status, what) = match (removal.mode, later) {
-            (OfflineMode::SafeMode, _) => (
+            (OfflineMode::SafeMode | OfflineMode::ReloadFailed, _) => (
                 JournalStatus::Closed {
                     closed_at_unix_s: unix_now(),
                     how: removal.how,

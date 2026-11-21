@@ -210,3 +210,38 @@ fn a_private_pipe_is_opened_judged_and_talked_to_at_both_levels() {
         assert_eq!((first.id, second.id), (1, 2), "the retry is a new request");
     }
 }
+
+#[test]
+fn call_once_returns_starting_at_once_and_does_not_wait() {
+    let name = private_pipe_name("once");
+    let mut server = private_pipe(&name);
+    let pipe = open_named(&name, Level::Impersonation).unwrap();
+    let serving = std::thread::spawn(move || {
+        let first: Request = gt_ipc::read_message(&mut server).unwrap();
+        let refusal = gt_ipc::Response::error(first.id, ErrorCode::Starting, "still starting");
+        gt_ipc::write_message(&mut server, &refusal).unwrap();
+        let second: Request = gt_ipc::read_message(&mut server).unwrap();
+        let busy = gt_ipc::Response::error(second.id, ErrorCode::Busy, "every slot is taken");
+        gt_ipc::write_message(&mut server, &busy).unwrap();
+        let third: Request = gt_ipc::read_message(&mut server).unwrap();
+        let answer = gt_ipc::Response::ok(third.id, json!({ "state": null }));
+        gt_ipc::write_message(&mut server, &answer).unwrap();
+        // The pipe closes here, as the service closes it once the adapter is back.
+    });
+    let mut service = Service { pipe, next_id: 1 };
+    let params = json!({ "gpu": "g1" });
+    match service.call_once(Method::GetOverride, params.clone()).unwrap_err() {
+        CliError::Service { method, code, message } => {
+            assert_eq!((method.as_str(), code.as_str()), ("get_override", "starting"));
+            assert_eq!(message, "still starting");
+        }
+        other => panic!("{other:?}"),
+    }
+    let busy = service.call_once(Method::GetOverride, params.clone()).unwrap_err();
+    assert!(matches!(busy, CliError::ServiceBusy), "{busy:?}");
+    assert_eq!(service.call_once(Method::GetOverride, params.clone()).unwrap(), json!({ "state": null }));
+    serving.join().unwrap();
+    // The server is gone: a lost connection is a pipe failure.
+    let lost = service.call_once(Method::GetOverride, params).unwrap_err();
+    assert!(matches!(lost, CliError::Pipe(_)), "{lost:?}");
+}

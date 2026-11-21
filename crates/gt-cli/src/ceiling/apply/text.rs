@@ -1,14 +1,17 @@
 //! What `gputuner override apply` prints for people: without `--yes`, the
 //! plan, what to do if the machine does not come back, and the command that
 //! writes it; with `--yes`, what was written, that nothing changes for the
-//! GPU until Windows is restarted, and how to take it back.
+//! GPU until the driver loads again (a reload, or the next restart of
+//! Windows), and how to take it back.
 
 use std::fmt::Write as _;
 
 use gt_core::{OverridePlan, OverrideRequest, OverrideState};
 
 use crate::ceiling::plan::text::{body, verdict};
-use crate::ceiling::text::{own_kind, restart_words, status_words, written_value_lines};
+use crate::ceiling::text::{
+    own_kind, restart_words, status_words, written_value_lines, BOTH_WAYS,
+};
 use crate::tune::{when, Gpu};
 
 /// What to do if the machine does not come back after the restart that
@@ -73,22 +76,38 @@ pub(crate) fn command_line(request: &OverrideRequest, gpu: Option<&str>) -> Stri
     line
 }
 
+/// `line`, a command that ends in `--yes`, with `--now` before it.
+pub(crate) fn with_now(line: &str) -> String {
+    match line.strip_suffix(" --yes") {
+        Some(start) => format!("{start} --now --yes"),
+        None => format!("{line} --now"),
+    }
+}
+
 /// `override apply` without `--yes` on `gpu`, read through `source`: the
 /// plan of `request`, what to do if the machine does not come back, and the
 /// command that writes it. `named` says that the command named the GPU.
-pub fn preview(
+/// With `now` (`--now`), the words that say that the driver will be
+/// reloaded once the values are written and what that does; the command
+/// that writes it then carries `--now`.
+pub(crate) fn preview_with(
     source: &str,
     gpu: &Gpu,
     named: bool,
     request: &OverrideRequest,
     plan: &OverridePlan,
+    now: Option<&str>,
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "GPUTuner power-ceiling override apply (source: {source})");
     body(&mut out, &gpu.label(), request, plan);
     let _ = writeln!(out, "\n{}", verdict(plan));
     let _ = writeln!(out, "\n{RECOVERY}");
-    let line = command_line(request, named.then_some(gpu.id.as_str()));
+    let mut line = command_line(request, named.then_some(gpu.id.as_str()));
+    if let Some(words) = now {
+        let _ = writeln!(out, "\n{}", words.trim_end());
+        line = with_now(&line);
+    }
     if plan.can_apply() {
         let _ = writeln!(out, "\nNothing was written. To write it, run from this terminal:");
     } else {
@@ -121,11 +140,11 @@ pub fn written(source: &str, label: &str, state: &OverrideState) -> String {
             if own.restart_needed {
                 let _ = writeln!(
                     out,
-                    "\nNothing changes for the GPU until Windows is restarted: the driver reads \
-                     these values only when it loads."
+                    "\nNothing changes for the GPU until the driver loads again: it reads these \
+                     values only when it loads. It loads again with {BOTH_WAYS}."
                 );
             } else {
-                let _ = writeln!(out, "\nRestart of Windows: {}.", restart_words(false));
+                let _ = writeln!(out, "\nLoad of the driver: {}.", restart_words(false));
             }
         }
         None => {
@@ -136,8 +155,8 @@ pub fn written(source: &str, label: &str, state: &OverrideState) -> String {
             );
             let _ = writeln!(
                 out,
-                "\nNothing changes for the GPU until Windows is restarted: the driver reads \
-                 override values only when it loads."
+                "\nNothing changes for the GPU until the driver loads again: it reads override \
+                 values only when it loads. It loads again with {BOTH_WAYS}."
             );
         }
     }

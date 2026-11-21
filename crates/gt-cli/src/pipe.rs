@@ -122,18 +122,23 @@ fn retry_while_starting(
                 sleep(STARTING_RETRY);
                 waited += STARTING_RETRY;
             }
-            Err(ServiceFailure::Refused { code: ErrorCode::Busy, .. }) => {
-                return Err(CliError::ServiceBusy)
-            }
-            Err(ServiceFailure::Refused { code, message }) => {
-                return Err(CliError::Service {
-                    method: method.name().to_owned(),
-                    code: json!(code).as_str().unwrap_or("unknown").to_owned(),
-                    message,
-                })
-            }
-            Err(ServiceFailure::Pipe(error)) => return Err(error),
+            Err(failure) => return Err(failure_error(failure, method)),
         }
+    }
+}
+
+/// What a failed exchange of `method` is to the caller: `busy` is said
+/// plainly; any other refusal is the service's, with its code and sentence
+/// (`starting` included); a pipe failure stays what it was.
+fn failure_error(failure: ServiceFailure, method: Method) -> CliError {
+    match failure {
+        ServiceFailure::Refused { code: ErrorCode::Busy, .. } => CliError::ServiceBusy,
+        ServiceFailure::Refused { code, message } => CliError::Service {
+            method: method.name().to_owned(),
+            code: json!(code).as_str().unwrap_or("unknown").to_owned(),
+            message,
+        },
+        ServiceFailure::Pipe(error) => error,
     }
 }
 
@@ -232,6 +237,10 @@ impl Source for Service {
 
     fn call(&mut self, method: Method, params: Value) -> Result<Value, CliError> {
         retry_while_starting(|| self.exchange(method, params.clone()), std::thread::sleep, method)
+    }
+
+    fn call_once(&mut self, method: Method, params: Value) -> Result<Value, CliError> {
+        self.exchange(method, params).map_err(|failure| failure_error(failure, method))
     }
 
     fn stream(&mut self, duration: Duration, on_sample: OnSample<'_>) -> Result<u64, CliError> {

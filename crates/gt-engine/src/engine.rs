@@ -30,6 +30,10 @@
 //!   `override_after` decides at the start of the service in the runs of
 //!   Windows after the write, and `override_check` makes the check two
 //!   minutes into the first of them; both delete the values when they go.
+//!   `override_reload` begins a reload of the graphics driver (the checks,
+//!   the put-back, the record), takes the record back, and deletes this
+//!   app's values through the registry alone when the adapter does not come
+//!   back; the service restarts the adapter, the engine never does.
 //!   `override_keep` keeps an override on trial; `override_hold` holds the
 //!   power limit at the factory maximum while a ceiling is in force, which
 //!   writes the `power_limit` control; `override_foreign` deletes the
@@ -67,6 +71,7 @@ mod override_check;
 mod override_foreign;
 mod override_hold;
 mod override_keep;
+mod override_reload;
 mod override_remove;
 mod override_write;
 mod power;
@@ -81,6 +86,7 @@ pub use close::{CloseReport, EngineCloser, ADAPTER_RESTARTING};
 pub use override_after::{OverrideTick, OVERRIDE_CHECK_AFTER};
 pub use override_foreign::{ForeignRemoval, NO_CLASS_KEY};
 pub use override_keep::PROOF_NOT_KEPT;
+pub use override_reload::{NotBack, ReloadBegun};
 pub use profiles::BootSessionSource;
 
 /// The reason both system capabilities carry on a machine with no battery.
@@ -448,6 +454,10 @@ mod tests_override_event;
 mod tests_override_foreign;
 #[cfg(test)]
 mod tests_override_remove;
+#[cfg(test)]
+mod tests_reload;
+#[cfg(test)]
+mod tests_reload_after;
 #[cfg(test)]
 mod tests_plan;
 #[cfg(test)]

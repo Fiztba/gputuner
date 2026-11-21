@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 namespace GpuTuner.Ipc;
 
 /// <summary>
@@ -41,6 +42,12 @@ public enum OverrideStatus
     IdentityChanged,
     RemovedInSafeMode,
     RemovedExternally,
+
+    /// <summary>
+    /// The service restarted the display adapter to load or unload its values, and the
+    /// adapter did not come back as it should. The service deleted its values.
+    /// </summary>
+    ReloadFailed,
     Unknown,
     Other,
 }
@@ -117,7 +124,15 @@ public sealed record OverrideState(
     string? KeyError,
     OwnOverride? Own,
     OverrideCheck? Check,
-    ProofRecord? Proof);
+    ProofRecord? Proof)
+{
+    /// <summary>
+    /// When the service began a reload of the graphics driver that is still under way, in
+    /// seconds since 1970; null when none is, and then not written to the wire.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ReloadBegunAtUnixS { get; init; }
+}
 
 /// <summary>
 /// The check the service made after the driver loaded with this app's values: whether it
@@ -207,3 +222,19 @@ public sealed record PutFirmwareImageParams(string Gpu, long TotalBytes, long Of
 /// owed.
 /// </summary>
 public sealed record PutFirmwareImageResult(long ReceivedBytes, long TotalBytes, OverrideState? State);
+
+/// <summary>
+/// What Windows answered when the service asked it to restart a display adapter.
+/// <see cref="Other"/> stands for an answer a newer service added.
+/// </summary>
+public enum ReloadAnswer { Restarting, WindowsRestartNeeded, Other }
+
+/// <summary>Parameters of <c>reload_driver</c>. Needs the <c>override</c> level.</summary>
+public sealed record ReloadDriverParams(string Gpu);
+
+/// <summary>
+/// The answer to <c>reload_driver</c>. It comes as soon as Windows has answered the restart,
+/// before the driver has loaded again: what comes of the reload is in the override's state
+/// afterwards and in the <c>override</c> event.
+/// </summary>
+public sealed record ReloadDriverResult(OverrideState? State, ReloadAnswer Answer);

@@ -250,8 +250,13 @@ fn every_error_has_its_code_and_every_refusal_is_logged() {
     let error = client.refused(apply, rig.params(json!({ "proof": true })));
     assert_eq!(error.code, ErrorCode::NotAvailable);
     assert!(error.message.ends_with("remove it first"), "{}", error.message);
-    // Removed in a later run of Windows: a restart is needed first.
+    // Removed in a later run of Windows, in which the driver loaded the
+    // values: a restart is needed first. (The driver's report, not the run
+    // of Windows, says whether it holds them: brief P18-S.)
     rig.session.store(TUESDAY, Ordering::SeqCst);
+    let mut loaded = fake_policies();
+    loaded.policies[0].max_raw = Some(174_000);
+    rig.ceiling.set_power(Some(loaded));
     let removed = client.ok::<m::RemoveOverride>(json!({ "gpu": gpu }));
     assert_eq!(removed.state.status, OverrideStatus::RemovalPending);
     let error = client.refused(apply, rig.params(json!({ "proof": true })));

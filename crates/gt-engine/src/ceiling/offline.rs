@@ -73,6 +73,9 @@ pub const OFFLINE_WHO: &str = "an administrator, through the offline removal";
 /// Who removed the values, for the journal, in Safe Mode.
 pub const SAFE_MODE_WHO: &str = "the service, in Safe Mode";
 
+/// Who removed the values, for the journal, after a reload that failed.
+pub const RELOAD_FAILED_WHO: &str = "the service, through the registry alone";
+
 /// The three things the ways out need of the registry and of Windows.
 pub trait OfflineRegistry {
     /// Every display adapter's driver key under the display class key, with
@@ -133,7 +136,7 @@ pub fn remove_overrides_offline_with(
     if all {
         remove_all(data_dir, trust, registry)
     } else {
-        remove_own(data_dir, trust, registry, Removal::offline())
+        remove_own(data_dir, trust, registry, Removal::offline(), None)
     }
 }
 
@@ -147,7 +150,22 @@ pub fn remove_overrides_in_safe_mode(
     registry: &dyn OfflineRegistry,
 ) -> OfflineReport {
     let _one = journal::lock();
-    remove_own(data_dir, trust, registry, Removal::safe_mode())
+    remove_own(data_dir, trust, registry, Removal::safe_mode(), None)
+}
+
+/// Deletes this app's own override values of `gpu` by the same code as the
+/// offline removal without `all` (no GPU backend, no vendor library), and
+/// closes its journal as `reload_failed`: a restart of its display adapter
+/// that this app made did not bring the GPU back within the wait. **Writes
+/// the registry** through `registry`. For the service; the caller holds the
+/// journal's lock ([`journal::lock`]).
+pub(crate) fn remove_after_failed_reload(
+    data_dir: &Path,
+    trust: &Trust,
+    registry: &dyn OfflineRegistry,
+    gpu: &gt_core::GpuId,
+) -> OfflineReport {
+    remove_own(data_dir, trust, registry, Removal::reload_failed(), Some(gpu))
 }
 
 /// What kind of removal settles the journals.
@@ -174,6 +192,16 @@ impl Removal {
 
     fn all() -> Self {
         Self { mode: OfflineMode::All, ..Self::offline() }
+    }
+
+    fn reload_failed() -> Self {
+        Self {
+            mode: OfflineMode::ReloadFailed,
+            how: Closing::ReloadFailed,
+            who: RELOAD_FAILED_WHO,
+            reason: "GPUTuner restarted the display adapter, and the GPU did not come back within \
+                     the wait",
+        }
     }
 
     fn safe_mode() -> Self {
@@ -361,6 +389,7 @@ fn remove_own(
     trust: &Trust,
     registry: &dyn OfflineRegistry,
     removal: Removal,
+    only: Option<&gt_core::GpuId>,
 ) -> OfflineReport {
     let mut report = OfflineReport::new(removal.mode);
     let mut open = match open_journals(dir, trust, removal.mode, &mut report) {
@@ -370,6 +399,10 @@ fn remove_own(
             return report;
         }
     };
+    if let Some(gpu) = only {
+        open.retain(|entry| &entry.journal.gpu == gpu);
+        report.journals.retain(|outcome| outcome.gpu.as_ref().is_none_or(|of| of == gpu));
+    }
     if open.is_empty() {
         report.notes.push(format!(
             "No open override journal is in {}: GPUTuner has no override values that it knows of \

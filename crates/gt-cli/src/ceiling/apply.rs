@@ -8,8 +8,10 @@
 //!   plan, the steps for a machine that does not come back, and the command
 //!   that writes it.
 //! - With `--yes` it asks `apply_override` and prints what was written,
-//!   that nothing changes for the GPU until Windows is restarted, and how to
-//!   take it back.
+//!   that nothing changes for the GPU until the driver loads again (a
+//!   reload, or the next restart of Windows), and how to take it back.
+//! - With `--now` as well, the driver is reloaded at once and the command
+//!   waits for what came of it (see [`super::reload`]).
 //!
 //! Both need the `override` level, an elevated administrator terminal,
 //! which `main` checks before it connects to anything. There is no
@@ -50,7 +52,8 @@ pub(crate) const REFUSALS: [&str; 9] = [
 ];
 
 /// What the user is told when the service refuses `apply_override`,
-/// `remove_override`, `remove_foreign_override` or `keep_override`
+/// `remove_override`, `remove_foreign_override`, `keep_override` or
+/// `reload_driver`
 /// (`command` says which, as the user typed it).
 ///
 /// - A refusal ([`REFUSALS`]): the service's sentence, as it is.
@@ -75,10 +78,10 @@ pub(crate) fn explain_change(command: &'static str, error: CliError) -> CliError
             CliError::OverrideChangeFailed { command, code, message }
         }
         CliError::Pipe(reason) => {
-            let what = if command == super::keep::KEEP_COMMAND {
-                "kept the override"
-            } else {
-                "changed the GPU's driver key"
+            let what = match command {
+                super::keep::KEEP_COMMAND => "kept the override",
+                super::reload::RELOAD_COMMAND => "began a reload of the graphics driver",
+                _ => "changed the GPU's driver key",
             };
             CliError::Pipe(format!(
                 "{reason}. Whether 'gputuner {command}' {what} is not known: 'gputuner override' \
@@ -101,27 +104,41 @@ pub(crate) fn run(
     json: bool,
 ) -> Result<String, CliError> {
     if !write {
-        return preview(source, gpu, named, request, json);
+        return preview(source, gpu, named, request, json, None);
     }
-    let params = json!({ "gpu": gpu.id, "request": request });
-    let reply = source
-        .call(Method::ApplyOverride, params)
-        .map_err(|error| explain_change(APPLY_COMMAND, error))?;
-    let state = state_of(&reply, &gpu.id)?;
+    let (reply, state) = send(source, gpu, request)?;
     if json {
         return Ok(pretty(&reply));
     }
     Ok(text::written(source.name(), &gpu.label(), &state))
 }
 
+/// Asks the service to write `request` on `gpu`: the reply as it came, and
+/// the state in it.
+pub(crate) fn send(
+    source: &mut dyn Source,
+    gpu: &Gpu,
+    request: &OverrideRequest,
+) -> Result<(serde_json::Value, gt_core::OverrideState), CliError> {
+    let params = json!({ "gpu": gpu.id, "request": request });
+    let reply = source
+        .call(Method::ApplyOverride, params)
+        .map_err(|error| explain_change(APPLY_COMMAND, error))?;
+    let state = state_of(&reply, &gpu.id)?;
+    Ok((reply, state))
+}
+
 /// `override apply` without `--yes`: the plan, the steps for a machine that
-/// does not come back, and the command that writes it. Only reads.
-fn preview(
+/// does not come back, and the command that writes it. Only reads. With
+/// `now` (`--now`), the words on the reload that follows the write, and the
+/// command that writes it carries `--now`.
+pub(crate) fn preview(
     source: &mut dyn Source,
     gpu: &Gpu,
     named: bool,
     request: &OverrideRequest,
     json: bool,
+    now: Option<&str>,
 ) -> Result<String, CliError> {
     let params = json!({ "gpu": gpu.id, "request": request });
     let reply = source.call(Method::PlanOverride, params).map_err(explain_plan)?;
@@ -131,7 +148,7 @@ fn preview(
     if json {
         return Ok(pretty(&reply["plan"]));
     }
-    Ok(text::preview(source.name(), gpu, named, request, &plan))
+    Ok(text::preview_with(source.name(), gpu, named, request, &plan, now))
 }
 
 #[cfg(test)]

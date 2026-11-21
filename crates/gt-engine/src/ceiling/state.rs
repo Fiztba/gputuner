@@ -9,14 +9,18 @@
 //! - No journal, or one closed as not written, removed or removed
 //!   externally: `none`.
 //! - A journal closed as `ineffective`, `unexpected`, `removed_at_start`,
-//!   `identity_changed` or `removed_in_safe_mode`: that status, with no `own`, until the next apply.
+//!   `identity_changed`, `removed_in_safe_mode` or `reload_failed`: that
+//!   status, with no `own`, until the next apply. `reload_failed` keeps its
+//!   status also while the driver may hold the values.
 //!   While the values were deleted in this run of Windows and the driver
 //!   may have loaded them, it is `removal_pending` instead: that is how a
 //!   client learns that a restart of Windows is needed, after any deletion.
 //! - A journal that says `written`, and every value it names is in the key
-//!   byte for byte: `written`, restart needed while this is the run of
-//!   Windows it was written in; `on_trial` once a check after the driver
-//!   loaded has passed; `kept` once the user has kept it.
+//!   byte for byte: `written`, with `restart_needed` while the driver has
+//!   not loaded the values yet (from what it reports when the caller knows
+//!   it, otherwise while this is the run of Windows they were written in);
+//!   `on_trial` once a check after the driver loaded has passed; `kept`
+//!   once the user has kept it.
 //! - A journal that says `written`, and a value is missing or different:
 //!   `removed_externally`.
 //! - A removal in a later run of Windows than the write: `removal_pending`,
@@ -71,6 +75,24 @@ pub(crate) fn judge(
     key: &Result<Vec<OverrideValue>, String>,
     now: Option<u64>,
 ) -> Judged {
+    judge_loaded(journal, key, now, None)
+}
+
+/// [`judge`], with what the driver reports of the values: `Some(true)`
+/// when it reports every maximum the journal touches at its planned value
+/// (it has loaded them), `Some(false)` when at its factory value (it has
+/// not), `None` when that is not known. While the status is `written`,
+/// `own.restart_needed` says that the driver has not loaded the values yet:
+/// from the driver when it is known, otherwise from the run of Windows (it
+/// cannot have loaded them in the run they were written in). A journal
+/// closed as `reload_failed` keeps that status: its sentence already says
+/// that a restart of Windows may be needed. Pure.
+pub(crate) fn judge_loaded(
+    journal: &Result<Option<OverrideJournal>, String>,
+    key: &Result<Vec<OverrideValue>, String>,
+    now: Option<u64>,
+    loaded: Option<bool>,
+) -> Judged {
     let plain = |status| Judged { status, own: None, unknown: None };
     let journal = match journal {
         Err(why) => {
@@ -83,6 +105,7 @@ pub(crate) fn judge(
     match &journal.status {
         JournalStatus::Closed { how, .. } => match how.shown_status() {
             None => plain(OverrideStatus::None),
+            Some(OverrideStatus::ReloadFailed) => plain(OverrideStatus::ReloadFailed),
             // Deleted after the driver may have loaded them: it holds them
             // until it next loads, as after a removal in a later run.
             Some(_) if journal.deleted_after_load.is_some_and(|d| pending(d.in_session, now)) => {
@@ -121,7 +144,11 @@ pub(crate) fn judge(
                     proof: journal.proof,
                     values: journal.written.clone(),
                     written_at_unix_s: journal.written_at_unix_s,
-                    restart_needed: same_session(journal.boot_session, now),
+                    restart_needed: match loaded {
+                        _ if journal.on_trial() => false,
+                        Some(loaded) => !loaded,
+                        None => same_session(journal.boot_session, now),
+                    },
                 };
                 let status = if journal.is_kept() {
                     OverrideStatus::Kept
@@ -206,7 +233,11 @@ pub(crate) fn own_in_effect(
     now: Option<u64>,
 ) -> Option<ExternalModification> {
     let open = journal.filter(|journal| journal.is_written())?;
-    if same_session(open.boot_session, now) {
+    // A reload of the driver loads them within the run of the write: once
+    // one was begun, a first run recorded or a check passed, they may be
+    // in effect.
+    let reloaded = open.reload.is_some() || open.first_run.is_some() || open.check.is_some();
+    if same_session(open.boot_session, now) && !reloaded {
         return None;
     }
     let names: Vec<&str> = open.written.iter().map(|value| value.name.as_str()).collect();

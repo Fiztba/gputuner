@@ -105,6 +105,8 @@ pub(super) struct Rig {
     pub(super) sessions: Arc<Sessions>,
     pub(super) discovering: Arc<AtomicBool>,
     pub(super) thread: JoinHandle<()>,
+    /// What the watch's handler and the supervisor share.
+    pub(super) adapters: Arc<crate::adapters::Adapters>,
 }
 
 pub(super) fn fast() -> Timing {
@@ -138,6 +140,7 @@ impl Rig {
         let stop = Stop::new();
         let sessions = Arc::new(Sessions::new());
         let discovering = Arc::new(AtomicBool::new(false));
+        let adapters = crate::adapters::Adapters::new(watcher, timing.adapter_close);
         let supervisor = Supervisor {
             slot: Arc::clone(&slot),
             stop: Arc::clone(&stop),
@@ -145,9 +148,10 @@ impl Rig {
             start: Arc::new(start),
             timing,
             discovering: Arc::clone(&discovering),
-            adapters: crate::adapters::Adapters::new(watcher, timing.adapter_close),
+            adapters: Arc::clone(&adapters),
         };
-        Self { slot, stop, sessions, discovering, thread: supervisor.spawn().unwrap() }
+        let thread = supervisor.spawn().unwrap();
+        Self { slot, stop, sessions, discovering, thread, adapters }
     }
 
     /// Stops the supervisor and the engine in the slot.

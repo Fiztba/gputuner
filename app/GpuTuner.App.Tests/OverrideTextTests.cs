@@ -87,6 +87,12 @@ public sealed class OverrideTextTests
             "is at the factory values."
         },
         {
+            OverrideStatus.ReloadFailed, null, true,
+            "Removed after a reload that went wrong: the service restarted the graphics adapter to load the " +
+            "values, and the adapter did not come back as it should. The service deleted its values. If the " +
+            "screen or the GPU is not as it was, restart Windows."
+        },
+        {
             OverrideStatus.RemovedExternally, null, true,
             "Removed by something else: the values GPUTuner wrote are gone from the driver's settings, or " +
             "somebody else changed them. The service does not write them again by itself."

@@ -185,6 +185,7 @@ impl Engine {
             | OverrideStatus::Unexpected
             | OverrideStatus::RemovedAtStart
             | OverrideStatus::IdentityChanged
+            | OverrideStatus::ReloadFailed
             | OverrideStatus::RemovedInSafeMode
             | OverrideStatus::RemovedExternally
             | OverrideStatus::Unknown => {}
@@ -231,6 +232,7 @@ impl Engine {
             owed: None,
             deleted_after_load: None,
             kept: None,
+            reload: None,
         };
         journal::save(dir, trust, &entry).map_err(|error| {
             OverrideError::NotSaved(format!(

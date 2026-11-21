@@ -1,11 +1,36 @@
-//! The seam between the service and Windows' notifications about display
-//! adapters ([`AdapterWatcher`]), the real one ([`PlatformWatcher`]), and
-//! the pure parts: which adapters an engine's GPUs are, and the log lines of
-//! a watch's report.
+//! The seam between the service and Windows about display adapters
+//! ([`AdapterWatcher`]): their notifications and, for the power-ceiling
+//! override's reload alone, the restart of one adapter; the real one
+//! ([`PlatformWatcher`]), and the pure parts: which adapters an engine's
+//! GPUs are, and the log lines of a watch's report.
 
 use gt_core::GpuIdentity;
+use gt_platform::adapter_restart::RestartOutcome;
 use gt_platform::adapter_watch::{AdapterHandler, AdapterWatch, WatchReport};
-use gt_platform::devices::DisplayAdapter;
+use gt_platform::devices::{DeviceError, DisplayAdapter};
+
+/// Why a restart of a display adapter was not answered with a
+/// [`RestartOutcome`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartFailure {
+    /// What went wrong, in a sentence.
+    pub text: String,
+    /// True when Windows may have restarted the adapter all the same: the
+    /// restart was asked for, and its answer could not be read. The
+    /// service then treats the adapter as restarting, and lets its return,
+    /// or the wait for it, decide.
+    pub may_have_restarted: bool,
+}
+
+impl From<DeviceError> for RestartFailure {
+    fn from(error: DeviceError) -> Self {
+        // `Failed` comes after Windows was asked: the restart may have been
+        // made. `NotFound`, `Refused` and `Api` come before it, or from the
+        // call itself, and mean nothing was restarted.
+        let may_have_restarted = matches!(error, DeviceError::Failed(_));
+        Self { text: error.to_string(), may_have_restarted }
+    }
+}
 
 /// A running watch. Dropping it ends the watch.
 pub trait RunningWatch {
@@ -38,6 +63,13 @@ pub trait AdapterWatcher: Send + Sync {
     /// `instance_id` is present now. Read-only: it opens nothing, registers
     /// for nothing and calls no vendor library.
     fn interface_present(&self, instance_id: &str) -> bool;
+
+    /// **Restarts the display adapter `instance_id`**, so that its driver
+    /// loads again: the reload of the power-ceiling override, and nothing
+    /// else. The real one asks Windows
+    /// ([`gt_platform::adapter_restart::restart_display_adapter`]); tests
+    /// record the request and answer what the test says.
+    fn restart(&self, instance_id: &str) -> Result<RestartOutcome, RestartFailure>;
 }
 
 /// The watch of the installed service: Windows' own notifications, through
@@ -61,6 +93,10 @@ impl AdapterWatcher for PlatformWatcher {
 
     fn interface_present(&self, instance_id: &str) -> bool {
         gt_platform::adapter_watch::interface_present(instance_id)
+    }
+
+    fn restart(&self, instance_id: &str) -> Result<RestartOutcome, RestartFailure> {
+        gt_platform::adapter_restart::restart_display_adapter(instance_id).map_err(Into::into)
     }
 }
 

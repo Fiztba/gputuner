@@ -34,9 +34,13 @@ use gt_platform::adapter_watch::{AdapterEvent, AdapterHandler};
 use crate::log;
 use crate::slot::EngineSlot;
 
+mod reloads;
 mod seam;
 
-pub use seam::{adapters_of, report_lines, AdapterWatcher, PlatformWatcher, RunningWatch};
+pub use reloads::Reloading;
+pub use seam::{
+    adapters_of, report_lines, AdapterWatcher, PlatformWatcher, RestartFailure, RunningWatch,
+};
 
 /// How long the handler of [`AdapterEvent::Stopping`] waits, at most, for
 /// the backends to close: the contract's three seconds.
@@ -115,6 +119,10 @@ pub struct Adapters {
     /// close was: what the supervisor looks at when no notice comes that
     /// they are back ([`Adapters::back_without_notice`]).
     closed_for: Mutex<(Vec<String>, Option<Instant>)>,
+    /// The restarts of an adapter that this app asked for and Windows has
+    /// answered, each waiting for an engine with its GPU
+    /// ([`Adapters::reload_answered`]).
+    reloads: Mutex<Vec<Reloading>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -134,6 +142,7 @@ impl Adapters {
             started: Condvar::new(),
             watched: Mutex::new(Vec::new()),
             closed_for: Mutex::new((Vec::new(), None)),
+            reloads: Mutex::new(Vec::new()),
         })
     }
 
@@ -237,7 +246,7 @@ impl Adapters {
     /// is under way is closed when it is done, and remembers which adapter
     /// it was: the one named, or every adapter of the watch in force when
     /// Windows' notice names none.
-    fn count_close(&self, id: Option<&str>) {
+    pub(crate) fn count_close(&self, id: Option<&str>) {
         lock(&self.fresh).closes += 1;
         let ids = match id {
             Some(id) => vec![id.to_owned()],
@@ -387,7 +396,7 @@ impl Adapters {
 
     /// Closes the engines nobody has taken into use, with what is left of
     /// the limit counted from `begun`, and logs each.
-    fn close_the_fresh(&self, begun: Instant) {
+    pub(crate) fn close_the_fresh(&self, begun: Instant) {
         for report in self.close_fresh(self.close_limit.saturating_sub(begun.elapsed())) {
             log::line(&format!(
                 "adapter watch: an engine a hardware discovery had just started was closed as \

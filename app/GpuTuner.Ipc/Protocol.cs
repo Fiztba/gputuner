@@ -95,6 +95,9 @@ public static class Methods
     /// <summary>Saves, then deletes, the override values another program wrote (<c>override</c> level).</summary>
     public const string RemoveForeignOverride = "remove_foreign_override";
 
+    /// <summary>Restart one GPU's display adapter so that the driver loads again. Needs <c>override</c>.</summary>
+    public const string ReloadDriver = "reload_driver";
+
     /// <summary>The machine switch "allow unvalidated overrides" (<c>override</c> level).</summary>
     public const string SetAllowUnvalidatedOverrides = "set_allow_unvalidated_overrides";
 }

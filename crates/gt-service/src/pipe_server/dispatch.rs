@@ -152,6 +152,10 @@ impl Session {
             // service's own settings file and nothing else, like
             // `set_adapter_rating`.
             Method::SetAllowUnvalidatedOverrides => self.set_allow_unvalidated(params),
+            // Reached only by a client found to hold `override`. **Restarts
+            // the GPU's display adapter**, through the watch's seam, once
+            // the engine has recorded the reload and closed.
+            Method::ReloadDriver => self.reload_driver(params),
             _ => {
                 let engine = self.ctx.slot.get().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -296,7 +300,8 @@ impl Session {
             | Method::RemoveOverride
             | Method::KeepOverride
             | Method::SetAllowUnvalidatedOverrides
-            | Method::RemoveForeignOverride => {
+            | Method::RemoveForeignOverride
+            | Method::ReloadDriver => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

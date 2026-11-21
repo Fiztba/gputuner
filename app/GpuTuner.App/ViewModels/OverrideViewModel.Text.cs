@@ -231,6 +231,10 @@ public sealed partial class OverrideViewModel
             OverrideStatus.RemovedExternally =>
                 "Removed by something else: the values GPUTuner wrote are gone from the driver's " +
                 "settings, or somebody else changed them. The service does not write them again by itself.",
+            OverrideStatus.ReloadFailed =>
+                "Removed after a reload that went wrong: the service restarted the graphics adapter to " +
+                "load the values, and the adapter did not come back as it should. The service deleted " +
+                "its values. If the screen or the GPU is not as it was, restart Windows.",
             OverrideStatus.Unknown =>
                 "Not known: the service cannot read its override journal, so it does not know what " +
                 "GPUTuner has written. Nothing is written until that is sorted out.",
@@ -242,7 +246,8 @@ public sealed partial class OverrideViewModel
     internal static bool IsCautionStatus(OverrideStatus status) => status is
         OverrideStatus.Ineffective or OverrideStatus.Unexpected or OverrideStatus.RemovedAtStart
         or OverrideStatus.IdentityChanged or OverrideStatus.RemovedInSafeMode
-        or OverrideStatus.RemovedExternally or OverrideStatus.Unknown or OverrideStatus.Other
+        or OverrideStatus.RemovedExternally or OverrideStatus.ReloadFailed
+        or OverrideStatus.Unknown or OverrideStatus.Other
         or OverrideStatus.Written or OverrideStatus.RemovalPending;
 
     /// <summary>One value written or to be written: "romOverride00: total board power maximum, factory 140.0 W, new 230.0 W."</summary>

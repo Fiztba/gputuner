@@ -14,11 +14,14 @@
 //!
 //! In this order ([`decide_hold`]):
 //!
-//! 1. No ceiling of this app's is in force: there is no override journal,
-//!    it is the proof's (the proof lowers, and needs no hold), it is not
-//!    open or its values are not all in the key as written, or this is the
-//!    run of Windows they were written in (the driver has not loaded them).
-//!    A run of Windows that cannot be told is never taken for that one.
+//! 1. No raise of this app's is held by the driver (brief P18-S, part D:
+//!    the hold is tied to what the driver reports, not to the run of
+//!    Windows): there is no override journal, it is the proof's (the proof
+//!    lowers, and needs no hold), the override is not `written`, `on_trial`,
+//!    `kept` or `removal_pending`, the journal wrote no board power
+//!    maximum, or the driver does not report the board power maximum the
+//!    journal wrote. That covers the time between a removal and the next
+//!    driver load, while the driver still holds the raise.
 //! 2. The GPU does not answer: its power limit could not be read. Nothing
 //!    is done now.
 //! 3. What this app has applied to the GPU is not known: the hold cannot
@@ -31,7 +34,8 @@
 //!    the next look holds again.
 //! 5. There is no map, so no factory maximum to hold at: the hold cannot
 //!    run (a failure). So too when the map holds no board power policy in
-//!    milliwatts.
+//!    milliwatts. A board power maximum the driver reports at or below the
+//!    map's factory maximum needs no hold.
 //! 6. The platform controller's GPU target reads above the factory
 //!    maximum (on a machine whose backend reports one): it is written back
 //!    to the factory maximum and read back, and since that write clears
@@ -42,10 +46,11 @@
 //!    with a raised ceiling lies above the factory maximum.
 //! 8. Otherwise the power limit is written at the factory maximum.
 
-use gt_core::{PowerMap, PowerPolicyRole, PowerPolicyUnit, TuningState, TuningStatus};
+use gt_core::{
+    OverrideStatus, PowerMap, PowerPolicyRole, PowerPolicyUnit, TuningState, TuningStatus,
+};
 
 use super::journal::OverrideJournal;
-use super::state::same_session;
 
 /// How many ticks in a row the hold may fail before the override is
 /// removed: three.
@@ -98,11 +103,12 @@ pub struct HoldInputs<'a> {
     /// The override journal of the GPU, as it was read (`None` when there
     /// is none).
     pub journal: Option<&'a OverrideJournal>,
-    /// Whether the key holds every value the journal says was written, byte
-    /// for byte.
-    pub values_in_key: bool,
-    /// The run of Windows this is; `None` when it cannot be told.
-    pub now: Option<u64>,
+    /// The override's status, as [`crate::Engine::override_state`] judges
+    /// it from the journal and the key.
+    pub status: OverrideStatus,
+    /// The `total_board_power` maximum the driver reports now, in
+    /// milliwatts; `None` when it could not be read.
+    pub driver_max_mw: Option<u32>,
     /// What this app has applied to the GPU.
     pub applied: &'a TuningState,
     /// What the backend's `power_limit` control reads, in milliwatts, or
@@ -115,22 +121,33 @@ pub struct HoldInputs<'a> {
     pub target_mw: Option<u32>,
 }
 
-/// Why there is no ceiling to hold: the journal and the key alone decide
+/// Why there is no raise of this app's to hold: the journal, the
+/// override's status and the board power maximum the driver reports decide
 /// it (step 1). `Ok` when there is one. Pure.
 pub fn ceiling_in_force(
     journal: Option<&OverrideJournal>,
-    values_in_key: bool,
-    now: Option<u64>,
+    status: OverrideStatus,
+    driver_max_mw: Option<u32>,
 ) -> Result<(), &'static str> {
     let Some(journal) = journal else { return Err("there is no override journal") };
     if journal.proof {
         return Err("the proof needs no hold: it lowers");
     }
-    if !journal.is_written() || !values_in_key {
-        return Err("no ceiling of GPUTuner's is in the key");
+    let own = matches!(
+        status,
+        OverrideStatus::Written
+            | OverrideStatus::OnTrial
+            | OverrideStatus::Kept
+            | OverrideStatus::RemovalPending
+    );
+    if !own {
+        return Err("no ceiling of GPUTuner's is in the key or held by the driver");
     }
-    if same_session(journal.boot_session, now) {
-        return Err("Windows has not started since the ceiling was written");
+    let Some(written) = journal.board_max_written() else {
+        return Err("the override raises no board power maximum");
+    };
+    if driver_max_mw != Some(written) {
+        return Err("the driver does not report the board power maximum GPUTuner wrote");
     }
     Ok(())
 }
@@ -138,7 +155,7 @@ pub fn ceiling_in_force(
 /// Steps 1 to 4: what the hold comes to before the map is needed, or
 /// `None` when the map decides. Pure.
 pub fn before_map(inputs: &HoldInputs<'_>) -> Option<Hold> {
-    if let Err(why) = ceiling_in_force(inputs.journal, inputs.values_in_key, inputs.now) {
+    if let Err(why) = ceiling_in_force(inputs.journal, inputs.status, inputs.driver_max_mw) {
         return Some(Hold::NoCeiling(why));
     }
     if let Err(why) = &inputs.reading_mw {
@@ -187,6 +204,9 @@ pub fn decide_hold(inputs: &HoldInputs<'_>, map: Result<&PowerMap, String>) -> H
         );
     };
     let factory_mw = board.max.factory;
+    if inputs.driver_max_mw.is_none_or(|max| max <= factory_mw) {
+        return Hold::NoCeiling("the driver reports no board power maximum above the factory one");
+    }
     // `before_map` has seen the reading.
     let Ok(reading_mw) = inputs.reading_mw else {
         return Hold::Waits("the GPU does not answer".to_owned());
