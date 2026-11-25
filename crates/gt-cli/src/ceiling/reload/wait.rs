@@ -18,6 +18,7 @@ use serde_json::json;
 
 use crate::ceiling::{explain_read, state_of};
 
+use super::link::Link;
 use crate::source::{CliError, Source};
 use crate::tune::{when, Gpu};
 
@@ -117,7 +118,9 @@ fn after_connect(error: CliError) -> Seen {
         CliError::ServiceNotRunning => {
             Seen::NotYet("the service's pipe is not there yet".to_owned())
         }
-        CliError::Pipe(reason) => Seen::NotYet(format!("the service could not be reached ({reason})")),
+        CliError::Pipe(reason) | CliError::Unsent(reason) => {
+            Seen::NotYet(format!("the service could not be reached ({reason})"))
+        }
         CliError::ServiceBusy => Seen::NotYet("every client slot of the service is taken".to_owned()),
         CliError::ServiceStarting => Seen::NotYet("the service is still finding the hardware".to_owned()),
         CliError::Service { code, message, .. } if not_yet(&code) => {
@@ -136,7 +139,7 @@ fn not_yet(code: &str) -> bool {
 /// What a failed `get_override` means while waiting.
 fn after_call(error: CliError) -> Seen {
     match error {
-        CliError::Pipe(reason) => Seen::Lost(format!(
+        CliError::Pipe(reason) | CliError::Unsent(reason) => Seen::Lost(format!(
             "the service closed the connection ({reason}), as it does once the adapter is back"
         )),
         CliError::ServiceNotRunning => {
@@ -152,18 +155,14 @@ fn after_call(error: CliError) -> Seen {
 }
 
 /// Waits for what came of the reload on `gpu`: reads `get_override` every
-/// [`POLL`], first through `first` (the command's connection) and, once
-/// that is lost, through connections `world` makes, until the state no
-/// longer carries `reload_begun_at_unix_s` or [`WAIT_LIMIT`] has passed on
-/// `world`'s clock. Only reads.
-pub(crate) fn wait(
-    first: &mut dyn Source,
-    gpu: &Gpu,
-    world: &mut dyn World,
-) -> Result<Waited, CliError> {
+/// [`POLL`] through `link` (the command's connection while it holds, then
+/// connections `world` makes), until the state no longer carries
+/// `reload_begun_at_unix_s` or [`WAIT_LIMIT`] has passed on `world`'s clock.
+/// When it has ended, `link` is made stale: the service drops every
+/// connection from before the new engine, so no later step may use one.
+/// Only reads.
+pub(crate) fn wait(link: &mut Link<'_>, gpu: &Gpu, world: &mut dyn World) -> Result<Waited, CliError> {
     let start = world.now();
-    let mut fresh: Option<Box<dyn Source>> = None;
-    let mut first_open = true;
     let mut last: Option<OverrideState> = None;
     let mut why = "the service has not answered since the reload began".to_owned();
     world.note(&format!(
@@ -176,9 +175,9 @@ pub(crate) fn wait(
             return Ok(Waited::TimedOut { last, why });
         }
         world.sleep(POLL);
-        if fresh.is_none() && !first_open {
+        if link.current().is_none() {
             match world.connect() {
-                Ok(source) => fresh = Some(source),
+                Ok(source) => link.take(source),
                 Err(error) => match after_connect(error) {
                     Seen::NotYet(seen) | Seen::Lost(seen) => {
                         why = seen;
@@ -188,14 +187,12 @@ pub(crate) fn wait(
                 },
             }
         }
-        let source: &mut dyn Source = match fresh.as_mut() {
-            Some(source) => source.as_mut(),
-            None => &mut *first,
-        };
+        let Some(source) = link.current() else { continue };
         match source.call_once(Method::GetOverride, json!({ "gpu": gpu.id })) {
             Ok(reply) => {
                 let state = state_of(&reply, &gpu.id)?;
                 let Some(begun) = state.reload_begun_at_unix_s else {
+                    link.stale();
                     return Ok(Waited::Ended(state));
                 };
                 why = format!(
@@ -208,8 +205,7 @@ pub(crate) fn wait(
                 Seen::NotYet(seen) => why = seen,
                 Seen::Lost(seen) => {
                     why = seen;
-                    fresh = None;
-                    first_open = false;
+                    link.stale();
                 }
                 Seen::Stop(error) => return Err(error),
             },

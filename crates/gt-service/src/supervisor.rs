@@ -361,10 +361,14 @@ impl Supervisor {
         };
         let current = self.current(notes)?;
         if is_better(&current, &quality) {
-            let (engine, old) = self.slot.install(engine);
-            self.adapters.forget(&engine);
+            // Every session from before the swap is told to leave before the
+            // new engine can be read, so that no client reads it through a
+            // connection from before: a session looks at that before it
+            // handles a request, and again once it has found the engine.
             // Clients reconnect and read the system again.
             self.sessions.disconnect_all();
+            let (engine, old) = self.slot.install(engine);
+            self.adapters.forget(&engine);
             log::line(&format!(
                 "a repeated hardware discovery found more than the one before ({}; before: {}): \
                  the engine was replaced and the connected clients were disconnected, so that \

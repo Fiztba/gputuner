@@ -170,7 +170,7 @@ impl Session {
     /// own copy of the file.
     pub(super) fn put_firmware_image(&mut self, params: Value) -> Result<Value, Failure> {
         let call = format!("put_firmware_image by {}", self.who());
-        let Some(engine) = self.ctx.slot.get() else {
+        let Some(engine) = self.engine() else {
             self.image = None;
             return Err(starting());
         };

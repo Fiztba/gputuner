@@ -116,12 +116,11 @@ impl Session {
             // service's own settings file and nothing else, on the engine in
             // use, while that engine cannot be replaced.
             Method::SetAdapterRating => {
-                let slot = &self.ctx.slot;
-                if slot.get().is_none() {
+                if self.engine().is_none() {
                     return Err(starting());
                 }
                 let p = parse::<m::SetAdapterRating>(params)?;
-                let outcome = slot.change_settings(|engine| engine.set_adapter_rating(p.rating_mw));
+                let outcome = self.change_settings(|engine| engine.set_adapter_rating(p.rating_mw));
                 rating_answer(outcome.ok_or_else(starting)?)
             }
             // Reached only by a client found to hold `tune`. The first two
@@ -157,7 +156,7 @@ impl Session {
             // the engine has recorded the reload and closed.
             Method::ReloadDriver => self.reload_driver(params),
             _ => {
-                let engine = self.ctx.slot.get().ok_or_else(starting)?;
+                let engine = self.engine().ok_or_else(starting)?;
                 self.read(&engine, method, params)
             }
         }

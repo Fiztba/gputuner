@@ -24,8 +24,9 @@ fn not_kept(status: OverrideStatus, restart_needed: bool) -> String {
     match status {
         OverrideStatus::None => "there is no override of GPUTuner on this GPU to keep".to_owned(),
         OverrideStatus::Written if restart_needed => "the override is not on trial yet: it takes \
-            effect after a restart of Windows, and can be kept once the check after the driver \
-            loaded it has passed"
+            effect when the driver loads again (a reload of the driver on request, or the next \
+            restart of Windows), and can be kept once the check after the driver loaded it has \
+            passed"
             .to_owned(),
         OverrideStatus::Written => "the override is not on trial yet: the check after the driver \
             loaded it has not passed; it can be kept once it has"

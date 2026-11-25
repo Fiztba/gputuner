@@ -52,11 +52,21 @@ pub(crate) fn send(
     let reply = source
         .call(Method::RemoveOverride, json!({ "gpu": gpu.id }))
         .map_err(|error| explain_change(REMOVE_COMMAND, error))?;
-    let state = state_of(&reply, &gpu.id)?;
+    let (state, left) = parse(&reply, gpu)?;
+    Ok((reply, state, left))
+}
+
+/// The state in a `remove_override` reply for `gpu`, and the values it left
+/// alone.
+pub(crate) fn parse(
+    reply: &serde_json::Value,
+    gpu: &Gpu,
+) -> Result<(OverrideState, Vec<KeyValue>), CliError> {
+    let state = state_of(reply, &gpu.id)?;
     let left: Vec<KeyValue> = serde_json::from_value(reply["left"].clone()).map_err(|e| {
         CliError::Data(format!("the values the removal left alone on {}: {e}", gpu.id))
     })?;
-    Ok((reply, state, left))
+    Ok((state, left))
 }
 
 /// The first line after the heading: what the removal came to.

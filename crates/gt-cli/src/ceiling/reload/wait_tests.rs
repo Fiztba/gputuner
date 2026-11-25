@@ -324,6 +324,8 @@ fn a_refused_reload_is_the_services_sentence_and_waits_for_nothing() {
     // The connection lost before the answer: whether it began is not known.
     let script = Script::one_gpu();
     script.disconnect(Method::ReloadDriver);
+    // It is tried again for 10 s, and the service never comes back.
+    script.no_pipe(10);
     let text = script.run(&reload_yes(), false).unwrap_err().to_string();
     assert!(
         text.contains("Whether 'gputuner override reload' began a reload of the graphics driver \

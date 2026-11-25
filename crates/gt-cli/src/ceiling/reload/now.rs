@@ -18,6 +18,7 @@ use gt_ipc::Method;
 use serde_json::{json, Value};
 
 use super::text::{self, ending_line, reload_step, take_away};
+use super::link::{Delivered, Link, Request};
 use super::wait::World;
 use super::{reload, utilisation, Asked, Before, Ending, Reloaded};
 use crate::ceiling::apply;
@@ -178,9 +179,11 @@ impl<'a> Chain<'a> {
     /// taken, where it stopped, `state` as last known and which command
     /// takes the values away.
     fn stopped(self, state: &OverrideState, error: &CliError) -> CliError {
+        let said = error.to_string();
         let line = format!(
-            "Stopped: {error}. The state above is the last one the service gave; 'gputuner \
+            "Stopped: {}. The state above is the last one the service gave; 'gputuner \
              override{}' shows it now.",
+            said.trim_end_matches('.'),
             self.asked.gpu_flag()
         );
         self.unfinished(state, &line, "stopped")
@@ -212,7 +215,8 @@ pub(crate) fn apply(
         );
         return chain.finish(&state, &line, "not_written", false);
     }
-    let reloaded = match reload(source, world, asked.gpu) {
+    let mut link = Link::new(source);
+    let reloaded = match reload(&mut link, world, asked.gpu, Some(&state)) {
         Ok(reloaded) => reloaded,
         Err(error) => return Err(chain.stopped(&state, &error)),
     };
@@ -220,7 +224,9 @@ pub(crate) fn apply(
     if !request.proof || reloaded.ending() != Ending::ProofPassed {
         return chain.finish_reload(&reloaded);
     }
-    remove_then_reload(source, world, chain, Some(reloaded.state().clone()), true)
+    // The wait has made the link stale: the removal goes through a new
+    // connection, never the one the reload's end was read on.
+    remove_then_reload(&mut link, world, chain, Some(reloaded.state().clone()), true)
 }
 
 /// `override remove --now` for the GPU of `asked`: without `yes` (`--yes`)
@@ -240,7 +246,7 @@ pub(crate) fn remove(
         return Ok(text::remove_preview(source.name(), asked, &before));
     }
     let chain = Chain::new("override remove --now", source.name(), asked);
-    remove_then_reload(source, world, chain, None, false)
+    remove_then_reload(&mut Link::new(source), world, chain, None, false)
 }
 
 /// Removes this app's values and, while the removal is pending, reloads
@@ -250,13 +256,30 @@ pub(crate) fn remove(
 /// `proof` says that this ends the proof's chain, which is done when the
 /// driver reports the factory value again.
 fn remove_then_reload(
-    source: &mut dyn Source,
+    link: &mut Link<'_>,
     world: &mut dyn World,
     mut chain: Chain<'_>,
     before: Option<OverrideState>,
     proof: bool,
 ) -> Result<String, CliError> {
-    let (reply, state, left) = match (remove::send(source, chain.asked.gpu), before) {
+    let gpu = chain.asked.gpu;
+    let request = Request {
+        method: Method::RemoveOverride,
+        params: json!({ "gpu": gpu.id }),
+        command: remove::REMOVE_COMMAND,
+        gpu,
+    };
+    // A removal is sent again as it is when its connection was lost before
+    // an answer: one that already happened answers with the state it left.
+    let removed = link.deliver(world, &request, before.as_ref()).and_then(|delivered| {
+        let reply = match delivered {
+            Delivered::Answer(reply) => reply,
+            Delivered::UnderWay(state) => json!({ "state": state, "left": [] }),
+        };
+        let (state, left) = remove::parse(&reply, gpu)?;
+        Ok((reply, state, left))
+    });
+    let (reply, state, left) = match (removed, before) {
         (Ok(removed), _) => removed,
         (Err(error), None) => return Err(error),
         (Err(error), Some(before)) => return Err(chain.stopped(&before, &error)),
@@ -265,7 +288,7 @@ fn remove_then_reload(
     if state.status != OverrideStatus::RemovalPending {
         return after_removal_without_reload(chain, &state, proof);
     }
-    let reloaded = match reload(source, world, chain.asked.gpu) {
+    let reloaded = match reload(link, world, gpu, Some(&state)) {
         Ok(reloaded) => reloaded,
         Err(error) => return Err(chain.stopped(&state, &error)),
     };

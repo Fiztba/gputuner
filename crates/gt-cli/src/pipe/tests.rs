@@ -241,7 +241,9 @@ fn call_once_returns_starting_at_once_and_does_not_wait() {
     assert!(matches!(busy, CliError::ServiceBusy), "{busy:?}");
     assert_eq!(service.call_once(Method::GetOverride, params.clone()).unwrap(), json!({ "state": null }));
     serving.join().unwrap();
-    // The server is gone: a lost connection is a pipe failure.
+    // The server is gone: the request cannot be written, so it did not
+    // reach the service.
     let lost = service.call_once(Method::GetOverride, params).unwrap_err();
-    assert!(matches!(lost, CliError::Pipe(_)), "{lost:?}");
+    assert!(matches!(lost, CliError::Unsent(_)), "{lost:?}");
+    assert!(lost.to_string().ends_with("The request did not reach it, so nothing was changed by it"));
 }

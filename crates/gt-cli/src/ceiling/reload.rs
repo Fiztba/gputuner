@@ -32,13 +32,13 @@ use gt_core::{OverrideState, OverrideStatus};
 use gt_ipc::Method;
 use serde_json::{json, Value};
 
-use super::apply::explain_change;
 use super::check::proof_on_trial;
 use super::{explain_read, state_of};
 use crate::commands::pretty;
 use crate::source::{CliError, Source, DIRECT};
 use crate::tune::Gpu;
 
+pub(crate) mod link;
 pub(crate) mod now;
 pub(crate) mod text;
 pub(crate) mod wait;
@@ -199,24 +199,47 @@ impl Ending {
 /// Asks the service to reload the graphics driver of `gpu`, and waits for
 /// what came of it through `world` (not when Windows asks for a restart of
 /// Windows: there is nothing to wait for then). Never the in-process engine.
+/// The request goes through `link` ([`link::Link::deliver`]): a connection
+/// lost before its answer is tried again, and a reload already under way
+/// is not asked for twice. `last` is the state at the last read, for the
+/// message when the request never gets through.
 pub(crate) fn reload(
-    source: &mut dyn Source,
+    link: &mut link::Link<'_>,
     world: &mut dyn wait::World,
     gpu: &Gpu,
+    last: Option<&OverrideState>,
 ) -> Result<Reloaded, CliError> {
-    if source.name() == DIRECT {
+    if link.current().is_some_and(|source| source.name() == DIRECT) {
         return Err(CliError::OverrideNeedsService { command: RELOAD_COMMAND });
     }
-    let reply = source
-        .call(Method::ReloadDriver, json!({ "gpu": gpu.id }))
-        .map_err(|error| explain_change(RELOAD_COMMAND, error))?;
-    let begun = state_of(&reply, &gpu.id)?;
-    let answer: ReloadAnswer = serde_json::from_value(reply["answer"].clone()).map_err(|e| {
-        CliError::Data(format!("Windows' answer to the reload of the driver on {}: {e}", gpu.id))
-    })?;
+    let request = link::Request {
+        method: Method::ReloadDriver,
+        params: json!({ "gpu": gpu.id }),
+        command: RELOAD_COMMAND,
+        gpu,
+    };
+    let (reply, begun, answer) = match link.deliver(world, &request, last)? {
+        link::Delivered::Answer(reply) => {
+            let begun = state_of(&reply, &gpu.id)?;
+            let answer: ReloadAnswer =
+                serde_json::from_value(reply["answer"].clone()).map_err(|e| {
+                    CliError::Data(format!(
+                        "Windows' answer to the reload of the driver on {}: {e}",
+                        gpu.id
+                    ))
+                })?;
+            (reply, begun, answer)
+        }
+        // The answer was lost, but the reload is under way: Windows is
+        // restarting the adapter. The reply is made from the state read.
+        link::Delivered::UnderWay(state) => {
+            let reply = json!({ "state": state, "answer": "restarting", "answer_lost": true });
+            (reply, state, ReloadAnswer::Restarting)
+        }
+    };
     let came = match answer {
         ReloadAnswer::WindowsRestartNeeded => Came::WindowsRestartNeeded,
-        ReloadAnswer::Restarting => match wait::wait(source, gpu, world)? {
+        ReloadAnswer::Restarting => match wait::wait(link, gpu, world)? {
             wait::Waited::Ended(state) => Came::Ended(state),
             wait::Waited::TimedOut { last, why } => Came::TimedOut { last, why },
         },
@@ -318,14 +341,17 @@ pub(crate) fn run(
         }
         return Ok(text::preview(source.name(), asked, &before));
     }
-    let reloaded = reload(source, world, asked.gpu)?;
-    let mut chain = now::Chain::new(RELOAD_COMMAND, source.name(), asked);
+    let name = source.name();
+    let reloaded = reload(&mut link::Link::new(source), world, asked.gpu, None)?;
+    let mut chain = now::Chain::new(RELOAD_COMMAND, name, asked);
     chain.reloaded(&reloaded);
     chain.finish_reload(&reloaded)
 }
 
 #[cfg(test)]
 mod now_tests;
+#[cfg(test)]
+mod link_tests;
 #[cfg(test)]
 pub(crate) mod script;
 #[cfg(test)]

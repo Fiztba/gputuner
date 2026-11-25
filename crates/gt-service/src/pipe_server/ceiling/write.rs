@@ -164,10 +164,14 @@ fn state_text(state: &OverrideState) -> String {
     let restart = state.own.as_ref().is_some_and(|own| own.restart_needed);
     let status = status_name(state.status);
     if restart {
-        format!("the override is {status}; it takes effect after a restart of Windows")
+        format!(
+            "the override is {status}; it takes effect when the driver loads again: a reload of \
+             the driver on request, or the next restart of Windows"
+        )
     } else if state.status == OverrideStatus::RemovalPending {
         format!(
-            "the override is {status}; the driver keeps what it loaded until a restart of Windows"
+            "the override is {status}; the driver keeps what it loaded until it loads again: a \
+             reload of the driver on request, or the next restart of Windows"
         )
     } else {
         format!("the override is {status}")
@@ -198,7 +202,7 @@ impl Session {
         params: Value,
     ) -> Result<Value, Failure> {
         let call = format!("{} by {}", method.name(), self.who());
-        let Some(engine) = self.ctx.slot.get() else {
+        let Some(engine) = self.engine() else {
             log::line(&format!("override: {call}: not attempted: {STARTING_MESSAGE}"));
             return Err(starting());
         };

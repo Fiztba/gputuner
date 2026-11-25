@@ -2341,6 +2341,51 @@ yet,** and no agent ever ran the code that does.
   Windows" it says that the driver has to load again and gives both ways. A reload that
   does not end where it was meant to is exit code 1.
 
+*The first reload the service made (2026-11-25).* The owner upgraded the service and ran
+`gputuner override apply --proof --now --yes`. From the service's log, in UTC:
+
+| At | The log says |
+|---|---|
+| 05:23:30 | The proof is written: `romOverride00`, bytes `95034000121b73090004b0a70200` |
+| 05:23:30 | The journal records that the reload begins; the engine is closed (2 ms); Windows is asked to restart the adapter. Windows asks the watch on the way, which finds the engine closed already and answers in 0 ms |
+| 05:23:33 | Windows restarted the adapter: the call took about three seconds. The request is answered `restarting` |
+| 05:23:34 | The adapter is there; discovery runs |
+| 05:23:37 | The new engine is in use, 4.3 s after Windows' answer. The check is made at once and passes: the maximum of policy 2 reads 174.0 W, everything else as before; the controller's target is 174.0 W and the enforced limit 174.0 W. The proof is recorded as passed and the override is on trial |
+
+So a value written at 05:23:30 was in force and checked seven seconds later, with no
+restart of Windows. The service kept its process throughout.
+
+The command's chain then stopped before its removal: "No process is on the other end of
+the pipe". The service had taken the new engine into use and only then told the connected
+clients to leave, so the command read the reload's end through its old connection and
+sent its next request on it; that request never arrived. Nothing was changed by it: the
+proof stayed in force, on trial. Both sides were put right the same day (1865 Rust tests):
+
+- *The service* tells every session to leave before the engine that replaces another can
+  be read, and a session that has been told to leave handles no further request: it looks
+  after it has read a request and again when it fetches the engine, and drops the
+  connection without an answer. So a connection never answers from an engine newer than
+  the one it first answered from. A request already being handled is finished on the
+  engine it began with. The first engine of a run disconnects nobody: every client before
+  it was only ever answered `starting`.
+- *The command line* sends every step that follows a reload through a connection made
+  after the wait ended. A step whose connection is lost before an answer is tried again on
+  a new connection, once a second for ten seconds: a removal is sent again; a reload is
+  sent again only if the state read first does not already say that one is under way. A
+  request that could not be written at all says, for every command, that it did not reach
+  the service and changed nothing; "whether it changed anything is not known" is kept for
+  a request that was written and lost its answer.
+
+That fix has not been run against the installed service yet.
+
+The owner then ran `gputuner override remove --now --yes`, which removed the value and had
+the driver reloaded a second time (the adapter arrived again at 05:28:02). Read
+afterwards: the state is `none`, the key is empty, the maximum of policy 2 is 175.0 W, the
+limit in force and the enforced limit are 175.0 W, nothing is applied, and the service is
+the same process as before both reloads. **So the whole proof (write, load, check, remove,
+unload, back at factory) ran on the development laptop without a restart of Windows,**
+with two commands where the fixed chain needs one.
+
 Left open by this step: after an override is closed as `unexpected` following a driver
 load this app did not make, the driver holds what it loaded until it next loads, and
 `reload_driver` is refused in that state, so only a restart of Windows clears it; a proof

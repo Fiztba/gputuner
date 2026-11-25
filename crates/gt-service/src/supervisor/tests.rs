@@ -434,3 +434,29 @@ fn a_recovery_that_hangs_in_the_driver_is_caught_by_the_discovery_limit() {
     wait_for("the discovery thread to end", || !rig.discovering.load(Ordering::SeqCst));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_sessions_are_told_to_leave_before_the_new_engine_can_be_read() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&calls);
+    let rig = Rig::start(fast(), move || {
+        Ok(match counted.fetch_add(1, Ordering::SeqCst) {
+            0 => engine_without_gpus(),
+            _ => engine_with_gpus(vec![fake_gpu("g0", false)]),
+        })
+    });
+    // Whoever finds the better engine in the slot finds the sessions told
+    // to leave already.
+    let mut seen_new = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !seen_new && Instant::now() < deadline {
+        if let Some(engine) = rig.slot.get() {
+            if engine.degraded().is_none() {
+                assert!(rig.sessions.epoch() >= 1, "the new engine was readable before the sessions were told to leave");
+                seen_new = true;
+            }
+        }
+    }
+    assert!(seen_new, "the better engine came");
+    rig.end();
+}

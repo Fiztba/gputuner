@@ -411,7 +411,7 @@ fn keep_says_why_in_every_state_but_on_trial_and_never_keeps_the_proof() {
     machine.boot(WEDNESDAY, 175_000);
     machine.switch(true);
     machine.apply(&ceiling_request()).unwrap();
-    assert_eq!(not_kept(machine.keep().unwrap_err()), "the override is not on trial yet: it takes effect after a restart of Windows, and can be kept once the check after the driver loaded it has passed");
+    assert_eq!(not_kept(machine.keep().unwrap_err()), "the override is not on trial yet: it takes effect when the driver loads again (a reload of the driver on request, or the next restart of Windows), and can be kept once the check after the driver loaded it has passed");
     machine.boot(THURSDAY, 200_000);
     assert_eq!(not_kept(machine.keep().unwrap_err()), "the override is not on trial yet: the check after the driver loaded it has not passed; it can be kept once it has");
     machine.tick(120);

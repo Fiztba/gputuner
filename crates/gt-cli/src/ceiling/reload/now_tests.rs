@@ -131,6 +131,8 @@ fn the_proof_runs_write_reload_check_remove_reload_check() {
     script.disconnect(Method::GetOverride).no_pipe(2).connects();
     script.refuse(Method::GetOverride, "starting", "still starting");
     script.state(&ended(OverrideStatus::OnTrial, true));
+    // The removal goes through a connection made after the wait ended.
+    script.connects();
     script.answer(Method::RemoveOverride, removed(&pending(false)));
     script.answer(Method::ReloadDriver, reload_answer(&pending(true), "restarting"));
     script.state(&pending(true)).disconnect(Method::GetOverride).connects();
@@ -151,7 +153,7 @@ fn the_proof_runs_write_reload_check_remove_reload_check() {
     );
     let log = script.0.borrow();
     assert_eq!(log.calls[1].2, example("apply_override.request.json")["params"]);
-    assert_eq!(log.connections, 2, "a new connection after each reload");
+    assert_eq!(log.connections, 3, "a new connection after each wait, and one in the second");
     drop(log);
     for step in [
         "\n1. Written to the GPU's driver key: the proof, which raises nothing, at 2025-11-18 \
@@ -171,6 +173,8 @@ fn the_proof_runs_write_reload_check_remove_reload_check() {
     let script = Script::one_gpu();
     proof_written(&script);
     script.state(&ended(OverrideStatus::OnTrial, true));
+    // The removal goes through a connection made after the wait ended.
+    script.connects();
     script.answer(Method::RemoveOverride, removed(&pending(false)));
     script.answer(Method::ReloadDriver, reload_answer(&pending(true), "restarting"));
     script.state(&ended(OverrideStatus::None, true));
@@ -239,6 +243,8 @@ fn the_proof_stops_where_its_removal_or_its_second_reload_does_not_end_as_it_sho
     let script = Script::one_gpu();
     proof_written(&script);
     script.state(&ended(OverrideStatus::OnTrial, true));
+    // The removal goes through a connection made after the wait ended.
+    script.connects();
     script.refuse(Method::RemoveOverride, "not_available", "an apply is in progress");
     let (text, _) = unfinished(script.run(&apply_now(OverrideRequest::proof()), false));
     assert!(script.done());
@@ -250,6 +256,8 @@ fn the_proof_stops_where_its_removal_or_its_second_reload_does_not_end_as_it_sho
     let script = Script::one_gpu();
     proof_written(&script);
     script.state(&ended(OverrideStatus::OnTrial, true));
+    // The removal goes through a connection made after the wait ended.
+    script.connects();
     script.answer(Method::RemoveOverride, removed(&ended(OverrideStatus::OnTrial, true)));
     let (text, _) = unfinished(script.run(&apply_now(OverrideRequest::proof()), false));
     assert!(script.done());
@@ -261,6 +269,8 @@ fn the_proof_stops_where_its_removal_or_its_second_reload_does_not_end_as_it_sho
     let script = Script::one_gpu();
     proof_written(&script);
     script.state(&ended(OverrideStatus::OnTrial, true));
+    // The removal goes through a connection made after the wait ended.
+    script.connects();
     script.answer(Method::RemoveOverride, removed(&pending(false)));
     script.answer(Method::ReloadDriver, reload_answer(&pending(true), "restarting"));
     script.state(&pending(false));
@@ -275,6 +285,8 @@ fn the_proof_stops_where_its_removal_or_its_second_reload_does_not_end_as_it_sho
     let script = Script::one_gpu();
     proof_written(&script);
     script.state(&ended(OverrideStatus::OnTrial, true));
+    // The removal goes through a connection made after the wait ended.
+    script.connects();
     script.answer(Method::RemoveOverride, removed(&pending(false)));
     script.answer(Method::ReloadDriver, reload_answer(&pending(true), "restarting"));
     let mut failed = pending(false);

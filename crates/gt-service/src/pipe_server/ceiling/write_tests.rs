@@ -169,7 +169,7 @@ fn every_value_written_or_deleted_is_logged_with_its_bytes_and_the_account() {
     let bytes = "01000000000a10000004b0a70200";
     let asked = format!("override: apply_override by {ADMIN_SID} on GPU {} (the proof)", rig.gpu);
     let wrote = format!("{asked}: wrote romOverride00 = {bytes} (the maximum of policy 0: 175.0 W in the firmware, 174.0 W written)");
-    let done = format!("{asked}: done; the override is written; it takes effect after a restart of Windows");
+    let done = format!("{asked}: done; the override is written; it takes effect when the driver loads again: a reload of the driver on request, or the next restart of Windows");
     let lines = rig.lines();
     assert!(has(&lines, &wrote), "{lines:?}");
     assert!(has(&lines, &done), "{lines:?}");

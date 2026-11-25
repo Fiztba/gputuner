@@ -12,6 +12,22 @@ pub enum CliError {
     ServiceNotRunning,
     #[error("could not talk to the service: {0}")]
     Pipe(String),
+    /// The connection failed before the request was written: it did not
+    /// reach the service, so it changed nothing. (A [`CliError::Pipe`] from
+    /// a call is a connection lost after the request was written.)
+    #[error(
+        "could not talk to the service: {0}. The request did not reach it, so nothing was changed \
+         by it"
+    )]
+    Unsent(String),
+    /// A step of a command that reloads whose request did not reach the
+    /// service on any of the connections tried (`reason` is the last
+    /// failure; `last` says what the state was at the last read).
+    #[error(
+        "'{method}' did not reach the service ({reason}), so nothing was changed by it; \
+         'gputuner {command}' tried again on new connections for 10 s. {last}"
+    )]
+    Undelivered { command: &'static str, method: String, reason: String, last: String },
     #[error(
         "the pipe {pipe} is owned by {owner} and served by {server}, which is not the GPUTuner \
          service: its pipe is owned by SYSTEM, Administrators or your own account. Nothing was \

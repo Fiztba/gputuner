@@ -58,7 +58,7 @@ impl Session {
     /// request leaves its lines in the log before the answer is sent.
     pub(in super::super) fn reload_driver(&self, params: Value) -> Result<Value, Failure> {
         let call = format!("reload_driver by {}", self.who());
-        let Some(engine) = self.ctx.slot.get() else {
+        let Some(engine) = self.engine() else {
             log::line(&format!("override: {call}: not attempted: {STARTING_MESSAGE}"));
             return Err(starting());
         };

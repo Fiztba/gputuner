@@ -61,8 +61,7 @@ impl Session {
     /// found to hold `override`. Writes the service's settings file only.
     pub(in super::super) fn set_allow_unvalidated(&self, params: Value) -> Result<Value, Failure> {
         let asked = format!("settings: set_allow_unvalidated_overrides by {}", self.who());
-        let slot = &self.ctx.slot;
-        if slot.get().is_none() {
+        if self.engine().is_none() {
             log::line(&format!("{asked}: not attempted: the hardware has not been found yet"));
             return Err(starting());
         }
@@ -77,7 +76,7 @@ impl Session {
                 return Err(failure);
             }
         };
-        let outcome = slot.change_settings(|engine| {
+        let outcome = self.change_settings(|engine| {
             let was = engine.settings().allow_unvalidated_overrides;
             (was, engine.set_allow_unvalidated_overrides(p.allow))
         });

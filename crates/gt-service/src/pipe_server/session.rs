@@ -98,6 +98,10 @@ pub struct Session {
     /// The firmware image this client is sending with `put_firmware_image`,
     /// if any: at most one, in memory, dropped when the connection ends.
     pub(super) image: Option<ImageInMaking>,
+    /// Set when this session was told to leave by the time it looked up the
+    /// engine for a request ([`Session::engine`]): the request is not
+    /// handled and not answered, and the connection is dropped.
+    left: AtomicBool,
 }
 
 /// A failed request: the error code and a message for the client.
@@ -133,6 +137,7 @@ impl Session {
             identified: false,
             subscription: None,
             image: None,
+            left: AtomicBool::new(false),
         }
     }
 
@@ -201,10 +206,22 @@ impl Session {
                 }
             };
             self.pipe.note_request();
+            // A session told to leave (the engine is being replaced) handles
+            // no further request: the connection is dropped without an
+            // answer, and the client connects again and reads the new
+            // engine.
+            if self.pipe.gone() {
+                break;
+            }
             if !self.identified && !self.identify() {
                 break;
             }
             let response = self.answer(&text);
+            // It was told to leave before it found the engine: whatever it
+            // found is not answered from.
+            if self.left.load(Ordering::SeqCst) {
+                break;
+            }
             if !self.respond(response) {
                 break;
             }
@@ -281,6 +298,35 @@ impl Session {
             Ok(Err((code, message))) => Response::error(id, code, message),
             Err(_) => Response::error(id, ErrorCode::Internal, "internal error in the service"),
         }
+    }
+
+    /// The engine in use, for one request; `None` before the first
+    /// discovery, and when this session has been told to leave by the time
+    /// the engine is looked up. In the second case the request is not
+    /// answered and the connection is dropped ([`Session::serve`]). The
+    /// supervisor tells the sessions to leave before it puts a new engine
+    /// into the slot, so a session that finds the new engine always finds
+    /// itself told to leave: no client reads a new engine through a
+    /// connection from before the swap.
+    pub(super) fn engine(&self) -> Option<Arc<Engine>> {
+        let engine = self.ctx.slot.get()?;
+        if self.pipe.gone() {
+            self.left.store(true, Ordering::SeqCst);
+            return None;
+        }
+        Some(engine)
+    }
+
+    /// [`crate::slot::EngineSlot::change_settings`] for this session, with
+    /// the same rule as [`Session::engine`].
+    pub(super) fn change_settings<R>(&self, change: impl FnOnce(&Engine) -> R) -> Option<R> {
+        self.ctx.slot.change_settings(|engine| {
+            if self.pipe.gone() {
+                self.left.store(true, Ordering::SeqCst);
+                return None;
+            }
+            Some(change(engine))
+        })?
     }
 
     /// Ends this client's event stream, if it has one. Returns whether it

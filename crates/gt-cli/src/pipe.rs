@@ -200,9 +200,23 @@ impl Service {
     fn exchange(&mut self, method: Method, params: Value) -> Result<Value, ServiceFailure> {
         let id = self.next_id;
         self.next_id += 1;
-        exchange(&mut self.pipe, id, method, params)
-            .map_err(|e| ServiceFailure::Pipe(CliError::Pipe(e.to_string())))?
-            .map_err(|error| ServiceFailure::Refused { code: error.code, message: error.message })
+        // A request that could not be written did not reach the service;
+        // one whose answer could not be read did, and what it did is not
+        // known.
+        gt_ipc::write_message(&mut self.pipe, &Request::new(id, method.name(), params))
+            .map_err(|e| ServiceFailure::Pipe(CliError::Unsent(e.to_string())))?;
+        loop {
+            let message = gt_ipc::read_message(&mut self.pipe)
+                .map_err(|e| ServiceFailure::Pipe(CliError::Pipe(e.to_string())))?;
+            if let ServerMessage::Response(response) = message {
+                if response.id == id {
+                    return response.outcome.map_err(|error| ServiceFailure::Refused {
+                        code: error.code,
+                        message: error.message,
+                    });
+                }
+            }
+        }
     }
 }
 

@@ -292,7 +292,7 @@ impl Session {
         let call = format!("{} by {}", method.name(), self.who());
         // While no engine exists there is nothing to ask, like for every
         // other method; the params are not looked at.
-        let Some(engine) = self.ctx.slot.get() else {
+        let Some(engine) = self.engine() else {
             log::line(&format!("tuning: {call}: not attempted: {STARTING_MESSAGE}"));
             return Err(starting());
         };

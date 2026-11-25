@@ -37,11 +37,11 @@ pub enum OverrideError {
         "an override of GPUTuner is already written to this GPU's driver key; remove it first"
     )]
     AlreadyWritten,
-    /// This app deleted its values in this run of Windows, after the driver
-    /// may have loaded them: it may still hold them.
+    /// This app deleted its values after the driver may have loaded them: it
+    /// may still hold them until it loads again.
     #[error(
-        "GPUTuner removed its override from this GPU's driver key in this run of Windows, and the \
-         driver may still hold it; a restart of Windows is needed first"
+        "GPUTuner removed its override from this GPU's driver key, and the driver may still hold \
+         it until it loads again; a reload of the driver or a restart of Windows is needed first"
     )]
     RestartNeeded,
     /// What this app has written is not known: the override journal cannot

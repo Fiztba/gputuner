@@ -266,6 +266,8 @@ mod profile_tests;
 #[cfg(test)]
 mod system_tests;
 #[cfg(test)]
+mod swap_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
 mod tuning_current_tests;

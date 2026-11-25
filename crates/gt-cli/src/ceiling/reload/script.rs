@@ -85,6 +85,19 @@ impl Script {
         self.push(Step::Answer(method, Err(CliError::Pipe("the pipe has been ended".into()))))
     }
 
+    /// The next call is `method`, and the connection is gone before the
+    /// request could be written (os error 233): it did not reach the
+    /// service.
+    pub(crate) fn unsent(&self, method: Method) -> &Self {
+        let why = "I/O error: No process is on the other end of the pipe. (os error 233)";
+        self.push(Step::Answer(method, Err(CliError::Unsent(why.into()))))
+    }
+
+    /// How many times `method` was called, and on which connections.
+    pub(crate) fn sent(&self, method: Method) -> Vec<usize> {
+        self.methods().into_iter().filter(|(_, m)| *m == method).map(|(on, _)| on).collect()
+    }
+
     /// The next `get_override` gets `state`.
     pub(crate) fn state(&self, state: &OverrideState) -> &Self {
         self.answer(Method::GetOverride, json!({ "state": state }))
