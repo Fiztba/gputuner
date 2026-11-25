@@ -2424,6 +2424,36 @@ looked at as the layout tests render them.
   sent again only if the state read first does not say that one is under way.
 - The sentences for `written` and `removal_pending` give both ways of loading the driver.
 
+*The window, elevated, on the development laptop (2026-11-25).* The owner started the
+window without administrator rights and went through six steps, all of which worked:
+
+1. "Restart as administrator" on the page: Windows asked, the first window closed and an
+   elevated one opened.
+2. "Run the proof..." with "Run the whole proof now": two short black screens, the four
+   lines, and the state back at no override.
+3. A power ceiling of 185 W, checked, then written with the adapter warning answered and
+   "Write and reload now": `romOverride00`, bytes `95034000121b73090004a8d20200`. From the
+   service's log (UTC): at 06:20:30, 4.2 s after Windows' answer, the new engine found the
+   power limit reading 185.0 W with nothing applied and **held it at 175.0 W first**, "it
+   was written at 175.0 W and reads back so"; the check then passed at once and the
+   override was on trial. This is the first raised ceiling put in force by a reload.
+4. "Keep" (06:20:49): kept.
+5. On the dashboard the power limit's slider ran to 185 W with the stretch above 175 W
+   coloured; moved to 180 W, its question answered, "Apply" (06:21:25): applied with the
+   override level, above the factory maximum; "Put back" (06:21:33): 175.0 W again.
+6. "Remove..." with "Remove and reload now" (06:22:02): the value deleted, the reload
+   answered at 06:22:04, and at 06:22:08 the new engine found every touched maximum at
+   its factory value: the override is `none`.
+
+Read afterwards: the key empty, 175.0 W in force and enforced, nothing applied, the
+service the same process throughout, no failure in Windows' logs. No restart of Windows
+was made at any point.
+
+Not seen: a reload while a program is using the GPU heavily; any of the paths for a
+reload that goes wrong (a check that fails, an adapter that does not come back, Windows
+asking for a restart); the limit of 180 W under load after a reload (it was seen under
+load on 2026-11-19 after a restart); "at the next restart" chosen in the new dialog.
+
 Left open by this step: after an override is closed as `unexpected` following a driver
 load this app did not make, the driver holds what it loaded until it next loads, and
 `reload_driver` is refused in that state, so only a restart of Windows clears it; a proof
