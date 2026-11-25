@@ -1,15 +1,27 @@
-//! The governor alone, reading by reading: each rule of "The clamp" with
-//! draws the test chooses. Nothing here touches a power plan.
+//! The governor alone, reading by reading: each rule of "The clamp, second
+//! design: a standing cap" with draws the test chooses. Nothing here touches
+//! a power plan.
 
-use gt_core::budget::{ClampStatus, CLAMP_BAND_MW};
+use gt_core::budget::{ClampStatus, CurvePoint, CLAMP_BAND_MW};
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
 
 use super::*;
 
 /// The allowance of these tests: 330 W less a reserve of 31 W.
 pub(super) const ALLOWANCE: u32 = 299_000;
-/// The search's start on a processor whose nominal frequency is 2200 MHz.
-pub(super) const START: u32 = 4_400;
+/// The GPU's highest limit.
+pub(super) const GPU_LIMIT: u32 = 175_000;
+/// The standing cap for a share of 124 W on [`laptop_curve`]: the target is
+/// 120 W; 3500 MHz gives 119.5 W and 3600 MHz 126 W.
+pub(super) const STANDING: u32 = 3_500;
+
+/// The experiment's table, as a stored curve.
+pub(super) fn laptop_curve() -> Vec<CurvePoint> {
+    [(1_000, 26_000), (1_500, 34_000), (2_000, 47_000), (3_000, 87_000), (4_000, 152_000)]
+        .into_iter()
+        .map(|(cap_mhz, mw)| CurvePoint { cap_mhz, mw })
+        .collect()
+}
 
 /// A governor with a clock, and the cap the control holds for it, which
 /// follows every action as a cap control that never fails would.
@@ -19,8 +31,12 @@ pub(super) struct Rig {
     pub held: Option<u32>,
     pub highest: Option<u32>,
     pub allowance: Result<u32, String>,
+    pub limits: Result<u32, String>,
+    pub curve: Vec<CurvePoint>,
     /// Every action other than `Leave`, with the second it was asked in.
     pub actions: Vec<(u64, Action)>,
+    /// Every draw handed back to be kept.
+    pub seen: Vec<CurvePoint>,
     pub lines: Vec<String>,
 }
 
@@ -28,44 +44,69 @@ pub(super) fn gpu(draw: u32, limit: u32) -> GpuDraw {
     GpuDraw { draw_mw: Some(draw), limit_mw: Some(limit) }
 }
 
+const T0: u64 = 1_764_050_000_000;
+
 impl Rig {
     pub(super) fn new() -> Self {
         Self {
             gov: Governor::new(),
-            now_ms: 1_764_050_000_000,
+            now_ms: T0,
             held: None,
             highest: None,
             allowance: Ok(ALLOWANCE),
+            limits: Ok(GPU_LIMIT),
+            curve: laptop_curve(),
             actions: Vec::new(),
+            seen: Vec::new(),
             lines: Vec::new(),
         }
     }
 
     pub(super) fn second(&self) -> u64 {
-        (self.now_ms - 1_764_050_000_000) / 1_000
+        (self.now_ms - T0) / 1_000
     }
 
-    /// One reading on mains with the package drawing `cpu` and one GPU
-    /// drawing `gpu` under a limit of 175 W; the action is carried out.
-    pub(super) fn on_mains(&mut self, cpu: u32, gpu_mw: u32) -> Action {
-        self.feed(Some(true), Some(cpu), vec![gpu(gpu_mw, 175_000)])
-    }
-
-    /// One reading as given; the action is carried out, and the clock moves
-    /// on a second.
-    pub(super) fn feed(&mut self, on_ac: Option<bool>, cpu: Option<u32>, gpus: Vec<GpuDraw>) -> Action {
-        let reading = Reading {
+    fn reading(&self, on_ac: Option<bool>, cpu: Option<u32>, gpus: Vec<GpuDraw>) -> Reading {
+        Reading {
             now_ms: self.now_ms,
             on_ac,
             cpu_mw: cpu,
             gpus,
             allowance_mw: self.allowance.clone(),
+            gpu_limits_mw: self.limits.clone(),
+            curve: super::super::curve::in_use(&self.curve, &self.seen),
             held_mhz: self.held,
             highest_mhz: self.highest,
-            start_mhz: start_mhz(Some(2_200)),
-        };
+        }
+    }
+
+    /// One reading on mains with the package drawing `cpu` and one GPU
+    /// drawing `gpu` under a limit of 175 W; the action is carried out.
+    pub(super) fn on_mains(&mut self, cpu: u32, gpu_mw: u32) -> Action {
+        self.feed(Some(true), Some(cpu), vec![gpu(gpu_mw, GPU_LIMIT)])
+    }
+
+    /// One reading as given; the action is carried out, a draw seen is
+    /// kept, and the clock moves on a second.
+    pub(super) fn feed(&mut self, on_ac: Option<bool>, cpu: Option<u32>, gpus: Vec<GpuDraw>) -> Action {
+        let reading = self.reading(on_ac, cpu, gpus);
         let decision = self.gov.decide(&reading);
+        self.carry(decision)
+    }
+
+    /// What a switch-on asks: the standing cap, whatever the power state.
+    pub(super) fn stand(&mut self) -> Action {
+        let reading = self.reading(None, None, Vec::new());
+        let decision = self.gov.stand(&reading);
+        self.carry(decision)
+    }
+
+    fn carry(&mut self, decision: Decision) -> Action {
         self.lines.extend(decision.lines);
+        if let Some(seen) = decision.seen {
+            let curve = self.curve.clone();
+            super::super::curve::note_seen(&mut self.seen, &curve, seen);
+        }
         let done = match decision.action {
             Action::Leave => None,
             Action::Set(mhz) => {
@@ -92,321 +133,315 @@ impl Rig {
 }
 
 #[test]
-fn nothing_over_the_allowance_sets_no_cap() {
+fn a_switch_on_sets_the_standing_cap_at_once_whatever_the_power_state() {
     let mut rig = Rig::new();
-    for _ in 0..60 {
-        assert_eq!(rig.on_mains(100_000, 150_000), Action::Leave);
-    }
+    assert_eq!(rig.stand(), Action::Set(STANDING));
     let state = rig.gov.state();
-    assert_eq!(state.status, ClampStatus::Idle);
-    assert_eq!((state.cap_mhz, state.cpu_mw, state.gpus_mw), (None, Some(100_000), Some(150_000)));
-    assert_eq!(state.allowance_mw, Some(ALLOWANCE));
-    // The allowance less the GPU's limit in force.
-    assert_eq!(state.fitting_sustained_mw, Some(ALLOWANCE - 175_000));
-    assert!(rig.actions.is_empty() && rig.lines.is_empty());
-}
-
-#[test]
-fn over_for_less_than_the_time_does_nothing_and_over_for_the_time_starts_the_search() {
-    let mut rig = Rig::new();
-    // Two seconds over, then back within: nothing.
-    for (cpu, gpu) in [(152_000, 172_000), (152_000, 172_000), (60_000, 100_000)] {
-        assert_eq!(rig.on_mains(cpu, gpu), Action::Leave);
-    }
-    for _ in 0..5 {
-        rig.on_mains(100_000, 150_000);
-    }
-    assert!(rig.actions.is_empty());
-    // The first reading over is outweighed in the average of three; then
-    // three seconds over: the first move comes down from no cap to twice
-    // the nominal frequency.
-    assert_eq!(rig.on_mains(152_000, 172_000), Action::Leave, "the average is not over yet");
-    assert_eq!(rig.on_mains(152_000, 172_000), Action::Leave);
-    assert_eq!(rig.on_mains(152_000, 172_000), Action::Leave);
-    assert_eq!(rig.on_mains(152_000, 172_000), Action::Set(START));
-    assert_eq!(rig.status(), ClampStatus::Holding);
+    assert_eq!(state.status, ClampStatus::Holding);
+    assert_eq!(state.gpu_limits_mw, Some(GPU_LIMIT));
+    assert_eq!(state.cpu_share_mw, Some(ALLOWANCE - GPU_LIMIT));
+    assert_eq!((state.standing_cap_mhz, state.cap_mhz), (Some(STANDING), Some(STANDING)));
     let line = rig.lines.last().unwrap();
-    assert!(line.contains("over the allowance of 299.0 W") && line.contains("CPU package 152.0 W"), "{line}");
-    assert!(line.contains("from no cap to 4400 MHz"), "{line}");
-}
-
-#[test]
-fn the_search_comes_down_ten_steps_at_a_time_until_the_draw_answers() {
-    let mut rig = Rig::new();
-    // A cap above what the cores reach does nothing: 152 W until 3900 MHz.
-    let mut seconds = 0;
-    while rig.actions.len() < 3 && seconds < 60 {
-        let cap = rig.held.unwrap_or(u32::MAX);
-        let cpu = if cap >= 3_900 { 152_000 } else { 120_000 };
-        rig.on_mains(cpu, 172_000);
-        seconds += 1;
-    }
-    let caps: Vec<_> = rig.actions.iter().map(|(_, action)| *action).collect();
-    // 4400 does nothing; 3400 answers with 32 W; the move after it is sized.
-    assert_eq!(caps[0], Action::Set(4_400));
-    assert_eq!(caps[1], Action::Set(3_400));
-    assert!(rig.lines.iter().any(|line| line.contains("search comes down 1000 MHz")), "{:?}", rig.lines);
-    // 120 + 172 = 292 W is within the band: no third move.
-    assert_eq!(caps.len(), 2, "{caps:?}");
-    // Each move waits three seconds for the answer and three to judge.
-    let gap = rig.actions[1].0 - rig.actions[0].0;
-    assert_eq!(gap, 5, "{:?}", rig.actions);
-}
-
-#[test]
-fn a_move_is_sized_from_what_the_move_before_bought() {
-    let mut rig = Rig::new();
-    // Over until a cap is set; then 6.5 W per 100 MHz below 4000 MHz.
-    let draw = |cap: Option<u32>| match cap {
-        None => 152_000,
-        Some(cap) if cap >= 4_000 => 152_000,
-        Some(cap) => 152_000 - (4_000 - cap) * 65,
-    };
-    for _ in 0..40 {
-        let cpu = draw(rig.held);
-        rig.on_mains(cpu, 172_000);
-    }
-    // 4400 (nothing), 3400 (113 W: answered, but 285 W is under the band
-    // by more than 8 W) ... the clamp ends within the band.
-    let total = draw(rig.held) + 172_000;
-    assert!(total <= ALLOWANCE && total + CLAMP_BAND_MW >= ALLOWANCE, "{total} at {:?}", rig.held);
-    let sized = rig.lines.iter().any(|line| line.contains("so ") && line.contains("comes off with about"));
-    let raised = rig.lines.iter().any(|line| line.contains("under the allowance"));
-    assert!(sized || raised, "{:?}", rig.lines);
-}
-
-#[test]
-fn at_the_floor_and_still_over_nothing_more_is_lowered() {
-    let mut rig = Rig::new();
-    // The GPU alone nearly fills the allowance; the CPU draws 26 W at the
-    // floor, more above it.
-    let draw = |cap: Option<u32>| match cap {
-        Some(cap) if cap <= CPU_CAP_FLOOR_MHZ => 26_000,
-        Some(cap) => 26_000 + (cap - CPU_CAP_FLOOR_MHZ) * 30,
-        None => 150_000,
-    };
-    for _ in 0..200 {
-        let cpu = draw(rig.held);
-        rig.on_mains(cpu, 285_000);
-    }
-    assert_eq!(rig.held, Some(CPU_CAP_FLOOR_MHZ));
-    let state = rig.gov.state();
-    assert_eq!(state.status, ClampStatus::AtFloor);
-    assert_eq!(state.over_by_mw, Some(26_000 + 285_000 - ALLOWANCE));
-    assert_eq!(rig.gov.floor_seen_mw(), Some(26_000));
-    // Nothing below the floor was ever asked for.
-    assert!(rig.actions.iter().all(|(_, action)| match action {
-        Action::Set(mhz) => *mhz >= CPU_CAP_FLOOR_MHZ,
-        _ => true,
-    }));
-    let moves = rig.actions.len();
-    // A busier load at the floor raises the highest draw seen there.
-    for _ in 0..10 {
-        rig.on_mains(28_400, 285_000);
-    }
-    assert_eq!(rig.gov.floor_seen_mw(), Some(28_400));
-    assert_eq!(rig.actions.len(), moves, "nothing more is lowered at the floor");
-}
-
-#[test]
-fn under_by_more_than_the_band_raises_by_half_and_two_raises_that_change_nothing_let_go() {
-    let mut rig = Rig::new();
-    // Bring the cap to 3400 MHz with a draw that is over, then let the
-    // load fall to 60 W whatever the cap.
-    for _ in 0..12 {
-        let cpu = if rig.held == Some(3_400) { 120_000 } else { 152_000 };
-        rig.on_mains(cpu, 172_000);
-    }
-    assert_eq!(rig.held, Some(3_400));
-    let lowered = rig.actions.len();
-    let mut raises = Vec::new();
+    assert!(line.contains("share is 124.0 W") && line.contains("standing cap is 3500 MHz"), "{line}");
+    // Within the allowance afterwards: nothing more.
     for _ in 0..60 {
-        let before = rig.held;
-        rig.on_mains(60_000, 172_000);
-        if rig.held != before {
-            raises.push(rig.held);
-        }
+        assert_eq!(rig.on_mains(119_000, 172_000), Action::Leave);
     }
-    // Raised by half of the last lowering (1000 MHz): 3900; then by half
-    // of it again, as the last lowering is still the 1000 MHz: 4400; both
-    // changed nothing, so the cap is taken away.
-    assert_eq!(raises, [Some(3_900), Some(4_400), None], "{:?}", rig.lines);
-    assert_eq!(rig.actions.len(), lowered + 3);
-    assert!(rig.lines.iter().any(|line| line.contains("no longer binds")), "{:?}", rig.lines);
-    assert_eq!(rig.status(), ClampStatus::Idle);
+    assert_eq!(rig.actions.len(), 1);
 }
 
 #[test]
-fn a_raise_that_reaches_the_plans_own_cap_takes_the_cap_away() {
+fn at_a_start_the_standing_cap_waits_for_the_first_sample_on_mains() {
     let mut rig = Rig::new();
-    rig.highest = Some(3_600);
-    for _ in 0..12 {
-        let cpu = if rig.held.is_some_and(|cap| cap <= 3_400) { 120_000 } else { 152_000 };
-        rig.on_mains(cpu, 172_000);
-    }
-    // The search starts at the plan's own cap, not above it.
-    assert_eq!(rig.actions[0].1, Action::Set(3_600));
-    for _ in 0..40 {
-        rig.on_mains(60_000, 172_000);
-    }
-    assert_eq!(rig.held, None);
-    assert!(rig.lines.iter().any(|line| line.contains("reaches the cap the power plan held before")));
-}
-
-#[test]
-fn on_battery_nothing_changes_and_mains_steers_again() {
-    let mut rig = Rig::new();
-    for _ in 0..4 {
-        rig.on_mains(152_000, 172_000);
-    }
-    assert_eq!(rig.held, Some(START));
     for _ in 0..30 {
-        assert_eq!(rig.feed(Some(false), Some(152_000), vec![gpu(172_000, 175_000)]), Action::Leave);
+        assert_eq!(rig.feed(Some(false), Some(20_000), vec![gpu(30_000, GPU_LIMIT)]), Action::Leave);
+        assert_eq!(rig.feed(None, Some(20_000), vec![gpu(30_000, GPU_LIMIT)]), Action::Leave);
     }
     assert_eq!(rig.status(), ClampStatus::OnBattery);
-    assert_eq!(rig.held, Some(START), "the cap stays in the plan's mains value");
-    // Back on mains, steered again: over for three seconds, the search goes on.
-    for _ in 0..3 {
-        rig.on_mains(152_000, 172_000);
+    assert!(rig.actions.is_empty());
+    assert_eq!(rig.on_mains(20_000, 30_000), Action::Set(STANDING));
+}
+
+/// The fault of the first live run: the clamp stayed `holding` and moved
+/// its cap while the machine was not on mains. Here a governor holding the
+/// standing cap gets ninety seconds of samples that do not say mains (on
+/// battery, and samples that do not know), mixed with samples that say
+/// mains now and then, with draws far under the allowance and changing, as
+/// in that run: the status is `on_battery` from the first such sample, and
+/// nothing moves, not even a let-go after ten seconds without a power state.
+#[test]
+fn not_on_mains_is_on_battery_at_once_and_nothing_moves() {
+    let mut rig = Rig::new();
+    rig.stand();
+    rig.on_mains(141_500, 174_400);
+    rig.on_mains(141_500, 174_400);
+    let moves = rig.actions.len();
+    // Ninety seconds without a power state, the draws as in that run.
+    for second in 0..90u32 {
+        rig.feed(None, Some(31_000 + second * 1_000), vec![gpu(56_000, 56_000)]);
+        assert_eq!(rig.status(), ClampStatus::OnBattery, "second {second}");
     }
+    assert_eq!(rig.actions.len(), moves, "{:?}", rig.lines);
+    // On battery as Windows says it.
+    for _ in 0..90 {
+        rig.feed(Some(false), Some(60_000), vec![gpu(56_000, 56_000)]);
+    }
+    assert_eq!(rig.actions.len(), moves);
+    // Mains on one sample in two: never ten readings in a row under the
+    // allowance on mains, so no raise and no trim.
+    rig.gov = Governor::new();
+    rig.held = None;
+    rig.stand();
+    // A trim, so that a raise would have somewhere to go.
+    rig.now_ms += 3_000;
+    rig.on_mains(126_000, 175_000);
+    rig.on_mains(126_000, 175_000);
+    assert!(rig.gov.trimmed());
+    let moves = rig.actions.len();
+    for second in 0..120 {
+        if second % 2 == 0 {
+            rig.on_mains(60_000, 56_000);
+        } else {
+            rig.feed(None, Some(60_000), vec![gpu(56_000, 56_000)]);
+            assert_eq!(rig.status(), ClampStatus::OnBattery);
+        }
+    }
+    assert_eq!(rig.actions.len(), moves, "{:?}", &rig.lines[rig.lines.len().saturating_sub(4)..]);
+    // A change of the share on battery moves nothing either; mains sets it.
+    rig.limits = Ok(150_000);
+    for _ in 0..5 {
+        rig.feed(Some(false), Some(60_000), vec![gpu(56_000, 56_000)]);
+    }
+    assert_eq!(rig.actions.len(), moves);
+    rig.gov = Governor::new();
+    rig.held = None;
+    rig.on_mains(60_000, 56_000);
+    assert_eq!(rig.held, Some(3_800), "149 W of share: 3800 MHz gives 139 W");
+}
+
+#[test]
+fn over_on_two_readings_in_a_row_trims_by_the_slope_and_keeps_the_draw_seen() {
+    let mut rig = Rig::new();
+    rig.stand();
+    // The load draws more than the curve at 3500 MHz: 126 W beside 175 W is
+    // 2 W over. One reading over is not enough.
+    rig.now_ms += 3_000;
+    assert_eq!(rig.on_mains(126_000, 175_000), Action::Leave);
+    assert_eq!(rig.on_mains(110_000, 175_000), Action::Leave);
+    assert_eq!(rig.on_mains(126_000, 175_000), Action::Leave);
+    // Two in a row: 6 W too many for the middle of the band at 65 W per
+    // 1000 MHz is about 92 MHz: one step.
+    assert_eq!(rig.on_mains(126_000, 175_000), Action::Set(3_400));
+    let line = rig.lines.iter().find(|line| line.contains("trimmed")).unwrap();
+    assert!(line.contains("from 3500 MHz to 3400 MHz") && line.contains("126.0 W was seen at 3500 MHz"), "{line}");
+    assert_eq!(rig.seen, [CurvePoint { cap_mhz: 3_500, mw: 126_000 }]);
+    assert!(rig.gov.trimmed());
+    // The draw seen lowers the standing cap: 3500 MHz now gives 126 W,
+    // over the target; 3400 MHz gives 119.5 W, so the standing cap is 3400,
+    // where the trim holds the cap already.
+    rig.now_ms += 3_000;
+    rig.on_mains(119_000, 175_000);
+    assert_eq!(rig.gov.state().standing_cap_mhz, Some(3_400));
     assert_eq!(rig.held, Some(3_400));
+    // A trim far over is at most five steps.
+    let mut rig = Rig::new();
+    rig.stand();
+    rig.now_ms += 3_000;
+    rig.on_mains(160_000, 175_000);
+    assert_eq!(rig.on_mains(160_000, 175_000), Action::Set(3_000));
+}
+
+#[test]
+fn under_by_more_than_the_band_comes_back_up_a_step_at_a_time_never_above_the_standing_cap() {
+    let mut rig = Rig::new();
+    rig.stand();
+    rig.now_ms += 3_000;
+    rig.on_mains(160_000, 175_000);
+    rig.on_mains(160_000, 175_000);
+    assert_eq!(rig.held, Some(3_000));
+    rig.seen.clear();
+    let mut raises = Vec::new();
+    for _ in 0..200 {
+        let before = rig.held;
+        rig.on_mains(60_000, 175_000);
+        if rig.held != before {
+            raises.push(rig.held.unwrap());
+        }
+    }
+    assert_eq!(raises, [3_100, 3_200, 3_300, 3_400, 3_500]);
+    assert!(!rig.gov.trimmed());
     assert_eq!(rig.status(), ClampStatus::Holding);
 }
 
 #[test]
-fn the_package_draw_missing_for_ten_seconds_lets_go_until_it_is_back() {
+fn a_change_of_the_share_sets_the_standing_cap_again() {
     let mut rig = Rig::new();
-    for _ in 0..4 {
-        rig.on_mains(152_000, 172_000);
+    rig.stand();
+    // The override's ceiling raises the GPU's highest limit: less share.
+    rig.limits = Ok(200_000);
+    assert_eq!(rig.on_mains(60_000, 100_000), Action::Set(3_100), "99 W of share");
+    assert!(rig.lines.last().unwrap().contains("share is 99.0 W"));
+    // Lower again: more share, and the cap rises with it at once.
+    rig.limits = Ok(GPU_LIMIT);
+    rig.now_ms += 3_000;
+    assert_eq!(rig.on_mains(60_000, 100_000), Action::Set(STANDING));
+    // A share the curve never reaches: no cap is needed, and it goes.
+    rig.limits = Ok(100_000);
+    rig.now_ms += 3_000;
+    assert_eq!(rig.on_mains(60_000, 100_000), Action::TakeAway);
+    assert_eq!(rig.status(), ClampStatus::Idle);
+    assert_eq!(rig.gov.state().standing_cap_mhz, None);
+    // A trim with no cap standing starts from the curve's end.
+    rig.now_ms += 3_000;
+    rig.on_mains(160_000, 145_000);
+    assert_eq!(rig.on_mains(160_000, 145_000), Action::Set(3_800));
+    // ... and comes back up past it to no cap.
+    for _ in 0..200 {
+        rig.on_mains(60_000, 100_000);
     }
-    assert_eq!(rig.held, Some(START));
-    let gpus = || vec![gpu(172_000, 175_000)];
-    for second in 0..9 {
+    assert_eq!(rig.held, None);
+    assert_eq!(rig.actions.last().map(|(_, action)| *action), Some(Action::TakeAway));
+}
+
+#[test]
+fn a_rising_standing_cap_leaves_a_trim_where_it_is() {
+    let mut rig = Rig::new();
+    rig.stand();
+    rig.now_ms += 3_000;
+    rig.on_mains(160_000, 175_000);
+    rig.on_mains(160_000, 175_000);
+    assert_eq!(rig.held, Some(3_000));
+    rig.seen.clear();
+    rig.limits = Ok(150_000);
+    let moves = rig.actions.len();
+    rig.now_ms += 3_000;
+    rig.on_mains(120_000, 150_000);
+    assert_eq!(rig.actions.len(), moves, "the trim stays");
+    assert!(rig.lines.last().unwrap().contains("comes back up by itself"));
+    assert_eq!(rig.gov.state().standing_cap_mhz, Some(3_800));
+}
+
+#[test]
+fn at_the_floor_and_with_no_share_the_cap_stands_at_the_floor_and_says_by_how_much() {
+    // A share of 24 W: the floor's 26 W is over it by 2 W.
+    let mut rig = Rig::new();
+    rig.limits = Ok(ALLOWANCE - 24_000);
+    assert_eq!(rig.stand(), Action::Set(CPU_CAP_FLOOR_MHZ));
+    let state = rig.gov.state();
+    assert_eq!((state.status, state.over_by_mw), (ClampStatus::AtFloor, Some(2_000)));
+    assert!(rig.lines.last().unwrap().contains("cannot be met by 2.0 W"));
+    // Over at the floor: nothing more is lowered, by how much is said, and
+    // the floor's draw seen is kept.
+    for _ in 0..10 {
+        rig.on_mains(30_000, 280_000);
+    }
+    let state = rig.gov.state();
+    assert_eq!((state.status, state.over_by_mw), (ClampStatus::AtFloor, Some(11_000)));
+    assert_eq!(rig.actions.len(), 1);
+    assert_eq!(rig.gov.floor_seen_mw(), Some(30_000));
+
+    // No share at all: the GPUs' highest limits take the whole allowance.
+    let mut rig = Rig::new();
+    rig.limits = Ok(ALLOWANCE + 5_000);
+    assert_eq!(rig.stand(), Action::Set(CPU_CAP_FLOOR_MHZ));
+    let state = rig.gov.state();
+    assert_eq!(state.cpu_share_mw, None);
+    assert_eq!((state.status, state.over_by_mw), (ClampStatus::AtFloor, Some(31_000)));
+    assert!(rig.lines.last().unwrap().contains("nothing is left for the CPU"));
+}
+
+#[test]
+fn the_package_draw_missing_for_ten_seconds_lets_go_and_leaves_the_cap_standing() {
+    let mut rig = Rig::new();
+    rig.stand();
+    let gpus = || vec![gpu(172_000, GPU_LIMIT)];
+    for second in 0..10 {
         assert_eq!(rig.feed(Some(true), None, gpus()), Action::Leave, "second {second}");
     }
     assert_eq!(rig.status(), ClampStatus::Holding, "less than ten seconds changes nothing");
-    assert_eq!(rig.feed(Some(true), None, gpus()), Action::TakeAway);
-    assert_eq!(rig.held, None);
+    assert_eq!(rig.feed(Some(true), None, gpus()), Action::Leave);
     let state = rig.gov.state();
     assert_eq!(state.status, ClampStatus::LetGo);
     assert!(state.reason.as_deref().unwrap().contains("CPU package's draw"), "{state:?}");
+    assert_eq!(rig.held, Some(STANDING), "the standing cap stays");
     for _ in 0..20 {
         assert_eq!(rig.feed(Some(true), None, gpus()), Action::Leave);
     }
-    assert_eq!(rig.status(), ClampStatus::LetGo);
-    // Back: idle, from no cap, and the search starts over when over.
     rig.on_mains(100_000, 150_000);
-    assert_eq!(rig.status(), ClampStatus::Idle);
+    assert_eq!(rig.status(), ClampStatus::Holding);
     assert!(rig.lines.iter().any(|line| line.contains("readings are back")));
-    for _ in 0..4 {
-        rig.on_mains(152_000, 172_000);
-    }
-    assert_eq!(rig.held, Some(START));
-}
-
-#[test]
-fn no_pass_at_all_for_ten_seconds_lets_go_on_the_tick() {
-    let mut rig = Rig::new();
-    for _ in 0..4 {
-        rig.on_mains(152_000, 172_000);
-    }
-    let last = rig.now_ms - 1_000;
-    assert_eq!(rig.gov.tick(last + 9_000, rig.held).action, Action::Leave);
-    let decision = rig.gov.tick(last + 10_000, rig.held);
-    assert_eq!(decision.action, Action::TakeAway);
-    rig.gov.done(last + 10_000, Done::TakenAway);
-    assert_eq!(rig.status(), ClampStatus::LetGo);
-    assert_eq!(rig.gov.tick(last + 11_000, None).action, Action::Leave);
-}
-
-#[test]
-fn a_gpu_that_cannot_be_read_counts_at_its_limit_in_force() {
-    let mut rig = Rig::new();
-    let unread = GpuDraw { draw_mw: None, limit_mw: Some(175_000) };
-    for _ in 0..10 {
-        rig.feed(Some(true), Some(100_000), vec![unread, gpu(20_000, 60_000)]);
-    }
-    let state = rig.gov.state();
-    assert_eq!(state.gpus_mw, Some(195_000));
-    assert_eq!(state.fitting_sustained_mw, Some(ALLOWANCE - 235_000));
-    // 100 + 195 = 295 W: within the band, no cap.
-    assert_eq!(state.status, ClampStatus::Idle);
-    // A GPU with neither its draw nor its limit is a reading missing.
+    // A GPU with neither its draw nor its limit is a reading missing too.
     let blind = GpuDraw { draw_mw: None, limit_mw: None };
-    for _ in 0..10 {
+    for _ in 0..11 {
         rig.feed(Some(true), Some(100_000), vec![blind]);
     }
-    let state = rig.gov.state();
-    assert_eq!(state.status, ClampStatus::LetGo);
-    assert!(state.reason.as_deref().unwrap().contains("GPU"), "{state:?}");
-    assert_eq!(state.fitting_sustained_mw, None);
+    assert!(rig.gov.state().reason.as_deref().unwrap().contains("GPU"));
+    assert_eq!(rig.actions.len(), 1);
 }
 
 #[test]
-fn no_allowance_is_unavailable_and_takes_the_cap_away() {
+fn no_pass_at_all_for_ten_seconds_lets_go_on_the_tick_and_moves_nothing() {
     let mut rig = Rig::new();
-    for _ in 0..4 {
-        rig.on_mains(152_000, 172_000);
-    }
-    assert_eq!(rig.held, Some(START));
-    rig.allowance = Err("no system reserve is stored".to_owned());
-    assert_eq!(rig.on_mains(152_000, 172_000), Action::TakeAway);
-    let state = rig.gov.state();
-    assert_eq!(state.status, ClampStatus::Unavailable);
-    assert_eq!(state.reason.as_deref(), Some("no system reserve is stored"));
-    assert_eq!(state.cap_mhz, None);
-    assert_eq!(rig.on_mains(152_000, 172_000), Action::Leave);
-    rig.allowance = Ok(ALLOWANCE);
+    rig.stand();
     rig.on_mains(100_000, 150_000);
-    assert_eq!(rig.status(), ClampStatus::Idle);
+    let last = rig.now_ms - 1_000;
+    assert_eq!(rig.gov.tick(last + 9_000, rig.held).action, Action::Leave);
+    assert_eq!(rig.status(), ClampStatus::Holding);
+    let decision = rig.gov.tick(last + 10_000, rig.held);
+    assert_eq!(decision.action, Action::Leave);
+    assert!(decision.lines[0].contains("no reading has come"), "{:?}", decision.lines);
+    assert_eq!(rig.status(), ClampStatus::LetGo);
 }
 
 #[test]
-fn a_cap_somebody_else_replaced_starts_the_search_again_and_a_second_stops_it() {
-    let mut rig = Rig::new();
-    for _ in 0..4 {
-        rig.on_mains(152_000, 172_000);
+fn without_a_curve_a_highest_limit_or_an_allowance_it_is_unavailable_and_moves_nothing() {
+    for (curve, limits, allowance, said) in [
+        (Vec::new(), Ok(GPU_LIMIT), Ok(ALLOWANCE), "no curve of the CPU"),
+        (laptop_curve(), Err("its controls cannot be read".to_owned()), Ok(ALLOWANCE), "cannot be read"),
+        (laptop_curve(), Ok(GPU_LIMIT), Err("no system reserve is stored".to_owned()), "no system reserve"),
+    ] {
+        let mut rig = Rig::new();
+        rig.held = Some(3_000);
+        rig.curve = curve;
+        rig.limits = limits;
+        rig.allowance = allowance;
+        for _ in 0..30 {
+            assert_eq!(rig.on_mains(152_000, 172_000), Action::Leave);
+        }
+        let state = rig.gov.state();
+        assert_eq!(state.status, ClampStatus::Unavailable);
+        assert!(state.reason.as_deref().unwrap().contains(said), "{state:?}");
+        assert_eq!(rig.held, Some(3_000), "the cap held stays");
     }
-    assert_eq!(rig.held, Some(START));
+}
+
+#[test]
+fn a_cap_somebody_else_replaced_is_set_again_and_a_second_time_it_lets_go() {
+    let mut rig = Rig::new();
+    rig.stand();
     // The control dropped the cap: somebody else wrote the setting.
     rig.held = None;
-    rig.on_mains(152_000, 172_000);
-    assert_eq!(rig.gov.cap_mhz(), None);
-    assert!(rig.lines.iter().any(|line| line.contains("somebody else") && line.contains("starts again")));
-    // Its next judgement starts from no cap.
-    for _ in 0..3 {
-        rig.on_mains(152_000, 172_000);
-    }
-    assert_eq!(rig.held, Some(START));
+    assert_eq!(rig.on_mains(100_000, 150_000), Action::Set(STANDING));
+    assert!(rig.lines.iter().any(|line| line.contains("somebody else") && line.contains("again")));
     // Dropped again within ten minutes: it stops rather than fight.
     rig.held = None;
-    rig.on_mains(152_000, 172_000);
+    rig.on_mains(100_000, 150_000);
     let state = rig.gov.state();
     assert_eq!(state.status, ClampStatus::LetGo);
     assert!(state.reason.as_deref().unwrap().contains("rather than fight"), "{state:?}");
     let moves = rig.actions.len();
     for _ in 0..120 {
-        rig.on_mains(152_000, 172_000);
+        rig.on_mains(160_000, 175_000);
     }
     assert_eq!(rig.actions.len(), moves, "no move once it has stopped");
-    assert_eq!(rig.held, None);
 }
 
 #[test]
-fn a_move_that_failed_is_not_asked_again_for_a_minute() {
+fn a_move_that_failed_is_not_asked_again_for_a_minute_and_a_second_failure_stops_it() {
     let mut rig = Rig::new();
     let mut failures = 0;
     for _ in 0..200 {
-        let reading = Reading {
-            now_ms: rig.now_ms,
-            on_ac: Some(true),
-            cpu_mw: Some(152_000),
-            gpus: vec![gpu(172_000, 175_000)],
-            allowance_mw: Ok(ALLOWANCE),
-            held_mhz: None,
-            highest_mhz: None,
-            start_mhz: Some(START),
-        };
+        let reading = rig.reading(Some(true), Some(100_000), vec![gpu(150_000, GPU_LIMIT)]);
         if let Action::Set(_) = rig.gov.decide(&reading).action {
             failures += 1;
             let failed = Done::Failed { why: "Windows refused".to_owned(), held: None };
@@ -414,20 +449,25 @@ fn a_move_that_failed_is_not_asked_again_for_a_minute() {
         }
         rig.now_ms += 1_000;
     }
-    // Once, and once more a minute later, which stops it.
     assert_eq!(failures, 2, "{:?}", rig.lines);
     assert_eq!(rig.status(), ClampStatus::LetGo);
 }
 
 #[test]
-fn the_start_is_twice_the_nominal_frequency_rounded_down_to_a_step() {
-    assert_eq!(start_mhz(Some(2_200)), Some(4_400));
-    assert_eq!(start_mhz(Some(2_419)), Some(4_800));
-    assert_eq!(start_mhz(Some(400)), Some(CPU_CAP_FLOOR_MHZ));
-    assert_eq!(start_mhz(None), None);
-    assert_eq!(steps_for(6_500, Slope { mw: 65_000, mhz: 1_000 }), 1);
-    assert_eq!(steps_for(6_501, Slope { mw: 65_000, mhz: 1_000 }), 1);
-    assert_eq!(steps_for(9_800, Slope { mw: 65_000, mhz: 1_000 }), 2);
-    assert_eq!(steps_for(500_000, Slope { mw: 65_000, mhz: 1_000 }), MOST_STEPS);
-    assert_eq!(steps_for(1, Slope { mw: 65_000, mhz: 1_000 }), 1);
+fn a_cap_the_plan_held_before_bounds_every_move() {
+    let mut rig = Rig::new();
+    rig.highest = Some(3_250);
+    assert_eq!(rig.stand(), Action::Set(3_200));
+}
+
+#[test]
+fn a_trim_is_sized_to_the_nearest_step_between_one_and_five() {
+    let slope = Some((65_000, 1_000));
+    assert_eq!(steps_for(6_500, slope), 1);
+    assert_eq!(steps_for(9_800, slope), 2);
+    assert_eq!(steps_for(500_000, slope), MOST_STEPS);
+    assert_eq!(steps_for(1, slope), 1);
+    assert_eq!(steps_for(50_000, None), 1);
+    assert_eq!(MOST_STEPS, 5);
+    let _ = CLAMP_BAND_MW;
 }

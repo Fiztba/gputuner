@@ -103,7 +103,8 @@ fn bad_budget_arguments_are_usage_errors() {
         &["budget", "calibrate"],
         "budget calibrate needs the step: cpu-minimum (on mains) or reserve (on battery)",
     );
-    said(&["budget", "calibrate", "gpu"], "unknown calibration step 'gpu' (use: cpu-minimum, reserve)");
+    said(&["budget", "calibrate", "gpu"], "unknown calibration step 'gpu' (use: cpu-minimum, reserve; 'curve' is another name for \
+         cpu-minimum)");
     said(&["budget", "calibrate", "reserve", "now"], "too many arguments for 'budget calibrate reserve'");
     said(&["budget", "calibrate", "cpu-minimum", "x"], "too many arguments for 'budget calibrate cpu");
     said(&["budget", "cancel", "now"], "too many arguments for 'budget cancel'");
@@ -307,9 +308,11 @@ fn a_calibration_without_yes_opens_nothing_and_sends_nothing() {
 fn the_usage_text_lists_the_forms_within_100_columns() {
     for part in [
         "\n  budget             the adapter power budget: whether it is on, the adapter rating, the total\n",
-        "the service keeps the CPU's\n                     and the GPUs' draw within the allowance",
-        "\n  budget calibrate cpu-minimum [--yes]\n",
-        "on mains, about 20 s",
+        "the\n                     service holds the CPU to its share at all times by capping its frequency",
+        "\n  budget calibrate cpu-minimum [--yes]\n                     measure the CPU's curve",
+        "On mains, with every game and program that uses the GPU\n",
+        "up to about three minutes",
+        "'budget calibrate curve' is another\n                     name for it\n",
         "\n  budget calibrate reserve [--yes]\n",
         "on\n                     battery (unplug the adapter first), about a minute and a half\n",
         "Without --yes a calibration is not started",
@@ -428,9 +431,9 @@ fn the_usage_text_lists_the_clamps_forms_within_100_columns() {
     for part in [
         "\n  budget             the adapter power budget: whether it is on, the adapter rating, the \
          total\n",
-        "the sustained limit that would\n                     fit beside the GPUs' limits",
-        "\n  budget on          switch the budget on; it needs the adapter rating, a system reserve \
-         and an\n",
+        "the sustained\n                     limit that would fit beside the GPUs' limits",
+        "\n  budget on          switch the budget on; it needs the adapter rating, a system reserve, \
+         the\n                     CPU's curve, an energy meter and the highest power limit of every GPU",
         "\n  budget off         switch the budget off",
         "\n  budget limit <watts>\n                     a total draw limit below the adapter's \
          rating, in watts with at most one\n",

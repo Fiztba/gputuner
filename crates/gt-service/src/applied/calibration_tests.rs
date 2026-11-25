@@ -77,7 +77,8 @@ fn lines(who: &str, part: &str) -> Vec<String> {
     log::capture::containing(who).into_iter().filter(|line| line.contains(part)).collect()
 }
 
-/// A rig whose CPU minimum, for `who`, has set its cap at five seconds.
+/// A rig whose curve, for `who`, runs with its cap at the floor, set
+/// before the load started.
 fn capped(tag: &str, who: &str) -> Rig {
     let rig = Rig::new(tag);
     rig.pass(0, mains(150_000));
@@ -94,11 +95,20 @@ fn capped(tag: &str, who: &str) -> Rig {
 fn the_watch_hands_every_sample_over_through_the_gate_and_logs_each_phase_and_the_end() {
     const WHO: &str = "S-1-5-21-9-9-9-1001";
     let rig = capped("calibration-feed", WHO);
-    assert_eq!(lines(WHO, "set to its floor").len(), 1);
-    for second in 7..=20 {
-        rig.pass(second, mains(26_000));
+    // What the package draws under the cap the plan holds: the
+    // experiment's table, level from 4000 MHz.
+    let curve: Vec<gt_core::budget::CurvePoint> =
+        [(1_000, 26_000), (1_500, 34_000), (2_000, 47_000), (3_000, 87_000), (4_000, 152_000)]
+            .into_iter()
+            .map(|(cap_mhz, mw)| gt_core::budget::CurvePoint { cap_mhz, mw })
+            .collect();
+    for second in 7..=60 {
+        let cap = rig.plan.caps(&rig.active).map_or(0, |caps| caps[0]);
+        let cap = if cap == 0 { u32::MAX } else { cap };
+        rig.pass(second, mains(gt_core::budget::curve_draw_mw(&curve, cap).unwrap()));
     }
-    let ended = lines(WHO, "ended: the CPU minimum is 26.0 W");
+    assert_eq!(lines(WHO, "raised to 1500 MHz").len(), 1);
+    let ended = lines(WHO, "ended: the CPU's curve is stored with 9 points");
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert!(!rig.load.running());
     assert_eq!(rig.plan.caps(&rig.active), Some([0; 3]));

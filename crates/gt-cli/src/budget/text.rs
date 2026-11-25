@@ -5,14 +5,14 @@ use std::fmt::Write as _;
 
 use gt_core::budget::{
     watts_text, BudgetState, CalibrationOutcome, CalibrationPhase, CalibrationRun, CalibrationStep,
-    Reserve, ReserveOrigin, CALIBRATION_BATTERY_MIN_PERCENT, CPU_MINIMUM_SECONDS,
+    Reserve, ReserveOrigin, CALIBRATION_BATTERY_MIN_PERCENT, CURVE_HEADROOM_MW, CURVE_STEP_MHZ,
     RESERVE_PHASE_SECONDS,
 };
 
 use crate::source::DIRECT;
 use crate::tune::when;
 
-use super::{clamp_text, CALIBRATE_CPU, CALIBRATE_RESERVE};
+use super::{clamp_text, standing_text, CALIBRATE_CPU, CALIBRATE_CURVE, CALIBRATE_RESERVE};
 
 /// What the numbers are for, said once under the heading while the budget
 /// is off: only then is nothing limited by them.
@@ -46,7 +46,7 @@ pub(crate) fn watts(mw: u32) -> String {
 /// The step in a sentence's words.
 pub(crate) fn step_words(step: CalibrationStep) -> &'static str {
     match step {
-        CalibrationStep::CpuMinimum => "the CPU minimum",
+        CalibrationStep::CpuMinimum => "the CPU's curve",
         CalibrationStep::Reserve => "the system reserve",
     }
 }
@@ -81,7 +81,7 @@ pub(crate) fn run_line(run: &CalibrationRun, now_unix_s: u64) -> String {
 }
 
 /// A moment with how long ago it was.
-fn moment(at_unix_s: u64, now_unix_s: u64) -> String {
+pub(crate) fn moment(at_unix_s: u64, now_unix_s: u64) -> String {
     when::moment(&serde_json::json!(at_unix_s), now_unix_s)
 }
 
@@ -153,9 +153,10 @@ fn missing_lines(out: &mut String, state: &BudgetState) {
              enter it with '{ENTER_RESERVE}'"
         ));
     }
-    if state.cpu_minimum.is_none() {
+    if state.cpu_curve.is_empty() {
         missing.push(format!(
-            "the CPU minimum: measure it on mains with 'gputuner {CALIBRATE_CPU}'"
+            "the CPU's curve: measure it on mains with 'gputuner {CALIBRATE_CPU}' (its first \
+             point is the CPU minimum)"
         ));
     }
     if missing.is_empty() {
@@ -194,6 +195,7 @@ pub(crate) fn state_lines(out: &mut String, state: &BudgetState, now_unix_s: u64
     clamp_text::limit_line(out, state);
     reserve_lines(out, state.reserve.as_ref(), now_unix_s);
     cpu_minimum_lines(out, state, now_unix_s);
+    standing_text::curve_line(out, state, now_unix_s);
     clamp_text::clamp_lines(out, state);
     missing_lines(out, state);
     match &state.calibration {
@@ -239,23 +241,36 @@ pub fn before_start(step: CalibrationStep) -> String {
     let mut out = String::new();
     match step {
         CalibrationStep::CpuMinimum => {
-            let _ = writeln!(out, "Calibration of the CPU minimum: nothing was started.");
+            let _ = writeln!(out, "Calibration of the CPU's curve: nothing was started.");
             let _ = writeln!(
                 out,
-                "What it does: for about {CPU_MINIMUM_SECONDS} s, on mains, the service keeps \
-                 every core busy and caps the processor's frequency at its floor, and reads what \
-                 the CPU package draws. For that time the machine is slow and the fans rise. Then \
-                 the cap is taken away again and the load stopped."
+                "What it does: on mains, the service first sets the cap on the processor's \
+                 frequency to its floor. Then it keeps every core busy and raises the cap step by \
+                 step, {CURVE_STEP_MHZ} MHz at a time, reading what the CPU package draws at each \
+                 cap, until the cap no longer holds the CPU down or the machine comes near what \
+                 the adapter gives (the CPU and the GPUs together within {} of the allowance). \
+                 That takes up to about three minutes. The machine is slow at first and the fans \
+                 rise. Then the cap is taken away again and the load stopped.",
+                watts(CURVE_HEADROOM_MW)
             );
             let _ = writeln!(
                 out,
-                "Before you start: plug the power adapter in and leave it in. A cap set with \
-                 'gputuner cpu-cap set' must be cleared first (gputuner cpu-cap clear)."
+                "What it is for: the draws at each cap are the CPU's curve, from which the budget \
+                 finds the cap that holds the CPU to its share; the first of them, at the floor, \
+                 is the CPU minimum."
             );
             let _ = writeln!(
                 out,
-                "To start it: gputuner {CALIBRATE_CPU} --yes (needs the installed GPUTuner \
-                 service; it waits until the calibration ends, and Ctrl+C cancels it)"
+                "Before you start: plug the power adapter in and leave it in. Close every game and \
+                 every program that uses the GPU: the calibration is refused while the GPU is \
+                 busy. A cap set with 'gputuner cpu-cap set' must be cleared first (gputuner \
+                 cpu-cap clear)."
+            );
+            let _ = writeln!(
+                out,
+                "To start it: gputuner {CALIBRATE_CPU} --yes (or gputuner {CALIBRATE_CURVE} --yes, \
+                 the same step; needs the installed GPUTuner service; it waits until the \
+                 calibration ends, and Ctrl+C cancels it)"
             );
         }
         CalibrationStep::Reserve => {

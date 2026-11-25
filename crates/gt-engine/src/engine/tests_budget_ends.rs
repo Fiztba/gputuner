@@ -11,7 +11,7 @@ use super::tests_budget::{on_battery, on_mains, BudgetRig, START_MS, WHO};
 use crate::budget::BudgetError;
 use crate::testing::{FakePlanWrite, BALANCED};
 
-/// A rig with a CPU minimum under way whose cap was set at five seconds.
+/// A rig with a curve under way, its cap at the floor from the start.
 fn capped(name: &str) -> BudgetRig {
     let rig = BudgetRig::new(name);
     rig.pass(0, on_mains(Some(150_000)));
@@ -71,7 +71,8 @@ fn plugging_in_ends_the_reserve_and_pulling_the_cable_ends_the_cpu_minimum() {
 fn a_reading_missing_for_ten_seconds_ends_it_with_or_without_passes() {
     let rig = capped("budget-end-missing");
     for second in 7..16 {
-        assert!(rig.pass(second, on_mains(None)).is_empty(), "second {second}");
+        rig.pass(second, on_mains(None));
+        assert!(rig.engine.calibration_under_way(), "second {second}");
     }
     rig.pass(16, on_mains(None));
     let text = ended(&rig);
@@ -142,7 +143,7 @@ fn a_cap_taken_away_or_set_by_hand_ends_it() {
     assert_eq!(rig.plan.caps(BALANCED), Some([2_000; 3]), "their value stays");
     rig.finish();
 
-    // A cap set by hand before the calibration set its own.
+    // A cap set by hand while it runs replaces the one it set.
     let rig = BudgetRig::new("budget-end-by-hand");
     rig.pass(0, on_mains(Some(150_000)));
     rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap();
@@ -151,7 +152,7 @@ fn a_cap_taken_away_or_set_by_hand_ends_it() {
     rig.pass(5, on_mains(Some(150_000)));
     let state = rig.engine.budget_state();
     let text = state.last_calibration.unwrap().text;
-    assert!(text.contains("set by hand while it ran"), "{text}");
+    assert!(text.contains("taken away or replaced"), "{text}");
     assert!(!rig.load.running());
     // Theirs is left as it is.
     assert_eq!(rig.engine.cpu_cap_entry().map(|entry| entry.applied_mhz), Some(3_000));
@@ -168,6 +169,9 @@ fn a_load_or_a_cap_that_cannot_be_started_or_set_ends_it() {
     assert!(matches!(error, BudgetError::NotAvailable(_)));
     assert!(error.to_string().contains("no threads"), "{error}");
     assert_eq!(rig.engine.budget_state().calibration, None);
+    // The cap it set first is taken away again.
+    assert_eq!(rig.engine.cpu_cap_entry(), None);
+    assert_eq!(rig.plan.caps(BALANCED), Some([0; 3]));
     // The reserve starts its load only after the idle phase.
     rig.pass(1, on_battery(Some(-40_000), Some(16_000), 80));
     rig.engine.start_calibration(CalibrationStep::Reserve, WHO).unwrap();
@@ -176,14 +180,29 @@ fn a_load_or_a_cap_that_cannot_be_started_or_set_ends_it() {
     assert!(text.contains("load could not be started: no threads"), "{text}");
     rig.finish();
 
+    // The floor refused: nothing starts.
     let rig = BudgetRig::new("budget-end-cap-refused");
     rig.plan.script_writes(vec![FakePlanWrite::Refused("access denied".into())]);
     rig.pass(0, on_mains(Some(150_000)));
+    let error = rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap_err();
+    assert!(matches!(error, BudgetError::NotAvailable(_)));
+    let text = error.to_string();
+    assert!(text.contains("could not be set to its floor") && text.contains("access denied"), "{text}");
+    assert_eq!(rig.load.starts(), 0);
+    assert_eq!(rig.engine.budget_state().calibration, None);
+    rig.finish();
+
+    // A raise refused: the run ends, the load stopped and the cap cleared.
+    let rig = BudgetRig::new("budget-end-raise-refused");
+    let refused = FakePlanWrite::Refused("access denied".into());
+    rig.plan.script_writes(vec![FakePlanWrite::Taken, refused]);
+    rig.pass(0, on_mains(Some(150_000)));
     rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap();
-    rig.pass(5, on_mains(Some(150_000)));
+    for second in 1..=8 {
+        rig.pass(second, on_mains(Some(26_000)));
+    }
     let text = ended(&rig);
-    assert!(text.contains("could not be set to its floor"), "{text}");
-    assert!(text.contains("access denied"), "{text}");
+    assert!(text.contains("could not be set") && text.contains("access denied"), "{text}");
     rig.finish();
 }
 

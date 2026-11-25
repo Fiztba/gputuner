@@ -6,16 +6,22 @@
 //! command sends `start_calibration`, then reads `get_budget` about once a
 //! second and says each change of phase with the seconds left, until the
 //! state has no calibration under way; then it prints the outcome's sentence
-//! and the numbers. The wait is bounded by the run's own end time plus
+//! and the numbers. The CPU's curve is measured point by point: each point
+//! is said as the state shows it, or, where the state does not, the seconds
+//! left at each point's end ([`Points`]). The wait is bounded by the run's own end time plus
 //! [`GRACE_S`]. Ctrl+C sends `cancel_calibration` before the command ends.
 
 use std::time::Duration;
 
-use gt_core::budget::{BudgetState, CalibrationOutcome, CalibrationPhase, CalibrationStep};
+use gt_core::budget::{
+    BudgetState, CalibrationOutcome, CalibrationPhase, CalibrationRun, CalibrationStep, CurvePoint,
+    CURVE_FIRST_POINT_SECONDS, CURVE_POINT_SECONDS,
+};
 use gt_ipc::Method;
 use serde_json::{json, Value};
 
 use super::interrupt::CtrlC;
+use super::standing_text;
 use super::text::{self, phase_words, step_words};
 use super::{explain_change, now_unix_s, state_of, step_wire};
 use crate::commands::pretty;
@@ -174,18 +180,24 @@ pub(crate) fn calibrate(
             when::utc(run.ends_at_unix_s)
         ));
     }
+    let mut points = Points::new(step, &state);
     let mut seen = Seen { raw, state };
     let mut shown: Option<CalibrationPhase> = None;
     let ending = loop {
         let Some(run) = seen.state.calibration else { break Ending::Ended };
-        if shown != Some(run.phase) {
+        let now = world.now_unix_s();
+        let phase_changed = shown != Some(run.phase);
+        if phase_changed {
             world.note(&format!(
                 "calibration of {}: {}, {}",
                 step_words(run.step),
                 phase_words(run.phase),
-                text::left(&run, world.now_unix_s())
+                text::left(&run, now)
             ));
             shown = Some(run.phase);
+        }
+        for line in points.notes(&seen.state, &run, now, phase_changed) {
+            world.note(&line);
         }
         if world.interrupted() {
             seen = cancel(source, world, &seen, step)?;
@@ -223,6 +235,91 @@ pub(crate) fn calibrate(
         }
     }
     finish(source.name(), step, ending, &seen, since, json, world.now_unix_s())
+}
+
+/// The points of the CPU's curve as a watch says them. The state's phase
+/// does not name a point: where the state's curve grows while the run is
+/// under way, each new point is said with its cap and draw; where it does
+/// not, the seconds left are said at each point's end on the run's clock
+/// (the first point after [`CURVE_FIRST_POINT_SECONDS`], each later one
+/// after [`CURVE_POINT_SECONDS`]). The reserve's calibration has no points.
+struct Points {
+    /// Whether the step measures the curve.
+    curve: bool,
+    /// The curve as last seen, in rising order of cap.
+    seen: Vec<CurvePoint>,
+    /// Whether the state has named a point during this run.
+    named: bool,
+    /// The run's clock: the end of the point under way, in seconds since
+    /// 1970; `None` before the run has been seen.
+    next_end: Option<u64>,
+}
+
+impl Points {
+    /// The points before the first look: the curve in the start's answer
+    /// (the one stored before this run, if any) is not this run's.
+    fn new(step: CalibrationStep, state: &BudgetState) -> Self {
+        Self {
+            curve: step == CalibrationStep::CpuMinimum,
+            seen: standing_text::rising(&state.cpu_curve),
+            named: false,
+            next_end: None,
+        }
+    }
+
+    /// What to say of the points at `now`, with `state` and its `run` under
+    /// way. `phase_said` tells that a line was said at this look already.
+    fn notes(
+        &mut self,
+        state: &BudgetState,
+        run: &CalibrationRun,
+        now: u64,
+        phase_said: bool,
+    ) -> Vec<String> {
+        if !self.curve {
+            return Vec::new();
+        }
+        let what = step_words(run.step);
+        let curve = standing_text::rising(&state.cpu_curve);
+        if curve != self.seen {
+            // The points this look adds: those past the part both share.
+            let same = curve.iter().zip(&self.seen).take_while(|(a, b)| a == b).count();
+            let lines: Vec<String> = curve[same..]
+                .iter()
+                .map(|point| {
+                    format!(
+                        "calibration of {what}: {} with every core busy, {}",
+                        standing_text::point_text(point),
+                        text::left(run, now)
+                    )
+                })
+                .collect();
+            self.seen = curve;
+            // A curve that was only cleared names no point.
+            if !lines.is_empty() {
+                self.named = true;
+                return lines;
+            }
+        }
+        if self.named {
+            return Vec::new();
+        }
+        let first_end =
+            run.started_at_unix_s.saturating_add(u64::from(CURVE_FIRST_POINT_SECONDS));
+        let mut end = self.next_end.unwrap_or(first_end);
+        if now < end {
+            self.next_end = Some(end);
+            return Vec::new();
+        }
+        while end <= now {
+            end = end.saturating_add(u64::from(CURVE_POINT_SECONDS.max(1)));
+        }
+        self.next_end = Some(end);
+        if phase_said {
+            return Vec::new();
+        }
+        vec![format!("calibration of {what}: {}, {}", phase_words(run.phase), text::left(run, now))]
+    }
 }
 
 /// Once the run is gone from the state without this run's outcome: reads

@@ -123,9 +123,102 @@ pub struct CalibrationOutcome {
 
 /// How many readings the clamp averages over.
 pub const CLAMP_AVERAGE_READINGS: usize = 3;
-/// How long the draw must be over the allowance before the cap is lowered,
-/// in seconds. A starting value, to be chosen by testing.
-pub const CLAMP_OVER_SECONDS: u32 = 3;
+/// How many readings in a row the draw must be over the allowance before
+/// the cap is trimmed. A starting value, to be chosen by testing.
+pub const CLAMP_OVER_SECONDS: u32 = 2;
+/// The distance between two caps of the curve's calibration, in megahertz.
+pub const CURVE_STEP_MHZ: u32 = 500;
+/// How long the curve's first point, at the floor, is measured, in seconds.
+pub const CURVE_FIRST_POINT_SECONDS: u32 = 8;
+/// How long each later point of the curve is measured, in seconds.
+pub const CURVE_POINT_SECONDS: u32 = 6;
+/// How many of the last seconds of a point count towards its figure.
+pub const CURVE_COUNTED_SECONDS: u32 = 3;
+/// How far below the allowance the curve's calibration stops raising the cap,
+/// in milliwatts, so that it never takes the machine over itself.
+pub const CURVE_HEADROOM_MW: u32 = 15_000;
+/// The curve's calibration is refused while a GPU draws more than its
+/// highest limit divided by this.
+pub const CURVE_GPU_IDLE_DIVISOR: u32 = 3;
+
+/// One point of the CPU's curve: what the package draws with every core busy
+/// at one cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurvePoint {
+    /// The cap on the processor's frequency, in megahertz.
+    pub cap_mhz: u32,
+    /// The package's draw at it, in milliwatts.
+    pub mw: u32,
+}
+
+/// The draw the curve gives at `cap_mhz`, read between its points. Below the
+/// first point it is the first point's draw; above the last it is the last
+/// point's, because a cap above where the curve ends no longer binds. `None`
+/// for an empty curve. The points must be in rising order of cap.
+pub fn curve_draw_mw(curve: &[CurvePoint], cap_mhz: u32) -> Option<u32> {
+    let (first, last) = (curve.first()?, curve.last()?);
+    if cap_mhz <= first.cap_mhz {
+        return Some(first.mw);
+    }
+    if cap_mhz >= last.cap_mhz {
+        return Some(last.mw);
+    }
+    let pair = curve.windows(2).find(|pair| cap_mhz <= pair[1].cap_mhz)?;
+    let (a, b) = (pair[0], pair[1]);
+    let span = u64::from(b.cap_mhz - a.cap_mhz).max(1);
+    let along = u64::from(cap_mhz - a.cap_mhz);
+    let (low, high) = (i64::from(a.mw), i64::from(b.mw));
+    // Between two points of a measured curve, so it fits.
+    Some((low + (high - low) * along as i64 / span as i64).max(0) as u32)
+}
+
+/// What the curve says about holding the CPU to a share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandingCap {
+    /// No cap is needed: even where the cap no longer binds, the curve's
+    /// draw is within the share.
+    NotNeeded,
+    /// This cap holds the CPU within the share.
+    Cap(u32),
+    /// Even at the floor the curve's draw is above the share, by this many
+    /// milliwatts. The cap stands at the floor.
+    AtFloor {
+        /// By how much the share cannot be met.
+        over_by_mw: u32,
+    },
+}
+
+/// The standing cap for a CPU share of `share_mw`: the highest cap, in whole
+/// steps from the floor up to the curve's last point, whose draw on the curve
+/// is at or below the share less half the band. `None` for an empty curve.
+pub fn standing_cap(curve: &[CurvePoint], share_mw: u32) -> Option<StandingCap> {
+    let last = curve.last()?;
+    let floor = crate::cpu_cap::CPU_CAP_FLOOR_MHZ;
+    let step = crate::cpu_cap::CPU_CAP_STEP_MHZ;
+    let target = share_mw.saturating_sub(CLAMP_BAND_MW / 2);
+    if last.mw <= target {
+        return Some(StandingCap::NotNeeded);
+    }
+    let at_floor = curve_draw_mw(curve, floor)?;
+    if at_floor > target {
+        return Some(StandingCap::AtFloor { over_by_mw: at_floor.saturating_sub(share_mw) });
+    }
+    let mut best = floor;
+    let mut cap = floor;
+    while cap <= last.cap_mhz {
+        if curve_draw_mw(curve, cap)? <= target {
+            best = cap;
+        }
+        cap += step;
+    }
+    Some(StandingCap::Cap(best))
+}
+
+/// The CPU's share: the allowance less the highest limit each GPU can be
+/// given now, summed. `None` when nothing is left.
+pub fn cpu_share_mw(allowance_mw: u32, gpu_limits_mw: u32) -> Option<u32> {
+    allowance_mw.checked_sub(gpu_limits_mw).filter(|&left| left > 0)
+}
 /// How long the draw must be under the allowance by more than the band
 /// before the cap is raised, in seconds. A starting value.
 pub const CLAMP_UNDER_SECONDS: u32 = 10;
@@ -183,6 +276,15 @@ pub struct ClampState {
     /// force: the allowance less those limits. `None` while the allowance or
     /// a limit is not known, and when nothing is left.
     pub fitting_sustained_mw: Option<u32>,
+    /// The highest limit each GPU can be given now, summed, in milliwatts;
+    /// `None` while one of them is not known.
+    pub gpu_limits_mw: Option<u32>,
+    /// The CPU's share: the allowance less those limits. `None` while either
+    /// is not known, and when nothing is left.
+    pub cpu_share_mw: Option<u32>,
+    /// The cap that stands for that share, from the curve; `None` when none
+    /// is needed or the curve is not there.
+    pub standing_cap_mhz: Option<u32>,
 }
 
 impl ClampState {
@@ -197,6 +299,9 @@ impl ClampState {
             cap_mhz: None,
             over_by_mw: None,
             fitting_sustained_mw: None,
+            gpu_limits_mw: None,
+            cpu_share_mw: None,
+            standing_cap_mhz: None,
         }
     }
 }
@@ -288,6 +393,9 @@ pub struct BudgetState {
     pub reserve: Option<Reserve>,
     /// The CPU minimum, once it has been measured.
     pub cpu_minimum: Option<CpuMinimum>,
+    /// The CPU's curve: the package's draw with every core busy at a row of
+    /// caps, in rising order of cap. Empty until it has been measured.
+    pub cpu_curve: Vec<CurvePoint>,
     /// The calibration under way, if one is.
     pub calibration: Option<CalibrationRun>,
     /// How the newest calibration ended, if one ever ran.
@@ -464,6 +572,41 @@ mod tests {
         assert_eq!(cpu_floor_draw_mw(None, None), None);
     }
 
+    fn laptop_curve() -> Vec<CurvePoint> {
+        [(1_000, 26_000), (1_500, 34_000), (2_000, 47_000), (3_000, 87_000), (4_000, 152_000)]
+            .into_iter()
+            .map(|(cap_mhz, mw)| CurvePoint { cap_mhz, mw })
+            .collect()
+    }
+
+    #[test]
+    fn the_curve_is_read_between_its_points_and_flat_beyond_them() {
+        let curve = laptop_curve();
+        assert_eq!(curve_draw_mw(&curve, 1_000), Some(26_000));
+        assert_eq!(curve_draw_mw(&curve, 500), Some(26_000));
+        assert_eq!(curve_draw_mw(&curve, 2_500), Some(67_000));
+        assert_eq!(curve_draw_mw(&curve, 3_500), Some(119_500));
+        assert_eq!(curve_draw_mw(&curve, 4_000), Some(152_000));
+        assert_eq!(curve_draw_mw(&curve, 5_000), Some(152_000));
+        assert_eq!(curve_draw_mw(&[], 3_000), None);
+    }
+
+    #[test]
+    fn the_standing_cap_is_the_highest_cap_within_the_share() {
+        let curve = laptop_curve();
+        // A share of 127.2 W: the target is 123.2 W; 3500 MHz gives 119.5 W and
+        // 3600 MHz gives 126 W.
+        assert_eq!(standing_cap(&curve, 127_200), Some(StandingCap::Cap(3_500)));
+        // A share the curve never reaches needs no cap.
+        assert_eq!(standing_cap(&curve, 160_000), Some(StandingCap::NotNeeded));
+        // A share below the floor's draw is held at the floor and says by how much.
+        assert_eq!(standing_cap(&curve, 20_000), Some(StandingCap::AtFloor { over_by_mw: 6_000 }));
+        assert_eq!(standing_cap(&curve, 30_000), Some(StandingCap::Cap(1_000)));
+        assert_eq!(standing_cap(&[], 127_200), None);
+        assert_eq!(cpu_share_mw(302_200, 175_000), Some(127_200));
+        assert_eq!(cpu_share_mw(150_000, 175_000), None);
+    }
+
     #[test]
     fn watts_are_written_with_one_decimal() {
         assert_eq!(watts_text(26_040), "26.0");
@@ -488,6 +631,9 @@ mod tests {
                 cap_mhz: Some(3_300),
                 over_by_mw: None,
                 fitting_sustained_mw: Some(124_000),
+                gpu_limits_mw: Some(175_000),
+                cpu_share_mw: cpu_share_mw(299_000, 175_000),
+                standing_cap_mhz: Some(3_300),
             },
             reserve: Some(Reserve {
                 mw: 31_000,
@@ -498,6 +644,11 @@ mod tests {
                 gpu_uncounted: false,
             }),
             cpu_minimum: Some(CpuMinimum { mw: 26_000, at_unix_s: 1_764_049_000, cap_mhz: 1_000, uncapped_mw: 152_000 }),
+            cpu_curve: vec![
+                CurvePoint { cap_mhz: 1_000, mw: 26_000 },
+                CurvePoint { cap_mhz: 3_000, mw: 87_000 },
+                CurvePoint { cap_mhz: 4_000, mw: 152_000 },
+            ],
             calibration: Some(CalibrationRun {
                 step: CalibrationStep::Reserve,
                 phase: CalibrationPhase::Loaded,

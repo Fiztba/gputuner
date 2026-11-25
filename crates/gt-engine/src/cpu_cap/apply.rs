@@ -119,11 +119,13 @@ impl CpuCap {
     /// `apply_failed` recorded;
     /// when the put-back fails too, the entry stays for the next start and
     /// the incident is `put_back_failed`. `Ok` holds a line for the log when
-    /// the journal could not be marked applied.
+    /// the journal could not be marked applied. `on_failure`, when given, is
+    /// called after a write that failed and before anything is put back.
     pub(super) fn write_entry(
         &self,
         ctx: &Ctx<'_>,
         entry: CapEntry,
+        on_failure: Option<&dyn Fn()>,
     ) -> Result<Option<String>, CpuCapError> {
         let power = power(ctx)?;
         let mut next = self.file().map_err(CpuCapError::NotAvailable)?;
@@ -156,6 +158,9 @@ impl CpuCap {
                 "a cap of {mhz} MHz written to the power plan {plan} cannot be read back: {why}"
             )),
         };
+        if let Some(on_failure) = on_failure {
+            on_failure();
+        }
         Err(self.undo(ctx, &entry, &cause.to_string(), cause))
     }
 
@@ -207,9 +212,23 @@ impl CpuCap {
         mhz: u32,
         who: &str,
     ) -> Result<CpuCapChange, CpuCapError> {
+        self.set_guarded(ctx, mhz, who, None)
+    }
+
+    /// [`CpuCap::set`], calling `on_failure` (when given) as soon as the
+    /// write of the cap has failed, before what was there before is put
+    /// back: a calibration stops its load there, so that a failed write
+    /// never leaves its load running with no cap. **Writes the power plan.**
+    pub(crate) fn set_guarded(
+        &self,
+        ctx: &Ctx<'_>,
+        mhz: u32,
+        who: &str,
+        on_failure: Option<&dyn Fn()>,
+    ) -> Result<CpuCapChange, CpuCapError> {
         let _op = self.begin();
         let mut lines = Vec::new();
-        let outcome = self.set_locked(ctx, mhz, who, &mut lines);
+        let outcome = self.set_locked(ctx, mhz, who, on_failure, &mut lines);
         if outcome.is_err() {
             self.keep_unlogged(lines);
         }
@@ -223,6 +242,7 @@ impl CpuCap {
         ctx: &Ctx<'_>,
         mhz: u32,
         who: &str,
+        on_failure: Option<&dyn Fn()>,
         lines: &mut Vec<String>,
     ) -> Result<CpuCapChange, CpuCapError> {
         let read = read_plan(ctx);
@@ -272,7 +292,7 @@ impl CpuCap {
             who: who.to_owned(),
             process: crate::ceiling::process_token(),
         };
-        let outcome = self.write_entry(ctx, entry);
+        let outcome = self.write_entry(ctx, entry, on_failure);
         let state = self.publish(ctx);
         let unsaved = outcome?;
         lines.push(format!(

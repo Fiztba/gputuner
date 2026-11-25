@@ -1,9 +1,10 @@
 //! What the `budget` commands print of the clamp (`docs/ARCHITECTURE.md`,
 //! "The clamp"): whether the budget is on, the total draw limit in use, the
-//! allowance with its arithmetic, what the clamp is doing, the draws it
-//! steers by, the cap it holds, the highest draw seen at the floor and the
-//! sustained limit that would fit. Rendered from the state the service or
-//! the engine answered; nothing here judges a number.
+//! allowance with its arithmetic, the CPU's share and the standing cap
+//! ([`standing_text`]), what the clamp is doing, the draws it steers by, the
+//! cap it holds, the highest draw seen at the floor and the sustained limit
+//! that would fit. Rendered from the state the service or the engine
+//! answered; nothing here judges a number.
 
 use std::fmt::Write as _;
 
@@ -12,6 +13,7 @@ use gt_core::budget::{
     CLAMP_AVERAGE_READINGS,
 };
 
+use super::standing_text;
 use super::text::{heading, state_lines, watts};
 
 /// How to switch the budget on.
@@ -35,7 +37,7 @@ pub(crate) fn switch_line(out: &mut String, state: &BudgetState) {
         let _ = writeln!(
             out,
             "  budget: off (to switch it on: {SWITCH_ON}; it needs the adapter rating, a system \
-             reserve and an energy meter)"
+             reserve, the CPU's curve and an energy meter)"
         );
     }
 }
@@ -200,17 +202,10 @@ fn fitting_lines(out: &mut String, state: &BudgetState) {
 pub(crate) fn clamp_lines(out: &mut String, state: &BudgetState) {
     let clamp = &state.clamp;
     allowance_line(out, state);
+    standing_text::share_and_standing_lines(out, state);
     let _ = writeln!(out, "  clamp: {}", status_sentence(clamp));
     draws_line(out, clamp);
-    match clamp.cap_mhz {
-        Some(mhz) => {
-            let _ = writeln!(out, "  cap it holds: {mhz} MHz on mains");
-        }
-        None if state.enabled => {
-            let _ = writeln!(out, "  cap it holds: none");
-        }
-        None => {}
-    }
+    standing_text::held_cap_line(out, state);
     if let Some(seen) = state.floor_draw_seen_mw {
         let _ = writeln!(
             out,

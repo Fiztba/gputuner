@@ -1,0 +1,274 @@
+//! The standing cap's pure rules ("The clamp, second design: a standing
+//! cap"): the curve the rule uses, the CPU's share and the cap that stands
+//! for it, the slope a trim is sized from, and the draws seen at each cap.
+//! Reads and writes nothing.
+//!
+//! - *The curve in use* is the stored curve with, at each cap, the higher of
+//!   its figure and the highest draw seen at that cap; every cap at which a
+//!   draw was seen becomes a point of it. It is then made to rise or stay
+//!   level from one cap to the next (a point is never below the one before
+//!   it), so that a draw seen at one cap also holds every cap above it.
+//! - *The rule* gives the share (the allowance less the GPUs' highest
+//!   limits) and the standing cap ([`Standing`]); with no share left the cap
+//!   stands at the floor and says by how much the CPU's floor draw is over.
+
+use gt_core::budget::{
+    cpu_share_mw, curve_draw_mw, standing_cap, watts_text, CurvePoint, StandingCap,
+};
+use gt_core::cpu_cap::{CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
+
+/// How much higher than what is known at a cap a draw must be for it to be
+/// stored as seen there, in milliwatts: as for the floor's draw seen.
+pub const SEEN_STORE_STEP_MW: u32 = 1_000;
+
+fn w(mw: u32) -> String {
+    watts_text(i64::from(mw))
+}
+
+/// The bucket of one step a cap belongs to: the cap rounded down to a step.
+pub fn bucket(cap_mhz: u32) -> u32 {
+    cap_mhz / CPU_CAP_STEP_MHZ * CPU_CAP_STEP_MHZ
+}
+
+/// The curve the rule uses: `curve` with the draws `seen` taken in, made to
+/// rise or stay level. Empty when `curve` is. Pure.
+pub fn in_use(curve: &[CurvePoint], seen: &[CurvePoint]) -> Vec<CurvePoint> {
+    if curve.is_empty() {
+        return Vec::new();
+    }
+    let mut caps: Vec<u32> = curve.iter().chain(seen).map(|point| point.cap_mhz).collect();
+    caps.sort_unstable();
+    caps.dedup();
+    let mut highest = 0;
+    caps.into_iter()
+        .map(|cap_mhz| {
+            let measured = curve_draw_mw(curve, cap_mhz).unwrap_or(0);
+            let there = seen.iter().filter(|point| point.cap_mhz == cap_mhz).map(|point| point.mw);
+            highest = there.fold(measured, u32::max).max(highest);
+            CurvePoint { cap_mhz, mw: highest }
+        })
+        .collect()
+}
+
+/// Takes a draw seen at a cap into `seen` when it is at least
+/// [`SEEN_STORE_STEP_MW`] above what the curve in use gives there. Returns
+/// whether `seen` changed. Pure.
+pub fn note_seen(seen: &mut Vec<CurvePoint>, curve: &[CurvePoint], point: CurvePoint) -> bool {
+    let cap_mhz = bucket(point.cap_mhz);
+    let known = curve_draw_mw(&in_use(curve, seen), cap_mhz).unwrap_or(0);
+    if point.mw < known.saturating_add(SEEN_STORE_STEP_MW) {
+        return false;
+    }
+    match seen.iter_mut().find(|known| known.cap_mhz == cap_mhz) {
+        Some(known) => known.mw = point.mw,
+        None => {
+            seen.push(CurvePoint { cap_mhz, mw: point.mw });
+            seen.sort_unstable_by_key(|point| point.cap_mhz);
+        }
+    }
+    true
+}
+
+/// Watts per megahertz at `cap_mhz` on `curve`, as the milliwatts a number of
+/// megahertz buy: the segment the cap lies in (or the first, below the
+/// curve), and where that segment is level, the curve as a whole. `None`
+/// where the curve does not rise at all. Pure.
+pub fn slope_at(curve: &[CurvePoint], cap_mhz: u32) -> Option<(u32, u32)> {
+    let rise = |a: CurvePoint, b: CurvePoint| {
+        (b.mw > a.mw && b.cap_mhz > a.cap_mhz).then(|| (b.mw - a.mw, b.cap_mhz - a.cap_mhz))
+    };
+    let segment = curve.windows(2).find(|pair| cap_mhz <= pair[1].cap_mhz).or(curve.windows(2).last());
+    segment.and_then(|pair| rise(pair[0], pair[1])).or_else(|| rise(*curve.first()?, *curve.last()?))
+}
+
+/// Where the cap stands for the CPU's share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// No cap: the curve's draw is within the share even where the cap no
+    /// longer binds.
+    None,
+    /// This cap, in megahertz.
+    Cap(u32),
+    /// The floor; the CPU's floor draw on the curve is over the share by
+    /// this many milliwatts.
+    Floor {
+        /// By how much the share cannot be met.
+        over_by_mw: u32,
+    },
+}
+
+impl Standing {
+    /// The cap, in megahertz; `None` for no cap.
+    pub fn cap_mhz(self) -> Option<u32> {
+        match self {
+            Standing::None => None,
+            Standing::Cap(cap) => Some(cap),
+            Standing::Floor { .. } => Some(CPU_CAP_FLOOR_MHZ),
+        }
+    }
+}
+
+/// What the rule says now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    /// The allowance, in milliwatts.
+    pub allowance_mw: u32,
+    /// The GPUs' highest limits together, in milliwatts.
+    pub gpu_limits_mw: u32,
+    /// The CPU's share; `None` when nothing is left.
+    pub share_mw: Option<u32>,
+    /// Where the cap stands.
+    pub standing: Standing,
+    /// The curve in use.
+    pub curve: Vec<CurvePoint>,
+}
+
+/// Why there is no curve to steer by.
+pub const NO_CURVE: &str = "no curve of the CPU is stored, so there is no standing cap: switch the \
+    budget off and run the calibration of the CPU minimum, which measures the curve";
+
+/// The rule from the curve in use, the allowance and the GPUs' highest
+/// limits, or why there is none. Pure.
+pub fn rule(
+    curve: &[CurvePoint],
+    allowance_mw: &Result<u32, String>,
+    gpu_limits_mw: &Result<u32, String>,
+) -> Result<Rule, String> {
+    let allowance_mw = *allowance_mw.as_ref().map_err(Clone::clone)?;
+    let gpu_limits_mw = *gpu_limits_mw.as_ref().map_err(Clone::clone)?;
+    if curve.is_empty() {
+        return Err(NO_CURVE.to_owned());
+    }
+    let share_mw = cpu_share_mw(allowance_mw, gpu_limits_mw);
+    let standing = match share_mw {
+        None => {
+            let floor = curve_draw_mw(curve, CPU_CAP_FLOOR_MHZ).unwrap_or(0);
+            let over = u64::from(floor) + u64::from(gpu_limits_mw) - u64::from(allowance_mw);
+            Standing::Floor { over_by_mw: u32::try_from(over).unwrap_or(u32::MAX) }
+        }
+        Some(share) => match standing_cap(curve, share) {
+            Some(StandingCap::Cap(cap)) => Standing::Cap(cap),
+            Some(StandingCap::AtFloor { over_by_mw }) => Standing::Floor { over_by_mw },
+            Some(StandingCap::NotNeeded) | None => Standing::None,
+        },
+    };
+    Ok(Rule { allowance_mw, gpu_limits_mw, share_mw, standing, curve: curve.to_vec() })
+}
+
+/// The share and the standing cap with why, in the words of the log.
+pub fn rule_words(rule: &Rule) -> String {
+    let (allowance, limits) = (w(rule.allowance_mw), w(rule.gpu_limits_mw));
+    let last = rule.curve.last().copied().unwrap_or(CurvePoint { cap_mhz: 0, mw: 0 });
+    let Some(share) = rule.share_mw else {
+        let over = match rule.standing {
+            Standing::Floor { over_by_mw } => w(over_by_mw),
+            _ => w(0),
+        };
+        return format!(
+            "nothing is left for the CPU: the GPUs' highest limits, {limits} W, take the whole \
+             allowance of {allowance} W, so the cap stands at the floor, {CPU_CAP_FLOOR_MHZ} MHz, \
+             and the budget cannot be met by {over} W"
+        );
+    };
+    let head = format!(
+        "the CPU's share is {} W (the allowance of {allowance} W less the GPUs' highest limits, \
+         {limits} W)",
+        w(share)
+    );
+    match rule.standing {
+        Standing::None => format!(
+            "{head}: no cap is needed, since the curve's highest draw, {} W at {} MHz, is within it",
+            w(last.mw),
+            last.cap_mhz
+        ),
+        Standing::Cap(cap) => format!(
+            "{head}: the standing cap is {cap} MHz, where the curve gives {} W, the highest cap \
+             within the share less half the band",
+            w(curve_draw_mw(&rule.curve, cap).unwrap_or(0))
+        ),
+        Standing::Floor { over_by_mw } => format!(
+            "{head}: even at the floor the curve gives {} W, so the cap stands at the floor, \
+             {CPU_CAP_FLOOR_MHZ} MHz, and the share cannot be met by {} W",
+            w(curve_draw_mw(&rule.curve, CPU_CAP_FLOOR_MHZ).unwrap_or(0)),
+            w(over_by_mw)
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn points(list: &[(u32, u32)]) -> Vec<CurvePoint> {
+        list.iter().map(|&(cap_mhz, mw)| CurvePoint { cap_mhz, mw }).collect()
+    }
+
+    fn laptop() -> Vec<CurvePoint> {
+        points(&[(1_000, 26_000), (1_500, 34_000), (2_000, 47_000), (3_000, 87_000), (4_000, 152_000)])
+    }
+
+    #[test]
+    fn the_curve_in_use_takes_the_higher_figure_and_never_falls() {
+        assert!(in_use(&[], &points(&[(3_000, 99_000)])).is_empty());
+        let seen = points(&[(3_000, 100_000), (2_500, 40_000)]);
+        let used = in_use(&laptop(), &seen);
+        // 2500 MHz becomes a point at the curve's own 67 W (40 W is below
+        // it); 3000 MHz takes the 100 W seen; 4000 MHz stays.
+        assert_eq!(
+            used,
+            points(&[(1_000, 26_000), (1_500, 34_000), (2_000, 47_000), (2_500, 67_000), (3_000, 100_000), (4_000, 152_000)])
+        );
+        // A draw seen high at a low cap holds every cap above it.
+        let used = in_use(&laptop(), &points(&[(1_500, 60_000)]));
+        assert_eq!(used[1].mw, 60_000);
+        assert_eq!(used[2].mw, 60_000);
+        assert_eq!(used[3].mw, 87_000);
+    }
+
+    #[test]
+    fn a_draw_is_noted_only_when_a_watt_above_what_is_known() {
+        let mut seen = Vec::new();
+        assert!(!note_seen(&mut seen, &laptop(), CurvePoint { cap_mhz: 3_000, mw: 87_900 }));
+        assert!(note_seen(&mut seen, &laptop(), CurvePoint { cap_mhz: 3_050, mw: 90_000 }));
+        assert_eq!(seen, points(&[(3_000, 90_000)]));
+        assert!(!note_seen(&mut seen, &laptop(), CurvePoint { cap_mhz: 3_000, mw: 90_500 }));
+        assert!(note_seen(&mut seen, &laptop(), CurvePoint { cap_mhz: 2_000, mw: 50_000 }));
+        assert_eq!(seen, points(&[(2_000, 50_000), (3_000, 90_000)]));
+    }
+
+    #[test]
+    fn the_slope_is_the_segments_or_the_whole_curves() {
+        assert_eq!(slope_at(&laptop(), 3_500), Some((65_000, 1_000)));
+        assert_eq!(slope_at(&laptop(), 3_000), Some((40_000, 1_000)));
+        assert_eq!(slope_at(&laptop(), 900), Some((8_000, 500)));
+        assert_eq!(slope_at(&laptop(), 9_000), Some((65_000, 1_000)));
+        let level = points(&[(1_000, 20_000), (1_500, 40_000), (2_000, 40_000)]);
+        assert_eq!(slope_at(&level, 1_800), Some((20_000, 1_000)));
+        assert_eq!(slope_at(&points(&[(1_000, 20_000), (1_500, 20_000)]), 1_200), None);
+    }
+
+    #[test]
+    fn the_rule_gives_the_share_and_the_standing_cap() {
+        let ok = |mw: u32| Ok::<u32, String>(mw);
+        let rule = rule(&laptop(), &ok(302_200), &ok(175_000)).unwrap();
+        assert_eq!((rule.share_mw, rule.standing), (Some(127_200), Standing::Cap(3_500)));
+        let said = rule_words(&rule);
+        assert!(said.contains("127.2 W") && said.contains("3500 MHz") && said.contains("119.5 W"), "{said}");
+        let rule = super::rule(&laptop(), &ok(302_200), &ok(100_000)).unwrap();
+        assert_eq!(rule.standing, Standing::None);
+        assert!(rule_words(&rule).contains("no cap is needed"));
+        let rule = super::rule(&laptop(), &ok(200_000), &ok(180_000)).unwrap();
+        assert_eq!(rule.standing, Standing::Floor { over_by_mw: 6_000 });
+        // No share: the floor, over by the floor's draw and what the GPUs
+        // take beyond the allowance.
+        let rule = super::rule(&laptop(), &ok(170_000), &ok(175_000)).unwrap();
+        assert_eq!((rule.share_mw, rule.standing), (None, Standing::Floor { over_by_mw: 31_000 }));
+        assert!(rule_words(&rule).contains("nothing is left for the CPU"));
+        assert_eq!(Standing::Floor { over_by_mw: 1 }.cap_mhz(), Some(CPU_CAP_FLOOR_MHZ));
+        // What is missing, in order.
+        assert_eq!(super::rule(&[], &ok(1), &ok(1)), Err(NO_CURVE.to_owned()));
+        let no = Err::<u32, String>("no rating".to_owned());
+        assert_eq!(super::rule(&laptop(), &no, &ok(1)), Err("no rating".to_owned()));
+        assert_eq!(super::rule(&laptop(), &ok(1), &no), Err("no rating".to_owned()));
+    }
+}

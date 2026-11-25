@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use gt_core::budget::{BudgetState, ClampStatus};
 use gt_core::{GpuId, SystemSample, TelemetrySample};
 use gt_engine::budget::{file, BudgetFile};
-use gt_engine::testing::{FakeLoad, FakePowerPlan};
+use gt_engine::testing::{FakeControls, FakeLoad, FakePowerPlan};
 use gt_engine::{Engine, SampleEvent};
 use gt_ipc::methods as m;
 use gt_ipc::{ErrorCode, Method};
@@ -31,12 +31,14 @@ use crate::slot::EngineSlot;
 use crate::stop::Stop;
 use crate::supervisor::recover_tuning;
 use crate::testing::{
-    administrator, budget_engine, cap_plan, standard_user, temp_dir, test_trust, unique_plan,
+    administrator, budget_engine, budget_engine_over, cap_plan, controls_gpu, standard_user,
+    temp_dir, test_trust, unique_plan,
 };
 
-/// A server whose engine has no GPU, a power plan, a load and a clock in
-/// memory, its folder in a temporary folder that may hold a numbers' file
-/// from the start.
+/// A server whose engine has one GPU, `g0`, with the development laptop's
+/// controls (a power limit whose highest is 175 W), a power plan, a load and
+/// a clock in memory, its folder in a temporary folder that may hold a
+/// numbers' file from the start.
 struct Rig {
     dir: PathBuf,
     plan: FakePowerPlan,
@@ -54,7 +56,8 @@ impl Rig {
         let active = unique_plan();
         let plan = cap_plan(&active, &unique_plan());
         let (load, clock) = (FakeLoad::new(), Arc::new(AtomicU64::new(0)));
-        let engine = budget_engine(&dir, &plan, &load, &clock);
+        let gpus = vec![controls_gpu("g0", &FakeControls::laptop())];
+        let engine = budget_engine_over(&dir, &plan, &load, &clock, gpus);
         let server = Server::start(tag, Some(engine), identify);
         Self { dir, plan, active, clock, server }
     }
@@ -118,6 +121,7 @@ fn example_numbers() -> BudgetFile {
         cpu_minimum: state.cpu_minimum,
         last_calibration: state.last_calibration,
         floor_draw_seen_mw: state.floor_draw_seen_mw,
+        cpu_curve: state.cpu_curve,
         ..BudgetFile::default()
     }
 }
@@ -150,12 +154,18 @@ fn both_methods_answer_as_their_wire_examples_and_log_what_they_did() {
     let mut client = rig.server.connect();
     let state = client.ok::<m::SetBudgetEnabled>(json!({ "enabled": true })).state;
     assert!(state.enabled);
-    assert_eq!((state.clamp.status, state.clamp.cap_mhz), (ClampStatus::Idle, None));
+    // The standing cap at once: a share of 124 W beside the 175 W of g0.
+    assert_eq!((state.clamp.status, state.clamp.cap_mhz), (ClampStatus::Holding, Some(3_500)));
+    assert_eq!((state.clamp.cpu_share_mw, state.clamp.standing_cap_mhz), (Some(124_000), Some(3_500)));
     assert_eq!(lines(WHO, "budget: set_budget_enabled by S-1-5-21-8-8-9-1001 to on: done").len(), 1);
     assert_eq!(lines(WHO, "budget: switched on by S-1-5-21-8-8-9-1001").len(), 1);
+    let plan = rig.active.clone();
+    assert_eq!(lines(&plan, "cap: 3500 MHz written to every class").len(), 1);
+    assert_eq!(rig.plan.caps(&rig.active), Some([3_500; 3]));
 
-    // The passes the examples were taken after: the search comes down from
-    // 4400 to 3400 MHz, a sized move to 3200, a raise to 3300.
+    // The passes the examples were taken after: 130 W at 3500 MHz is over
+    // the allowance, a trim to 3400 MHz keeps the draw seen, the standing
+    // cap comes down to 3300 MHz with it, and the draw settles at 118 W.
     let mut said = Vec::new();
     let mut second = 1_762_790_800;
     let mut run = |cpu: u32, seconds: u64, said: &mut Vec<String>| {
@@ -164,15 +174,14 @@ fn both_methods_answer_as_their_wire_examples_and_log_what_they_did() {
             second += 1;
         }
     };
-    run(152_000, 8, &mut said);
-    run(127_500, 5, &mut said);
-    run(110_000, 12, &mut said);
-    run(118_000, 5, &mut said);
+    run(130_000, 2, &mut said);
+    run(118_000, 8, &mut said);
     let moves: Vec<&String> = said.iter().filter(|line| line.starts_with("budget: the draw is")).collect();
-    assert_eq!(moves.len(), 4, "{said:#?}");
-    assert!(moves[3].contains("from 3200 to 3300 MHz"), "{moves:?}");
+    assert_eq!(moves.len(), 1, "{said:#?}");
+    assert!(moves[0].contains("trimmed from 3500 MHz to 3400 MHz"), "{moves:?}");
+    assert!(said.iter().any(|line| line.contains("the standing cap is 3300 MHz")), "{said:#?}");
     let cap_lines = said.iter().filter(|line| line.contains("for the adapter budget")).count();
-    assert_eq!(cap_lines, 4, "every move through the cap's control: {said:#?}");
+    assert_eq!(cap_lines, 2, "every move through the cap's control: {said:#?}");
     assert_eq!(rig.plan.caps(&rig.active), Some([3_300; 3]));
 
     // Asked again, it is on already: the answer is the state, as the example.
@@ -208,32 +217,34 @@ fn the_watchs_passes_feed_the_clamp_through_the_gate_and_its_moves_are_logged() 
     let mut client = rig.server.connect();
     client.ok::<m::SetBudgetEnabled>(json!({ "enabled": true }));
     let on = budget_event(&mut listener, |state| state.enabled);
-    assert_eq!(on.clamp.status, ClampStatus::Idle);
-    for second in 0..3 {
-        assert_eq!(rig.watched_pass(1_762_791_000 + second, 152_000, 172_000), 2);
+    assert_eq!((on.clamp.status, on.clamp.cap_mhz), (ClampStatus::Holding, Some(3_500)));
+    // The load draws more than the curve: over on two readings, a trim.
+    for second in 0..4 {
+        assert_eq!(rig.watched_pass(1_762_791_000 + second, 150_000, 172_000), 2);
     }
-    // The move is in the log, with the draws that caused it and the cap's
+    // The trim is in the log, with the draws that caused it and the cap's
     // own line with the plan and the budget's account.
     let plan = rig.active.clone();
-    let written = lines(&plan, "cap: 4400 MHz written to every class");
-    assert_eq!(written.len(), 1, "{written:?}");
-    assert!(written[0].contains("for the adapter budget"), "{written:?}");
-    let holding = budget_event(&mut listener, |state| state.clamp.cap_mhz == Some(4_400));
+    let trimmed = lines(&plan, "cap: 3100 MHz written to every class");
+    assert_eq!(trimmed.len(), 1, "{trimmed:?}");
+    assert!(trimmed[0].contains("for the adapter budget"), "{trimmed:?}");
+    let said = log::capture::containing("trimmed from 3500 MHz to 3100 MHz");
+    assert!(said.iter().any(|line| line.contains("CPU package 150.0 W, GPUs 172.0 W")), "{said:?}");
+    let holding = budget_event(&mut listener, |state| state.clamp.cap_mhz == Some(3_100));
     assert_eq!(holding.clamp.status, ClampStatus::Holding);
-    assert_eq!(holding.clamp.cpu_mw, Some(152_000));
     // While the budget is on, a cap by hand is refused, with its sentence.
     let error = client.refused(m::SetCpuCap::NAME, json!({ "mhz": 3_000 }));
     assert_eq!(error.code, ErrorCode::NotAvailable);
     assert!(error.message.contains("switch the budget off first"), "{}", error.message);
     let error = client.refused(m::ClearCpuCap::NAME, json!({}));
     assert_eq!(error.code, ErrorCode::NotAvailable);
-    assert_eq!(rig.plan.caps(&plan), Some([4_400; 3]));
+    assert_eq!(rig.plan.caps(&plan), Some([3_100; 3]));
     // Once the service is stopping the passes are let go of unread.
     rig.server.ctx.slot.end_tuning();
-    for second in 3..20 {
+    for second in 4..20 {
         assert_eq!(rig.watched_pass(1_762_791_000 + second, 152_000, 172_000), 0);
     }
-    assert_eq!(rig.plan.caps(&plan), Some([4_400; 3]));
+    assert_eq!(rig.plan.caps(&plan), Some([3_100; 3]));
     rig.finish();
 }
 
@@ -286,8 +297,10 @@ fn every_refusal_has_its_code_and_its_sentence_and_is_logged() {
 }
 
 #[test]
-fn a_start_of_the_service_with_the_budget_on_says_that_the_clamp_starts_with_no_cap() {
+fn a_start_of_the_service_with_the_budget_on_says_the_share_and_waits_for_mains() {
     let dir = temp_dir("clamp-start");
+    let curve = BudgetFile { cpu_curve: example_numbers().cpu_curve, ..BudgetFile::default() };
+    file::save(&dir, &test_trust(), &curve).unwrap();
     let active = unique_plan();
     let plan = cap_plan(&active, &unique_plan());
     let (load, clock) = (FakeLoad::new(), Arc::new(AtomicU64::new(0)));
@@ -304,7 +317,7 @@ fn a_start_of_the_service_with_the_budget_on_says_that_the_clamp_starts_with_no_
     let said: Vec<&String> = lines.iter().filter(|line| line.starts_with("budget: ")).collect();
     assert_eq!(said.len(), 1, "{lines:?}");
     assert!(said[0].contains("is on, with an allowance of 299.0 W"), "{said:?}");
-    assert!(said[0].contains("the clamp starts with no cap"), "{said:?}");
+    assert!(said[0].contains("no cap is needed") && said[0].contains("first sample on mains"), "{said:?}");
     assert!(plan.writes().is_empty(), "nothing is set at a start");
     let state = engine.budget_state();
     assert!(state.enabled);

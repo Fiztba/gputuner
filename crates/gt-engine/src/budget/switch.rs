@@ -6,8 +6,10 @@
 //!   says what is missing: with no data folder this engine writes, a
 //!   numbers' file that cannot be read, a calibration under way, no adapter
 //!   rating, no system reserve, a limit that leaves nothing beside the
-//!   reserve, no energy meter, the cap unavailable here, and a cap of this
-//!   app's applied (clear it first). Once on, the clamp starts with no cap.
+//!   reserve, no energy meter, the cap unavailable here, a cap of this
+//!   app's applied (clear it first), no curve of the CPU, and a GPU whose
+//!   highest limit is not known. Once on, the standing cap is set at once
+//!   through the cap control, **which writes the power plan**.
 //! - *Switching off* takes the budget's cap away, if it holds one, through
 //!   the cap control: **which writes the power plan**.
 //! - *The total draw limit* is judged by
@@ -17,7 +19,7 @@
 use gt_core::budget::{check_total_draw_limit, watts_text};
 use gt_core::cpu_cap::CpuCapStatus;
 
-use super::clamp::{allowance, budget_cap, BUDGET_ACCOUNT};
+use super::clamp::{allowance, budget_cap, limits_sum, BUDGET_ACCOUNT};
 use super::governor::Governor;
 use super::ops::no_folder;
 use super::{file, higher, Budget, BudgetChange, BudgetError, BudgetFile, Ctx};
@@ -87,8 +89,9 @@ impl Budget {
             let allowance = allowance.map_or_else(|why| why, |mw| format!("{} W", w(mw)));
             lines.push(format!(
                 "budget: switched on by {who}, with an allowance of {allowance} for the CPU package \
-                 and the GPUs together: the clamp starts with no cap"
+                 and the GPUs together: the standing cap is set at once"
             ));
+            lines.extend(self.clamp_stand(ctx));
         } else {
             lines.push(format!("budget: switched off by {who}"));
             lines.extend(self.release(ctx, who));
@@ -142,6 +145,17 @@ impl Budget {
                  then switch the budget on",
                 entry.applied_mhz
             )));
+        }
+        if current.cpu_curve.is_empty() {
+            return not_available(
+                "no curve of the CPU is stored, so there is no cap to stand for its share: run the \
+                 calibration of the CPU minimum on mains, which measures it, then switch the budget \
+                 on"
+                    .to_owned(),
+            );
+        }
+        if let Err(why) = limits_sum(&self.gpu_limits(ctx, true)) {
+            return not_available(format!("{why}: switch the budget on once it can be read"));
         }
         None
     }

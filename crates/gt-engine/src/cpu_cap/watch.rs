@@ -162,7 +162,7 @@ impl CpuCap {
             who: entry.who.clone(),
             process: crate::ceiling::process_token(),
         };
-        match self.write_entry(ctx, next) {
+        match self.write_entry(ctx, next, None) {
             Ok(unsaved) => {
                 lines.push(format!(
                     "cap: {mhz} MHz applied in the active power plan {active}, as for {}: {} -> \

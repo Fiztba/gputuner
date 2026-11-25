@@ -479,6 +479,8 @@ mod tests_budget;
 #[cfg(test)]
 mod tests_budget_clamp;
 #[cfg(test)]
+mod tests_budget_curve;
+#[cfg(test)]
 mod tests_budget_ends;
 #[cfg(test)]
 mod tests_budget_load;

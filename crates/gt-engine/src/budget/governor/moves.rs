@@ -1,59 +1,54 @@
 //! The governor's moves and its bookkeeping: what it does when the cap it
-//! holds is not the control's, when a reading is missing, how it lowers and
-//! raises the cap, how it judges what a move bought, and its status.
+//! holds is not the control's, when a reading is missing, how it sets the
+//! standing cap, trims and comes back up, and its status.
 
 use gt_core::budget::{
-    watts_text, ClampStatus, CLAMP_BAND_MW, CLAMP_MISSING_SECONDS, CLAMP_OVER_SECONDS,
+    watts_text, ClampStatus, CurvePoint, CLAMP_BAND_MW, CLAMP_MISSING_SECONDS, CLAMP_OVER_SECONDS,
     CLAMP_UNDER_SECONDS,
 };
 use gt_core::cpu_cap::{CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
 
+use super::super::curve::{self, Rule, Standing};
 use super::{
-    down_to_step, leave, steps_for, Action, Decision, Governor, Kind, Reading, Slope,
-    FIGHT_WINDOW_MS, MOST_STEPS, QUIET_MIN_MW, SLOPE_MIN_MW,
+    average, down_to_step, gpus_total, leave, missing_what, steps_for, Action, Decision, Governor,
+    Kind, Reading, CLAMP_AVERAGE_READINGS, FIGHT_WINDOW_MS,
 };
 
 fn w(mw: u32) -> String {
     watts_text(i64::from(mw))
 }
 
+fn cap_words(cap: Option<u32>) -> String {
+    cap.map_or("no cap".to_owned(), |cap| format!("{cap} MHz"))
+}
+
 impl Governor {
     /// One look without a reading, for when the sampler's passes stop
     /// coming: after [`CLAMP_MISSING_SECONDS`] without a complete reading on
-    /// mains the governor lets go.
-    pub fn tick(&mut self, now_ms: u64, held_mhz: Option<u32>) -> Decision {
+    /// mains the governor lets go. It moves nothing: the cap stays where it
+    /// is, at or below the standing cap.
+    pub fn tick(&mut self, now_ms: u64, _held_mhz: Option<u32>) -> Decision {
         self.pending = None;
         if self.let_go.is_some() || self.stopped.is_some() {
             return leave(Vec::new());
         }
-        if self.state.status == ClampStatus::OnBattery || self.state.status == ClampStatus::Unavailable {
+        if matches!(self.state.status, ClampStatus::OnBattery | ClampStatus::Unavailable) {
             return leave(Vec::new());
         }
         let since = self.last_complete_ms.or(self.first_ms).unwrap_or(now_ms);
         if now_ms.saturating_sub(since) < u64::from(CLAMP_MISSING_SECONDS) * 1_000 {
             return leave(Vec::new());
         }
-        let r = Reading {
-            now_ms,
-            on_ac: None,
-            cpu_mw: None,
-            gpus: Vec::new(),
-            allowance_mw: Err(String::new()),
-            held_mhz,
-            highest_mhz: None,
-            start_mhz: None,
-        };
         let why = format!(
             "no reading has come for {CLAMP_MISSING_SECONDS} s, and the clamp does not steer \
              without one"
         );
-        self.let_go_for(&r, Vec::new(), why)
+        self.let_go_for(Vec::new(), why)
     }
-
 
     /// The cap the control holds for the budget is not the one the governor
     /// holds: one taken over is steered on from; one lost to somebody else
-    /// makes the governor start again from no cap.
+    /// makes the governor set the standing cap again.
     pub(super) fn reconcile(&mut self, r: &Reading, lines: &mut Vec<String>) {
         if self.cap == r.held_mhz {
             return;
@@ -61,9 +56,10 @@ impl Governor {
         let Some(mine) = self.cap else {
             // A cap the budget holds already, set in this run by an engine
             // that this one replaces: steered on from.
-            self.reset();
             self.cap = r.held_mhz;
-            self.answered = true;
+            self.standing = None;
+            self.trimmed = false;
+            self.clear_counts();
             if let Some(held) = r.held_mhz {
                 lines.push(format!("the budget holds a cap of {held} MHz already and steers on from it"));
             }
@@ -77,11 +73,13 @@ impl Governor {
             "the cap of {mine} MHz the budget set {what}: somebody else changed the processor's \
              maximum frequency"
         );
-        self.reset();
         self.cap = r.held_mhz;
+        self.standing = None;
+        self.trimmed = false;
+        self.clear_counts();
         match self.interfered(r.now_ms, &why) {
             Some(stop) => lines.push(format!("the clamp lets go: {stop}")),
-            None => lines.push(format!("{why}; the clamp starts again from no cap at its next judgement")),
+            None => lines.push(format!("{why}; the clamp sets its standing cap again")),
         }
     }
 
@@ -103,9 +101,99 @@ impl Governor {
         Some(stop)
     }
 
+    /// The standing cap the rule gives, when it is not the one set: `Ok`
+    /// with the move, or `Err` with the lines when no move is needed (it is
+    /// set, it is the cap held, or a trim holds the cap below it).
+    pub(super) fn standing_move(
+        &mut self,
+        r: &Reading,
+        rule: &Rule,
+        mut lines: Vec<String>,
+    ) -> Result<Decision, Vec<String>> {
+        let target = rule.standing;
+        if self.standing == Some(target) {
+            return Err(lines);
+        }
+        let words = curve::rule_words(rule);
+        let mut want = target.cap_mhz();
+        if let (Some(cap), Some(highest)) = (want, r.highest_mhz) {
+            if cap > highest {
+                want = Some(down_to_step(highest).max(CPU_CAP_FLOOR_MHZ));
+            }
+        }
+        if let (true, Some(cap)) = (self.trimmed, self.cap) {
+            if want.is_none_or(|want| want >= cap) {
+                self.standing = Some(target);
+                lines.push(format!(
+                    "{words}; a trim holds the cap at {cap} MHz, below it, and it comes back up by \
+                     itself"
+                ));
+                return Err(lines);
+            }
+        }
+        if want == self.cap {
+            self.standing = Some(target);
+            self.trimmed = false;
+            lines.push(format!("{words}; the cap is {} already", cap_words(want)));
+            return Err(lines);
+        }
+        lines.push(format!("{words}: the cap goes from {} to {}", cap_words(self.cap), cap_words(want)));
+        self.pending = Some(Kind::Standing(target));
+        let action = want.map_or(Action::TakeAway, Action::Set);
+        Ok(Decision { action, lines, seen: None })
+    }
+
+    /// Judges a reading on mains with the rule: missing readings, the time
+    /// after a move, the counts, a trim and a step back up.
+    pub(super) fn judge(&mut self, r: &Reading, rule: &Rule, mut lines: Vec<String>) -> Decision {
+        let gpus = gpus_total(&r.gpus);
+        let (Some(cpu), Some(gpus)) = (r.cpu_mw, gpus) else {
+            return self.missing(r, lines, missing_what(r.cpu_mw, gpus));
+        };
+        self.last_complete_ms = Some(r.now_ms);
+        if self.let_go.take().is_some() {
+            lines.push("the readings are back: the clamp steers again".to_owned());
+            self.clear_counts();
+        }
+        if r.now_ms < self.settle_until_ms {
+            self.update_status(None, Some(rule.standing));
+            return leave(lines);
+        }
+        self.window.push_back((cpu, gpus));
+        while self.window.len() > CLAMP_AVERAGE_READINGS {
+            self.window.pop_front();
+        }
+        let (avg_cpu, avg_gpus) = average(&self.window);
+        self.state.cpu_mw = Some(avg_cpu);
+        self.state.gpus_mw = Some(avg_gpus);
+        if self.window.len() == CLAMP_AVERAGE_READINGS && self.cap.is_some_and(|cap| cap <= CPU_CAP_FLOOR_MHZ) {
+            self.floor_seen_mw = Some(self.floor_seen_mw.map_or(avg_cpu, |seen| seen.max(avg_cpu)));
+        }
+        let total = cpu.saturating_add(gpus);
+        let allowance = rule.allowance_mw;
+        if total > allowance {
+            self.over_cpu.push(cpu);
+            self.under = 0;
+        } else if total.saturating_add(CLAMP_BAND_MW) < allowance {
+            self.under += 1;
+            self.over_cpu.clear();
+        } else {
+            self.over_cpu.clear();
+            self.under = 0;
+        }
+        self.update_status(Some((total, allowance)), Some(rule.standing));
+        if self.over_cpu.len() >= CLAMP_OVER_SECONDS as usize {
+            return self.trim(rule, lines, cpu, gpus);
+        }
+        if self.under >= CLAMP_UNDER_SECONDS && self.trimmed {
+            return self.raise(r, rule, lines, total);
+        }
+        leave(lines)
+    }
+
     /// A reading that lacks `what`: nothing changes until it has been
     /// missing for [`CLAMP_MISSING_SECONDS`]; then the governor lets go.
-    pub(super) fn missing(&mut self, r: &Reading, lines: Vec<String>, what: &str) -> Decision {
+    fn missing(&mut self, r: &Reading, lines: Vec<String>, what: &str) -> Decision {
         if self.let_go.is_some() {
             return leave(lines);
         }
@@ -117,161 +205,131 @@ impl Governor {
             "{what} has not been read for {CLAMP_MISSING_SECONDS} s, and the clamp does not steer \
              without it"
         );
-        self.let_go_for(r, lines, why)
+        self.let_go_for(lines, why)
     }
 
-    pub(super) fn let_go_for(&mut self, r: &Reading, mut lines: Vec<String>, why: String) -> Decision {
+    /// Lets go for `why`: nothing is trimmed until the readings are back,
+    /// and the cap stays where it is.
+    pub(super) fn let_go_for(&mut self, mut lines: Vec<String>, why: String) -> Decision {
         self.clear_counts();
-        self.forget_last();
         self.set_status(ClampStatus::LetGo, Some(why.clone()));
         self.let_go = Some(why.clone());
-        lines.push(format!("the clamp lets go: {why}"));
-        self.away_if_held(r, lines, 0)
-    }
-
-    /// Takes the cap away when the governor or the control holds one, at
-    /// most once a minute after a failure; otherwise nothing.
-    pub(super) fn away_if_held(&mut self, r: &Reading, lines: Vec<String>, avg_cpu: u32) -> Decision {
-        let held = self.cap.is_some() || r.held_mhz.is_some();
-        if held && r.now_ms >= self.retry_after_ms {
-            return self.ask(Action::TakeAway, avg_cpu, lines);
-        }
+        lines.push(format!(
+            "the clamp lets go: {why}; the cap stays where it is ({})",
+            cap_words(self.cap)
+        ));
         leave(lines)
     }
 
-    /// Lowers the cap: the search's first move from no cap, its next moves
-    /// [`MOST_STEPS`] steps at a time until the draw answers, and then moves
-    /// sized from the watts per megahertz the move before bought.
-    pub(super) fn lower(&mut self, r: &Reading, mut lines: Vec<String>, cpu: u32, gpus: u32, allowance: u32) -> Decision {
+    /// Lowers the cap by a move sized from the curve's slope at the cap, and
+    /// hands back the draw seen at the cap it was at. At the floor nothing
+    /// more is lowered.
+    fn trim(&mut self, rule: &Rule, mut lines: Vec<String>, cpu: u32, gpus: u32) -> Decision {
+        let seen_mw = average_of(&self.over_cpu);
+        self.over_cpu.clear();
+        let end = rule.curve.last().map_or(CPU_CAP_FLOOR_MHZ, |point| point.cap_mhz);
+        let from = self.cap.map_or(end, |cap| cap.min(end));
+        let seen = CurvePoint { cap_mhz: curve::bucket(from), mw: seen_mw };
         let total = cpu.saturating_add(gpus);
-        let (to, how) = match self.cap {
-            None => {
-                let Some(start) = r.start_mhz else {
-                    let why = "Windows does not report the processor's nominal frequency, so the \
-                               clamp has no frequency to start from"
-                        .to_owned();
-                    self.set_status(ClampStatus::Unavailable, Some(why));
-                    return leave(lines);
-                };
-                let start = r.highest_mhz.map_or(start, |highest| down_to_step(start.min(highest)));
-                (start.max(CPU_CAP_FLOOR_MHZ), "the first move of the search, from no cap".to_owned())
-            }
-            Some(cap) if !self.answered => {
-                let to = cap.saturating_sub(MOST_STEPS * CPU_CAP_STEP_MHZ).max(CPU_CAP_FLOOR_MHZ);
-                (to, format!("the draw has not answered the cap yet, so the search comes down {} MHz", cap - to))
-            }
-            Some(cap) => {
-                let target = allowance.saturating_sub(CLAMP_BAND_MW / 2);
-                let excess = total.saturating_sub(target);
-                let (steps, how) = match self.slope {
-                    Some(slope) => (
-                        steps_for(excess, slope),
-                        format!(
-                            "the move before bought {} W for {} MHz, so {} W comes off with about {} MHz",
-                            w(slope.mw),
-                            slope.mhz,
-                            w(excess),
-                            u64::from(excess) * u64::from(slope.mhz) / u64::from(slope.mw.max(1))
-                        ),
-                    ),
-                    None => (MOST_STEPS, "no move has yet shown what a megahertz buys".to_owned()),
-                };
-                let to = cap.saturating_sub(steps * CPU_CAP_STEP_MHZ).max(CPU_CAP_FLOOR_MHZ);
-                (to, how)
-            }
-        };
-        let from = self.cap.map_or("no cap".to_owned(), |cap| format!("{cap} MHz"));
-        lines.push(format!(
-            "the draw is over the allowance of {} W by {} W for {CLAMP_OVER_SECONDS} s (CPU package \
-             {} W, GPUs {} W): the cap goes from {from} to {to} MHz; {how}",
+        let allowance = rule.allowance_mw;
+        let over = format!(
+            "the draw is over the allowance of {} W by {} W on {CLAMP_OVER_SECONDS} readings in a \
+             row (CPU package {} W, GPUs {} W)",
             w(allowance),
-            w(total - allowance),
-            w(cpu),
-            w(gpus)
-        ));
-        self.ask(Action::Set(to), cpu, lines)
-    }
-
-    /// Raises the cap by half of the last lowering, at least a step; at the
-    /// cap the plan held before, takes it away instead.
-    pub(super) fn raise(&mut self, r: &Reading, mut lines: Vec<String>, cap: u32, cpu: u32, gpus: u32, allowance: u32) -> Decision {
-        let total = cpu.saturating_add(gpus);
-        let by = down_to_step(self.last_lowering_mhz / 2).max(CPU_CAP_STEP_MHZ);
-        let to = cap.saturating_add(by);
-        let under = format!(
-            "the draw is under the allowance of {} W by {} W, more than the band of {} W, for \
-             {CLAMP_UNDER_SECONDS} s (CPU package {} W, GPUs {} W)",
-            w(allowance),
-            w(allowance - total),
-            w(CLAMP_BAND_MW),
+            w(total.saturating_sub(allowance)),
             w(cpu),
             w(gpus)
         );
-        if let Some(highest) = r.highest_mhz.filter(|&highest| to >= highest) {
+        if self.cap.is_some_and(|cap| cap <= CPU_CAP_FLOOR_MHZ) {
+            lines.push(format!("{over}: the cap is at the floor already, so nothing more is lowered"));
+            return Decision { action: Action::Leave, lines, seen: Some(seen) };
+        }
+        let excess = total.saturating_sub(allowance.saturating_sub(CLAMP_BAND_MW / 2));
+        let slope = curve::slope_at(&rule.curve, from);
+        let steps = steps_for(excess, slope);
+        let to = from.saturating_sub(steps * CPU_CAP_STEP_MHZ).max(CPU_CAP_FLOOR_MHZ);
+        let how = match slope {
+            Some((mw, mhz)) => format!(
+                "the curve gives {} W per {mhz} MHz there, so {} W comes off with about {} MHz",
+                w(mw),
+                w(excess),
+                u64::from(excess) * u64::from(mhz) / u64::from(mw.max(1))
+            ),
+            None => "the curve does not rise there, so one step".to_owned(),
+        };
+        lines.push(format!(
+            "{over}: the cap is trimmed from {} to {to} MHz; {how}; {} W was seen at {} MHz",
+            cap_words(self.cap),
+            w(seen_mw),
+            seen.cap_mhz
+        ));
+        self.pending = Some(Kind::Trim);
+        Decision { action: Action::Set(to), lines, seen: Some(seen) }
+    }
+
+    /// One step back up after a trim, never above the standing cap nor the
+    /// cap the plan held before; with no standing cap, past the curve's end
+    /// the cap is taken away.
+    fn raise(&mut self, r: &Reading, rule: &Rule, mut lines: Vec<String>, total: u32) -> Decision {
+        let Some(cap) = self.cap else {
+            self.trimmed = false;
+            return leave(lines);
+        };
+        let allowance = rule.allowance_mw;
+        let under = format!(
+            "the draw is under the allowance of {} W by {} W, more than the band of {} W, on \
+             {CLAMP_UNDER_SECONDS} readings in a row",
+            w(allowance),
+            w(allowance.saturating_sub(total)),
+            w(CLAMP_BAND_MW)
+        );
+        let mut to = cap.saturating_add(CPU_CAP_STEP_MHZ);
+        if let Some(top) = rule.standing.cap_mhz() {
+            to = to.min(top);
+        }
+        let end = rule.curve.last().map_or(0, |point| point.cap_mhz);
+        let away = rule.standing.cap_mhz().is_none() && to > end;
+        if let (false, Some(highest)) = (away, r.highest_mhz) {
+            to = to.min(down_to_step(highest));
+        }
+        if !away && to <= cap {
+            self.trimmed = false;
+            self.under = 0;
+            return leave(lines);
+        }
+        self.pending = Some(Kind::Raise);
+        if away {
             lines.push(format!(
-                "{under}: a raise to {to} MHz reaches the cap the power plan held before, {highest} \
-                 MHz, so the cap of {cap} MHz is taken away"
+                "{under}: past the curve's end, where no cap is needed, the cap of {cap} MHz is \
+                 taken away"
             ));
-            return self.ask(Action::TakeAway, cpu, lines);
+            return Decision { action: Action::TakeAway, lines, seen: None };
         }
-        lines.push(format!("{under}: the cap goes from {cap} to {to} MHz"));
-        self.ask(Action::Set(to), cpu, lines)
+        lines.push(format!("{under}: the cap comes back up from {cap} to {to} MHz"));
+        Decision { action: Action::Set(to), lines, seen: None }
     }
 
-    /// Judges the answer to the last move, once a full average after it is
-    /// there: what it bought per megahertz, whether the search has been
-    /// answered, and whether a raise changed anything.
-    pub(super) fn judge(&mut self, avg_cpu: u32) {
-        let Some(mv) = self.last.as_mut().filter(|mv| !mv.judged) else { return };
-        mv.judged = true;
-        let mv = *mv;
-        let change = avg_cpu.abs_diff(mv.cpu_before);
-        if let Some(from) = mv.from {
-            let mhz = mv.to.abs_diff(from);
-            if change >= SLOPE_MIN_MW && mhz > 0 {
-                self.slope = Some(Slope { mw: change, mhz });
-            }
+    /// The status from the cap, the standing cap and, when there is one, the
+    /// newest reading's pair against the allowance.
+    pub(super) fn update_status(&mut self, judged: Option<(u32, u32)>, standing: Option<Standing>) {
+        if self.stopped.is_some() || self.let_go.is_some() {
+            return;
         }
-        match mv.kind {
-            Kind::Lower => {
-                if mv.cpu_before.saturating_sub(avg_cpu) >= CLAMP_BAND_MW {
-                    self.answered = true;
-                }
-            }
-            Kind::Raise => {
-                // Changed nothing: less than the band, or, where the raise
-                // was expected to buy less than twice the band, less than
-                // half of what it was expected to buy (at least the noise).
-                let quiet = match mv.expected_mw {
-                    Some(expected) => (expected / 2).clamp(QUIET_MIN_MW, CLAMP_BAND_MW),
-                    None => CLAMP_BAND_MW,
-                };
-                if change < quiet {
-                    self.quiet_raises += 1;
-                } else {
-                    self.quiet_raises = 0;
-                }
-            }
-        }
-    }
-
-    pub(super) fn ask(&mut self, action: Action, cpu: u32, lines: Vec<String>) -> Decision {
-        self.pending = Some((action, cpu));
-        Decision { action, lines }
-    }
-
-    /// The status from the cap and, when there is one, the newest average.
-    pub(super) fn update_status(&mut self, judged: Option<(u32, u32)>) {
         let at_floor = self.cap.is_some_and(|cap| cap <= CPU_CAP_FLOOR_MHZ);
-        let (status, over_by) = match (self.cap, judged) {
-            (None, _) => (ClampStatus::Idle, None),
-            (Some(_), Some((total, allowance))) if at_floor && total > allowance => {
-                (ClampStatus::AtFloor, Some(total - allowance))
+        let over_now = judged.and_then(|(total, allowance)| total.checked_sub(allowance)).filter(|&over| over > 0);
+        let over_standing = match standing {
+            Some(Standing::Floor { over_by_mw }) => Some(over_by_mw),
+            _ => None,
+        };
+        let (status, over) = match self.cap {
+            None => (ClampStatus::Idle, None),
+            Some(_) if at_floor && (over_now.is_some() || over_standing.is_some()) => {
+                (ClampStatus::AtFloor, over_now.or(over_standing))
             }
-            (Some(_), _) => (ClampStatus::Holding, None),
+            Some(_) => (ClampStatus::Holding, None),
         };
         self.set_status(status, None);
-        self.state.over_by_mw = over_by;
+        self.state.over_by_mw = over;
     }
 
     pub(super) fn set_status(&mut self, status: ClampStatus, reason: Option<String>) {
@@ -285,26 +343,13 @@ impl Governor {
 
     pub(super) fn clear_counts(&mut self) {
         self.window.clear();
-        self.over = 0;
+        self.over_cpu.clear();
         self.under = 0;
     }
+}
 
-    /// Forgets the last move's answer: the load it was measured under is
-    /// gone.
-    pub(super) fn forget_last(&mut self) {
-        if let Some(mv) = self.last.as_mut() {
-            mv.judged = true;
-        }
-    }
-
-    /// Back to no cap: what a cap taken away, lost or failed leaves.
-    pub(super) fn reset(&mut self) {
-        self.cap = None;
-        self.answered = false;
-        self.last = None;
-        self.quiet_raises = 0;
-        self.settle_until_ms = 0;
-        self.clear_counts();
-        self.state.cap_mhz = None;
-    }
+fn average_of(values: &[u32]) -> u32 {
+    let n = values.len().max(1) as u64;
+    // An average of `u32`s fits in a `u32`.
+    (values.iter().map(|&v| u64::from(v)).sum::<u64>() / n) as u32
 }

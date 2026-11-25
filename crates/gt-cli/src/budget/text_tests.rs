@@ -29,11 +29,13 @@ fn nothing_measured_names_every_missing_number_and_the_command_that_gives_it() {
         "GPUTuner adapter power budget (source: service)\n\
          {WHAT_THEY_ARE_FOR}\n  \
          budget: off (to switch it on: gputuner budget on; it needs the adapter rating, a system \
-         reserve and an energy meter)\n  \
+         reserve, the CPU's curve and an energy meter)\n  \
          adapter rating: not stored (store it with: gputuner adapter set <watts>)\n  \
          total draw limit: not known until the adapter rating is stored\n  \
          system reserve: not stored\n  \
          CPU minimum: not measured\n  \
+         CPU's curve: not measured (measure it on mains with: gputuner budget calibrate \
+         cpu-minimum)\n  \
          allowance for the CPU and the GPUs: not known until the adapter rating and the system \
          reserve are stored\n  \
          clamp: off: the budget is switched off and holds nothing down\n  \
@@ -42,7 +44,8 @@ fn nothing_measured_names_every_missing_number_and_the_command_that_gives_it() {
          <watts>'\n    \
          the system reserve: measure it on battery with 'gputuner budget calibrate reserve', or \
          enter it with 'gputuner budget reserve <watts>'\n    \
-         the CPU minimum: measure it on mains with 'gputuner budget calibrate cpu-minimum'\n  \
+         the CPU's curve: measure it on mains with 'gputuner budget calibrate cpu-minimum' (its \
+         first point is the CPU minimum)\n  \
          calibration under way: none\n  \
          newest calibration: none has run\n"
     );
@@ -100,7 +103,7 @@ fn an_entered_reserve_says_so() {
         "{shown}"
     );
     assert!(!shown.contains("the system reserve: measure it"), "{shown}");
-    assert!(shown.contains("the CPU minimum: measure it on mains"), "{shown}");
+    assert!(shown.contains("the CPU's curve: measure it on mains"), "{shown}");
     // An entered reserve that replaced a measured one keeps its two figures.
     let mut state = state;
     let reserve = state.reserve.as_mut().unwrap();
@@ -123,7 +126,7 @@ fn both_numbers_measured_show_their_figures_and_nothing_is_missing() {
         "GPUTuner adapter power budget (source: service)\n\
          {WHAT_THEY_ARE_FOR}\n  \
          budget: off (to switch it on: gputuner budget on; it needs the adapter rating, a system \
-         reserve and an energy meter)\n  \
+         reserve, the CPU's curve and an energy meter)\n  \
          adapter rating: 330.0 W\n  \
          total draw limit: 330.0 W, the adapter's rating (a lower one: gputuner budget limit \
          <watts>)\n  \
@@ -133,6 +136,10 @@ fn both_numbers_measured_show_their_figures_and_nothing_is_missing() {
          CPU minimum: 26.0 W with every core busy and the cap at 1000 MHz, measured 2025-11-10 \
          16:01:40 UTC (6 min ago)\n    \
          without the cap: 152.0 W\n  \
+         CPU's curve (the package's draw with every core busy at each cap): 1000 MHz 26.0 W, \
+         1500 MHz 34.0 W, 2000 MHz 47.0 W, 2500 MHz 66.0 W, 3000 MHz 87.0 W, 3500 MHz 120.0 W, \
+         4000 MHz 152.0 W, 4500 MHz 153.0 W; measured 2025-11-10 16:01:40 UTC (6 min ago); the \
+         first of them is the CPU minimum\n  \
          allowance for the CPU and the GPUs: 299.0 W (330.0 W less the reserve of 31.0 W)\n  \
          clamp: off: the budget is switched off and holds nothing down\n  \
          still missing: nothing\n  \
@@ -178,10 +185,10 @@ fn the_in_process_engine_says_that_it_stores_nothing() {
 fn before_a_start_each_step_says_what_it_does_and_what_to_do_first() {
     let cpu = before_start(CalibrationStep::CpuMinimum);
     for part in [
-        "Calibration of the CPU minimum: nothing was started.\n",
-        "for about 20 s, on mains,",
-        "keeps every core busy and caps the processor's frequency at its floor",
-        "the machine is slow and the fans rise",
+        "Calibration of the CPU's curve: nothing was started.\n",
+        "on mains, the service first sets the cap on the processor's frequency to its floor",
+        "keeps every core busy and raises the cap step by step",
+        "The machine is slow at first and the fans rise.",
         "the cap is taken away again",
         "plug the power adapter in",
         "gputuner cpu-cap clear",
@@ -211,5 +218,5 @@ fn a_phase_and_its_seconds_left_are_said_in_words() {
     let run = state.calibration.unwrap();
     assert_eq!(text::left(&run, BEGAN), "90 s left");
     assert_eq!(text::left(&run, BEGAN + 90), "its end time has passed");
-    assert_eq!(text::step_words(CalibrationStep::CpuMinimum), "the CPU minimum");
+    assert_eq!(text::step_words(CalibrationStep::CpuMinimum), "the CPU's curve");
 }

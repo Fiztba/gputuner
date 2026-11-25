@@ -57,7 +57,16 @@ fn the_holding_example_shows_every_line_of_the_clamp() {
          CPU minimum: 26.0 W with every core busy and the cap at 1000 MHz, measured 2025-11-10 \
          16:01:40 UTC (6 min ago)\n    \
          without the cap: 152.0 W\n  \
+         CPU's curve (the package's draw with every core busy at each cap): 1000 MHz 26.0 W, \
+         1500 MHz 34.0 W, 2000 MHz 47.0 W, 2500 MHz 66.0 W, 3000 MHz 87.0 W, 3500 MHz 120.0 W, \
+         4000 MHz 152.0 W, 4500 MHz 153.0 W; measured 2025-11-10 16:01:40 UTC (6 min ago); the \
+         first of them is the CPU minimum\n  \
          allowance for the CPU and the GPUs: 299.0 W (330.0 W less the reserve of 31.0 W)\n  \
+         CPU's share: 124.0 W: the allowance of 299.0 W less 175.0 W, the highest limit the GPUs \
+         can be given\n    \
+         the CPU is held to it whether or not the GPU is busy, because the adapter is lost within \
+         seconds of being passed\n  \
+         standing cap: 3300 MHz, which the curve puts at 106.8 W with every core busy\n  \
          clamp: on, and holding the CPU down with a cap on the processor's frequency; the CPU's \
          share is kept approximately\n  \
          draws it steers by (each the average of the last 3 readings): CPU package 118.0 W, GPUs \
@@ -110,7 +119,7 @@ fn while_the_budget_is_off_the_allowance_is_still_worked_out_and_nothing_is_limi
     assert_eq!(
         line(&shown, "budget:"),
         "budget: off (to switch it on: gputuner budget on; it needs the adapter rating, a system \
-         reserve and an energy meter)"
+         reserve, the CPU's curve and an energy meter)"
     );
     assert_eq!(
         line(&shown, "allowance"),

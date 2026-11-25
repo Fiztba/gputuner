@@ -932,7 +932,7 @@ set is put back at the next start, as for every cap); a change of the machine's 
 during a run shifts its seconds; the in-process engine shows "not stored" where the
 numbers' file is there and cannot be read.
 
-*The clamp* (slice 4; designed 2026-11-26; the owner agreed to the four choices marked
+*The clamp* (slice 4; designed 2026-11-25; the owner agreed to the four choices marked
 below the same day). "Layer 1" above was written before the CPU's lever was
 known. With a cap on frequency steered by the measured draw, it becomes this.
 
@@ -989,7 +989,7 @@ known. With a cap on frequency steered by the measured draw, it becomes this.
   `set_total_draw_limit`. On the command line: `gputuner budget on`, `budget off`,
   `budget limit <watts>`.
 
-*The fourth slice is built (2026-11-26): the clamp.* Tested against fakes and against
+*The fourth slice is built (2026-11-25): the clamp.* Tested against fakes and against
 models of a processor (2130 Rust tests, 609 C# tests). **The budget has not been switched
 on on a real machine yet,** and the governor's numbers have met no real load.
 
@@ -1029,9 +1029,179 @@ on on a real machine yet,** and the governor's numbers have met no real load.
   that this app does not set it; `budget on`, `budget off`, `budget limit <watts>` and
   `budget limit clear`. A service older than the program is said to be that.
 
+**The first time the budget was on, and what the laptop did by itself (2026-11-25).** The
+owner stored an adapter rating of 330 W; the allowance was 302.2 W. With the owner's
+agreement the budget was switched on: idle, no cap, a fitting sustained limit of 127.2 W
+beside the GPU's 175 W. The owner then ran a GPU load (174 W) and, with their agreement,
+a load on every logical processor was added from an ordinary process.
+
+- *With the budget on.* Four seconds into the added load the two drew 315 W together.
+  The clamp went to `holding` two seconds later with its first move, 4400 MHz, which does
+  not bind on this processor. About four seconds after that the GPU's draw fell from
+  174 W to 56 W and the CPU's to 31 W, with no cap that could explain either, and the
+  CPU's then crept up by a few watts a second. The governor, seeing the draw far under
+  the allowance and changing, raised its cap in steps of 500 MHz up to 7900 MHz, and took
+  it away when the added load ended; twelve seconds later the GPU drew 174 W again.
+- *With the budget off,* to tell the two apart, the same load was added once more; no
+  cap was written. Two to four seconds after the pair reached 304 W, **Windows reported
+  the machine on battery:** the battery discharging at 75 to 92 W, the GPU's limit in
+  force at 44, then 39, then 30 W, the CPU at 34 W. The adapter had stopped supplying
+  the machine. It had not come back forty seconds after the added load ended.
+- *So on this laptop the CPU and the GPU together can take more than the adapter gives,
+  and when they do the adapter is lost within a few seconds,* not merely helped by the
+  battery. 141 W and 174 W and the reserve are about 343 W on an adapter of 330 W. The
+  manufacturer's program allows this in its custom mode (a sustained limit of 205 W);
+  the 127.2 W this app works out is what would fit.
+- *The clamp as built is too slow for that.* It waits three seconds, then searches down
+  from a cap that does not bind, three seconds a move. The adapter was gone before the
+  second move. A jump of this size needs a limit that is already standing when the jump
+  comes, not one that is found afterwards.
+- *The governor's raises above its starting cap* were moves without meaning. They were
+  first taken for moves made on battery. **Windows' own log, read afterwards, says
+  otherwise:** it has one loss of the adapter that morning, at 06:02:44, which is the
+  run with the budget off. In the run with the budget on (which ended at about 06:01) it
+  logged no change of the power source at all; what it logged, at 05:59:39 and 05:59:43,
+  is the battery being withdrawn and announced again. So in the first run the machine
+  stayed on mains as Windows sees it, and the fall of the GPU to 56 W and of the CPU to
+  31 W was the laptop's firmware holding both down by itself. The governor's fault was
+  therefore not a missed power state: it took a draw that the firmware was holding down
+  for room, and raised its cap into it. (Faults in how a sample *without* a power state
+  was treated were found in the code all the same, and are put right in the second
+  design.)
+
+The adapter did not come back by itself. The machine stayed on battery until the owner
+plugged the adapter in again at 07:29. Windows' battery report for that time: 99 % at
+06:02:51, 5 % at 06:29:34 (75.3 Wh in 26 minutes 43 seconds, about 170 W on average,
+though the discharge read in the first hundred seconds was 52 to 92 W; what drew the
+rest, or whether the battery's own gauge fell faster than its charge, is not known),
+the critical-battery action at 06:29:18, and 2 % when the adapter was plugged in. (The
+"91 % to 7 %" first written here was wrong.) It then charged, and the GPU's limit in
+force was 175 W again. The budget was left off.
+
+**The battery, afterwards.** At 09:16:51 the same morning, 1 hour 47 minutes into the
+charge from 2 %, Windows logged the count of valid batteries as 0, and it stayed 0:
+the tray shows the battery as unknown, Windows' battery report says no battery is
+installed, while the battery's and the adapter's devices are both present and working
+and a low-level reading still answers (16.2 V, charging). Nothing of this app was
+running at that moment (both builders were stopped, the budget off, no cap), and the
+app has no code that touches the battery. This laptop withdraws and announces its
+battery again as a matter of routine (about twenty pairs of 0 and 1, up to four
+seconds apart, in the three weeks before); this is the first time the second half did
+not come. Whether the morning's discharge has a part in it is not known. **A restart
+of Windows brought it back** (the owner, 14:53 the same day): at 14:54:05 the count
+went to 0 and to 1 within the second, and the battery reads 100 %, 80,080 mWh of
+80,080, on mains. So it was the announcement that had gone missing, not the battery.
+The rule it leaves: **before any test that loads the machine, the battery is read
+first, and if Windows does not see one the test is not run:** without a battery a
+lost adapter is a machine switched off.
+
 Left open: the wire cannot say whether no sustained limit fits or a GPU's limit is simply
 not known; when discovery builds two engines in one start the second one's log line says
 the clamp "goes on as it was"; `cpu_first` and a fixed split are not built.
+
+*The clamp, second design: a standing cap* (owner, 2026-11-25, after the adapter was lost
+twice). **Built and tested against fakes (2026-11-25); not seen live.** It replaces
+choice 1 of "The clamp" and what the governor was for; choices 2, 3 and 4 stand.
+
+- *Why.* On a machine that loses its adapter within seconds of drawing too much, a limit
+  that is found after the draw has risen comes too late, whichever of the two rises: a
+  load on the CPU beside a busy GPU, or a GPU that jumps to its limit beside a busy CPU.
+  The limit has to stand before the jump.
+- *The rule.* While the budget is on and the machine is on mains, the CPU is held at all
+  times to its *share*: the allowance less the highest limit each GPU can be given now
+  (the top of its power limit's range: the factory maximum, or the ceiling of an override
+  that is in force). On the development laptop: 302.2 less 175 is 127.2 W, whether or not
+  the GPU is busy. A lower limit applied to the GPU does not widen the share in this
+  design: raising it again would need the cap to come down first.
+- *The cap for a share* comes from a *curve* measured on the machine: what the package
+  draws with every core busy at each of a row of caps. The standing cap is the highest
+  cap whose draw on the curve, read between its points, is at or below the share less
+  half the band. Where the machine has shown more at a cap than the curve says (the
+  highest draw seen at each cap is kept), that higher figure is the curve's.
+- *The curve's calibration* takes the place of the CPU minimum's: on mains, **the cap is
+  set to the floor before the load starts,** then raised in steps of 500 MHz, a few
+  seconds each, and the draw read at each, until two steps in a row no longer raise it
+  (the cap has stopped binding) or the package and the GPUs together come within 15 W of
+  the allowance, where it stops. So the calibration itself can never take the pair over.
+  It is refused while a GPU draws more than a third of its highest limit: close what uses
+  the GPU first. Its first point is the CPU minimum.
+- *The load is made heavier:* work that uses the processor's widest arithmetic on every
+  core, chosen at run time from what the processor offers, since the plain loop drew
+  103 W where another load drew 152 W. The curve is only worth what its load is.
+- *The governor only trims.* The standing cap is set when the budget is switched on, at
+  the service's start with the budget on, and whenever the share changes. Above it the
+  governor never goes. If the pair is over the allowance on two readings in a row all the
+  same, it lowers the cap by a sized move and notes what it saw at that cap; when the
+  pair has been under by more than the band for ten seconds it comes back up towards the
+  standing cap, never past it.
+- *Switching on needs the curve as well,* and a highest limit for every GPU; without
+  either it is refused with what to do. At the floor with the curve's draw there still
+  above the share, it is switched on all the same, held at the floor, and says by how
+  much the share cannot be met.
+- *On battery* nothing is steered, as before, **and that has to hold.** (When this was
+  written the first run was thought to have moved its cap on battery; Windows' log later
+  showed the machine was on mains then, see the record above. The rule stands on its own
+  merits.) The clamp takes the power state from the same sample as the draws, and a
+  sample without a power state counts as not on mains.
+- *What it costs:* work on the CPU alone is held to the share even while the GPU idles.
+  Lowering the GPU's limit while it idles and giving the CPU the difference, one side
+  always lowered before the other is raised, is a later step.
+
+*As built, the second design also holds to these* (settled while building; each is the
+rule now):
+
+- *The cap is never taken away to be safe.* Where the first design let go by removing
+  the cap (readings missing for ten seconds, no samples at all, no allowance, no curve
+  or highest limit any more), the clamp now says `let_go` or `unavailable` and **leaves
+  the cap where it stands,** at or below the standing cap. Only switching the budget
+  off, the service's stop and a standing cap that is no longer needed remove it.
+- *Not on mains is decided first.* The power state is taken from the sample that carries
+  the draws, before anything else that could move the cap. Anything but "on mains" is
+  `on_battery`: no move, no count kept, no letting go, no write of the plan.
+- *Switching on sets the standing cap at once,* whatever the power state: it is the
+  plan's value for mains and binds nothing on battery. At the service's start with the
+  budget on it is set with the first sample on mains.
+- *The curve in use never falls* from one cap to the next: a draw seen at one cap that
+  is higher than the curve also holds for every cap above it. A draw seen while no cap
+  is held counts at the curve's last cap. The draws seen are kept when a new curve is
+  stored.
+- *When the standing cap rises above a cap the governor has trimmed,* the trim stays and
+  the governor comes back up a step at a time. Untrimmed, the cap follows the new
+  standing cap at once.
+- *The state's share follows the numbers at once; its standing cap is the one really
+  set,* which follows at the next pass.
+- *In the curve's calibration:* an end by the headroom puts the cap back to the floor
+  before the load stops, as an end by a waking GPU does; a point with no reading in its
+  counted seconds is passed over and the ten-second rule ends the run; a GPU whose draw
+  cannot be read counts as a missing reading; a cap set by hand during the run ends it;
+  the end shown to the clients is the latest possible, 182 seconds (8 and 29 times 6).
+  **The load never runs without a cap this run has set:** if a write of the cap fails,
+  the load is stopped before the cap is put back, and if the first write fails the load
+  is not started.
+- *The load's kernel* is a multiply-add over 64 independent streams per thread, in three
+  forms chosen at run time: AVX-512 with FMA, AVX2 with FMA, and a plain one. The
+  development laptop has no AVX-512, so that form has not run anywhere.
+- *The GPUs' highest limits* are read again every ten seconds while the budget is on.
+
+Tested (2026-11-25): the whole Rust suite, 2,167 tests, and the window's 609, pass.
+A failed write of the cap during the curve is tested at the first write, at a raise and
+at the move back to the floor, each on the recorded order of the plan's writes and the
+load. The command line shows the curve, the share with its arithmetic and the standing
+cap; `budget calibrate curve` is another name for the step.
+
+Left open: **nothing of the second design has run on the machine:** not the new load
+(what it draws is unmeasured, and with 64 streams it may be bound by memory rather than
+arithmetic), not the curve's calibration, not the standing cap. On mains with the
+battery discharging the clamp counts the machine as on mains (the drain guard, slice 5,
+is where that belongs; the first run shows this laptop's firmware cuts the GPU and the
+CPU by itself in that state). If another program changes the plan's cap while the curve
+is measured, the load runs without the run's cap until the next pass ends the run, up
+to about a second. One test outside the budget is sensitive to a loaded machine
+(`supervisor::reload_tests`, an adapter that does not come back). The curve has no time of its own on the wire (the
+command line takes the CPU minimum's, stored by the same step). The calibration's
+state does not name the point being measured (the command line counts the seconds
+itself). The wire examples give 152 W without the cap beside a curve whose highest
+point is 153 W; the rule is the highest point.
 
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control

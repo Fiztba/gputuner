@@ -3,21 +3,25 @@
 //! the load started, when it is over, and what it came to. It reads no
 //! clock and touches nothing: the time and the readings are given, and what
 //! is to be done is returned ([`Step`]).
+//!
+//! The step `cpu_minimum` measures the CPU's curve (the module `points`); its first
+//! point is the CPU minimum. The reserve is measured as before.
 
 use gt_core::budget::{
-    cpu_minimum_result, median, reserve_figure_mw, reserve_result, watts_text, CalibrationPhase,
-    CalibrationRun, CalibrationStep, CpuMinimum, Reserve, ReserveOrigin,
-    CPU_MINIMUM_COUNTED_SECONDS, CPU_MINIMUM_SECONDS, RESERVE_PHASE_SECONDS,
-    RESERVE_SETTLE_SECONDS,
+    median, reserve_figure_mw, reserve_result, watts_text, CalibrationPhase, CalibrationRun,
+    CalibrationStep, CpuMinimum, CurvePoint, Reserve, ReserveOrigin, CURVE_FIRST_POINT_SECONDS,
+    CURVE_POINT_SECONDS, RESERVE_PHASE_SECONDS, RESERVE_SETTLE_SECONDS,
 };
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
+use gt_core::GpuId;
+
+mod points;
 
 /// How long a reading the calibration needs may be missing before it ends
 /// by itself, in milliseconds: ten seconds.
 pub const MISSING_FOR_MS: u64 = 10_000;
-/// How many seconds of the CPU minimum's run are read with no cap of this
-/// app's, before the cap is set to its floor.
-pub const CPU_MINIMUM_UNCAPPED_SECONDS: u32 = 5;
+/// The most points the curve's calibration measures.
+pub const CURVE_MOST_POINTS: usize = 30;
 /// The least number of figures each of the reserve's phases needs.
 pub const RESERVE_MIN_FIGURES: usize = 10;
 /// The least share of the logical processors' time that must be busy, on
@@ -31,7 +35,7 @@ const fn ms(seconds: u32) -> u64 {
 }
 
 /// What one sampling pass read, as far as a calibration is concerned.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reading {
     /// Whether the machine is on mains; `None` when that could not be read.
     pub on_ac: Option<bool>,
@@ -46,13 +50,23 @@ pub struct Reading {
     /// How busy the logical processors were, in tenths of a percent of
     /// their time; `None` when it was not read.
     pub busy_permille: Option<u32>,
+    /// Every GPU's draw in milliwatts (`None`: not read), for the curve.
+    pub gpu_draws: Vec<(GpuId, Option<u32>)>,
 }
 
 /// What a measurement came to, once it is judged good.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Measured {
-    /// The CPU minimum to store.
-    CpuMinimum(CpuMinimum),
+    /// The CPU's curve to store, with the CPU minimum from its first point.
+    Curve {
+        /// The points, in rising order of cap.
+        curve: Vec<CurvePoint>,
+        /// The CPU minimum: the first point, with the curve's highest draw
+        /// as the draw "without the cap".
+        minimum: CpuMinimum,
+        /// Why the curve ends where it does, in words.
+        how: String,
+    },
     /// The system reserve to store.
     Reserve(Reserve),
 }
@@ -78,8 +92,10 @@ pub enum EndReason {
     CapSetByHand,
     /// The load could not be started.
     LoadFailed(String),
-    /// The cap could not be set to its floor.
+    /// The cap could not be set.
     CapFailed(String),
+    /// A GPU's draw rose above the bound for an idle GPU: which, in words.
+    GpuWoke(String),
 }
 
 /// What the caller is to do after a pass.
@@ -87,11 +103,11 @@ pub enum EndReason {
 pub enum Step {
     /// Nothing: the run goes on.
     Go,
-    /// Set the cap to its floor now (the CPU minimum, after five seconds).
-    SetCap,
+    /// Set the cap to this many megahertz now: the curve's next point.
+    SetCap(u32),
     /// Start the load now (the reserve, after its idle phase).
     StartLoad,
-    /// The time is up: the result, or why it is not stored, as a sentence.
+    /// It is over: the result, or why it is not stored, as a sentence.
     Done(Result<Measured, String>),
     /// The run ends early, for this reason.
     End(EndReason),
@@ -105,18 +121,33 @@ pub struct Run {
     started_ms: u64,
     /// When a reading it needs was last there (the start, before any).
     last_whole_ms: u64,
-    cap_set: bool,
-    /// The CPU minimum: the draw without the cap. The reserve: the idle
-    /// phase's figures.
+    /// The reserve: the idle phase's figures.
     early: Vec<i64>,
-    /// The CPU minimum: the draw under the cap. The reserve: the loaded
-    /// phase's figures.
+    /// The reserve: the loaded phase's figures.
     late: Vec<i64>,
     gpu_uncounted: bool,
     /// The busy readings of the counted seconds while the load ran: their
     /// sum in tenths of a percent, and how many.
     busy_total: u64,
     busy_count: u32,
+    /// The curve: the cap asked for its point under way.
+    cap_mhz: u32,
+    /// The curve: whether that cap has really been set.
+    cap_set: bool,
+    /// The curve: when the cap of the point under way was set.
+    point_from_ms: u64,
+    /// The curve: the readings of the point under way since its cap was
+    /// set: when, the draw, and how busy the processors were.
+    readings: Vec<(u64, i64, Option<u32>)>,
+    /// The curve: the points measured.
+    points: Vec<CurvePoint>,
+    /// The curve: every GPU's highest limit, read at the start.
+    limits: Vec<(GpuId, u32)>,
+    /// The curve: the allowance, where a rating and a reserve are known.
+    allowance_mw: Option<u32>,
+    /// The curve: whether the cap goes back to the floor before the load
+    /// stops, at the end.
+    floor_first: bool,
 }
 
 /// The step in the words of a sentence.
@@ -128,24 +159,43 @@ pub fn step_words(step: CalibrationStep) -> &'static str {
 }
 
 impl Run {
-    /// A run of `step` that begins at `now_ms` (milliseconds since 1970).
-    /// The CPU minimum is loaded from the start; the reserve begins idle.
-    pub fn new(step: CalibrationStep, now_ms: u64) -> Self {
-        let phase = match step {
-            CalibrationStep::CpuMinimum => CalibrationPhase::Loaded,
-            CalibrationStep::Reserve => CalibrationPhase::Idle,
-        };
+    /// A run of the reserve that begins at `now_ms` (milliseconds since
+    /// 1970), idle.
+    pub fn reserve(now_ms: u64) -> Self {
+        Self::new(CalibrationStep::Reserve, CalibrationPhase::Idle, now_ms)
+    }
+
+    /// A run of the curve (the step `cpu_minimum`) that begins at `now_ms`
+    /// with the cap at its floor set already, and the load started after
+    /// it. `limits` is every GPU's highest limit; `allowance_mw` the
+    /// allowance, where it is known.
+    pub fn curve(now_ms: u64, limits: Vec<(GpuId, u32)>, allowance_mw: Option<u32>) -> Self {
+        let mut run = Self::new(CalibrationStep::CpuMinimum, CalibrationPhase::Loaded, now_ms);
+        run.limits = limits;
+        run.allowance_mw = allowance_mw;
+        run.cap_set = true;
+        run
+    }
+
+    fn new(step: CalibrationStep, phase: CalibrationPhase, now_ms: u64) -> Self {
         Self {
             step,
             phase,
             started_ms: now_ms,
             last_whole_ms: now_ms,
-            cap_set: false,
             early: Vec::new(),
             late: Vec::new(),
             gpu_uncounted: false,
             busy_total: 0,
             busy_count: 0,
+            cap_mhz: CPU_CAP_FLOOR_MHZ,
+            cap_set: false,
+            point_from_ms: now_ms,
+            readings: Vec::new(),
+            points: Vec::new(),
+            limits: Vec::new(),
+            allowance_mw: None,
+            floor_first: false,
         }
     }
 
@@ -157,8 +207,8 @@ impl Run {
 
     /// Counts one reading of how busy the processors were, for a counted
     /// second while the load runs.
-    fn count_busy(&mut self, reading: &Reading) {
-        if let Some(permille) = reading.busy_permille {
+    fn count_busy(&mut self, busy_permille: Option<u32>) {
+        if let Some(permille) = busy_permille {
             self.busy_total += u64::from(permille);
             self.busy_count += 1;
         }
@@ -186,25 +236,47 @@ impl Run {
         self.step
     }
 
-    /// Whether the cap has been set to its floor.
+    /// Whether the run holds a cap of its own: the curve's, from its start.
     pub fn cap_set(&self) -> bool {
-        self.cap_set
+        self.step == CalibrationStep::CpuMinimum
     }
 
-    /// Notes that the cap was set to its floor.
-    pub fn mark_cap_set(&mut self) {
+    /// The cap the run holds, or asked for last, in megahertz.
+    pub fn cap_mhz(&self) -> u32 {
+        self.cap_mhz
+    }
+
+    /// Notes that the cap the point under way asked for was set at `now_ms`:
+    /// its readings count from the next pass.
+    pub fn mark_cap_set(&mut self, now_ms: u64) {
         self.cap_set = true;
+        self.point_from_ms = now_ms;
+        self.readings.clear();
     }
 
-    /// How long the whole run takes, in seconds.
+    /// Whether the cap is to go back to the floor before the load stops, at
+    /// the end: when the pair came near the allowance or a GPU woke up.
+    pub fn floor_first(&self) -> bool {
+        self.floor_first
+    }
+
+    /// The points measured so far.
+    pub fn points(&self) -> &[CurvePoint] {
+        &self.points
+    }
+
+    /// How long the whole run takes at most, in seconds.
     pub fn seconds(&self) -> u32 {
         match self.step {
-            CalibrationStep::CpuMinimum => CPU_MINIMUM_SECONDS,
+            // Thirty points fit a u32.
+            CalibrationStep::CpuMinimum => {
+                CURVE_FIRST_POINT_SECONDS + (CURVE_MOST_POINTS as u32 - 1) * CURVE_POINT_SECONDS
+            }
             CalibrationStep::Reserve => 2 * RESERVE_PHASE_SECONDS,
         }
     }
 
-    /// The run as clients see it.
+    /// The run as clients see it; for the curve it ends at the latest.
     pub fn view(&self) -> CalibrationRun {
         let started = self.started_ms / 1_000;
         CalibrationRun {
@@ -220,7 +292,7 @@ impl Run {
         now_ms.saturating_sub(self.started_ms) / 1_000
     }
 
-    /// The figures counted so far: (early, late); see the fields.
+    /// The figures counted so far: the reserve's (idle, loaded).
     pub fn counted(&self) -> (usize, usize) {
         (self.early.len(), self.late.len())
     }
@@ -236,27 +308,36 @@ impl Run {
         if reading.cpu_mw.is_none() {
             return Some("the CPU package's draw");
         }
+        if self.step == CalibrationStep::CpuMinimum && !self.every_gpu_read(reading) {
+            return Some("the draw of a GPU");
+        }
         None
+    }
+
+    /// Whether `reading` has the draw of every GPU whose limit was read.
+    fn every_gpu_read(&self, reading: &Reading) -> bool {
+        self.limits.iter().all(|(gpu, _)| {
+            reading.gpu_draws.iter().any(|(id, draw)| id == gpu && draw.is_some())
+        })
     }
 
     /// Takes one pass's `reading` at `now_ms` and says what is to be done.
     ///
-    /// In order: a change of the power state ends it; at the end of its time
-    /// it is judged (that pass's reading counts for nothing); a reading it
-    /// needs that has been missing for ten seconds ends it. Then the CPU
-    /// minimum counts the draw of its first five seconds as "uncapped",
-    /// asks for the cap at the first pass after them, and counts the draw of
-    /// its last ten seconds once the cap is set; the reserve asks for the
-    /// load at the first pass after its idle phase, and counts each figure
-    /// of a phase after the phase's first fifteen seconds.
+    /// In order: a change of the power state ends it; for the reserve, at
+    /// the end of its time it is judged (that pass's reading counts for
+    /// nothing); a reading it needs that has been missing for ten seconds
+    /// ends it. Then the curve's pass (the module `points`) or the reserve's: the
+    /// reserve asks for the load at the first pass after its idle phase, and
+    /// counts each figure of a phase after the phase's first fifteen
+    /// seconds.
     pub fn pass(&mut self, now_ms: u64, reading: &Reading) -> Step {
         let wanted_ac = self.step == CalibrationStep::CpuMinimum;
         if let Some(on_ac) = reading.on_ac.filter(|&on_ac| on_ac != wanted_ac) {
             return Step::End(EndReason::PowerChanged { on_ac });
         }
         let t = now_ms.saturating_sub(self.started_ms);
-        if t >= ms(self.seconds()) {
-            return Step::Done(self.judge(now_ms));
+        if self.step == CalibrationStep::Reserve && t >= ms(self.seconds()) {
+            return Step::Done(self.judge_reserve(now_ms));
         }
         match self.lacking(reading) {
             None => self.last_whole_ms = now_ms,
@@ -266,7 +347,7 @@ impl Run {
             Some(_) => {}
         }
         match self.step {
-            CalibrationStep::CpuMinimum => self.cpu_minimum_pass(t, reading),
+            CalibrationStep::CpuMinimum => self.curve_pass(now_ms, reading),
             CalibrationStep::Reserve => self.reserve_pass(t, reading),
         }
     }
@@ -281,24 +362,6 @@ impl Run {
                 CalibrationStep::Reserve => "the battery's rate",
             };
             return Step::End(EndReason::Missing(what));
-        }
-        Step::Go
-    }
-
-    fn cpu_minimum_pass(&mut self, t: u64, reading: &Reading) -> Step {
-        let uncapped_until = ms(CPU_MINIMUM_UNCAPPED_SECONDS);
-        let counted_from = ms(CPU_MINIMUM_SECONDS - CPU_MINIMUM_COUNTED_SECONDS);
-        if let Some(mw) = reading.cpu_mw {
-            if t < uncapped_until {
-                self.early.push(i64::from(mw));
-                self.count_busy(reading);
-            } else if self.cap_set && t >= counted_from {
-                self.late.push(i64::from(mw));
-                self.count_busy(reading);
-            }
-        }
-        if t >= uncapped_until && !self.cap_set {
-            return Step::SetCap;
         }
         Step::Go
     }
@@ -325,64 +388,39 @@ impl Run {
                 CalibrationPhase::Idle => self.early.push(figure),
                 CalibrationPhase::Loaded => {
                     self.late.push(figure);
-                    self.count_busy(reading);
+                    self.count_busy(reading.busy_permille);
                 }
             }
         }
         Step::Go
     }
 
-    /// The result of a run whose time is up, at `now_ms`: what to store, or
-    /// why nothing is, as a sentence.
-    fn judge(&self, now_ms: u64) -> Result<Measured, String> {
-        let at_unix_s = now_ms / 1_000;
+    /// The result of a reserve whose time is up, at `now_ms`: what to store,
+    /// or why nothing is, as a sentence.
+    fn judge_reserve(&self, now_ms: u64) -> Result<Measured, String> {
         if let Some(weak) = self.weak_load() {
             return Err(weak);
         }
-        match self.step {
-            CalibrationStep::CpuMinimum => {
-                let (Some(uncapped), Some(capped)) = (median(&self.early), median(&self.late))
-                else {
-                    return Err(format!(
-                        "the CPU package's draw was not read often enough: {} time(s) without \
-                         the cap and {} time(s) with it",
-                        self.early.len(),
-                        self.late.len()
-                    ));
-                };
-                // Medians of readings that each fit a u32.
-                let (uncapped, capped) = (to_mw(uncapped), to_mw(capped));
-                let mw = cpu_minimum_result(capped, uncapped).map_err(|e| e.to_string())?;
-                Ok(Measured::CpuMinimum(CpuMinimum {
-                    mw,
-                    at_unix_s,
-                    cap_mhz: CPU_CAP_FLOOR_MHZ,
-                    uncapped_mw: uncapped,
-                }))
-            }
-            CalibrationStep::Reserve => {
-                let (idle, loaded) = (self.early.len(), self.late.len());
-                if idle < RESERVE_MIN_FIGURES || loaded < RESERVE_MIN_FIGURES {
-                    return Err(format!(
-                        "the battery's rate did not come often enough: {idle} figure(s) with the \
-                         machine idle and {loaded} with every core busy, and each needs at least \
-                         {RESERVE_MIN_FIGURES}"
-                    ));
-                }
-                let (Some(idle), Some(loaded)) = (median(&self.early), median(&self.late)) else {
-                    return Err("no figure was counted".to_owned());
-                };
-                let mw = reserve_result(idle, loaded).map_err(|e| e.to_string())?;
-                Ok(Measured::Reserve(Reserve {
-                    mw,
-                    origin: ReserveOrigin::Measured,
-                    at_unix_s,
-                    idle_mw: Some(to_mw(idle)),
-                    loaded_mw: Some(to_mw(loaded)),
-                    gpu_uncounted: self.gpu_uncounted,
-                }))
-            }
+        let (idle, loaded) = (self.early.len(), self.late.len());
+        if idle < RESERVE_MIN_FIGURES || loaded < RESERVE_MIN_FIGURES {
+            return Err(format!(
+                "the battery's rate did not come often enough: {idle} figure(s) with the machine \
+                 idle and {loaded} with every core busy, and each needs at least \
+                 {RESERVE_MIN_FIGURES}"
+            ));
         }
+        let (Some(idle), Some(loaded)) = (median(&self.early), median(&self.late)) else {
+            return Err("no figure was counted".to_owned());
+        };
+        let mw = reserve_result(idle, loaded).map_err(|e| e.to_string())?;
+        Ok(Measured::Reserve(Reserve {
+            mw,
+            origin: ReserveOrigin::Measured,
+            at_unix_s: now_ms / 1_000,
+            idle_mw: Some(to_mw(idle)),
+            loaded_mw: Some(to_mw(loaded)),
+            gpu_uncounted: self.gpu_uncounted,
+        }))
     }
 }
 
@@ -395,14 +433,21 @@ fn to_mw(value: i64) -> u32 {
 pub fn stored_text(measured: &Measured) -> String {
     let w = |mw: u32| watts_text(i64::from(mw));
     match measured {
-        Measured::CpuMinimum(minimum) => format!(
-            "the CPU minimum is {} W: with every core busy the CPU package drew {} W with the cap \
-             at {} MHz and {} W without it",
-            w(minimum.mw),
-            w(minimum.mw),
-            minimum.cap_mhz,
-            w(minimum.uncapped_mw)
-        ),
+        Measured::Curve { curve, minimum, how } => {
+            let last = curve.last().copied().unwrap_or(CurvePoint { cap_mhz: 0, mw: 0 });
+            format!(
+                "the CPU's curve is stored with {} points, from {} W at {} MHz to {} W at {} MHz \
+                 ({how}); the CPU minimum is {} W, and the most the package drew on the curve is \
+                 {} W",
+                curve.len(),
+                w(minimum.mw),
+                minimum.cap_mhz,
+                w(last.mw),
+                last.cap_mhz,
+                w(minimum.mw),
+                w(minimum.uncapped_mw)
+            )
+        }
         Measured::Reserve(reserve) => {
             let mut text = format!(
                 "the system reserve is {} W: {} W with the machine idle and {} W with every core \
@@ -455,8 +500,12 @@ pub fn ended_text(step: CalibrationStep, seconds: u64, reason: &EndReason) -> St
             format!("{ended} because the load could not be started: {why}; nothing was stored")
         }
         EndReason::CapFailed(why) => format!(
-            "{ended} because the cap on the processor's frequency could not be set to its floor: \
-             {why}; nothing was stored"
+            "{ended} because the cap on the processor's frequency could not be set: {why}; \
+             nothing was stored"
+        ),
+        EndReason::GpuWoke(what) => format!(
+            "{ended} because {what}: the cap went back to its floor before the load was stopped. \
+             Close what uses the GPU and start it again; nothing was stored"
         ),
     }
 }

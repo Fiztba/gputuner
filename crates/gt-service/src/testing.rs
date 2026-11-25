@@ -409,7 +409,19 @@ pub fn budget_engine(
     load: &gt_engine::testing::FakeLoad,
     clock: &Arc<std::sync::atomic::AtomicU64>,
 ) -> Engine {
-    let mut engine = cap_engine(dir, plan);
+    budget_engine_over(dir, plan, load, clock, Vec::new())
+}
+
+/// As [`budget_engine`], over the GPUs `gpus`.
+pub fn budget_engine_over(
+    dir: &Path,
+    plan: &FakePowerPlan,
+    load: &gt_engine::testing::FakeLoad,
+    clock: &Arc<std::sync::atomic::AtomicU64>,
+    gpus: Vec<DiscoveredGpu>,
+) -> Engine {
+    let mut engine = engine_in(dir, gpus);
+    engine.use_power_plan(Arc::new(plan.clone()));
     engine.use_calibration_load(Arc::new(load.clone()));
     let clock = Arc::clone(clock);
     engine.use_calibration_clock(Arc::new(move || {

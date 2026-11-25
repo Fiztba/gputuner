@@ -4,17 +4,21 @@
 //!
 //! - `budget` shows the numbers as `get_budget` answers them. It only reads,
 //!   so the in-process engine can answer it too.
-//! - `budget calibrate cpu-minimum [--yes]` and `budget calibrate reserve
-//!   [--yes]`: without `--yes` nothing is sent anywhere; the command says
-//!   what the step does and what to do first. With `--yes` it sends
-//!   `start_calibration` and watches the calibration until it ends
-//!   ([`watch`]); Ctrl+C sends `cancel_calibration`.
+//! - `budget calibrate cpu-minimum [--yes]` (also named `budget calibrate
+//!   curve`: the step measures the CPU's curve, whose first point is the CPU
+//!   minimum) and `budget calibrate reserve [--yes]`: without `--yes`
+//!   nothing is sent anywhere; the command says what the step does and what
+//!   to do first. With `--yes` it sends `start_calibration` and watches the
+//!   calibration until it ends ([`watch`]); Ctrl+C sends
+//!   `cancel_calibration`.
 //! - `budget cancel` sends `cancel_calibration`.
 //! - `budget reserve <watts>` and `budget reserve clear` send
 //!   `set_system_reserve`.
 //! - `budget on` and `budget off` send `set_budget_enabled`; `budget limit
 //!   <watts>` and `budget limit clear` send `set_total_draw_limit` ("The
-//!   clamp").
+//!   clamp"). `budget` shows the CPU's curve, its share of the allowance and
+//!   the standing cap ("The clamp, second design: a standing cap";
+//!   [`standing_text`]).
 //!
 //! The forms that change something need the service and the `configure`
 //! level, as `adapter set` does; the in-process engine of `--direct` stores
@@ -35,6 +39,7 @@ use crate::usage;
 
 pub(crate) mod clamp_text;
 pub(crate) mod interrupt;
+pub(crate) mod standing_text;
 pub(crate) mod text;
 pub(crate) mod watch;
 
@@ -42,6 +47,8 @@ pub(crate) mod watch;
 pub(crate) const SHOW: &str = "budget";
 /// `budget calibrate cpu-minimum`, as the user types it.
 pub(crate) const CALIBRATE_CPU: &str = "budget calibrate cpu-minimum";
+/// `budget calibrate curve`, the other name of the same step.
+pub(crate) const CALIBRATE_CURVE: &str = "budget calibrate curve";
 /// `budget calibrate reserve`, as the user types it.
 pub(crate) const CALIBRATE_RESERVE: &str = "budget calibrate reserve";
 /// `budget cancel`, as the user types it.
@@ -158,16 +165,19 @@ pub fn parse(words: &[&str], yes: bool) -> Result<Action, CliError> {
                 "budget calibrate needs the step: cpu-minimum (on mains) or reserve (on battery)",
             ))
         }
-        ["calibrate", "cpu-minimum"] => {
+        // `curve` is the other name of the same step: what it measures is
+        // the CPU's curve, whose first point is the CPU minimum.
+        ["calibrate", "cpu-minimum" | "curve"] => {
             Action::Calibrate { step: CalibrationStep::CpuMinimum, yes }
         }
         ["calibrate", "reserve"] => Action::Calibrate { step: CalibrationStep::Reserve, yes },
-        ["calibrate", "cpu-minimum" | "reserve", ..] => {
+        ["calibrate", "cpu-minimum" | "curve" | "reserve", ..] => {
             return Err(usage(format!("too many arguments for 'budget calibrate {}'", words[1])))
         }
         ["calibrate", other, ..] => {
             return Err(usage(format!(
-                "unknown calibration step '{other}' (use: cpu-minimum, reserve)"
+                "unknown calibration step '{other}' (use: cpu-minimum, reserve; 'curve' is \
+                 another name for cpu-minimum)"
             )))
         }
         ["cancel"] => Action::Cancel,
@@ -259,6 +269,26 @@ pub(crate) fn explain_change(error: CliError, what: &'static str) -> CliError {
             "{reason}. Whether the service did it is not known: 'gputuner budget' shows the \
              numbers, the budget and a calibration under way now"
         )),
+        other => other,
+    }
+}
+
+/// What the user is told when `budget on` or `budget off` is refused: the
+/// service's own sentence, as for every change. A sentence that names the
+/// CPU's curve without the command that measures it gets that command on a
+/// line of its own: the service's sentences are written for every client
+/// and name no command line.
+pub(crate) fn explain_switch(error: CliError) -> CliError {
+    match error {
+        CliError::Refused(message)
+            if message.to_lowercase().contains("curve") && !message.contains(CALIBRATE_CPU) =>
+        {
+            CliError::Refused(format!(
+                "{message}\nTo measure the CPU's curve: gputuner {CALIBRATE_CPU} (on mains, with \
+                 every game and program that uses the GPU closed; without --yes it says what it \
+                 does first)"
+            ))
+        }
         other => other,
     }
 }
@@ -391,7 +421,7 @@ pub(crate) fn run_in(
             let what = if enabled { "switching the budget on" } else { "switching the budget off" };
             let reply = source
                 .call(Method::SetBudgetEnabled, json!({ "enabled": enabled }))
-                .map_err(|error| explain_change(error, what))?;
+                .map_err(|error| explain_switch(explain_change(error, what)))?;
             let (raw, state) = state_of(&reply)?;
             if json {
                 return Ok(as_json(name, if enabled { "on" } else { "off" }, &raw));
@@ -417,6 +447,8 @@ mod clamp_tests;
 mod direct_tests;
 #[cfg(test)]
 mod parse_tests;
+#[cfg(test)]
+mod standing_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

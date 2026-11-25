@@ -1,6 +1,8 @@
 //! The calibration's state machine, second by second, with readings and a
 //! time the test chooses. Nothing here touches anything.
 
+use gt_core::budget::{CLAMP_BAND_MW, CURVE_HEADROOM_MW};
+
 use super::*;
 
 const START: u64 = 1_764_050_000_000;
@@ -9,8 +11,24 @@ fn at(second: u64) -> u64 {
     START + second * 1_000
 }
 
+fn g0() -> GpuId {
+    GpuId::new("g0")
+}
+
+/// A reading on mains: the package drawing `cpu`, the one GPU `gpu`.
+fn mains_with(cpu: u32, gpu: u32) -> Reading {
+    Reading {
+        on_ac: Some(true),
+        cpu_mw: Some(cpu),
+        gpus_mw: gpu,
+        busy_permille: Some(1_000),
+        gpu_draws: vec![(g0(), Some(gpu))],
+        ..Reading::default()
+    }
+}
+
 fn mains(cpu: u32) -> Reading {
-    Reading { on_ac: Some(true), cpu_mw: Some(cpu), ..Reading::default() }
+    mains_with(cpu, 20_000)
 }
 
 fn battery(rate: i32, cpu: u32, gpus: u32) -> Reading {
@@ -21,65 +39,210 @@ fn battery(rate: i32, cpu: u32, gpus: u32) -> Reading {
         gpus_mw: gpus,
         gpu_unread: false,
         busy_permille: Some(1_000),
+        gpu_draws: Vec::new(),
     }
 }
 
-#[test]
-fn the_cpu_minimum_reads_five_seconds_uncapped_then_asks_for_the_cap_and_counts_the_last_ten() {
-    let mut run = Run::new(CalibrationStep::CpuMinimum, START);
-    assert_eq!(run.view().phase, CalibrationPhase::Loaded);
-    assert_eq!(run.view().ends_at_unix_s - run.view().started_at_unix_s, 20);
-    for second in 0..5 {
-        assert_eq!(run.pass(at(second), &mains(150_000 + second as u32 * 1_000)), Step::Go);
-    }
-    assert_eq!(run.pass(at(5), &mains(151_000)), Step::SetCap);
-    run.mark_cap_set();
-    for second in 6..20 {
-        // Seconds 6 to 9 settle; 10 to 19 count.
-        let draw = if second < 10 { 90_000 } else { 26_000 + (second as u32 - 10) * 100 };
-        assert_eq!(run.pass(at(second), &mains(draw)), Step::Go);
-    }
-    assert_eq!(run.counted(), (5, 10));
-    let Step::Done(Ok(Measured::CpuMinimum(minimum))) = run.pass(at(20), &mains(1)) else {
-        panic!("a result at twenty seconds")
-    };
-    assert_eq!(minimum.uncapped_mw, 152_000);
-    // The median of 26.0 to 26.9 W is the mean of the middle two.
-    assert_eq!(minimum.mw, 26_450);
-    assert_eq!(minimum.cap_mhz, CPU_CAP_FLOOR_MHZ);
-    assert_eq!(minimum.at_unix_s, at(20) / 1_000);
-    let text = stored_text(&Measured::CpuMinimum(minimum));
-    assert!(text.contains("26.4 W") || text.contains("26.5 W"), "{text}");
-    assert!(text.contains("152.0 W") && text.contains("1000 MHz"), "{text}");
+/// A curve run beside one GPU whose highest limit is 175 W.
+fn curve_run(allowance: Option<u32>) -> Run {
+    Run::curve(START, vec![(g0(), 175_000)], allowance)
 }
 
-#[test]
-fn a_cap_that_does_nothing_is_a_refusal() {
-    let mut run = Run::new(CalibrationStep::CpuMinimum, START);
-    for second in 0..20 {
-        if run.pass(at(second), &mains(150_000)) == Step::SetCap {
-            run.mark_cap_set();
+/// The experiment's table joined by straight lines, level from 4000 MHz:
+/// what the package draws under `cap` with every core busy.
+fn laptop(cap: u32) -> u32 {
+    const POINTS: [(u32, u32); 5] =
+        [(1_000, 26_000), (1_500, 34_000), (2_000, 47_000), (3_000, 87_000), (4_000, 152_000)];
+    if cap >= 4_000 {
+        return 152_000;
+    }
+    let upper = POINTS.iter().position(|(mhz, _)| *mhz >= cap).unwrap_or(0).max(1);
+    let ((x0, y0), (x1, y1)) = (POINTS[upper - 1], POINTS[upper]);
+    y0 + (y1 - y0) * (cap.max(x0) - x0) / (x1 - x0)
+}
+
+/// Drives `run` second by second from 0: each second the package draws
+/// what `draw` says under the cap in force (for the first two seconds after
+/// a cap is set, a settling figure halfway from the cap before), the GPU
+/// what `gpu` says. A cap asked for is set at once. Returns the last step,
+/// its second, and every cap asked for with its second.
+fn drive(run: &mut Run, draw: impl Fn(u32) -> u32, gpu: impl Fn(u64) -> u32) -> (Step, u64, Vec<(u64, u32)>) {
+    let mut asked = Vec::new();
+    let (mut cap, mut before, mut set_at) = (CPU_CAP_FLOOR_MHZ, CPU_CAP_FLOOR_MHZ, 0u64);
+    for second in 0..400 {
+        let settling = second > set_at && second <= set_at + 2 && set_at > 0;
+        let cpu = if settling { (draw(cap) + draw(before)) / 2 } else { draw(cap) };
+        match run.pass(at(second), &mains_with(cpu, gpu(second))) {
+            Step::Go => {}
+            Step::SetCap(mhz) => {
+                asked.push((second, mhz));
+                before = cap;
+                cap = mhz;
+                set_at = second;
+                run.mark_cap_set(at(second));
+            }
+            step => return (step, second, asked),
         }
     }
-    let Step::Done(Err(why)) = run.pass(at(20), &mains(150_000)) else { panic!("a refusal") };
+    panic!("the run never ended")
+}
+
+#[test]
+fn a_whole_curve_rises_point_by_point_and_ends_where_the_cap_no_longer_binds() {
+    let mut run = curve_run(Some(302_200));
+    assert_eq!(run.view().phase, CalibrationPhase::Loaded);
+    assert!(run.cap_set(), "the cap stands at the floor from the start");
+    assert_eq!(run.cap_mhz(), CPU_CAP_FLOOR_MHZ);
+    // At most thirty points: 8 s and 29 times 6 s.
+    assert_eq!(run.view().ends_at_unix_s - run.view().started_at_unix_s, 182);
+    let (step, second, asked) = drive(&mut run, laptop, |_| 20_000);
+    // The first point lasts eight seconds, each later one six.
+    assert_eq!(asked[0], (8, 1_500));
+    assert_eq!(asked[1], (14, 2_000));
+    let caps: Vec<u32> = asked.iter().map(|(_, mhz)| *mhz).collect();
+    assert_eq!(caps, [1_500, 2_000, 2_500, 3_000, 3_500, 4_000, 4_500, 5_000]);
+    // 4500 and 5000 MHz each rose by less than the band: the end, at 5000.
+    assert_eq!(second, 8 + 8 * 6);
+    let Step::Done(Ok(Measured::Curve { curve, minimum, how })) = step else { panic!("{step:?}") };
+    let figures: Vec<(u32, u32)> = curve.iter().map(|point| (point.cap_mhz, point.mw)).collect();
+    assert_eq!(
+        figures,
+        [
+            (1_000, 26_000),
+            (1_500, 34_000),
+            (2_000, 47_000),
+            (2_500, 67_000),
+            (3_000, 87_000),
+            (3_500, 119_500),
+            (4_000, 152_000),
+            (4_500, 152_000),
+            (5_000, 152_000)
+        ],
+        "the settling seconds after each raise do not count"
+    );
+    assert_eq!((minimum.mw, minimum.uncapped_mw, minimum.cap_mhz), (26_000, 152_000, CPU_CAP_FLOOR_MHZ));
+    assert!(how.contains("no longer binds"), "{how}");
+    assert!(!run.floor_first());
+    let text = stored_text(&Measured::Curve { curve, minimum, how });
+    assert!(text.contains("9 points") && text.contains("26.0 W at 1000 MHz"), "{text}");
+    assert!(text.contains("152.0 W at 5000 MHz") && text.contains("CPU minimum is 26.0 W"), "{text}");
+}
+
+#[test]
+fn a_point_counts_only_the_readings_after_its_cap_was_really_set() {
+    let mut run = curve_run(None);
+    for second in 0..=8 {
+        let step = run.pass(at(second), &mains(26_000));
+        if second == 8 {
+            assert_eq!(step, Step::SetCap(1_500));
+        }
+    }
+    // The write takes a while: until it is marked set, nothing counts and
+    // the point does not end.
+    for second in 9..30 {
+        assert_eq!(run.pass(at(second), &mains(99_000)), Step::Go, "second {second}");
+    }
+    run.mark_cap_set(at(30));
+    for second in 31..36 {
+        assert_eq!(run.pass(at(second), &mains(34_000)), Step::Go);
+    }
+    assert_eq!(run.pass(at(36), &mains(34_000)), Step::SetCap(2_000));
+    assert_eq!(run.points()[1], CurvePoint { cap_mhz: 1_500, mw: 34_000 });
+}
+
+#[test]
+fn near_the_allowance_the_curve_ends_at_the_point_before_with_the_floor_first() {
+    // An allowance of 200 W, the GPU at 40 W: the pair reaches 185 W at
+    // 4000 MHz (152 + 40), within 15 W of it.
+    let mut run = curve_run(Some(200_000));
+    let (step, second, asked) = drive(&mut run, laptop, |_| 40_000);
+    assert_eq!(asked.last(), Some(&(38, 4_000)));
+    // The first two readings at 4000 MHz are settling ones (136 + 40 = 176
+    // W); the third, at full draw, is the end.
+    assert_eq!(second, 41);
+    let Step::Done(Ok(Measured::Curve { curve, how, .. })) = step else { panic!("{step:?}") };
+    assert_eq!(curve.last().map(|point| point.cap_mhz), Some(3_500), "the point before");
+    assert!(how.contains("192.0 W") && how.contains("within 15.0 W"), "{how}");
+    assert!(run.floor_first(), "the cap goes back to the floor before the load stops");
+    let _ = CURVE_HEADROOM_MW;
+}
+
+#[test]
+fn after_thirty_points_it_ends() {
+    // A draw that rises 10 W a point and never stops binding.
+    let mut run = curve_run(None);
+    let (step, _, asked) = drive(&mut run, |cap| 26_000 + (cap - 1_000) / 50 * 1_000, |_| 20_000);
+    assert_eq!(asked.len(), CURVE_MOST_POINTS - 1);
+    let Step::Done(Ok(Measured::Curve { curve, how, .. })) = step else { panic!("{step:?}") };
+    assert_eq!(curve.len(), CURVE_MOST_POINTS);
+    assert_eq!(curve.last().unwrap().cap_mhz, 1_000 + 29 * 500);
+    assert!(how.contains("thirty points"), "{how}");
+}
+
+#[test]
+fn a_gpu_that_wakes_up_ends_it_at_once_with_the_floor_first() {
+    let mut run = curve_run(Some(302_200));
+    // 175 W / 3 is 58.3 W: 58 W is still idle, 59 W is not.
+    let (step, second, _) = drive(&mut run, laptop, |second| if second < 20 { 58_000 } else { 59_000 });
+    assert_eq!(second, 20);
+    let Step::End(EndReason::GpuWoke(what)) = &step else { panic!("{step:?}") };
+    assert!(what.contains("GPU g0 drew 59.0 W") && what.contains("58.3 W") && what.contains("175.0 W"), "{what}");
+    assert!(run.floor_first());
+    let text = ended_text(CalibrationStep::CpuMinimum, 20, &EndReason::GpuWoke(what.clone()));
+    assert!(text.contains("back to its floor") && text.contains("Close what uses the GPU"), "{text}");
+}
+
+#[test]
+fn a_curve_too_short_or_that_falls_is_refused() {
+    // The allowance is near from the second point on: one point only.
+    let mut run = curve_run(Some(26_000 + 20_000 + CURVE_HEADROOM_MW + 5_000));
+    let (step, _, _) = drive(&mut run, laptop, |_| 20_000);
+    let Step::Done(Err(why)) = step else { panic!("{step:?}") };
+    assert!(why.contains("1 point") && why.contains("at least three"), "{why}");
+
+    // A draw that falls by more than the band from one point to the next.
+    let mut run = curve_run(None);
+    let fall = |cap: u32| match cap {
+        1_000 => 30_000,
+        1_500 => 60_000,
+        2_000 => 60_000 - CLAMP_BAND_MW - 1_000,
+        _ => 52_000,
+    };
+    let (step, _, _) = drive(&mut run, fall, |_| 20_000);
+    let Step::Done(Err(why)) = step else { panic!("{step:?}") };
+    assert!(why.contains("fell from 60.0 W at 1500 MHz") && why.contains("does not hold together"), "{why}");
+
+    // A curve whose first point is its highest: the cap did nothing.
+    let mut run = curve_run(None);
+    let (step, _, _) = drive(&mut run, |_| 150_000, |_| 20_000);
+    let Step::Done(Err(why)) = step else { panic!("{step:?}") };
     assert!(why.contains("did not lower"), "{why}");
 }
 
 #[test]
-fn readings_before_the_cap_took_do_not_count_as_capped() {
-    // The first pass after five seconds comes late, at twelve: the reading
-    // of that pass was taken before the cap was set.
-    let mut run = Run::new(CalibrationStep::CpuMinimum, START);
-    run.pass(at(0), &mains(150_000));
-    assert_eq!(run.pass(at(12), &mains(150_000)), Step::SetCap);
-    run.mark_cap_set();
-    assert_eq!(run.counted(), (1, 0));
+fn a_weak_load_on_the_curve_is_a_refusal() {
+    let mut run = curve_run(None);
+    let mut step = Step::Go;
+    let mut cap = CPU_CAP_FLOOR_MHZ;
+    for second in 0..400 {
+        let reading = Reading { busy_permille: Some(500), ..mains(laptop(cap)) };
+        step = run.pass(at(second), &reading);
+        if let Step::SetCap(mhz) = step {
+            cap = mhz;
+            run.mark_cap_set(at(second));
+        } else if step != Step::Go {
+            break;
+        }
+    }
+    let Step::Done(Err(why)) = step else { panic!("{step:?}") };
+    assert!(why.contains("reached only 50 %"), "{why}");
 }
 
 #[test]
 fn the_reserve_leaves_out_fifteen_seconds_of_each_phase_and_asks_for_the_load_at_forty_five() {
-    let mut run = Run::new(CalibrationStep::Reserve, START);
+    let mut run = Run::reserve(START);
     assert_eq!(run.view().phase, CalibrationPhase::Idle);
+    assert!(!run.cap_set());
     assert_eq!(run.view().ends_at_unix_s - run.view().started_at_unix_s, 90);
     for second in 0..45 {
         // The battery's first readings lag: wild figures, left out.
@@ -112,7 +275,7 @@ fn the_reserve_leaves_out_fifteen_seconds_of_each_phase_and_asks_for_the_load_at
 #[test]
 fn too_few_figures_and_a_reserve_out_of_bounds_are_refusals() {
     // Readings only every five seconds: six per phase.
-    let mut run = Run::new(CalibrationStep::Reserve, START);
+    let mut run = Run::reserve(START);
     for second in (0..90).step_by(5) {
         let step = run.pass(at(second), &battery(-40_000, 16_000, 0));
         assert!(matches!(step, Step::Go | Step::StartLoad), "{step:?}");
@@ -121,7 +284,7 @@ fn too_few_figures_and_a_reserve_out_of_bounds_are_refusals() {
     assert!(why.contains("did not come often enough") && why.contains("6 figure"), "{why}");
 
     // A discharge that the CPU's draw alone exceeds.
-    let mut run = Run::new(CalibrationStep::Reserve, START);
+    let mut run = Run::reserve(START);
     for second in 0..90 {
         run.pass(at(second), &battery(-17_000, 16_000, 0));
     }
@@ -131,7 +294,7 @@ fn too_few_figures_and_a_reserve_out_of_bounds_are_refusals() {
 
 #[test]
 fn a_gpu_that_cannot_be_read_in_a_counted_second_marks_the_reserve() {
-    let mut run = Run::new(CalibrationStep::Reserve, START);
+    let mut run = Run::reserve(START);
     for second in 0..90 {
         let mut reading = battery(-44_000, 16_000, 0);
         reading.gpu_unread = second == 70;
@@ -146,7 +309,7 @@ fn a_gpu_that_cannot_be_read_in_a_counted_second_marks_the_reserve() {
 
 #[test]
 fn a_change_of_the_power_state_ends_it() {
-    let mut run = Run::new(CalibrationStep::Reserve, START);
+    let mut run = Run::reserve(START);
     run.pass(at(0), &battery(-40_000, 16_000, 0));
     let plugged = Reading { on_ac: Some(true), ..battery(-40_000, 16_000, 0) };
     let step = run.pass(at(3), &plugged);
@@ -155,30 +318,37 @@ fn a_change_of_the_power_state_ends_it() {
     let text = ended_text(CalibrationStep::Reserve, run.elapsed_s(at(3)), &plugged_in);
     assert!(text.contains("after 3 s") && text.contains("plugged in"), "{text}");
 
-    let mut run = Run::new(CalibrationStep::CpuMinimum, START);
+    let mut run = curve_run(None);
     let pulled = Reading { on_ac: Some(false), ..mains(150_000) };
     assert_eq!(run.pass(at(1), &pulled), Step::End(EndReason::PowerChanged { on_ac: false }));
 }
 
 #[test]
 fn a_reading_missing_for_ten_seconds_ends_it() {
-    let mut run = Run::new(CalibrationStep::CpuMinimum, START);
-    run.pass(at(0), &mains(150_000));
-    // As though the cap were set already, so that no pass asks for it.
-    run.mark_cap_set();
-    let none = Reading { on_ac: Some(true), ..Reading::default() };
+    let mut run = curve_run(None);
+    run.pass(at(0), &mains(26_000));
+    let none = Reading { cpu_mw: None, ..mains(0) };
     for second in 1..10 {
         assert_eq!(run.pass(at(second), &none), Step::Go, "second {second}");
     }
     assert_eq!(run.pass(at(10), &none), Step::End(EndReason::Missing("the CPU package's draw")));
 
-    let mut run = Run::new(CalibrationStep::Reserve, START);
+    // The GPU's draw is needed too, beside the curve.
+    let mut run = curve_run(None);
+    let blind = Reading { gpu_draws: vec![(g0(), None)], ..mains(26_000) };
+    for second in 0..10 {
+        let step = run.pass(at(second), &blind);
+        assert!(matches!(step, Step::Go | Step::SetCap(_)), "second {second}: {step:?}");
+    }
+    assert_eq!(run.pass(at(10), &blind), Step::End(EndReason::Missing("the draw of a GPU")));
+
+    let mut run = Run::reserve(START);
     let no_rate = Reading { battery_rate_mw: None, ..battery(0, 16_000, 0) };
     assert_eq!(run.pass(at(9), &no_rate), Step::Go);
     assert_eq!(run.pass(at(10), &no_rate), Step::End(EndReason::Missing("the battery's rate")));
 
     // Without any pass, the tick says the same.
-    let run = Run::new(CalibrationStep::Reserve, START);
+    let run = Run::reserve(START);
     assert_eq!(run.tick(at(9)), Step::Go);
     assert_eq!(run.tick(at(10)), Step::End(EndReason::Missing("the battery's rate")));
 }
@@ -206,6 +376,7 @@ fn every_end_has_its_sentence() {
         EndReason::LoadFailed("no".to_owned()),
         EndReason::CapFailed("no".to_owned()),
         EndReason::Missing("the power state"),
+        EndReason::GpuWoke("GPU g0 drew 80.0 W".to_owned()),
     ] {
         let text = ended_text(CalibrationStep::CpuMinimum, 1, &reason);
         assert!(text.ends_with("nothing was stored"), "{text}");

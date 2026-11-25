@@ -15,10 +15,14 @@
         "gpus_mw": null,
         "cap_mhz": null,
         "over_by_mw": null,
-        "fitting_sustained_mw": null
+        "fitting_sustained_mw": null,
+        "gpu_limits_mw": null,
+        "cpu_share_mw": null,
+        "standing_cap_mhz": null
       },
       "reserve": null,
       "cpu_minimum": null,
+      "cpu_curve": [],
       "calibration": {
         "step": "reserve",
         "phase": "idle",

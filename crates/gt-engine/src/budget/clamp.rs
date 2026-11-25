@@ -1,39 +1,52 @@
-//! The clamp in the engine ("The clamp"): each sampling pass, with the
-//! budget on, feeds the governor ([`super::governor`]) one reading, and its
-//! moves go through the engine's own cap control ([`crate::cpu_cap`]) with
-//! the account [`BUDGET_ACCOUNT`], journal first: **each move writes the
-//! power plan**. The cap's watch, its put-back at a stop, a shutdown and the
-//! next start are the cap control's, as for any cap.
+//! The clamp in the engine ("The clamp, second design: a standing cap"):
+//! each sampling pass, with the budget on, feeds the governor
+//! ([`super::governor`]) one reading, and its moves go through the engine's
+//! own cap control ([`crate::cpu_cap`]) with the account [`BUDGET_ACCOUNT`],
+//! journal first: **each move writes the power plan**. The cap's watch, its
+//! put-back at a stop, a shutdown and the next start are the cap control's,
+//! as for any cap.
 //!
+//! - *The reading* takes the power state and the draws from one sample; the
+//!   GPUs' highest limits from the engine's controls (read again at most
+//!   every [`LIMITS_REFRESH_MS`], and at once when the budget is switched
+//!   on); the curve in use from the numbers' file ([`super::curve::in_use`]).
 //! - *What the governor is told about the cap* is what the cap control's
 //!   journal holds for the budget ([`budget_cap`]): when somebody else
 //!   replaces the value, the control drops the cap as built, and the
-//!   governor sees that it holds none and starts again from no cap; a second
-//!   loss within ten minutes stops it (see [`super::governor`]), so the two
-//!   never fight.
-//! - *The first move* from no cap is held to the cap the plan already holds
-//!   (this app only lowers), read from the cap's state at that moment.
-//! - *What is logged:* every move with the draws that caused it, the cap
-//!   control's own lines, and every change of the clamp's status.
+//!   governor sees that it holds none; a second loss within ten minutes
+//!   stops it, so the two never fight.
+//! - *A first move* is held to the cap the plan already holds (this app only
+//!   lowers), read from the cap's state at that moment.
+//! - *What is kept:* a draw the governor saw at a cap that is a watt or more
+//!   above what the curve in use gives there, and the highest draw seen at
+//!   the floor, both in the numbers' file.
+//! - *What is logged:* the share, the standing cap and why at every change,
+//!   every move with the draws that caused it, the cap control's own lines,
+//!   and every change of the clamp's status.
 //! - *The event* `budget` goes out when the status, its reason, the cap, the
-//!   allowance or what fits beside the GPUs changes, or a higher floor draw
-//!   is stored; the draws of each second are in the state `get_budget`
-//!   answers, not in an event of their own.
+//!   allowance, the share, the standing cap or what fits beside the GPUs
+//!   changes, or a higher draw is stored; the draws of each second are in
+//!   the state `get_budget` answers, not in an event of their own.
 
 use gt_core::budget::{
     allowance_mw, total_draw_limit_in_use, watts_text, ClampState, ClampStatus,
 };
 use gt_core::cpu_cap::{lowest_cap, CpuCapStatus, CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
-use gt_core::SystemSample;
+use gt_core::{GpuId, SystemSample};
 
-use super::governor::{self, Action, Decision, Done, GpuDraw, Governor, Reading};
-use super::{file, Budget, BudgetFile, Ctx};
+use super::curve;
+use super::governor::{self, Action, Decision, Done, GpuDraw, Reading};
+use super::{file, Budget, BudgetFile, Ctx, Limits};
 use crate::cpu_cap::CapEntry;
 use crate::tuning::store::Phase;
 
 /// The account every move of the clamp is written for, in the cap's journal
 /// and the log.
 pub const BUDGET_ACCOUNT: &str = "the adapter budget";
+
+/// How often the GPUs' highest limits are read again while the budget is
+/// on, in milliseconds.
+pub const LIMITS_REFRESH_MS: u64 = 10_000;
 
 /// How much higher than the stored figure the floor draw seen must be for
 /// the file to be written again, in milliwatts.
@@ -63,19 +76,38 @@ pub(super) fn allowance(file: &BudgetFile, rating_mw: Option<u32>) -> Result<u32
     })
 }
 
+/// The GPUs' highest limits together, or why one of them is not known.
+/// Pure.
+pub(super) fn limits_sum(each: &[(GpuId, Result<u32, String>)]) -> Result<u32, String> {
+    each.iter().try_fold(0u32, |sum, (gpu, limit)| match limit {
+        Ok(mw) => Ok(sum.saturating_add(*mw)),
+        Err(why) => Err(format!(
+            "the highest power limit of GPU {gpu} is not known ({why}), so the CPU's share cannot \
+             be worked out"
+        )),
+    })
+}
+
 /// The clamp as clients see it: the governor's state, with the allowance
 /// and what fits beside the GPUs worked out from the numbers as they are
 /// now. Pure.
-pub(super) fn view(governor: &Governor, allowance: Result<u32, String>) -> ClampState {
+pub(super) fn view(governor: &governor::Governor, allowance: Result<u32, String>) -> ClampState {
     let mut state = governor.state().clone();
     state.allowance_mw = allowance.as_ref().ok().copied();
     state.fitting_sustained_mw = governor::fitting(state.allowance_mw, governor.limits_mw());
+    // The share follows the numbers at once; the standing cap is the one
+    // set, which follows at the next pass.
+    if let (Some(allowance), Some(limits)) = (state.allowance_mw, state.gpu_limits_mw) {
+        state.cpu_share_mw = gt_core::budget::cpu_share_mw(allowance, limits);
+    }
     if let Err(why) = allowance {
         if state.status != ClampStatus::Unavailable {
             state.status = ClampStatus::Unavailable;
             state.reason = Some(why);
             state.over_by_mw = None;
         }
+        state.cpu_share_mw = None;
+        state.standing_cap_mhz = None;
     }
     state
 }
@@ -93,17 +125,18 @@ pub(super) fn status_words(state: &ClampState) -> String {
         ClampStatus::Off => "off".to_owned(),
         ClampStatus::Unavailable => format!("unable to act: {reason}"),
         ClampStatus::OnBattery => {
-            "on battery, where the cap is a mains value: nothing is steered until mains is back"
+            "on battery (or the power state is not known), where the cap is a mains value: \
+             nothing is moved until a sample says mains again"
                 .to_owned()
         }
-        ClampStatus::Idle => "idle: the draw is within the allowance with no cap".to_owned(),
+        ClampStatus::Idle => "idle: no cap is needed for the CPU's share".to_owned(),
         ClampStatus::Holding => match state.cap_mhz {
-            Some(cap) => format!("holding the CPU down with a cap of {cap} MHz"),
-            None => "holding the CPU down".to_owned(),
+            Some(cap) => format!("holding the CPU to its share with a cap of {cap} MHz"),
+            None => "holding the CPU to its share".to_owned(),
         },
         ClampStatus::AtFloor => format!(
-            "at the floor: the cap is at {CPU_CAP_FLOOR_MHZ} MHz and the draw is still over the \
-             allowance by {} W, which the CPU alone cannot meet",
+            "at the floor: the cap is at {CPU_CAP_FLOOR_MHZ} MHz and the budget cannot be met by \
+             {} W, which the CPU alone cannot make up",
             w(state.over_by_mw.unwrap_or(0))
         ),
         ClampStatus::LetGo => format!("let go: {reason}"),
@@ -118,46 +151,55 @@ fn notable(before: &ClampState, after: &ClampState) -> bool {
         || before.cap_mhz != after.cap_mhz
         || before.allowance_mw != after.allowance_mw
         || before.fitting_sustained_mw != after.fitting_sustained_mw
+        || before.gpu_limits_mw != after.gpu_limits_mw
+        || before.cpu_share_mw != after.cpu_share_mw
+        || before.standing_cap_mhz != after.standing_cap_mhz
 }
 
 impl Budget {
-    /// Where the search starts, from the nominal frequency Windows reports,
-    /// asked once. Reads the nominal frequency the first time only.
-    fn search_start(&self, ctx: &Ctx<'_>) -> Option<u32> {
-        let known = self.mem().nominal;
-        let nominal = match known {
-            Some(nominal) => nominal,
-            None => {
-                let nominal = ctx.cap.plan.and_then(|plan| plan.nominal_mhz());
-                self.mem().nominal = Some(nominal);
-                nominal
-            }
-        };
-        governor::start_mhz(nominal)
+    /// Every GPU's highest limit, read through the engine's controls when
+    /// `fresh` or when the last read is [`LIMITS_REFRESH_MS`] old, else as
+    /// read last. Reads the GPUs' controls (read-only) when it reads.
+    pub(super) fn gpu_limits(&self, ctx: &Ctx<'_>, fresh: bool) -> Vec<(GpuId, Result<u32, String>)> {
+        let known = self.mem().limits.clone();
+        if let Some(known) = known.filter(|known| {
+            !fresh && ctx.now_ms.saturating_sub(known.at_ms) < LIMITS_REFRESH_MS
+        }) {
+            return known.each;
+        }
+        let each = ctx.limits.highest_limits();
+        self.mem().limits = Some(Limits { at_ms: ctx.now_ms, each: each.clone() });
+        each
+    }
+
+    /// The reading for the governor from `sample` and the GPUs of its pass.
+    fn reading(&self, ctx: &Ctx<'_>, file: &BudgetFile, sample: Option<&SystemSample>, mut gpus: Vec<GpuDraw>, fresh: bool) -> Reading {
+        let held = budget_cap(ctx);
+        if gpus.len() < ctx.gpu_count {
+            gpus.resize(ctx.gpu_count, GpuDraw { draw_mw: None, limit_mw: None });
+        }
+        Reading {
+            now_ms: ctx.now_ms,
+            on_ac: sample.and_then(|sample| sample.on_ac),
+            cpu_mw: sample.and_then(|sample| sample.cpu_package_power_mw),
+            gpus,
+            allowance_mw: allowance(file, ctx.rating_mw),
+            gpu_limits_mw: limits_sum(&self.gpu_limits(ctx, fresh)),
+            curve: curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw),
+            held_mhz: held.as_ref().map(|entry| entry.applied_mhz),
+            highest_mhz: held.as_ref().and_then(|entry| lowest_cap(&entry.before_mhz)),
+        }
     }
 
     /// One sampling pass for the clamp, with the GPUs noted for it. Does
     /// nothing while the budget is off. A move **writes the power plan**,
     /// through the cap control. Returns the lines for the log. Called with
     /// the operation held.
-    pub(super) fn clamp_pass(&self, ctx: &Ctx<'_>, sample: &SystemSample, mut gpus: Vec<GpuDraw>) -> Vec<String> {
+    pub(super) fn clamp_pass(&self, ctx: &Ctx<'_>, sample: &SystemSample, gpus: Vec<GpuDraw>) -> Vec<String> {
         let Some(file) = self.mem().file.clone().ok().filter(|file| file.enabled) else {
             return Vec::new();
         };
-        let held = budget_cap(ctx);
-        if gpus.len() < ctx.gpu_count {
-            gpus.resize(ctx.gpu_count, GpuDraw { draw_mw: None, limit_mw: None });
-        }
-        let reading = Reading {
-            now_ms: ctx.now_ms,
-            on_ac: sample.on_ac,
-            cpu_mw: sample.cpu_package_power_mw,
-            gpus,
-            allowance_mw: allowance(&file, ctx.rating_mw),
-            held_mhz: held.as_ref().map(|entry| entry.applied_mhz),
-            highest_mhz: held.as_ref().and_then(|entry| lowest_cap(&entry.before_mhz)),
-            start_mhz: self.search_start(ctx),
-        };
+        let reading = self.reading(ctx, &file, Some(sample), gpus, false);
         let (before, decision) = {
             let mut mem = self.mem();
             let before = mem.governor.state().clone();
@@ -166,8 +208,27 @@ impl Budget {
         self.carry_out(ctx, before, decision)
     }
 
+    /// Sets the standing cap at once, whatever the power state: what a
+    /// switch-on does. **Writes the power plan**, through the cap control.
+    /// Returns the lines for the log. Called with the operation held.
+    pub(super) fn clamp_stand(&self, ctx: &Ctx<'_>) -> Vec<String> {
+        let Some(file) = self.mem().file.clone().ok().filter(|file| file.enabled) else {
+            return Vec::new();
+        };
+        let gpus = self.mem().newest_gpus.iter().map(|(_, gpu)| *gpu).collect();
+        let newest = self.mem().newest;
+        let reading = self.reading(ctx, &file, newest.as_ref(), gpus, true);
+        let (before, decision) = {
+            let mut mem = self.mem();
+            let before = mem.governor.state().clone();
+            (before, mem.governor.stand(&reading))
+        };
+        self.carry_out(ctx, before, decision)
+    }
+
     /// One look without a pass for the clamp: it lets go when no pass has
-    /// come for ten seconds. Called with the operation held.
+    /// come for ten seconds, and moves nothing. Called with the operation
+    /// held.
     pub(super) fn clamp_tick(&self, ctx: &Ctx<'_>) -> Vec<String> {
         if !self.enabled() {
             return Vec::new();
@@ -182,7 +243,7 @@ impl Budget {
     }
 
     /// Carries out the governor's decision through the cap control, tells
-    /// the governor how it went, stores a higher floor draw, and says what
+    /// the governor how it went, keeps a higher draw seen, and says what
     /// changed: the lines for the log, and the event when it is notable.
     fn carry_out(&self, ctx: &Ctx<'_>, before: ClampState, decision: Decision) -> Vec<String> {
         let mut lines: Vec<String> =
@@ -196,7 +257,10 @@ impl Budget {
             let said = self.mem().governor.done(ctx.now_ms, done);
             lines.extend(said.into_iter().map(|line| format!("budget: {line}")));
         }
-        let stored = self.store_floor_seen(ctx, &mut lines);
+        let mut stored = self.store_floor_seen(ctx, &mut lines);
+        if let Some(seen) = decision.seen {
+            stored |= self.store_seen(ctx, seen, &mut lines);
+        }
         let after = self.mem().governor.state().clone();
         if before.status != after.status || before.reason != after.reason {
             lines.push(format!("budget: the clamp is now {}", status_words(&after)));
@@ -230,8 +294,8 @@ impl Budget {
                     };
                 }
                 lines.push(format!(
-                    "budget: the power plan already holds a cap of {highest} MHz, so the first move \
-                     goes to {fits} MHz"
+                    "budget: the power plan already holds a cap of {highest} MHz, so the cap goes \
+                     to {fits} MHz"
                 ));
                 mhz = fits;
             }
@@ -266,6 +330,17 @@ impl Budget {
         }
     }
 
+    /// Writes `next` to the file and memory; the line for the log when it
+    /// could not be written.
+    fn save_file(&self, ctx: &Ctx<'_>, next: BudgetFile) -> Result<(), String> {
+        let Some((dir, trust)) = ctx.folder() else {
+            return Err("this engine has no data folder it writes".to_owned());
+        };
+        file::save(dir, trust, &next).map_err(|why| why.to_string())?;
+        self.mem().file = Ok(next);
+        Ok(())
+    }
+
     /// Writes the highest draw seen at the floor to the file when it is at
     /// least a watt above the stored one. Returns whether it was stored.
     fn store_floor_seen(&self, ctx: &Ctx<'_>, lines: &mut Vec<String>) -> bool {
@@ -278,11 +353,11 @@ impl Budget {
         if stored.is_some_and(|stored| seen < stored.saturating_add(FLOOR_STORE_STEP_MW)) {
             return false;
         }
-        let Some((dir, trust)) = ctx.folder() else { return false };
-        let next = BudgetFile { floor_draw_seen_mw: Some(seen), ..current };
-        match file::save(dir, trust, &next) {
+        if ctx.folder().is_none() {
+            return false;
+        }
+        match self.save_file(ctx, BudgetFile { floor_draw_seen_mw: Some(seen), ..current }) {
             Ok(()) => {
-                self.mem().file = Ok(next);
                 lines.push(format!(
                     "budget: the highest CPU package draw seen with the cap at its floor is {} W",
                     w(seen)
@@ -299,29 +374,74 @@ impl Budget {
         }
     }
 
+    /// Takes a draw the governor saw at a cap into the file, when it is at
+    /// least a watt above what the curve in use gives there. Returns whether
+    /// it was stored; the standing cap follows at the next pass.
+    fn store_seen(&self, ctx: &Ctx<'_>, seen: gt_core::budget::CurvePoint, lines: &mut Vec<String>) -> bool {
+        let Ok(current) = self.mem().file.clone() else { return false };
+        let mut kept = current.curve_draw_seen_mw.clone();
+        if !curve::note_seen(&mut kept, &current.cpu_curve, seen) || ctx.folder().is_none() {
+            return false;
+        }
+        let at = curve::bucket(seen.cap_mhz);
+        match self.save_file(ctx, BudgetFile { curve_draw_seen_mw: kept, ..current }) {
+            Ok(()) => {
+                lines.push(format!(
+                    "budget: the CPU package drew {} W at {at} MHz, more than the curve says: kept, \
+                     and the standing cap is worked out with it from now on",
+                    w(seen.mw)
+                ));
+                true
+            }
+            Err(why) => {
+                lines.push(format!(
+                    "budget: the draw of {} W seen at {at} MHz could not be stored: {why}",
+                    w(seen.mw)
+                ));
+                false
+            }
+        }
+    }
+
+    /// The share and the standing cap with why, from the numbers as they are
+    /// now, in the words of the log; or why there is none.
+    pub(super) fn rule_line(&self, ctx: &Ctx<'_>, fresh: bool) -> String {
+        let Ok(file) = self.mem().file.clone() else {
+            return "the budget's numbers' file cannot be used".to_owned();
+        };
+        let limits = limits_sum(&self.gpu_limits(ctx, fresh));
+        let used = curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw);
+        match curve::rule(&used, &allowance(&file, ctx.rating_mw), &limits) {
+            Ok(rule) => curve::rule_words(&rule),
+            Err(why) => format!("there is no standing cap yet: {why}"),
+        }
+    }
+
     /// What a start of the service says about the clamp, on every engine
-    /// taken into use: with the budget on, that the clamp starts with no cap
-    /// (the first engine of the process), or goes on as it was (one that
-    /// replaces another). Writes nothing.
+    /// taken into use: with the budget on, the share and the standing cap
+    /// that is set as soon as the first sample on mains has come (the first
+    /// engine of the process), or that the clamp goes on as it was (one that
+    /// replaces another). Writes nothing; reads the GPUs' controls.
     pub(crate) fn at_start(&self, ctx: &Ctx<'_>) -> Vec<String> {
-        let mut mem = self.mem();
-        let Some(file) = mem.file.as_ref().ok().filter(|file| file.enabled) else {
+        let Some(file) = self.mem().file.clone().ok().filter(|file| file.enabled) else {
             return Vec::new();
         };
-        let allowance = match allowance(file, ctx.rating_mw) {
+        let allowance = match allowance(&file, ctx.rating_mw) {
             Ok(mw) => format!("an allowance of {} W", w(mw)),
             Err(why) => format!("no allowance yet ({why})"),
         };
+        let rule = self.rule_line(ctx, true);
+        let mut mem = self.mem();
         if mem.announced {
             return vec![format!(
                 "budget: the adapter budget is on, with {allowance}, and the clamp goes on as it \
-                 was in this run of the service"
+                 was in this run of the service; {rule}"
             )];
         }
         mem.announced = true;
         vec![format!(
-            "budget: the adapter budget is on, with {allowance}: the clamp starts with no cap, and \
-             sets one only when the draw calls for it"
+            "budget: the adapter budget is on, with {allowance}; {rule}; the standing cap is set as \
+             soon as the first sample on mains has come"
         )]
     }
 }

@@ -2,8 +2,9 @@
 //! machine's settings. It holds the system reserve, the CPU minimum and how
 //! the newest calibration ended, each with when and how it came about; and
 //! the clamp's settings: whether the budget is on, the user's own total draw
-//! limit, and the highest package draw seen with the cap at its floor. A
-//! file written before the clamp existed reads with the budget off.
+//! limit, the highest package draw seen with the cap at its floor, the CPU's
+//! curve and the highest draw seen at each cap. A file written before the
+//! clamp existed reads with the budget off, one before the curve without one.
 //!
 //! It is read and written like the other files of the data folder
 //! ([`crate::tuning::store`]): only through [`gt_platform::secure_dir`],
@@ -14,7 +15,9 @@
 
 use std::path::Path;
 
-use gt_core::budget::{CalibrationOutcome, CpuMinimum, Reserve, RESERVE_MAX_MW, RESERVE_MIN_MW};
+use gt_core::budget::{
+    CalibrationOutcome, CpuMinimum, CurvePoint, Reserve, RESERVE_MAX_MW, RESERVE_MIN_MW,
+};
 use gt_platform::secure_dir::Trust;
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +48,14 @@ pub struct BudgetFile {
     /// milliwatts.
     #[serde(default)]
     pub floor_draw_seen_mw: Option<u32>,
+    /// The CPU's curve: the package's draw with every core busy at a row of
+    /// caps, in rising order of cap; empty until it has been measured.
+    #[serde(default)]
+    pub cpu_curve: Vec<CurvePoint>,
+    /// The highest package draw the clamp has seen at each cap, in buckets
+    /// of one step of the cap, in rising order of cap.
+    #[serde(default)]
+    pub curve_draw_seen_mw: Vec<CurvePoint>,
 }
 
 impl Default for BudgetFile {
@@ -57,6 +68,8 @@ impl Default for BudgetFile {
             enabled: false,
             total_draw_limit_mw: None,
             floor_draw_seen_mw: None,
+            cpu_curve: Vec::new(),
+            curve_draw_seen_mw: Vec::new(),
         }
     }
 }
@@ -81,6 +94,13 @@ impl Versioned for BudgetFile {
                     minimum.mw, minimum.uncapped_mw
                 ));
             }
+        }
+        let rising = |points: &[CurvePoint]| points.windows(2).all(|pair| pair[0].cap_mhz < pair[1].cap_mhz);
+        if !rising(&self.cpu_curve) {
+            return Some("its CPU curve is not in rising order of cap".to_owned());
+        }
+        if !rising(&self.curve_draw_seen_mw) {
+            return Some("its draws seen at each cap are not in rising order of cap".to_owned());
         }
         None
     }

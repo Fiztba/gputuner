@@ -14,9 +14,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::kernel::{Kernel, Lanes};
+
 /// How long a start waits for each thread to say that its priority is
 /// lowered, and a stop for the threads to end, before it gives up on them.
 const THREAD_WAIT: Duration = Duration::from_secs(2);
+
+/// How many rounds of the kernel a thread runs between two looks at its
+/// stop flag: well under a millisecond of work.
+const KERNEL_ROUNDS: u32 = 200;
 
 /// The name the load's threads carry.
 pub const LOAD_THREAD_NAME: &str = "gt-calibration-load";
@@ -57,8 +63,8 @@ impl Spun {
 
 /// The real load: one thread per logical processor, each at the lowest
 /// thread priority Windows has and exempted from power throttling (so that
-/// Windows runs it on every kind of core), doing arithmetic until it is
-/// told to stop.
+/// Windows runs it on every kind of core), running the widest kernel the
+/// processor offers ([`Kernel`]) until it is told to stop.
 /// **It keeps every core busy** while it runs: only the installed service's
 /// engine is given it.
 #[derive(Default)]
@@ -76,9 +82,9 @@ impl ThreadLoad {
 /// What one thread of the load does: lower its own priority, say that
 /// Windows is not to throttle it (without that, Windows may keep a
 /// service's busy threads on the efficient cores only), say how that went,
-/// and then do arithmetic until `halt` is set. A thread whose priority could
+/// and then run `kernel` until `halt` is set. A thread whose priority could
 /// not be lowered, or that could not be exempted, makes no load.
-fn spin(seed: u64, halt: &AtomicBool, ready: &mpsc::Sender<Result<(), String>>) {
+fn spin(seed: u64, kernel: Kernel, halt: &AtomicBool, ready: &mpsc::Sender<Result<(), String>>) {
     let lowered = gt_platform::thread_priority::set_current_thread_lowest()
         .and_then(|()| gt_platform::thread_priority::set_current_thread_not_throttled());
     let ok = lowered.is_ok();
@@ -86,12 +92,13 @@ fn spin(seed: u64, halt: &AtomicBool, ready: &mpsc::Sender<Result<(), String>>) 
     if !ok {
         return;
     }
-    let mut value = seed;
+    let mut lanes = Lanes::new(seed);
+    let mut sum = 0.0;
     while !halt.load(Ordering::Relaxed) {
-        for _ in 0..10_000 {
-            value = black_box(value.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
-        }
+        sum += kernel.run(&mut lanes, KERNEL_ROUNDS);
     }
+    // The work is used: its sum goes where the compiler cannot see it end.
+    black_box(sum);
 }
 
 impl CalibrationLoad for ThreadLoad {
@@ -102,6 +109,7 @@ impl CalibrationLoad for ThreadLoad {
         }
         let count = thread::available_parallelism().map_or(1, NonZeroUsize::get);
         let halt = Arc::new(AtomicBool::new(false));
+        let kernel = Kernel::widest();
         let (ready_tx, ready_rx) = mpsc::channel();
         let mut spun = Spun { halt: Arc::clone(&halt), threads: Vec::with_capacity(count) };
         for index in 0..count {
@@ -109,7 +117,7 @@ impl CalibrationLoad for ThreadLoad {
             let seed = index as u64;
             let started = thread::Builder::new()
                 .name(LOAD_THREAD_NAME.into())
-                .spawn(move || spin(seed, &halt, &ready));
+                .spawn(move || spin(seed, kernel, &halt, &ready));
             match started {
                 Ok(thread) => spun.threads.push(thread),
                 Err(error) => {

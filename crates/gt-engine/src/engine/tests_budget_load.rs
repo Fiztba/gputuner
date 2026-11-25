@@ -10,16 +10,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use gt_core::budget::CalibrationStep;
 
 use super::tests::temp_dir;
-use super::tests_budget::{budget_engine_with, on_battery, on_mains, BudgetRig, START_MS, WHO};
+use super::tests_budget::{
+    budget_engine_with, laptop_draw, on_battery, on_mains, BudgetRig, START_MS, WHO,
+};
+use super::tests_budget_curve::drive_curve;
 use crate::testing::{FakeBusy, FakeLoad, FakePowerPlan, BALANCED};
 
-/// A whole CPU minimum on `rig`: 152 W without the cap, 26 W with it.
+/// A whole curve on `rig`, shaped like the experiment's table: 26 W at the
+/// floor, 152 W where the cap no longer binds.
 fn cpu_minimum(rig: &BudgetRig) {
-    rig.pass(0, on_mains(Some(152_000)));
+    rig.pass(0, on_mains(Some(16_000)));
     rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap();
-    for second in 0..=20 {
-        rig.pass(second, on_mains(Some(if second < 5 { 152_000 } else { 26_000 })));
-    }
+    drive_curve(rig, 1, laptop_draw, None);
 }
 
 /// A whole reserve on `rig`: 24 W idle, 31 W with every core busy.
@@ -123,7 +125,7 @@ fn a_load_that_cannot_be_checked_goes_on_and_its_outcome_says_so() {
     cpu_minimum(&rig);
     let (stored, text) = outcome(&rig);
     assert!(stored, "{text}");
-    assert!(text.starts_with("the CPU minimum is 26.0 W"), "{text}");
+    assert!(text.starts_with("the CPU's curve is stored with 9 points"), "{text}");
     assert!(
         text.ends_with("; the load could not be checked: this machine has no processor counters"),
         "{text}"
@@ -171,12 +173,15 @@ fn no_reader_ever_sees_a_run_gone_without_its_outcome() {
                     }
                 }
             });
-            rig.pass(0, on_mains(Some(152_000)));
+            rig.pass(0, on_mains(Some(16_000)));
             rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap();
-            let last = if by_cancel { 8 } else { 20 };
-            for second in 0..=last {
-                rig.pass(second, on_mains(Some(if second < 5 { 152_000 } else { 26_000 })));
+            let last = if by_cancel { 8 } else { 400 };
+            for second in 1..=last {
+                rig.pass(second, on_mains(Some(laptop_draw(rig.cap()))));
                 std::thread::yield_now();
+                if !rig.engine.calibration_under_way() {
+                    break;
+                }
             }
             if by_cancel {
                 rig.engine.cancel_calibration(WHO);

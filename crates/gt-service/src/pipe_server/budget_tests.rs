@@ -248,6 +248,9 @@ fn every_subscriber_is_sent_the_budget_event_and_both_numbers_end_as_the_wire_ex
     const WHO: &str = "S-1-5-21-8-8-8-6001";
     let rig = Rig::start("budget-event", administrator(WHO));
     rig.engine().set_adapter_rating(Some(330_000)).unwrap();
+    // A reserve entered first, so that the curve has an allowance (299 W) to
+    // keep its headroom to; the measured one replaces it.
+    rig.engine().set_system_reserve(Some(31_000), WHO).unwrap();
     let mut listener = rig.server.connect();
     listener.ok::<m::Subscribe>(json!({ "gpus": [] }));
     let mut client = rig.server.connect();
@@ -257,15 +260,28 @@ fn every_subscriber_is_sent_the_budget_event_and_both_numbers_end_as_the_wire_ex
     let said_with = |said: &[String], part: &str| {
         said.iter().filter(|line| line.contains(WHO) && line.contains(part)).count()
     };
-    // The CPU minimum: 152 W without the cap, 26 W with it.
-    rig.pass(1_762_790_480, mains(152_000));
+    // The curve, as the wire example has it; at 5000 MHz the package draws
+    // 290 W, within 15 W of the allowance, so the curve ends at 4500 MHz.
+    let draw = |cap: Option<u32>| match cap.unwrap_or(0) {
+        1_000 => 26_000,
+        1_500 => 34_000,
+        2_000 => 47_000,
+        2_500 => 66_000,
+        3_000 => 87_000,
+        3_500 => 120_000,
+        4_000 => 152_000,
+        4_500 => 153_000,
+        _ => 290_000,
+    };
+    const T0: u64 = 1_762_790_449;
+    rig.pass(T0, mains(16_000));
     client.ok::<m::StartCalibration>(json!({ "step": "cpu_minimum" }));
-    for second in 0..=20 {
-        let draw = if second < 5 { 152_000 } else { 26_000 };
-        said.extend(rig.pass(1_762_790_480 + second, mains(draw)));
+    for second in 1..=60 {
+        let cap = rig.engine().cpu_cap_entry().map(|entry| entry.applied_mhz);
+        said.extend(rig.pass(T0 + second, mains(draw(cap))));
     }
-    assert_eq!(said_with(&said, "set to its floor, 1000 MHz"), 1, "{said:?}");
-    assert_eq!(said_with(&said, "ended: the CPU minimum is 26.0 W"), 1, "{said:?}");
+    assert_eq!(said_with(&said, "raised to 1500 MHz"), 1, "{said:?}");
+    assert_eq!(said_with(&said, "ended: the CPU's curve is stored with 8 points"), 1, "{said:?}");
     assert!(rig.plan.writes().len() >= 2, "the cap was set and taken away");
     assert_eq!(rig.engine().cpu_cap_entry(), None);
 
@@ -280,7 +296,11 @@ fn every_subscriber_is_sent_the_budget_event_and_both_numbers_end_as_the_wire_ex
     assert_eq!(said_with(&said, "ended: the system reserve is 31.0 W"), 1, "{said:?}");
     assert!(!rig.load.running());
 
-    let example = schema("budget.event.json");
+    let mut example = schema("budget.event.json");
+    // The example gives the CPU minimum's draw "without the cap" as 152 W
+    // beside a curve whose highest point is 153 W; the brief has it as the
+    // curve's highest point, which is what is stored.
+    example["data"]["state"]["cpu_minimum"]["uncapped_mw"] = json!(153_000);
     let event = budget_event_with(&mut listener, &example["data"]["state"]);
     assert_eq!(event.event, example["event"]);
     assert_eq!(event.data, example["data"]);

@@ -15,7 +15,10 @@
         "gpus_mw": 172000,
         "cap_mhz": 3300,
         "over_by_mw": null,
-        "fitting_sustained_mw": 94000
+        "fitting_sustained_mw": 94000,
+        "gpu_limits_mw": 175000,
+        "cpu_share_mw": 94000,
+        "standing_cap_mhz": 3300
       },
       "reserve": {
         "mw": 31000,
@@ -31,6 +34,40 @@
         "cap_mhz": 1000,
         "uncapped_mw": 152000
       },
+      "cpu_curve": [
+        {
+          "cap_mhz": 1000,
+          "mw": 26000
+        },
+        {
+          "cap_mhz": 1500,
+          "mw": 34000
+        },
+        {
+          "cap_mhz": 2000,
+          "mw": 47000
+        },
+        {
+          "cap_mhz": 2500,
+          "mw": 66000
+        },
+        {
+          "cap_mhz": 3000,
+          "mw": 87000
+        },
+        {
+          "cap_mhz": 3500,
+          "mw": 120000
+        },
+        {
+          "cap_mhz": 4000,
+          "mw": 152000
+        },
+        {
+          "cap_mhz": 4500,
+          "mw": 153000
+        }
+      ],
       "calibration": null,
       "last_calibration": {
         "step": "reserve",

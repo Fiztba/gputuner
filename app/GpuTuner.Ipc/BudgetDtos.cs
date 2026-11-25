@@ -47,7 +47,16 @@ public sealed record ClampState(
     long? GpusMw,
     long? CapMhz,
     long? OverByMw,
-    long? FittingSustainedMw);
+    long? FittingSustainedMw,
+    long? GpuLimitsMw = null,
+    long? CpuShareMw = null,
+    long? StandingCapMhz = null);
+
+/// <summary>
+/// One point of the CPU's curve: what the package draws with every core busy at one cap on the
+/// processor's frequency.
+/// </summary>
+public sealed record CurvePoint(long CapMhz, long Mw);
 
 /// <summary>The adapter power budget's numbers, as the service holds them.</summary>
 public sealed record BudgetState(
@@ -58,6 +67,7 @@ public sealed record BudgetState(
     ClampState? Clamp,
     Reserve? Reserve,
     CpuMinimum? CpuMinimum,
+    IReadOnlyList<CurvePoint>? CpuCurve,
     CalibrationRun? Calibration,
     CalibrationOutcome? LastCalibration);
 

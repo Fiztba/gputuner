@@ -9,17 +9,20 @@ use std::sync::atomic::AtomicU64;
 use gt_core::budget::{CalibrationStep, ClampStatus};
 
 use super::tests::{discovery_of, temp_dir, test_trust};
-use super::tests_budget::{budget_engine, on_battery, on_mains, BudgetRig, START_MS, WHO};
+use super::tests_budget::{
+    budget_engine, budget_engine_over, curve_file, on_battery, on_mains, BudgetRig, START_MS, WHO,
+};
+use super::tests::gpu;
 use super::*;
 use crate::baseline_store::BaselineStore;
 use crate::budget::BudgetError;
 use crate::cpu_cap::CpuCapError;
-use crate::testing::{FakeCpuMeter, FakeLoad, FakePowerPlan, FakeSystem, BALANCED};
+use crate::testing::{Fake, FakeBusy, FakeCpuMeter, FakeLoad, FakePowerPlan, FakeSystem, BALANCED};
 
-/// A rig with an adapter rating of 330 W and a reserve of 31 W entered:
-/// an allowance of 299 W.
+/// A rig with the curve stored, an adapter rating of 330 W and a reserve
+/// of 31 W entered: an allowance of 299 W, and no GPU.
 pub(super) fn ready(name: &str) -> BudgetRig {
-    let rig = BudgetRig::new(name);
+    let rig = BudgetRig::seeded(name, &curve_file(), false);
     rig.engine.set_adapter_rating(Some(330_000)).unwrap();
     rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
     rig
@@ -43,7 +46,7 @@ pub(super) fn refused(outcome: Result<crate::BudgetChange, BudgetError>, kind: &
 
 #[test]
 fn switching_on_is_refused_for_each_thing_missing_and_changes_nothing() {
-    let rig = BudgetRig::new("budget-on-refusals");
+    let rig = BudgetRig::seeded("budget-on-refusals", &curve_file(), false);
     let on = || rig.engine.set_budget_enabled(true, WHO);
     let text = refused(on(), "not_available");
     assert!(text.contains("no adapter rating") && text.contains("power adapter"), "{text}");
@@ -86,7 +89,8 @@ fn switching_on_is_refused_for_each_thing_missing_and_changes_nothing() {
     assert_eq!(change.state.clamp.status, ClampStatus::Idle);
     assert_eq!(change.state.clamp.allowance_mw, Some(299_000));
     assert!(change.lines[0].contains("switched on by") && change.lines[0].contains("299.0 W"));
-    assert!(change.lines[0].contains("starts with no cap"), "{:?}", change.lines);
+    assert!(change.lines[0].contains("standing cap is set at once"), "{:?}", change.lines);
+    assert!(change.lines.iter().any(|line| line.contains("no cap is needed")), "{:?}", change.lines);
     // Asked again: nothing changes, and the line says so.
     let again = on().unwrap();
     assert!(again.lines[0].contains("on already"), "{:?}", again.lines);
@@ -140,7 +144,7 @@ fn no_energy_meter_no_data_folder_and_safe_mode_keep_the_budget_off() {
 
 #[test]
 fn the_total_draw_limit_is_judged_and_null_goes_back_to_the_rating() {
-    let rig = BudgetRig::new("budget-limit");
+    let rig = BudgetRig::seeded("budget-limit", &curve_file(), false);
     // No rating to stay within.
     let text = refused(rig.engine.set_total_draw_limit(Some(300_000), WHO), "limit_refused");
     assert!(text.contains("no adapter rating"), "{text}");
@@ -222,7 +226,7 @@ fn a_new_engine_reads_the_budget_back_on_and_its_clamp_starts_with_no_cap() {
     assert!(again.cpu_cap_at_start().is_empty());
     let lines = again.budget_at_start();
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("starts with no cap") && lines[0].contains("269.0 W"), "{lines:?}");
+    assert!(lines[0].contains("no cap is needed") && lines[0].contains("269.0 W"), "{lines:?}");
     // An engine that is taken into use after it, in the same process, says
     // that the clamp goes on as it was.
     assert!(again.budget_at_start()[0].contains("goes on as it was"));
@@ -230,4 +234,32 @@ fn a_new_engine_reads_the_budget_back_on_and_its_clamp_starts_with_no_cap() {
     drop(again);
     let _ = fs::remove_dir_all(&dir);
     let _ = BALANCED;
+}
+
+#[test]
+fn switching_on_needs_a_curve_and_a_highest_limit_for_every_gpu() {
+    // Everything but the curve.
+    let rig = BudgetRig::new("budget-on-no-curve");
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    let text = refused(rig.engine.set_budget_enabled(true, WHO), "not_available");
+    assert!(text.contains("no curve of the CPU") && text.contains("calibration of the CPU minimum"), "{text}");
+    assert!(!rig.file().enabled && rig.plan.writes().is_empty());
+    rig.finish();
+
+    // A GPU that has no power limit this app reads.
+    let dir = temp_dir("budget-on-no-limit");
+    crate::budget::file::save(&dir, &test_trust(), &curve_file()).unwrap();
+    let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
+    let clock = Arc::new(AtomicU64::new(START_MS));
+    let busy = FakeBusy::reading(Some(100.0));
+    let gpus = vec![gpu("g0", Fake::default())];
+    let engine = budget_engine_over(&dir, &plan, &load, &clock, &busy, gpus);
+    let rig = BudgetRig::over(dir, plan, load, clock, busy, engine);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    let text = refused(rig.engine.set_budget_enabled(true, WHO), "not_available");
+    assert!(text.contains("highest power limit of GPU g0 is not known"), "{text}");
+    assert!(!rig.file().enabled && rig.plan.writes().is_empty());
+    rig.finish();
 }

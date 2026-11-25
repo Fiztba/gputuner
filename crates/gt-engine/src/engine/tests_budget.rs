@@ -9,16 +9,19 @@ use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 
-use gt_core::budget::{BudgetState, CalibrationPhase, CalibrationStep};
+use gt_core::budget::{BudgetState, CalibrationStep, CurvePoint};
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
 use gt_core::TelemetrySample;
 
 use super::tests::{discovery_of, temp_dir, test_trust};
+use super::tests_power::controls_gpu;
 use super::*;
 use crate::baseline_store::BaselineStore;
 use crate::budget::{file, BudgetError, BudgetFile};
 use crate::events::EngineEvent;
-use crate::testing::{FakeBusy, FakeCpuMeter, FakeLoad, FakePowerPlan, FakeSystem, BALANCED};
+use crate::testing::{
+    FakeBusy, FakeControls, FakeCpuMeter, FakeLoad, FakePowerPlan, FakeSystem,
+};
 
 /// The account the tests ask for.
 pub(super) const WHO: &str = "S-1-5-21-10-20-30-1001";
@@ -84,13 +87,25 @@ pub(super) fn budget_engine_with(
     clock: &Arc<AtomicU64>,
     busy: &FakeBusy,
 ) -> Engine {
+    budget_engine_over(dir, plan, load, clock, busy, Vec::new())
+}
+
+/// As [`budget_engine_with`], over the GPUs `gpus`.
+pub(super) fn budget_engine_over(
+    dir: &Path,
+    plan: &FakePowerPlan,
+    load: &FakeLoad,
+    clock: &Arc<AtomicU64>,
+    busy: &FakeBusy,
+    gpus: Vec<DiscoveredGpu>,
+) -> Engine {
     let store = BaselineStore::Dir { dir: dir.to_path_buf(), trust: test_trust() };
     let meter = FakeCpuMeter::reading(Some(20_000));
     let system = Arc::new(FakeSystem::default().with_cpu_meter(&meter).with_busy(busy));
     let config = SamplerConfig::new(5_000);
     let journal = JournalFinding::default();
     let mut engine =
-        Engine::start_with(discovery_of(Vec::new()), store, journal, config, system).unwrap();
+        Engine::start_with(discovery_of(gpus), store, journal, config, system).unwrap();
     engine.use_power_plan(Arc::new(plan.clone()));
     engine.use_calibration_load(Arc::new(load.clone()));
     let clock = Arc::clone(clock);
@@ -107,6 +122,46 @@ impl BudgetRig {
         let engine = budget_engine_with(&dir, &plan, &load, &clock, &busy);
         let events = engine.subscribe_events();
         Self { dir, plan, load, clock, busy, engine, events }
+    }
+
+    /// A rig whose data folder holds `file` before the engine starts, over
+    /// one GPU, `g0`, with the development laptop's controls (a power limit
+    /// whose highest is 175 W) when `gpu` is true, and none otherwise.
+    pub(super) fn seeded(name: &str, file: &BudgetFile, gpu: bool) -> Self {
+        let dir = temp_dir(name);
+        file::save(&dir, &test_trust(), file).unwrap();
+        let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
+        let clock = Arc::new(AtomicU64::new(START_MS));
+        let busy = FakeBusy::reading(Some(100.0));
+        let gpus = if gpu { vec![controls_gpu(&FakeControls::laptop())] } else { Vec::new() };
+        let engine = budget_engine_over(&dir, &plan, &load, &clock, &busy, gpus);
+        Self::over(dir, plan, load, clock, busy, engine)
+    }
+
+    /// The cap the cap's journal holds, in megahertz.
+    pub(super) fn cap(&self) -> Option<u32> {
+        self.engine.cpu_cap_entry().map(|entry| entry.applied_mhz)
+    }
+
+    /// Hands the engine the sample of `g0` with the draw `draw` and its
+    /// limit in force at 175 W.
+    pub(super) fn gpu_at(&self, draw: Option<u32>) {
+        let sample = TelemetrySample {
+            power_mw: draw,
+            power_limit_mw: Some(175_000),
+            ..TelemetrySample::empty(0)
+        };
+        let event = SampleEvent::Gpu { gpu: gt_core::GpuId::new("g0"), sample };
+        assert!(self.engine.calibration_sample(&event).is_empty());
+    }
+
+    /// Every write of the power plan from now on, with whether the load ran
+    /// at that moment: the cap written to the first class, and that.
+    pub(super) fn watch_writes(&self) -> Arc<std::sync::Mutex<Vec<(u32, bool)>>> {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (kept, load) = (Arc::clone(&seen), self.load.clone());
+        self.plan.before_each_write(move |_, caps| kept.lock().unwrap().push((caps[0], load.running())));
+        seen
     }
 
     /// A rig over an engine a test built itself from these fakes.
@@ -160,6 +215,28 @@ impl BudgetRig {
         drop(self.engine);
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The experiment's table as a stored curve: 26 W at 1000 MHz up to 152 W
+/// at 4000 MHz.
+pub(super) fn laptop_curve() -> Vec<CurvePoint> {
+    [(1_000, 26_000), (1_500, 34_000), (2_000, 47_000), (3_000, 87_000), (4_000, 152_000)]
+        .into_iter()
+        .map(|(cap_mhz, mw)| CurvePoint { cap_mhz, mw })
+        .collect()
+}
+
+/// A numbers' file with [`laptop_curve`] in it, and nothing else.
+pub(super) fn curve_file() -> BudgetFile {
+    BudgetFile { cpu_curve: laptop_curve(), ..BudgetFile::default() }
+}
+
+/// What the package draws with every core busy under `cap` (`None`: no
+/// cap): the experiment's table joined by straight lines, level from 4000
+/// MHz.
+pub(super) fn laptop_draw(cap: Option<u32>) -> u32 {
+    let cap = cap.unwrap_or(u32::MAX);
+    gt_core::budget::curve_draw_mw(&laptop_curve(), cap).unwrap_or(0)
 }
 
 /// The text of a refusal, checked to be of the kind `kind` names.
@@ -261,87 +338,6 @@ fn no_energy_meter_and_no_load_are_refusals() {
     engine.shutdown();
     drop(engine);
     let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_whole_cpu_minimum_run_sets_the_cap_after_five_seconds_and_stores_the_median() {
-    let rig = BudgetRig::new("budget-cpu-minimum");
-    rig.pass(0, on_mains(Some(16_000)));
-    let started = rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap();
-    let run = started.state.calibration.unwrap();
-    assert_eq!((run.step, run.phase), (CalibrationStep::CpuMinimum, CalibrationPhase::Loaded));
-    assert_eq!(run.started_at_unix_s, START_MS / 1_000);
-    assert_eq!(run.ends_at_unix_s, START_MS / 1_000 + 20);
-    assert!(started.lines[0].contains(WHO) && started.lines[0].contains("started"));
-    assert_eq!(rig.told(), [started.state.clone()]);
-    // The load runs from the start.
-    assert!(rig.load.running());
-    // Five seconds without the cap: 150 to 154 W.
-    for second in 0..5 {
-        assert!(rig.pass(second, on_mains(Some(150_000 + second as u32 * 1_000))).is_empty());
-        assert_eq!(rig.engine.cpu_cap_entry(), None);
-        assert!(rig.plan.writes().is_empty());
-    }
-    // At five seconds the cap goes to its floor, through the cap's control:
-    // the journal holds its entry, with an account that says who set it.
-    let lines = rig.pass(5, on_mains(Some(151_000)));
-    assert!(lines.iter().any(|line| line.contains("set to its floor")), "{lines:?}");
-    let entry = rig.engine.cpu_cap_entry().expect("the cap's journal entry");
-    assert_eq!(entry.applied_mhz, CPU_CAP_FLOOR_MHZ);
-    assert_eq!(entry.who, format!("the calibration of the CPU minimum, for {WHO}"));
-    assert_eq!(rig.plan.caps(BALANCED), Some([CPU_CAP_FLOOR_MHZ; 3]));
-    // Settling (6 to 9 s) does not count; the last ten seconds do.
-    for second in 6..20 {
-        let draw = if second < 10 { 90_000 } else { 25_000 + (second as u32 - 10) * 200 };
-        assert!(rig.pass(second, on_mains(Some(draw))).is_empty(), "second {second}");
-        assert!(rig.engine.cpu_cap_entry().is_some(), "the entry stays while the cap is set");
-    }
-    let lines = rig.pass(20, on_mains(Some(150_000)));
-    // The load stopped, the cap cleared, its entry gone.
-    assert!(!rig.load.running());
-    assert_eq!(rig.engine.cpu_cap_entry(), None);
-    assert_eq!(rig.plan.caps(BALANCED), Some([0; 3]));
-    let state = rig.engine.budget_state();
-    assert_eq!(state.calibration, None);
-    let minimum = state.cpu_minimum.expect("a CPU minimum");
-    // The median of 25.0 to 26.8 W in steps of 0.2 W: 25.9 W.
-    assert_eq!(minimum.mw, 25_900);
-    assert_eq!(minimum.uncapped_mw, 152_000);
-    assert_eq!(minimum.cap_mhz, CPU_CAP_FLOOR_MHZ);
-    assert_eq!(minimum.at_unix_s, START_MS / 1_000 + 20);
-    let outcome = state.last_calibration.clone().unwrap();
-    assert!(outcome.stored && outcome.step == CalibrationStep::CpuMinimum);
-    let said = &outcome.text;
-    assert!(said.contains("25.9 W") && said.contains("152.0 W"), "{said}");
-    assert!(lines[0].contains(WHO) && lines[0].contains(&outcome.text), "{lines:?}");
-    // On disk as in memory.
-    let file = rig.file();
-    assert_eq!(file.cpu_minimum, Some(minimum));
-    assert_eq!(file.last_calibration, Some(outcome));
-    assert_eq!(rig.told().last(), Some(&state));
-    rig.finish();
-}
-
-#[test]
-fn a_cap_that_does_nothing_stores_nothing_and_is_cleared() {
-    let rig = BudgetRig::new("budget-cap-nothing");
-    rig.pass(0, on_mains(Some(150_000)));
-    rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap();
-    for second in 0..20 {
-        rig.pass(second, on_mains(Some(150_000)));
-    }
-    rig.pass(20, on_mains(Some(150_000)));
-    let state = rig.engine.budget_state();
-    assert_eq!(state.cpu_minimum, None);
-    let outcome = state.last_calibration.unwrap();
-    assert!(!outcome.stored);
-    let said = &outcome.text;
-    assert!(said.contains("stored nothing") && said.contains("did not lower"), "{said}");
-    assert_eq!(rig.engine.cpu_cap_entry(), None);
-    assert_eq!(rig.plan.caps(BALANCED), Some([0; 3]));
-    assert!(!rig.load.running());
-    assert_eq!(rig.file().cpu_minimum, None);
-    rig.finish();
 }
 
 #[test]

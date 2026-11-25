@@ -4,17 +4,17 @@
 use std::sync::Arc;
 
 use gt_core::budget::{
-    CalibrationOutcome, CalibrationStep, RESERVE_PHASE_SECONDS,
+    watts_text, CalibrationStep, CURVE_STEP_MHZ,
+    RESERVE_PHASE_SECONDS,
 };
 use gt_core::cpu_cap::{CpuCapStatus, CPU_CAP_FLOOR_MHZ};
-use gt_core::SystemSample;
+use gt_core::{GpuId, SystemSample};
 
 use super::run::{
     ended_text, refused_text, step_words, stored_text, EndReason, Measured, Reading, Run, Step,
-    CPU_MINIMUM_UNCAPPED_SECONDS,
 };
 use super::{
-    file, Budget, BudgetChange, BudgetError, Ctx, Running, CALIBRATION_SAFE_MODE,
+    Budget, BudgetChange, BudgetError, Ctx, Running, CALIBRATION_SAFE_MODE,
     NO_LOAD,
 };
 
@@ -121,11 +121,12 @@ impl Budget {
                 entry.applied_mhz
             )));
         }
-        None
+        self.gpu_refusal(ctx).err().map(BudgetError::WrongState)
     }
 
     /// Starts a calibration of `step` for the client `who`. The CPU minimum
-    /// **starts the load** at once. See the module documentation of
+    /// **sets the cap to its floor** (which **writes the power plan**), and
+    /// only then **starts the load**. See the module documentation of
     /// [`super`] for the refusals; with one, nothing is changed.
     pub(crate) fn start(
         &self,
@@ -141,20 +142,42 @@ impl Budget {
         let Some(load) = ctx.load.cloned() else {
             return Err(BudgetError::NotAvailable(NO_LOAD.to_owned()));
         };
-        let run = Run::new(step, ctx.now_ms);
         let loaded = step == CalibrationStep::CpuMinimum;
-        if loaded {
-            load.start().map_err(|why| {
+        let mut lines = Vec::new();
+        let run = if loaded {
+            let limits = self.gpu_refusal(ctx).map_err(BudgetError::WrongState)?;
+            let allowance = self.mem().file.as_ref().ok().and_then(|file| {
+                super::clamp::allowance(file, ctx.rating_mw).ok()
+            });
+            // The cap first, then the load: no moment has the load running
+            // without a cap that was measured.
+            let set = ctx.caps.set(&ctx.cap, CPU_CAP_FLOOR_MHZ, &cap_account(who)).map_err(|error| {
                 BudgetError::NotAvailable(format!(
-                    "the load could not be started, so nothing is calibrated: {why}"
+                    "the cap on the processor's frequency could not be set to its floor, so nothing \
+                     is calibrated: {error}"
                 ))
             })?;
-        }
+            lines.extend(set.lines);
+            if let Err(why) = load.start() {
+                let mut text = format!("the load could not be started, so nothing is calibrated: {why}");
+                if let Err(error) = ctx.caps.clear(&ctx.cap, &cap_account(who)) {
+                    text.push_str(&format!(
+                        "; the cap set for it could not be taken away ({error}), and the next start \
+                         of the service puts it back"
+                    ));
+                }
+                return Err(BudgetError::NotAvailable(text));
+            }
+            Run::curve(ctx.now_ms, limits, allowance)
+        } else {
+            Run::reserve(ctx.now_ms)
+        };
         let seconds = run.seconds();
         let plan = match step {
             CalibrationStep::CpuMinimum => format!(
-                "every logical processor is kept busy, and after {CPU_MINIMUM_UNCAPPED_SECONDS} s \
-                 the cap on the processor's frequency is set to {CPU_CAP_FLOOR_MHZ} MHz"
+                "the cap on the processor's frequency is set to {CPU_CAP_FLOOR_MHZ} MHz, then every \
+                 logical processor is kept busy and the cap is raised by {CURVE_STEP_MHZ} MHz a \
+                 point at a time"
             ),
             CalibrationStep::Reserve => format!(
                 "the machine is read idle for {RESERVE_PHASE_SECONDS} s, then with every logical \
@@ -166,16 +189,17 @@ impl Budget {
             Some(Running { run, load, loaded, who: who.to_owned(), busy, busy_unread });
         let state = self.publish(ctx);
         let line = format!(
-            "calibration: {} started, for {who}: {plan}; it ends in {seconds} s",
+            "calibration: {} started, for {who}: {plan}; it ends in {seconds} s at the latest",
             step_words(step)
         );
-        Ok(BudgetChange { state, lines: vec![line] })
+        lines.insert(0, line);
+        Ok(BudgetChange { state, lines })
     }
 
     /// Notes one GPU's sample (its draw and its power limit in force), for
     /// the pass under way.
-    pub(crate) fn gpu_sample(&self, draw_mw: Option<u32>, limit_mw: Option<u32>) {
-        self.mem().gpus.push(super::governor::GpuDraw { draw_mw, limit_mw });
+    pub(crate) fn gpu_sample(&self, gpu: &GpuId, draw_mw: Option<u32>, limit_mw: Option<u32>) {
+        self.mem().gpus.push((gpu.clone(), super::governor::GpuDraw { draw_mw, limit_mw }));
     }
 
     /// Notes a system sample as the newest, for the refusals at a start,
@@ -184,7 +208,7 @@ impl Budget {
     pub(crate) fn note_system(&self, sample: &SystemSample) {
         let mut mem = self.mem();
         mem.newest = Some(*sample);
-        mem.gpus.clear();
+        mem.newest_gpus = std::mem::take(&mut mem.gpus);
     }
 
     /// Takes one pass's system sample, with the GPU samples noted since the
@@ -198,15 +222,17 @@ impl Budget {
         let gpus = {
             let mut mem = self.mem();
             mem.newest = Some(*sample);
-            std::mem::take(&mut mem.gpus)
+            mem.newest_gpus = std::mem::take(&mut mem.gpus);
+            mem.newest_gpus.clone()
         };
         let mut lines = if self.under_way() {
-            let draws: Vec<Option<u32>> = gpus.iter().map(|gpu| gpu.draw_mw).collect();
-            self.calibration_pass(ctx, sample, &draws)
+            let draws: Vec<(GpuId, Option<u32>)> =
+                gpus.iter().map(|(gpu, draw)| (gpu.clone(), draw.draw_mw)).collect();
+            self.calibration_pass(ctx, sample, draws)
         } else {
             Vec::new()
         };
-        lines.extend(self.clamp_pass(ctx, sample, gpus));
+        lines.extend(self.clamp_pass(ctx, sample, gpus.into_iter().map(|(_, gpu)| gpu).collect()));
         lines
     }
 
@@ -216,7 +242,7 @@ impl Budget {
         &self,
         ctx: &Ctx<'_>,
         sample: &SystemSample,
-        gpus: &[Option<u32>],
+        gpus: Vec<(GpuId, Option<u32>)>,
     ) -> Vec<String> {
         let busy_permille = {
             let mut mem = self.mem();
@@ -228,8 +254,9 @@ impl Budget {
             on_ac: sample.on_ac,
             battery_rate_mw: sample.battery_rate_mw,
             cpu_mw: sample.cpu_package_power_mw,
-            gpus_mw: gpus.iter().flatten().fold(0u32, |sum, mw| sum.saturating_add(*mw)),
-            gpu_unread: gpus.len() < ctx.gpu_count || gpus.iter().any(Option::is_none),
+            gpus_mw: gpus.iter().filter_map(|(_, mw)| *mw).fold(0u32, u32::saturating_add),
+            gpu_unread: gpus.len() < ctx.gpu_count || gpus.iter().any(|(_, mw)| mw.is_none()),
+            gpu_draws: gpus,
         };
         if let Some(lines) = self.cap_lost(ctx) {
             return lines;
@@ -268,12 +295,12 @@ impl Budget {
     /// Ends the run when the cap it set is no longer its own; `None` when
     /// there is no run, it set none, or the cap is still its own.
     fn cap_lost(&self, ctx: &Ctx<'_>) -> Option<Vec<String>> {
-        let who = {
+        let (who, mhz) = {
             let mem = self.mem();
             let running = mem.run.as_ref().filter(|running| running.run.cap_set())?;
-            running.who.clone()
+            (running.who.clone(), running.run.cap_mhz())
         };
-        if cap_is_ours(ctx, &who) {
+        if cap_is_ours(ctx, &who, mhz) {
             return None;
         }
         Some(self.close(ctx, Close::Ended(EndReason::CapGone)))
@@ -283,31 +310,47 @@ impl Budget {
     fn follow(&self, ctx: &Ctx<'_>, step: Step) -> Vec<String> {
         match step {
             Step::Go => Vec::new(),
-            Step::SetCap => self.set_cap(ctx),
+            Step::SetCap(mhz) => self.set_cap(ctx, mhz),
             Step::StartLoad => self.start_load(ctx),
             Step::Done(result) => self.close(ctx, Close::Judged(result)),
             Step::End(reason) => self.close(ctx, Close::Ended(reason)),
         }
     }
 
-    /// Sets the cap to its floor through the cap's control, for the CPU
-    /// minimum. **Writes the power plan**, journal first.
-    fn set_cap(&self, ctx: &Ctx<'_>) -> Vec<String> {
-        if ctx.caps.entry().is_some() {
-            return self.close(ctx, Close::Ended(EndReason::CapSetByHand));
-        }
-        let Some(who) = self.mem().run.as_ref().map(|running| running.who.clone()) else {
+    /// Raises the cap to `mhz` through the cap's control, for the curve's
+    /// next point. **Writes the power plan**, journal first.
+    fn set_cap(&self, ctx: &Ctx<'_>, mhz: u32) -> Vec<String> {
+        let Some((who, point)) =
+            self.mem().run.as_ref().map(|running| (running.who.clone(), running.run.points().last().copied()))
+        else {
             return Vec::new();
         };
-        match ctx.caps.set(&ctx.cap, CPU_CAP_FLOOR_MHZ, &cap_account(&who)) {
+        if ctx.caps.entry().is_some_and(|entry| entry.who != cap_account(&who)) {
+            return self.close(ctx, Close::Ended(EndReason::CapSetByHand));
+        }
+        // A raise that fails is put back by the cap control to no cap: the
+        // load stops first, inside the same call, before that put-back.
+        let load = self.mem().run.as_ref().map(|running| Arc::clone(&running.load));
+        let stop = || {
+            if let Some(load) = &load {
+                load.stop();
+            }
+        };
+        match ctx.caps.set_guarded(&ctx.cap, mhz, &cap_account(&who), Some(&stop)) {
             Ok(change) => {
                 if let Some(running) = self.mem().run.as_mut() {
-                    running.run.mark_cap_set();
+                    running.run.mark_cap_set(ctx.now_ms);
                 }
+                let measured = point.map_or(String::new(), |point| {
+                    format!(
+                        "the point at {} MHz is {} W; ",
+                        point.cap_mhz,
+                        watts_text(i64::from(point.mw))
+                    )
+                });
                 let mut lines = vec![format!(
-                    "calibration: the CPU minimum, for {who}: the cap on the processor's \
-                     frequency is set to its floor, {CPU_CAP_FLOOR_MHZ} MHz, through the cap's \
-                     own control"
+                    "calibration: the CPU minimum, for {who}: {measured}the cap on the processor's \
+                     frequency is raised to {mhz} MHz for the next point"
                 )];
                 lines.extend(change.lines);
                 lines
@@ -356,12 +399,25 @@ impl Budget {
             (running.run.clone(), load, running.loaded, running.who.clone(), unchecked)
         });
         let Some((run, load, loaded, who, unchecked)) = parts else { return Vec::new() };
+        let mut lines = Vec::new();
+        let mut ours = run.cap_set() && cap_is_ours(ctx, &who, run.cap_mhz());
+        // Near the allowance, or with a GPU awake: the cap goes back to the
+        // floor before the load stops.
+        if ours && run.floor_first() && run.cap_mhz() > CPU_CAP_FLOOR_MHZ {
+            // A put-back to the floor that fails stops the load before the
+            // cap control puts back what was there before.
+            let stop = || load.stop();
+            match ctx.caps.set_guarded(&ctx.cap, CPU_CAP_FLOOR_MHZ, &cap_account(&who), Some(&stop)) {
+                Ok(change) => lines.extend(change.lines),
+                Err(_) => ours = cap_is_ours(ctx, &who, run.cap_mhz()),
+            }
+        }
+        // The load always stops before the cap is cleared.
         if loaded {
             load.stop();
         }
-        let mut lines = Vec::new();
         let mut cap_note = None;
-        if run.cap_set() && cap_is_ours(ctx, &who) {
+        if ours {
             match ctx.caps.clear(&ctx.cap, &cap_account(&who)) {
                 Ok(change) => lines.extend(change.lines),
                 Err(error) => {
@@ -375,7 +431,10 @@ impl Budget {
         let step = run.step();
         let judged = matches!(how, Close::Judged(_));
         let (measured, mut text) = match how {
-            Close::Judged(Ok(measured)) => (Some(measured), stored_text(&measured)),
+            Close::Judged(Ok(measured)) => {
+                let text = stored_text(&measured);
+                (Some(measured), text)
+            }
             Close::Judged(Err(refusal)) => (None, refused_text(step, &refusal)),
             Close::Ended(reason) => (None, ended_text(step, run.elapsed_s(ctx.now_ms), &reason)),
         };
@@ -408,53 +467,6 @@ impl Budget {
         lines.insert(0, format!("calibration: {}, for {who}, ended: {outcome}", step_words(step)));
         self.publish(ctx);
         lines
-    }
-
-    /// Writes the outcome, and the number for a good result, to the file,
-    /// and returns what memory is to hold then, with why the file could not
-    /// be written when it could not. A number is to be taken into memory
-    /// only when the file took it; the outcome always is. Memory itself is
-    /// not changed here.
-    fn recorded(
-        &self,
-        ctx: &Ctx<'_>,
-        step: CalibrationStep,
-        measured: Option<Measured>,
-        text: String,
-        at_unix_s: u64,
-    ) -> (Option<super::BudgetFile>, Option<String>) {
-        // A file that cannot be read is never rewritten.
-        let Ok(current) = self.mem().file.clone() else {
-            return (None, Some("it could not be read when the service started".to_owned()));
-        };
-        let mut next = current.clone();
-        match measured {
-            Some(Measured::CpuMinimum(minimum)) => next.cpu_minimum = Some(minimum),
-            Some(Measured::Reserve(reserve)) => next.reserve = Some(reserve),
-            None => {}
-        }
-        let stored = measured.is_some();
-        let outcome = CalibrationOutcome { step, at_unix_s, stored, text: text.clone() };
-        next.last_calibration = Some(outcome);
-        let saved = match ctx.folder() {
-            Some((dir, trust)) => file::save(dir, trust, &next).map_err(|e| e.to_string()),
-            None => Err(no_folder(ctx.cap.home.memory_reason)),
-        };
-        match saved {
-            Ok(()) => (Some(next), None),
-            Err(why) => {
-                // Nothing stored: memory keeps the numbers it had.
-                let mut kept = current;
-                let text = if stored {
-                    format!("{text}; but it could not be stored: {why}")
-                } else {
-                    text
-                };
-                kept.last_calibration =
-                    Some(CalibrationOutcome { step, at_unix_s, stored: false, text });
-                (Some(kept), Some(why))
-            }
-        }
     }
 
     /// Cancels the calibration under way, for the client `who`: the load
@@ -499,10 +511,11 @@ fn to_permille(percent: f64) -> u32 {
     (percent * 10.0).round().clamp(0.0, 1_000.0) as u32
 }
 
-/// Whether the cap's journal holds the cap a calibration for `client` set.
-fn cap_is_ours(ctx: &Ctx<'_>, client: &str) -> bool {
+/// Whether the cap's journal holds the cap of `mhz` a calibration for
+/// `client` set.
+fn cap_is_ours(ctx: &Ctx<'_>, client: &str, mhz: u32) -> bool {
     let ours = |entry: &crate::cpu_cap::CapEntry| {
-        entry.who == cap_account(client) && entry.applied_mhz == CPU_CAP_FLOOR_MHZ
+        entry.who == cap_account(client) && entry.applied_mhz == mhz
     };
     ctx.caps.entry().is_some_and(|entry| ours(&entry))
 }

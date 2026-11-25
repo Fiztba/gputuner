@@ -8,20 +8,24 @@
 //!   sampler's passes: the service hands the engine every sample
 //!   ([`crate::Engine::calibration_sample`]), and each system sample, with
 //!   the GPU samples of the same pass, is one second's readings for the
-//!   pure state machine in [`run`]. The CPU minimum (on mains) keeps every
-//!   core busy for twenty seconds and sets the cap on the processor's
-//!   frequency to its floor after five, **through the engine's own cap
-//!   control** ([`crate::cpu_cap`]: journal first, which **writes the power
-//!   plan**); the reserve (on battery) reads forty-five seconds idle and
-//!   forty-five with every core busy. It ends by itself, load stopped and
-//!   cap cleared, when its time is up, when the power state changes under
-//!   it, when a reading it needs is missing for ten seconds, when it is
-//!   cancelled and when the service stops. Every end writes an outcome with
-//!   its sentence; only a full run that is judged good stores a number.
+//!   pure state machine in [`run`]. The CPU minimum (on mains) measures the
+//!   CPU's curve: it sets the cap on the processor's frequency to its floor
+//!   **before** the load starts, **through the engine's own cap control**
+//!   ([`crate::cpu_cap`]: journal first, which **writes the power plan**),
+//!   keeps every core busy and raises the cap step by step, a point at a
+//!   time; the reserve (on battery) reads forty-five seconds idle and
+//!   forty-five with every core busy. It ends by itself, load stopped before
+//!   the cap is cleared, when the curve is done, when the power state
+//!   changes under it, when a GPU wakes up, when a reading it needs is
+//!   missing for ten seconds, when it is cancelled and when the service
+//!   stops. Every end writes an outcome with its sentence; only a run that
+//!   is judged good stores a number.
 //! - *The load* ([`load`]) is reached through a seam, so that no test makes
 //!   any; the clock and the readings are given by whoever drives it.
-//! - *The clamp* ("The clamp"): with the budget switched on ([`switch`]),
-//!   the same passes feed the pure governor ([`governor`]), whose moves go
+//! - *The clamp* ("The clamp, second design: a standing cap"): with the
+//!   budget switched on ([`switch`]), the cap stands where the curve
+//!   ([`curve`]) holds the CPU to its share, and the same passes feed the
+//!   pure governor ([`governor`]), which only trims; its moves go
 //!   through the engine's own cap control with the account
 //!   [`BUDGET_ACCOUNT`], journal first, and so **write the power plan**
 //!   ([`clamp`]).
@@ -33,23 +37,27 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gt_core::budget::{BudgetState, ClampState, LimitRefusal, ResultRefusal};
-use gt_core::SystemSample;
+use gt_core::{GpuId, SystemSample};
 use gt_platform::secure_dir::Trust;
 
 use crate::cpu_cap::CpuCap;
 use crate::tuning::store::TuningStoreError;
 
 mod clamp;
+pub mod curve;
 pub mod file;
 pub mod governor;
+pub mod kernel;
 pub mod load;
 mod ops;
+mod record;
 mod reserve;
 pub mod run;
 mod switch;
 
-pub use clamp::BUDGET_ACCOUNT;
+pub use clamp::{BUDGET_ACCOUNT, LIMITS_REFRESH_MS};
 pub use file::{BudgetFile, BUDGET_FILE};
+pub use kernel::Kernel;
 pub use load::{CalibrationLoad, ThreadLoad};
 
 /// Why nothing is calibrated in Safe Mode.
@@ -144,16 +152,35 @@ struct Mem {
     run: Option<Running>,
     /// The GPUs of the pass under way, gathered until its system sample
     /// arrives.
-    gpus: Vec<governor::GpuDraw>,
+    gpus: Vec<(GpuId, governor::GpuDraw)>,
     /// The newest system sample handed over.
     newest: Option<SystemSample>,
+    /// The GPUs of the newest pass.
+    newest_gpus: Vec<(GpuId, governor::GpuDraw)>,
+    /// The GPUs' highest limits as read last.
+    limits: Option<Limits>,
     /// The clamp's governor; a new one whenever the budget is switched on
     /// or off, and for every new process.
     governor: governor::Governor,
-    /// The nominal frequency Windows reported, once it has been asked.
-    nominal: Option<Option<u32>>,
     /// Whether the start of this process has said how the clamp starts.
     announced: bool,
+}
+
+/// Every GPU's highest limit as read at `at_ms`.
+#[derive(Clone)]
+struct Limits {
+    at_ms: u64,
+    each: Vec<(GpuId, Result<u32, String>)>,
+}
+
+/// Where the GPUs' highest limits come from: the top of each GPU's power
+/// limit's range, as the engine works it out for its controls (the factory
+/// maximum, or the ceiling while an override's ceiling is in force). A
+/// trait so that the budget does not reach into the engine. Only reads.
+pub(crate) trait HighestLimits {
+    /// Every GPU with its highest limit in milliwatts, or why it is not
+    /// known.
+    fn highest_limits(&self) -> Vec<(GpuId, Result<u32, String>)>;
 }
 
 /// The budget's numbers and calibration of one data folder, shared by every
@@ -183,6 +210,8 @@ pub(crate) struct Ctx<'a> {
     pub rating_mw: Option<u32>,
     /// How many GPUs the engine samples.
     pub gpu_count: usize,
+    /// Where the GPUs' highest limits are read.
+    pub limits: &'a dyn HighestLimits,
 }
 
 impl Ctx<'_> {
@@ -205,8 +234,9 @@ impl Budget {
             run: None,
             gpus: Vec::new(),
             newest: None,
+            newest_gpus: Vec::new(),
+            limits: None,
             governor: governor::Governor::new(),
-            nominal: None,
             announced: false,
         };
         Self { op: Mutex::new(()), mem: Mutex::new(mem) }
@@ -239,6 +269,7 @@ impl Budget {
             clamp,
             reserve: file.and_then(|file| file.reserve),
             cpu_minimum: file.and_then(|file| file.cpu_minimum),
+            cpu_curve: file.map(|file| file.cpu_curve.clone()).unwrap_or_default(),
             calibration: mem.run.as_ref().map(|running| running.run.view()),
             last_calibration: file.and_then(|file| file.last_calibration.clone()),
         }

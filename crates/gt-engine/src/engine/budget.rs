@@ -15,9 +15,10 @@
 use std::sync::Arc;
 
 use gt_core::budget::{BudgetState, CalibrationStep};
+use gt_core::{ControlId, GpuId};
 
 use super::Engine;
-use crate::budget::{self, BudgetChange, BudgetError, CalibrationLoad};
+use crate::budget::{self, BudgetChange, BudgetError, CalibrationLoad, HighestLimits};
 use crate::sampler::SampleEvent;
 
 impl Engine {
@@ -47,6 +48,7 @@ impl Engine {
             now_ms: (self.calibration_clock)(),
             rating_mw: self.settings().adapter_rating_mw,
             gpu_count: self.gpus.len(),
+            limits: self,
         }
     }
 
@@ -75,12 +77,15 @@ impl Engine {
     /// discharge, or that holds less than 30 % ([`BudgetError::WrongState`]);
     /// for the CPU minimum also with the cap unavailable
     /// ([`BudgetError::NotAvailable`]) and with a cap of this app's applied
-    /// by hand ([`BudgetError::CapApplied`]).
+    /// by hand ([`BudgetError::CapApplied`]); and while a GPU's highest
+    /// limit or its draw cannot be read, or a GPU draws more than a third of
+    /// its highest limit ([`BudgetError::WrongState`]).
     ///
-    /// The CPU minimum **keeps every core busy** from now on; after five
-    /// seconds the sampler's passes have the cap set to its floor, which
-    /// **writes the power plan**. The reserve begins idle. Published as
-    /// [`crate::EngineEvent::Budget`].
+    /// The CPU minimum measures the CPU's curve: it sets the cap to its
+    /// floor, which **writes the power plan**, and only then **keeps every
+    /// core busy**; the sampler's passes raise the cap a point at a time
+    /// (each a write of the plan) until the curve is done. The reserve
+    /// begins idle. Published as [`crate::EngineEvent::Budget`].
     pub fn start_calibration(
         &self,
         step: CalibrationStep,
@@ -122,8 +127,8 @@ impl Engine {
     /// calibration under way and the budget off it only notes the sample.
     pub fn calibration_sample(&self, event: &SampleEvent) -> Vec<String> {
         match event {
-            SampleEvent::Gpu { sample, .. } => {
-                self.tuning.budget.gpu_sample(sample.power_mw, sample.power_limit_mw);
+            SampleEvent::Gpu { gpu, sample } => {
+                self.tuning.budget.gpu_sample(gpu, sample.power_mw, sample.power_limit_mw);
                 Vec::new()
             }
             // With none under way and the budget off the sample is only
@@ -166,11 +171,13 @@ impl Engine {
     /// says what is missing: for an engine with no data folder it writes or
     /// a numbers' file that cannot be read, with no adapter rating, no
     /// system reserve, a total draw limit that leaves nothing beside the
-    /// reserve, no meter of the CPU package's draw, and the cap unavailable
+    /// reserve, no meter of the CPU package's draw, the cap unavailable, no
+    /// curve of the CPU, and a GPU whose highest limit is not known
     /// ([`BudgetError::NotAvailable`]); while a calibration is under way
     /// ([`BudgetError::Underway`]); and while a cap of this app's is applied
-    /// ([`BudgetError::CapApplied`]: clear it first). Once on, the clamp
-    /// starts with no cap.
+    /// ([`BudgetError::CapApplied`]: clear it first). Once on, the standing
+    /// cap for the CPU's share is set at once, which **writes the power
+    /// plan** (unless no cap is needed).
     ///
     /// Switching off takes away the cap the budget holds, if any, which
     /// **writes the power plan**. Asking for what is already so changes
@@ -192,8 +199,10 @@ impl Engine {
 
     /// What a start of the service says about the clamp, on every engine
     /// taken into use, after [`Engine::cpu_cap_at_start`]: with the budget
-    /// on, that the clamp starts with no cap (or, on an engine that replaces
-    /// another, goes on as it was). Writes nothing. Returns the lines for
+    /// on, the CPU's share and the standing cap that is set as soon as the
+    /// first sample on mains has come (or, on an engine that replaces
+    /// another, that the clamp goes on as it was). Writes nothing; reads
+    /// the GPUs' controls for their highest limits. Returns the lines for
     /// the log; with the budget off there are none.
     pub fn budget_at_start(&self) -> Vec<String> {
         self.tuning.budget.at_start(&self.budget_ctx())
@@ -206,5 +215,39 @@ impl Engine {
     /// back. Returns the lines for the log.
     pub fn end_calibration(&self, why: &str) -> Vec<String> {
         self.tuning.budget.end_for_stop(&self.budget_ctx(), why)
+    }
+}
+
+impl HighestLimits for Engine {
+    /// The top of each GPU's power limit's range as [`Engine::controls`]
+    /// works it out: the ceiling while an override's ceiling is in force,
+    /// else the factory maximum. Reads each GPU's controls; writes nothing.
+    fn highest_limits(&self) -> Vec<(GpuId, Result<u32, String>)> {
+        let ids: Vec<GpuId> = self.gpus.iter().map(|gpu| gpu.identity.id.clone()).collect();
+        ids.into_iter()
+            .map(|gpu| {
+                let limit = self.highest_limit(&gpu);
+                (gpu, limit)
+            })
+            .collect()
+    }
+}
+
+impl Engine {
+    /// One GPU's highest power limit, or why it is not known.
+    fn highest_limit(&self, gpu: &GpuId) -> Result<u32, String> {
+        let controls = self.controls(gpu).map_err(|error| error.to_string())?;
+        let Some(limit) = controls.into_iter().find(|info| info.id == ControlId::PowerLimit) else {
+            return Err("this app reads no power limit for it".to_owned());
+        };
+        let top = limit.ceiling.or(limit.max).ok_or_else(|| {
+            limit
+                .state
+                .reason()
+                .map(str::to_owned)
+                .or(limit.note.clone())
+                .unwrap_or_else(|| "the top of its power limit's range is not known".to_owned())
+        })?;
+        u32::try_from(top).map_err(|_| format!("its power limit's top, {top} mW, is not one a GPU has"))
     }
 }

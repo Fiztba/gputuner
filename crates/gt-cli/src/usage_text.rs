@@ -145,21 +145,28 @@ Commands:
                      While the adapter power budget is on, it owns the cap, and the service
                      refuses both of these (switch the budget off first: gputuner budget off)
   budget             the adapter power budget: whether it is on, the adapter rating, the total
-                     draw limit, the system reserve, the CPU minimum, the allowance, what the
-                     clamp is doing (the draws, the cap it holds), the sustained limit that would
-                     fit beside the GPUs' limits, what is still missing, a calibration under way
-                     and how the newest one ended. While it is on, the service keeps the CPU's
-                     and the GPUs' draw within the allowance by capping the CPU's frequency
-  budget on          switch the budget on; it needs the adapter rating, a system reserve and an
-                     energy meter, and no cap set with cpu-cap set (needs the service)
+                     draw limit, the system reserve, the CPU minimum and the CPU's curve, the
+                     allowance, the CPU's share of it and the standing cap that holds the CPU
+                     to it, what the clamp is doing (the draws, the cap it holds), the sustained
+                     limit that would fit beside the GPUs' limits, what is still missing, a
+                     calibration under way and how the newest one ended. While it is on, the
+                     service holds the CPU to its share at all times by capping its frequency,
+                     so that the CPU's and the GPUs' draw stay within the allowance
+  budget on          switch the budget on; it needs the adapter rating, a system reserve, the
+                     CPU's curve, an energy meter and the highest power limit of every GPU, and
+                     no cap set with cpu-cap set (needs the service)
   budget off         switch the budget off, so that it holds nothing down (needs the service)
   budget limit <watts>
                      a total draw limit below the adapter's rating, in watts with at most one
                      decimal (300, 299.5), for an adapter to be spared (needs the service)
   budget limit clear go by the adapter's rating again (needs the service)
   budget calibrate cpu-minimum [--yes]
-                     measure what the CPU draws with every core busy and its frequency capped at
-                     the floor: on mains, about 20 s, the machine slow and the fans loud
+                     measure the CPU's curve: what the CPU draws with every core busy, its
+                     frequency capped at the floor and then raised step by step; its first point
+                     is the CPU minimum. On mains, with every game and program that uses the GPU
+                     closed (it is refused while the GPU is busy), up to about three minutes, the
+                     machine slow at first and the fans loud. 'budget calibrate curve' is another
+                     name for it
   budget calibrate reserve [--yes]
                      measure the system reserve, what all but the CPU and the GPUs draws: on
                      battery (unplug the adapter first), about a minute and a half

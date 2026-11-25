@@ -251,10 +251,10 @@ fn an_end_with_a_refusal_prints_the_services_sentence_and_exits_with_1() {
     }
     let (report, why) = unfinished(script.run(CalibrationStep::CpuMinimum, false));
     assert_eq!(script.0.borrow().calls[0].1, json!({ "step": "cpu_minimum" }));
-    assert_eq!(why, "the calibration of the CPU minimum ended and stored nothing");
+    assert_eq!(why, "the calibration of the CPU's curve ended and stored nothing");
     assert!(
         report.starts_with(&format!(
-            "Calibration of the CPU minimum (source: service): ended; nothing was stored\n  \
+            "Calibration of the CPU's curve (source: service): ended; nothing was stored\n  \
              {refusal}\n\nGPUTuner adapter power budget (source: service)\n"
         )),
         "{report}"
@@ -263,8 +263,17 @@ fn an_end_with_a_refusal_prints_the_services_sentence_and_exits_with_1() {
     // The CPU minimum is measured on mains: no word of plugging in.
     assert!(!report.contains("Plug the power adapter in again"), "{report}");
     let notes = &script.0.borrow().notes;
-    assert_eq!(notes.len(), 2, "{notes:?}");
-    assert_eq!(notes[1], "calibration of the CPU minimum: with every core busy, 20 s left");
+    // The state names no point of the curve: the seconds left are said at
+    // each point's end, after 8 s and then every 6 s.
+    assert_eq!(
+        notes[1..],
+        [
+            "calibration of the CPU's curve: with every core busy, 20 s left",
+            "calibration of the CPU's curve: with every core busy, 12 s left",
+            "calibration of the CPU's curve: with every core busy, 6 s left",
+        ],
+        "{notes:?}"
+    );
 }
 
 #[test]
