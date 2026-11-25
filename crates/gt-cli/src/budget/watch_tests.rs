@@ -435,3 +435,88 @@ fn json_gives_the_services_state_the_ending_and_the_outcome() {
     assert_eq!(printed["state"], cancelled);
     assert_eq!(printed["outcome"], cancelled["last_calibration"]);
 }
+
+/// The state once the run is gone from it, with `outcome` as its newest
+/// calibration (`Value::Null` for none).
+fn gone(outcome: Value) -> Value {
+    let mut state = ended("reserve", true, STORED, BEGAN + 90);
+    state["last_calibration"] = outcome;
+    state
+}
+
+/// A reserve calibration seen idle twice, then gone with `outcome`, and
+/// then, at each later read, `later` (the last of which is repeated).
+fn gone_script(outcome: Value, later: Vec<Value>) -> Script {
+    let script = reserve_script(2, 0, gone(outcome));
+    for state in later {
+        script.0.borrow_mut().budgets.push_back(Reply::State(state));
+    }
+    script
+}
+
+/// The `get_budget` reads after the run was seen gone, and the pauses
+/// before them: two reads while it was under way, one that saw it gone.
+fn reads_after_gone(script: &Script) -> (usize, usize) {
+    let reads = script.methods().iter().filter(|m| **m == Method::GetBudget).count();
+    (reads - 3, script.0.borrow().slept.len() - 3)
+}
+
+#[test]
+fn an_outcome_that_appears_one_read_after_the_run_is_gone_is_taken() {
+    let end = ended("reserve", true, STORED, BEGAN + 3);
+    let script = gone_script(Value::Null, vec![end.clone()]);
+    let text = script.run(CalibrationStep::Reserve, false).unwrap();
+    assert_eq!(reads_after_gone(&script), (1, 1));
+    let head = format!(
+        "Calibration of the system reserve (source: service): ended; a number was stored\n  \
+         {STORED}\n"
+    );
+    assert!(text.starts_with(&head), "{text}");
+    assert!(!text.contains("gave no outcome"), "{text}");
+}
+
+#[test]
+fn no_outcome_within_five_seconds_is_said_as_before() {
+    let script = gone_script(Value::Null, Vec::new());
+    let (report, why) = unfinished(script.run(CalibrationStep::Reserve, false));
+    // One read a second for five seconds, then the conclusion.
+    assert_eq!(reads_after_gone(&script), (5, 5));
+    assert!(why.contains("the service said nothing of what came of it"), "{why}");
+    assert!(report.starts_with(
+        "Calibration of the system reserve (source: service): ended, but the service gave no \
+         outcome for it\n"
+    ), "{report}");
+}
+
+#[test]
+fn an_old_outcome_of_the_same_step_is_not_taken_for_this_runs() {
+    let old = json!({ "step": "reserve", "at_unix_s": BEGAN - 1, "stored": true, "text": STORED });
+    let script = gone_script(old, Vec::new());
+    let (report, why) = unfinished(script.run(CalibrationStep::Reserve, false));
+    assert_eq!(reads_after_gone(&script), (5, 5));
+    assert!(why.contains("the service said nothing of what came of it"), "{why}");
+    assert!(!report.contains(&format!("stored\n  {STORED}")), "{report}");
+}
+
+#[test]
+fn an_outcome_of_the_other_step_is_not_taken_for_this_runs() {
+    let other = json!({
+        "step": "cpu_minimum", "at_unix_s": BEGAN + 3, "stored": true, "text": "the CPU minimum is 26.0 W"
+    });
+    let script = gone_script(other, Vec::new());
+    let (report, why) = unfinished(script.run(CalibrationStep::Reserve, false));
+    assert_eq!(reads_after_gone(&script), (5, 5));
+    assert!(why.contains("the service said nothing of what came of it"), "{why}");
+    assert!(report.starts_with(
+        "Calibration of the system reserve (source: service): ended, but the service gave no \
+         outcome for it\n"
+    ), "{report}");
+    // This run's outcome arriving later is still taken.
+    let mine = ended("reserve", true, STORED, BEGAN + 4);
+    let other = json!({
+        "step": "cpu_minimum", "at_unix_s": BEGAN + 3, "stored": true, "text": "the CPU minimum is 26.0 W"
+    });
+    let script = gone_script(other.clone(), vec![gone(other), mine]);
+    assert!(script.run(CalibrationStep::Reserve, false).is_ok());
+    assert_eq!(reads_after_gone(&script), (2, 2));
+}

@@ -20,6 +20,7 @@ fn battery(rate: i32, cpu: u32, gpus: u32) -> Reading {
         cpu_mw: Some(cpu),
         gpus_mw: gpus,
         gpu_unread: false,
+        busy_permille: Some(1_000),
     }
 }
 

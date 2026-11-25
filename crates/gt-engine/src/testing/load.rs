@@ -69,3 +69,66 @@ impl CalibrationLoad for FakeLoad {
         state.stops += 1;
     }
 }
+
+/// A meter of how busy the processors are whose readings a test chooses
+/// and can change while a calibration runs, or that cannot be opened. Every
+/// meter a [`super::FakeSystem`] opens with it reads what it says at that
+/// moment (the first reading after opening too). Reads nothing real.
+#[derive(Clone, Default)]
+pub struct FakeBusy {
+    state: Arc<Mutex<BusyState>>,
+}
+
+#[derive(Default)]
+struct BusyState {
+    percent: Option<f64>,
+    open_error: Option<String>,
+    opens: u32,
+}
+
+impl FakeBusy {
+    /// A meter that reads `percent` (`None`: every reading fails).
+    pub fn reading(percent: Option<f64>) -> Self {
+        let busy = Self::default();
+        busy.set(percent);
+        busy
+    }
+
+    /// A meter that cannot be opened, for `reason`.
+    pub fn unopenable(reason: &str) -> Self {
+        let busy = Self::default();
+        busy.state().open_error = Some(reason.to_owned());
+        busy
+    }
+
+    fn state(&self) -> MutexGuard<'_, BusyState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes what later readings give.
+    pub fn set(&self, percent: Option<f64>) {
+        self.state().percent = percent;
+    }
+
+    /// How many meters were opened.
+    pub fn opens(&self) -> u32 {
+        self.state().opens
+    }
+
+    pub(crate) fn open(&self) -> Result<Box<dyn crate::budget::BusyMeter>, String> {
+        let mut state = self.state();
+        if let Some(reason) = &state.open_error {
+            return Err(reason.clone());
+        }
+        state.opens += 1;
+        Ok(Box::new(OpenFakeBusy(self.clone())))
+    }
+}
+
+struct OpenFakeBusy(FakeBusy);
+
+impl crate::budget::BusyMeter for OpenFakeBusy {
+    fn busy_percent(&mut self) -> Option<f64> {
+        self.0.state().percent
+    }
+}

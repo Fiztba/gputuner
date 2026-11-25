@@ -3,12 +3,17 @@
 //! calibration", choice 1: threads of the lowest priority in the service's
 //! own process).
 //!
-//! It changes the scheduling priority of the thread that calls it and
-//! nothing else: no other thread, no process, no setting that outlasts the
-//! thread.
+//! It changes the scheduling of the thread that calls it and nothing else:
+//! its priority, and whether Windows may run it the power-efficient way
+//! (Microsoft Learn, "Quality of Service" and `SetThreadInformation` with
+//! `ThreadPowerThrottling`). No other thread, no process, no setting that
+//! outlasts the thread.
 
 use windows::Win32::System::Threading::{
-    GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_IDLE,
+    GetCurrentThread, GetThreadInformation, GetThreadPriority, SetThreadInformation,
+    SetThreadPriority, ThreadPowerThrottling, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+    THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+    THREAD_PRIORITY_IDLE,
 };
 
 /// The lowest priority Windows gives a thread of a process of an ordinary
@@ -34,6 +39,69 @@ pub fn current_thread_priority() -> i32 {
     unsafe { GetThreadPriority(GetCurrentThread()) }
 }
 
+/// The size of the throttling state, as the calls take it.
+const STATE_SIZE: u32 = std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32;
+
+/// Says for the calling thread that Windows is **not** to throttle its
+/// execution speed: `ThreadPowerThrottling` with the execution-speed bit in
+/// the control mask and none in the state mask, which Microsoft Learn
+/// documents as "always high QoS". Without it, Windows may treat a
+/// service's busy thread as background work and keep it on the efficient
+/// cores at a low speed. Its priority is not changed. Only this thread is
+/// changed, for as long as it lives. `Err` is a sentence that says why
+/// Windows refused.
+pub fn set_current_thread_not_throttled() -> Result<(), String> {
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: the pseudo handle of the calling thread is valid for this
+    // call; `state` is a live, properly sized THREAD_POWER_THROTTLING_STATE
+    // that Windows only reads.
+    unsafe {
+        SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            std::ptr::from_ref(&state).cast(),
+            STATE_SIZE,
+        )
+    }
+    .map_err(|error| {
+        format!("Windows refused to exempt the thread from power throttling: {error}")
+    })
+}
+
+/// The calling thread's power-throttling state as Windows gives it back:
+/// `(control mask, state mask)`. After [`set_current_thread_not_throttled`]
+/// the control mask holds [`THREAD_POWER_THROTTLING_EXECUTION_SPEED`] and
+/// the state mask does not. `Err` when Windows does not give it. Only reads.
+pub fn current_thread_throttling() -> Result<(u32, u32), String> {
+    let mut state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ..Default::default()
+    };
+    // SAFETY: the pseudo handle of the calling thread is valid for this
+    // call; `state` is a live, properly sized out buffer.
+    unsafe {
+        GetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            std::ptr::from_mut(&mut state).cast(),
+            STATE_SIZE,
+        )
+    }
+    .map_err(|error| format!("Windows did not give the thread's power throttling: {error}"))?;
+    Ok((state.ControlMask, state.StateMask))
+}
+
+/// Whether a `(control mask, state mask)` pair says "never throttle the
+/// execution speed". Pure.
+pub fn is_not_throttled((control, state): (u32, u32)) -> bool {
+    control & THREAD_POWER_THROTTLING_EXECUTION_SPEED != 0
+        && state & THREAD_POWER_THROTTLING_EXECUTION_SPEED == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,5 +123,21 @@ mod tests {
         assert_eq!(now, LOWEST_THREAD_PRIORITY);
         assert_ne!(was, LOWEST_THREAD_PRIORITY);
         assert_eq!(current_thread_priority(), before, "the test's own thread is as it was");
+    }
+
+    #[test]
+    fn the_calling_thread_is_exempted_from_throttling_and_reads_back_so() {
+        // On an idle thread of its own: nothing is made busy, and only that
+        // thread is changed.
+        let (set, read) = std::thread::spawn(|| {
+            (set_current_thread_not_throttled(), current_thread_throttling())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(set, Ok(()));
+        let read = read.expect("Windows gives the state back");
+        assert!(is_not_throttled(read), "{read:?}");
+        assert!(!is_not_throttled((0, 0)));
+        assert!(!is_not_throttled((1, 1)));
     }
 }

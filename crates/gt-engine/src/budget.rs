@@ -99,6 +99,28 @@ struct Running {
     loaded: bool,
     /// The client's account.
     who: String,
+    /// The meter of how busy the processors are, open while the load runs.
+    busy: Option<Box<dyn BusyMeter>>,
+    /// Why there is no such meter, when it could not be opened.
+    busy_unread: Option<String>,
+}
+
+/// How busy the machine's logical processors are, read by a calibration
+/// while its load runs, to tell a load that is not one. A trait so that
+/// tests give their own; the real one is `gt-platform`'s
+/// [`ProcessorBusy`](gt_platform::processor_busy::ProcessorBusy), opened
+/// through [`crate::SystemSource::open_busy_meter`]. Only reads.
+pub trait BusyMeter: Send {
+    /// The share of the logical processors' time that was busy since the
+    /// reading before, in percent; `None` when this reading could not be
+    /// made (the first after opening has nothing to compare with).
+    fn busy_percent(&mut self) -> Option<f64>;
+}
+
+impl BusyMeter for gt_platform::processor_busy::ProcessorBusy {
+    fn busy_percent(&mut self) -> Option<f64> {
+        gt_platform::processor_busy::ProcessorBusy::busy_percent(self)
+    }
 }
 
 /// What memory holds.
@@ -131,6 +153,8 @@ pub(crate) struct Ctx<'a> {
     pub caps: &'a CpuCap,
     /// The load; `None` for an engine that was given none.
     pub load: Option<&'a Arc<dyn CalibrationLoad>>,
+    /// Where the meter of how busy the processors are comes from.
+    pub system: &'a dyn crate::SystemSource,
     /// Whether the meter of the CPU package's draw is open, or why not.
     pub meter: Result<(), String>,
     /// Now, in milliseconds since 1970, from the engine's clock.

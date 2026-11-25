@@ -55,7 +55,7 @@ pub use ceiling::{
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use cpu::FakeCpuMeter;
 pub use limit::FakeLimit;
-pub use load::FakeLoad;
+pub use load::{FakeBusy, FakeLoad};
 pub use offline::{CeilingRegistry, FAKE_SUBKEY};
 pub use platform::{FakePlatform, FakeWrite};
 pub use power_plan::{FakePlanWrite, FakePowerPlan, BALANCED, HIGH_PERFORMANCE, POWER_SAVER};
@@ -63,10 +63,12 @@ pub use power_plan::{FakePlanWrite, FakePowerPlan, BALANCED, HIGH_PERFORMANCE, P
 /// A system source whose answer the test chooses and can change while the
 /// sampler runs. The default is a machine with no battery, on mains power,
 /// and with no meter of the CPU package's draw; [`FakeSystem::with_cpu_meter`]
-/// gives it one.
+/// gives it one. It reads how busy the processors are only when
+/// [`FakeSystem::with_busy`] gives it a meter for that.
 pub struct FakeSystem {
     answer: std::sync::Mutex<Result<SystemSample, String>>,
     cpu: Option<FakeCpuMeter>,
+    busy: Option<FakeBusy>,
 }
 
 impl Default for FakeSystem {
@@ -82,7 +84,13 @@ impl Default for FakeSystem {
 
 impl FakeSystem {
     pub fn answering(answer: Result<SystemSample, String>) -> Self {
-        Self { answer: std::sync::Mutex::new(answer), cpu: None }
+        Self { answer: std::sync::Mutex::new(answer), cpu: None, busy: None }
+    }
+
+    /// The same source with `busy` as its meter of how busy the processors
+    /// are.
+    pub fn with_busy(self, busy: &FakeBusy) -> Self {
+        Self { busy: Some(busy.clone()), ..self }
     }
 
     /// The same source with `meter` as its meter of the CPU package's draw.
@@ -133,6 +141,13 @@ impl SystemSource for FakeSystem {
         match &self.cpu {
             Some(meter) => meter.open(),
             None => Err(crate::sampler::NO_CPU_METER.to_owned()),
+        }
+    }
+
+    fn open_busy_meter(&self) -> Result<Box<dyn crate::budget::BusyMeter>, String> {
+        match &self.busy {
+            Some(busy) => busy.open(),
+            None => Err(crate::sampler::NO_BUSY_METER.to_owned()),
         }
     }
 }

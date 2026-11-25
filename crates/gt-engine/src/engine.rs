@@ -478,6 +478,8 @@ mod tests_budget;
 #[cfg(test)]
 mod tests_budget_ends;
 #[cfg(test)]
+mod tests_budget_load;
+#[cfg(test)]
 mod tests_budget_reserve;
 #[cfg(test)]
 mod tests_ceiling;

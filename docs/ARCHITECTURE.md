@@ -856,6 +856,46 @@ has run on a real machine yet,** and no agent ran one.
   service's sentence (Ctrl+C cancels); `budget cancel`; `budget reserve <watts>` and
   `budget reserve clear`. Only a run that stored a number is exit code 0.
 
+*The first calibration on the development laptop (2026-11-25), and what it showed to be
+wrong.* With the build installed and the owner's agreement the CPU minimum was run twice
+from a terminal that was not elevated. Both runs went through their twenty seconds, set
+the cap, cleared it (read from Windows afterwards: no cap) and stored a number: 18.6 W,
+then 20.0 W, with 73.1 W and 69.3 W "without the cap". **Both numbers are too low.** The
+owner's experiment had measured 152 W with every core busy.
+
+- *The load reached half the processors.* Watched from outside during the second run,
+  with Windows' own counters once a second: 16 of the 32 logical processors were busy,
+  never more, and the package drew 65 to 72 W. The same load made by ordinary processes
+  in the user's session draws about 145 W on this laptop, at every priority class tried
+  (normal, below normal, idle; `probe_load_priority.py`): the priority is not what keeps
+  it off the other half. The processor has sixteen efficiency cores and eight performance
+  cores with two threads each. A service's threads are background work to Windows, to be
+  run efficiently unless they say otherwise.
+- *A run's end could be read without its outcome.* The command line watching the second
+  run read a state with no calibration under way and no new outcome, and said so; the
+  outcome was there a moment later.
+
+Both were put right the same day (2074 Rust tests); **the fix has not met the real load
+yet.**
+
+- *The load's threads say that they are not to be throttled:* each sets, beside the lowest
+  priority, Windows' power-throttling state for itself to "never", which Microsoft
+  documents as always running at high quality of service, and the state reads back. A
+  thread that cannot set it keeps the whole load from running.
+- *The calibration checks its own load.* During every loaded phase it reads Windows'
+  counter of the processors' busy time (`% Processor Time` of all processors together,
+  which counts time and not speed, so that a cap does not lower it) and averages it over
+  the seconds it counts. Below 90 %, this app's choice, nothing is stored and the outcome
+  says how much of the processors' time the load reached. Where the counter cannot be
+  read the run is judged as before and its sentence says that the load could not be
+  checked. The check counts every program's busy time, not only the load's.
+- *A run's end is one change:* the run stays in the state until the load is stopped, the
+  cap cleared and the file written, and then goes together with its outcome, under one
+  lock, with one event. The command line, for its part, reads again for up to five
+  seconds before it says that a run left no outcome.
+
+The stored 20.0 W stands until the next good run replaces it; nothing uses it yet.
+
 Left open: a process that dies in the middle of a run leaves no outcome for it (the cap it
 set is put back at the next start, as for every cap); a change of the machine's clock
 during a run shifts its seconds; the in-process engine shows "not stored" where the

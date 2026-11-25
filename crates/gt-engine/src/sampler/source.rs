@@ -4,6 +4,7 @@
 use gt_core::SystemSample;
 
 use super::{CpuMeter, NO_CPU_METER};
+use crate::budget::BusyMeter;
 
 /// Where system samples (mains and battery) come from. A trait so tests can
 /// supply readings; the real one is [`PlatformSystemSource`].
@@ -21,7 +22,19 @@ pub trait SystemSource: Send + Sync {
     fn open_cpu_meter(&self) -> Result<Box<dyn CpuMeter>, String> {
         Err(NO_CPU_METER.to_owned())
     }
+
+    /// Opens the meter of how busy the logical processors are, which a
+    /// calibration reads while its load runs. `Err` is the reason, in a
+    /// sentence, why there is none; the default is a source with none
+    /// ([`NO_BUSY_METER`]). Only reads.
+    fn open_busy_meter(&self) -> Result<Box<dyn BusyMeter>, String> {
+        Err(NO_BUSY_METER.to_owned())
+    }
 }
+
+/// The reason for a system source that does not read how busy the
+/// processors are.
+pub const NO_BUSY_METER: &str = "this system source does not read how busy the processors are";
 
 /// Reads the battery state from Windows, and the CPU package's draw from
 /// Windows' energy meter, through `gt-platform`. Read-only.
@@ -37,6 +50,11 @@ impl SystemSource for PlatformSystemSource {
 
     fn open_cpu_meter(&self) -> Result<Box<dyn CpuMeter>, String> {
         let meter = gt_platform::energy_meter::EnergyMeter::open()?;
+        Ok(Box::new(meter))
+    }
+
+    fn open_busy_meter(&self) -> Result<Box<dyn BusyMeter>, String> {
+        let meter = gt_platform::processor_busy::ProcessorBusy::open()?;
         Ok(Box::new(meter))
     }
 }

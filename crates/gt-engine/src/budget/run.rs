@@ -20,6 +20,11 @@ pub const MISSING_FOR_MS: u64 = 10_000;
 pub const CPU_MINIMUM_UNCAPPED_SECONDS: u32 = 5;
 /// The least number of figures each of the reserve's phases needs.
 pub const RESERVE_MIN_FIGURES: usize = 10;
+/// The least share of the logical processors' time that must be busy, on
+/// average over the counted seconds while the load runs, for the load to be
+/// one, in percent. Below it the load did not reach every processor and the
+/// figure would be too low. This app's choice.
+pub const LOAD_MIN_BUSY_PERCENT: u32 = 90;
 
 const fn ms(seconds: u32) -> u64 {
     seconds as u64 * 1_000
@@ -38,6 +43,9 @@ pub struct Reading {
     pub gpus_mw: u32,
     /// True when a GPU's draw could not be read in this pass.
     pub gpu_unread: bool,
+    /// How busy the logical processors were, in tenths of a percent of
+    /// their time; `None` when it was not read.
+    pub busy_permille: Option<u32>,
 }
 
 /// What a measurement came to, once it is judged good.
@@ -105,6 +113,10 @@ pub struct Run {
     /// phase's figures.
     late: Vec<i64>,
     gpu_uncounted: bool,
+    /// The busy readings of the counted seconds while the load ran: their
+    /// sum in tenths of a percent, and how many.
+    busy_total: u64,
+    busy_count: u32,
 }
 
 /// The step in the words of a sentence.
@@ -132,7 +144,41 @@ impl Run {
             early: Vec::new(),
             late: Vec::new(),
             gpu_uncounted: false,
+            busy_total: 0,
+            busy_count: 0,
         }
+    }
+
+    /// Whether at least one reading of how busy the processors were was
+    /// counted while the load ran.
+    pub fn load_checked(&self) -> bool {
+        self.busy_count > 0
+    }
+
+    /// Counts one reading of how busy the processors were, for a counted
+    /// second while the load runs.
+    fn count_busy(&mut self, reading: &Reading) {
+        if let Some(permille) = reading.busy_permille {
+            self.busy_total += u64::from(permille);
+            self.busy_count += 1;
+        }
+    }
+
+    /// Why the load was not one: the average busy share over its counted
+    /// seconds below [`LOAD_MIN_BUSY_PERCENT`]. `None` when it was, or when
+    /// nothing was read.
+    fn weak_load(&self) -> Option<String> {
+        if self.busy_count == 0 {
+            return None;
+        }
+        let average = self.busy_total / u64::from(self.busy_count);
+        (average < u64::from(LOAD_MIN_BUSY_PERCENT) * 10).then(|| {
+            format!(
+                "the load reached only {} % of the logical processors' time (at least \
+                 {LOAD_MIN_BUSY_PERCENT} % is needed), so the figure would be too low",
+                average / 10
+            )
+        })
     }
 
     /// What is measured.
@@ -245,8 +291,10 @@ impl Run {
         if let Some(mw) = reading.cpu_mw {
             if t < uncapped_until {
                 self.early.push(i64::from(mw));
+                self.count_busy(reading);
             } else if self.cap_set && t >= counted_from {
                 self.late.push(i64::from(mw));
+                self.count_busy(reading);
             }
         }
         if t >= uncapped_until && !self.cap_set {
@@ -275,7 +323,10 @@ impl Run {
             self.gpu_uncounted |= reading.gpu_unread;
             match self.phase {
                 CalibrationPhase::Idle => self.early.push(figure),
-                CalibrationPhase::Loaded => self.late.push(figure),
+                CalibrationPhase::Loaded => {
+                    self.late.push(figure);
+                    self.count_busy(reading);
+                }
             }
         }
         Step::Go
@@ -285,6 +336,9 @@ impl Run {
     /// why nothing is, as a sentence.
     fn judge(&self, now_ms: u64) -> Result<Measured, String> {
         let at_unix_s = now_ms / 1_000;
+        if let Some(weak) = self.weak_load() {
+            return Err(weak);
+        }
         match self.step {
             CalibrationStep::CpuMinimum => {
                 let (Some(uncapped), Some(capped)) = (median(&self.early), median(&self.late))

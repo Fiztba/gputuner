@@ -41,8 +41,9 @@ pub use start_up::{
 /// The CPU package's draw in the wire examples, in milliwatts.
 pub const EXAMPLE_CPU_PACKAGE_MW: u32 = 43_070;
 
-/// A laptop on mains power whose battery is discharging anyway, and whose
-/// CPU package draws [`EXAMPLE_CPU_PACKAGE_MW`] at every reading.
+/// A laptop on mains power whose battery is discharging anyway, whose CPU
+/// package draws [`EXAMPLE_CPU_PACKAGE_MW`] at every reading, and whose
+/// processors read every one busy.
 pub struct OnAcDischarging;
 
 /// A meter of the CPU package's draw that always reads
@@ -52,6 +53,16 @@ struct ExampleCpuMeter;
 impl CpuMeter for ExampleCpuMeter {
     fn package_power_mw(&mut self) -> Option<u32> {
         Some(EXAMPLE_CPU_PACKAGE_MW)
+    }
+}
+
+/// A meter of how busy the processors are that always reads every one of
+/// them busy. Reads nothing from any hardware.
+struct ExampleBusy;
+
+impl gt_engine::BusyMeter for ExampleBusy {
+    fn busy_percent(&mut self) -> Option<f64> {
+        Some(100.0)
     }
 }
 
@@ -70,6 +81,10 @@ impl SystemSource for OnAcDischarging {
 
     fn open_cpu_meter(&self) -> Result<Box<dyn CpuMeter>, String> {
         Ok(Box::new(ExampleCpuMeter))
+    }
+
+    fn open_busy_meter(&self) -> Result<Box<dyn gt_engine::BusyMeter>, String> {
+        Ok(Box::new(ExampleBusy))
     }
 }
 

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gt_core::budget::{
-    CalibrationOutcome, CalibrationStep, CALIBRATION_BATTERY_MIN_PERCENT, RESERVE_PHASE_SECONDS,
+    CalibrationOutcome, CalibrationStep, RESERVE_PHASE_SECONDS,
 };
 use gt_core::cpu_cap::{CpuCapStatus, CPU_CAP_FLOOR_MHZ};
 use gt_core::SystemSample;
@@ -86,7 +86,7 @@ impl Budget {
         };
         match step {
             CalibrationStep::CpuMinimum => self.cpu_minimum_refusal(ctx, &newest),
-            CalibrationStep::Reserve => reserve_refusal(&newest),
+            CalibrationStep::Reserve => super::reserve::reserve_refusal(&newest),
         }
     }
 
@@ -153,7 +153,9 @@ impl Budget {
                  processor busy for {RESERVE_PHASE_SECONDS} s"
             ),
         };
-        self.mem().run = Some(Running { run, load, loaded, who: who.to_owned() });
+        let (busy, busy_unread) = if loaded { open_busy(ctx) } else { (None, None) };
+        self.mem().run =
+            Some(Running { run, load, loaded, who: who.to_owned(), busy, busy_unread });
         let state = self.publish(ctx);
         let line = format!(
             "calibration: {} started, for {who}: {plan}; it ends in {seconds} s",
@@ -191,7 +193,13 @@ impl Budget {
             }
             gpus
         };
+        let busy_permille = {
+            let mut mem = self.mem();
+            let busy = mem.run.as_mut().and_then(|running| running.busy.as_mut());
+            busy.and_then(|busy| busy.busy_percent()).map(to_permille)
+        };
         let reading = Reading {
+            busy_permille,
             on_ac: sample.on_ac,
             battery_rate_mw: sample.battery_rate_mw,
             cpu_mw: sample.cpu_package_power_mw,
@@ -287,8 +295,11 @@ impl Budget {
         if let Err(why) = load.start() {
             return self.close(ctx, Close::Ended(EndReason::LoadFailed(why)));
         }
+        let (busy, busy_unread) = open_busy(ctx);
         if let Some(running) = self.mem().run.as_mut() {
             running.loaded = true;
+            running.busy = busy;
+            running.busy_unread = busy_unread;
         }
         self.publish(ctx);
         let left = ends.saturating_sub(ctx.now_ms / 1_000);
@@ -302,9 +313,17 @@ impl Budget {
     /// away through the cap's control (**which writes the power plan**), the
     /// outcome written with its sentence and, for a good result, the number
     /// stored. Returns the lines for the log.
+    ///
+    /// The run stays in the state until its outcome, and a number it
+    /// stores, take its place in one change under one lock: a client never
+    /// reads a state with the run gone and its outcome not there yet.
     fn close(&self, ctx: &Ctx<'_>, how: Close) -> Vec<String> {
-        let Some(running) = self.mem().run.take() else { return Vec::new() };
-        let Running { run, load, loaded, who } = running;
+        let parts = self.mem().run.as_ref().map(|running| {
+            let unchecked = running.busy_unread.clone();
+            let load = Arc::clone(&running.load);
+            (running.run.clone(), load, running.loaded, running.who.clone(), unchecked)
+        });
+        let Some((run, load, loaded, who, unchecked)) = parts else { return Vec::new() };
         if loaded {
             load.stop();
         }
@@ -322,16 +341,35 @@ impl Budget {
             }
         }
         let step = run.step();
+        let judged = matches!(how, Close::Judged(_));
         let (measured, mut text) = match how {
             Close::Judged(Ok(measured)) => (Some(measured), stored_text(&measured)),
             Close::Judged(Err(refusal)) => (None, refused_text(step, &refusal)),
             Close::Ended(reason) => (None, ended_text(step, run.elapsed_s(ctx.now_ms), &reason)),
         };
+        // A run judged without a single reading of how busy the processors
+        // were says that its load could not be checked.
+        if judged && !run.load_checked() {
+            let why = unchecked.unwrap_or_else(|| {
+                "Windows gave no reading of how busy the processors were".to_owned()
+            });
+            text.push_str(&format!("; the load could not be checked: {why}"));
+        }
         if let Some(note) = &cap_note {
             text.push_str(&format!("; {note}"));
         }
         let at_unix_s = ctx.now_ms / 1_000;
-        lines.extend(self.record(ctx, step, measured, text.clone(), at_unix_s).map(|why| {
+        let (next, unsaved) = self.recorded(ctx, step, measured, text.clone(), at_unix_s);
+        {
+            // One change under one lock: the run ends and its outcome (with
+            // a number it stores) appears together.
+            let mut mem = self.mem();
+            if let Some(next) = next {
+                mem.file = Ok(next);
+            }
+            mem.run = None;
+        }
+        lines.extend(unsaved.map(|why| {
             format!("calibration: the budget's numbers' file could not be written: {why}")
         }));
         let outcome = self.state(ctx).last_calibration.map_or(text, |outcome| outcome.text);
@@ -340,21 +378,22 @@ impl Budget {
         lines
     }
 
-    /// Writes the outcome, and the number for a good result, to the file
-    /// and into memory. A number is taken into memory only when the file
-    /// took it; the outcome always is. Returns why the file could not be
-    /// written, when it could not.
-    fn record(
+    /// Writes the outcome, and the number for a good result, to the file,
+    /// and returns what memory is to hold then, with why the file could not
+    /// be written when it could not. A number is to be taken into memory
+    /// only when the file took it; the outcome always is. Memory itself is
+    /// not changed here.
+    fn recorded(
         &self,
         ctx: &Ctx<'_>,
         step: CalibrationStep,
         measured: Option<Measured>,
         text: String,
         at_unix_s: u64,
-    ) -> Option<String> {
+    ) -> (Option<super::BudgetFile>, Option<String>) {
         // A file that cannot be read is never rewritten.
         let Ok(current) = self.mem().file.clone() else {
-            return Some("it could not be read when the service started".to_owned());
+            return (None, Some("it could not be read when the service started".to_owned()));
         };
         let mut next = current.clone();
         match measured {
@@ -370,10 +409,7 @@ impl Budget {
             None => Err(no_folder(ctx.cap.home.memory_reason)),
         };
         match saved {
-            Ok(()) => {
-                self.mem().file = Ok(next);
-                None
-            }
+            Ok(()) => (Some(next), None),
             Err(why) => {
                 // Nothing stored: memory keeps the numbers it had.
                 let mut kept = current;
@@ -384,8 +420,7 @@ impl Budget {
                 };
                 kept.last_calibration =
                     Some(CalibrationOutcome { step, at_unix_s, stored: false, text });
-                self.mem().file = Ok(kept);
-                Some(why)
+                (Some(kept), Some(why))
             }
         }
     }
@@ -417,45 +452,19 @@ impl Budget {
     }
 }
 
-/// Why the reserve may not be measured from `newest`; `None` when it may.
-fn reserve_refusal(newest: &SystemSample) -> Option<BudgetError> {
-    let wrong = |text: String| Some(BudgetError::WrongState(text));
-    if newest.on_ac != Some(false) {
-        return wrong(
-            "the system reserve is measured on battery, where the battery's discharge is the \
-             whole machine's draw: unplug the power adapter and start again"
-                .to_owned(),
-        );
+/// Opens the meter of how busy the processors are, for a loaded phase:
+/// the meter, or why there is none.
+fn open_busy(ctx: &Ctx<'_>) -> (Option<Box<dyn super::BusyMeter>>, Option<String>) {
+    match ctx.system.open_busy_meter() {
+        Ok(meter) => (Some(meter), None),
+        Err(why) => (None, Some(why)),
     }
-    match newest.battery_rate_mw {
-        None => {
-            return wrong(
-                "the battery's rate cannot be read, so the system reserve cannot be measured on \
-                 this machine; it can be entered instead"
-                    .to_owned(),
-            )
-        }
-        Some(rate) if rate >= 0 => {
-            return wrong(
-                "the battery reports no discharge yet: wait a few seconds after unplugging the \
-                 adapter and start again"
-                    .to_owned(),
-            )
-        }
-        Some(_) => {}
-    }
-    match newest.battery_percent {
-        None => wrong(
-            "the battery's charge cannot be read, and the system reserve is measured only from \
-             a known charge"
-                .to_owned(),
-        ),
-        Some(percent) if percent < CALIBRATION_BATTERY_MIN_PERCENT => wrong(format!(
-            "the battery holds {percent} %, and the system reserve is measured only from \
-             {CALIBRATION_BATTERY_MIN_PERCENT} % up: charge it first"
-        )),
-        Some(_) => None,
-    }
+}
+
+/// A share in percent as tenths of a percent, within 0 to 1000.
+fn to_permille(percent: f64) -> u32 {
+    // Clamped to 0..=1000 first, so the cast cannot overflow.
+    (percent * 10.0).round().clamp(0.0, 1_000.0) as u32
 }
 
 /// Whether the cap's journal holds the cap a calibration for `client` set.

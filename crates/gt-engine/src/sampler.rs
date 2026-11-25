@@ -37,7 +37,7 @@ mod source;
 
 pub use cpu_power::{CpuMeter, NO_CPU_METER, REOPEN_AFTER_FAILURES, REOPEN_PACE};
 use cpu_power::CpuPower;
-pub use source::{PlatformSystemSource, SystemSource};
+pub use source::{PlatformSystemSource, SystemSource, NO_BUSY_METER};
 
 /// Default time between samples.
 pub const DEFAULT_INTERVAL_MS: u64 = 1_000;

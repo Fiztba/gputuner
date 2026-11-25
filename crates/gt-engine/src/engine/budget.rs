@@ -39,6 +39,7 @@ impl Engine {
             cap: self.cap_ctx(),
             caps: &self.tuning.cpu_cap,
             load: self.calibration_load.as_ref(),
+            system: self.system_source.as_ref(),
             meter: self.sampler.cpu_power(),
             now_ms: (self.calibration_clock)(),
             rating_mw: self.settings().adapter_rating_mw,

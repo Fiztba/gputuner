@@ -56,7 +56,9 @@ impl Spun {
 }
 
 /// The real load: one thread per logical processor, each at the lowest
-/// thread priority Windows has, doing arithmetic until it is told to stop.
+/// thread priority Windows has and exempted from power throttling (so that
+/// Windows runs it on every kind of core), doing arithmetic until it is
+/// told to stop.
 /// **It keeps every core busy** while it runs: only the installed service's
 /// engine is given it.
 #[derive(Default)]
@@ -71,11 +73,14 @@ impl ThreadLoad {
     }
 }
 
-/// What one thread of the load does: lower its own priority, say how that
-/// went, and then do arithmetic until `halt` is set. A thread whose
-/// priority could not be lowered makes no load.
+/// What one thread of the load does: lower its own priority, say that
+/// Windows is not to throttle it (without that, Windows may keep a
+/// service's busy threads on the efficient cores only), say how that went,
+/// and then do arithmetic until `halt` is set. A thread whose priority could
+/// not be lowered, or that could not be exempted, makes no load.
 fn spin(seed: u64, halt: &AtomicBool, ready: &mpsc::Sender<Result<(), String>>) {
-    let lowered = gt_platform::thread_priority::set_current_thread_lowest();
+    let lowered = gt_platform::thread_priority::set_current_thread_lowest()
+        .and_then(|()| gt_platform::thread_priority::set_current_thread_not_throttled());
     let ok = lowered.is_ok();
     let _ = ready.send(lowered);
     if !ok {

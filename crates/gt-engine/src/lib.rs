@@ -44,13 +44,15 @@ pub use engine::{
     NotBack, OverrideTick, ReloadBegun, ADAPTER_RESTARTING,
     SetAdapterRatingError, SystemHistory, NO_CLASS_KEY, OVERRIDE_CHECK_AFTER, PROOF_NOT_KEPT,
 };
-pub use budget::{BudgetChange, BudgetError, CalibrationLoad, ThreadLoad, BUDGET_FILE};
+pub use budget::{
+    BudgetChange, BudgetError, BusyMeter, CalibrationLoad, ThreadLoad, BUDGET_FILE,
+};
 pub use cpu_cap::{CpuCapChange, CpuCapError, PlatformPowerPlan, PowerPlan};
 pub use events::EngineEvent;
 pub use profiles::{ProfileError, ProfilesUnreadable, Settle};
 pub use sampler::{
     CpuMeter, PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig,
-    SystemSource, NO_CPU_METER,
+    SystemSource, NO_BUSY_METER, NO_CPU_METER,
 };
 pub use tuning::{ApplyLevel, TuningError, TuningStoreError};
 

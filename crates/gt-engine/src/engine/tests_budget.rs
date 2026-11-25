@@ -18,7 +18,7 @@ use super::*;
 use crate::baseline_store::BaselineStore;
 use crate::budget::{file, BudgetError, BudgetFile};
 use crate::events::EngineEvent;
-use crate::testing::{FakeCpuMeter, FakeLoad, FakePowerPlan, FakeSystem, BALANCED};
+use crate::testing::{FakeBusy, FakeCpuMeter, FakeLoad, FakePowerPlan, FakeSystem, BALANCED};
 
 /// The account the tests ask for.
 pub(super) const WHO: &str = "S-1-5-21-10-20-30-1001";
@@ -58,20 +58,35 @@ pub(super) struct BudgetRig {
     pub plan: FakePowerPlan,
     pub load: FakeLoad,
     pub clock: Arc<AtomicU64>,
+    /// How busy the processors read: 100 % unless a test says otherwise.
+    pub busy: FakeBusy,
     pub engine: Engine,
     pub events: Receiver<EngineEvent>,
 }
 
-/// An engine over `dir` with the fakes of a rig.
+/// An engine over `dir` with the fakes of a rig; its processors read 100 %
+/// busy.
 pub(super) fn budget_engine(
     dir: &Path,
     plan: &FakePowerPlan,
     load: &FakeLoad,
     clock: &Arc<AtomicU64>,
 ) -> Engine {
+    budget_engine_with(dir, plan, load, clock, &FakeBusy::reading(Some(100.0)))
+}
+
+/// As [`budget_engine`], with `busy` as the meter of how busy the
+/// processors are.
+pub(super) fn budget_engine_with(
+    dir: &Path,
+    plan: &FakePowerPlan,
+    load: &FakeLoad,
+    clock: &Arc<AtomicU64>,
+    busy: &FakeBusy,
+) -> Engine {
     let store = BaselineStore::Dir { dir: dir.to_path_buf(), trust: test_trust() };
     let meter = FakeCpuMeter::reading(Some(20_000));
-    let system = Arc::new(FakeSystem::default().with_cpu_meter(&meter));
+    let system = Arc::new(FakeSystem::default().with_cpu_meter(&meter).with_busy(busy));
     let config = SamplerConfig::new(5_000);
     let journal = JournalFinding::default();
     let mut engine =
@@ -88,9 +103,23 @@ impl BudgetRig {
         let dir = temp_dir(name);
         let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
         let clock = Arc::new(AtomicU64::new(START_MS));
-        let engine = budget_engine(&dir, &plan, &load, &clock);
+        let busy = FakeBusy::reading(Some(100.0));
+        let engine = budget_engine_with(&dir, &plan, &load, &clock, &busy);
         let events = engine.subscribe_events();
-        Self { dir, plan, load, clock, engine, events }
+        Self { dir, plan, load, clock, busy, engine, events }
+    }
+
+    /// A rig over an engine a test built itself from these fakes.
+    pub(super) fn over(
+        dir: PathBuf,
+        plan: FakePowerPlan,
+        load: FakeLoad,
+        clock: Arc<AtomicU64>,
+        busy: FakeBusy,
+        engine: Engine,
+    ) -> Self {
+        let events = engine.subscribe_events();
+        Self { dir, plan, load, clock, busy, engine, events }
     }
 
     /// Moves the clock to `second` seconds after the start.

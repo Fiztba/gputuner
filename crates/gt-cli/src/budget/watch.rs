@@ -29,6 +29,11 @@ pub(crate) const POLL: Duration = Duration::from_secs(1);
 /// seconds.
 pub(crate) const GRACE_S: u64 = 15;
 
+/// How long, in seconds, the command goes on reading once the run is gone
+/// from the state without its outcome: the service may clear the run a
+/// moment before the outcome can be read.
+pub(crate) const OUTCOME_WAIT_S: u64 = 5;
+
 /// What the watch needs from the world: a clock in seconds since 1970 (the
 /// run's end time is one), a pause, Ctrl+C, and a place to say what is
 /// going on while it waits. Tests give their own.
@@ -157,10 +162,10 @@ pub(crate) fn calibrate(
         .map_err(|error| explain_change(error, "starting a calibration"))?;
     let (raw, state) = state_of(&reply)?;
     let begun = state.calibration;
-    // The outcome to look for is one from this run: from its start, or,
-    // when the start's answer showed none under way, from the moment the
-    // request was sent.
-    let since = begun.map_or(sent_at, |run| run.started_at_unix_s.min(sent_at));
+    // The outcome to look for is one from this run: of its step and not
+    // from before its start, or, when the start's answer showed none under
+    // way, not from before the moment the request was sent.
+    let since = begun.map_or(sent_at, |run| run.started_at_unix_s);
     let bound = begun.map(|run| run.ends_at_unix_s.saturating_add(GRACE_S));
     if let Some(run) = &begun {
         world.note(&format!(
@@ -212,7 +217,44 @@ pub(crate) fn calibrate(
             }
         }
     };
+    if ending == Ending::Ended && outcome_of(&seen.state, step, since).is_none() {
+        if let Some(later) = await_outcome(source, world, step, since, bound) {
+            seen = later;
+        }
+    }
     finish(source.name(), step, ending, &seen, since, json, world.now_unix_s())
+}
+
+/// Once the run is gone from the state without this run's outcome: reads
+/// `get_budget` again, once a [`POLL`], for at most [`OUTCOME_WAIT_S`] on
+/// `world`'s clock and never past `bound`, and returns the first state that
+/// carries the outcome. `None` when none came, when a read failed, when a
+/// calibration is under way again, or when Ctrl+C was pressed (nothing is
+/// under way to cancel).
+fn await_outcome(
+    source: &mut dyn Source,
+    world: &mut dyn World,
+    step: CalibrationStep,
+    since: u64,
+    bound: Option<u64>,
+) -> Option<Seen> {
+    let until = world.now_unix_s().saturating_add(OUTCOME_WAIT_S);
+    let until = bound.map_or(until, |bound| until.min(bound));
+    while world.now_unix_s() < until && !world.interrupted() {
+        world.sleep(POLL);
+        if world.interrupted() {
+            return None;
+        }
+        let reply = source.call(Method::GetBudget, json!({})).ok()?;
+        let (raw, state) = state_of(&reply).ok()?;
+        if state.calibration.is_some() {
+            return None;
+        }
+        if outcome_of(&state, step, since).is_some() {
+            return Some(Seen { raw, state });
+        }
+    }
+    None
 }
 
 /// Sends `cancel_calibration` after Ctrl+C and returns the state it
