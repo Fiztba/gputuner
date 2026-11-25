@@ -896,6 +896,37 @@ yet.**
 
 The stored 20.0 W stands until the next good run replaces it; nothing uses it yet.
 
+*The CPU minimum with the fixed load (2026-11-25).* The owner upgraded the service and the
+step was run again, watched from outside as before. All 32 logical processors were busy,
+at 100 % of their time together, from the load's start to its end; the check passed; the
+cap was set and cleared (read from Windows afterwards: no cap); and the run's end came
+with its outcome. Stored: **a CPU minimum of 20.3 W** with the cap at 1000 MHz, and
+103.4 W without it.
+
+- *The figure depends on the kind of work.* The owner's experiment, with a different
+  load on the same 32 processors, measured 26 W under the same cap and 152 W without one.
+  This app's load is plain arithmetic and draws less at every frequency. At the floor the
+  difference is about 6 W; even the faulty runs, with half the processors busy, read 19 to
+  20 W there, because at that frequency most of the draw is not the cores' work.
+- So the stored CPU minimum is the low end of what a busy processor draws at the floor,
+  not the most. For the clamp that is a matter of a few watts, and the clamp steers by the
+  measured draw, not by this figure; the drain guard watches the battery whatever the
+  arithmetic says. Where the figure is used to say that a budget cannot be met, or in the
+  override's adapter warning, it should be taken with a margin, or replaced by the
+  highest draw seen while the cap sat at its floor. That is for the clamp's slice to
+  settle.
+
+*The system reserve on the development laptop (2026-11-25).* The owner unplugged the
+adapter and ran `gputuner budget calibrate reserve --yes`; the run went through both
+phases and stored **27.8 W**: 21.8 W with the machine idle and 27.8 W with every core
+busy, the higher of the two. The battery went from 100 % to 95 %. Afterwards, on mains
+again: no cap, nothing applied.
+
+So both of the budget's measured numbers exist on this laptop: a CPU minimum of 20.3 W and
+a system reserve of 27.8 W. The adapter's rating is not stored yet. Not seen: a
+calibration cancelled, one ended by the cable, one refused for a weak load on the fixed
+build, a reserve entered by hand.
+
 Left open: a process that dies in the middle of a run leaves no outcome for it (the cap it
 set is put back at the next start, as for every cap); a change of the machine's clock
 during a run shifts its seconds; the in-process engine shows "not stored" where the
