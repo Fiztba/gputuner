@@ -555,11 +555,134 @@ milestone 4.
 **Bursts.** By default only sustained limits are capped, and the battery may cover brief
 CPU bursts. A strict option caps the short-term limit too.
 
-**What it needs.** Lowering the CPU share needs the privileged CPU component
-(milestone 4). Lowering the GPU share needs a settable GPU power limit: the public
+**What it needs.** Lowering the CPU share needs a lever on the CPU: see "The CPU's lever"
+below. Lowering the GPU share needs a settable GPU power limit: the public
 vendor interface where the driver allows it, otherwise the laptop power-budget module.
 Where a lever is missing the feature degrades to what remains, down to detect-and-report
 only, and says which.
+
+**The CPU's lever** (owner, 2026-11-25: no kernel component, neither one of this app's
+nor anybody else's). **Designed, not built; its first step is an experiment.**
+
+- *Why no driver.* A kernel driver that Microsoft has not signed does not load at all,
+  whoever asks; signing one takes a company, a certificate and Microsoft's programme;
+  bundling someone else's ties the feature to a driver that can be blocked for every user
+  at once. Windows' own means need none of that and are documented.
+- *What this app does not touch.* It neither reads nor writes the package's sustained,
+  boost and peak power limits. Where a manufacturer's program sets them, that program
+  stays their owner (rule 5). This app can still say what sustained limit would fit the
+  adapter, for the user to set there.
+- *The lever* is the processor settings of the active power plan that Windows documents,
+  written with Windows' power-setting calls by the service: a cap on frequency, per
+  efficiency class of the cores. **Only the values for mains are ever written.** The
+  budget is about the adapter; on battery the plan is as the user left it. Which of the
+  settings is used (the maximum frequency, the maximum state, the boost mode), and over
+  what range, is chosen from the experiment below.
+- *It only ever lowers.* The cap is a reduce-only control, like the temperature limit: it
+  cannot push the CPU beyond what the plan allowed before this app's first change, and
+  what was there before is what a put-back restores.
+- *It stays in the plan across a restart,* unlike everything this app writes to a driver.
+  So the journal comes first here too, with the plan's id and the value that was there,
+  and recovery at start puts back a cap that a run left behind with nobody watching it.
+  A stop of the service puts it back, as for every control.
+- *Others write there too:* the user, Windows' power mode, a manufacturer's program that
+  changes plans with its modes. A change of the active plan is something Windows tells
+  about: the cap is put back in the plan that is left and applied in the one that is
+  entered. A value that somebody else has replaced is a dropped apply, said so and not
+  repeated by itself, as for every control.
+- *Reading.* The CPU package's draw comes from Windows' "Energy Meter" counters where the
+  machine has them, into every system sample. Where it has none, the clamp has no figure
+  for the CPU and says so; the drain guard still works, because the battery is its
+  signal.
+- *A cap on frequency is not a limit in watts.* So the clamp's CPU share is kept by a
+  governor, not by one write: the cap is lowered in steps while the package's draw,
+  averaged over a short window, is above its share, and raised slowly, with hysteresis,
+  while it is below. The clients show the measured draw, the share and the cap, and say
+  that the share is kept approximately. Steps, window and hysteresis are settings chosen
+  by testing.
+- *The CPU minimum* that the override's adapter warning needs is the package's draw under
+  load with the cap at its floor, measured in the same calibration as the system reserve.
+  Until it is measured it is named as missing.
+
+*The experiment* (owner-run from an administrator terminal; it lowers the CPU's speed for
+about a minute and changes nothing else). With every core busy, the mains value of the
+maximum processor frequency is stepped down through a few values and put back, and the
+script reads each second: the package's draw, the frequency Windows reports, the
+battery, and whether the setting still reads as written. It answers: how far the draw
+follows the cap, how fast, whether anything on this laptop rewrites the setting, and what
+the draw is at the floor. The script records the values it found before it changes any,
+and puts them back when it ends, also when it is interrupted; a second mode puts them
+back from that record if it was killed.
+
+*What the experiment showed (2026-11-25, on mains, the power plan Balanced, 32 threads
+busy; `probe_cpu_cap.py`, run by the owner).* The package's draw, from Windows' energy
+meter, once it had settled under each cap:
+
+| Mains cap on every class | Package | |
+|---|---|---|
+| none | 152 W | what the laptop's present mode lets the CPU draw with every core busy |
+| 4000 MHz | 153 W | no effect: with every core busy the cores run below it already |
+| 3000 MHz | 87 W | |
+| 2000 MHz | 47 W | |
+| 1500 MHz | 34 W | |
+| 1000 MHz | 26 W | the floor that was tried |
+| none again | 148 W | |
+
+- *The draw follows the cap,* over a range of about 125 W on this laptop, and within two
+  to three seconds each way: at 3000 MHz it read 153, 121 and 86 W in the three seconds
+  after the write, and with the cap taken away 26, 78 and 146 W.
+- *The setting held.* It read back as written at every second, on all three classes;
+  nothing on the laptop rewrote it in that minute. At the end it read "no cap" again, as
+  before.
+- *The steps have to be finer than the experiment's* between 4000 and 3000 MHz, where
+  65 W lie, and the useful top of the range depends on the load: a cap above what the
+  cores reach does nothing.
+- The battery neither charged nor discharged throughout, with the GPU idle.
+- The idle package drew about 16 W. Windows' counter "% of maximum frequency" did not
+  follow the cap and is of no use here.
+
+Not seen: a cap with fewer cores busy; the three classes capped differently; the other
+two settings (the maximum state, the boost mode); a change of the laptop's mode or of the
+power plan while a cap is set; the cap across a restart of Windows.
+
+*Slices,* each with something to run: (1) read-only: the package's draw in the system
+sample, a capability for it, the command line and the window; (2) the cap as a control
+that is set by hand (journal, read-back, put-back, recovery at start, the plan's change),
+with `tune`; (3) the calibration of the system reserve and of the CPU minimum, on
+battery; (4) the clamp: the total draw limit, the split, the governor; (5) the drain
+guard; (6) the clients' budget page, with the advice on the sustained limit.
+
+**What Windows itself offers for the CPU on the development laptop** (read on 2026-11-25
+from a terminal that was not elevated; nothing was changed). This is the ground for the
+owner's decision on the privileged component, which is still open:
+
+- *Reading.* Windows' performance counter set "Energy Meter" is there and readable without
+  rights: `rapl_package0_pkg` (the CPU package, 43 W at that moment), `rapl_package0_pp0`
+  (the cores, 29 W), and `pp1` and `dram`, which read 0. So the package's draw can be read
+  with no driver of this app's or anybody else's.
+- *Setting.* The active power plan (Balanced) holds the processor settings Windows
+  documents, each for mains and for battery, and for the three efficiency classes of this
+  CPU's cores: "Maximum processor frequency" (0, which is no cap), "Maximum processor
+  state" (100 %), and "Processor performance boost mode" (2, aggressive). They are written
+  with Windows' power-setting calls by an administrator or a service. They cap frequency
+  and turbo, not watts.
+- *Not there without a kernel component:* the package's sustained and short-term power
+  limits themselves, as numbers to read or to write.
+- *Not tried:* how far those settings lower the package's draw under load on this laptop,
+  how quickly, and what the manufacturer's control centre does to the plan when its mode
+  changes.
+- *Who sets the package's limits on this laptop today* (read the same day, from the lists
+  of installed programs, services and drivers and their signatures; no program of
+  theirs was opened). The manufacturer's control centre shows sliders for the sustained,
+  the boost and the peak power limit (205 W, 205 W and 400 W in its custom mode) and a
+  temperature limit. Two kernel drivers are there, both signed through Microsoft's
+  hardware programme, neither a general-purpose hardware-access driver: the laptop
+  maker's own ACPI driver (`UWACPIDriver.sys`, provider Uniwill, on the firmware's device
+  `ACPI\INOU0000`), installed with the control centre and running; and Intel's
+  overclocking driver (`iocbios2.sys`, with Intel's tuning service), installed and
+  running. Which of the two carries the limits cannot be told without looking inside
+  their programs, which the provenance rules do not allow. Either way the limits have an
+  owner on this machine already (rule 5): the control centre.
 
 **Read-only part (no hardware writes).** Battery readings in every sample (`on_ac`,
 `charging`, `discharging`, `battery_rate_mw`, `battery_percent`), a `battery_assist`
@@ -2592,7 +2715,9 @@ Each milestone leaves something that can be run and judged.
      the service ended with an access violation inside `nvml.dll`. Windows restarted it five
      seconds later and it carried on. The service has to stop calling the vendor's libraries
      when the display adapter goes away and open them again when it is back. Owed before any
-     public release, and before this app ever restarts the adapter itself.
+     public release, and before this app ever restarts the adapter itself. (Built and seen
+     live on 2026-11-20, for display adapters: see "The first step of part (d) is built".
+     Resume from sleep is not covered by it.)
    - *Pipe fairness.* A limit per account and slots kept for administrators.
    - *Baseline key.* One source for the driver version in the key on every backend.
    - *Stable ids* for GPUs on the generic backend.
@@ -2617,7 +2742,10 @@ Each milestone leaves something that can be run and judged.
 Open questions that block later milestones:
 
 - Which privileged kernel component reads and sets CPU limits (milestone 4). Bundling
-  someone else's signed driver is the owner's decision.
+  someone else's signed driver is the owner's decision. **Decided on 2026-11-25: none.**
+  The CPU is capped through Windows' own processor settings and read through Windows'
+  energy meter; see "The CPU's lever" under "Adapter power budget". The CPU temperature
+  limit stays out of reach without such a component and is not built.
 - How laptop fans can be driven (milestone 4). On the development laptop they belong to
   the embedded controller behind the manufacturer's own driver, and neither that driver's
   interface nor the controller's values are documented. It needs the privileged
