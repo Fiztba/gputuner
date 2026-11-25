@@ -2376,7 +2376,16 @@ proof stayed in force, on trial. Both sides were put right the same day (1865 Ru
   the service and changed nothing; "whether it changed anything is not known" is kept for
   a request that was written and lost its answer.
 
-That fix has not been run against the installed service yet.
+*The proof from one command (2026-11-25).* With the fixed build installed the owner ran
+`gputuner override apply --proof --now --yes` again, and it ran to its end by itself. From
+the service's log, in UTC: the check after the first reload passed at 05:38:14 and the
+proof was recorded as passed, 4.2 s after Windows' answer; the command's removal arrived
+at 05:38:16 on its new connection and deleted `romOverride00`; the second reload was
+asked for and answered at 05:38:18; at 05:38:22, 4.1 s after Windows' answer, the new
+engine found every touched maximum at its factory value and closed the removal: the
+override is `none`. Read afterwards: the key is empty, 175.0 W in force and enforced,
+nothing applied, the service the same process, no failure in Windows' logs. The whole
+proof took about fifteen seconds.
 
 The owner then ran `gputuner override remove --now --yes`, which removed the value and had
 the driver reloaded a second time (the adapter arrived again at 05:28:02). Read
