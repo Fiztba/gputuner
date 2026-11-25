@@ -86,3 +86,30 @@ fn direct_mode_refuses_every_change_in_the_source_itself() {
         );
     }
 }
+
+#[test]
+fn direct_mode_refuses_the_clamps_changes_and_shows_the_budget_as_the_engine_has_it() {
+    let mut source = direct();
+    for (action, typed) in [
+        (Action::Enable(true), ON),
+        (Action::Enable(false), OFF),
+        (Action::Limit(Some(300_000)), LIMIT),
+        (Action::Limit(None), LIMIT),
+    ] {
+        for json in [false, true] {
+            let refused = run(&mut source, action, json).unwrap_err();
+            assert!(
+                matches!(refused, CliError::BudgetNeedsService(name) if name == typed),
+                "{refused:?}"
+            );
+        }
+    }
+    // What the engine answers is shown with the clamp's lines, and nothing
+    // in it is made up: its JSON is the engine's state.
+    let printed: Value = serde_json::from_str(&run(&mut source, Action::Show, true).unwrap()).unwrap();
+    let state: BudgetState = serde_json::from_value(printed["state"].clone()).unwrap();
+    let text = run(&mut source, Action::Show, false).unwrap();
+    assert_eq!(text, text::show("direct", &state, BEGAN));
+    assert!(text.contains("\n  clamp: "), "{text}");
+    assert!(text.contains("\n  allowance for the CPU and the GPUs: "), "{text}");
+}

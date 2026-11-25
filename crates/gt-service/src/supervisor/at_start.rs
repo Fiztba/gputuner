@@ -105,7 +105,9 @@ pub(super) const RECOVERY_LEFT_FOR_LATER: &str = "tuning recovery: the service i
 /// frequency is looked at ([`Engine::cpu_cap_at_start`]): an entry another
 /// process left is put back where the plan still holds this app's cap,
 /// which **writes the power plan**, and an entry of this process (an engine
-/// that replaces another) is taken over as it is.
+/// that replaces another) is taken over as it is. Right after it, with the
+/// adapter power budget on, the log says that the clamp starts with no cap
+/// ([`Engine::budget_at_start`]); it writes nothing.
 ///
 /// In Safe Mode none of these is made (the gate refuses them): the lines
 /// say so. The override's values were deleted at the service's start
@@ -115,8 +117,10 @@ pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<St
         return vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()];
     }
     let done = slot.change_hardware(|| {
-        // The cap first: it asks no driver.
+        // The cap first: it asks no driver. Then what the clamp does, with
+        // the budget on: it starts with no cap.
         let mut lines = engine.cpu_cap_at_start();
+        lines.extend(engine.budget_at_start());
         lines.extend(engine.recover_tuning_at_start());
         // The hold first, as soon as the GPU answers: a raised maximum is
         // in force as soon as the driver has loaded, and after a reload of

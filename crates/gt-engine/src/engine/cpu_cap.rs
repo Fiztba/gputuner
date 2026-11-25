@@ -16,6 +16,11 @@ use gt_core::cpu_cap::CpuCapState;
 use super::Engine;
 use crate::cpu_cap::{CapEntry, CpuCapChange, CpuCapError, Ctx, PowerPlan};
 
+/// Why a client may not set or clear the cap while the adapter power budget
+/// is on.
+pub const BUDGET_OWNS_CAP: &str = "the adapter power budget is on and steers the cap on the \
+    processor's frequency itself: switch the budget off first";
+
 impl Engine {
     /// Gives the engine the power plan it reads and writes the cap through.
     /// Until it is given one, the cap is `unavailable` and nothing is read
@@ -71,7 +76,14 @@ impl Engine {
     /// replaces the first and keeps the journal's "before". A value that
     /// does not read back is put back and the apply fails (`apply_failed`).
     /// Every change is published as [`crate::EngineEvent::CpuCap`].
+    ///
+    /// While the adapter power budget is on it owns the cap, and a request
+    /// is [`CpuCapError::NotAvailable`] with [`BUDGET_OWNS_CAP`]: nothing is
+    /// written.
     pub fn set_cpu_cap(&self, mhz: u32, who: &str) -> Result<CpuCapChange, CpuCapError> {
+        if self.tuning.budget.enabled() {
+            return Err(CpuCapError::NotAvailable(BUDGET_OWNS_CAP.to_owned()));
+        }
         self.tuning.cpu_cap.set(&self.cap_ctx(), mhz, who)
     }
 
@@ -79,8 +91,12 @@ impl Engine {
     /// closes the journal's entry, for the client `who`. **Writes the power
     /// plan** where it still holds this app's cap; a class somebody else
     /// changed is left as it is. With nothing applied it changes nothing and
-    /// answers the state.
+    /// answers the state. Refused like [`Engine::set_cpu_cap`] while the
+    /// adapter power budget is on.
     pub fn clear_cpu_cap(&self, who: &str) -> Result<CpuCapChange, CpuCapError> {
+        if self.tuning.budget.enabled() {
+            return Err(CpuCapError::NotAvailable(BUDGET_OWNS_CAP.to_owned()));
+        }
         self.tuning.cpu_cap.clear(&self.cap_ctx(), who)
     }
 

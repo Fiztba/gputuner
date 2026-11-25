@@ -171,6 +171,7 @@ fn refused(outcome: Result<crate::BudgetChange, BudgetError>, kind: &str) -> Str
         BudgetError::NotAvailable(_) => "not_available",
         BudgetError::CapApplied(_) => "cap_applied",
         BudgetError::OutOfRange(_) => "out_of_range",
+        BudgetError::LimitRefused(_) => "limit_refused",
         BudgetError::Store(_) => "store",
     };
     assert_eq!(named, kind, "{error}");

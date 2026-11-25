@@ -1,5 +1,6 @@
-//! A calibration of the adapter power budget while the service runs and
-//! when it stops ("The calibration" in `docs/ARCHITECTURE.md`).
+//! A calibration of the adapter power budget, and its clamp, while the
+//! service runs, and a calibration when it stops ("The calibration" and "The
+//! clamp" in `docs/ARCHITECTURE.md`).
 //!
 //! - **The passes.** The watch hands the engine in use every sample its
 //!   sampler takes ([`feed_calibration`]), in order: each pass's readings
@@ -10,6 +11,14 @@
 //!   Mode, the samples are let go of unread. A look without a sample ends a
 //!   run whose readings stopped coming. Every line is logged: every phase,
 //!   every end with its sentence and the client's account.
+//! - **The clamp.** With the budget on, the same passes feed the clamp's
+//!   governor, through the same gate: a pass may set, move or take away the
+//!   budget's cap on the processor's frequency (**which writes the power
+//!   plan**, through the cap's own control, journal first), and a look
+//!   without a sample lets go when no pass has come for ten seconds. Every
+//!   move, with the draws that caused it, and every change of the clamp's
+//!   status is logged. A stop and a shutdown put the budget's cap back as
+//!   for any cap.
 //! - **The stop.** A stop of the service and a shutdown of Windows end a
 //!   calibration under way ([`calibration_at_stop`]): the load is stopped
 //!   and a cap it set is taken away, before the cap's own put-back.

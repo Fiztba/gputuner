@@ -121,11 +121,169 @@ pub struct CalibrationOutcome {
     pub text: String,
 }
 
+/// How many readings the clamp averages over.
+pub const CLAMP_AVERAGE_READINGS: usize = 3;
+/// How long the draw must be over the allowance before the cap is lowered,
+/// in seconds. A starting value, to be chosen by testing.
+pub const CLAMP_OVER_SECONDS: u32 = 3;
+/// How long the draw must be under the allowance by more than the band
+/// before the cap is raised, in seconds. A starting value.
+pub const CLAMP_UNDER_SECONDS: u32 = 10;
+/// The band under the allowance within which the cap is left as it is, in
+/// milliwatts. A starting value.
+pub const CLAMP_BAND_MW: u32 = 8_000;
+/// How long the CPU package's draw may be missing before the clamp lets go,
+/// in seconds.
+pub const CLAMP_MISSING_SECONDS: u32 = 10;
+
+/// What the clamp is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClampStatus {
+    /// The budget is switched off.
+    Off,
+    /// The budget is on and cannot act here; the state's `reason` says why.
+    Unavailable,
+    /// The machine runs on battery: the cap is a mains value and nothing is
+    /// done.
+    OnBattery,
+    /// On, and the draw is within the allowance with no cap.
+    Idle,
+    /// On, and the cap is holding the CPU down.
+    Holding,
+    /// The cap is at its floor and the draw is still over the allowance.
+    AtFloor,
+    /// A reading the clamp needs has been missing: the cap was taken away
+    /// and nothing is steered until it is back. `reason` says which.
+    LetGo,
+}
+
+/// The clamp as the service sees it now. Every draw is the average the clamp
+/// steers by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClampState {
+    /// What the clamp is doing.
+    pub status: ClampStatus,
+    /// Why, for `unavailable` and `let_go`; `None` otherwise.
+    pub reason: Option<String>,
+    /// The total draw limit less the system reserve, in milliwatts; `None`
+    /// while one of the two is not known.
+    pub allowance_mw: Option<u32>,
+    /// The CPU package's draw, in milliwatts.
+    pub cpu_mw: Option<u32>,
+    /// The GPUs' draw together, in milliwatts; a GPU whose draw cannot be
+    /// read counts at its limit in force.
+    pub gpus_mw: Option<u32>,
+    /// The cap the budget holds, in megahertz; `None` when it holds none.
+    pub cap_mhz: Option<u32>,
+    /// By how much the draw is over the allowance with the cap at its floor,
+    /// in milliwatts; `None` unless the status is `at_floor`.
+    pub over_by_mw: Option<u32>,
+    /// The sustained CPU limit that would fit beside the GPUs' limits in
+    /// force: the allowance less those limits. `None` while the allowance or
+    /// a limit is not known, and when nothing is left.
+    pub fitting_sustained_mw: Option<u32>,
+}
+
+impl ClampState {
+    /// The state of a budget that is switched off.
+    pub fn off() -> Self {
+        Self {
+            status: ClampStatus::Off,
+            reason: None,
+            allowance_mw: None,
+            cpu_mw: None,
+            gpus_mw: None,
+            cap_mhz: None,
+            over_by_mw: None,
+            fitting_sustained_mw: None,
+        }
+    }
+}
+
+/// The allowance: the total draw limit less the system reserve. `None` when
+/// the reserve is the limit or more: nothing is left for the CPU and the GPUs.
+pub fn allowance_mw(total_draw_limit_mw: u32, reserve_mw: u32) -> Option<u32> {
+    total_draw_limit_mw.checked_sub(reserve_mw).filter(|&left| left > 0)
+}
+
+/// The total draw limit in use: the user's own limit where one is set, else
+/// the adapter's rating.
+pub fn total_draw_limit_in_use(adapter_rating_mw: Option<u32>, limit_mw: Option<u32>) -> Option<u32> {
+    limit_mw.or(adapter_rating_mw)
+}
+
+/// Why a total draw limit is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LimitRefusal {
+    /// No adapter rating is stored to hold it against.
+    #[error("no adapter rating is stored, so a total draw limit has nothing to stay within")]
+    NoRating,
+    /// Above the adapter's rating.
+    #[error("a total draw limit of {asked} W is above the adapter's rating of {rating} W")]
+    AboveRating {
+        /// The limit asked for, in watts with one decimal.
+        asked: String,
+        /// The rating, in watts with one decimal.
+        rating: String,
+    },
+    /// Not above the reserve.
+    #[error("a total draw limit of {asked} W leaves nothing beside the system reserve of {reserve} W")]
+    NothingLeft {
+        /// The limit asked for.
+        asked: String,
+        /// The reserve.
+        reserve: String,
+    },
+}
+
+/// Checks a total draw limit the user enters: at most the adapter's rating,
+/// and above the reserve where one is stored.
+pub fn check_total_draw_limit(
+    asked_mw: u32,
+    adapter_rating_mw: Option<u32>,
+    reserve_mw: Option<u32>,
+) -> Result<(), LimitRefusal> {
+    let rating = adapter_rating_mw.ok_or(LimitRefusal::NoRating)?;
+    if asked_mw > rating {
+        return Err(LimitRefusal::AboveRating {
+            asked: watts_text(i64::from(asked_mw)),
+            rating: watts_text(i64::from(rating)),
+        });
+    }
+    match reserve_mw {
+        Some(reserve) if asked_mw <= reserve => Err(LimitRefusal::NothingLeft {
+            asked: watts_text(i64::from(asked_mw)),
+            reserve: watts_text(i64::from(reserve)),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The CPU's floor draw wherever the budget says what fits: the higher of
+/// the measured CPU minimum and the highest draw seen with the cap at its
+/// floor. `None` when neither is known.
+pub fn cpu_floor_draw_mw(cpu_minimum_mw: Option<u32>, seen_at_floor_mw: Option<u32>) -> Option<u32> {
+    match (cpu_minimum_mw, seen_at_floor_mw) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// The adapter power budget's numbers, as the service holds them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BudgetState {
+    /// Whether the budget is switched on.
+    pub enabled: bool,
     /// The adapter rating the user entered, in milliwatts.
     pub adapter_rating_mw: Option<u32>,
+    /// The user's own total draw limit, in milliwatts; `None`: the rating.
+    pub total_draw_limit_mw: Option<u32>,
+    /// The highest CPU package draw seen while the cap sat at its floor, in
+    /// milliwatts.
+    pub floor_draw_seen_mw: Option<u32>,
+    /// What the clamp is doing.
+    pub clamp: ClampState,
     /// The system reserve, once one is stored.
     pub reserve: Option<Reserve>,
     /// The CPU minimum, once it has been measured.
@@ -277,6 +435,36 @@ mod tests {
     }
 
     #[test]
+    fn the_allowance_is_the_limit_less_the_reserve() {
+        assert_eq!(allowance_mw(330_000, 27_800), Some(302_200));
+        assert_eq!(allowance_mw(27_800, 27_800), None);
+        assert_eq!(allowance_mw(20_000, 27_800), None);
+        assert_eq!(total_draw_limit_in_use(Some(330_000), None), Some(330_000));
+        assert_eq!(total_draw_limit_in_use(Some(330_000), Some(300_000)), Some(300_000));
+        assert_eq!(total_draw_limit_in_use(None, None), None);
+    }
+
+    #[test]
+    fn a_total_draw_limit_stays_within_the_rating_and_above_the_reserve() {
+        assert_eq!(check_total_draw_limit(300_000, Some(330_000), Some(27_800)), Ok(()));
+        assert_eq!(check_total_draw_limit(330_000, Some(330_000), None), Ok(()));
+        assert_eq!(check_total_draw_limit(300_000, None, None), Err(LimitRefusal::NoRating));
+        let above = check_total_draw_limit(331_000, Some(330_000), None).unwrap_err().to_string();
+        assert!(above.contains("331.0 W") && above.contains("330.0 W"), "{above}");
+        let nothing = check_total_draw_limit(27_800, Some(330_000), Some(27_800)).unwrap_err().to_string();
+        assert!(nothing.contains("27.8 W") && nothing.contains("leaves nothing"), "{nothing}");
+    }
+
+    #[test]
+    fn the_cpu_floor_draw_is_the_higher_of_what_was_measured_and_what_was_seen() {
+        assert_eq!(cpu_floor_draw_mw(Some(20_300), Some(26_400)), Some(26_400));
+        assert_eq!(cpu_floor_draw_mw(Some(20_300), Some(19_000)), Some(20_300));
+        assert_eq!(cpu_floor_draw_mw(Some(20_300), None), Some(20_300));
+        assert_eq!(cpu_floor_draw_mw(None, Some(26_400)), Some(26_400));
+        assert_eq!(cpu_floor_draw_mw(None, None), None);
+    }
+
+    #[test]
     fn watts_are_written_with_one_decimal() {
         assert_eq!(watts_text(26_040), "26.0");
         assert_eq!(watts_text(26_050), "26.1");
@@ -287,7 +475,20 @@ mod tests {
     #[test]
     fn the_state_round_trips() {
         let state = BudgetState {
+            enabled: true,
             adapter_rating_mw: Some(330_000),
+            total_draw_limit_mw: None,
+            floor_draw_seen_mw: Some(26_400),
+            clamp: ClampState {
+                status: ClampStatus::Holding,
+                reason: None,
+                allowance_mw: allowance_mw(330_000, 31_000),
+                cpu_mw: Some(118_000),
+                gpus_mw: Some(172_000),
+                cap_mhz: Some(3_300),
+                over_by_mw: None,
+                fitting_sustained_mw: Some(124_000),
+            },
             reserve: Some(Reserve {
                 mw: 31_000,
                 origin: ReserveOrigin::Measured,
@@ -308,6 +509,8 @@ mod tests {
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["reserve"]["origin"], "measured");
         assert_eq!(json["calibration"]["step"], "reserve");
+        assert_eq!(json["clamp"]["status"], "holding");
+        assert_eq!(json["clamp"]["allowance_mw"], 299_000);
         assert_eq!(serde_json::from_value::<BudgetState>(json).unwrap(), state);
     }
 }

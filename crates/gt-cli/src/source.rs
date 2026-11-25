@@ -346,6 +346,19 @@ impl Source for Direct {
             Method::SetSystemReserve => {
                 return Err(CliError::BudgetNeedsService(crate::budget::RESERVE))
             }
+            // The budget is switched on and off, and its total draw limit
+            // stored, by the service alone.
+            Method::SetBudgetEnabled => {
+                let typed = if params["enabled"] == json!(true) {
+                    crate::budget::ON
+                } else {
+                    crate::budget::OFF
+                };
+                return Err(CliError::BudgetNeedsService(typed));
+            }
+            Method::SetTotalDrawLimit => {
+                return Err(CliError::BudgetNeedsService(crate::budget::LIMIT))
+            }
             Method::PutFirmwareImage => {
                 return Err(CliError::Data(
                     "direct mode takes a firmware image whole, not in pieces".into(),

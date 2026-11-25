@@ -12,12 +12,16 @@
 //! - `budget cancel` sends `cancel_calibration`.
 //! - `budget reserve <watts>` and `budget reserve clear` send
 //!   `set_system_reserve`.
+//! - `budget on` and `budget off` send `set_budget_enabled`; `budget limit
+//!   <watts>` and `budget limit clear` send `set_total_draw_limit` ("The
+//!   clamp").
 //!
 //! The forms that change something need the service and the `configure`
 //! level, as `adapter set` does; the in-process engine of `--direct` stores
-//! nothing and runs no calibration. Nothing here judges a number: the
-//! service does, with the sentence it refuses in. The reply is the truth:
-//! what is printed after a change is what the service answered.
+//! nothing, switches nothing on and runs no calibration. Nothing here
+//! judges a number: the service does, with the sentence it refuses in. The
+//! reply is the truth: what is printed after a change is what the service
+//! answered.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -29,6 +33,7 @@ use crate::commands::pretty;
 use crate::source::{CliError, Source};
 use crate::usage;
 
+pub(crate) mod clamp_text;
 pub(crate) mod interrupt;
 pub(crate) mod text;
 pub(crate) mod watch;
@@ -43,6 +48,12 @@ pub(crate) const CALIBRATE_RESERVE: &str = "budget calibrate reserve";
 pub(crate) const CANCEL: &str = "budget cancel";
 /// `budget reserve`, as the user types it.
 pub(crate) const RESERVE: &str = "budget reserve";
+/// `budget on`, as the user types it.
+pub(crate) const ON: &str = "budget on";
+/// `budget off`, as the user types it.
+pub(crate) const OFF: &str = "budget off";
+/// `budget limit`, as the user types it.
+pub(crate) const LIMIT: &str = "budget limit";
 
 /// What is said when `--yes` was given to a `budget` form that does not
 /// take it.
@@ -66,6 +77,11 @@ pub enum Action {
     /// Ask the service to store this reserve in milliwatts, or with `None`
     /// to forget the stored one.
     Reserve(Option<u32>),
+    /// Ask the service to switch the budget on (`true`) or off.
+    Enable(bool),
+    /// Ask the service to store this total draw limit in milliwatts, or
+    /// with `None` to go by the adapter's rating.
+    Limit(Option<u32>),
 }
 
 impl Action {
@@ -74,7 +90,11 @@ impl Action {
     pub fn changes_something(self) -> bool {
         match self {
             Self::Show | Self::Calibrate { yes: false, .. } => false,
-            Self::Calibrate { yes: true, .. } | Self::Cancel | Self::Reserve(_) => true,
+            Self::Calibrate { yes: true, .. }
+            | Self::Cancel
+            | Self::Reserve(_)
+            | Self::Enable(_)
+            | Self::Limit(_) => true,
         }
     }
 
@@ -85,6 +105,9 @@ impl Action {
             Self::Calibrate { step, .. } => calibrate_command(step),
             Self::Cancel => CANCEL,
             Self::Reserve(_) => RESERVE,
+            Self::Enable(true) => ON,
+            Self::Enable(false) => OFF,
+            Self::Limit(_) => LIMIT,
         }
     }
 }
@@ -105,10 +128,11 @@ pub(crate) fn step_wire(step: CalibrationStep) -> &'static str {
     }
 }
 
-/// Reads a reserve typed in watts ("35", "35.5"): digits, with at most one
-/// decimal, no sign and no unit. `None` when it is not such a number, or too
-/// large for the wire's whole number of milliwatts. Whether it is a reserve
-/// a machine can have is for the service to say.
+/// Reads watts typed for a reserve or a total draw limit ("35", "35.5"):
+/// digits, with at most one decimal, no sign and no unit. `None` when it is
+/// not such a number, or too large for the wire's whole number of
+/// milliwatts. Whether it is a reserve a machine can have, or a limit within
+/// the adapter's rating, is for the service to say.
 pub(crate) fn parse_reserve_watts(text: &str) -> Option<u32> {
     let (whole, tenth) = match text.split_once('.') {
         Some((whole, tenth)) if tenth.len() == 1 => (whole, tenth),
@@ -165,10 +189,32 @@ pub fn parse(words: &[&str], yes: bool) -> Result<Action, CliError> {
             }
         },
         ["reserve", ..] => return Err(usage("too many arguments for 'budget reserve'")),
+        ["on"] => Action::Enable(true),
+        ["off"] => Action::Enable(false),
+        [word @ ("on" | "off"), ..] => {
+            return Err(usage(format!("too many arguments for 'budget {word}'")))
+        }
+        ["limit"] => {
+            return Err(usage(
+                "budget limit needs the total draw limit in watts, or 'clear' (for example: \
+                 gputuner budget limit 300)",
+            ))
+        }
+        ["limit", "clear"] => Action::Limit(None),
+        ["limit", watts] => match parse_reserve_watts(watts) {
+            Some(mw) => Action::Limit(Some(mw)),
+            None => {
+                return Err(usage(format!(
+                    "'{watts}' is not a number of watts with at most one decimal (for example: \
+                     gputuner budget limit 300)"
+                )))
+            }
+        },
+        ["limit", ..] => return Err(usage("too many arguments for 'budget limit'")),
         [other, ..] => {
             return Err(usage(format!(
                 "unknown budget action '{other}' (use: calibrate cpu-minimum, calibrate reserve, \
-                 cancel, reserve <watts>, reserve clear)"
+                 cancel, reserve <watts>, reserve clear, on, off, limit <watts>, limit clear)"
             )))
         }
     };
@@ -190,9 +236,10 @@ pub(crate) fn explain_read(error: CliError) -> CliError {
     }
 }
 
-/// What the user is told when `start_calibration`, `cancel_calibration` or
-/// `set_system_reserve` fails; `what` names the change in a sentence's
-/// words ("starting a calibration").
+/// What the user is told when `start_calibration`, `cancel_calibration`,
+/// `set_system_reserve`, `set_budget_enabled` or `set_total_draw_limit`
+/// fails; `what` names the change in a sentence's words ("starting a
+/// calibration").
 ///
 /// - `access_denied` says who may change the budget's numbers, as `adapter
 ///   set` says it.
@@ -210,13 +257,13 @@ pub(crate) fn explain_change(error: CliError, what: &'static str) -> CliError {
         },
         CliError::Pipe(reason) => CliError::Pipe(format!(
             "{reason}. Whether the service did it is not known: 'gputuner budget' shows the \
-             numbers and a calibration under way now"
+             numbers, the budget and a calibration under way now"
         )),
         other => other,
     }
 }
 
-/// The state in a reply, which every answer of the four methods carries:
+/// The state in a reply, which every answer of the budget's methods carries:
 /// as the service sent it, and read as the shared type.
 pub(crate) fn state_of(reply: &Value) -> Result<(Value, BudgetState), CliError> {
     let raw = &reply["state"];
@@ -229,9 +276,25 @@ pub(crate) fn state_of(reply: &Value) -> Result<(Value, BudgetState), CliError> 
     if !raw.is_object() {
         return Err(missing());
     }
-    let state = serde_json::from_value(raw.clone())
-        .map_err(|error| CliError::Data(format!("the budget's state could not be read: {error}")))?;
+    let state = serde_json::from_value(raw.clone()).map_err(|error| unreadable_state(&error.to_string()))?;
     Ok((raw.clone(), state))
+}
+
+/// What the user is told when the budget's state cannot be read. A state
+/// that lacks a field this version expects comes from a service that is older
+/// than this program: that is said, with what to do, in place of the name of
+/// a field.
+pub(crate) fn unreadable_state(why: &str) -> CliError {
+    if why.contains("missing field") {
+        CliError::Data(format!(
+            "the GPUTuner service that answered is an older version than this program: its answer \
+             about the adapter power budget lacks what this version reads ({why}). Nothing was \
+             changed. To replace it with this version, run 'gputuner service install' from an \
+             administrator terminal"
+        ))
+    } else {
+        CliError::Data(format!("the budget's state could not be read: {why}"))
+    }
 }
 
 /// What `--json` prints for a form that got a state: the service's state,
@@ -324,9 +387,32 @@ pub(crate) fn run_in(
             }
             Ok(text::reserve_set(name, mw, &state, now_unix_s))
         }
+        Action::Enable(enabled) => {
+            let what = if enabled { "switching the budget on" } else { "switching the budget off" };
+            let reply = source
+                .call(Method::SetBudgetEnabled, json!({ "enabled": enabled }))
+                .map_err(|error| explain_change(error, what))?;
+            let (raw, state) = state_of(&reply)?;
+            if json {
+                return Ok(as_json(name, if enabled { "on" } else { "off" }, &raw));
+            }
+            Ok(clamp_text::enabled_set(name, enabled, &state, now_unix_s))
+        }
+        Action::Limit(mw) => {
+            let reply = source
+                .call(Method::SetTotalDrawLimit, json!({ "mw": mw }))
+                .map_err(|error| explain_change(error, "changing the total draw limit"))?;
+            let (raw, state) = state_of(&reply)?;
+            if json {
+                return Ok(as_json(name, "limit", &raw));
+            }
+            Ok(clamp_text::limit_set(name, mw, &state, now_unix_s))
+        }
     }
 }
 
+#[cfg(test)]
+mod clamp_tests;
 #[cfg(test)]
 mod direct_tests;
 #[cfg(test)]

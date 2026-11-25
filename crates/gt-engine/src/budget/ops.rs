@@ -91,6 +91,14 @@ impl Budget {
     }
 
     fn cpu_minimum_refusal(&self, ctx: &Ctx<'_>, newest: &SystemSample) -> Option<BudgetError> {
+        if self.enabled() {
+            return Some(BudgetError::NotAvailable(
+                "the adapter budget is on and steers the cap on the processor's frequency itself, \
+                 so the CPU minimum is not measured: switch the budget off first, then start the \
+                 calibration again"
+                    .to_owned(),
+            ));
+        }
         if newest.on_ac != Some(true) {
             return Some(BudgetError::WrongState(
                 "the CPU minimum is measured on mains, where the cap on the processor's frequency \
@@ -164,9 +172,10 @@ impl Budget {
         Ok(BudgetChange { state, lines: vec![line] })
     }
 
-    /// Notes the draw of one GPU's sample, for the pass under way.
-    pub(crate) fn gpu_sample(&self, power_mw: Option<u32>) {
-        self.mem().gpus.push(power_mw);
+    /// Notes one GPU's sample (its draw and its power limit in force), for
+    /// the pass under way.
+    pub(crate) fn gpu_sample(&self, draw_mw: Option<u32>, limit_mw: Option<u32>) {
+        self.mem().gpus.push(super::governor::GpuDraw { draw_mw, limit_mw });
     }
 
     /// Notes a system sample as the newest, for the refusals at a start,
@@ -178,21 +187,37 @@ impl Budget {
         mem.gpus.clear();
     }
 
-    /// Takes one pass's system sample, with the GPU draws noted since the
+    /// Takes one pass's system sample, with the GPU samples noted since the
     /// last, and moves a calibration under way on: it may **set the cap**
     /// (through the cap's control, which **writes the power plan**), **start
-    /// the load**, or end the run. Returns the lines for the log.
+    /// the load**, or end the run. With the budget on, the same pass feeds
+    /// the clamp, which may **write the power plan** too. Returns the lines
+    /// for the log.
     pub(crate) fn system_sample(&self, ctx: &Ctx<'_>, sample: &SystemSample) -> Vec<String> {
         let _op = self.begin();
         let gpus = {
             let mut mem = self.mem();
             mem.newest = Some(*sample);
-            let gpus = std::mem::take(&mut mem.gpus);
-            if mem.run.is_none() {
-                return Vec::new();
-            }
-            gpus
+            std::mem::take(&mut mem.gpus)
         };
+        let mut lines = if self.under_way() {
+            let draws: Vec<Option<u32>> = gpus.iter().map(|gpu| gpu.draw_mw).collect();
+            self.calibration_pass(ctx, sample, &draws)
+        } else {
+            Vec::new()
+        };
+        lines.extend(self.clamp_pass(ctx, sample, gpus));
+        lines
+    }
+
+    /// One pass of a calibration under way, with the GPUs' draws of the
+    /// pass (`None`: not read).
+    fn calibration_pass(
+        &self,
+        ctx: &Ctx<'_>,
+        sample: &SystemSample,
+        gpus: &[Option<u32>],
+    ) -> Vec<String> {
         let busy_permille = {
             let mut mem = self.mem();
             let busy = mem.run.as_mut().and_then(|running| running.busy.as_mut());
@@ -222,6 +247,13 @@ impl Budget {
     /// Returns the lines for the log.
     pub(crate) fn tick(&self, ctx: &Ctx<'_>) -> Vec<String> {
         let _op = self.begin();
+        let mut lines = self.calibration_tick(ctx);
+        lines.extend(self.clamp_tick(ctx));
+        lines
+    }
+
+    /// [`Budget::tick`] for a calibration under way.
+    fn calibration_tick(&self, ctx: &Ctx<'_>) -> Vec<String> {
         if let Some(lines) = self.cap_lost(ctx) {
             return lines;
         }

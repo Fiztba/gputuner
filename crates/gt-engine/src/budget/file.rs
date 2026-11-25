@@ -1,6 +1,9 @@
 //! The budget's numbers' file: `budget.json` in the data folder, beside the
 //! machine's settings. It holds the system reserve, the CPU minimum and how
-//! the newest calibration ended, each with when and how it came about.
+//! the newest calibration ended, each with when and how it came about; and
+//! the clamp's settings: whether the budget is on, the user's own total draw
+//! limit, and the highest package draw seen with the cap at its floor. A
+//! file written before the clamp existed reads with the budget off.
 //!
 //! It is read and written like the other files of the data folder
 //! ([`crate::tuning::store`]): only through [`gt_platform::secure_dir`],
@@ -31,6 +34,17 @@ pub struct BudgetFile {
     pub cpu_minimum: Option<CpuMinimum>,
     /// How the newest calibration ended.
     pub last_calibration: Option<CalibrationOutcome>,
+    /// Whether the budget is switched on.
+    #[serde(default)]
+    pub enabled: bool,
+    /// The user's own total draw limit, in milliwatts; `None`: the
+    /// adapter's rating.
+    #[serde(default)]
+    pub total_draw_limit_mw: Option<u32>,
+    /// The highest CPU package draw seen with the cap at its floor, in
+    /// milliwatts.
+    #[serde(default)]
+    pub floor_draw_seen_mw: Option<u32>,
 }
 
 impl Default for BudgetFile {
@@ -40,6 +54,9 @@ impl Default for BudgetFile {
             reserve: None,
             cpu_minimum: None,
             last_calibration: None,
+            enabled: false,
+            total_draw_limit_mw: None,
+            floor_draw_seen_mw: None,
         }
     }
 }

@@ -43,7 +43,12 @@ public sealed class ReloadConnectionTests
         });
         await session.Ui.Until(() => session.Connections == 2, "the window has connected again");
         var waited = OverrideSession.Between(session.Fake.DroppedAt, session.AcceptedAt[1]);
-        Assert.InRange(waited, TimeSpan.FromMilliseconds(700), TimeSpan.FromMilliseconds(2500));
+        // The short wait of a reload, not the ordinary one: it came back sooner than the
+        // ordinary interval allows. The upper end is that interval itself, less a little, and
+        // not a tight figure: on a machine busy with other tests a one-second timer can fire
+        // well over a second late, which failed this test now and then at 2.5 s.
+        Assert.InRange(
+            waited, TimeSpan.FromMilliseconds(700), MainViewModel.RetryInterval - TimeSpan.FromMilliseconds(100));
         Assert.Equal(TimeSpan.FromSeconds(1), MainViewModel.ReloadRetryInterval);
 
         await pressing.WaitAsync(TimeSpan.FromSeconds(10));

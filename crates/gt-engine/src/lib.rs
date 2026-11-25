@@ -41,11 +41,11 @@ pub use ceiling::{
 };
 pub use engine::{
     power_source_from, BootSessionSource, CloseReport, Engine, EngineCloser, ForeignRemoval,
-    NotBack, OverrideTick, ReloadBegun, ADAPTER_RESTARTING,
+    NotBack, OverrideTick, ReloadBegun, ADAPTER_RESTARTING, BUDGET_OWNS_CAP,
     SetAdapterRatingError, SystemHistory, NO_CLASS_KEY, OVERRIDE_CHECK_AFTER, PROOF_NOT_KEPT,
 };
 pub use budget::{
-    BudgetChange, BudgetError, BusyMeter, CalibrationLoad, ThreadLoad, BUDGET_FILE,
+    BudgetChange, BudgetError, BusyMeter, CalibrationLoad, ThreadLoad, BUDGET_ACCOUNT, BUDGET_FILE,
 };
 pub use cpu_cap::{CpuCapChange, CpuCapError, PlatformPowerPlan, PowerPlan};
 pub use events::EngineEvent;

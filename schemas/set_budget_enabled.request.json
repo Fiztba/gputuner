@@ -1,0 +1,7 @@
+{
+  "id": 74,
+  "method": "set_budget_enabled",
+  "params": {
+    "enabled": true
+  }
+}

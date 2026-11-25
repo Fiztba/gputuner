@@ -20,6 +20,11 @@
 //!   its sentence; only a full run that is judged good stores a number.
 //! - *The load* ([`load`]) is reached through a seam, so that no test makes
 //!   any; the clock and the readings are given by whoever drives it.
+//! - *The clamp* ("The clamp"): with the budget switched on ([`switch`]),
+//!   the same passes feed the pure governor ([`governor`]), whose moves go
+//!   through the engine's own cap control with the account
+//!   [`BUDGET_ACCOUNT`], journal first, and so **write the power plan**
+//!   ([`clamp`]).
 //!
 //! The state belongs to the data folder, not to one engine: it hangs on the
 //! shared tuning state, so that an engine that replaces another goes on
@@ -27,19 +32,23 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use gt_core::budget::{BudgetState, ResultRefusal};
+use gt_core::budget::{BudgetState, ClampState, LimitRefusal, ResultRefusal};
 use gt_core::SystemSample;
 use gt_platform::secure_dir::Trust;
 
 use crate::cpu_cap::CpuCap;
 use crate::tuning::store::TuningStoreError;
 
+mod clamp;
 pub mod file;
+pub mod governor;
 pub mod load;
 mod ops;
 mod reserve;
 pub mod run;
+mod switch;
 
+pub use clamp::BUDGET_ACCOUNT;
 pub use file::{BudgetFile, BUDGET_FILE};
 pub use load::{CalibrationLoad, ThreadLoad};
 
@@ -74,6 +83,10 @@ pub enum BudgetError {
     /// The reserve entered is outside the bounds.
     #[error(transparent)]
     OutOfRange(#[from] ResultRefusal),
+    /// The total draw limit entered is above the adapter's rating, leaves
+    /// nothing beside the reserve, or has no rating to stay within.
+    #[error(transparent)]
+    LimitRefused(#[from] LimitRefusal),
     /// The numbers' file could not be written, so nothing was stored.
     #[error("the budget's numbers could not be stored: {0}")]
     Store(TuningStoreError),
@@ -129,11 +142,18 @@ struct Mem {
     /// stored until it can).
     file: Result<BudgetFile, String>,
     run: Option<Running>,
-    /// The GPU draws of the pass under way (`None`: not read), gathered
-    /// until its system sample arrives.
-    gpus: Vec<Option<u32>>,
+    /// The GPUs of the pass under way, gathered until its system sample
+    /// arrives.
+    gpus: Vec<governor::GpuDraw>,
     /// The newest system sample handed over.
     newest: Option<SystemSample>,
+    /// The clamp's governor; a new one whenever the budget is switched on
+    /// or off, and for every new process.
+    governor: governor::Governor,
+    /// The nominal frequency Windows reported, once it has been asked.
+    nominal: Option<Option<u32>>,
+    /// Whether the start of this process has said how the clamp starts.
+    announced: bool,
 }
 
 /// The budget's numbers and calibration of one data folder, shared by every
@@ -180,7 +200,15 @@ impl Budget {
             Some((dir, trust)) => file::load(dir, trust).map_err(|error| error.to_string()),
             None => Ok(BudgetFile::default()),
         };
-        let mem = Mem { file, run: None, gpus: Vec::new(), newest: None };
+        let mem = Mem {
+            file,
+            run: None,
+            gpus: Vec::new(),
+            newest: None,
+            governor: governor::Governor::new(),
+            nominal: None,
+            announced: false,
+        };
         Self { op: Mutex::new(()), mem: Mutex::new(mem) }
     }
 
@@ -197,8 +225,18 @@ impl Budget {
     pub(crate) fn state(&self, ctx: &Ctx<'_>) -> BudgetState {
         let mem = self.mem();
         let file = mem.file.as_ref().ok();
+        let enabled = file.is_some_and(|file| file.enabled);
+        let clamp = match file.filter(|_| enabled) {
+            Some(file) => clamp::view(&mem.governor, clamp::allowance(file, ctx.rating_mw)),
+            None => ClampState::off(),
+        };
+        let seen = file.and_then(|file| file.floor_draw_seen_mw);
         BudgetState {
+            enabled,
             adapter_rating_mw: ctx.rating_mw,
+            total_draw_limit_mw: file.and_then(|file| file.total_draw_limit_mw),
+            floor_draw_seen_mw: higher(seen, mem.governor.floor_seen_mw()),
+            clamp,
             reserve: file.and_then(|file| file.reserve),
             cpu_minimum: file.and_then(|file| file.cpu_minimum),
             calibration: mem.run.as_ref().map(|running| running.run.view()),
@@ -216,6 +254,19 @@ impl Budget {
     /// Whether a calibration is under way.
     pub(crate) fn under_way(&self) -> bool {
         self.mem().run.is_some()
+    }
+
+    /// Whether the budget is switched on, from memory.
+    pub(crate) fn enabled(&self) -> bool {
+        self.mem().file.as_ref().is_ok_and(|file| file.enabled)
+    }
+}
+
+/// The higher of two figures that may be missing. Pure.
+fn higher(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
     }
 }
 

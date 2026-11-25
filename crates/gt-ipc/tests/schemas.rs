@@ -364,6 +364,18 @@ fn every_schema_file_round_trips_through_its_type() {
     let entered = check_method::<gt_ipc::methods::SetSystemReserve>(&mut seen).state;
     let reserve = entered.reserve.expect("a reserve is stored");
     assert_eq!((reserve.mw, reserve.origin), (35_000, ReserveOrigin::Entered));
+    // The clamp: off until it is switched on; switched on, holding the CPU
+    // down; and a total draw limit of the user's own.
+    use gt_core::budget::ClampStatus;
+    assert!(!budget.enabled && budget.clamp.status == ClampStatus::Off);
+    let on = check_method::<gt_ipc::methods::SetBudgetEnabled>(&mut seen).state;
+    assert!(on.enabled);
+    assert_eq!(on.clamp.status, ClampStatus::Holding);
+    assert_eq!(on.clamp.allowance_mw, gt_core::budget::allowance_mw(330_000, 31_000));
+    assert!(on.clamp.cap_mhz.is_some() && on.clamp.over_by_mw.is_none());
+    let limited = check_method::<gt_ipc::methods::SetTotalDrawLimit>(&mut seen).state;
+    assert_eq!(limited.total_draw_limit_mw, Some(300_000));
+    assert_eq!(limited.clamp.allowance_mw, gt_core::budget::allowance_mw(300_000, 31_000));
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     // The `override` event's example was checked above, beside the state it carries.
@@ -553,7 +565,9 @@ fn access_levels_follow_the_contract() {
             Method::SetAdapterRating
             | Method::StartCalibration
             | Method::CancelCalibration
-            | Method::SetSystemReserve => Access::Configure,
+            | Method::SetSystemReserve
+            | Method::SetBudgetEnabled
+            | Method::SetTotalDrawLimit => Access::Configure,
             // The two methods that change hardware, within its own limits,
             // and the three that change the stored profiles.
             Method::Apply

@@ -142,10 +142,21 @@ Commands:
                      power plan; GPUTuner only lowers what the plan holds (needs the service)
   cpu-cap clear      put back what the power plan held before GPUTuner's first change (needs
                      the service)
-  budget             the adapter power budget's numbers: the adapter rating, the system reserve,
-                     the CPU minimum, what is still missing, a calibration under way and how the
-                     newest one ended. They are for keeping the whole machine within what the
-                     power adapter gives; nothing is limited by them yet
+                     While the adapter power budget is on, it owns the cap, and the service
+                     refuses both of these (switch the budget off first: gputuner budget off)
+  budget             the adapter power budget: whether it is on, the adapter rating, the total
+                     draw limit, the system reserve, the CPU minimum, the allowance, what the
+                     clamp is doing (the draws, the cap it holds), the sustained limit that would
+                     fit beside the GPUs' limits, what is still missing, a calibration under way
+                     and how the newest one ended. While it is on, the service keeps the CPU's
+                     and the GPUs' draw within the allowance by capping the CPU's frequency
+  budget on          switch the budget on; it needs the adapter rating, a system reserve and an
+                     energy meter, and no cap set with cpu-cap set (needs the service)
+  budget off         switch the budget off, so that it holds nothing down (needs the service)
+  budget limit <watts>
+                     a total draw limit below the adapter's rating, in watts with at most one
+                     decimal (300, 299.5), for an adapter to be spared (needs the service)
+  budget limit clear go by the adapter's rating again (needs the service)
   budget calibrate cpu-minimum [--yes]
                      measure what the CPU draws with every core busy and its frequency capped at
                      the floor: on mains, about 20 s, the machine slow and the fans loud

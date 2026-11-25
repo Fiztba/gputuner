@@ -92,6 +92,7 @@ mod start;
 mod tuning;
 
 pub use close::{CloseReport, EngineCloser, ADAPTER_RESTARTING};
+pub use cpu_cap::BUDGET_OWNS_CAP;
 pub use override_after::{OverrideTick, OVERRIDE_CHECK_AFTER};
 pub use override_foreign::{ForeignRemoval, NO_CLASS_KEY};
 pub use override_keep::PROOF_NOT_KEPT;
@@ -476,11 +477,15 @@ mod tests;
 #[cfg(test)]
 mod tests_budget;
 #[cfg(test)]
+mod tests_budget_clamp;
+#[cfg(test)]
 mod tests_budget_ends;
 #[cfg(test)]
 mod tests_budget_load;
 #[cfg(test)]
 mod tests_budget_reserve;
+#[cfg(test)]
+mod tests_budget_switch;
 #[cfg(test)]
 mod tests_ceiling;
 #[cfg(test)]

@@ -172,19 +172,19 @@ pub enum CliError {
     )]
     CpuCapChangeFailed { code: String, message: String },
     /// A `budget` form that changes something (the field says which)
-    /// without the service: only the service stores the budget's numbers and
-    /// runs a calibration.
+    /// without the service: only the service stores the budget's numbers,
+    /// switches the budget on and runs a calibration.
     #[error(
-        "'gputuner {0}' needs the installed GPUTuner service: the budget's numbers are stored and \
-         calibrations are run only by the service, and --direct (or running without the service) \
-         stores nothing and runs no calibration. To install the service, run 'gputuner service \
-         install' from an administrator terminal. The numbers can be seen without it: gputuner \
-         --direct budget"
+        "'gputuner {0}' needs the installed GPUTuner service: the budget's numbers are stored, the \
+         budget is switched on and off, and calibrations are run only by the service, and \
+         --direct (or running without the service) switches nothing, stores nothing and runs no \
+         calibration. To install the service, run 'gputuner service install' from an \
+         administrator terminal. The numbers can be seen without it: gputuner --direct budget"
     )]
     BudgetNeedsService(&'static str),
     /// The service answered `access_denied` to `start_calibration`,
-    /// `cancel_calibration` or `set_system_reserve`: this account does not
-    /// hold `configure`. `what` names the change; `said` is the service's
+    /// `cancel_calibration`, `set_system_reserve`, `set_budget_enabled` or
+    /// `set_total_draw_limit`: this account does not hold `configure`. `what` names the change; `said` is the service's
     /// sentence.
     #[error(
         "{what} was not permitted for this Windows account.\n\

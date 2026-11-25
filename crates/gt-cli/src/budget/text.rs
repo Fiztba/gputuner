@@ -12,18 +12,25 @@ use gt_core::budget::{
 use crate::source::DIRECT;
 use crate::tune::when;
 
-use super::{CALIBRATE_CPU, CALIBRATE_RESERVE};
+use super::{clamp_text, CALIBRATE_CPU, CALIBRATE_RESERVE};
 
-/// What the numbers are for, said once under the heading.
+/// What the numbers are for, said once under the heading while the budget
+/// is off: only then is nothing limited by them.
 pub(crate) const WHAT_THEY_ARE_FOR: &str = "These numbers are for keeping the whole machine \
                                             within what the power adapter gives, so that the \
                                             battery does not drain while it is plugged in; \
                                             nothing is limited by them yet.";
 
+/// What the numbers are for, said once under the heading while the budget
+/// is on.
+pub(crate) const WHAT_THEY_DO: &str = "These numbers keep the whole machine within what the \
+                                       power adapter gives, so that the battery does not drain \
+                                       while it is plugged in: the budget is on.";
+
 /// Said under the heading when the in-process engine answers.
-pub(crate) const DIRECT_NOTE: &str = "The in-process engine stores nothing and runs no \
-                                      calibration: measuring, entering or cancelling needs the \
-                                      installed GPUTuner service (to install it: gputuner \
+pub(crate) const DIRECT_NOTE: &str = "The in-process engine stores nothing, switches nothing \
+                                      and runs no calibration: measuring, entering, switching or \
+                                      cancelling needs the installed GPUTuner service (to install it: gputuner \
                                       service install, from an administrator terminal).";
 
 /// How to store the adapter rating.
@@ -32,7 +39,7 @@ const SET_RATING: &str = "gputuner adapter set <watts>";
 const ENTER_RESERVE: &str = "gputuner budget reserve <watts>";
 
 /// Milliwatts as `31.0 W`.
-fn watts(mw: u32) -> String {
+pub(crate) fn watts(mw: u32) -> String {
     format!("{} W", watts_text(i64::from(mw)))
 }
 
@@ -175,6 +182,7 @@ pub(crate) fn outcome_lines(out: &mut String, outcome: &CalibrationOutcome, now_
 
 /// The lines of a state, under whatever heading the command gave.
 pub(crate) fn state_lines(out: &mut String, state: &BudgetState, now_unix_s: u64) {
+    clamp_text::switch_line(out, state);
     match state.adapter_rating_mw {
         Some(mw) => {
             let _ = writeln!(out, "  adapter rating: {}", watts(mw));
@@ -183,8 +191,10 @@ pub(crate) fn state_lines(out: &mut String, state: &BudgetState, now_unix_s: u64
             let _ = writeln!(out, "  adapter rating: not stored (store it with: {SET_RATING})");
         }
     }
+    clamp_text::limit_line(out, state);
     reserve_lines(out, state.reserve.as_ref(), now_unix_s);
     cpu_minimum_lines(out, state, now_unix_s);
+    clamp_text::clamp_lines(out, state);
     missing_lines(out, state);
     match &state.calibration {
         Some(run) => {
@@ -203,11 +213,13 @@ pub(crate) fn state_lines(out: &mut String, state: &BudgetState, now_unix_s: u64
     }
 }
 
-/// The heading of every text, with what the numbers are for, and the note
-/// of the in-process engine when it answered.
-fn heading(out: &mut String, source: &str) {
+/// The heading of every text, with what the numbers are for (that nothing
+/// is limited by them only while the budget is off), and the note of the
+/// in-process engine when it answered.
+pub(crate) fn heading(out: &mut String, source: &str, state: &BudgetState) {
     let _ = writeln!(out, "GPUTuner adapter power budget (source: {source})");
-    let _ = writeln!(out, "{WHAT_THEY_ARE_FOR}");
+    let what = if state.enabled { WHAT_THEY_DO } else { WHAT_THEY_ARE_FOR };
+    let _ = writeln!(out, "{what}");
     if source == DIRECT {
         let _ = writeln!(out, "{DIRECT_NOTE}");
     }
@@ -216,7 +228,7 @@ fn heading(out: &mut String, source: &str) {
 /// `budget`: the numbers.
 pub fn show(source: &str, state: &BudgetState, now_unix_s: u64) -> String {
     let mut out = String::new();
-    heading(&mut out, source);
+    heading(&mut out, source, state);
     state_lines(&mut out, state, now_unix_s);
     out
 }
@@ -305,7 +317,7 @@ pub fn cancelled(
         }
     }
     let _ = writeln!(out);
-    heading(&mut out, source);
+    heading(&mut out, source, state);
     state_lines(&mut out, state, now_unix_s);
     out
 }
@@ -344,7 +356,7 @@ pub fn reserve_set(
         }
     }
     let _ = writeln!(out);
-    heading(&mut out, source);
+    heading(&mut out, source, state);
     state_lines(&mut out, state, now_unix_s);
     out
 }

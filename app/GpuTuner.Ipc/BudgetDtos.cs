@@ -31,9 +31,31 @@ public sealed record CalibrationRun(
 /// <summary>How the newest calibration ended, in the service's sentence.</summary>
 public sealed record CalibrationOutcome(CalibrationStep Step, long AtUnixS, bool Stored, string Text);
 
+/// <summary>What the clamp is doing. <see cref="Other"/>: a newer service's.</summary>
+public enum ClampStatus { Off, Unavailable, OnBattery, Idle, Holding, AtFloor, LetGo, Other }
+
+/// <summary>
+/// The clamp as the service sees it: the allowance (the total draw limit less the system
+/// reserve), the draws it steers by, the cap it holds, by how much the draw is over with the
+/// cap at its floor, and the sustained CPU limit that would fit beside the GPUs' limits.
+/// </summary>
+public sealed record ClampState(
+    ClampStatus Status,
+    string? Reason,
+    long? AllowanceMw,
+    long? CpuMw,
+    long? GpusMw,
+    long? CapMhz,
+    long? OverByMw,
+    long? FittingSustainedMw);
+
 /// <summary>The adapter power budget's numbers, as the service holds them.</summary>
 public sealed record BudgetState(
+    bool Enabled,
     long? AdapterRatingMw,
+    long? TotalDrawLimitMw,
+    long? FloorDrawSeenMw,
+    ClampState? Clamp,
     Reserve? Reserve,
     CpuMinimum? CpuMinimum,
     CalibrationRun? Calibration,
@@ -53,6 +75,15 @@ public sealed record StartCalibrationParams(CalibrationStep Step);
 /// stored one. Needs <c>configure</c>.
 /// </summary>
 public sealed record SetSystemReserveParams(long? Mw);
+
+/// <summary>Parameters of <c>set_budget_enabled</c>. Needs <c>configure</c>.</summary>
+public sealed record SetBudgetEnabledParams(bool Enabled);
+
+/// <summary>
+/// Parameters of <c>set_total_draw_limit</c>: the limit in milliwatts, or null to go by the
+/// adapter's rating. Needs <c>configure</c>.
+/// </summary>
+public sealed record SetTotalDrawLimitParams(long? Mw);
 
 /// <summary>The <c>budget</c> event: the budget's new state.</summary>
 public sealed record BudgetEvent(BudgetState? State);

@@ -22,7 +22,9 @@
 //!   which write the power plan through the engine.
 //! - `budget`: `get_budget`, and `start_calibration` and
 //!   `cancel_calibration`, which keep every core busy and write the power
-//!   plan through the engine, and `set_system_reserve`.
+//!   plan through the engine, `set_budget_enabled`, which writes the power
+//!   plan when it switches the budget off, and `set_system_reserve` and
+//!   `set_total_draw_limit`.
 //! - `history`: fitting history results into one frame, and turning what
 //!   the engine publishes into events.
 //!
@@ -33,16 +35,20 @@
 //! mains cap on the processor's frequency, for `tune` clients), and two
 //! keep every core busy and the power plan's cap at its floor for a while,
 //! `start_calibration` and `cancel_calibration` (for `configure` clients),
-//! and only through the engine in use, which validates, journals or
-//! saves first and reads back. Eight
+//! and one switches the adapter power budget on or off,
+//! `set_budget_enabled` (for `configure` clients; switching off takes the
+//! budget's cap away), and only through the engine in use, which
+//! validates, journals or saves first and reads back. Nine
 //! change the service's own files and nothing else: `set_adapter_rating`
-//! (the settings), `set_system_reserve` (the budget's numbers), `put_profile`, `delete_profile` and `keep` (the
+//! (the settings), `set_system_reserve` and `set_total_draw_limit` (the
+//! budget's numbers), `put_profile`, `delete_profile` and `keep` (the
 //! profiles), and, for `override` clients only, `put_firmware_image` (the
 //! app's copy of a firmware image), `keep_override` (the override journal)
 //! and `set_allow_unvalidated_overrides` (the settings). The service's own
 //! watch also writes the power limit while a power ceiling is in force
 //! (the hold, see [`crate::applied`]), and the power plan when it moves or
-//! puts back the cap. Every other method only reads. Before a
+//! puts back the cap, and when the adapter power budget's clamp moves its
+//! cap. Every other method only reads. Before a
 //! connection's first request is answered the client's token is read (see
 //! [`crate::access`]); each method is then allowed or refused by the access
 //! level it needs.
@@ -267,6 +273,8 @@ impl ServerError {
     }
 }
 
+#[cfg(test)]
+mod budget_clamp_tests;
 #[cfg(test)]
 mod budget_tests;
 #[cfg(test)]

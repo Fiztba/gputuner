@@ -1,13 +1,16 @@
-//! The engine's calls for the adapter power budget's numbers and their
-//! calibration: the state, start, cancel, the reserve a user enters, the
-//! sampler's passes, the tick and the stop.
+//! The engine's calls for the adapter power budget's numbers, their
+//! calibration and the clamp: the state, start, cancel, the reserve a user
+//! enters, switching the budget on and off, the total draw limit, the
+//! sampler's passes, the tick, the start and the stop.
 //!
 //! These are thin: each hands the engine's data folder, cap, load, meter,
 //! clock and Safe Mode to [`crate::budget`], where the rules are. A
 //! calibration **keeps every core busy** only through the load the engine
 //! was given ([`Engine::use_calibration_load`]), and **writes the power
 //! plan** only through the cap's own control and the plan the engine was
-//! given ([`Engine::use_power_plan`]).
+//! given ([`Engine::use_power_plan`]). So does the clamp, with the budget
+//! switched on: its every move goes through the cap's own control, journal
+//! first, with the account [`crate::budget::BUDGET_ACCOUNT`].
 
 use std::sync::Arc;
 
@@ -109,21 +112,25 @@ impl Engine {
         self.tuning.budget.set_reserve(&self.budget_ctx(), mw, who)
     }
 
-    /// Hands a calibration one of the sampler's samples, in the order the
-    /// sampler published them: each GPU's draw is noted, and each system
-    /// sample makes, with them, one second's readings. A calibration under
-    /// way may then set the cap (**which writes the power plan**), **start
-    /// the load**, or end. Returns the lines for the log; with no
-    /// calibration under way it only notes the sample.
+    /// Hands the budget one of the sampler's samples, in the order the
+    /// sampler published them: each GPU's draw and power limit in force is
+    /// noted, and each system sample makes, with them, one second's
+    /// readings. A calibration under way may then set the cap (**which
+    /// writes the power plan**), **start the load**, or end; with the budget
+    /// switched on, the clamp may set, move or take away its cap (**which
+    /// writes the power plan**). Returns the lines for the log; with no
+    /// calibration under way and the budget off it only notes the sample.
     pub fn calibration_sample(&self, event: &SampleEvent) -> Vec<String> {
         match event {
             SampleEvent::Gpu { sample, .. } => {
-                self.tuning.budget.gpu_sample(sample.power_mw);
+                self.tuning.budget.gpu_sample(sample.power_mw, sample.power_limit_mw);
                 Vec::new()
             }
-            // With none under way the sample is only noted, without asking
-            // anything of the engine's parts.
-            SampleEvent::System { sample } if !self.calibration_under_way() => {
+            // With none under way and the budget off the sample is only
+            // noted, without asking anything of the engine's parts.
+            SampleEvent::System { sample }
+                if !self.calibration_under_way() && !self.budget_enabled() =>
+            {
                 self.tuning.budget.note_system(sample);
                 Vec::new()
             }
@@ -133,16 +140,63 @@ impl Engine {
         }
     }
 
-    /// One look at a calibration under way without a sample: it ends when
-    /// the readings it needs have been missing for ten seconds (no sample
-    /// came at all), or when the cap it set is no longer its own. Either
-    /// stops the load and may **write the power plan**. Returns the lines
-    /// for the log; with none under way it reads nothing.
+    /// One look at a calibration under way, and at the clamp, without a
+    /// sample: a calibration ends when the readings it needs have been
+    /// missing for ten seconds (no sample came at all), or when the cap it
+    /// set is no longer its own; the clamp lets go, taking its cap away,
+    /// when no sample has come for ten seconds. Either may **write the power
+    /// plan**. Returns the lines for the log; with none under way and the
+    /// budget off it reads nothing.
     pub fn calibration_tick(&self) -> Vec<String> {
-        if !self.calibration_under_way() {
+        if !self.calibration_under_way() && !self.budget_enabled() {
             return Vec::new();
         }
         self.tuning.budget.tick(&self.budget_ctx())
+    }
+
+    /// Whether the adapter power budget is switched on. From memory.
+    pub fn budget_enabled(&self) -> bool {
+        self.tuning.budget.enabled()
+    }
+
+    /// Switches the adapter power budget on or off, for the client `who`;
+    /// stored in the numbers' file, so it stays across restarts.
+    ///
+    /// Switching on is refused, with nothing changed and a sentence that
+    /// says what is missing: for an engine with no data folder it writes or
+    /// a numbers' file that cannot be read, with no adapter rating, no
+    /// system reserve, a total draw limit that leaves nothing beside the
+    /// reserve, no meter of the CPU package's draw, and the cap unavailable
+    /// ([`BudgetError::NotAvailable`]); while a calibration is under way
+    /// ([`BudgetError::Underway`]); and while a cap of this app's is applied
+    /// ([`BudgetError::CapApplied`]: clear it first). Once on, the clamp
+    /// starts with no cap.
+    ///
+    /// Switching off takes away the cap the budget holds, if any, which
+    /// **writes the power plan**. Asking for what is already so changes
+    /// nothing. Published as [`crate::EngineEvent::Budget`].
+    pub fn set_budget_enabled(&self, enabled: bool, who: &str) -> Result<BudgetChange, BudgetError> {
+        self.tuning.budget.set_enabled(&self.budget_ctx(), enabled, who)
+    }
+
+    /// Stores the user's own total draw limit in milliwatts, or goes back
+    /// to the adapter's rating with `None`, for the client `who`. Writes the
+    /// numbers' file and nothing else. A limit above the adapter's rating,
+    /// one that leaves nothing beside the system reserve, and any limit
+    /// while no rating is stored is [`BudgetError::LimitRefused`]; for an
+    /// engine with no data folder it writes, [`BudgetError::NotAvailable`].
+    /// Published as [`crate::EngineEvent::Budget`].
+    pub fn set_total_draw_limit(&self, mw: Option<u32>, who: &str) -> Result<BudgetChange, BudgetError> {
+        self.tuning.budget.set_limit(&self.budget_ctx(), mw, who)
+    }
+
+    /// What a start of the service says about the clamp, on every engine
+    /// taken into use, after [`Engine::cpu_cap_at_start`]: with the budget
+    /// on, that the clamp starts with no cap (or, on an engine that replaces
+    /// another, goes on as it was). Writes nothing. Returns the lines for
+    /// the log; with the budget off there are none.
+    pub fn budget_at_start(&self) -> Vec<String> {
+        self.tuning.budget.at_start(&self.budget_ctx())
     }
 
     /// Ends the calibration under way for a stop of the service or a

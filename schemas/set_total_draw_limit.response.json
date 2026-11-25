@@ -1,0 +1,43 @@
+{
+  "id": 75,
+  "ok": true,
+  "result": {
+    "state": {
+      "enabled": true,
+      "adapter_rating_mw": 330000,
+      "total_draw_limit_mw": 300000,
+      "floor_draw_seen_mw": 26400,
+      "clamp": {
+        "status": "holding",
+        "reason": null,
+        "allowance_mw": 269000,
+        "cpu_mw": 118000,
+        "gpus_mw": 172000,
+        "cap_mhz": 3300,
+        "over_by_mw": null,
+        "fitting_sustained_mw": 94000
+      },
+      "reserve": {
+        "mw": 31000,
+        "origin": "measured",
+        "at_unix_s": 1762790790,
+        "idle_mw": 24000,
+        "loaded_mw": 31000,
+        "gpu_uncounted": false
+      },
+      "cpu_minimum": {
+        "mw": 26000,
+        "at_unix_s": 1762790500,
+        "cap_mhz": 1000,
+        "uncapped_mw": 152000
+      },
+      "calibration": null,
+      "last_calibration": {
+        "step": "reserve",
+        "at_unix_s": 1762790790,
+        "stored": true,
+        "text": "the system reserve is 31.0 W: 24.0 W with the machine idle and 31.0 W with every core busy, and the higher of the two is stored"
+      }
+    }
+  }
+}

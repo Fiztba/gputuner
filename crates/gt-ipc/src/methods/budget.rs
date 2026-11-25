@@ -33,6 +33,49 @@ method_spec!(
     SetSystemReserveResult
 );
 
+method_spec!(
+    /** `set_budget_enabled`. */
+    SetBudgetEnabled,
+    "set_budget_enabled",
+    SetBudgetEnabledParams,
+    SetBudgetEnabledResult
+);
+method_spec!(
+    /** `set_total_draw_limit`. */
+    SetTotalDrawLimit,
+    "set_total_draw_limit",
+    SetTotalDrawLimitParams,
+    SetTotalDrawLimitResult
+);
+
+/// Parameters of `set_budget_enabled`. Needs the `configure` level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetBudgetEnabledParams {
+    /// Whether the budget is to be on.
+    pub enabled: bool,
+}
+
+/// Result of `set_budget_enabled`: the state afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetBudgetEnabledResult {
+    /// The state, as `get_budget` gives it.
+    pub state: BudgetState,
+}
+
+/// Parameters of `set_total_draw_limit`. Needs the `configure` level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTotalDrawLimitParams {
+    /// The limit in milliwatts, or `None` to go by the adapter's rating.
+    pub mw: Option<u32>,
+}
+
+/// Result of `set_total_draw_limit`: the state afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTotalDrawLimitResult {
+    /// The state, as `get_budget` gives it.
+    pub state: BudgetState,
+}
+
 /// Parameters of `get_budget` (none). Open to every client.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetBudgetParams {}

@@ -28,9 +28,15 @@ fn nothing_measured_names_every_missing_number_and_the_command_that_gives_it() {
     let expected = format!(
         "GPUTuner adapter power budget (source: service)\n\
          {WHAT_THEY_ARE_FOR}\n  \
+         budget: off (to switch it on: gputuner budget on; it needs the adapter rating, a system \
+         reserve and an energy meter)\n  \
          adapter rating: not stored (store it with: gputuner adapter set <watts>)\n  \
+         total draw limit: not known until the adapter rating is stored\n  \
          system reserve: not stored\n  \
          CPU minimum: not measured\n  \
+         allowance for the CPU and the GPUs: not known until the adapter rating and the system \
+         reserve are stored\n  \
+         clamp: off: the budget is switched off and holds nothing down\n  \
          still missing:\n    \
          the adapter rating: store the watts on the adapter's label with 'gputuner adapter set \
          <watts>'\n    \
@@ -116,13 +122,19 @@ fn both_numbers_measured_show_their_figures_and_nothing_is_missing() {
     let expected = format!(
         "GPUTuner adapter power budget (source: service)\n\
          {WHAT_THEY_ARE_FOR}\n  \
+         budget: off (to switch it on: gputuner budget on; it needs the adapter rating, a system \
+         reserve and an energy meter)\n  \
          adapter rating: 330.0 W\n  \
+         total draw limit: 330.0 W, the adapter's rating (a lower one: gputuner budget limit \
+         <watts>)\n  \
          system reserve: 31.0 W, measured 2025-11-10 16:06:30 UTC (1 min ago)\n    \
          24.0 W with the machine idle and 31.0 W with every core busy; the higher of the two is \
          used\n  \
          CPU minimum: 26.0 W with every core busy and the cap at 1000 MHz, measured 2025-11-10 \
          16:01:40 UTC (6 min ago)\n    \
          without the cap: 152.0 W\n  \
+         allowance for the CPU and the GPUs: 299.0 W (330.0 W less the reserve of 31.0 W)\n  \
+         clamp: off: the budget is switched off and holds nothing down\n  \
          still missing: nothing\n  \
          calibration under way: none\n  \
          newest calibration: the system reserve, ended 2025-11-10 16:06:30 UTC (1 min ago); a \

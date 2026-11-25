@@ -3,7 +3,20 @@
   "ok": true,
   "result": {
     "state": {
+      "enabled": false,
       "adapter_rating_mw": 330000,
+      "total_draw_limit_mw": null,
+      "floor_draw_seen_mw": null,
+      "clamp": {
+        "status": "off",
+        "reason": null,
+        "allowance_mw": null,
+        "cpu_mw": null,
+        "gpus_mw": null,
+        "cap_mhz": null,
+        "over_by_mw": null,
+        "fitting_sustained_mw": null
+      },
       "reserve": null,
       "cpu_minimum": null,
       "calibration": {

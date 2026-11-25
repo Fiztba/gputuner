@@ -289,6 +289,7 @@ impl Session {
                 Method::ClearCpuCap,
                 Method::StartCalibration,
                 Method::CancelCalibration,
+                Method::SetBudgetEnabled,
             ];
             if changes.contains(&method) {
                 tuning::note_refused(self.who(), method, &request.params, &refusal);

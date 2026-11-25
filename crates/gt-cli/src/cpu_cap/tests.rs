@@ -244,3 +244,22 @@ fn a_reply_without_a_state_is_unexpected_data() {
         assert!(matches!(refused, CliError::Data(_)), "{refused:?}");
     }
 }
+
+#[test]
+fn a_refusal_because_the_budget_owns_the_cap_is_printed_as_the_service_said_it() {
+    // While the adapter power budget is on it owns the cap, and the service
+    // refuses a cap set or cleared by hand in its own sentence.
+    let sentence = "the adapter power budget is on and owns the cap on the processor's frequency; \
+                    switch it off first (gputuner budget off)";
+    for (action, method) in [(Action::Set(3000), Method::SetCpuCap), (Action::Clear, Method::ClearCpuCap)]
+    {
+        for code in ["not_available", "out_of_range"] {
+            let mut fake = service();
+            fake.refuse(method, code, sentence);
+            let refused = error(&mut fake, action);
+            assert!(matches!(refused, CliError::Refused(_)), "{code}: {refused:?}");
+            assert_eq!(refused.to_string(), sentence, "{code}");
+            assert_eq!(crate::failure_code(&refused), 1);
+        }
+    }
+}

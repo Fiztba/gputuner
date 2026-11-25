@@ -932,6 +932,107 @@ set is put back at the next start, as for every cap); a change of the machine's 
 during a run shifts its seconds; the in-process engine shows "not stored" where the
 numbers' file is there and cannot be read.
 
+*The clamp* (slice 4; designed 2026-11-26; the owner agreed to the four choices marked
+below the same day). "Layer 1" above was written before the CPU's lever was
+known. With a cap on frequency steered by the measured draw, it becomes this.
+
+- *What it keeps:* while the machine runs on mains, the CPU package's draw plus the GPUs'
+  draw, both as measured, at or below the *allowance*: the total draw limit less the
+  system reserve. On the development laptop, with an adapter of 330 W for the sake of the
+  example: 330 less 27.8 is 302.2 W for the two together.
+- *Choice 1: it goes by what the GPU draws, not by what the GPU is allowed.* "Layer 1"
+  gave the CPU what the GPU's limit left over, whether or not the GPU was using it: with a
+  175 W limit, 127 W for the CPU even while the GPU idles at 40 W. Going by the measured
+  draw, the CPU has 262 W then, which is more than it can take, and is held down only
+  when the two together really reach the allowance. The cost: a GPU that jumps from idle
+  to full takes the pair over the allowance until the cap has followed, which the
+  experiment put at two to three seconds a step. The battery covers that, as "Bursts"
+  already accepts.
+- *Choice 2: the CPU gives way and the GPU is not touched* (`gpu_first`, the default
+  above). The clamp writes nothing but the cap on the processor's frequency, which only
+  ever lowers. `cpu_first` and a fixed split need the clamp to lower the GPU's limit too;
+  they are not in this slice.
+- *The governor,* at every sampling pass on mains, over an average of the last three
+  readings. Over the allowance for three seconds: the cap is lowered. The first move
+  comes down from no cap in large steps until the draw answers; each later move is sized
+  from how many watts the move before bought per megahertz, between one step and ten;
+  never below the floor. Under the allowance by more than a band for ten seconds: the cap
+  is raised by a smaller move, and when two raises in a row change nothing, the cap no
+  longer binds and is taken away. The times, the band and the step sizes are settings
+  with these starting values, to be chosen by testing on the laptop under a real load.
+- *At the floor and still over:* nothing more is lowered. The state says that the budget
+  cannot be met by the CPU alone and by how many watts; the drain guard, when it exists,
+  is what goes further.
+- *Choice 3: while the budget is on, it owns the cap.* A cap set by hand is refused then
+  (switch the budget off first), and the budget is not switched on over a cap set by
+  hand. Every move goes through the cap control, journal first, with the account "the
+  adapter budget"; a stop, a shutdown and the next start put it back as for any cap.
+- *Choice 4: it is off until the user switches it on,* and it needs the adapter's rating,
+  a reserve and an energy meter to be switched on. Once on, it stays on across restarts
+  and starts with the service, with no cap until the draw calls for one. Switching it on
+  or off, and the total draw limit, need `configure`.
+- *What it does not do on battery:* anything. The cap is a mains value.
+- *A reading that is missing.* No package draw for ten seconds: the clamp lets go (the
+  cap is taken away) and says why; it does not steer blind. A GPU whose draw cannot be
+  read counts at its limit in force.
+- *The CPU's floor draw,* wherever the budget says what fits: the higher of the measured
+  CPU minimum and the highest package draw seen while the cap sat at the floor, which the
+  governor keeps and stores. So a figure that calibration measured too low, as on the
+  development laptop, is corrected by the first real load that reaches the floor. The
+  override's adapter warning uses the same figure.
+- *What the clients are told:* whether the budget is on; the allowance; the measured
+  draws and their sum; the cap, and whether the budget is holding the CPU down, has let
+  go, or cannot meet the allowance and by how much; and the sustained limit that would
+  fit beside the GPU's limit in force (the allowance less that limit), for the user to
+  set in the manufacturer's program if they wish.
+- *On the wire:* the budget's state gains these; `set_budget_enabled` and
+  `set_total_draw_limit`. On the command line: `gputuner budget on`, `budget off`,
+  `budget limit <watts>`.
+
+*The fourth slice is built (2026-11-26): the clamp.* Tested against fakes and against
+models of a processor (2130 Rust tests, 609 C# tests). **The budget has not been switched
+on on a real machine yet,** and the governor's numbers have met no real load.
+
+- *The governor* is a state machine of its own, fed one reading a second, with the
+  starting values of "The clamp". After each move it lets the draw answer for three
+  seconds before it judges again.
+- *The first moves, from no cap:* to twice the nominal frequency Windows reports, rounded
+  down to a step (and never above a cap the plan already holds), then down by ten steps
+  at a time until a move lowers the package's draw by at least the band. Nothing of the
+  development laptop is a constant; there this gives 4400 MHz, which does nothing, and
+  then 3400 MHz, which answers.
+- *Sized moves aim at the middle of the band,* the allowance less half the band, and round
+  to the nearest step: aiming at the allowance itself overshot by a step on a model
+  shaped like the laptop.
+- *A raise that "changed nothing"* is one that bought less than half of what it was
+  expected to buy, from what the move before showed a megahertz to be worth, between 2 W
+  and the band. Counting every raise under the band as nothing, as first written, would
+  take away a cap that still binds on the laptop, where one step is about 6.5 W.
+- *Not fighting:* when somebody else replaces the value, the cap control drops it as
+  built and the governor starts again from no cap. A second loss within ten minutes, or a
+  move that fails, stops the clamp (`let_go`, with the reason) until the budget is
+  switched off and on.
+- *Switching on* is refused without a rating, a reserve or a meter, while the cap cannot
+  be set, over a cap set by hand, while a calibration runs, and when the limit leaves
+  nothing beside the reserve. While it is on, a cap set by hand and a calibration of the
+  CPU minimum are refused; the reserve's runs on battery and is allowed.
+- *The floor's draw seen* is the highest three-reading average with the cap at the floor,
+  stored when it rises by a watt or more.
+- *The `budget` event* goes out when the status, its reason, the cap, the allowance or
+  what fits changes, not for each second's draws; `get_budget` gives those.
+- *The settings* (on or off, the user's own limit, the floor's draw seen) are in
+  `budget.json` with the numbers; a file from before reads as off. A limit above a rating
+  that was lowered later counts as the rating.
+- *Command line:* `gputuner budget` says whether the budget is on, the limit in use, the
+  allowance with its arithmetic, what the clamp is doing in one sentence per status, the
+  draws and their sum, the cap, and the sustained limit that would fit, with the sentence
+  that this app does not set it; `budget on`, `budget off`, `budget limit <watts>` and
+  `budget limit clear`. A service older than the program is said to be that.
+
+Left open: the wire cannot say whether no sustained limit fits or a GPU's limit is simply
+not known; when discovery builds two engines in one start the second one's log line says
+the clamp "goes on as it was"; `cpu_first` and a fixed split are not built.
+
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
 that is set by hand (journal, read-back, put-back, recovery at start, the plan's change),

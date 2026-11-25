@@ -1,8 +1,8 @@
-//! The adapter power budget's numbers and their calibration ("The
-//! calibration" in `docs/ARCHITECTURE.md`): `get_budget`, which only reads
-//! and is open to every client, and `start_calibration`,
-//! `cancel_calibration` and `set_system_reserve`, for a client that holds
-//! `configure`.
+//! The adapter power budget's numbers, their calibration and the clamp ("The
+//! calibration" and "The clamp" in `docs/ARCHITECTURE.md`): `get_budget`,
+//! which only reads and is open to every client, and `start_calibration`,
+//! `cancel_calibration`, `set_system_reserve`, `set_budget_enabled` and
+//! `set_total_draw_limit`, for a client that holds `configure`.
 //!
 //! - `start_calibration` and `cancel_calibration` pass through the gate for
 //!   changes to hardware ([`crate::slot::EngineSlot::change_hardware`]): a
@@ -12,12 +12,16 @@
 //!   throughout a run in Safe Mode, neither is done.
 //! - `set_system_reserve` writes the service's own numbers' file and
 //!   nothing else, on the engine in use while that engine cannot be
-//!   replaced, like `set_adapter_rating`.
+//!   replaced, like `set_adapter_rating`; so does `set_total_draw_limit`.
+//! - `set_budget_enabled` passes through the gate for changes to hardware:
+//!   switching the budget off takes away the cap it holds, which **writes
+//!   the power plan**, and once on, the clamp's moves (made by the watch's
+//!   passes) write it too.
 //!
 //! The answers are as the wire examples in `schemas/` have them; the errors
 //! are [`failure_for`]'s. Every request leaves a line in the log, followed
 //! by the engine's own lines: every start, every phase, every end with its
-//! sentence and the client's account.
+//! sentence and the client's account; switching on and off, and the limit.
 
 use gt_engine::{BudgetError, Engine};
 use gt_ipc::methods as m;
@@ -58,7 +62,9 @@ pub(super) fn get_budget(engine: &Engine, params: Value) -> Result<Value, Failur
 /// - What cannot be done here at all (no energy meter, the cap unavailable,
 ///   Safe Mode, no data folder, a numbers' file that cannot be read) is
 ///   `not_available` too, as for a control that cannot be written.
-/// - A reserve outside the bounds is `out_of_range`, with its sentence.
+/// - A reserve outside the bounds is `out_of_range`, with its sentence; so
+///   is a total draw limit above the adapter's rating, one that leaves
+///   nothing beside the reserve, or one with no rating to stay within.
 /// - A numbers' file that cannot be written is `service_not_elevated` when
 ///   the cause is one that administrator rights cure and the service has
 ///   none, and `internal` otherwise, as for the cap's journal.
@@ -68,7 +74,7 @@ pub fn failure_for(error: &BudgetError, service: Option<&TokenFacts>) -> Failure
         | BudgetError::WrongState(_)
         | BudgetError::NotAvailable(_)
         | BudgetError::CapApplied(_) => ErrorCode::NotAvailable,
-        BudgetError::OutOfRange(_) => ErrorCode::OutOfRange,
+        BudgetError::OutOfRange(_) | BudgetError::LimitRefused(_) => ErrorCode::OutOfRange,
         BudgetError::Store(cause) => {
             if access::lacks_rights_for(cause.needs_administrator_rights(), service) {
                 return (ErrorCode::ServiceNotElevated, BUDGET_FILE_NEEDS_RIGHTS.to_owned());
@@ -103,20 +109,27 @@ fn log_engine_lines(lines: &[String]) {
 }
 
 impl Session {
-    /// Answers `start_calibration`, `cancel_calibration` or
-    /// `set_system_reserve`. Reached only by a client found to hold
-    /// `configure`. Every request leaves one line in the log, whatever
-    /// comes of it, and then the engine's.
+    /// Answers `start_calibration`, `cancel_calibration`,
+    /// `set_system_reserve`, `set_budget_enabled` or `set_total_draw_limit`.
+    /// Reached only by a client found to hold `configure`. Every request
+    /// leaves one line in the log, whatever comes of it, and then the
+    /// engine's.
     pub(super) fn budget_write(&self, method: Method, params: Value) -> Result<Value, Failure> {
         let call = format!("{} by {}", method.name(), self.who());
+        let topic = match method {
+            Method::SetBudgetEnabled | Method::SetTotalDrawLimit => "budget",
+            _ => "calibration",
+        };
         let Some(engine) = self.engine() else {
-            log::line(&format!("calibration: {call}: not attempted: {STARTING_MESSAGE}"));
+            log::line(&format!("{topic}: {call}: not attempted: {STARTING_MESSAGE}"));
             return Err(starting());
         };
         let outcome = logged_on_panic(&call, || match method {
             Method::StartCalibration => self.start_calibration(&engine, &call, params),
             Method::CancelCalibration => self.cancel_calibration(&engine, &call, params),
             Method::SetSystemReserve => self.set_system_reserve(&call, params),
+            Method::SetBudgetEnabled => self.set_budget_enabled(&engine, &call, params),
+            Method::SetTotalDrawLimit => self.set_total_draw_limit(&call, params),
             // `dispatch` sends no other method here.
             _ => Err((
                 format!("{call}: not attempted: this method does not change the budget"),
@@ -125,11 +138,11 @@ impl Session {
         });
         match outcome {
             Ok((line, result)) => {
-                log::line(&format!("calibration: {line}"));
+                log::line(&format!("{topic}: {line}"));
                 Ok(result)
             }
             Err((line, failure)) => {
-                log::line(&format!("calibration: {line} ({})", code_name(failure.0)));
+                log::line(&format!("{topic}: {line} ({})", code_name(failure.0)));
                 Err(failure)
             }
         }
@@ -192,5 +205,42 @@ impl Session {
         let line = format!("{asked}: stored");
         let result = m::SetSystemReserveResult { state: change.state };
         Ok((line, reply::<m::SetSystemReserve>(result).map_err(|failure| unsent(&asked, failure))?))
+    }
+
+    /// Switches the budget on or off, through [`Engine::set_budget_enabled`]
+    /// and the gate for changes: switching off **writes the power plan**
+    /// where the budget holds a cap.
+    fn set_budget_enabled(&self, engine: &Engine, call: &str, params: Value) -> Written {
+        let p = parse::<m::SetBudgetEnabled>(params).map_err(|failure| unread(call, failure))?;
+        let asked = format!("{call} to {}", if p.enabled { "on" } else { "off" });
+        let change = self
+            .ctx
+            .slot
+            .change_hardware(|| engine.set_budget_enabled(p.enabled, self.who()))
+            .map_err(|why| not_made(&asked, why))?
+            .map_err(|error| failed(&asked, &error))?;
+        log_engine_lines(&change.lines);
+        let line = format!("{asked}: done");
+        let result = m::SetBudgetEnabledResult { state: change.state };
+        Ok((line, reply::<m::SetBudgetEnabled>(result).map_err(|failure| unsent(&asked, failure))?))
+    }
+
+    /// Stores or forgets the client's total draw limit, in the numbers'
+    /// file and nothing else, on the engine in use while it cannot be
+    /// replaced.
+    fn set_total_draw_limit(&self, call: &str, params: Value) -> Written {
+        let p = parse::<m::SetTotalDrawLimit>(params).map_err(|failure| unread(call, failure))?;
+        let asked = match p.mw {
+            Some(mw) => format!("{call} to {mw} mW"),
+            None => format!("{call} to the adapter's rating"),
+        };
+        let change = self
+            .change_settings(|engine| engine.set_total_draw_limit(p.mw, self.who()))
+            .ok_or_else(|| (format!("{asked}: not attempted: {STARTING_MESSAGE}"), starting()))?
+            .map_err(|error| failed(&asked, &error))?;
+        log_engine_lines(&change.lines);
+        let line = format!("{asked}: stored");
+        let result = m::SetTotalDrawLimitResult { state: change.state };
+        Ok((line, reply::<m::SetTotalDrawLimit>(result).map_err(|failure| unsent(&asked, failure))?))
     }
 }

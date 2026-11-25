@@ -320,3 +320,19 @@ fn a_reply_without_a_state_is_unexpected_data() {
         }
     }
 }
+
+#[test]
+fn a_state_from_an_older_service_is_said_as_that_and_not_as_a_missing_field() {
+    // The state as the service before the clamp gave it: no `enabled`, no `clamp`.
+    let older = serde_json::json!({ "state": {
+        "adapter_rating_mw": null, "reserve": null, "cpu_minimum": null,
+        "calibration": null, "last_calibration": null
+    }});
+    let text = super::state_of(&older).unwrap_err().to_string();
+    for part in ["older version than this program", "gputuner service install", "Nothing was changed"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // Anything else that cannot be read keeps its own words.
+    let other = super::unreadable_state("invalid type: string, expected u32").to_string();
+    assert!(other.contains("could not be read") && !other.contains("older version"), "{other}");
+}

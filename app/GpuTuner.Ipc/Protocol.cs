@@ -125,6 +125,12 @@ public static class Methods
     /// <summary>Store or forget a system reserve the user enters. Needs <c>configure</c>.</summary>
     public const string SetSystemReserve = "set_system_reserve";
 
+    /// <summary>Switch the adapter power budget on or off. Needs <c>configure</c>.</summary>
+    public const string SetBudgetEnabled = "set_budget_enabled";
+
+    /// <summary>Store or forget the user's own total draw limit. Needs <c>configure</c>.</summary>
+    public const string SetTotalDrawLimit = "set_total_draw_limit";
+
     /// <summary>The machine switch "allow unvalidated overrides" (<c>override</c> level).</summary>
     public const string SetAllowUnvalidatedOverrides = "set_allow_unvalidated_overrides";
 }

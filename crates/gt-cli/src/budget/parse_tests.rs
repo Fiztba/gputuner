@@ -306,9 +306,8 @@ fn a_calibration_without_yes_opens_nothing_and_sends_nothing() {
 #[test]
 fn the_usage_text_lists_the_forms_within_100_columns() {
     for part in [
-        "\n  budget             the adapter power budget's numbers: the adapter rating, the system reserve,\n",
-        "keeping the whole machine within what the",
-        "nothing is limited by them yet\n",
+        "\n  budget             the adapter power budget: whether it is on, the adapter rating, the total\n",
+        "the service keeps the CPU's\n                     and the GPUs' draw within the allowance",
         "\n  budget calibrate cpu-minimum [--yes]\n",
         "on mains, about 20 s",
         "\n  budget calibrate reserve [--yes]\n",
@@ -322,6 +321,126 @@ fn the_usage_text_lists_the_forms_within_100_columns() {
     ] {
         assert!(USAGE.contains(part), "{part:?} missing from the usage text:\n{USAGE}");
     }
+    let widest = USAGE.lines().map(str::len).max().unwrap();
+    assert!(widest <= 100, "a line of the usage text is {widest} columns wide");
+}
+
+const ON_WORDS: &[&str] = &["budget", "on"];
+const OFF_WORDS: &[&str] = &["budget", "off"];
+const LIMIT_WORDS: &[&str] = &["budget", "limit", "299.5"];
+const LIMIT_CLEAR_WORDS: &[&str] = &["budget", "limit", "clear"];
+
+/// The forms of the clamp, which all change something.
+const CLAMP_CHANGES: [&[&str]; 4] = [ON_WORDS, OFF_WORDS, LIMIT_WORDS, LIMIT_CLEAR_WORDS];
+
+#[test]
+fn the_clamps_commands_parse() {
+    assert_eq!(command(ON_WORDS), Command::Budget(Action::Enable(true)));
+    assert_eq!(command(OFF_WORDS), Command::Budget(Action::Enable(false)));
+    assert_eq!(command(LIMIT_WORDS), Command::Budget(Action::Limit(Some(299_500))));
+    assert_eq!(command(&["budget", "limit", "300"]), Command::Budget(Action::Limit(Some(300_000))));
+    assert_eq!(command(LIMIT_CLEAR_WORDS), Command::Budget(Action::Limit(None)));
+    let args = client(&["--json", "budget", "on"]);
+    assert!(args.json && !args.direct);
+    assert_eq!(args.command, Command::Budget(Action::Enable(true)));
+    for (action, typed) in [
+        (Action::Enable(true), ON),
+        (Action::Enable(false), OFF),
+        (Action::Limit(Some(1)), LIMIT),
+        (Action::Limit(None), LIMIT),
+    ] {
+        assert_eq!(action.command(), typed);
+        assert!(action.changes_something());
+    }
+}
+
+#[test]
+fn bad_arguments_of_the_clamps_commands_are_usage_errors() {
+    let said = |words: &[&str], part: &str| {
+        let message = usage_error(words);
+        assert!(message.contains(part), "{words:?}: {message}");
+        assert_eq!(crate::failure_code(&CliError::Usage(message)), 2);
+    };
+    said(&["budget", "on", "now"], "too many arguments for 'budget on'");
+    said(&["budget", "off", "now"], "too many arguments for 'budget off'");
+    said(&["budget", "limit"], "budget limit needs the total draw limit in watts, or 'clear'");
+    for typed in ["299.55", "300W", "three hundred", "299,5", "4294968", "."] {
+        let part = format!("'{typed}' is not a number of watts with at most one decimal");
+        said(&["budget", "limit", typed], &part);
+        said(&["budget", "limit", typed], "gputuner budget limit 300");
+    }
+    said(&["budget", "limit", "-300"], "unknown option '-300'");
+    said(&["budget", "limit", "300", "310"], "too many arguments for 'budget limit'");
+    said(&["budget", "limit", "clear", "now"], "too many arguments for 'budget limit'");
+    said(&["budget", "enable"], "on, off, limit <watts>, limit clear)");
+    for words in [
+        &["budget", "on", "--yes"][..],
+        &["budget", "off", "--yes"],
+        &["budget", "limit", "300", "--yes"],
+        &["budget", "limit", "clear", "--yes"],
+    ] {
+        assert_eq!(usage_error(words), YES_ONLY, "{words:?}");
+    }
+    said(&["budget", "on", "--gpu", "g1"], "--gpu applies only to");
+}
+
+#[test]
+fn the_clamps_commands_need_the_service_at_the_configure_level_and_direct_refuses_them() {
+    for (words, typed) in
+        [(ON_WORDS, ON), (OFF_WORDS, OFF), (LIMIT_WORDS, LIMIT), (LIMIT_CLEAR_WORDS, LIMIT)]
+    {
+        let chosen = command(words);
+        assert!(chosen.needs_configure(), "{words:?}");
+        assert!(!chosen.needs_override() && !chosen.direct_answers(), "{words:?}");
+        assert!(check_rights(false, &chosen, || panic!("elevation is not asked")).is_ok());
+        let refused = chosen.without_service().unwrap();
+        assert!(matches!(refused, CliError::BudgetNeedsService(name) if name == typed), "{refused:?}");
+        let text = refused.to_string();
+        assert!(text.starts_with(&format!("'gputuner {typed}' needs the installed GPUTuner service")));
+        assert!(text.contains("switches nothing, stores nothing and runs no calibration"), "{text}");
+        assert!(!text.contains("  ") && text.lines().count() == 1, "{text}");
+    }
+    for method in [Method::SetBudgetEnabled, Method::SetTotalDrawLimit] {
+        assert_eq!(method.access(), gt_ipc::Access::Configure, "{}", method.name());
+    }
+    let impersonation = Some(pipe::Level::Impersonation);
+    for words in CLAMP_CHANGES {
+        // `--direct` refuses before anything is connected or started.
+        for service_runs in [true, false] {
+            let routed = route(true, &command(words), service_runs);
+            let refused = routed.source.unwrap_err();
+            assert!(matches!(refused, CliError::BudgetNeedsService(_)), "{refused:?}");
+            assert_eq!((routed.level, routed.engine_started), (None, false), "{words:?}");
+        }
+        // Without it, the service at the impersonation level, and never the
+        // in-process engine.
+        let routed = route(false, &command(words), false);
+        assert!(matches!(routed.source, Err(CliError::BudgetNeedsService(_))));
+        assert_eq!((routed.level, routed.engine_started), (impersonation, false), "{words:?}");
+        let routed = route(false, &command(words), true);
+        assert_eq!(routed.source.unwrap(), "service");
+        assert_eq!((routed.level, routed.engine_started), (impersonation, false), "{words:?}");
+    }
+}
+
+#[test]
+fn the_usage_text_lists_the_clamps_forms_within_100_columns() {
+    for part in [
+        "\n  budget             the adapter power budget: whether it is on, the adapter rating, the \
+         total\n",
+        "the sustained limit that would\n                     fit beside the GPUs' limits",
+        "\n  budget on          switch the budget on; it needs the adapter rating, a system reserve \
+         and an\n",
+        "\n  budget off         switch the budget off",
+        "\n  budget limit <watts>\n                     a total draw limit below the adapter's \
+         rating, in watts with at most one\n",
+        "\n  budget limit clear go by the adapter's rating again (needs the service)\n",
+        "While the adapter power budget is on, it owns the cap, and the service\n",
+    ] {
+        assert!(USAGE.contains(part), "{part:?} missing from the usage text:\n{USAGE}");
+    }
+    // Nothing in it says any more that nothing is limited.
+    assert!(!USAGE.contains("nothing is limited"), "{USAGE}");
     let widest = USAGE.lines().map(str::len).max().unwrap();
     assert!(widest <= 100, "a line of the usage text is {widest} columns wide");
 }

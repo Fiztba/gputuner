@@ -108,6 +108,10 @@ pub enum Method {
     CancelCalibration,
     /// Store, or forget, a system reserve the user enters.
     SetSystemReserve,
+    /// Switch the adapter power budget on or off.
+    SetBudgetEnabled,
+    /// Store, or forget, the user's own total draw limit.
+    SetTotalDrawLimit,
     /// Every stored profile.
     ListProfiles,
     /// Create a profile, or change one.
@@ -146,7 +150,7 @@ pub enum Method {
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 36] = [
+    pub const ALL: [Method; 38] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -169,6 +173,8 @@ impl Method {
         Method::StartCalibration,
         Method::CancelCalibration,
         Method::SetSystemReserve,
+        Method::SetBudgetEnabled,
+        Method::SetTotalDrawLimit,
         Method::ListProfiles,
         Method::PutProfile,
         Method::DeleteProfile,
@@ -210,6 +216,8 @@ impl Method {
             Method::StartCalibration => StartCalibration::NAME,
             Method::CancelCalibration => CancelCalibration::NAME,
             Method::SetSystemReserve => SetSystemReserve::NAME,
+            Method::SetBudgetEnabled => SetBudgetEnabled::NAME,
+            Method::SetTotalDrawLimit => SetTotalDrawLimit::NAME,
             Method::ListProfiles => ListProfiles::NAME,
             Method::PutProfile => PutProfile::NAME,
             Method::DeleteProfile => DeleteProfile::NAME,
@@ -252,7 +260,9 @@ impl Method {
             Method::SetAdapterRating
             | Method::StartCalibration
             | Method::CancelCalibration
-            | Method::SetSystemReserve => Access::Configure,
+            | Method::SetSystemReserve
+            | Method::SetBudgetEnabled
+            | Method::SetTotalDrawLimit => Access::Configure,
             Method::Apply
             | Method::Revert
             | Method::PutProfile
@@ -338,8 +348,9 @@ pub use power::{GetPowerPolicies, GetPowerPoliciesParams, GetPowerPoliciesResult
 
 pub use budget::{
     BudgetEvent, CancelCalibration, CancelCalibrationParams, CancelCalibrationResult, GetBudget,
-    GetBudgetParams, GetBudgetResult, SetSystemReserve, SetSystemReserveParams,
-    SetSystemReserveResult, StartCalibration, StartCalibrationParams, StartCalibrationResult,
+    GetBudgetParams, GetBudgetResult, SetBudgetEnabled, SetBudgetEnabledParams,
+    SetBudgetEnabledResult, SetSystemReserve, SetSystemReserveParams, SetSystemReserveResult,
+    SetTotalDrawLimit, SetTotalDrawLimitParams, SetTotalDrawLimitResult, StartCalibration, StartCalibrationParams, StartCalibrationResult,
     BUDGET_EVENT,
 };
 pub use cpu_cap::{

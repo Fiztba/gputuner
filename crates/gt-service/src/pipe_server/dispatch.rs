@@ -11,8 +11,8 @@
 //! `remove_override`, `keep_override`, `remove_foreign_override` and
 //! `set_allow_unvalidated_overrides` in `ceiling`, and `get_cpu_cap`,
 //! `set_cpu_cap` and `clear_cpu_cap` in `cpu_cap`, and `get_budget`,
-//! `start_calibration`, `cancel_calibration` and `set_system_reserve` in
-//! `budget`.
+//! `start_calibration`, `cancel_calibration`, `set_system_reserve`,
+//! `set_budget_enabled` and `set_total_draw_limit` in `budget`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -167,11 +167,14 @@ impl Session {
             // Reached only by a client found to hold `configure`. The first
             // two **keep every core busy** and **write the power plan** (the
             // cap a calibration sets), through the engine in use and the
-            // gate for changes; the third writes the service's own numbers'
-            // file and nothing else.
-            Method::StartCalibration | Method::CancelCalibration | Method::SetSystemReserve => {
-                self.budget_write(method, params)
-            }
+            // gate for changes; `set_budget_enabled` passes the same gate
+            // (switching off **writes the power plan**); the others write
+            // the service's own numbers' file and nothing else.
+            Method::StartCalibration
+            | Method::CancelCalibration
+            | Method::SetSystemReserve
+            | Method::SetBudgetEnabled
+            | Method::SetTotalDrawLimit => self.budget_write(method, params),
             _ => {
                 let engine = self.engine().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -326,7 +329,9 @@ impl Session {
             | Method::ClearCpuCap
             | Method::StartCalibration
             | Method::CancelCalibration
-            | Method::SetSystemReserve => {
+            | Method::SetSystemReserve
+            | Method::SetBudgetEnabled
+            | Method::SetTotalDrawLimit => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

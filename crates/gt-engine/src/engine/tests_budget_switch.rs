@@ -1,0 +1,233 @@
+//! Switching the budget on and off, the total draw limit, and what the
+//! budget being on refuses elsewhere, through the engine, with fakes
+//! throughout: a power plan in memory, a meter and samples the test
+//! chooses, a clock the test moves. No real power plan is read or written.
+
+use std::fs;
+use std::sync::atomic::AtomicU64;
+
+use gt_core::budget::{CalibrationStep, ClampStatus};
+
+use super::tests::{discovery_of, temp_dir, test_trust};
+use super::tests_budget::{budget_engine, on_battery, on_mains, BudgetRig, START_MS, WHO};
+use super::*;
+use crate::baseline_store::BaselineStore;
+use crate::budget::BudgetError;
+use crate::cpu_cap::CpuCapError;
+use crate::testing::{FakeCpuMeter, FakeLoad, FakePowerPlan, FakeSystem, BALANCED};
+
+/// A rig with an adapter rating of 330 W and a reserve of 31 W entered:
+/// an allowance of 299 W.
+pub(super) fn ready(name: &str) -> BudgetRig {
+    let rig = BudgetRig::new(name);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    rig
+}
+
+/// The text of a refusal, checked to be of the kind `kind` names.
+pub(super) fn refused(outcome: Result<crate::BudgetChange, BudgetError>, kind: &str) -> String {
+    let error = outcome.err().expect("a refusal");
+    let named = match &error {
+        BudgetError::Underway(_) => "underway",
+        BudgetError::WrongState(_) => "wrong_state",
+        BudgetError::NotAvailable(_) => "not_available",
+        BudgetError::CapApplied(_) => "cap_applied",
+        BudgetError::OutOfRange(_) => "out_of_range",
+        BudgetError::LimitRefused(_) => "limit_refused",
+        BudgetError::Store(_) => "store",
+    };
+    assert_eq!(named, kind, "{error}");
+    error.to_string()
+}
+
+#[test]
+fn switching_on_is_refused_for_each_thing_missing_and_changes_nothing() {
+    let rig = BudgetRig::new("budget-on-refusals");
+    let on = || rig.engine.set_budget_enabled(true, WHO);
+    let text = refused(on(), "not_available");
+    assert!(text.contains("no adapter rating") && text.contains("power adapter"), "{text}");
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    let text = refused(on(), "not_available");
+    assert!(text.contains("no system reserve") && text.contains("enter it"), "{text}");
+    // A limit that leaves nothing once the reserve has grown past it.
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    rig.engine.set_total_draw_limit(Some(40_000), WHO).unwrap();
+    rig.engine.set_system_reserve(Some(45_000), WHO).unwrap();
+    let text = refused(on(), "not_available");
+    assert!(text.contains("leaves nothing beside the system reserve of 45.0 W"), "{text}");
+    rig.engine.set_total_draw_limit(None, WHO).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    // The cap cannot be set: no nominal frequency above the floor.
+    rig.plan.set_nominal(Some(1_000));
+    let text = refused(on(), "not_available");
+    assert!(text.contains("no lever") && text.contains("nominal frequency"), "{text}");
+    rig.plan.set_nominal(Some(2_200));
+    // A cap set by hand.
+    rig.engine.set_cpu_cap(3_000, WHO).unwrap();
+    let text = refused(on(), "cap_applied");
+    assert!(text.contains("3000 MHz") && text.contains("clear it first"), "{text}");
+    rig.engine.clear_cpu_cap(WHO).unwrap();
+    // A calibration under way.
+    rig.pass(0, on_mains(Some(150_000)));
+    rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap();
+    let text = refused(on(), "underway");
+    assert!(text.contains("calibration is under way"), "{text}");
+    rig.engine.cancel_calibration(WHO);
+    // Nothing of it was stored, and the budget is still off.
+    assert!(!rig.file().enabled);
+    assert!(!rig.engine.budget_enabled());
+    let state = rig.engine.budget_state();
+    assert!(!state.enabled);
+    assert_eq!(state.clamp.status, ClampStatus::Off);
+    // With everything there it goes on.
+    let change = on().unwrap();
+    assert!(change.state.enabled && rig.file().enabled);
+    assert_eq!(change.state.clamp.status, ClampStatus::Idle);
+    assert_eq!(change.state.clamp.allowance_mw, Some(299_000));
+    assert!(change.lines[0].contains("switched on by") && change.lines[0].contains("299.0 W"));
+    assert!(change.lines[0].contains("starts with no cap"), "{:?}", change.lines);
+    // Asked again: nothing changes, and the line says so.
+    let again = on().unwrap();
+    assert!(again.lines[0].contains("on already"), "{:?}", again.lines);
+    rig.finish();
+}
+
+#[test]
+fn no_energy_meter_no_data_folder_and_safe_mode_keep_the_budget_off() {
+    // No meter of the CPU package's draw.
+    let dir = temp_dir("budget-on-no-meter");
+    let store = BaselineStore::Dir { dir: dir.clone(), trust: test_trust() };
+    let meter = FakeCpuMeter::unopenable("this machine has no \"Energy Meter\" counters");
+    let system = Arc::new(FakeSystem::default().with_cpu_meter(&meter));
+    let (journal, config) = (JournalFinding::default(), SamplerConfig::new(5_000));
+    let mut engine = Engine::start_with(discovery_of(Vec::new()), store, journal, config, system).unwrap();
+    engine.use_power_plan(Arc::new(FakePowerPlan::laptop()));
+    engine.set_adapter_rating(Some(330_000)).unwrap();
+    engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    let text = refused(engine.set_budget_enabled(true, WHO), "not_available");
+    assert!(text.contains("nothing to steer by") && text.contains("Energy Meter"), "{text}");
+    engine.shutdown();
+    drop(engine);
+    let _ = fs::remove_dir_all(&dir);
+
+    // An engine with no data folder it writes (the command line's direct
+    // mode) switches nothing and stores no limit.
+    let dir = temp_dir("budget-on-direct");
+    let store = BaselineStore::Dir { dir: dir.clone(), trust: test_trust() };
+    let meter = FakeCpuMeter::reading(Some(20_000));
+    let system = Arc::new(FakeSystem::default().with_cpu_meter(&meter));
+    let (journal, config) = (JournalFinding::default(), SamplerConfig::new(5_000));
+    let mut direct =
+        Engine::read_only_with(discovery_of(Vec::new()), store, journal, config, system).unwrap();
+    direct.use_power_plan(Arc::new(FakePowerPlan::laptop()));
+    let text = refused(direct.set_budget_enabled(true, WHO), "not_available");
+    assert!(text.contains("only by the installed service"), "{text}");
+    let text = refused(direct.set_total_draw_limit(Some(300_000), WHO), "not_available");
+    assert!(text.contains("only by the installed service"), "{text}");
+    assert!(!dir.join(crate::BUDGET_FILE).exists());
+    direct.shutdown();
+    drop(direct);
+    let _ = fs::remove_dir_all(&dir);
+
+    // In Safe Mode on an engine that has all it needs otherwise.
+    let mut rig = ready("budget-on-safe-mode");
+    rig.engine.set_safe_mode(true);
+    let text = refused(rig.engine.set_budget_enabled(true, WHO), "not_available");
+    assert!(text.contains("Safe Mode"), "{text}");
+    rig.finish();
+}
+
+#[test]
+fn the_total_draw_limit_is_judged_and_null_goes_back_to_the_rating() {
+    let rig = BudgetRig::new("budget-limit");
+    // No rating to stay within.
+    let text = refused(rig.engine.set_total_draw_limit(Some(300_000), WHO), "limit_refused");
+    assert!(text.contains("no adapter rating"), "{text}");
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    // Above the rating.
+    let text = refused(rig.engine.set_total_draw_limit(Some(331_000), WHO), "limit_refused");
+    assert!(text.contains("331.0 W") && text.contains("330.0 W"), "{text}");
+    // Nothing beside the reserve.
+    let text = refused(rig.engine.set_total_draw_limit(Some(31_000), WHO), "limit_refused");
+    assert!(text.contains("leaves nothing") && text.contains("31.0 W"), "{text}");
+    assert_eq!(rig.file().total_draw_limit_mw, None);
+    // Stored: the allowance follows, on and off alike.
+    let change = rig.engine.set_total_draw_limit(Some(300_000), WHO).unwrap();
+    assert_eq!(change.state.total_draw_limit_mw, Some(300_000));
+    assert!(change.lines[0].contains("300.0 W") && change.lines[0].contains(WHO), "{:?}", change.lines);
+    assert!(change.lines[0].contains("269.0 W"), "{:?}", change.lines);
+    assert_eq!(rig.file().total_draw_limit_mw, Some(300_000));
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    assert_eq!(rig.engine.budget_state().clamp.allowance_mw, Some(269_000));
+    // `None`: the adapter's rating again.
+    let change = rig.engine.set_total_draw_limit(None, WHO).unwrap();
+    assert_eq!(change.state.total_draw_limit_mw, None);
+    assert_eq!(change.state.clamp.allowance_mw, Some(299_000));
+    assert!(change.lines[0].contains("rating again"), "{:?}", change.lines);
+    assert_eq!(rig.file().total_draw_limit_mw, None);
+    // Every change was published.
+    let told = rig.told();
+    assert!(told.iter().any(|state| state.total_draw_limit_mw == Some(300_000)));
+    assert_eq!(told.last(), Some(&rig.engine.budget_state()));
+    rig.finish();
+}
+
+#[test]
+fn while_the_budget_is_on_a_cap_by_hand_and_the_cpu_minimum_are_refused() {
+    let rig = ready("budget-on-owns-cap");
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    let error = rig.engine.set_cpu_cap(3_000, WHO).unwrap_err();
+    assert!(matches!(error, CpuCapError::NotAvailable(_)), "{error:?}");
+    assert!(error.to_string().contains("switch the budget off first"), "{error}");
+    let error = rig.engine.clear_cpu_cap(WHO).unwrap_err();
+    assert!(error.to_string().contains("switch the budget off first"), "{error}");
+    assert!(rig.plan.writes().is_empty());
+    // The CPU minimum is measured with the cap, which the budget owns.
+    rig.pass(0, on_mains(Some(150_000)));
+    let text = refused(rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO), "not_available");
+    assert!(text.contains("budget is on") && text.contains("switch the budget off first"), "{text}");
+    // The reserve runs on battery, where the clamp does nothing: allowed.
+    rig.pass(1, on_battery(Some(-40_000), Some(16_000), 80));
+    rig.engine.start_calibration(CalibrationStep::Reserve, WHO).unwrap();
+    assert_eq!(rig.engine.budget_state().clamp.status, ClampStatus::OnBattery);
+    rig.engine.cancel_calibration(WHO);
+    // Off again: a cap by hand is allowed again.
+    rig.engine.set_budget_enabled(false, WHO).unwrap();
+    rig.engine.set_cpu_cap(3_000, WHO).unwrap();
+    rig.engine.clear_cpu_cap(WHO).unwrap();
+    rig.finish();
+}
+
+#[test]
+fn a_new_engine_reads_the_budget_back_on_and_its_clamp_starts_with_no_cap() {
+    let rig = ready("budget-on-again");
+    rig.engine.set_total_draw_limit(Some(300_000), WHO).unwrap();
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    let dir = rig.dir.clone();
+    // The rig's engine is gone first: a new process would not share it.
+    let mut old = rig;
+    old.engine.shutdown();
+    let BudgetRig { engine, .. } = old;
+    drop(engine);
+    let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
+    let clock = Arc::new(AtomicU64::new(START_MS));
+    let again = budget_engine(&dir, &plan, &load, &clock);
+    assert!(again.budget_enabled());
+    let state = again.budget_state();
+    assert!(state.enabled);
+    assert_eq!(state.total_draw_limit_mw, Some(300_000));
+    assert_eq!((state.clamp.status, state.clamp.cap_mhz), (ClampStatus::Idle, None));
+    assert!(again.cpu_cap_at_start().is_empty());
+    let lines = again.budget_at_start();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("starts with no cap") && lines[0].contains("269.0 W"), "{lines:?}");
+    // An engine that is taken into use after it, in the same process, says
+    // that the clamp goes on as it was.
+    assert!(again.budget_at_start()[0].contains("goes on as it was"));
+    assert!(plan.writes().is_empty(), "a start writes nothing");
+    drop(again);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = BALANCED;
+}

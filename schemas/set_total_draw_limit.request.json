@@ -1,0 +1,7 @@
+{
+  "id": 75,
+  "method": "set_total_draw_limit",
+  "params": {
+    "mw": 300000
+  }
+}
