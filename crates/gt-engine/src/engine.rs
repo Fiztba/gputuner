@@ -365,8 +365,19 @@ impl Engine {
     /// Windows said there is none, "battery presence unknown" when it did
     /// not say (unknown is not absent), or the read error. The set holds
     /// system-scoped ids only.
+    ///
+    /// `cpu_power` does not depend on the battery: it is `read_only` while
+    /// the meter of the CPU package's draw is open, and otherwise
+    /// `unavailable` with the meter's reason. Asking does not read the meter.
     pub fn system_capabilities(&self) -> CapabilitySet {
         let mut set = CapabilitySet::new();
+        set.set(
+            CapabilityId::CpuPower,
+            match self.sampler.cpu_power() {
+                Ok(()) => CapabilityState::ReadOnly,
+                Err(reason) => CapabilityState::unavailable(reason),
+            },
+        );
         match self.system_source.read(unix_now_ms()).map(|sample| sample.battery_present) {
             Ok(Some(true)) => {
                 set.set(CapabilityId::BatteryTelemetry, CapabilityState::ReadOnly);
@@ -378,6 +389,14 @@ impl Engine {
         }
         set.retain_scope(CapabilityScope::System);
         set
+    }
+
+    /// Whether the CPU package's draw could be read when this engine
+    /// started: `Err` with the reason, in a sentence, when its meter could
+    /// not be opened. Fixed for the engine's life, for the discovery log;
+    /// [`Engine::system_capabilities`] says how it stands now.
+    pub fn cpu_power_at_start(&self) -> Result<(), String> {
+        self.sampler.cpu_power_at_start()
     }
 
     /// Receives every sample taken from now on. Tuning changes are not
@@ -432,6 +451,8 @@ mod tests;
 mod tests_ceiling;
 #[cfg(test)]
 mod tests_close;
+#[cfg(test)]
+mod tests_cpu_power;
 #[cfg(test)]
 mod tests_ceiling_path;
 #[cfg(test)]

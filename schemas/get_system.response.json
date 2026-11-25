@@ -145,6 +145,10 @@
       {
         "id": "adapter_budget",
         "state": "read_only"
+      },
+      {
+        "id": "cpu_power",
+        "state": "read_only"
       }
     ]
   }

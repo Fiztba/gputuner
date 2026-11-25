@@ -21,6 +21,9 @@ public enum CapabilityId
     // System-scoped: these appear only in system_capabilities, never in a GPU's list.
     BatteryTelemetry, AdapterBudget,
 
+    /// <summary>The CPU package's draw in every system sample (wire <c>cpu_power</c>).</summary>
+    CpuPower,
+
     /// <summary>
     /// A capability a newer service lists that this version does not know. The entry keeps
     /// the wire name it came with (<see cref="Capability.WireId"/>), and is shown by it.

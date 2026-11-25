@@ -33,10 +33,11 @@ use gt_core::{
     PowerReading, SystemSample, TelemetrySample, TuningValues, VfCurve,
 };
 
-use crate::sampler::SystemSource;
+use crate::sampler::{CpuMeter, SystemSource};
 
 mod ceiling;
 mod controls;
+mod cpu;
 mod limit;
 mod offline;
 mod platform;
@@ -48,14 +49,18 @@ pub use ceiling::{
     FakeCeiling, KeyCheck, WriteFault, UNKNOWN_IMAGE,
 };
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
+pub use cpu::FakeCpuMeter;
 pub use limit::FakeLimit;
 pub use offline::{CeilingRegistry, FAKE_SUBKEY};
 pub use platform::{FakePlatform, FakeWrite};
 
 /// A system source whose answer the test chooses and can change while the
-/// sampler runs. The default is a machine with no battery, on mains power.
+/// sampler runs. The default is a machine with no battery, on mains power,
+/// and with no meter of the CPU package's draw; [`FakeSystem::with_cpu_meter`]
+/// gives it one.
 pub struct FakeSystem {
     answer: std::sync::Mutex<Result<SystemSample, String>>,
+    cpu: Option<FakeCpuMeter>,
 }
 
 impl Default for FakeSystem {
@@ -71,7 +76,12 @@ impl Default for FakeSystem {
 
 impl FakeSystem {
     pub fn answering(answer: Result<SystemSample, String>) -> Self {
-        Self { answer: std::sync::Mutex::new(answer) }
+        Self { answer: std::sync::Mutex::new(answer), cpu: None }
+    }
+
+    /// The same source with `meter` as its meter of the CPU package's draw.
+    pub fn with_cpu_meter(self, meter: &FakeCpuMeter) -> Self {
+        Self { cpu: Some(meter.clone()), ..self }
     }
 
     /// A laptop on mains power whose battery is discharging anyway.
@@ -86,6 +96,7 @@ impl FakeSystem {
             battery_percent: Some(74),
             // Deliberately stale: the sampler derives the flag itself.
             battery_assist: None,
+            cpu_package_power_mw: None,
         }))
     }
 
@@ -110,6 +121,13 @@ impl SystemSource for FakeSystem {
         let mut answer = self.answer.lock().unwrap().clone()?;
         answer.timestamp_ms = timestamp_ms;
         Ok(answer)
+    }
+
+    fn open_cpu_meter(&self) -> Result<Box<dyn CpuMeter>, String> {
+        match &self.cpu {
+            Some(meter) => meter.open(),
+            None => Err(crate::sampler::NO_CPU_METER.to_owned()),
+        }
     }
 }
 

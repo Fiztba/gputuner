@@ -1,0 +1,42 @@
+//! Where the sampler's system samples come from: the seam tests fill with
+//! their own readings, and the real source on Windows.
+
+use gt_core::SystemSample;
+
+use super::{CpuMeter, NO_CPU_METER};
+
+/// Where system samples (mains and battery) come from. A trait so tests can
+/// supply readings; the real one is [`PlatformSystemSource`].
+pub trait SystemSource: Send + Sync {
+    /// Reads the machine's power state for a sample stamped `timestamp_ms`.
+    /// `Err` carries a short human-readable reason when the machine would
+    /// not answer at all; a reading that is merely missing is `None` inside
+    /// an `Ok` sample.
+    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String>;
+
+    /// Opens the meter of the CPU package's draw: once when the sampler
+    /// starts, and again when it keeps failing. `Err` is the reason, in a
+    /// sentence, why there is none. The default is a source with no such
+    /// meter ([`NO_CPU_METER`]). Only reads.
+    fn open_cpu_meter(&self) -> Result<Box<dyn CpuMeter>, String> {
+        Err(NO_CPU_METER.to_owned())
+    }
+}
+
+/// Reads the battery state from Windows, and the CPU package's draw from
+/// Windows' energy meter, through `gt-platform`. Read-only.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlatformSystemSource;
+
+impl SystemSource for PlatformSystemSource {
+    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String> {
+        gt_platform::battery::read_battery_state()
+            .map(|raw| gt_platform::battery::decode_battery_state(timestamp_ms, &raw))
+            .ok_or_else(|| "Windows did not return the battery state".to_string())
+    }
+
+    fn open_cpu_meter(&self) -> Result<Box<dyn CpuMeter>, String> {
+        let meter = gt_platform::energy_meter::EnergyMeter::open()?;
+        Ok(Box::new(meter))
+    }
+}

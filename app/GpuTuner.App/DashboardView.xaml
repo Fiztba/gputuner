@@ -25,8 +25,9 @@
                     </ComboBox.ItemTemplate>
                 </ComboBox>
             </StackPanel>
-            <!-- Power: battery, battery assist and the adapter rating. Detects and reports only. -->
-            <Border Style="{StaticResource Card}" DataContext="{Binding PowerCard}">
+            <!-- Power: battery, battery assist, the CPU package's draw and the adapter rating.
+                 Detects and reports only. -->
+            <Border x:Name="PowerPanel" Style="{StaticResource Card}" DataContext="{Binding PowerCard}">
                 <StackPanel>
                     <TextBlock Text="Power" Style="{StaticResource Heading}" />
                     <Grid>
@@ -34,9 +35,32 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <TextBlock Text="Battery" Style="{StaticResource Label}" />
-                        <TextBlock Grid.Column="1" Text="{Binding BatteryLine}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Column="1" Text="{Binding BatteryLine}" TextWrapping="Wrap"
+                                   Margin="0,0,0,4" />
+                        <!-- The CPU package's draw; a quiet sentence where the machine gives none -->
+                        <TextBlock Grid.Row="1" Text="CPU package" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding CpuLine}" TextWrapping="Wrap"
+                                   Margin="0,0,0,4">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding CpuLineIsQuiet}" Value="True">
+                                            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                     </Grid>
+                    <!-- Only while both draws are known. A sum of two readings, not the adapter's load. -->
+                    <TextBlock Text="{Binding CombinedLine}" TextWrapping="Wrap" Margin="0,0,0,2"
+                               Visibility="{Binding HasCombined, Converter={StaticResource BoolToVisibility}}" />
                     <TextBlock Text="{Binding StaleNote}" TextWrapping="Wrap" Margin="0,2,0,0"
                                Foreground="{StaticResource CautionBrush}"
                                Visibility="{Binding HasStaleNote, Converter={StaticResource BoolToVisibility}}" />

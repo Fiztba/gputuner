@@ -1,7 +1,7 @@
 use super::*;
 use crate::discovery::Discovery;
 use crate::settings_store;
-use crate::testing::{identity, Fake, FakeSystem};
+use crate::testing::{identity, Fake, FakeCpuMeter, FakeSystem};
 use gt_core::identity::{CpuInfo, MachineInfo};
 use gt_core::ModificationKind;
 
@@ -326,11 +326,18 @@ fn system_capabilities_follow_the_battery_and_fill_the_report() {
     let states = |engine: &Engine| -> Vec<(CapabilityId, CapabilityState)> {
         engine.system_capabilities().iter().map(|c| (c.id, c.state.clone())).collect()
     };
+    // The CPU package's draw does not depend on the battery: its meter
+    // stays open whatever the battery does.
     let both = |state: CapabilityState| {
-        vec![(CapabilityId::BatteryTelemetry, state.clone()), (CapabilityId::AdapterBudget, state)]
+        vec![
+            (CapabilityId::BatteryTelemetry, state.clone()),
+            (CapabilityId::AdapterBudget, state),
+            (CapabilityId::CpuPower, CapabilityState::ReadOnly),
+        ]
     };
 
-    let system = Arc::new(FakeSystem::on_ac_discharging());
+    let meter = FakeCpuMeter::reading(Some(43_070));
+    let system = Arc::new(FakeSystem::on_ac_discharging().with_cpu_meter(&meter));
     let engine = engine_with(Vec::new(), false, system.clone());
     assert_eq!(states(&engine), both(CapabilityState::ReadOnly));
     let report = engine.report("0.1.0");

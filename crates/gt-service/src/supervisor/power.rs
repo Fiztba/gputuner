@@ -1,6 +1,7 @@
 //! The discovery log's line about each GPU's power: the power limit in
 //! force and where it was read, the platform power budget when there is
-//! one, and how many power policies were found with which roles.
+//! one, and how many power policies were found with which roles. Beside
+//! them, one line on whether the CPU package's draw can be read.
 //!
 //! The power is read once per discovery, on the discovery's helper thread
 //! (so that a driver call that hangs is caught by the discovery limit), and
@@ -20,6 +21,16 @@ pub(super) fn power_lines(engine: &Engine) -> Vec<String> {
         .iter()
         .filter_map(|gpu| engine.power(&gpu.id).map(|reading| power_line(&gpu.id, &reading)))
         .collect()
+}
+
+/// The line, without the `discovery: ` prefix, on whether the CPU package's
+/// draw can be read, from what opening its meter came to when the engine
+/// started. Pure.
+pub(super) fn cpu_power_line(at_start: &Result<(), String>) -> String {
+    match at_start {
+        Ok(()) => "CPU package's draw: read from Windows' energy meter".to_owned(),
+        Err(reason) => format!("CPU package's draw cannot be read: {reason}"),
+    }
 }
 
 /// Milliwatts as watts with one decimal, for example `175.0 W`.

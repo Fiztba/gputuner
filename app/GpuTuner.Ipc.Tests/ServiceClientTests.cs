@@ -278,15 +278,16 @@ public sealed class ServiceClientTests
         var system = JsonNode.Parse(Schema("get_system.response.json"))!["result"]!;
         var info = system.Deserialize<SystemInfo>(JsonOptions.Wire)!;
         Assert.Equal(
-            [CapabilityId.BatteryTelemetry, CapabilityId.AdapterBudget],
+            [CapabilityId.BatteryTelemetry, CapabilityId.AdapterBudget, CapabilityId.CpuPower],
             info.SystemCapabilities.Select(c => c.Id));
-        // The states the service really emits for a machine with a battery: both read-only.
+        // The states the service really emits for a machine with a battery and an energy
+        // meter: all read-only.
         Assert.All(info.SystemCapabilities, c => Assert.Equal(CapabilityState.ReadOnly, c.State));
 
         var report = JsonNode.Parse(Schema("get_report.response.json"))!["result"]!["report"]!;
         var listed = report["system_capabilities"].Deserialize<List<Capability>>(JsonOptions.Wire)!;
         Assert.Equal(
-            [CapabilityId.BatteryTelemetry, CapabilityId.AdapterBudget],
+            [CapabilityId.BatteryTelemetry, CapabilityId.AdapterBudget, CapabilityId.CpuPower],
             listed.Select(c => c.Id));
         Assert.All(listed, c => Assert.Equal(CapabilityState.ReadOnly, c.State));
 

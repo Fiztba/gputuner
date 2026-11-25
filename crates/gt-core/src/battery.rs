@@ -36,6 +36,11 @@ pub struct SystemSample {
     /// See [`battery_assist`] for the rule.
     #[serde(default)]
     pub battery_assist: Option<bool>,
+    /// What the CPU package draws, in milliwatts, summed over the packages
+    /// of the machine: from Windows' energy meter. `None` where the machine
+    /// has no such meter, or this reading could not be made.
+    #[serde(default)]
+    pub cpu_package_power_mw: Option<u32>,
 }
 
 impl SystemSample {
@@ -160,6 +165,7 @@ mod tests {
                 "battery_present",
                 "battery_rate_mw",
                 "charging",
+                "cpu_package_power_mw",
                 "discharging",
                 "on_ac",
                 "timestamp_ms"
@@ -181,6 +187,7 @@ mod tests {
             battery_rate_mw: Some(-18_250),
             battery_percent: Some(74),
             battery_assist: Some(true),
+            cpu_package_power_mw: None,
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains(r#""battery_rate_mw":-18250"#));

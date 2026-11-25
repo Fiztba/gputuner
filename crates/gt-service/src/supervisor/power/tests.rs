@@ -1,6 +1,8 @@
 //! The discovery log's line about each GPU's power: the words, and that the
-//! supervisor writes it once, after the other discovery lines. The GPUs are
-//! on the engine crate's fake backend: nothing here touches hardware.
+//! supervisor writes it once, after the other discovery lines; and the line
+//! on whether the CPU package's draw can be read, also once. The GPUs are
+//! on the engine crate's fake backend, and the CPU package's meter is a
+//! fake: nothing here touches hardware.
 
 use std::sync::Arc;
 use std::thread;
@@ -11,11 +13,15 @@ use gt_core::{
     PowerPolicyRole, PowerPolicyUnit, PowerReading,
 };
 
-use super::power_line;
+use gt_engine::testing::{FakeCpuMeter, FakeSystem};
+
+use super::{cpu_power_line, power_line};
 use crate::log;
 use crate::supervisor::discovery_report;
 use crate::supervisor::tests::{fast, Rig};
-use crate::testing::{engine_with_gpus, power_gpu, unique_gpu, wait_for};
+use crate::testing::{
+    engine_with_gpus, engine_with_system, fake_gpu, power_gpu, unique_gpu, wait_for,
+};
 
 /// A policy at `index` holding `role`, with made-up values.
 fn policy(index: u32, role: PowerPolicyRole, placeholder: bool) -> PowerPolicyEntry {
@@ -154,5 +160,44 @@ fn the_supervisor_logs_the_line_once_per_gpu_after_the_other_discovery_lines() {
     let at = report.iter().position(|line| line == "discovery: GPU x: power").unwrap();
     assert_eq!(at, engine.discovery_lines().len());
     drop(engine);
+    rig.end();
+}
+
+#[test]
+fn the_cpu_line_says_whether_the_draw_can_be_read_and_why_not() {
+    assert_eq!(cpu_power_line(&Ok(())), "CPU package's draw: read from Windows' energy meter");
+    let reason = "this machine has no \"Energy Meter\" performance counters";
+    assert_eq!(
+        cpu_power_line(&Err(reason.to_owned())),
+        format!("CPU package's draw cannot be read: {reason}")
+    );
+    // In the report it follows the power lines; the test machine of
+    // `engine_with_gpus` has the meter.
+    let engine = engine_with_gpus(Vec::new());
+    let report = discovery_report(&engine, &["GPU x: power".to_owned()]);
+    let at = report.iter().position(|line| line == "discovery: GPU x: power").unwrap();
+    assert_eq!(report[at + 1], "discovery: CPU package's draw: read from Windows' energy meter");
+    drop(engine);
+}
+
+#[test]
+fn the_supervisor_logs_once_why_the_cpu_draw_cannot_be_read() {
+    // A reason of this test's own, so that it finds its own line in the log
+    // the tests share.
+    let reason = format!("no meter on this made-up machine ({})", unique_gpu("cpu-log"));
+    let gpu = unique_gpu("cpu-log-gpu");
+    let (why, id) = (reason.clone(), gpu.clone());
+    let rig = Rig::start(fast(), move || {
+        let system = FakeSystem::default().with_cpu_meter(&FakeCpuMeter::unopenable(&why));
+        Ok(engine_with_system(vec![fake_gpu(&id, false)], Arc::new(system)))
+    });
+    let logged = || log::capture::containing(&reason);
+    wait_for("the CPU line", || !logged().is_empty());
+    // Several refreshes of the baselines later, nothing was logged again.
+    thread::sleep(Duration::from_millis(300));
+    let lines = logged();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let expected = format!(" gputuner-service discovery: CPU package's draw cannot be read: {reason}");
+    assert!(lines[0].ends_with(&expected), "{lines:?}");
     rig.end();
 }

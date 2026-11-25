@@ -66,7 +66,8 @@ fn status_shows_the_power_section() {
     let shown = run(&mut fake, &Command::Status, false).unwrap();
     let expected = "power:\n  battery: 74 %\n  running on: AC\n  \
         battery state: discharging at 18.2 W\n  \
-        battery assist (on AC and discharging): yes\n  system capabilities:\n    \
+        battery assist (on AC and discharging): yes\n  CPU package: n/a\n  \
+        system capabilities:\n    \
         battery_telemetry: read_only\n    adapter_budget: unavailable (why not)\n  \
         adapter rating: 330.0 W\n";
     assert!(shown.contains(expected), "{shown}");
@@ -323,4 +324,147 @@ fn status_shows_the_notes_under_the_modifications_and_trusts_a_baseline_with_not
     let unknown = "  notes: n/a\n  notes error: the service refused 'get_baseline'";
     assert!(text.contains(unknown), "{text}");
     assert!(text.contains("  baseline: trusted\n"), "{text}");
+}
+
+/// The `result` of the wire example `name` in `schemas/`.
+fn example(name: &str) -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../schemas/{name}.json"));
+    let reply: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    reply.get("result").cloned().unwrap_or(reply)
+}
+
+/// Answers from the wire examples; a test changes the system sample, the
+/// system capabilities and the stream's samples.
+struct Examples {
+    system: Value,
+    telemetry: Value,
+    stream: Vec<Value>,
+}
+
+impl Examples {
+    fn new() -> Self {
+        let event = example("system_telemetry.event");
+        Self {
+            system: example("get_system.response"),
+            telemetry: example("get_telemetry.response"),
+            stream: vec![event["data"]["sample"].clone()],
+        }
+    }
+
+    /// The `cpu_power` entry of the system capabilities.
+    fn cpu_power(&mut self) -> &mut Value {
+        let list = self.system["system_capabilities"].as_array_mut().unwrap();
+        list.iter_mut().find(|c| c["id"] == "cpu_power").unwrap()
+    }
+}
+
+impl Source for Examples {
+    fn name(&self) -> &'static str {
+        "service"
+    }
+
+    fn call(&mut self, method: Method, _: Value) -> Result<Value, CliError> {
+        Ok(match method {
+            Method::GetSystem => self.system.clone(),
+            Method::GetReport => example("get_report.response"),
+            Method::GetTelemetry => self.telemetry.clone(),
+            Method::GetSettings => example("get_settings.response"),
+            Method::GetBaseline => example("get_baseline.response"),
+            other => panic!("'{}' was not expected", other.name()),
+        })
+    }
+
+    fn stream(&mut self, _: Duration, on_sample: crate::source::OnSample<'_>) -> Result<u64, CliError> {
+        for sample in &self.stream {
+            on_sample(crate::source::Sampled::System(sample));
+        }
+        Ok(1000)
+    }
+}
+
+fn status_json(source: &mut Examples) -> Value {
+    serde_json::from_str(&run(source, &Command::Status, true).unwrap()).unwrap()
+}
+
+#[test]
+fn status_shows_the_cpu_package_from_the_wire_examples() {
+    let mut examples = Examples::new();
+    let shown = run(&mut examples, &Command::Status, false).unwrap();
+    let expected = "  battery assist (on AC and discharging): yes\n  CPU package: 43.1 W\n  \
+                    system capabilities:\n";
+    assert!(shown.contains(expected), "{shown}");
+    assert!(shown.contains("    cpu_power: read_only\n"), "{shown}");
+    let json = status_json(&mut examples);
+    assert_eq!(json["power"]["cpu_package_power_mw"], json!(43_070));
+    let ids: Vec<&Value> =
+        list(&json["power"]["system_capabilities"]).iter().map(|c| &c["id"]).collect();
+    assert_eq!(ids, [&json!("battery_telemetry"), &json!("adapter_budget"), &json!("cpu_power")]);
+}
+
+#[test]
+fn status_shows_no_cpu_package_reading_as_na_with_null_and_from_an_older_service() {
+    // A machine without an energy meter: `null`.
+    let mut unmetered = Examples::new();
+    unmetered.telemetry["system"]["cpu_package_power_mw"] = Value::Null;
+    // An older service: no field at all.
+    let mut older = Examples::new();
+    older.telemetry["system"].as_object_mut().unwrap().remove("cpu_package_power_mw");
+    // No system sample yet.
+    let mut none = Examples::new();
+    none.telemetry["system"] = Value::Null;
+    for source in [&mut unmetered, &mut older, &mut none] {
+        let shown = run(source, &Command::Status, false).unwrap();
+        assert!(shown.contains("  CPU package: n/a\n"), "{shown}");
+        let json = status_json(source);
+        let power = json["power"].as_object().unwrap();
+        assert_eq!(power.get("cpu_package_power_mw"), Some(&Value::Null), "{json}");
+    }
+}
+
+#[test]
+fn status_shows_an_unavailable_cpu_power_capability_with_its_reason() {
+    let mut examples = Examples::new();
+    *examples.cpu_power() = json!({
+        "id": "cpu_power", "state": "unavailable", "reason": "no energy meter on this machine"
+    });
+    examples.telemetry["system"]["cpu_package_power_mw"] = Value::Null;
+    let shown = run(&mut examples, &Command::Status, false).unwrap();
+    assert!(
+        shown.contains("    cpu_power: unavailable (no energy meter on this machine)\n"),
+        "{shown}"
+    );
+    let json = status_json(&mut examples);
+    assert_eq!(json["power"]["system_capabilities"][2]["state"], "unavailable");
+    assert_eq!(json["power"]["system_capabilities"][2]["reason"], "no energy meter on this machine");
+}
+
+#[test]
+fn monitor_summarises_the_cpu_package_in_text_and_json() {
+    let mut examples = Examples::new();
+    let first = examples.stream[0].clone();
+    let mut lower = first.clone();
+    lower["cpu_package_power_mw"] = json!(16_250);
+    let mut unmetered = first.clone();
+    unmetered["cpu_package_power_mw"] = Value::Null;
+    let mut older = first.clone();
+    older.as_object_mut().unwrap().remove("cpu_package_power_mw");
+    examples.stream = vec![first, lower, unmetered, older];
+    let json: Value =
+        serde_json::from_str(&run(&mut examples, &Command::Monitor(4), true).unwrap()).unwrap();
+    let system = &json["system"];
+    assert_eq!(system["samples"].as_u64(), Some(4));
+    assert_eq!(system["cpu_package_samples"].as_u64(), Some(2));
+    assert_eq!(system["cpu_package_missing_samples"].as_u64(), Some(2));
+    assert_eq!(system["min_cpu_package_power_mw"], json!(16_250.0));
+    // (43070 + 16250) / 2 = 29660.
+    assert_eq!(system["avg_cpu_package_power_mw"], json!(29_660.0));
+    assert_eq!(system["max_cpu_package_power_mw"], json!(43_070.0));
+    let shown = run(&mut examples, &Command::Monitor(4), false).unwrap();
+    assert!(
+        shown.contains(
+            "  CPU package: min 16.2 W / avg 29.7 W / max 43.1 W (no reading in 2 of 4 samples)\n"
+        ),
+        "{shown}"
+    );
 }

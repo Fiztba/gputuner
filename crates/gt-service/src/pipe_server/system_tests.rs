@@ -1,15 +1,18 @@
-//! System samples (mains and battery) over the pipe: the `system_telemetry`
-//! event, `get_telemetry`, `get_system_history` and `get_system`.
+//! System samples (mains and battery, and the CPU package's draw) over the
+//! pipe: the `system_telemetry` event, `get_telemetry`,
+//! `get_system_history`, `get_system` and `get_report`, also against their
+//! wire examples in `schemas/`.
 
 use gt_core::{BatteryAssistStats, CapabilityId, CapabilityState, SystemSample};
 use gt_ipc::methods as m;
 use gt_ipc::{Response, ServerMessage};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::dispatch::reply;
 use super::history::{fit_history, history_cap, Trim, MAX_HISTORY_SAMPLES};
 use super::live_identify;
 use super::wire_tests::{engine, Server};
+use crate::testing::EXAMPLE_CPU_PACKAGE_MW;
 
 #[test]
 fn system_samples_are_streamed_and_served() {
@@ -33,6 +36,7 @@ fn system_samples_are_streamed_and_served() {
         assert_eq!(sample.battery_assist, Some(true));
         assert_eq!(sample.battery_rate_mw, Some(-18_250));
         assert_eq!(sample.battery_percent, Some(74));
+        assert_eq!(sample.cpu_package_power_mw, Some(EXAMPLE_CPU_PACKAGE_MW));
     }
 
     // Requests are answered while events keep flowing.
@@ -65,8 +69,8 @@ fn system_samples_are_streamed_and_served() {
 
     let system = client.ok::<m::GetSystem>(json!({}));
     assert!(system.gpus.is_empty());
-    assert_eq!(system.system_capabilities.len(), 2);
-    for id in [CapabilityId::BatteryTelemetry, CapabilityId::AdapterBudget] {
+    assert_eq!(system.system_capabilities.len(), 3);
+    for id in [CapabilityId::BatteryTelemetry, CapabilityId::AdapterBudget, CapabilityId::CpuPower] {
         assert_eq!(system.system_capabilities.state(id), Some(&CapabilityState::ReadOnly));
     }
     let report = client.ok::<m::GetReport>(json!({})).report;
@@ -88,6 +92,7 @@ fn wide_sample(index: u64) -> SystemSample {
         battery_rate_mw: Some(i32::MIN),
         battery_percent: Some(u32::MAX),
         battery_assist: None,
+        cpu_package_power_mw: Some(u32::MAX),
     }
     .with_derived_battery_assist()
 }
@@ -131,4 +136,84 @@ fn the_most_system_samples_one_call_returns_fit_one_frame_untrimmed() {
     assert_eq!(history_cap(Some(0)), 1);
     assert_eq!(history_cap(Some(7)), 7);
     assert_eq!(history_cap(Some(u32::MAX)), MAX_HISTORY_SAMPLES);
+}
+
+/// The example of a message in `schemas/`.
+fn example(file: &str) -> Value {
+    let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    serde_json::from_str(&std::fs::read_to_string(schemas.join(file)).unwrap()).unwrap()
+}
+
+/// The names of an object's fields, sorted.
+fn fields(value: &Value) -> Vec<String> {
+    let mut names: Vec<String> = value.as_object().expect("an object").keys().cloned().collect();
+    names.sort();
+    names
+}
+
+/// A system sample as the service sent it, against the example's: the same
+/// fields, and the same readings where the test machine is the example's
+/// (on mains, discharging, the CPU package at the example's draw).
+fn assert_like_example(sent: &Value, example: &Value) {
+    assert_eq!(fields(sent), fields(example), "{sent}");
+    for field in [
+        "on_ac",
+        "battery_present",
+        "charging",
+        "discharging",
+        "battery_rate_mw",
+        "battery_percent",
+        "battery_assist",
+        "cpu_package_power_mw",
+    ] {
+        assert_eq!(sent[field], example[field], "{field}");
+    }
+}
+
+/// The result of a call that succeeded, as it came over the pipe.
+fn result_of(response: Response) -> Value {
+    response.outcome.unwrap_or_else(|error| panic!("the call failed: {error:?}"))
+}
+
+#[test]
+fn every_system_answer_is_as_its_wire_example_has_it() {
+    let server = Server::start("system-wire", Some(engine(None)), live_identify());
+    let mut client = server.connect();
+    client.ok::<m::Subscribe>(json!({ "gpus": [] }));
+
+    let event = client.event();
+    let wanted = example("system_telemetry.event.json");
+    assert_eq!(event.event, wanted["event"]);
+    assert_like_example(&event.data["sample"], &wanted["data"]["sample"]);
+
+    let telemetry = result_of(client.call(m::GetTelemetry::NAME, json!({})));
+    let wanted = example("get_telemetry.response.json");
+    assert_eq!(fields(&telemetry), fields(&wanted["result"]));
+    assert_like_example(&telemetry["system"], &wanted["result"]["system"]);
+
+    let history = result_of(client.call(m::GetSystemHistory::NAME, json!({})));
+    let wanted = example("get_system_history.response.json");
+    assert_eq!(fields(&history), fields(&wanted["result"]));
+    let samples = history["samples"].as_array().unwrap();
+    assert!(!samples.is_empty());
+    for sample in samples {
+        assert_like_example(sample, &wanted["result"]["samples"][1]);
+    }
+
+    // The system capabilities, word for word: the test machine has a
+    // battery and the meter of the CPU package's draw, like the example's.
+    let system = result_of(client.call(m::GetSystem::NAME, json!({})));
+    let wanted = example("get_system.response.json");
+    assert_eq!(fields(&system), fields(&wanted["result"]));
+    assert_eq!(system["system_capabilities"], wanted["result"]["system_capabilities"]);
+
+    let report = result_of(client.call(m::GetReport::NAME, json!({})));
+    let wanted = example("get_report.response.json");
+    assert_eq!(
+        report["report"]["system_capabilities"],
+        wanted["result"]["report"]["system_capabilities"]
+    );
+
+    drop(client);
+    server.stop();
 }

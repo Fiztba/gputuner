@@ -64,13 +64,15 @@ pub enum CapabilityId {
     BatteryTelemetry,
     /// Adapter power budget (system-scoped).
     AdapterBudget,
+    /// The CPU package's draw in every system sample (system-scoped).
+    CpuPower,
 }
 
 impl CapabilityId {
     /// Every capability of either scope, in display order: the GPU-scoped
     /// ids first, then the system-scoped ones. Do not use this to build a
     /// GPU's capability list; use [`CapabilityId::GPU`] for that.
-    pub const ALL: [CapabilityId; 20] = [
+    pub const ALL: [CapabilityId; 21] = [
         CapabilityId::Identity,
         CapabilityId::PowerDraw,
         CapabilityId::PowerLimit,
@@ -91,6 +93,7 @@ impl CapabilityId {
         CapabilityId::PowerCeilingOverride,
         CapabilityId::BatteryTelemetry,
         CapabilityId::AdapterBudget,
+        CapabilityId::CpuPower,
     ];
 
     /// Every GPU-scoped capability, in display order.
@@ -116,13 +119,13 @@ impl CapabilityId {
     ];
 
     /// Every system-scoped capability, in display order.
-    pub const SYSTEM: [CapabilityId; 2] =
-        [CapabilityId::BatteryTelemetry, CapabilityId::AdapterBudget];
+    pub const SYSTEM: [CapabilityId; 3] =
+        [CapabilityId::BatteryTelemetry, CapabilityId::AdapterBudget, CapabilityId::CpuPower];
 
     /// What this capability belongs to.
     pub const fn scope(self) -> CapabilityScope {
         match self {
-            CapabilityId::BatteryTelemetry | CapabilityId::AdapterBudget => {
+            CapabilityId::BatteryTelemetry | CapabilityId::AdapterBudget | CapabilityId::CpuPower => {
                 CapabilityScope::System
             }
             CapabilityId::Identity
@@ -187,6 +190,7 @@ impl CapabilityId {
             CapabilityId::PowerCeilingOverride => "power_ceiling_override",
             CapabilityId::BatteryTelemetry => "battery_telemetry",
             CapabilityId::AdapterBudget => "adapter_budget",
+            CapabilityId::CpuPower => "cpu_power",
         }
     }
 }
@@ -424,7 +428,7 @@ mod tests {
         }
         assert_eq!(
             CapabilityId::system_scoped(),
-            [CapabilityId::BatteryTelemetry, CapabilityId::AdapterBudget]
+            [CapabilityId::BatteryTelemetry, CapabilityId::AdapterBudget, CapabilityId::CpuPower]
         );
         assert_eq!(CapabilityId::ALL[16].as_str(), "power_policies");
         assert_eq!(CapabilityId::ALL[17].as_str(), "power_ceiling_override");

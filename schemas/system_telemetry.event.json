@@ -9,7 +9,8 @@
       "discharging": true,
       "battery_rate_mw": -18250,
       "battery_percent": 74,
-      "battery_assist": true
+      "battery_assist": true,
+      "cpu_package_power_mw": 43070
     }
   }
 }

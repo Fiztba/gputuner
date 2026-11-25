@@ -6,9 +6,9 @@
 //! samples are marked late. Sampling only reads from the backends, and
 //! once the engine has closed its hardware it reads nothing at all.
 //!
-//! Each pass also takes one system sample (mains and battery) into its own
-//! ring buffer of the same length, and publishes it after the pass's GPU
-//! samples.
+//! Each pass also takes one system sample (mains and battery, and the CPU
+//! package's draw from its own meter: see [`cpu_power`]) into its own ring
+//! buffer of the same length, and publishes it after the pass's GPU samples.
 //!
 //! Timestamps are the machine's clock in milliseconds since the Unix epoch,
 //! and they never go backwards: when the clock is set back, a sample is
@@ -31,6 +31,13 @@ use gt_core::{GpuBackend, GpuId, RingBuffer, SystemSample, TelemetrySample};
 use crate::awake::AwakeInstant;
 use crate::discovery::panic_message;
 use crate::events::Subscribers;
+
+mod cpu_power;
+mod source;
+
+pub use cpu_power::{CpuMeter, NO_CPU_METER, REOPEN_AFTER_FAILURES, REOPEN_PACE};
+use cpu_power::CpuPower;
+pub use source::{PlatformSystemSource, SystemSource};
 
 /// Default time between samples.
 pub const DEFAULT_INTERVAL_MS: u64 = 1_000;
@@ -84,28 +91,6 @@ pub struct GpuSource {
     pub id: GpuId,
     /// The backend that reads it.
     pub backend: Arc<dyn GpuBackend>,
-}
-
-/// Where system samples (mains and battery) come from. A trait so tests can
-/// supply readings; the real one is [`PlatformSystemSource`].
-pub trait SystemSource: Send + Sync {
-    /// Reads the machine's power state for a sample stamped `timestamp_ms`.
-    /// `Err` carries a short human-readable reason when the machine would
-    /// not answer at all; a reading that is merely missing is `None` inside
-    /// an `Ok` sample.
-    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String>;
-}
-
-/// Reads the battery state from Windows through `gt-platform`. Read-only.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PlatformSystemSource;
-
-impl SystemSource for PlatformSystemSource {
-    fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String> {
-        gt_platform::battery::read_battery_state()
-            .map(|raw| gt_platform::battery::decode_battery_state(timestamp_ms, &raw))
-            .ok_or_else(|| "Windows did not return the battery state".to_string())
-    }
 }
 
 /// A new sample, as delivered to subscribers.
@@ -178,6 +163,11 @@ type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
 struct Shared {
     slots: Vec<Slot>,
     system: Arc<dyn SystemSource>,
+    /// The meter of the CPU package's draw, read in every pass.
+    cpu: Mutex<CpuPower>,
+    /// Whether that meter is open now, and the reason when not; kept apart
+    /// so that asking never waits for a pass that is reading the meter.
+    cpu_status: Mutex<Result<(), String>>,
     /// `None` only if the history capacity could not be allocated as a ring.
     system_history: Option<Mutex<RingBuffer<SystemSample>>>,
     /// Everyone who listens to this sampler, and to the engine that owns it.
@@ -227,7 +217,7 @@ impl Shared {
         }
         let started = Instant::now();
         let system_at_ms = stamper.next((self.clock)());
-        let system = self
+        let mut system = self
             .system
             .read(system_at_ms)
             .map_or_else(|_| SystemSample::empty(system_at_ms), |mut sample| {
@@ -236,6 +226,9 @@ impl Shared {
                 sample.timestamp_ms = system_at_ms;
                 sample.with_derived_battery_assist()
             });
+        // The CPU package's draw comes from the meter alone, also when the
+        // battery could not be read.
+        system.cpu_package_power_mw = self.read_cpu();
         let mut samples: Vec<TelemetrySample> = self
             .slots
             .iter()
@@ -258,6 +251,14 @@ impl Shared {
         }
         self.publish(&SampleEvent::System { sample: system });
         late
+    }
+
+    /// One reading of the CPU package's meter, and its status afterwards.
+    fn read_cpu(&self) -> Option<u32> {
+        let mut cpu = lock(&self.cpu);
+        let mw = cpu.read(&*self.system, Instant::now());
+        *lock(&self.cpu_status) = cpu.status();
+        mw
     }
 
     /// Runs one pass and records how it ended. A panic anywhere in the pass
@@ -325,6 +326,9 @@ impl Shared {
 pub struct Sampler {
     shared: Arc<Shared>,
     config: SamplerConfig,
+    /// What opening the CPU package's meter came to when the sampler
+    /// started.
+    cpu_at_start: Result<(), String>,
     thread: Mutex<Option<JoinHandle<()>>>,
     /// Set when [`Sampler::shutdown_within`] ran out of time: the thread is
     /// stuck in a call and must never be waited for again without a limit.
@@ -363,8 +367,13 @@ impl Sampler {
             panics: PassPanics::default(),
             stopping: false,
         };
+        // Opened once, here, and kept: the first pass reads it.
+        let cpu = CpuPower::open(&*system, Instant::now());
+        let cpu_at_start = cpu.status();
         let shared = Arc::new(Shared {
             slots,
+            cpu_status: Mutex::new(cpu.status()),
+            cpu: Mutex::new(cpu),
             system,
             system_history: RingBuffer::with_capacity(capacity).map(Mutex::new),
             subscribers: Arc::new(Subscribers::default()),
@@ -382,6 +391,7 @@ impl Sampler {
         Ok(Self {
             shared,
             config,
+            cpu_at_start,
             thread: Mutex::new(Some(thread)),
             abandoned: AtomicBool::new(false),
         })
@@ -440,6 +450,18 @@ impl Sampler {
             .collect();
         out.reverse();
         out
+    }
+
+    /// Whether the meter of the CPU package's draw is open now: `Err` with
+    /// the reason, in a sentence, when it is not.
+    pub fn cpu_power(&self) -> Result<(), String> {
+        lock(&self.shared.cpu_status).clone()
+    }
+
+    /// What opening the meter of the CPU package's draw came to when the
+    /// sampler started: `Err` with the reason when it could not be opened.
+    pub fn cpu_power_at_start(&self) -> Result<(), String> {
+        self.cpu_at_start.clone()
     }
 
     /// Registers a subscriber; every later sample is sent to it. Dropping

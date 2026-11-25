@@ -198,12 +198,14 @@ struct Notes {
 
 /// The lines the log gets about an engine: what discovery found, where each
 /// baseline stands, then `power` (one line per GPU about its power, read at
-/// discovery), what went wrong with the stores and the settings, and
+/// discovery), whether the CPU package's draw can be read (as it stood when
+/// the engine started, so that it is said once), what went wrong with the stores and the settings, and
 /// whether discovery will be repeated.
 fn discovery_report(engine: &Engine, power: &[String]) -> Vec<String> {
     let mut lines: Vec<String> =
         engine.discovery_lines().into_iter().map(|line| format!("discovery: {line}")).collect();
     lines.extend(power.iter().map(|line| format!("discovery: {line}")));
+    lines.push(format!("discovery: {}", power::cpu_power_line(&engine.cpu_power_at_start())));
     lines.extend(engine.settings_failures().iter().map(|f| format!("machine settings: {f}")));
     if let Some(reason) = engine.degraded() {
         lines.push(format!("discovery will be repeated: {reason}"));

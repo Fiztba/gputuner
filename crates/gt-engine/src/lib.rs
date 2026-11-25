@@ -40,7 +40,8 @@ pub use engine::{
 pub use events::EngineEvent;
 pub use profiles::{ProfileError, ProfilesUnreadable, Settle};
 pub use sampler::{
-    PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig, SystemSource,
+    CpuMeter, PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig,
+    SystemSource, NO_CPU_METER,
 };
 pub use tuning::{ApplyLevel, TuningError, TuningStoreError};
 

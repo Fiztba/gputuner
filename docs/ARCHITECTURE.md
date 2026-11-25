@@ -645,6 +645,37 @@ Not seen: a cap with fewer cores busy; the three classes capped differently; the
 two settings (the maximum state, the boost mode); a change of the laptop's mode or of the
 power plan while a cap is set; the cap across a restart of Windows.
 
+*The first slice is built (2026-11-25): the package's draw is read.* Tested against fakes
+(1896 Rust tests, 589 C# tests) and read on the development laptop without the service.
+It writes nothing anywhere.
+
+- *The meter* (`gt-platform`, `energy_meter`) reads the counter `Power` of Windows'
+  "Energy Meter" counter set by its English name, for every instance that is a package
+  (its name ends in `pkg` and has a part `package<N>`, in any letter case; `_Total` is
+  never counted), and sums them. Windows describes the counter as the "average power over
+  each sampling interval in milliwatts". A reading that cannot be made is no reading,
+  never 0 and never an old number: the first after opening, a failed counter, a value
+  that is zero, negative or above a kilowatt for one package, and a sum in which any one
+  package is missing.
+- *The sampler* opens the meter once and fills `cpu_package_power_mw` in every system
+  sample, also when the battery cannot be read. After ten failed readings in a row, and
+  where the meter did not open at the start, it tries to open it again, at most once a
+  minute.
+- *The capability* `cpu_power` is `read_only` while a meter is open and `unavailable` with
+  the meter's reason otherwise. The service's log says which, once per engine.
+- *The clients.* `gputuner status` has a line "CPU package"; `gputuner monitor` gives the
+  lowest, the average and the highest and how many samples had no reading. The window's
+  Power card has "CPU package" and, while both are known, the sum with the selected GPU's
+  draw; where the machine gives no reading it says so quietly, with the reason.
+- *Seen on the laptop, without the service:* `gputuner --direct monitor 4` gave 15.8 to
+  16.3 W with the machine idle, and no reading in the first of the four samples, as
+  designed. `gputuner --direct status` takes one sample and therefore shows none; through
+  the service it shows the latest.
+
+Left open: the rule for which instance is a package comes from this one laptop's names,
+and a machine that spells them otherwise reads as `unavailable`, with the names in the
+reason; the counter code repeats what the generic GPU backend has for its own counters.
+
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
 that is set by hand (journal, read-back, put-back, recovery at start, the plan's change),

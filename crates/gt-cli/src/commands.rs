@@ -187,6 +187,9 @@ fn power_json(sample: &Value, capabilities: &Value, settings: Result<Value, Stri
         "discharging": sample["discharging"],
         "battery_rate_mw": sample["battery_rate_mw"],
         "battery_assist": sample["battery_assist"],
+        // `null` where the machine has no energy meter, the reading failed,
+        // or an older service does not send it.
+        "cpu_package_power_mw": sample["cpu_package_power_mw"],
         "system_capabilities": capabilities,
         "adapter_rating_mw": rating,
         "adapter_rating_error": rating_error,
@@ -235,6 +238,8 @@ fn power_text(out: &mut String, power: &Value) {
     let _ = writeln!(out, "  battery state: {}", battery_state(power));
     let assist = scalar("battery_assist", &power["battery_assist"]);
     let _ = writeln!(out, "  battery assist (on AC and discharging): {assist}");
+    let cpu = scalar("cpu_package_power_mw", &power["cpu_package_power_mw"]);
+    let _ = writeln!(out, "  CPU package: {cpu}");
     let capabilities = list(&power["system_capabilities"]);
     if capabilities.is_empty() {
         let _ = writeln!(out, "  system capabilities: {NA}");

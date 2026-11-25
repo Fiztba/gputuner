@@ -1,4 +1,5 @@
 //! Windows plumbing: device enumeration, registry reads, power source, the
+//! CPU package's draw from Windows' energy meter (read-only), the
 //! app's two folders and their access control, pipe peer checks, process
 //! helpers, the event log and SHA-256 hashing.
 //!
@@ -71,6 +72,7 @@ pub mod class_key;
 pub mod devices;
 pub mod dirs;
 pub mod elevation;
+pub mod energy_meter;
 pub mod event_log;
 mod file_info;
 pub mod hash;

@@ -4,9 +4,10 @@ using GpuTuner.Ipc;
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// The dashboard's Power card: battery state, battery assist and the stored adapter rating.
-/// It only detects and reports; no CPU or GPU limit is changed. Every member must be used on
-/// the UI thread. The save half is in PowerViewModel.Rating.cs.
+/// The dashboard's Power card: battery state, battery assist, the CPU package's draw and the
+/// stored adapter rating. It only detects and reports; no CPU or GPU limit is changed. Every
+/// member must be used on the UI thread. The save half is in PowerViewModel.Rating.cs, the CPU
+/// lines are in PowerViewModel.Cpu.cs.
 /// </summary>
 public sealed partial class PowerViewModel : ObservableObject
 {
@@ -99,10 +100,14 @@ public sealed partial class PowerViewModel : ObservableObject
         UnavailableNote = string.Empty;
         RatingMessage = string.Empty;
         UpdateShare();
+        ResetCpu();
         ApplySettings(null);
     }
 
-    /// <summary>Reads the two system capabilities; a service that reports neither is taken at its word.</summary>
+    /// <summary>
+    /// Reads the system capabilities (battery readings, adapter rating, the CPU package's draw);
+    /// a service that reports none of them is taken at its word.
+    /// </summary>
     public void ApplyCapabilities(IReadOnlyList<Capability>? capabilities)
     {
         var notes = new List<string>();
@@ -117,6 +122,7 @@ public sealed partial class PowerViewModel : ObservableObject
         _budgetSupported = budget is not null && budget.State != CapabilityState.Unavailable;
         UnavailableNote = string.Join(" ", notes);
         UpdateRating();
+        ApplyCpuCapability(capabilities);
     }
 
     private static string Describe(Capability capability) =>
@@ -140,6 +146,7 @@ public sealed partial class PowerViewModel : ObservableObject
     {
         StaleNote = string.Empty;
         BatteryLine = DescribeBattery(sample);
+        ShowCpuSample(sample);
         IsBatteryAssist = sample?.BatteryAssist == true;
         AssistState = "Battery assist: " + sample?.BatteryAssist switch
         {
@@ -171,6 +178,7 @@ public sealed partial class PowerViewModel : ObservableObject
     {
         _gpuPowerMw = powerMw;
         UpdateGpuShare();
+        UpdateCpu();
     }
 
     private static string Rate(long? rateMw) =>

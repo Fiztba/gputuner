@@ -20,7 +20,7 @@ use gt_core::{
 use gt_engine::discovery::{DiscoveredGpu, Discovery, Guarded};
 use gt_engine::settings_store::Trust;
 use gt_engine::testing::{identity, Fake as LimitFake, FakeCeiling, FakeControls, FakeLimit};
-use gt_engine::{BaselineStore, Engine, JournalFinding, SamplerConfig, SystemSource};
+use gt_engine::{BaselineStore, CpuMeter, Engine, JournalFinding, SamplerConfig, SystemSource};
 
 use crate::access::{Caller, Identification};
 use crate::pipe_server::{live_identify, Identify, Pipe};
@@ -36,8 +36,22 @@ pub use start_up::{
     MONDAY, TUESDAY,
 };
 
-/// A laptop on mains power whose battery is discharging anyway.
+/// The CPU package's draw in the wire examples, in milliwatts.
+pub const EXAMPLE_CPU_PACKAGE_MW: u32 = 43_070;
+
+/// A laptop on mains power whose battery is discharging anyway, and whose
+/// CPU package draws [`EXAMPLE_CPU_PACKAGE_MW`] at every reading.
 pub struct OnAcDischarging;
+
+/// A meter of the CPU package's draw that always reads
+/// [`EXAMPLE_CPU_PACKAGE_MW`]. Reads nothing from any hardware.
+struct ExampleCpuMeter;
+
+impl CpuMeter for ExampleCpuMeter {
+    fn package_power_mw(&mut self) -> Option<u32> {
+        Some(EXAMPLE_CPU_PACKAGE_MW)
+    }
+}
 
 impl SystemSource for OnAcDischarging {
     fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String> {
@@ -50,6 +64,10 @@ impl SystemSource for OnAcDischarging {
             battery_percent: Some(74),
             ..SystemSample::empty(timestamp_ms)
         })
+    }
+
+    fn open_cpu_meter(&self) -> Result<Box<dyn CpuMeter>, String> {
+        Ok(Box::new(ExampleCpuMeter))
     }
 }
 

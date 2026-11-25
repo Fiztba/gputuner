@@ -37,13 +37,14 @@ internal static class WpfHost
 
 /// <summary>
 /// The window's real dashboard, bound to a view model and laid out in memory at the size a
-/// window would give it. Use it on <see cref="WpfHost.Ui"/> only.
+/// window would give it. Use it on <see cref="WpfHost.Ui"/> only. <see cref="Card"/> is the
+/// Tuning card unless another card of the dashboard is named (x:Name, "PowerPanel").
 /// </summary>
 internal sealed class LaidOutDashboard
 {
     private readonly Border _root;
 
-    public LaidOutDashboard(MainViewModel window, double width, double height = 1500)
+    public LaidOutDashboard(MainViewModel window, double width, double height = 1500, string card = "TuningPanel")
     {
         View = new DashboardView { DataContext = window };
         // What MainWindow's style gives the dashboard: background, font and layout rounding.
@@ -58,7 +59,7 @@ internal sealed class LaidOutDashboard
         TextElement.SetFontFamily(_root, new FontFamily("Segoe UI"));
         TextElement.SetFontSize(_root, 13);
         TextElement.SetForeground(_root, (Brush)Application.Current.FindResource("TextBrush"));
-        Card = (FrameworkElement)View.FindName("TuningPanel");
+        Card = (FrameworkElement)View.FindName(card);
         Slider = (Slider)View.FindName("TempLimitSlider");
         ProfileList = (ItemsControl)View.FindName("ProfileList");
         LimitList = (ItemsControl)View.FindName("LimitList");
@@ -67,7 +68,7 @@ internal sealed class LaidOutDashboard
 
     public DashboardView View { get; }
 
-    /// <summary>The Tuning card's outer border.</summary>
+    /// <summary>The outer border of the card this layout looks at: the Tuning card unless another was named.</summary>
     public FrameworkElement Card { get; }
 
     public Slider Slider { get; }
@@ -138,7 +139,7 @@ internal sealed class LaidOutDashboard
     }
 
     /// <summary>
-    /// Everything on the Tuning card that a user could not see whole: a part that layout had
+    /// Everything on the card that a user could not see whole: a part that layout had
     /// to clip, or that lies outside the card. Empty when the card is laid out as meant.
     /// </summary>
     public List<string> Problems()
@@ -183,7 +184,7 @@ internal sealed class LaidOutDashboard
             .Where(text => text.Length > 0)
             .ToList();
 
-    /// <summary>Saves a picture of the dashboard from its top down to the end of the Tuning card.</summary>
+    /// <summary>Saves a picture of the dashboard from its top down to the end of <see cref="Card"/>.</summary>
     public void Save(string folder, string name)
     {
         Directory.CreateDirectory(folder);

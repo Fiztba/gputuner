@@ -56,6 +56,8 @@ struct SystemStats {
     assist_known: u64,
     assist: u64,
     battery_rate: Stat,
+    /// The CPU package's draw, over the samples that had one.
+    cpu_package: Stat,
 }
 
 /// Collects samples per GPU, ordered by GPU id, plus the system samples.
@@ -74,6 +76,9 @@ impl Monitor {
             s.assist += u64::from(assist);
         }
         s.battery_rate.add(sample, "battery_rate_mw");
+        // Missing (an older service) and `null` (no meter, or the read
+        // failed) are both a sample without a reading.
+        s.cpu_package.add(sample, "cpu_package_power_mw");
     }
 
     pub fn add(&mut self, gpu: &str, sample: &Value) {
@@ -133,6 +138,11 @@ impl Monitor {
             "battery_assist_share_percent": share,
             "min_battery_rate_mw": sys.battery_rate.min,
             "max_battery_rate_mw": sys.battery_rate.max,
+            "cpu_package_samples": sys.cpu_package.count,
+            "cpu_package_missing_samples": sys.samples - sys.cpu_package.count,
+            "min_cpu_package_power_mw": sys.cpu_package.min,
+            "avg_cpu_package_power_mw": sys.cpu_package.avg(),
+            "max_cpu_package_power_mw": sys.cpu_package.max,
         });
         json!({
             "source": source,
@@ -194,6 +204,7 @@ fn system_text(out: &mut String, system: &Value) {
     let _ = writeln!(out, "System");
     if samples == 0 {
         let _ = writeln!(out, "  battery: {NA} (no system samples arrived)");
+        let _ = writeln!(out, "  CPU package: {NA} (no system samples arrived)");
         return;
     }
     let _ = writeln!(out, "  samples: {samples}");
@@ -216,6 +227,14 @@ fn system_text(out: &mut String, system: &Value) {
         "  battery rate (negative while discharging): min {} / max {}",
         scalar("min_battery_rate_mw", &system["min_battery_rate_mw"]),
         scalar("max_battery_rate_mw", &system["max_battery_rate_mw"])
+    );
+    let missing = system["cpu_package_missing_samples"].as_u64().unwrap_or(0);
+    let _ = writeln!(
+        out,
+        "  CPU package: min {} / avg {} / max {} (no reading in {missing} of {samples} samples)",
+        scalar("min_cpu_package_power_mw", &system["min_cpu_package_power_mw"]),
+        scalar("avg_cpu_package_power_mw", &system["avg_cpu_package_power_mw"]),
+        scalar("max_cpu_package_power_mw", &system["max_cpu_package_power_mw"])
     );
 }
 
@@ -288,5 +307,68 @@ mod tests {
         let shown = text(&v);
         assert!(shown.contains("battery assist (on AC and discharging): n/a\n"), "{shown}");
         assert!(shown.contains("min n/a / max n/a"), "{shown}");
+    }
+
+    /// The system samples of the `get_system_history` wire example.
+    fn example_samples() -> Vec<Value> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../schemas/get_system_history.response.json");
+        let reply: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        reply["result"]["samples"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn cpu_package_summary_counts_only_samples_with_a_reading() {
+        let mut samples = example_samples();
+        assert_eq!(samples.len(), 3);
+        samples[1]["cpu_package_power_mw"] = json!(26_000);
+        // An older service: no field at all. A machine without a meter: null.
+        let mut older = samples[0].clone();
+        older.as_object_mut().unwrap().remove("cpu_package_power_mw");
+        let mut unmetered = samples[0].clone();
+        unmetered["cpu_package_power_mw"] = Value::Null;
+        samples.extend([older, unmetered]);
+        let mut m = Monitor::default();
+        for sample in &samples {
+            m.add_system(sample);
+        }
+        let v = m.to_json(5, 1000, "service");
+        let s = &v["system"];
+        assert_eq!(s["samples"].as_u64(), Some(5));
+        assert_eq!(s["cpu_package_samples"].as_u64(), Some(3));
+        assert_eq!(s["cpu_package_missing_samples"].as_u64(), Some(2));
+        assert_eq!(s["min_cpu_package_power_mw"], json!(26_000.0));
+        // (43070 + 26000 + 43070) / 3, to the milliwatt.
+        assert_eq!(s["avg_cpu_package_power_mw"], json!(37_380.0));
+        assert_eq!(s["max_cpu_package_power_mw"], json!(43_070.0));
+        let shown = text(&v);
+        assert!(
+            shown.contains(
+                "  CPU package: min 26.0 W / avg 37.4 W / max 43.1 W (no reading in 2 of 5 samples)\n"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn cpu_package_without_any_reading_is_na() {
+        let mut m = Monitor::default();
+        m.add_system(&json!({ "battery_assist": false }));
+        m.add_system(&json!({ "battery_assist": false, "cpu_package_power_mw": null }));
+        let v = m.to_json(2, 1000, "direct");
+        let s = &v["system"];
+        assert_eq!(s["cpu_package_samples"].as_u64(), Some(0));
+        assert_eq!(s["cpu_package_missing_samples"].as_u64(), Some(2));
+        for key in ["min_cpu_package_power_mw", "avg_cpu_package_power_mw", "max_cpu_package_power_mw"]
+        {
+            assert_eq!(s[key], Value::Null, "{key}");
+        }
+        let shown = text(&v);
+        assert!(
+            shown.contains("  CPU package: min n/a / avg n/a / max n/a (no reading in 2 of 2 samples)\n"),
+            "{shown}"
+        );
+        let none = text(&Monitor::default().to_json(1, 1000, "direct"));
+        assert!(none.contains("  CPU package: n/a (no system samples arrived)\n"), "{none}");
     }
 }
