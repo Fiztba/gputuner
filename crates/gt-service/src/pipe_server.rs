@@ -18,13 +18,17 @@
 //!   hands it to the engine, `apply_override`, `remove_override` and
 //!   `remove_foreign_override`, which write the GPU's driver key through
 //!   the engine, `keep_override` and `set_allow_unvalidated_overrides`.
+//! - `cpu_cap`: `get_cpu_cap`, and `set_cpu_cap` and `clear_cpu_cap`,
+//!   which write the power plan through the engine.
 //! - `history`: fitting history results into one frame, and turning what
 //!   the engine publishes into events.
 //!
 //! Two methods change hardware, `apply` and `revert`, and three the
 //! registry, `apply_override`, `remove_override` and
 //! `remove_foreign_override` (the GPU's driver key, for `override` clients
-//! only), and only through the engine in use, which validates, journals or
+//! only), and two the power plan, `set_cpu_cap` and `clear_cpu_cap` (the
+//! mains cap on the processor's frequency, for `tune` clients), and only
+//! through the engine in use, which validates, journals or
 //! saves first and reads back. Seven
 //! change the service's own files and nothing else: `set_adapter_rating`
 //! (the settings), `put_profile`, `delete_profile` and `keep` (the
@@ -32,7 +36,8 @@
 //! app's copy of a firmware image), `keep_override` (the override journal)
 //! and `set_allow_unvalidated_overrides` (the settings). The service's own
 //! watch also writes the power limit while a power ceiling is in force
-//! (the hold, see [`crate::applied`]). Every other method only reads. Before a
+//! (the hold, see [`crate::applied`]), and the power plan when it moves or
+//! puts back the cap. Every other method only reads. Before a
 //! connection's first request is answered the client's token is read (see
 //! [`crate::access`]); each method is then allowed or refused by the access
 //! level it needs.
@@ -55,6 +60,7 @@ use crate::stop::Stop;
 
 mod accept;
 mod ceiling;
+mod cpu_cap;
 mod dispatch;
 mod history;
 mod image;
@@ -255,6 +261,8 @@ impl ServerError {
     }
 }
 
+#[cfg(test)]
+mod cpu_cap_tests;
 #[cfg(test)]
 mod limit_tests;
 #[cfg(test)]

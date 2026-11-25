@@ -93,6 +93,13 @@ pub enum Method {
     Revert,
     /// What is applied to one GPU, and its newest incident.
     GetTuningState,
+    /// The cap on the processor's frequency: what the power plan holds and
+    /// what this app applied.
+    GetCpuCap,
+    /// Cap the processor's frequency on mains, journal first, read back after.
+    SetCpuCap,
+    /// Put back what the power plan held before this app's cap.
+    ClearCpuCap,
     /// Every stored profile.
     ListProfiles,
     /// Create a profile, or change one.
@@ -131,7 +138,7 @@ pub enum Method {
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 29] = [
+    pub const ALL: [Method; 32] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -147,6 +154,9 @@ impl Method {
         Method::Apply,
         Method::Revert,
         Method::GetTuningState,
+        Method::GetCpuCap,
+        Method::SetCpuCap,
+        Method::ClearCpuCap,
         Method::ListProfiles,
         Method::PutProfile,
         Method::DeleteProfile,
@@ -181,6 +191,9 @@ impl Method {
             Method::Apply => Apply::NAME,
             Method::Revert => Revert::NAME,
             Method::GetTuningState => GetTuningState::NAME,
+            Method::GetCpuCap => GetCpuCap::NAME,
+            Method::SetCpuCap => SetCpuCap::NAME,
+            Method::ClearCpuCap => ClearCpuCap::NAME,
             Method::ListProfiles => ListProfiles::NAME,
             Method::PutProfile => PutProfile::NAME,
             Method::DeleteProfile => DeleteProfile::NAME,
@@ -214,6 +227,7 @@ impl Method {
             | Method::GetSettings
             | Method::GetControls
             | Method::GetTuningState
+            | Method::GetCpuCap
             | Method::ListProfiles
             | Method::GetPowerPolicies
             | Method::GetOverride
@@ -223,7 +237,9 @@ impl Method {
             | Method::Revert
             | Method::PutProfile
             | Method::DeleteProfile
-            | Method::Keep => Access::Tune,
+            | Method::Keep
+            | Method::SetCpuCap
+            | Method::ClearCpuCap => Access::Tune,
             Method::PutFirmwareImage
             | Method::ApplyOverride
             | Method::RemoveOverride
@@ -280,6 +296,7 @@ macro_rules! method_spec {
 }
 
 mod ceiling;
+mod cpu_cap;
 mod power;
 mod profiles;
 mod tuning;
@@ -298,6 +315,10 @@ pub use ceiling::{
 
 pub use power::{GetPowerPolicies, GetPowerPoliciesParams, GetPowerPoliciesResult};
 
+pub use cpu_cap::{
+    ClearCpuCap, ClearCpuCapParams, ClearCpuCapResult, CpuCapEvent, GetCpuCap, GetCpuCapParams,
+    GetCpuCapResult, SetCpuCap, SetCpuCapParams, SetCpuCapResult, CPU_CAP_EVENT,
+};
 pub use profiles::{
     DeleteProfile, DeleteProfileParams, DeleteProfileResult, Keep, KeepParams, KeepResult,
     ListProfiles, ListProfilesParams, ListProfilesResult, ProfilesEvent, PutProfile,

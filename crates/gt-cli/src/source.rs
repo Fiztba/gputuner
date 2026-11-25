@@ -306,6 +306,15 @@ impl Source for Direct {
                     command: "override allow-unvalidated",
                 })
             }
+            // The cap as this engine sees it: it reads the power plan and,
+            // having no data folder it writes, answers `unavailable`.
+            Method::GetCpuCap => json!({ "state": engine.cpu_cap_state() }),
+            // The cap on the processor's frequency is set and put back by
+            // the service alone. The engine is not even asked.
+            Method::SetCpuCap => return Err(CliError::CpuCapNeedsService(crate::cpu_cap::SET)),
+            Method::ClearCpuCap => {
+                return Err(CliError::CpuCapNeedsService(crate::cpu_cap::CLEAR))
+            }
             Method::PutFirmwareImage => {
                 return Err(CliError::Data(
                     "direct mode takes a firmware image whole, not in pieces".into(),

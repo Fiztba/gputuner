@@ -135,6 +135,13 @@ Commands:
                      yet; it stays on until it is switched off. Switching it off leaves an
                      override already written alone (needs the service and an elevated
                      administrator terminal)
+  cpu-cap            the cap on the processor's frequency on mains, which lowers what the CPU
+                     draws (not a limit in watts): whether GPUTuner has one applied, what the
+                     active power plan holds, and the range a request may name
+  cpu-cap set <MHz>  cap the processor's frequency on mains, in whole megahertz, in the active
+                     power plan; GPUTuner only lowers what the plan holds (needs the service)
+  cpu-cap clear      put back what the power plan held before GPUTuner's first change (needs
+                     the service)
 
 The Windows service (install, uninstall, start and stop need an administrator terminal):
   service status     the registration, whether it is registered for Safe Mode, the state,

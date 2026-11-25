@@ -676,6 +676,82 @@ Left open: the rule for which instance is a package comes from this one laptop's
 and a machine that spells them otherwise reads as `unavailable`, with the names in the
 reason; the counter code repeats what the generic GPU backend has for its own counters.
 
+*The cap as a control set by hand* (slice 2; settled 2026-11-25, before it was built).
+
+- *What is written:* the mains value of "Maximum processor frequency" of the active power
+  plan, for each of the three efficiency classes Windows has the setting for, all to the
+  same number of megahertz, through Windows' power-setting calls; and then the plan is
+  made active again, which is how Windows takes a changed value. Nothing else in the plan
+  is touched, and never a battery value. Beside the override's values in the display
+  adapter's key, it is the only thing this app writes that outlasts a restart of Windows.
+- *Range.* From a floor of 1000 MHz, the lowest that was tried, in steps of 100 MHz. Both
+  are this app's choice, not hardware values. There is no upper end: a cap above what the
+  cores reach does nothing. On a processor whose nominal frequency, as Windows reports
+  it, is at or below the floor, the cap is not offered.
+- *It only lowers.* Where the plan already holds a cap on mains for any class, a request
+  above the lowest of them is refused: this app does not raise what somebody set. What
+  was there for each class is what a put-back writes.
+- *Journal first.* A file of its own in the data folder records the plan's id, the three
+  values that were there, the value about to be written, the boot session, the client's
+  account and the service's process, flushed before the write. The write is read back;
+  a value that does not read back as written is put back and reported.
+- *One at a time.* A second request while a cap is applied replaces it: the journal keeps
+  the values from before the first.
+- *The watch* looks every few seconds, with the others. The active plan is another one:
+  the cap is put back in the plan that was left and applied in the one that is active,
+  journal first, and if that plan already holds a lower cap it is left as it is and the
+  apply ends there, said as an incident. A value in the active plan that is no longer
+  what this app wrote: somebody else changed it; the apply is dropped, nothing is put
+  back over their value, and it is not repeated.
+- *When it goes away.* "Clear" puts back the three values. So does a stop of the service
+  and a shutdown of Windows, because this setting would otherwise still be there at the
+  next start. A journal entry found at a start of the service's process, left by a run
+  that ended without that, is put back where the plan still holds what this app wrote
+  and closed either way. An engine that replaces another in the same process (after a
+  restart of the display adapter, for one) takes the entry over and goes on watching.
+- *Who may.* `tune`, like every control within factory limits; reading it is open to
+  everyone. Not in Safe Mode. The in-process engine of `--direct` stores nothing and
+  sets no cap.
+- *On the wire:* `get_cpu_cap`, `set_cpu_cap` with the megahertz, `clear_cpu_cap`, and the
+  event `cpu_cap` at every change. On the command line: `gputuner cpu-cap`, `cpu-cap set
+  <MHz>` and `cpu-cap clear`. The window gets it with the budget's page.
+
+*The second slice is built (2026-11-25): the cap, set by hand.* Tested against fakes (1970
+Rust tests, 596 C# tests). **No power setting has been written by it yet,** and no agent
+ever ran the code that writes one.
+
+- *The plan* (`gt-platform`, `power_plan`) reads the active plan, the machine's plans, a
+  plan's caps and the nominal frequency, and writes the mains value of the three settings
+  through `PowerWriteACValueIndex`, making the plan active again only when it is the
+  active one. It refuses an id that is no GUID or no plan of the machine. The two calls
+  that change something are left out of test builds.
+- *The engine* reaches the plan only when it is handed one: the installed service hands
+  it the writing one, the in-process engine a reading one, and every other engine has
+  none and says the cap is unavailable. The journal is `cpu-cap-journal.json` in the data
+  folder. Set, clear, the watch, the start and the stop are as "The cap as a control set
+  by hand" says; the cap's state belongs to the data folder, not to one engine, so an
+  engine that replaces another goes on with it, and a closed engine still serves it.
+- *The service:* `get_cpu_cap`, `set_cpu_cap` and `clear_cpu_cap`; the `cpu_cap` event to
+  every subscriber; the watch at each tick; the put-back at a stop and at a shutdown,
+  before the GPU's values; the start's look on every engine taken into use. Refusals:
+  `out_of_range` for the range and the "only lowers" rule, `not_available` where the cap
+  cannot be set and in Safe Mode, `readback_mismatch`, `internal` when Windows refuses a
+  power call.
+- *As built, where the text above does not say:* when somebody else changed some of the
+  three classes, the classes that still hold this app's value are put back and theirs are
+  left alone. An apply that fails puts every class back to what was there before. A
+  put-back at start that fails keeps its entry, so that the next start tries again.
+- *Command line:* `gputuner cpu-cap` shows the state, the plan and its caps, what a clear
+  would put back, the range and the newest incident; `cpu-cap set <MHz>` and `cpu-cap
+  clear` change it. Read on the laptop without the service: the plan Balanced, no cap on
+  any class, and the in-process engine saying that it sets none.
+
+Left open: a machine on which Windows lacks the setting for one of the classes reads as
+unavailable; a second cap that fails part way and whose put-back fails too can leave a
+class at the first cap; a stop of the service before its first discovery has finished
+puts nothing back until the next start; the watch says nothing while the active plan
+cannot be read.
+
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
 that is set by hand (journal, read-back, put-back, recovery at start, the plan's change),

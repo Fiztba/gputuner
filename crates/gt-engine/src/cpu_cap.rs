@@ -1,0 +1,314 @@
+//! The cap on the processor's frequency, set by hand: the CPU's lever of the
+//! adapter power budget (`docs/ARCHITECTURE.md`, "The cap as a control set
+//! by hand").
+//!
+//! The cap is the mains value of "Maximum processor frequency" in the active
+//! power plan, the same number of megahertz for each efficiency class. It
+//! has nothing to do with a GPU: an engine that has closed its hardware
+//! while a display adapter restarts still reads, sets, clears and watches
+//! it. It follows the discipline of every control of this app:
+//!
+//! 1. *Validate* with [`gt_core::cpu_cap::check_cpu_cap`] against what the
+//!    plan held before this app's first change: the journal's values while
+//!    a cap is applied, else what the plan holds now. It only lowers.
+//! 2. *Journal first.* The entry (the plan, the three values from before,
+//!    the value about to be written, when, the run of Windows, the client's
+//!    account and the service's process) is written to its own file in the
+//!    data folder and flushed before the plan is touched.
+//! 3. *Write and read back.* A value that does not read back as written is
+//!    put back, and the apply is reported as failed.
+//! 4. *Watch* ([`CpuCap::watch`]): the active plan became another one (the
+//!    cap is put back in the plan that was left and applied in the one that
+//!    is active, unless that one already holds a lower cap), or the value is
+//!    no longer this app's (the apply is dropped and not repeated).
+//! 5. *Put back*: on request ("clear"), at a stop of the service and at a
+//!    shutdown of Windows, and at the start of a process that finds an entry
+//!    another process left behind.
+//!
+//! A put-back never writes over somebody else's value: a class whose value
+//! is no longer one this app wrote is left as it is ([`put_back_target`]).
+//!
+//! The power plan is reached through a seam, [`PowerPlan`], so that every
+//! test gives a fake. The real one, [`PlatformPowerPlan`], is given to an
+//! engine only by the code that starts it: the installed service gives the
+//! one that writes, the command line's direct mode one that only reads, and
+//! every other engine has none and reports the cap as `unavailable`.
+//!
+//! The pieces: `journal` (the file), `state` (what clients see), `apply`
+//! (set, clear and every put-back), `watch` (the watch and the start).
+
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+
+use gt_core::cpu_cap::{ClassCaps, CpuCapIncident, CpuCapRefusal, CPU_CAP_CLASSES};
+use gt_platform::secure_dir::Trust;
+
+use crate::tuning::store::TuningStoreError;
+use crate::tuning::Home;
+
+mod apply;
+pub mod journal;
+mod state;
+mod watch;
+
+pub use journal::{CapEntry, CapFile, CPU_CAP_FILE};
+
+/// The active power plan as the engine reads and writes it. A trait so that
+/// tests can give their own; the real one is [`PlatformPowerPlan`]. Every
+/// error is a plain sentence.
+pub trait PowerPlan: Send + Sync {
+    /// The id of the active power plan, as Windows writes it. Only reads.
+    fn active_plan(&self) -> Result<String, String>;
+
+    /// The caps the plan `plan` holds on mains, one per efficiency class, in
+    /// megahertz (`0`: none). Only reads.
+    fn mains_caps(&self, plan: &str) -> Result<ClassCaps, String>;
+
+    /// **Writes the mains caps** of the plan `plan`, and has Windows take
+    /// them when that plan is the active one. Nothing else is changed.
+    fn write_mains_caps(&self, plan: &str, mhz: &ClassCaps) -> Result<(), String>;
+
+    /// The processor's nominal frequency in megahertz, as Windows reports it
+    /// for its fastest core; `None` when it does not say. Only reads.
+    fn nominal_mhz(&self) -> Option<u32>;
+}
+
+/// The machine's own power plans, through `gt-platform`'s [`power_plan`]
+/// (gt_platform::power_plan).
+///
+/// [`PlatformPowerPlan::writing`] **writes the power plan** when it is asked
+/// to: only the installed service's engine is given it.
+/// [`PlatformPowerPlan::reading_only`] refuses every write.
+pub struct PlatformPowerPlan {
+    writes: bool,
+}
+
+impl PlatformPowerPlan {
+    /// The machine's power plans, read and **written**.
+    pub fn writing() -> Self {
+        Self { writes: true }
+    }
+
+    /// The machine's power plans, read only: a write is refused before
+    /// Windows is asked anything.
+    pub fn reading_only() -> Self {
+        Self { writes: false }
+    }
+}
+
+impl PowerPlan for PlatformPowerPlan {
+    fn active_plan(&self) -> Result<String, String> {
+        gt_platform::power_plan::active_plan().map_err(|error| error.to_string())
+    }
+
+    fn mains_caps(&self, plan: &str) -> Result<ClassCaps, String> {
+        gt_platform::power_plan::read_frequency_caps(plan)
+            .map(|caps| caps.mains_mhz)
+            .map_err(|error| error.to_string())
+    }
+
+    fn write_mains_caps(&self, plan: &str, mhz: &ClassCaps) -> Result<(), String> {
+        if !self.writes {
+            return Err("this engine only reads the power plan and writes nothing".to_owned());
+        }
+        gt_platform::power_plan::write_mains_frequency_caps(plan, mhz)
+            .map_err(|error| error.to_string())
+    }
+
+    fn nominal_mhz(&self) -> Option<u32> {
+        gt_platform::power_plan::nominal_mhz()
+    }
+}
+
+/// Why a cap was not set or not put back. The texts are plain sentences for
+/// the client.
+#[derive(Debug, thiserror::Error)]
+pub enum CpuCapError {
+    /// The cap asked for is outside the range this app offers, or above a
+    /// cap the plan already holds (`out_of_range`). Nothing was written.
+    #[error(transparent)]
+    Refused(#[from] CpuCapRefusal),
+    /// The cap cannot be set here: the state's reason says why
+    /// (`not_available`). Nothing was written.
+    #[error("{0}")]
+    NotAvailable(String),
+    /// A value did not read back as it was written (`readback_mismatch`).
+    /// The text says what was put back, and whether that worked.
+    #[error("{0}")]
+    ReadbackMismatch(String),
+    /// Windows refused to read or write the power plan. The text says what
+    /// the plan holds and what was put back.
+    #[error("{0}")]
+    Windows(String),
+    /// The cap's journal could not be read or written, so nothing was
+    /// written to the power plan.
+    #[error("the cap's journal cannot be used, so nothing was written to the power plan: {0}")]
+    Store(TuningStoreError),
+}
+
+/// What a set or a clear came to: the state afterwards, and the lines for
+/// the service's log, one for every write and put-back (with the plan, the
+/// values before and after and the client's account) and every incident.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CpuCapChange {
+    /// The state afterwards, as `get_cpu_cap` gives it.
+    pub state: gt_core::cpu_cap::CpuCapState,
+    /// The lines for the log.
+    pub lines: Vec<String>,
+}
+
+/// What the cap's journal is in memory: the file's contents, or why it
+/// could not be read (and then nothing is set or put back until it can).
+struct Mem {
+    file: Result<CapFile, String>,
+    /// Lines for the log about changes a request made before it failed
+    /// (the watch it ran first moved or dropped the cap): the next look of
+    /// the watch hands them on, so that no change goes unlogged.
+    unlogged: Vec<String>,
+}
+
+/// The cap's state of one data folder, shared by every engine of the process
+/// that uses that folder (it hangs on the shared tuning state): an engine
+/// that replaces another takes an applied cap over as it is.
+pub(crate) struct CpuCap {
+    /// One set, clear, watch, start or stop at a time.
+    op: Mutex<()>,
+    mem: Mutex<Mem>,
+}
+
+/// What an operation needs to know about the engine it runs in.
+pub(crate) struct Ctx<'a> {
+    /// The data folder, the event listeners and why nothing is stored.
+    pub home: Home<'a>,
+    /// The power plan; `None` for an engine that was given none.
+    pub plan: Option<&'a dyn PowerPlan>,
+    /// Whether Windows runs in Safe Mode.
+    pub safe_mode: bool,
+    /// Which run of Windows this is, when it can be told.
+    pub boot_session: Option<u64>,
+}
+
+impl Ctx<'_> {
+    /// The data folder the journal may be written to, when there is one.
+    fn folder(&self) -> Option<(&std::path::Path, &Trust)> {
+        self.home.writable()
+    }
+}
+
+impl CpuCap {
+    /// Reads the cap's journal from `store`, when there is one. Read-only:
+    /// nothing is created. A file that cannot be read leaves its reason.
+    pub(crate) fn load(store: Option<&(std::path::PathBuf, Trust)>) -> Self {
+        let file = match store {
+            Some((dir, trust)) => journal::load(dir, trust).map_err(|error| error.to_string()),
+            None => Ok(CapFile::default()),
+        };
+        Self { op: Mutex::new(()), mem: Mutex::new(Mem { file, unlogged: Vec::new() }) }
+    }
+
+    fn mem(&self) -> MutexGuard<'_, Mem> {
+        self.mem.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for the operation in progress, if any, and holds the next.
+    fn begin(&self) -> MutexGuard<'_, ()> {
+        self.op.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// As [`CpuCap::begin`], but gives up at once when one is in progress.
+    fn try_begin(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.op.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// The journal's entry, from memory; `None` when there is none or the
+    /// journal cannot be read.
+    pub(crate) fn entry(&self) -> Option<CapEntry> {
+        self.mem().file.as_ref().ok().and_then(|file| file.entry.clone())
+    }
+
+    /// The newest incident, from memory.
+    fn incident(&self) -> Option<CpuCapIncident> {
+        self.mem().file.as_ref().ok().and_then(|file| file.incident.clone())
+    }
+
+    /// Keeps `lines` for the next look of the watch.
+    fn keep_unlogged(&self, lines: Vec<String>) {
+        self.mem().unlogged.extend(lines);
+    }
+
+    /// The lines kept for the log, which are then forgotten.
+    fn take_unlogged(&self) -> Vec<String> {
+        std::mem::take(&mut self.mem().unlogged)
+    }
+
+    /// The journal as memory has it, or why it cannot be read.
+    fn file(&self) -> Result<CapFile, String> {
+        self.mem().file.clone()
+    }
+
+    /// Writes `next` to the file and flushes it, and takes it into memory
+    /// only when that worked: what is done before the power plan is touched.
+    fn commit(&self, ctx: &Ctx<'_>, next: CapFile) -> Result<(), CpuCapError> {
+        let Some((dir, trust)) = ctx.folder() else {
+            return Err(CpuCapError::NotAvailable(state::no_folder(ctx.home.memory_reason)));
+        };
+        journal::save(dir, trust, &next).map_err(CpuCapError::Store)?;
+        self.mem().file = Ok(next);
+        Ok(())
+    }
+
+    /// Takes `next` into memory whatever happens to the file, for what is
+    /// already true of the power plan; returns why the file could not be
+    /// written, when it could not. The next change writes it again.
+    fn record(&self, ctx: &Ctx<'_>, next: CapFile) -> Option<String> {
+        let saved = match ctx.folder() {
+            Some((dir, trust)) => journal::save(dir, trust, &next).err().map(|e| e.to_string()),
+            None => Some(state::no_folder(ctx.home.memory_reason)),
+        };
+        self.mem().file = Ok(next);
+        saved
+    }
+
+    /// Publishes the state as it is now to the engine's listeners.
+    fn publish(&self, ctx: &Ctx<'_>) -> gt_core::cpu_cap::CpuCapState {
+        let state = self.state(ctx);
+        ctx.home.events.publish_cpu_cap(&state);
+        state
+    }
+}
+
+/// What a put-back writes into a plan that holds `now`: for every class
+/// whose value is one this app wrote (`ours`), the value from `before`; for
+/// every other class, what it holds, so that nobody else's value is written
+/// over. Pure.
+pub fn put_back_target(now: &ClassCaps, ours: &[u32], before: &ClassCaps) -> ClassCaps {
+    std::array::from_fn(|class| {
+        if ours.contains(&now[class]) {
+            before[class]
+        } else {
+            now[class]
+        }
+    })
+}
+
+/// Caps as text for the log and the incidents: `3000 MHz` when every class
+/// holds the same, else each class's in turn, `3000 MHz / 2500 MHz / no
+/// cap`; `0` is "no cap". Pure.
+pub fn caps_text(caps: &ClassCaps) -> String {
+    let one = |mhz: u32| if mhz == 0 { "no cap".to_owned() } else { format!("{mhz} MHz") };
+    if caps.iter().all(|&mhz| mhz == caps[0]) {
+        return one(caps[0]);
+    }
+    caps.iter().map(|&mhz| one(mhz)).collect::<Vec<_>>().join(" / ")
+}
+
+/// Every class at `mhz`.
+fn every_class(mhz: u32) -> ClassCaps {
+    [mhz; CPU_CAP_CLASSES]
+}
+
+#[cfg(test)]
+mod tests;

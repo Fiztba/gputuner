@@ -9,7 +9,8 @@
 //! `profiles`, `get_power_policies` in `power`, and `get_override`,
 //! `plan_override`, `put_firmware_image`, `apply_override`,
 //! `remove_override`, `keep_override`, `remove_foreign_override` and
-//! `set_allow_unvalidated_overrides` in `ceiling`.
+//! `set_allow_unvalidated_overrides` in `ceiling`, and `get_cpu_cap`,
+//! `set_cpu_cap` and `clear_cpu_cap` in `cpu_cap`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -18,6 +19,7 @@ use gt_ipc::{ErrorCode, Method, MethodSpec};
 use serde_json::Value;
 
 use super::ceiling::{get_override, plan_override};
+use super::cpu_cap::get_cpu_cap;
 use super::history::{fit_history, history_cap};
 use super::power::get_power_policies;
 use super::profiles::list_profiles;
@@ -155,6 +157,10 @@ impl Session {
             // the GPU's display adapter**, through the watch's seam, once
             // the engine has recorded the reload and closed.
             Method::ReloadDriver => self.reload_driver(params),
+            // Reached only by a client found to hold `tune`. **Write the
+            // power plan**: the mains cap on the processor's frequency,
+            // through the engine in use and nowhere else, journal first.
+            Method::SetCpuCap | Method::ClearCpuCap => self.cpu_cap_write(method, params),
             _ => {
                 let engine = self.engine().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -286,6 +292,8 @@ impl Session {
             // Works out what a request would write, from a fresh read on
             // this session's thread. Writes nothing.
             Method::PlanOverride => plan_override(engine, params),
+            // A fresh read of the power plan, on this session's thread.
+            Method::GetCpuCap => get_cpu_cap(engine, params),
             // Answered by `dispatch` before an engine is looked up.
             Method::Hello
             | Method::SetAdapterRating
@@ -300,7 +308,9 @@ impl Session {
             | Method::KeepOverride
             | Method::SetAllowUnvalidatedOverrides
             | Method::RemoveForeignOverride
-            | Method::ReloadDriver => {
+            | Method::ReloadDriver
+            | Method::SetCpuCap
+            | Method::ClearCpuCap => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

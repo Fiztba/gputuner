@@ -80,11 +80,13 @@ impl Service {
             pipe_name: gt_ipc::PIPE_NAME.to_owned(),
             stop,
             // The real display class key, which `remove_foreign_override`
-            // **writes**; only this engine, the installed service's, is
-            // given it.
+            // **writes**, and the machine's power plan, which the cap on the
+            // processor's frequency **writes**; only this engine, the
+            // installed service's, is given them.
             start_engine: Arc::new(|| {
                 let mut engine = Engine::start(SamplerConfig::default(), BaselineStore::Machine)?;
                 engine.use_class_key(Arc::new(gt_engine::PlatformRegistry));
+                engine.use_power_plan(Arc::new(gt_engine::PlatformPowerPlan::writing()));
                 Ok(engine)
             }),
             reload_settings: Box::new(slot::reload_machine_settings),
@@ -546,6 +548,8 @@ fn serve_claimed(
 
 #[cfg(test)]
 mod adapter_tests;
+#[cfg(test)]
+mod cpu_cap_tests;
 #[cfg(test)]
 mod safe_mode_tests;
 #[cfg(test)]

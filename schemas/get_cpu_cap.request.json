@@ -1,0 +1,5 @@
+{
+  "id": 60,
+  "method": "get_cpu_cap",
+  "params": {}
+}

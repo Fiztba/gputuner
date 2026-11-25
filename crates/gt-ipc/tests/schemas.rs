@@ -335,10 +335,33 @@ fn every_schema_file_round_trips_through_its_type() {
         assert_eq!(value.data_hex.len(), 28, "{}", value.name);
     }
     assert!(plan.warnings.iter().any(|w| w.acknowledged) && plan.warnings.iter().any(|w| !w.acknowledged));
+    // The cap on the processor's frequency: nothing applied, then a cap of
+    // 3000 MHz with what was there before, then cleared; and the event of a
+    // cap that somebody else replaced.
+    let cap = check_method::<gt_ipc::methods::GetCpuCap>(&mut seen).state;
+    assert_eq!(cap.status, gt_core::cpu_cap::CpuCapStatus::None);
+    assert_eq!((cap.floor_mhz, cap.step_mhz), (1_000, 100));
+    assert!(cap.applied_mhz.is_none() && cap.before_mhz.is_none() && cap.highest_mhz.is_none());
+    let capped = check_method::<gt_ipc::methods::SetCpuCap>(&mut seen).state;
+    assert_eq!(capped.status, gt_core::cpu_cap::CpuCapStatus::Applied);
+    assert_eq!(capped.applied_mhz, Some(3_000));
+    assert_eq!(capped.mains_mhz, Some([3_000; 3]));
+    assert_eq!(capped.before_mhz, cap.mains_mhz, "what a put-back writes is what was there");
+    let cleared = check_method::<gt_ipc::methods::ClearCpuCap>(&mut seen).state;
+    assert_eq!(cleared, cap, "cleared is as before");
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     // The `override` event's example was checked above, beside the state it carries.
     seen.insert("override.event.json".to_owned());
+    // The `cpu_cap` event: a cap that somebody else replaced.
+    let name = "cpu_cap.event.json";
+    let event: Event = round_trip(name, &load(name));
+    assert_eq!(event.event, gt_ipc::methods::CPU_CAP_EVENT);
+    let data: gt_ipc::methods::CpuCapEvent = round_trip(name, &event.data);
+    assert_eq!(data.state.status, gt_core::cpu_cap::CpuCapStatus::None);
+    let incident = data.state.last_incident.expect("the event's example carries an incident");
+    assert_eq!(incident.kind, gt_core::cpu_cap::CpuCapIncidentKind::Dropped);
+    seen.insert(name.to_owned());
     assert!(deleted.deleted);
     check_profile_examples(&mut seen, &listed, &stored_profile, &kept);
 
@@ -509,7 +532,9 @@ fn access_levels_follow_the_contract() {
             | Method::Revert
             | Method::PutProfile
             | Method::DeleteProfile
-            | Method::Keep => Access::Tune,
+            | Method::Keep
+            | Method::SetCpuCap
+            | Method::ClearCpuCap => Access::Tune,
             // The first step towards a change beyond factory limits.
             Method::PutFirmwareImage
             | Method::ApplyOverride

@@ -39,6 +39,9 @@ public static class Protocol
     /// </summary>
     public const string OverrideEvent = "override";
 
+    /// <summary>Sent at every change of the cap on the processor's frequency.</summary>
+    public const string CpuCapEvent = "cpu_cap";
+
     /// <summary>The only folder the window may write to.</summary>
     public static string UserDataFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolderName);
@@ -97,6 +100,15 @@ public static class Methods
 
     /// <summary>Restart one GPU's display adapter so that the driver loads again. Needs <c>override</c>.</summary>
     public const string ReloadDriver = "reload_driver";
+
+    /// <summary>The cap on the processor's frequency. Open to every client.</summary>
+    public const string GetCpuCap = "get_cpu_cap";
+
+    /// <summary>Cap the processor's frequency on mains. Needs <c>tune</c>.</summary>
+    public const string SetCpuCap = "set_cpu_cap";
+
+    /// <summary>Put back what the power plan held before the cap. Needs <c>tune</c>.</summary>
+    public const string ClearCpuCap = "clear_cpu_cap";
 
     /// <summary>The machine switch "allow unvalidated overrides" (<c>override</c> level).</summary>
     public const string SetAllowUnvalidatedOverrides = "set_allow_unvalidated_overrides";

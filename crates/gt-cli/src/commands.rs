@@ -41,6 +41,7 @@ pub fn run(source: &mut dyn Source, command: &Command, json: bool) -> Result<Str
         Command::Profile(profile) => crate::profile::run(source, profile, json),
         Command::Policies(policies) => crate::policies::run(source, policies, json),
         Command::Override(command) => crate::ceiling::run(source, command, json),
+        Command::CpuCap(action) => crate::cpu_cap::run(source, *action, json),
     }
 }
 

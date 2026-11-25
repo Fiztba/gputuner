@@ -13,8 +13,10 @@
 //! asks it to save and delete the values in that key that another tool
 //! wrote, `override keep` asks it to keep
 //! the override on trial, and `override allow-unvalidated` asks it to
-//! switch "allow unvalidated overrides" in its settings file. The
-//! in-process engine never
+//! switch "allow unvalidated overrides" in its settings file, and `cpu-cap
+//! set` and `cpu-cap clear` ask it to set or put back the cap on the
+//! processor's frequency in Windows' active power plan. The in-process
+//! engine never
 //! changes anything: given a firmware image it holds it in memory only.
 //!
 //! The one command that changes something without the service is
@@ -29,6 +31,7 @@
 
 mod ceiling;
 mod commands;
+mod cpu_cap;
 mod monitor;
 mod pipe;
 mod policies;
@@ -57,6 +60,7 @@ pub enum Command {
     Profile(profile::ProfileCommand),
     Policies(policies::Policies),
     Override(ceiling::Override),
+    CpuCap(cpu_cap::Action),
 }
 
 /// What `adapter` should do.
@@ -95,6 +99,9 @@ impl Command {
             }
             Self::Profile(profile) if profile.action.changes_something() => {
                 Some(CliError::ProfilesNeedService(profile.action.command()))
+            }
+            Self::CpuCap(action) if action.changes_something() => {
+                Some(CliError::CpuCapNeedsService(action.command()))
             }
             _ if self.needs_configure() => {
                 Some(CliError::NeedsService(source::SETTINGS_COMMANDS.to_owned()))
@@ -255,6 +262,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
                 "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands",
             ))
         }
+        ["cpu-cap", rest @ ..] => Command::CpuCap(cpu_cap::parse(rest)?),
         ["service", rest @ ..] => {
             return parse_service(rest, json, direct).map(Invocation::Service)
         }
@@ -355,7 +363,8 @@ fn check_rights(
 /// that only the service can carry out (`adapter set`, `adapter clear`,
 /// `tune set`, `tune revert`, the `profile` commands but the list,
 /// `override image`, `override apply`, `override remove`, `override
-/// remove-foreign`, `override keep`, `override allow-unvalidated`) never
+/// remove-foreign`, `override keep`, `override allow-unvalidated`, `cpu-cap
+/// set`, `cpu-cap clear`) never
 /// falls back:
 /// without the service it is refused before any hardware is read
 /// in-process. The pipe is opened at the identification level, and at the

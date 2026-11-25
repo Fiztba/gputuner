@@ -134,12 +134,21 @@ pub fn override_event(state: OverrideState, filter: Option<&[gt_core::GpuId]>) -
 /// The event a subscriber is sent for something the engine published, in
 /// the order the engine published it; `None` when the client did not ask
 /// for it. `filter` narrows the events of single GPUs only: the system
-/// sample and the list of profiles go to every subscriber.
+/// sample, the list of profiles and the cap go to every subscriber.
 pub fn message_for(event: EngineEvent, filter: Option<&[gt_core::GpuId]>) -> Option<Event> {
     match event {
         EngineEvent::Sample(sample) => event_for(sample, filter),
         EngineEvent::Tuning { state } => tuning_event(state, filter),
         EngineEvent::Profiles { profiles } => profiles_event(profiles),
         EngineEvent::Override { state } => override_event(state, filter),
+        EngineEvent::CpuCap { state } => cpu_cap_event(state),
     }
+}
+
+/// The `cpu_cap` event a subscriber is sent when the cap on the processor's
+/// frequency has changed (see `schemas/cpu_cap.event.json`). It is not an
+/// event of one GPU, so no GPU filter holds it back.
+pub fn cpu_cap_event(state: gt_core::cpu_cap::CpuCapState) -> Option<Event> {
+    let data = serde_json::to_value(m::CpuCapEvent { state }).ok()?;
+    Some(Event::new(m::CPU_CAP_EVENT, data))
 }

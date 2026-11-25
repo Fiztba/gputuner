@@ -32,6 +32,13 @@
 //! shutdown). In Safe Mode none of these is made: the service deletes this
 //! app's override values from the registry at its start and changes
 //! nothing else (`safe_mode`).
+//!
+//! The power plan is written through the engine as well: the mains cap on
+//! the processor's frequency, when a client that holds `tune` asks for it
+//! (`set_cpu_cap`, `clear_cpu_cap`), when the watch finds that the active
+//! plan changed or that somebody else replaced the value, when a start
+//! finds a cap a previous run left, and when the service stops, at a
+//! Windows shutdown too (`applied`). In Safe Mode none of these is made.
 
 mod access;
 mod adapters;

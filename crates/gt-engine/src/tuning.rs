@@ -318,6 +318,9 @@ pub(crate) struct Tuning {
     /// The safeguard's counts of samples in a row that report a hardware
     /// brake, per GPU.
     brakes: safeguard::Brakes,
+    /// The cap on the processor's frequency of the same folder: shared the
+    /// same way, so that an engine that replaces another takes it over.
+    pub(crate) cpu_cap: crate::cpu_cap::CpuCap,
 }
 
 pub(crate) fn unix_now() -> u64 {
@@ -402,6 +405,7 @@ impl Tuning {
             start_up: StartUp::default(),
             overrides: crate::ceiling::watch::Watched::default(),
             brakes: safeguard::Brakes::default(),
+            cpu_cap: crate::cpu_cap::CpuCap::load(store),
         }
     }
 

@@ -139,8 +139,9 @@ fn failure(error: &TuningError) -> Failure {
 }
 
 /// What a request that was refused for want of access asked for, as far as
-/// the request can be read: an apply, a revert, or one of the three changes
-/// to the stored profiles. The request itself was refused without being
+/// the request can be read: an apply, a revert, one of the three changes
+/// to the stored profiles, or a change of the cap on the processor's
+/// frequency. The request itself was refused without being
 /// read; this is for the log only. Pure.
 fn asked_for(method: Method, params: &Value) -> String {
     fn text(value: Option<&Value>) -> Option<&str> {
@@ -158,6 +159,13 @@ fn asked_for(method: Method, params: &Value) -> String {
             };
         }
         Method::DeleteProfile => return profile_id(text(params.get("id"))),
+        Method::SetCpuCap => {
+            return match params.get("mhz").and_then(Value::as_u64) {
+                Some(mhz) => format!("a cap of {mhz} MHz on the processor's frequency"),
+                None => "a cap on the processor's frequency that cannot be read".to_owned(),
+            };
+        }
+        Method::ClearCpuCap => return "the cap on the processor's frequency".to_owned(),
         _ => {}
     }
     let gpu = match text(params.get("gpu")) {

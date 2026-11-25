@@ -1,0 +1,93 @@
+//! The pure parts of the cap: what a put-back writes, the words of the log,
+//! and the journal file's rules. No power plan is touched.
+
+use gt_core::cpu_cap::{CpuCapIncident, CpuCapIncidentKind};
+
+use super::*;
+use crate::tuning::store::{Phase, Versioned};
+
+#[test]
+fn a_put_back_writes_only_where_this_apps_value_still_is() {
+    let before = [0, 2_500, 0];
+    // Every class holds this app's cap: all of it goes back.
+    assert_eq!(put_back_target(&[3_000; 3], &[3_000], &before), before);
+    // Somebody changed one class: theirs stays, the rest goes back.
+    assert_eq!(put_back_target(&[3_000, 2_000, 3_000], &[3_000], &before), [0, 2_000, 0]);
+    // Nothing of this app's is left: nothing changes.
+    let theirs = [2_600; 3];
+    assert_eq!(put_back_target(&theirs, &[3_000], &before), theirs);
+    // A second cap that failed half way: both values are this app's.
+    assert_eq!(put_back_target(&[2_000, 3_000, 3_000], &[3_000, 2_000], &before), before);
+}
+
+#[test]
+fn caps_read_plainly() {
+    assert_eq!(caps_text(&[0, 0, 0]), "no cap");
+    assert_eq!(caps_text(&[3_000; 3]), "3000 MHz");
+    assert_eq!(caps_text(&[3_000, 2_500, 0]), "3000 MHz / 2500 MHz / no cap");
+}
+
+fn entry() -> CapEntry {
+    CapEntry {
+        plan: "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
+        before_mhz: [0, 0, 0],
+        applied_mhz: 3_000,
+        phase: Phase::Applied,
+        applied_at_unix_s: 1_764_050_000,
+        boot_session: Some(133_000_000_000_000_000),
+        who: "S-1-5-21-1-2-3-1001".into(),
+        // Even: a process token is always odd, so no process of the service has it.
+        process: 2,
+    }
+}
+
+#[test]
+fn the_journal_names_every_field_and_refuses_what_no_cap_could_be() {
+    let file = CapFile {
+        entry: Some(entry()),
+        incident: Some(CpuCapIncident {
+            at_unix_s: 1_764_050_100,
+            kind: CpuCapIncidentKind::Dropped,
+            detail: "somebody else changed it".into(),
+        }),
+        ..CapFile::default()
+    };
+    let json = serde_json::to_value(&file).unwrap();
+    assert_eq!(json["version"], 1);
+    let fields: Vec<&str> =
+        json["entry"].as_object().unwrap().keys().map(String::as_str).collect();
+    for field in [
+        "plan",
+        "before_mhz",
+        "applied_mhz",
+        "phase",
+        "applied_at_unix_s",
+        "boot_session",
+        "who",
+        "process",
+    ] {
+        assert!(fields.contains(&field), "{field} is missing from {fields:?}");
+    }
+    assert_eq!(json["entry"]["phase"], "applied");
+    assert_eq!(serde_json::from_value::<CapFile>(json).unwrap(), file);
+    assert_eq!(file.flaw(), None);
+    assert_eq!(CapFile::default().flaw(), None);
+
+    let flawed = |change: fn(&mut CapEntry)| {
+        let mut bad = entry();
+        change(&mut bad);
+        CapFile { entry: Some(bad), ..CapFile::default() }.flaw()
+    };
+    assert!(flawed(|e| e.plan = "balanced".into()).unwrap().contains("plan"));
+    assert!(flawed(|e| e.before_mhz = [0, 99_999, 0]).unwrap().contains("no frequencies"));
+    assert!(flawed(|e| e.applied_mhz = 500).unwrap().contains("500 MHz"));
+    assert!(flawed(|e| e.applied_mhz = 30_000).unwrap().contains("30000 MHz"));
+}
+
+#[test]
+fn an_entry_knows_whether_this_process_wrote_it() {
+    let mut mine = entry();
+    mine.process = crate::ceiling::process_token();
+    assert!(mine.is_this_process());
+    assert!(!entry().is_this_process());
+}

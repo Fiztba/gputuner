@@ -8,7 +8,9 @@
 //! runs of Windows after the write: the decisions at start, the check after
 //! the driver loaded, the record of proofs, keeping an override on trial,
 //! and the hold of the power limit at the factory maximum while a ceiling
-//! is in force).
+//! is in force), and the cap on the processor's frequency (the mains value
+//! of the active power plan's "Maximum processor frequency", set by hand,
+//! which writes the power plan, its own journal first).
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -17,6 +19,7 @@ pub use gt_core as core;
 mod awake;
 pub mod baseline_store;
 pub mod ceiling;
+pub mod cpu_cap;
 pub mod discovery;
 pub mod engine;
 pub mod events;
@@ -37,6 +40,7 @@ pub use engine::{
     NotBack, OverrideTick, ReloadBegun, ADAPTER_RESTARTING,
     SetAdapterRatingError, SystemHistory, NO_CLASS_KEY, OVERRIDE_CHECK_AFTER, PROOF_NOT_KEPT,
 };
+pub use cpu_cap::{CpuCapChange, CpuCapError, PlatformPowerPlan, PowerPlan};
 pub use events::EngineEvent;
 pub use profiles::{ProfileError, ProfilesUnreadable, Settle};
 pub use sampler::{

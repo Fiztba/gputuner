@@ -126,6 +126,51 @@ pub enum CliError {
          what is applied now and the newest incident"
     )]
     ChangeFailed { code: String, message: String },
+    /// `cpu-cap set` or `cpu-cap clear` (the field says which) without the
+    /// service: only the service sets the cap on the processor's frequency.
+    #[error(
+        "'gputuner {0}' needs the installed GPUTuner service: the cap on the processor's frequency \
+         is set and put back only by the service, which writes its journal first and watches the \
+         cap, and --direct (or running without the service) sets no cap. To install the service, \
+         run 'gputuner service install' from an administrator terminal. The cap can be seen \
+         without it: gputuner --direct cpu-cap"
+    )]
+    CpuCapNeedsService(&'static str),
+    /// The service answered `access_denied` to `set_cpu_cap` or
+    /// `clear_cpu_cap`: this account does not hold `tune`. The field is the
+    /// service's sentence.
+    #[error(
+        "changing the cap on the processor's frequency was not permitted for this Windows \
+         account.\n\
+         It is open to a member of this computer's Administrators group (no elevated prompt is \
+         needed), to SYSTEM, and to the account the service runs as.\n\
+         Any local user may look at the cap: gputuner cpu-cap\n\
+         (the service said: {0})"
+    )]
+    CpuCapNotPermitted(String),
+    /// The service answered `unknown_method` to a method of the cap.
+    #[error(
+        "the GPUTuner service that answered is an older version than this program: it does not \
+         know '{method}' and has no cap on the processor's frequency. Nothing was changed. To \
+         replace it with this version, run 'gputuner service install' again from an administrator \
+         terminal"
+    )]
+    CpuCapServiceTooOld { method: String },
+    /// The service answered `service_not_elevated` to a change of the cap:
+    /// it cannot use its data folder, so it has no journal to write first.
+    #[error(
+        "The GPUTuner service that answered runs without administrator rights, so it cannot use \
+         the journal that every change is written to first, and nothing was changed. Install the \
+         service: run 'gputuner service install' from an administrator terminal"
+    )]
+    CpuCapServiceNotElevated,
+    /// Any other failure of `set_cpu_cap` or `clear_cpu_cap`. What the plan
+    /// holds afterwards is for the cap's state and its newest incident to say.
+    #[error(
+        "the service could not complete the change: {message} ({code}). 'gputuner cpu-cap' shows \
+         the cap now and the newest incident"
+    )]
+    CpuCapChangeFailed { code: String, message: String },
     /// A command was not told which GPU it is about, or was told one that is
     /// not there. Wrong usage; the message lists the ids.
     #[error("{0}")]

@@ -20,7 +20,9 @@
 //! the offline removal and the removal in Safe Mode. A ceiling of this
 //! app's in force can be made up in memory ([`fake_ceiling_on_trial`]):
 //! together with a power limit whose reported maximum is raised above the
-//! factory maximum of the map, it gives a control with a ceiling.
+//! factory maximum of the map, it gives a control with a ceiling. A
+//! [`FakePowerPlan`] is the machine's power plans, in memory, for the cap
+//! on the processor's frequency.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -41,6 +43,7 @@ mod cpu;
 mod limit;
 mod offline;
 mod platform;
+mod power_plan;
 mod raised;
 
 pub use raised::{fake_ceiling_on_trial, fake_key_of, fake_raised_value};
@@ -53,6 +56,7 @@ pub use cpu::FakeCpuMeter;
 pub use limit::FakeLimit;
 pub use offline::{CeilingRegistry, FAKE_SUBKEY};
 pub use platform::{FakePlatform, FakeWrite};
+pub use power_plan::{FakePlanWrite, FakePowerPlan, BALANCED, HIGH_PERFORMANCE, POWER_SAVER};
 
 /// A system source whose answer the test chooses and can change while the
 /// sampler runs. The default is a machine with no battery, on mains power,

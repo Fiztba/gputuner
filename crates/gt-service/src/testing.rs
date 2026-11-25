@@ -19,7 +19,9 @@ use gt_core::{
 };
 use gt_engine::discovery::{DiscoveredGpu, Discovery, Guarded};
 use gt_engine::settings_store::Trust;
-use gt_engine::testing::{identity, Fake as LimitFake, FakeCeiling, FakeControls, FakeLimit};
+use gt_engine::testing::{
+    identity, Fake as LimitFake, FakeCeiling, FakeControls, FakeLimit, FakePowerPlan,
+};
 use gt_engine::{BaselineStore, CpuMeter, Engine, JournalFinding, SamplerConfig, SystemSource};
 
 use crate::access::{Caller, Identification};
@@ -358,6 +360,28 @@ pub fn tuning_engine(dir: &Path, id: &str, limit: &FakeLimit) -> Engine {
 /// in the log the tests share.
 pub fn unique_gpu(tag: &str) -> String {
     format!("{tag}-{}", gt_platform::secure_dir::random_suffix())
+}
+
+/// A power plan id of its own for one test, so that the test finds its own
+/// lines in the log the tests share: a GUID, as Windows writes one.
+pub fn unique_plan() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    format!("{:08x}-7e57-4000-8000-{next:012x}", std::process::id())
+}
+
+/// The machine's power plans in memory: `active` and `other`, neither with
+/// a cap, `active` active, and a nominal frequency of 2200 MHz.
+pub fn cap_plan(active: &str, other: &str) -> FakePowerPlan {
+    FakePowerPlan::with(vec![(active, [0; 3]), (other, [0; 3])], active, Some(2_200))
+}
+
+/// An engine with no GPU that keeps its journals in `dir` and reads and
+/// writes the cap on the processor's frequency through `plan`.
+pub fn cap_engine(dir: &Path, plan: &FakePowerPlan) -> Engine {
+    let mut engine = engine_in(dir, Vec::new());
+    engine.use_power_plan(Arc::new(plan.clone()));
+    engine
 }
 
 /// A set of values that names the GPU temperature limit only.

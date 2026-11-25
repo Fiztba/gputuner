@@ -1,0 +1,26 @@
+{
+  "event": "cpu_cap",
+  "data": {
+    "state": {
+      "status": "none",
+      "reason": null,
+      "plan": "381b4222-f694-41f0-9685-ff5bb260df2e",
+      "mains_mhz": [
+        2600,
+        2600,
+        2600
+      ],
+      "applied_mhz": null,
+      "before_mhz": null,
+      "applied_at_unix_s": null,
+      "floor_mhz": 1000,
+      "step_mhz": 100,
+      "highest_mhz": 2600,
+      "last_incident": {
+        "at_unix_s": 1762790520,
+        "kind": "dropped",
+        "detail": "the power plan holds 2600 MHz on mains where this app wrote 3000 MHz: somebody else changed it; nothing was put back over their value"
+      }
+    }
+  }
+}

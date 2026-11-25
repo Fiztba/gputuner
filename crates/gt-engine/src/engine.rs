@@ -41,6 +41,9 @@
 //!   display class key, once they are saved to a file. Every change of an
 //!   override's state is sent to the engine's listeners as
 //!   [`crate::EngineEvent::Override`].
+//! - `cpu_cap` holds the cap on the processor's frequency, which **writes
+//!   the power plan** it was given, its own journal first (see
+//!   [`crate::cpu_cap`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -65,6 +68,7 @@ use crate::tuning::Tuning;
 mod baselines;
 mod ceiling;
 mod close;
+mod cpu_cap;
 mod health;
 mod override_after;
 mod override_check;
@@ -227,6 +231,13 @@ pub struct Engine {
     /// Closing the hardware ([`Engine::close_hardware`]): the flag, shared
     /// with the sampler, and the backends to close.
     closing: Arc<close::Closing>,
+    /// The power plan the cap on the processor's frequency is read and
+    /// written through. `None` until it is given one
+    /// ([`Engine::use_power_plan`]): no engine reaches the power plan
+    /// unless it is told to.
+    power_plan: Option<Arc<dyn crate::cpu_cap::PowerPlan>>,
+    /// Whether Windows runs in Safe Mode ([`Engine::set_safe_mode`]).
+    safe_mode: bool,
     sampler: Sampler,
 }
 
@@ -451,6 +462,10 @@ mod tests;
 mod tests_ceiling;
 #[cfg(test)]
 mod tests_close;
+#[cfg(test)]
+mod tests_cpu_cap;
+#[cfg(test)]
+mod tests_cpu_cap_watch;
 #[cfg(test)]
 mod tests_cpu_power;
 #[cfg(test)]

@@ -1,0 +1,7 @@
+{
+  "id": 61,
+  "method": "set_cpu_cap",
+  "params": {
+    "mhz": 3000
+  }
+}

@@ -59,7 +59,13 @@ impl Supervisor {
                 // known to the watch's handler, which closes it when an
                 // adapter is about to be stopped.
                 let starting = adapters.begin_start();
-                let started = start();
+                // The engine knows whether Windows runs in Safe Mode, where
+                // the cap on the processor's frequency is not offered.
+                let in_safe_mode = slot.in_safe_mode();
+                let started = start().map(|mut engine| {
+                    engine.set_safe_mode(in_safe_mode);
+                    engine
+                });
                 if let Some(line) = starting.end(started.as_ref().ok()) {
                     log::line(&line);
                 }

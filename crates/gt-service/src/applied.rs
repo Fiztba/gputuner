@@ -40,6 +40,11 @@
 //!   its record as "stopped", so that an ordinary shutdown soon after start
 //!   is not mistaken for a crash; that writes the service's own file only.
 //!
+//! - **The cap on the processor's frequency.** At the pace of the watch
+//!   the engine looks at an applied cap ([`cap_look`]), which may **write
+//!   the power plan** when the active plan changed; a stop and a Windows
+//!   shutdown put it back, first of all ([`cpu_cap`]).
+//!
 //! All of them ask the driver, and a driver call can hang. So they run on
 //! threads of their own, where they hold up neither the accept loop nor the
 //! stop beyond its limit.
@@ -59,8 +64,10 @@ use crate::stop::Stop;
 
 mod brakes;
 mod closed;
+mod cpu_cap;
 
 pub use brakes::{feed_brakes, Samples};
+pub use cpu_cap::cap_look;
 use closed::settle_while_closed;
 
 /// How often what is applied is read back while the service runs.
@@ -295,6 +302,11 @@ impl Watch {
                     if !self.stop.is_set() {
                         hold(&engine, &self.slot);
                     }
+                    // The cap has nothing to do with the GPU: it is looked
+                    // at whatever the engine's hardware does.
+                    if !self.stop.is_set() {
+                        cap_look(&engine, &self.slot);
+                    }
                 }
                 next = Instant::now() + self.every;
             }
@@ -397,6 +409,10 @@ pub const SHUTDOWN_PUTS_BACK_RAISED: &str = "stopping: Windows is shutting down,
 /// that stops by itself because something failed claims no such thing: its
 /// record is settled only by the put-back below, when that succeeds.
 ///
+/// Then the cap on the processor's frequency is put back, at a stop and at
+/// a shutdown alike ([`cpu_cap`]), which **writes the power plan** where it
+/// still holds this app's cap.
+///
 /// Then every GPU with something applied is put back to what was there
 /// before this app's first change, read back by the engine, and logged.
 /// When Windows is shutting down nothing is written to hardware: the values
@@ -417,6 +433,10 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
         );
         return;
     };
+    // The cap first, at a stop and at a shutdown alike, and also on a
+    // closed engine: it asks no driver, so a driver call that hangs below
+    // cannot keep it in the power plan.
+    cpu_cap::cap_at_stop(&engine, stopping);
     if engine.is_closed() {
         settle_while_closed(&engine, stopping);
         return;
@@ -474,6 +494,9 @@ pub fn spawn_settle(slot: Arc<EngineSlot>, stopping: Stopping) -> io::Result<Joi
 /// out. Reads memory only, so it cannot hang.
 pub fn note_left_applied(slot: &EngineSlot) {
     let Some(engine) = slot.get() else { return };
+    if let Some(line) = cpu_cap::cap_left_line(&engine) {
+        log::line(&line);
+    }
     for state in applied_states(&engine) {
         log::line(&format!(
             "stopping: what is applied to GPU {} ({}) is left as it is, because the process is \

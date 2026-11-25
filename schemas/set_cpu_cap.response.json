@@ -1,0 +1,27 @@
+{
+  "id": 61,
+  "ok": true,
+  "result": {
+    "state": {
+      "status": "applied",
+      "reason": null,
+      "plan": "381b4222-f694-41f0-9685-ff5bb260df2e",
+      "mains_mhz": [
+        3000,
+        3000,
+        3000
+      ],
+      "applied_mhz": 3000,
+      "before_mhz": [
+        0,
+        0,
+        0
+      ],
+      "applied_at_unix_s": 1762790460,
+      "floor_mhz": 1000,
+      "step_mhz": 100,
+      "highest_mhz": null,
+      "last_incident": null
+    }
+  }
+}

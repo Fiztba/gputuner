@@ -18,6 +18,7 @@
 pub mod backend;
 pub mod baseline;
 pub mod battery;
+pub mod cpu_cap;
 pub mod capability;
 pub mod ceiling;
 pub mod ceiling_plan;

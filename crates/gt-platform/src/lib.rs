@@ -23,6 +23,13 @@
 //!   through [`safe_mode`], for the command line's `service install` and
 //!   `service uninstall`.
 //!
+//! In the power plans it writes one thing, and no test can reach the calls
+//! that do: the mains value of "Maximum processor frequency" for each
+//! efficiency class of the cores, in the plan it is given, through
+//! [`power_plan`], for the engine's cap on the processor's frequency; that
+//! plan is made active again when it is the active one, which is how
+//! Windows takes the values.
+//!
 //! It listens to Windows' notifications about display adapters through
 //! [`adapter_watch`], holding each adapter's display interface open with no
 //! access rights; that changes nothing and never refuses a removal.
@@ -78,6 +85,7 @@ mod file_info;
 pub mod hash;
 pub mod machine;
 pub mod pipe_peer;
+pub mod power_plan;
 pub mod power;
 pub mod process;
 pub mod safe_mode;

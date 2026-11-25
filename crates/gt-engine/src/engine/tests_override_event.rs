@@ -31,9 +31,10 @@ fn told(events: &Receiver<EngineEvent>) -> Vec<OverrideState> {
         .try_iter()
         .filter_map(|event| match event {
             EngineEvent::Override { state } => Some(state),
-            EngineEvent::Sample(_) | EngineEvent::Tuning { .. } | EngineEvent::Profiles { .. } => {
-                None
-            }
+            EngineEvent::Sample(_)
+            | EngineEvent::Tuning { .. }
+            | EngineEvent::Profiles { .. }
+            | EngineEvent::CpuCap { .. } => None,
         })
         .collect()
 }

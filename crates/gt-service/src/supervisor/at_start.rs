@@ -101,15 +101,23 @@ pub(super) const RECOVERY_LEFT_FOR_LATER: &str = "tuning recovery: the service i
 /// reload of this app's has made at once, and so that the start-up apply
 /// after it finds that value there.
 ///
-/// In Safe Mode none of the three is made (the gate refuses them): the
-/// lines say so. The override's values were deleted at the service's start
+/// Before all of them, under the same gate, the cap on the processor's
+/// frequency is looked at ([`Engine::cpu_cap_at_start`]): an entry another
+/// process left is put back where the plan still holds this app's cap,
+/// which **writes the power plan**, and an entry of this process (an engine
+/// that replaces another) is taken over as it is.
+///
+/// In Safe Mode none of these is made (the gate refuses them): the lines
+/// say so. The override's values were deleted at the service's start
 /// ([`crate::safe_mode`]).
 pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<String> {
     if stop.is_set() {
         return vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()];
     }
     let done = slot.change_hardware(|| {
-        let mut lines = engine.recover_tuning_at_start();
+        // The cap first: it asks no driver.
+        let mut lines = engine.cpu_cap_at_start();
+        lines.extend(engine.recover_tuning_at_start());
         // The hold first, as soon as the GPU answers: a raised maximum is
         // in force as soon as the driver has loaded, and after a reload of
         // this app's the check is made at once.
@@ -120,13 +128,30 @@ pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<St
         lines.extend(engine.hold_ceilings());
         lines
     });
+    let cap_left = |why: &str| {
+        engine.cpu_cap_entry().map(|entry| {
+            format!(
+                "cap: {why}, so the cap of {} MHz in the power plan {} that the journal holds is \
+                 not looked at; it is put back when the service starts next{}",
+                entry.applied_mhz,
+                entry.plan,
+                if why.contains("Safe Mode") { " outside Safe Mode" } else { "" }
+            )
+        })
+    };
     match done {
         Ok(lines) => lines,
         Err(Refused::Stopping) => {
-            vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()]
+            let mut lines =
+                vec![RECOVERY_LEFT_FOR_LATER.to_owned(), OVERRIDE_LEFT_FOR_LATER.to_owned()];
+            lines.extend(cap_left("the service is stopping"));
+            lines
         }
         Err(Refused::SafeMode) => {
-            vec![RECOVERY_IN_SAFE_MODE.to_owned(), OVERRIDE_IN_SAFE_MODE.to_owned()]
+            let mut lines =
+                vec![RECOVERY_IN_SAFE_MODE.to_owned(), OVERRIDE_IN_SAFE_MODE.to_owned()];
+            lines.extend(cap_left("Windows is running in Safe Mode"));
+            lines
         }
     }
 }

@@ -238,6 +238,8 @@ fn assemble(
         boot_session,
         class_key: None,
         closing: Arc::new(closing),
+        power_plan: None,
+        safe_mode: false,
         sampler,
     })
 }
@@ -327,7 +329,13 @@ impl Engine {
         let discovery = discovery::discover();
         let journal = baseline_store::find_legacy_journal();
         let system = Arc::new(PlatformSystemSource);
-        Self::read_only_with(discovery, BaselineStore::Machine, journal, config, system)
+        let mut engine =
+            Self::read_only_with(discovery, BaselineStore::Machine, journal, config, system)?;
+        // The machine's power plan, for reading the cap: this engine stores
+        // nothing, so it sets no cap, and the plan it is given refuses every
+        // write besides.
+        engine.use_power_plan(Arc::new(crate::cpu_cap::PlatformPowerPlan::reading_only()));
+        Ok(engine)
     }
 
     /// As [`Engine::start_read_only`], with the discovery, the folder, the
