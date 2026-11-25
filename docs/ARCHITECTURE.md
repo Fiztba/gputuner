@@ -746,6 +746,28 @@ ever ran the code that writes one.
   clear` change it. Read on the laptop without the service: the plan Balanced, no cap on
   any class, and the in-process engine saying that it sets none.
 
+*The first cap the service set (2026-11-25).* With the build installed and the owner's
+agreement, from a terminal that was not elevated:
+
+- `gputuner cpu-cap` read: nothing applied, the plan Balanced, no cap on any class.
+- `gputuner cpu-cap set 3000`: applied, with "no cap" recorded as what was there. Read
+  straight from Windows, beside the service: the mains value 3000 MHz on all three
+  classes, the battery values still 0. Twenty seconds later, across the watch's looks, it
+  was still applied.
+- `gputuner cpu-cap set 900` was refused, "a cap of 900 MHz is below 1000 MHz, the lowest
+  this app sets", and wrote nothing.
+- `gputuner cpu-cap clear`: put back; from Windows, 0 on all three classes again.
+- *A stop puts it back.* The cap was set again and the owner upgraded the service, which
+  stops it. Afterwards the plan held no cap, read from Windows, and the new service said
+  that nothing was applied and that there was no incident.
+- The first slice was seen through the service on the same occasion: `gputuner status`
+  gave "CPU package: 23.8 W".
+
+Not seen: a cap left by a service that was killed, and its put-back at the next start; a
+change of the power plan while a cap is set; a value somebody else replaced; a shutdown
+of Windows with a cap set; the cap under load through the service (the experiment
+measured that with the same setting).
+
 Left open: a machine on which Windows lacks the setting for one of the classes reads as
 unavailable; a second cap that fails part way and whose put-back fails too can leave a
 class at the first cap; a stop of the service before its first discovery has finished
