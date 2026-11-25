@@ -171,6 +171,57 @@ pub enum CliError {
          the cap now and the newest incident"
     )]
     CpuCapChangeFailed { code: String, message: String },
+    /// A `budget` form that changes something (the field says which)
+    /// without the service: only the service stores the budget's numbers and
+    /// runs a calibration.
+    #[error(
+        "'gputuner {0}' needs the installed GPUTuner service: the budget's numbers are stored and \
+         calibrations are run only by the service, and --direct (or running without the service) \
+         stores nothing and runs no calibration. To install the service, run 'gputuner service \
+         install' from an administrator terminal. The numbers can be seen without it: gputuner \
+         --direct budget"
+    )]
+    BudgetNeedsService(&'static str),
+    /// The service answered `access_denied` to `start_calibration`,
+    /// `cancel_calibration` or `set_system_reserve`: this account does not
+    /// hold `configure`. `what` names the change; `said` is the service's
+    /// sentence.
+    #[error(
+        "{what} was not permitted for this Windows account.\n\
+         It may be done by a member of this computer's Administrators group (no elevated prompt \
+         is needed), by SYSTEM, or by the account the service runs as.\n\
+         Any local user may read the budget's numbers: gputuner budget\n\
+         (the service said: {said})"
+    )]
+    BudgetNotPermitted { what: &'static str, said: String },
+    /// The service answered `unknown_method` to a method of the budget.
+    #[error(
+        "the GPUTuner service that answered is an older version than this program: it does not \
+         know '{method}' and has no adapter power budget's numbers. Nothing was changed. To \
+         replace it with this version, run 'gputuner service install' again from an administrator \
+         terminal. Until then the numbers can be read without the service: gputuner --direct \
+         budget"
+    )]
+    BudgetServiceTooOld { method: String },
+    /// The service answered `service_not_elevated` to a change of the
+    /// budget's numbers: it cannot store them in its data folder.
+    #[error(
+        "The GPUTuner service that answered runs without administrator rights, so it cannot \
+         store the budget's numbers or run a calibration, and nothing was changed. Install the \
+         service: run 'gputuner service install' from an administrator terminal"
+    )]
+    BudgetServiceNotElevated,
+    /// A calibration that was watched and stored no number: it ended with
+    /// a refusal, was cancelled, was still under way at the bound of the
+    /// wait, or the watch lost the service. `report` is printed on standard
+    /// output first, the state included. Exit code 1.
+    #[error("{why}")]
+    CalibrationUnfinished {
+        /// The command's report, printed first.
+        report: String,
+        /// One sentence on how it ended.
+        why: String,
+    },
     /// A command was not told which GPU it is about, or was told one that is
     /// not there. Wrong usage; the message lists the ids.
     #[error("{0}")]

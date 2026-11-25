@@ -87,6 +87,10 @@ impl Service {
                 let mut engine = Engine::start(SamplerConfig::default(), BaselineStore::Machine)?;
                 engine.use_class_key(Arc::new(gt_engine::PlatformRegistry));
                 engine.use_power_plan(Arc::new(gt_engine::PlatformPowerPlan::writing()));
+                // The load a calibration makes, which **keeps every core
+                // busy** while a calibration needs it; only this engine is
+                // given it.
+                engine.use_calibration_load(Arc::new(gt_engine::ThreadLoad::new()));
                 Ok(engine)
             }),
             reload_settings: Box::new(slot::reload_machine_settings),

@@ -30,6 +30,10 @@
 //! plan is made active again when it is the active one, which is how
 //! Windows takes the values.
 //!
+//! It lowers the priority of the thread that asks, through
+//! [`thread_priority`], for the load the service makes while it calibrates
+//! the adapter power budget; that thread is the only one changed.
+//!
 //! It listens to Windows' notifications about display adapters through
 //! [`adapter_watch`], holding each adapter's display interface open with no
 //! access rights; that changes nothing and never refuses a removal.
@@ -90,6 +94,7 @@ pub mod power;
 pub mod process;
 pub mod safe_mode;
 pub mod secure_dir;
+pub mod thread_priority;
 pub mod token;
 
 pub use class_key::{

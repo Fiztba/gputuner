@@ -20,6 +20,9 @@
 //!   the engine, `keep_override` and `set_allow_unvalidated_overrides`.
 //! - `cpu_cap`: `get_cpu_cap`, and `set_cpu_cap` and `clear_cpu_cap`,
 //!   which write the power plan through the engine.
+//! - `budget`: `get_budget`, and `start_calibration` and
+//!   `cancel_calibration`, which keep every core busy and write the power
+//!   plan through the engine, and `set_system_reserve`.
 //! - `history`: fitting history results into one frame, and turning what
 //!   the engine publishes into events.
 //!
@@ -27,11 +30,13 @@
 //! registry, `apply_override`, `remove_override` and
 //! `remove_foreign_override` (the GPU's driver key, for `override` clients
 //! only), and two the power plan, `set_cpu_cap` and `clear_cpu_cap` (the
-//! mains cap on the processor's frequency, for `tune` clients), and only
-//! through the engine in use, which validates, journals or
-//! saves first and reads back. Seven
+//! mains cap on the processor's frequency, for `tune` clients), and two
+//! keep every core busy and the power plan's cap at its floor for a while,
+//! `start_calibration` and `cancel_calibration` (for `configure` clients),
+//! and only through the engine in use, which validates, journals or
+//! saves first and reads back. Eight
 //! change the service's own files and nothing else: `set_adapter_rating`
-//! (the settings), `put_profile`, `delete_profile` and `keep` (the
+//! (the settings), `set_system_reserve` (the budget's numbers), `put_profile`, `delete_profile` and `keep` (the
 //! profiles), and, for `override` clients only, `put_firmware_image` (the
 //! app's copy of a firmware image), `keep_override` (the override journal)
 //! and `set_allow_unvalidated_overrides` (the settings). The service's own
@@ -59,6 +64,7 @@ use crate::slot::EngineSlot;
 use crate::stop::Stop;
 
 mod accept;
+mod budget;
 mod ceiling;
 mod cpu_cap;
 mod dispatch;
@@ -261,6 +267,8 @@ impl ServerError {
     }
 }
 
+#[cfg(test)]
+mod budget_tests;
 #[cfg(test)]
 mod cpu_cap_tests;
 #[cfg(test)]

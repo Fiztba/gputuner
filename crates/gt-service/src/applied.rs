@@ -40,6 +40,14 @@
 //!   its record as "stopped", so that an ordinary shutdown soon after start
 //!   is not mistaken for a crash; that writes the service's own file only.
 //!
+//! - **A calibration of the adapter power budget.** On every wait the same
+//!   thread hands the engine every sample its sampler took
+//!   ([`feed_calibration`]), which moves a calibration under way on: it may
+//!   set the cap on the processor's frequency to its floor (**which writes
+//!   the power plan**), start or stop the load, or end the run, through the
+//!   gate for changes. A stop and a Windows shutdown end it, load stopped
+//!   and cap taken away, before anything else ([`calibration`]).
+//!
 //! - **The cap on the processor's frequency.** At the pace of the watch
 //!   the engine looks at an applied cap ([`cap_look`]), which may **write
 //!   the power plan** when the active plan changed; a stop and a Windows
@@ -63,10 +71,12 @@ use crate::slot::EngineSlot;
 use crate::stop::Stop;
 
 mod brakes;
+mod calibration;
 mod closed;
 mod cpu_cap;
 
 pub use brakes::{feed_brakes, Samples};
+pub use calibration::feed_calibration;
 pub use cpu_cap::cap_look;
 use closed::settle_while_closed;
 
@@ -285,11 +295,14 @@ impl Watch {
         // Counted in waits, like the two minutes.
         let mut since_start = Duration::ZERO;
         let mut samples = Samples::default();
+        let mut calibrating = Samples::default();
         while !self.stop.is_set() {
             // Every sample the engine took since the last wait, for the
-            // safeguard's count of hardware brakes.
+            // safeguard's count of hardware brakes, and for a calibration
+            // under way.
             if let Some(engine) = self.slot.get() {
                 feed_brakes(&engine, &self.slot, samples.of(&engine));
+                feed_calibration(&engine, &self.slot, calibrating.of(&engine));
             }
             if Instant::now() >= next {
                 // With nothing applied this is one look at memory. A look
@@ -409,9 +422,11 @@ pub const SHUTDOWN_PUTS_BACK_RAISED: &str = "stopping: Windows is shutting down,
 /// that stops by itself because something failed claims no such thing: its
 /// record is settled only by the put-back below, when that succeeds.
 ///
-/// Then the cap on the processor's frequency is put back, at a stop and at
-/// a shutdown alike ([`cpu_cap`]), which **writes the power plan** where it
-/// still holds this app's cap.
+/// Then a calibration under way is ended, at a stop and at a shutdown
+/// alike ([`calibration`]): its load is stopped and a cap it set taken
+/// away, which **writes the power plan**. Then the cap on the processor's
+/// frequency is put back, at a stop and at a shutdown alike ([`cpu_cap`]),
+/// which **writes the power plan** where it still holds this app's cap.
 ///
 /// Then every GPU with something applied is put back to what was there
 /// before this app's first change, read back by the engine, and logged.
@@ -433,9 +448,11 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
         );
         return;
     };
-    // The cap first, at a stop and at a shutdown alike, and also on a
-    // closed engine: it asks no driver, so a driver call that hangs below
-    // cannot keep it in the power plan.
+    // A calibration under way first, then the cap, at a stop and at a
+    // shutdown alike, and also on a closed engine: neither asks a driver, so
+    // a driver call that hangs below cannot keep the load running or the
+    // cap in the power plan.
+    calibration::calibration_at_stop(&engine, stopping);
     cpu_cap::cap_at_stop(&engine, stopping);
     if engine.is_closed() {
         settle_while_closed(&engine, stopping);
@@ -494,6 +511,9 @@ pub fn spawn_settle(slot: Arc<EngineSlot>, stopping: Stopping) -> io::Result<Joi
 /// out. Reads memory only, so it cannot hang.
 pub fn note_left_applied(slot: &EngineSlot) {
     let Some(engine) = slot.get() else { return };
+    if let Some(line) = calibration::calibration_left_line(&engine) {
+        log::line(&line);
+    }
     if let Some(line) = cpu_cap::cap_left_line(&engine) {
         log::line(&line);
     }
@@ -515,6 +535,8 @@ pub fn note_left_applied(slot: &EngineSlot) {
     }
 }
 
+#[cfg(test)]
+mod calibration_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]

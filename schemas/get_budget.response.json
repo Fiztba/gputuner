@@ -1,0 +1,13 @@
+{
+  "id": 70,
+  "ok": true,
+  "result": {
+    "state": {
+      "adapter_rating_mw": null,
+      "reserve": null,
+      "cpu_minimum": null,
+      "calibration": null,
+      "last_calibration": null
+    }
+  }
+}

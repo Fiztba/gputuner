@@ -1,0 +1,58 @@
+namespace GpuTuner.Ipc;
+
+/// <summary>One of the two things a calibration measures. <see cref="Other"/>: a newer service's.</summary>
+public enum CalibrationStep { CpuMinimum, Reserve, Other }
+
+/// <summary>What a calibration is doing at the moment. <see cref="Other"/>: a newer service's.</summary>
+public enum CalibrationPhase { Idle, Loaded, Other }
+
+/// <summary>Where the stored reserve came from. <see cref="Other"/>: a newer service's.</summary>
+public enum ReserveOrigin { Measured, Entered, Other }
+
+/// <summary>
+/// The system reserve as stored: what everything draws that is neither the CPU package nor a
+/// GPU, in milliwatts. A measured one keeps both of the calibration's figures; the higher is
+/// the one in use. <see cref="GpuUncounted"/> says that a GPU's draw could not be read, so
+/// that it is counted in and the reserve is too high.
+/// </summary>
+public sealed record Reserve(
+    long Mw, ReserveOrigin Origin, long AtUnixS, long? IdleMw, long? LoadedMw, bool GpuUncounted);
+
+/// <summary>
+/// The CPU minimum as stored: the package's draw with every core busy and the cap on its
+/// frequency at its floor, with the cap it was measured at and the draw without it.
+/// </summary>
+public sealed record CpuMinimum(long Mw, long AtUnixS, long CapMhz, long UncappedMw);
+
+/// <summary>A calibration that is under way.</summary>
+public sealed record CalibrationRun(
+    CalibrationStep Step, CalibrationPhase Phase, long StartedAtUnixS, long EndsAtUnixS);
+
+/// <summary>How the newest calibration ended, in the service's sentence.</summary>
+public sealed record CalibrationOutcome(CalibrationStep Step, long AtUnixS, bool Stored, string Text);
+
+/// <summary>The adapter power budget's numbers, as the service holds them.</summary>
+public sealed record BudgetState(
+    long? AdapterRatingMw,
+    Reserve? Reserve,
+    CpuMinimum? CpuMinimum,
+    CalibrationRun? Calibration,
+    CalibrationOutcome? LastCalibration);
+
+/// <summary>
+/// The answer to <c>get_budget</c>, <c>start_calibration</c>, <c>cancel_calibration</c> and
+/// <c>set_system_reserve</c>.
+/// </summary>
+public sealed record BudgetResult(BudgetState? State);
+
+/// <summary>Parameters of <c>start_calibration</c>. Needs <c>configure</c>.</summary>
+public sealed record StartCalibrationParams(CalibrationStep Step);
+
+/// <summary>
+/// Parameters of <c>set_system_reserve</c>: the reserve in milliwatts, or null to forget the
+/// stored one. Needs <c>configure</c>.
+/// </summary>
+public sealed record SetSystemReserveParams(long? Mw);
+
+/// <summary>The <c>budget</c> event: the budget's new state.</summary>
+public sealed record BudgetEvent(BudgetState? State);

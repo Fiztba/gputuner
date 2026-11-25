@@ -71,7 +71,8 @@ pub(super) fn profile_events(events: &Receiver<EngineEvent>) -> Vec<Vec<Profile>
         EngineEvent::Sample(_)
         | EngineEvent::Tuning { .. }
         | EngineEvent::Override { .. }
-        | EngineEvent::CpuCap { .. } => None,
+        | EngineEvent::CpuCap { .. }
+        | EngineEvent::Budget { .. } => None,
     };
     events.try_iter().filter_map(lists).collect()
 }

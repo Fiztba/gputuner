@@ -100,6 +100,14 @@ pub enum Method {
     SetCpuCap,
     /// Put back what the power plan held before this app's cap.
     ClearCpuCap,
+    /// The adapter power budget's numbers, and a calibration under way.
+    GetBudget,
+    /// Start measuring the CPU minimum or the system reserve.
+    StartCalibration,
+    /// End a calibration under way; nothing is stored.
+    CancelCalibration,
+    /// Store, or forget, a system reserve the user enters.
+    SetSystemReserve,
     /// Every stored profile.
     ListProfiles,
     /// Create a profile, or change one.
@@ -138,7 +146,7 @@ pub enum Method {
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 32] = [
+    pub const ALL: [Method; 36] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -157,6 +165,10 @@ impl Method {
         Method::GetCpuCap,
         Method::SetCpuCap,
         Method::ClearCpuCap,
+        Method::GetBudget,
+        Method::StartCalibration,
+        Method::CancelCalibration,
+        Method::SetSystemReserve,
         Method::ListProfiles,
         Method::PutProfile,
         Method::DeleteProfile,
@@ -194,6 +206,10 @@ impl Method {
             Method::GetCpuCap => GetCpuCap::NAME,
             Method::SetCpuCap => SetCpuCap::NAME,
             Method::ClearCpuCap => ClearCpuCap::NAME,
+            Method::GetBudget => GetBudget::NAME,
+            Method::StartCalibration => StartCalibration::NAME,
+            Method::CancelCalibration => CancelCalibration::NAME,
+            Method::SetSystemReserve => SetSystemReserve::NAME,
             Method::ListProfiles => ListProfiles::NAME,
             Method::PutProfile => PutProfile::NAME,
             Method::DeleteProfile => DeleteProfile::NAME,
@@ -228,11 +244,15 @@ impl Method {
             | Method::GetControls
             | Method::GetTuningState
             | Method::GetCpuCap
+            | Method::GetBudget
             | Method::ListProfiles
             | Method::GetPowerPolicies
             | Method::GetOverride
             | Method::PlanOverride => Access::Read,
-            Method::SetAdapterRating => Access::Configure,
+            Method::SetAdapterRating
+            | Method::StartCalibration
+            | Method::CancelCalibration
+            | Method::SetSystemReserve => Access::Configure,
             Method::Apply
             | Method::Revert
             | Method::PutProfile
@@ -295,6 +315,7 @@ macro_rules! method_spec {
     };
 }
 
+mod budget;
 mod ceiling;
 mod cpu_cap;
 mod power;
@@ -315,6 +336,12 @@ pub use ceiling::{
 
 pub use power::{GetPowerPolicies, GetPowerPoliciesParams, GetPowerPoliciesResult};
 
+pub use budget::{
+    BudgetEvent, CancelCalibration, CancelCalibrationParams, CancelCalibrationResult, GetBudget,
+    GetBudgetParams, GetBudgetResult, SetSystemReserve, SetSystemReserveParams,
+    SetSystemReserveResult, StartCalibration, StartCalibrationParams, StartCalibrationResult,
+    BUDGET_EVENT,
+};
 pub use cpu_cap::{
     ClearCpuCap, ClearCpuCapParams, ClearCpuCapResult, CpuCapEvent, GetCpuCap, GetCpuCapParams,
     GetCpuCapResult, SetCpuCap, SetCpuCapParams, SetCpuCapResult, CPU_CAP_EVENT,

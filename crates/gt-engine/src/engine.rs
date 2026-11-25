@@ -7,8 +7,8 @@
 //! `remove_override` write the registry, the override journal first. The
 //! only files it writes are the app's own baseline, settings, journal,
 //! confirmed-writes, profiles, start-apply, firmware image and override
-//! journal files in the data folder, through the trust gate in
-//! `gt-platform`.
+//! journal files in the data folder, the cap's journal and the budget's
+//! numbers, through the trust gate in `gt-platform`.
 //!
 //! - `start` builds an engine: for the service, for the command line's
 //!   direct mode, and from parts for tests.
@@ -44,6 +44,10 @@
 //! - `cpu_cap` holds the cap on the processor's frequency, which **writes
 //!   the power plan** it was given, its own journal first (see
 //!   [`crate::cpu_cap`]).
+//! - `budget` holds the adapter power budget's numbers and their
+//!   calibration, which **keeps every core busy** through the load it was
+//!   given and sets the cap at its floor through `cpu_cap` (see
+//!   [`crate::budget`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -66,6 +70,7 @@ use crate::settings_store::{SettingsStoreError, Trust};
 use crate::tuning::Tuning;
 
 mod baselines;
+mod budget;
 mod ceiling;
 mod close;
 mod cpu_cap;
@@ -238,6 +243,13 @@ pub struct Engine {
     power_plan: Option<Arc<dyn crate::cpu_cap::PowerPlan>>,
     /// Whether Windows runs in Safe Mode ([`Engine::set_safe_mode`]).
     safe_mode: bool,
+    /// The load a calibration makes. `None` until it is given one
+    /// ([`Engine::use_calibration_load`]): no engine keeps the cores busy
+    /// unless it is told to.
+    calibration_load: Option<Arc<dyn crate::budget::CalibrationLoad>>,
+    /// The clock a calibration counts its seconds by, in milliseconds since
+    /// 1970: the machine's, unless a test gives its own.
+    calibration_clock: CalibrationClock,
     sampler: Sampler,
 }
 
@@ -247,6 +259,9 @@ const IDENTITY_RECHECK: Duration = Duration::from_secs(2);
 /// baseline is untrusted is looked at again, and a store that failed is
 /// tried again, at most.
 const HELD_BACK_RETRY: Duration = Duration::from_secs(30);
+
+/// A clock in milliseconds since 1970.
+pub(crate) type CalibrationClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// What can change while the engine runs.
 struct Live {
@@ -458,6 +473,12 @@ impl Engine {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_budget;
+#[cfg(test)]
+mod tests_budget_ends;
+#[cfg(test)]
+mod tests_budget_reserve;
 #[cfg(test)]
 mod tests_ceiling;
 #[cfg(test)]

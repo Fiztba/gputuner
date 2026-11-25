@@ -1,0 +1,7 @@
+{
+  "id": 73,
+  "method": "set_system_reserve",
+  "params": {
+    "mw": 35000
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": 71,
+  "method": "start_calibration",
+  "params": {
+    "step": "reserve"
+  }
+}

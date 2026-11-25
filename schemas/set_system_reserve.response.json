@@ -1,0 +1,20 @@
+{
+  "id": 73,
+  "ok": true,
+  "result": {
+    "state": {
+      "adapter_rating_mw": 330000,
+      "reserve": {
+        "mw": 35000,
+        "origin": "entered",
+        "at_unix_s": 1762790700,
+        "idle_mw": null,
+        "loaded_mw": null,
+        "gpu_uncounted": false
+      },
+      "cpu_minimum": null,
+      "calibration": null,
+      "last_calibration": null
+    }
+  }
+}

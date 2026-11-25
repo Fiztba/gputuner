@@ -384,6 +384,25 @@ pub fn cap_engine(dir: &Path, plan: &FakePowerPlan) -> Engine {
     engine
 }
 
+/// An engine with no GPU that keeps its files in `dir`, reads and writes
+/// the cap through `plan`, makes its calibration's load through `load` (a
+/// fake that keeps no core busy) and counts a calibration's seconds by
+/// `clock` (milliseconds since 1970, moved by the test).
+pub fn budget_engine(
+    dir: &Path,
+    plan: &FakePowerPlan,
+    load: &gt_engine::testing::FakeLoad,
+    clock: &Arc<std::sync::atomic::AtomicU64>,
+) -> Engine {
+    let mut engine = cap_engine(dir, plan);
+    engine.use_calibration_load(Arc::new(load.clone()));
+    let clock = Arc::clone(clock);
+    engine.use_calibration_clock(Arc::new(move || {
+        clock.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    engine
+}
+
 /// A set of values that names the GPU temperature limit only.
 pub fn limit_mc(mc: i32) -> TuningValues {
     TuningValues { gpu_temp_limit_mc: Some(mc), ..TuningValues::default() }

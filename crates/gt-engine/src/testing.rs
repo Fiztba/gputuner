@@ -41,6 +41,7 @@ mod ceiling;
 mod controls;
 mod cpu;
 mod limit;
+mod load;
 mod offline;
 mod platform;
 mod power_plan;
@@ -54,6 +55,7 @@ pub use ceiling::{
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use cpu::FakeCpuMeter;
 pub use limit::FakeLimit;
+pub use load::FakeLoad;
 pub use offline::{CeilingRegistry, FAKE_SUBKEY};
 pub use platform::{FakePlatform, FakeWrite};
 pub use power_plan::{FakePlanWrite, FakePowerPlan, BALANCED, HIGH_PERFORMANCE, POWER_SAVER};

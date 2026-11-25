@@ -42,6 +42,9 @@ public static class Protocol
     /// <summary>Sent at every change of the cap on the processor's frequency.</summary>
     public const string CpuCapEvent = "cpu_cap";
 
+    /// <summary>Sent at every change of the adapter budget's numbers or of a calibration.</summary>
+    public const string BudgetEvent = "budget";
+
     /// <summary>The only folder the window may write to.</summary>
     public static string UserDataFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolderName);
@@ -109,6 +112,18 @@ public static class Methods
 
     /// <summary>Put back what the power plan held before the cap. Needs <c>tune</c>.</summary>
     public const string ClearCpuCap = "clear_cpu_cap";
+
+    /// <summary>The adapter power budget's numbers. Open to every client.</summary>
+    public const string GetBudget = "get_budget";
+
+    /// <summary>Start measuring the CPU minimum or the system reserve. Needs <c>configure</c>.</summary>
+    public const string StartCalibration = "start_calibration";
+
+    /// <summary>End a calibration under way. Needs <c>configure</c>.</summary>
+    public const string CancelCalibration = "cancel_calibration";
+
+    /// <summary>Store or forget a system reserve the user enters. Needs <c>configure</c>.</summary>
+    public const string SetSystemReserve = "set_system_reserve";
 
     /// <summary>The machine switch "allow unvalidated overrides" (<c>override</c> level).</summary>
     public const string SetAllowUnvalidatedOverrides = "set_allow_unvalidated_overrides";

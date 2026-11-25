@@ -142,7 +142,16 @@ pub fn message_for(event: EngineEvent, filter: Option<&[gt_core::GpuId]>) -> Opt
         EngineEvent::Profiles { profiles } => profiles_event(profiles),
         EngineEvent::Override { state } => override_event(state, filter),
         EngineEvent::CpuCap { state } => cpu_cap_event(state),
+        EngineEvent::Budget { state } => budget_event(state),
     }
+}
+
+/// The `budget` event a subscriber is sent when the adapter power budget's
+/// numbers or a calibration have changed (see `schemas/budget.event.json`).
+/// It is not an event of one GPU, so no GPU filter holds it back.
+pub fn budget_event(state: gt_core::budget::BudgetState) -> Option<Event> {
+    let data = serde_json::to_value(m::BudgetEvent { state }).ok()?;
+    Some(Event::new(m::BUDGET_EVENT, data))
 }
 
 /// The `cpu_cap` event a subscriber is sent when the cap on the processor's

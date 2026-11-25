@@ -10,7 +10,10 @@
 //! and the hold of the power limit at the factory maximum while a ceiling
 //! is in force), and the cap on the processor's frequency (the mains value
 //! of the active power plan's "Maximum processor frequency", set by hand,
-//! which writes the power plan, its own journal first).
+//! which writes the power plan, its own journal first), and the adapter
+//! power budget's numbers and their calibration (which keeps every core
+//! busy for a while and sets the cap at its floor through the cap's own
+//! control).
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -18,6 +21,7 @@ pub use gt_core as core;
 
 mod awake;
 pub mod baseline_store;
+pub mod budget;
 pub mod ceiling;
 pub mod cpu_cap;
 pub mod discovery;
@@ -40,6 +44,7 @@ pub use engine::{
     NotBack, OverrideTick, ReloadBegun, ADAPTER_RESTARTING,
     SetAdapterRatingError, SystemHistory, NO_CLASS_KEY, OVERRIDE_CHECK_AFTER, PROOF_NOT_KEPT,
 };
+pub use budget::{BudgetChange, BudgetError, CalibrationLoad, ThreadLoad, BUDGET_FILE};
 pub use cpu_cap::{CpuCapChange, CpuCapError, PlatformPowerPlan, PowerPlan};
 pub use events::EngineEvent;
 pub use profiles::{ProfileError, ProfilesUnreadable, Settle};

@@ -774,6 +774,93 @@ class at the first cap; a stop of the service before its first discovery has fin
 puts nothing back until the next start; the watch says nothing while the active plan
 cannot be read.
 
+*The calibration* (slice 3; designed 2026-11-25; the owner agreed to the three choices
+marked below the same day). The clamp needs two numbers that only this
+machine can give.
+
+- *The CPU minimum:* what the package draws with every core busy and the cap at its
+  floor. **Measured on mains,** because the cap is a mains value and does nothing on
+  battery. The service keeps every core busy for about twenty seconds, sets the cap to
+  the floor for that time through the control of slice 2 (journal first, as always),
+  takes the median of the package's draw over the last ten seconds, and clears the cap.
+  The experiment put it at about 26 W on the development laptop.
+- *The system reserve:* everything that is neither the CPU package nor a GPU. **Measured
+  on battery,** where the battery's discharge is the whole machine's draw, since nothing
+  reports what the adapter delivers. Each second gives one figure: the discharge, less
+  the package's draw, less the draw of every GPU that reports one. It is measured twice,
+  for about forty-five seconds each: with the machine idle, and with every core busy,
+  because fans and conversion losses rise with the load. The first fifteen seconds of
+  each are left out, since a battery reports its rate with a delay; the median of the
+  rest is that phase's figure.
+- *Choice 1: the service makes the load itself,* on threads of the lowest priority in its
+  own process, for the seconds a measurement needs and no longer. The other way would be
+  to have each client make it, and then a client that dies leaves the service measuring
+  an idle machine and storing a number that is too low.
+- *Choice 2: the reserve that is stored is the higher of the two figures.* A reserve that
+  is too high costs a little performance; one that is too low drains the battery, which
+  is what the budget exists to prevent. Both figures are kept and shown.
+- *Choice 3: two separate steps,* each asked for by the user when the machine is in the
+  right state: the CPU minimum on mains, the reserve on battery. The service never waits
+  for a cable to be pulled (rule 7); it refuses a step whose state is not there and says
+  what to do. The clients say before the reserve: unplug the adapter, set the screen as
+  you use it, leave the machine alone for a minute and a half, plug it in again
+  afterwards.
+- *What is refused, with nothing stored:* a step in the wrong power state; a battery
+  whose rate cannot be read or does not move; no energy meter; a cap this app has
+  applied by hand (clear it first); a battery below 30 %; a result that does not add up
+  (a reserve below 2 W or above 150 W, a CPU minimum that is not below the draw without
+  the cap). A GPU whose draw cannot be read is counted into the reserve, which errs on
+  the high side, and the result says so.
+- *While it runs* the state says which step and phase is under way and when it ends, and
+  an event goes out at each change; a client only watches. It can be cancelled, and it
+  ends by itself, cap cleared and load stopped, when its time is up, when the power state
+  changes under it, or when the service stops.
+- *Where the numbers live:* in a file of their own in the data folder, beside the
+  machine's settings, each with when and how it was measured. The reserve can also be typed in or adjusted by the user, and then says so.
+  Storing either needs `configure`, like the adapter rating; reading is open to everyone.
+- *On the wire:* `get_budget` (the rating, the reserve and the CPU minimum with their
+  origin, a calibration under way and how the newest one ended; the total draw limit
+  joins them with the clamp), `start_calibration` with the
+  step, `cancel_calibration`, `set_system_reserve`, and the event `budget`. On the
+  command line: `gputuner budget`, `budget calibrate cpu-minimum`, `budget calibrate
+  reserve`, `budget reserve <watts>`.
+
+*The third slice is built (2026-11-25): the calibration.* Tested against fakes (2063 Rust
+tests, 605 C# tests), with a load, readings and a clock the tests supply. **No calibration
+has run on a real machine yet,** and no agent ran one.
+
+- *The engine* runs one calibration at a time, driven by the sampler's passes. The CPU
+  minimum: the load for twenty seconds; the draw without a cap from the first five; the
+  cap at the floor, set through the cap control with the account "the calibration of the
+  CPU minimum, for" the client; the median of the draw over the last ten seconds, counted
+  only from passes after the cap was really set; the cap cleared and the load stopped.
+  The reserve: forty-five seconds idle and forty-five with the load, the first fifteen of
+  each left out, a phase with fewer than ten figures refused, the higher figure stored
+  and both kept.
+- *The load* is one thread per logical processor in the service's process, at the lowest
+  priority Windows has; if one of them cannot lower its priority, none runs.
+- *It ends by itself* when its time is up, when the power state changes under it, when a
+  reading it needs (the power state included) is missing for ten seconds, on cancel, at a
+  stop of the service and at a shutdown of Windows, each with its sentence, the load
+  stopped and the cap cleared. It also ends, leaving the other value alone, when somebody
+  sets a cap by hand during it or replaces the one it set.
+- *The numbers* are in `budget.json` in the data folder. The in-process engine reads that
+  file and stores nothing.
+- *The service:* `get_budget`, `start_calibration`, `cancel_calibration`,
+  `set_system_reserve` and the `budget` event. Refusals: `not_available`, with the
+  sentence, for everything that keeps a calibration from starting; `out_of_range` for a
+  reserve out of bounds; `invalid_params` for a step that is none.
+- *Command line:* `gputuner budget`; `budget calibrate cpu-minimum` and `budget calibrate
+  reserve`, which without `--yes` only say what the step does and what to do first, and
+  with it start the run, print each phase with the seconds left and end with the
+  service's sentence (Ctrl+C cancels); `budget cancel`; `budget reserve <watts>` and
+  `budget reserve clear`. Only a run that stored a number is exit code 0.
+
+Left open: a process that dies in the middle of a run leaves no outcome for it (the cap it
+set is put back at the next start, as for every cap); a change of the machine's clock
+during a run shifts its seconds; the in-process engine shows "not stored" where the
+numbers' file is there and cannot be read.
+
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
 that is set by hand (journal, read-back, put-back, recovery at start, the plan's change),

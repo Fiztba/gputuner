@@ -240,6 +240,8 @@ fn assemble(
         closing: Arc::new(closing),
         power_plan: None,
         safe_mode: false,
+        calibration_load: None,
+        calibration_clock: Arc::new(super::unix_now_ms),
         sampler,
     })
 }

@@ -349,10 +349,35 @@ fn every_schema_file_round_trips_through_its_type() {
     assert_eq!(capped.before_mhz, cap.mains_mhz, "what a put-back writes is what was there");
     let cleared = check_method::<gt_ipc::methods::ClearCpuCap>(&mut seen).state;
     assert_eq!(cleared, cap, "cleared is as before");
+    // The budget's numbers: nothing measured yet; a calibration of the
+    // reserve begun; one cancelled; a reserve the user entered.
+    use gt_core::budget::{CalibrationPhase, CalibrationStep, ReserveOrigin};
+    let budget = check_method::<gt_ipc::methods::GetBudget>(&mut seen).state;
+    assert!(budget.reserve.is_none() && budget.cpu_minimum.is_none() && budget.calibration.is_none());
+    let begun = check_method::<gt_ipc::methods::StartCalibration>(&mut seen).state;
+    let run = begun.calibration.expect("a calibration is under way");
+    assert_eq!((run.step, run.phase), (CalibrationStep::Reserve, CalibrationPhase::Idle));
+    assert_eq!(run.ends_at_unix_s - run.started_at_unix_s, 2 * u64::from(gt_core::budget::RESERVE_PHASE_SECONDS));
+    let cancelled = check_method::<gt_ipc::methods::CancelCalibration>(&mut seen).state;
+    assert!(cancelled.calibration.is_none());
+    assert!(cancelled.last_calibration.is_some_and(|last| !last.stored));
+    let entered = check_method::<gt_ipc::methods::SetSystemReserve>(&mut seen).state;
+    let reserve = entered.reserve.expect("a reserve is stored");
+    assert_eq!((reserve.mw, reserve.origin), (35_000, ReserveOrigin::Entered));
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     // The `override` event's example was checked above, beside the state it carries.
     seen.insert("override.event.json".to_owned());
+    // The `budget` event: a calibration that ended with both numbers stored.
+    let name = "budget.event.json";
+    let event: Event = round_trip(name, &load(name));
+    assert_eq!(event.event, gt_ipc::methods::BUDGET_EVENT);
+    let data: gt_ipc::methods::BudgetEvent = round_trip(name, &event.data);
+    let measured = data.state.reserve.expect("the event's example carries a measured reserve");
+    assert_eq!(measured.origin, ReserveOrigin::Measured);
+    assert_eq!(Some(measured.mw), measured.idle_mw.max(measured.loaded_mw), "the higher figure is stored");
+    assert!(data.state.cpu_minimum.is_some() && data.state.last_calibration.is_some_and(|last| last.stored));
+    seen.insert(name.to_owned());
     // The `cpu_cap` event: a cap that somebody else replaced.
     let name = "cpu_cap.event.json";
     let event: Event = round_trip(name, &load(name));
@@ -525,7 +550,10 @@ fn method_names_are_unique_and_match_their_serde_form() {
 fn access_levels_follow_the_contract() {
     for method in Method::ALL {
         let expected = match method {
-            Method::SetAdapterRating => Access::Configure,
+            Method::SetAdapterRating
+            | Method::StartCalibration
+            | Method::CancelCalibration
+            | Method::SetSystemReserve => Access::Configure,
             // The two methods that change hardware, within its own limits,
             // and the three that change the stored profiles.
             Method::Apply

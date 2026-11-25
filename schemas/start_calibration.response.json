@@ -1,0 +1,18 @@
+{
+  "id": 71,
+  "ok": true,
+  "result": {
+    "state": {
+      "adapter_rating_mw": 330000,
+      "reserve": null,
+      "cpu_minimum": null,
+      "calibration": {
+        "step": "reserve",
+        "phase": "idle",
+        "started_at_unix_s": 1762790600,
+        "ends_at_unix_s": 1762790690
+      },
+      "last_calibration": null
+    }
+  }
+}

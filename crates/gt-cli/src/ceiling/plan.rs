@@ -176,6 +176,12 @@ impl<'a> PlanOptions<'a> {
         self.yes
     }
 
+    /// Whether `--yes` was given, and takes it away from these options:
+    /// for `budget`, which reads it itself.
+    pub fn take_yes(&mut self) -> bool {
+        std::mem::take(&mut self.yes)
+    }
+
     /// Whether `--now` was given.
     pub fn now(&self) -> bool {
         self.now

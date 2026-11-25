@@ -10,7 +10,9 @@
 //! `plan_override`, `put_firmware_image`, `apply_override`,
 //! `remove_override`, `keep_override`, `remove_foreign_override` and
 //! `set_allow_unvalidated_overrides` in `ceiling`, and `get_cpu_cap`,
-//! `set_cpu_cap` and `clear_cpu_cap` in `cpu_cap`.
+//! `set_cpu_cap` and `clear_cpu_cap` in `cpu_cap`, and `get_budget`,
+//! `start_calibration`, `cancel_calibration` and `set_system_reserve` in
+//! `budget`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -18,6 +20,7 @@ use gt_ipc::methods as m;
 use gt_ipc::{ErrorCode, Method, MethodSpec};
 use serde_json::Value;
 
+use super::budget::get_budget;
 use super::ceiling::{get_override, plan_override};
 use super::cpu_cap::get_cpu_cap;
 use super::history::{fit_history, history_cap};
@@ -161,6 +164,14 @@ impl Session {
             // power plan**: the mains cap on the processor's frequency,
             // through the engine in use and nowhere else, journal first.
             Method::SetCpuCap | Method::ClearCpuCap => self.cpu_cap_write(method, params),
+            // Reached only by a client found to hold `configure`. The first
+            // two **keep every core busy** and **write the power plan** (the
+            // cap a calibration sets), through the engine in use and the
+            // gate for changes; the third writes the service's own numbers'
+            // file and nothing else.
+            Method::StartCalibration | Method::CancelCalibration | Method::SetSystemReserve => {
+                self.budget_write(method, params)
+            }
             _ => {
                 let engine = self.engine().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -294,6 +305,8 @@ impl Session {
             Method::PlanOverride => plan_override(engine, params),
             // A fresh read of the power plan, on this session's thread.
             Method::GetCpuCap => get_cpu_cap(engine, params),
+            // From memory.
+            Method::GetBudget => get_budget(engine, params),
             // Answered by `dispatch` before an engine is looked up.
             Method::Hello
             | Method::SetAdapterRating
@@ -310,7 +323,10 @@ impl Session {
             | Method::RemoveForeignOverride
             | Method::ReloadDriver
             | Method::SetCpuCap
-            | Method::ClearCpuCap => {
+            | Method::ClearCpuCap
+            | Method::StartCalibration
+            | Method::CancelCalibration
+            | Method::SetSystemReserve => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

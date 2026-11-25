@@ -7,7 +7,8 @@
 //! - [`EngineEvent`]s ([`crate::Engine::subscribe_events`]): the same
 //!   samples, every change of a GPU's tuning state, every change of the
 //!   stored profiles, every change of a GPU's power-ceiling override and
-//!   every change of the cap on the processor's frequency, in the order
+//!   every change of the cap on the processor's frequency and every change
+//!   of the adapter power budget's numbers or of a calibration, in the order
 //!   they happen. What the service forwards to its clients.
 //!
 //! A listener that went away is dropped from the list. One whose queue is
@@ -15,11 +16,13 @@
 //! and never blocks the sampler or an apply. A missed tuning event is made
 //! good by asking for the tuning state, a missed profiles event by asking
 //! for the list, a missed override event by asking for the override's state,
-//! a missed cap event by asking for the cap's state.
+//! a missed cap event by asking for the cap's state, a missed budget event
+//! by asking for the budget.
 
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use gt_core::budget::BudgetState;
 use gt_core::cpu_cap::CpuCapState;
 use gt_core::{OverrideState, Profile, TuningState};
 
@@ -57,6 +60,13 @@ pub enum EngineEvent {
     CpuCap {
         /// The state after the change, as `get_cpu_cap` gives it.
         state: CpuCapState,
+    },
+    /// The adapter power budget's numbers changed, or a calibration began,
+    /// changed its phase or ended. It is not an event of one GPU: every
+    /// listener is told.
+    Budget {
+        /// The state after the change, as `get_budget` gives it.
+        state: BudgetState,
     },
 }
 
@@ -125,6 +135,12 @@ impl Subscribers {
     /// processor's frequency.
     pub(crate) fn publish_cpu_cap(&self, state: &CpuCapState) {
         send_to_all(&self.events, &EngineEvent::CpuCap { state: state.clone() });
+    }
+
+    /// Tells the same listeners about the new state of the adapter power
+    /// budget's numbers and calibration.
+    pub(crate) fn publish_budget(&self, state: &BudgetState) {
+        send_to_all(&self.events, &EngineEvent::Budget { state: state.clone() });
     }
 
     /// How many listeners for samples only are still sent to.

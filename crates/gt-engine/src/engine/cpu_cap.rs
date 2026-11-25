@@ -32,7 +32,7 @@ impl Engine {
         self.safe_mode = safe_mode;
     }
 
-    fn cap_ctx(&self) -> Ctx<'_> {
+    pub(super) fn cap_ctx(&self) -> Ctx<'_> {
         Ctx {
             home: self.tuning_home(),
             plan: self.power_plan.as_deref(),

@@ -97,7 +97,8 @@ pub(super) fn tuning_events(events: &Receiver<EngineEvent>) -> Vec<TuningState> 
         EngineEvent::Sample(_)
         | EngineEvent::Profiles { .. }
         | EngineEvent::Override { .. }
-        | EngineEvent::CpuCap { .. } => None,
+        | EngineEvent::CpuCap { .. }
+        | EngineEvent::Budget { .. } => None,
     };
     events.try_iter().filter_map(tuning).collect()
 }

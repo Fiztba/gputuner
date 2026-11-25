@@ -37,7 +37,7 @@ pub fn cap_look(engine: &Engine, slot: &EngineSlot) {
 }
 
 /// The words of the log for why the cap is put back at a stop.
-fn stop_words(stopping: Stopping) -> &'static str {
+pub(super) fn stop_words(stopping: Stopping) -> &'static str {
     match stopping {
         Stopping::Requested => "for a stop of the service",
         Stopping::Shutdown => "for a shutdown of Windows",

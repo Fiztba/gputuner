@@ -287,6 +287,8 @@ impl Session {
                 Method::RemoveOverride,
                 Method::SetCpuCap,
                 Method::ClearCpuCap,
+                Method::StartCalibration,
+                Method::CancelCalibration,
             ];
             if changes.contains(&method) {
                 tuning::note_refused(self.who(), method, &request.params, &refusal);
@@ -345,10 +347,12 @@ impl Session {
     /// every change of the stored profiles as a `profiles` event, every
     /// change of a GPU's power-ceiling override as an `override` event, and
     /// every change of the cap on the processor's frequency as a `cpu_cap`
-    /// event.
+    /// event, and every change of the adapter power budget's numbers or of a
+    /// calibration as a `budget` event.
     /// `filter` limits the GPU events (samples, tuning changes and override
     /// changes) to the listed GPUs; `None` means all of them. The system event of every
-    /// sampling pass, the `profiles` event and the `cpu_cap` event are sent
+    /// sampling pass, the `profiles` event, the `cpu_cap` event and the
+    /// `budget` event are sent
     /// whatever the filter.
     pub(super) fn start_stream(
         &mut self,

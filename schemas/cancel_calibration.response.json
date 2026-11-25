@@ -1,0 +1,18 @@
+{
+  "id": 72,
+  "ok": true,
+  "result": {
+    "state": {
+      "adapter_rating_mw": 330000,
+      "reserve": null,
+      "cpu_minimum": null,
+      "calibration": null,
+      "last_calibration": {
+        "step": "reserve",
+        "at_unix_s": 1762790620,
+        "stored": false,
+        "text": "the calibration of the system reserve was cancelled after 20 s; nothing was stored"
+      }
+    }
+  }
+}

@@ -15,8 +15,10 @@
 //! the override on trial, and `override allow-unvalidated` asks it to
 //! switch "allow unvalidated overrides" in its settings file, and `cpu-cap
 //! set` and `cpu-cap clear` ask it to set or put back the cap on the
-//! processor's frequency in Windows' active power plan. The in-process
-//! engine never
+//! processor's frequency in Windows' active power plan, and `budget
+//! calibrate --yes`, `budget cancel` and `budget reserve` ask it to run or
+//! cancel a calibration of the adapter power budget's numbers, or to store
+//! a system reserve. The in-process engine never
 //! changes anything: given a firmware image it holds it in memory only.
 //!
 //! The one command that changes something without the service is
@@ -29,6 +31,7 @@
 //! actions are dispatched before any connection is made: they never start
 //! the in-process engine and never connect as an ordinary client.
 
+mod budget;
 mod ceiling;
 mod commands;
 mod cpu_cap;
@@ -61,6 +64,7 @@ pub enum Command {
     Policies(policies::Policies),
     Override(ceiling::Override),
     CpuCap(cpu_cap::Action),
+    Budget(budget::Action),
 }
 
 /// What `adapter` should do.
@@ -79,7 +83,11 @@ impl Command {
     /// the service allows only to a caller it can identify fully (the
     /// `configure` level).
     fn needs_configure(&self) -> bool {
-        matches!(self, Self::Adapter(AdapterAction::Set(_) | AdapterAction::Clear))
+        match self {
+            Self::Adapter(action) => matches!(action, AdapterAction::Set(_) | AdapterAction::Clear),
+            Self::Budget(action) => action.changes_something(),
+            _ => false,
+        }
     }
 
     /// For a command that only the running service can carry out, what to
@@ -102,6 +110,9 @@ impl Command {
             }
             Self::CpuCap(action) if action.changes_something() => {
                 Some(CliError::CpuCapNeedsService(action.command()))
+            }
+            Self::Budget(action) if action.changes_something() => {
+                Some(CliError::BudgetNeedsService(action.command()))
             }
             _ if self.needs_configure() => {
                 Some(CliError::NeedsService(source::SETTINGS_COMMANDS.to_owned()))
@@ -240,6 +251,9 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             word => words.push(word),
         }
     }
+    // `--yes` belongs to `budget calibrate` too: `budget` takes it and says
+    // itself where it does not belong.
+    let budget_yes = words.first() == Some(&"budget") && plan.take_yes();
     // The options of `override plan` and `override apply` belong to them
     // alone; `override` itself says so for its other actions.
     if words.first().is_some_and(|first| *first != "override") {
@@ -263,6 +277,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             ))
         }
         ["cpu-cap", rest @ ..] => Command::CpuCap(cpu_cap::parse(rest)?),
+        ["budget", rest @ ..] => Command::Budget(budget::parse(rest, budget_yes)?),
         ["service", rest @ ..] => {
             return parse_service(rest, json, direct).map(Invocation::Service)
         }
@@ -364,7 +379,8 @@ fn check_rights(
 /// `tune set`, `tune revert`, the `profile` commands but the list,
 /// `override image`, `override apply`, `override remove`, `override
 /// remove-foreign`, `override keep`, `override allow-unvalidated`, `cpu-cap
-/// set`, `cpu-cap clear`) never
+/// set`, `cpu-cap clear`, `budget calibrate --yes`, `budget cancel`,
+/// `budget reserve`) never
 /// falls back:
 /// without the service it is refused before any hardware is read
 /// in-process. The pipe is opened at the identification level, and at the
@@ -463,6 +479,13 @@ fn run_client(
             return Ok((outcome.text, outcome.complete));
         }
     }
+    // A calibration without `--yes` says what it does and sends nothing: it
+    // needs neither the service nor the in-process engine.
+    if let Command::Budget(action) = &args.command {
+        if let Some(text) = budget::without_source(*action, args.json) {
+            return Ok((text, true));
+        }
+    }
     let mut source = open(args.direct, &args.command)?;
     let output = commands::run(source.as_mut(), &args.command, args.json)?;
     Ok((output, true))
@@ -492,7 +515,8 @@ fn main() -> ExitCode {
                 CliError::Usage(message) => eprintln!("gputuner: {message}\n\n{USAGE}"),
                 // A reload that did not end where it was meant to: its
                 // report, the state included, goes where every report goes.
-                CliError::ReloadUnfinished { report, why } => {
+                CliError::ReloadUnfinished { report, why }
+                | CliError::CalibrationUnfinished { report, why } => {
                     print!("{report}");
                     eprintln!("gputuner: {why}");
                 }

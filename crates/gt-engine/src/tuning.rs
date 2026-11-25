@@ -321,6 +321,10 @@ pub(crate) struct Tuning {
     /// The cap on the processor's frequency of the same folder: shared the
     /// same way, so that an engine that replaces another takes it over.
     pub(crate) cpu_cap: crate::cpu_cap::CpuCap,
+    /// The adapter power budget's numbers and calibration of the same
+    /// folder: shared the same way, so that an engine that replaces another
+    /// goes on with a calibration under way.
+    pub(crate) budget: crate::budget::Budget,
 }
 
 pub(crate) fn unix_now() -> u64 {
@@ -406,6 +410,7 @@ impl Tuning {
             overrides: crate::ceiling::watch::Watched::default(),
             brakes: safeguard::Brakes::default(),
             cpu_cap: crate::cpu_cap::CpuCap::load(store),
+            budget: crate::budget::Budget::load(store),
         }
     }
 

@@ -1,0 +1,199 @@
+//! The adapter power budget's two numbers from the machine itself, and
+//! their calibration (`docs/ARCHITECTURE.md`, "The calibration").
+//!
+//! - *The numbers' file* ([`file`]): the system reserve, the CPU minimum and
+//!   how the newest calibration ended, in `budget.json` in the data folder.
+//!   An engine with no data folder it writes stores nothing.
+//! - *A calibration* is run by the engine, one at a time, driven by the
+//!   sampler's passes: the service hands the engine every sample
+//!   ([`crate::Engine::calibration_sample`]), and each system sample, with
+//!   the GPU samples of the same pass, is one second's readings for the
+//!   pure state machine in [`run`]. The CPU minimum (on mains) keeps every
+//!   core busy for twenty seconds and sets the cap on the processor's
+//!   frequency to its floor after five, **through the engine's own cap
+//!   control** ([`crate::cpu_cap`]: journal first, which **writes the power
+//!   plan**); the reserve (on battery) reads forty-five seconds idle and
+//!   forty-five with every core busy. It ends by itself, load stopped and
+//!   cap cleared, when its time is up, when the power state changes under
+//!   it, when a reading it needs is missing for ten seconds, when it is
+//!   cancelled and when the service stops. Every end writes an outcome with
+//!   its sentence; only a full run that is judged good stores a number.
+//! - *The load* ([`load`]) is reached through a seam, so that no test makes
+//!   any; the clock and the readings are given by whoever drives it.
+//!
+//! The state belongs to the data folder, not to one engine: it hangs on the
+//! shared tuning state, so that an engine that replaces another goes on
+//! with a calibration under way.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use gt_core::budget::{BudgetState, ResultRefusal};
+use gt_core::SystemSample;
+use gt_platform::secure_dir::Trust;
+
+use crate::cpu_cap::CpuCap;
+use crate::tuning::store::TuningStoreError;
+
+pub mod file;
+pub mod load;
+mod ops;
+mod reserve;
+pub mod run;
+
+pub use file::{BudgetFile, BUDGET_FILE};
+pub use load::{CalibrationLoad, ThreadLoad};
+
+/// Why nothing is calibrated in Safe Mode.
+pub const CALIBRATION_SAFE_MODE: &str =
+    "Windows is running in Safe Mode, where GPUTuner changes nothing, so nothing is calibrated";
+/// Why an engine that was given no load calibrates nothing.
+pub const NO_LOAD: &str =
+    "this engine was given no load to make, so it calibrates nothing; the installed service does";
+
+/// Why a calibration was not started, or a reserve not stored. The texts
+/// are plain sentences for the client that say what to do; nothing was
+/// changed.
+#[derive(Debug, thiserror::Error)]
+pub enum BudgetError {
+    /// A calibration is under way: one at a time, and no reserve is entered
+    /// meanwhile.
+    #[error("{0}")]
+    Underway(String),
+    /// The machine is not in the state the step needs: the power state, the
+    /// battery's rate or its charge.
+    #[error("{0}")]
+    WrongState(String),
+    /// It cannot be done here: no energy meter, the cap unavailable, Safe
+    /// Mode, no data folder this engine writes, no load, or a numbers' file
+    /// that cannot be read.
+    #[error("{0}")]
+    NotAvailable(String),
+    /// A cap of this app's applied by hand is in force: clear it first.
+    #[error("{0}")]
+    CapApplied(String),
+    /// The reserve entered is outside the bounds.
+    #[error(transparent)]
+    OutOfRange(#[from] ResultRefusal),
+    /// The numbers' file could not be written, so nothing was stored.
+    #[error("the budget's numbers could not be stored: {0}")]
+    Store(TuningStoreError),
+}
+
+/// What a request came to: the state afterwards, and the lines for the
+/// service's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetChange {
+    /// The state afterwards, as `get_budget` gives it.
+    pub state: BudgetState,
+    /// The lines for the log.
+    pub lines: Vec<String>,
+}
+
+/// A calibration under way, with what it has set going.
+struct Running {
+    run: run::Run,
+    /// The load it uses, kept so that the same one is stopped whichever
+    /// engine ends the run.
+    load: Arc<dyn CalibrationLoad>,
+    /// Whether the load runs.
+    loaded: bool,
+    /// The client's account.
+    who: String,
+}
+
+/// What memory holds.
+struct Mem {
+    /// The numbers' file, or why it could not be read (and then nothing is
+    /// stored until it can).
+    file: Result<BudgetFile, String>,
+    run: Option<Running>,
+    /// The GPU draws of the pass under way (`None`: not read), gathered
+    /// until its system sample arrives.
+    gpus: Vec<Option<u32>>,
+    /// The newest system sample handed over.
+    newest: Option<SystemSample>,
+}
+
+/// The budget's numbers and calibration of one data folder, shared by every
+/// engine of the process that uses that folder.
+pub(crate) struct Budget {
+    /// One start, pass, cancel, stop or change of the reserve at a time.
+    op: Mutex<()>,
+    mem: Mutex<Mem>,
+}
+
+/// What an operation needs to know about the engine it runs in.
+pub(crate) struct Ctx<'a> {
+    /// The cap's context: the data folder, the event listeners, the power
+    /// plan, Safe Mode and the run of Windows.
+    pub cap: crate::cpu_cap::Ctx<'a>,
+    /// The cap on the processor's frequency of the same folder.
+    pub caps: &'a CpuCap,
+    /// The load; `None` for an engine that was given none.
+    pub load: Option<&'a Arc<dyn CalibrationLoad>>,
+    /// Whether the meter of the CPU package's draw is open, or why not.
+    pub meter: Result<(), String>,
+    /// Now, in milliseconds since 1970, from the engine's clock.
+    pub now_ms: u64,
+    /// The adapter rating from the machine's settings.
+    pub rating_mw: Option<u32>,
+    /// How many GPUs the engine samples.
+    pub gpu_count: usize,
+}
+
+impl Ctx<'_> {
+    /// The data folder the file may be written to, when there is one.
+    fn folder(&self) -> Option<(&std::path::Path, &Trust)> {
+        self.cap.home.writable()
+    }
+}
+
+impl Budget {
+    /// Reads the numbers' file from `store`, when there is one. Read-only:
+    /// nothing is created. A file that cannot be read leaves its reason.
+    pub(crate) fn load(store: Option<&(std::path::PathBuf, Trust)>) -> Self {
+        let file = match store {
+            Some((dir, trust)) => file::load(dir, trust).map_err(|error| error.to_string()),
+            None => Ok(BudgetFile::default()),
+        };
+        let mem = Mem { file, run: None, gpus: Vec::new(), newest: None };
+        Self { op: Mutex::new(()), mem: Mutex::new(mem) }
+    }
+
+    fn mem(&self) -> MutexGuard<'_, Mem> {
+        self.mem.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for the operation in progress, if any, and holds the next.
+    fn begin(&self) -> MutexGuard<'_, ()> {
+        self.op.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The state as clients see it, from memory. Reads nothing.
+    pub(crate) fn state(&self, ctx: &Ctx<'_>) -> BudgetState {
+        let mem = self.mem();
+        let file = mem.file.as_ref().ok();
+        BudgetState {
+            adapter_rating_mw: ctx.rating_mw,
+            reserve: file.and_then(|file| file.reserve),
+            cpu_minimum: file.and_then(|file| file.cpu_minimum),
+            calibration: mem.run.as_ref().map(|running| running.run.view()),
+            last_calibration: file.and_then(|file| file.last_calibration.clone()),
+        }
+    }
+
+    /// Publishes the state as it is now to the engine's listeners.
+    fn publish(&self, ctx: &Ctx<'_>) -> BudgetState {
+        let state = self.state(ctx);
+        ctx.cap.home.events.publish_budget(&state);
+        state
+    }
+
+    /// Whether a calibration is under way.
+    pub(crate) fn under_way(&self) -> bool {
+        self.mem().run.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests;

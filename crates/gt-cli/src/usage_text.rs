@@ -142,6 +142,25 @@ Commands:
                      power plan; GPUTuner only lowers what the plan holds (needs the service)
   cpu-cap clear      put back what the power plan held before GPUTuner's first change (needs
                      the service)
+  budget             the adapter power budget's numbers: the adapter rating, the system reserve,
+                     the CPU minimum, what is still missing, a calibration under way and how the
+                     newest one ended. They are for keeping the whole machine within what the
+                     power adapter gives; nothing is limited by them yet
+  budget calibrate cpu-minimum [--yes]
+                     measure what the CPU draws with every core busy and its frequency capped at
+                     the floor: on mains, about 20 s, the machine slow and the fans loud
+  budget calibrate reserve [--yes]
+                     measure the system reserve, what all but the CPU and the GPUs draws: on
+                     battery (unplug the adapter first), about a minute and a half
+                     Without --yes a calibration is not started: it says what the step does and
+                     what to do first. With --yes the service runs it (needs the service) and
+                     the command watches it until it ends; Ctrl+C cancels it
+  budget cancel      cancel the calibration under way (needs the service)
+  budget reserve <watts>
+                     enter the system reserve yourself, in watts with at most one decimal (35,
+                     35.5); it replaces the stored one (needs the service)
+  budget reserve clear
+                     forget the stored system reserve (needs the service)
 
 The Windows service (install, uninstall, start and stop need an administrator terminal):
   service status     the registration, whether it is registered for Safe Mode, the state,

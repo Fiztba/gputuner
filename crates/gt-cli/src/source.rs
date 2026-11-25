@@ -315,6 +315,37 @@ impl Source for Direct {
             Method::ClearCpuCap => {
                 return Err(CliError::CpuCapNeedsService(crate::cpu_cap::CLEAR))
             }
+            // The budget's numbers as this engine has them: it runs no
+            // calibration and stores nothing. The adapter rating in them
+            // comes from the machine settings, and the numbers' file lies
+            // beside them in the data folder: where the settings could not
+            // be read, that is an error here, never "not stored".
+            Method::GetBudget => match engine.settings_failures().first() {
+                None => json!({ "state": engine.budget_state() }),
+                Some(failure) if failure.needs_administrator_rights() => {
+                    return Err(CliError::Data(
+                        "the budget's numbers the service stored can be read only with \
+                         administrator rights or through the service"
+                            .into(),
+                    ))
+                }
+                Some(failure) => return Err(CliError::Data(failure.to_string())),
+            },
+            // Calibrations are run, and the numbers stored, by the service
+            // alone. The engine is not even asked.
+            Method::StartCalibration => {
+                let step = match params["step"].as_str() {
+                    Some("cpu_minimum") => crate::budget::CALIBRATE_CPU,
+                    _ => crate::budget::CALIBRATE_RESERVE,
+                };
+                return Err(CliError::BudgetNeedsService(step));
+            }
+            Method::CancelCalibration => {
+                return Err(CliError::BudgetNeedsService(crate::budget::CANCEL))
+            }
+            Method::SetSystemReserve => {
+                return Err(CliError::BudgetNeedsService(crate::budget::RESERVE))
+            }
             Method::PutFirmwareImage => {
                 return Err(CliError::Data(
                     "direct mode takes a firmware image whole, not in pieces".into(),
