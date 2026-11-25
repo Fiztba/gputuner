@@ -213,6 +213,98 @@ public sealed class OverrideClientTests
     }
 
     [Fact]
+    public async Task ReloadDriverSendsTheGpuAsTheExampleHasItAndReadsWindowsAnswerAndTheState()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var call = client.ReloadDriverAsync(Gpu);
+        await AnswerAsync(server, "reload_driver.request.json", Example("reload_driver.response.json"));
+        var result = await call.WaitAsync(Patience);
+
+        Assert.Equal(ReloadAnswer.Restarting, result.Answer);
+        Assert.Equal(Gpu, result.State!.Gpu);
+        Assert.Equal(OverrideStatus.Written, result.State.Status);
+        Assert.Equal(1763467204, result.State.ReloadBegunAtUnixS);
+        Assert.True(result.State.Own!.Proof);
+
+        // Windows could not stop the adapter: nothing changed, and no reload is under way.
+        var needed = Example("reload_driver.response.json");
+        needed["result"]!["answer"] = "windows_restart_needed";
+        needed["result"]!["state"]!.AsObject().Remove("reload_begun_at_unix_s");
+        var again = client.ReloadDriverAsync(Gpu);
+        await AnswerAsync(server, "reload_driver.request.json", needed);
+        var stays = await again.WaitAsync(Patience);
+        Assert.Equal(ReloadAnswer.WindowsRestartNeeded, stays.Answer);
+        Assert.Null(stays.State!.ReloadBegunAtUnixS);
+
+        // An answer a newer service added reads as Other.
+        var newer = Example("reload_driver.response.json");
+        newer["result"]!["answer"] = "something_newer";
+        var third = client.ReloadDriverAsync(Gpu);
+        await AnswerAsync(server, "reload_driver.request.json", newer);
+        Assert.Equal(ReloadAnswer.Other, (await third.WaitAsync(Patience)).Answer);
+        Assert.True(client.IsConnected);
+        Assert.Equal("reload_driver", Methods.ReloadDriver);
+    }
+
+    [Fact]
+    public async Task EachRefusalOfAReloadReachesTheCallerAndAnOlderServiceLeavesTheConnectionUsable()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        foreach (var code in new[] { "not_available", "unavailable", "gpu_mismatch", "internal" })
+        {
+            var refusal = Example("error.response.json");
+            refusal["error"]!["code"] = code;
+            refusal["error"]!["message"] = "the service's own sentence about " + code;
+            var reload = client.ReloadDriverAsync(Gpu);
+            await AnswerAsync(server, "reload_driver.request.json", refusal);
+
+            var ex = await Assert.ThrowsAsync<ServiceErrorException>(() => reload.WaitAsync(Patience));
+            Assert.Equal(JsonSerializer.Deserialize<ErrorCode>($"\"{code}\"", JsonOptions.Wire), ex.Code);
+            Assert.Equal(Methods.ReloadDriver, ex.Method);
+            Assert.Equal("the service's own sentence about " + code, ex.Message);
+            Assert.True(client.IsConnected);
+        }
+
+        var denied = Example("error.response.json");
+        denied["error"]!["code"] = "access_denied";
+        denied["error"]!["message"] = "this needs an elevated administrator";
+        var notPermitted = client.ReloadDriverAsync(Gpu);
+        await AnswerAsync(server, "reload_driver.request.json", denied);
+        Assert.Equal(
+            Methods.ReloadDriver,
+            (await Assert.ThrowsAsync<NotPermittedException>(() => notPermitted.WaitAsync(Patience))).Method);
+
+        var older = client.ReloadDriverAsync(Gpu);
+        await AnswerAsync(server, "reload_driver.request.json", Example("error.response.json"));
+        Assert.Equal(
+            Methods.ReloadDriver,
+            (await Assert.ThrowsAsync<OlderServiceException>(() => older.WaitAsync(Patience))).Method);
+        Assert.True(client.IsConnected);
+        await Assert.ThrowsAsync<ArgumentNullException>(() => client.ReloadDriverAsync(null!));
+    }
+
+    [Fact]
+    public async Task AReloadWhoseConnectionEndsBeforeItsAnswerIsALostConnection()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+
+        var call = client.ReloadDriverAsync(Gpu);
+        var asked = await ServiceClientTests.Receive(server);
+        Assert.Equal(Methods.ReloadDriver, asked["method"]!.GetValue<string>());
+        await server.DisposeAsync();
+
+        await Assert.ThrowsAsync<ServiceDisconnectedException>(() => call.WaitAsync(Patience));
+        Assert.False(client.IsConnected);
+    }
+
+    [Fact]
     public async Task TheOverrideEventIsRaisedAndAnUnreadableOneIsSkippedWithTheConnectionKept()
     {
         var (client, server) = await ServiceClientTests.ConnectPair();

@@ -31,6 +31,10 @@ public partial class MainWindow : Window
         _viewModel.OverrideCard.Confirm = question => MessageBox.Show(
             this, question, "Beyond factory limits", MessageBoxButton.YesNo, MessageBoxImage.Warning,
             MessageBoxResult.No) == MessageBoxResult.Yes;
+        // The last question before a write, a removal or the proof has three answers: now (the
+        // graphics driver is reloaded), at the next restart of Windows, or "Cancel", which is
+        // the default and what Enter and Esc give.
+        _viewModel.OverrideCard.Choose = question => LoadChoiceWindow.Ask(this, question);
         // Once Windows has started the window again as administrator, this one closes.
         _viewModel.OverrideCard.Shutdown = () => Application.Current.Shutdown();
         DataContext = _viewModel;

@@ -19,7 +19,7 @@ public sealed class OverridePageTests
     private static string GpuOf(JsonNode request) => request["params"]!["gpu"]!.GetValue<string>();
 
     /// <summary>The plan example with every blocker but the unacknowledged warnings taken away.</summary>
-    private static JsonNode PlanWithOnlyWarnings()
+    internal static JsonNode PlanWithOnlyWarnings()
     {
         var answer = FakeService.Example(Methods.PlanOverride);
         var blockers = answer["result"]!["plan"]!["blockers"]!.AsArray();
@@ -32,7 +32,7 @@ public sealed class OverridePageTests
     }
 
     /// <summary>The proof's plan: the apply example's value, nothing in the way.</summary>
-    private static JsonNode ProofPlan() => FakeOverride.Ok(new JsonObject
+    internal static JsonNode ProofPlan() => FakeOverride.Ok(new JsonObject
     {
         ["plan"] = new JsonObject
         {
@@ -44,7 +44,7 @@ public sealed class OverridePageTests
         },
     });
 
-    private static Func<JsonNode, Task<JsonNode?>> Answer(string method, Func<JsonNode, JsonNode?> answer) =>
+    internal static Func<JsonNode, Task<JsonNode?>> Answer(string method, Func<JsonNode, JsonNode?> answer) =>
         request => Task.FromResult(request["method"]!.GetValue<string>() == method ? answer(request) : null);
 
     private static readonly string[] OverrideWrites =
@@ -261,18 +261,11 @@ public sealed class OverridePageTests
             "Warning: A core rail ceiling of 250.0 A is more than the 246.5 A that raising the power from " +
             "140.0 W to 230.0 W comes to.\n\nGo on in spite of this?",
             session.Questions[2]);
+        Assert.Equal(WriteChoiceText, session.Questions[3]);
+        var choice = Assert.Single(session.Choices);
         Assert.Equal(
-            "Write these values to the GPU's driver settings?\n\n" +
-            "  romOverride00: total board power maximum, factory 140.0 W, new 230.0 W.\n" +
-            "  romOverride01: core rail maximum, factory 150.0 A, new 250.0 A.\n\n" +
-            "Nothing changes until Windows is restarted. After the restart the service checks what the " +
-            "driver reports, and removes the values by itself if it is not exactly this change. To take " +
-            "it back, press Remove on this page.\n\n" +
-            "If Windows does not come back after the restart: start it in Safe Mode (Windows offers it " +
-            "by itself after starts that failed). The NVIDIA driver is not loaded there, and the GPUTuner " +
-            "service removes the values by itself. Where the service does not run, gputuner override " +
-            "remove --offline from an administrator terminal deletes them.",
-            session.Questions[3]);
+            ("Beyond factory limits", "Write and reload now", "Write; load at the next restart", "Cancel"),
+            (choice.Title, choice.NowLabel, choice.AtRestartLabel, choice.CancelLabel));
 
         var sent = Assert.Single(session.Fake.Requests(Methods.ApplyOverride))["params"]!;
         Assert.Equal(Gpu, sent["gpu"]!.GetValue<string>());
@@ -290,11 +283,72 @@ public sealed class OverridePageTests
         {
             Assert.StartsWith("Written: GPUTuner's values are in the driver's settings", session.Page.StateText);
             Assert.Equal(
-                "Written to the driver's settings. Nothing changes for the GPU until Windows is restarted; " +
-                "restart Windows when you are ready.",
+                "Written to the driver's settings. Nothing changes for the GPU until the driver loads again: " +
+                "reload it with \"Reload the graphics driver now...\", or restart Windows.",
                 session.Page.PlanMessage);
         });
+        // "At the next restart" reloads nothing.
+        Assert.Equal(0, session.Fake.Count(Methods.ReloadDriver));
     }
+
+    /// <summary>What a reload does, as every question that offers one says it.</summary>
+    internal const string ReloadDoes =
+        "A reload restarts the GPU's display adapter, so that the graphics driver loads again. The screen goes " +
+        "black for a moment, and a program that is using the GPU at that moment may lose its picture or end: " +
+        "save its work, or close it, first. The GPU is not idle in the latest reading: graphics 97 %. A program " +
+        "is using it.";
+
+    internal const string IfScreenNotBack =
+        "If the screen does not come back after a reload: wait thirty seconds. The GPUTuner service then " +
+        "deletes the values and restarts the display adapter once more by itself. If it is still not back, " +
+        "restart Windows. If Windows does not come back after the restart: start it in Safe Mode (Windows " +
+        "offers it by itself after starts that failed). The NVIDIA driver is not loaded there, and the GPUTuner " +
+        "service removes the values by itself. Where the service does not run, gputuner override remove " +
+        "--offline from an administrator terminal deletes them.";
+
+    internal const string TakeBack =
+        "A reload cannot be taken back, but the values can: Remove on this page deletes them, and the driver " +
+        "lets go of them when it loads again.";
+
+    /// <summary>The last question before the two ceilings of the plan with only warnings are written.</summary>
+    internal const string WriteChoiceText =
+        "Write these values to the GPU's driver settings?\n\n" +
+        "  romOverride00: total board power maximum, factory 140.0 W, new 230.0 W.\n" +
+        "  romOverride01: core rail maximum, factory 150.0 A, new 250.0 A.\n\n" +
+        "Nothing changes for the GPU until the graphics driver loads again: it reads these values only when it " +
+        "loads.\n\n" +
+        "Write and reload now: the values are written, and the graphics driver is reloaded at once. " + ReloadDoes +
+        "\n\n" +
+        "Write; load at the next restart: the values are written, and the driver loads them when Windows is " +
+        "next restarted.\n\n" +
+        "Either way the service checks what the driver reports once it has loaded them, and removes the values " +
+        "by itself if it is not exactly this change. " + TakeBack + "\n\n" + IfScreenNotBack;
+
+    /// <summary>The one question before this app's values are removed.</summary>
+    internal const string RemoveChoiceText =
+        "Remove GPUTuner's override values from the GPU's driver settings?\n\n" +
+        "The values are deleted. A limit above the factory maximum that is applied is put back first. The " +
+        "driver keeps the maximum it loaded until it loads again.\n\n" +
+        "Remove and reload now: the values are deleted, and the graphics driver is reloaded at once, so that it " +
+        "reports the factory values again. " + ReloadDoes + "\n\n" +
+        "Remove; unload at the next restart: the values are deleted, and the driver lets go of them when " +
+        "Windows is next restarted.\n\n" +
+        "If the screen does not come back after a reload: wait thirty seconds. The GPUTuner service then " +
+        "deletes the values and restarts the display adapter once more by itself. If it is still not back, " +
+        "restart Windows.";
+
+    /// <summary>The one question before the proof of the apply example.</summary>
+    internal const string ProofChoiceText =
+        "Run the proof on this GPU?\n\n" +
+        "The proof writes one value that lowers the board power maximum by one watt, to show that the driver " +
+        "takes this app's values. It raises nothing.\n\n" +
+        "  romOverride00: total board power maximum, factory 140.0 W, new 139.0 W.\n\n" +
+        "Run the whole proof now: the value is written; the graphics driver is reloaded; the service checks " +
+        "what it reports; the value is removed; the driver is reloaded again, and the window checks that the " +
+        "factory value is back. That is two short black screens. " + ReloadDoes + "\n\n" +
+        "Write it; check at the next restart: the value is written, and the service checks it once the driver " +
+        "has loaded again, at the next restart of Windows. Remove on this page takes it away afterwards.\n\n" +
+        TakeBack + "\n\n" + IfScreenNotBack;
 
     [Theory]
     [InlineData(0)]
@@ -307,13 +361,18 @@ public sealed class OverridePageTests
         session.Fake.Respond = Answer(Methods.PlanOverride, _ => PlanWithOnlyWarnings());
         await session.Type(power: "230", core: "250");
         await session.Press(p => p.CheckAsync());
+        // The three warnings are yes-or-no questions; the last question has three answers, and
+        // "Cancel" declines it.
         for (var i = 0; i < declined; i++) session.Answers.Enqueue(true);
-        session.Answers.Enqueue(false);
+        if (declined < 3) session.Answers.Enqueue(false);
+        else session.Picks.Enqueue(LoadChoice.Cancel);
 
         await session.Press(p => p.WriteAsync());
 
         Assert.Equal(declined + 1, session.Questions.Count);
+        Assert.Equal(declined == 3 ? 1 : 0, session.Choices.Count);
         Assert.Equal(0, session.Fake.Count(Methods.ApplyOverride));
+        Assert.Equal(0, session.Fake.Count(Methods.ReloadDriver));
         Assert.Equal("Nothing was written: you chose not to go on.", await session.Read(p => p.PlanMessage));
         Assert.True(await session.Read(p => p.HasPlan));
     }
@@ -365,14 +424,14 @@ public sealed class OverridePageTests
 
         var plan = Assert.Single(session.Fake.Requests(Methods.PlanOverride))["params"]!;
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse("{\"proof\":true}"), plan["request"]));
+        Assert.Equal(ProofChoiceText, Assert.Single(session.Questions));
+        var choice = Assert.Single(session.Choices);
         Assert.Equal(
-            "Write the proof to the GPU's driver settings?\n\n" +
-            "The proof lowers one maximum by a watt to show that the driver takes this app's values. It " +
-            "raises nothing. It needs a restart of Windows, after which the service checks it; it is " +
-            "removed again with Remove on this page.\n\n" +
-            "  romOverride00: total board power maximum, factory 140.0 W, new 139.0 W.\n\n" +
-            OverrideViewModel.IfNotBack,
-            Assert.Single(session.Questions));
+            ("Run the whole proof now", "Write it; check at the next restart", "Cancel"),
+            (choice.NowLabel, choice.AtRestartLabel, choice.CancelLabel));
+        // "Write it; check at the next restart", the default of this session, reloads nothing.
+        Assert.Equal(0, session.Fake.Count(Methods.ReloadDriver));
+        Assert.Equal(0, session.Fake.Count(Methods.RemoveOverride));
         // As the wire example has it.
         var sent = Assert.Single(session.Fake.Requests(Methods.ApplyOverride))["params"]!;
         Assert.True(JsonNode.DeepEquals(
@@ -441,22 +500,18 @@ public sealed class OverridePageTests
             Assert.True(session.Page.CanRemove);
         });
 
-        session.Answers.Enqueue(false);
+        session.Picks.Enqueue(LoadChoice.Cancel);
         await session.Press(p => p.RemoveAsync());
         Assert.Equal(0, session.Fake.Count(Methods.RemoveOverride));
 
+        session.Picks.Enqueue(LoadChoice.AtRestart);
         await session.Press(p => p.RemoveAsync());
-        Assert.Equal(
-            [
-                "Remove GPUTuner's override values from the GPU's driver settings?\n\n" +
-                "The values are deleted. A limit above the factory maximum that is applied is put back first. " +
-                "The driver keeps the raised maximum until Windows is restarted.",
-                "Remove GPUTuner's override values from the GPU's driver settings?\n\n" +
-                "The values are deleted. A limit above the factory maximum that is applied is put back first. " +
-                "The driver keeps the raised maximum until Windows is restarted.",
-            ],
-            session.Questions);
+        Assert.Equal([RemoveChoiceText, RemoveChoiceText], session.Questions);
+        Assert.All(session.Choices, c => Assert.Equal(
+            ("Remove and reload now", "Remove; unload at the next restart", "Cancel"),
+            (c.NowLabel, c.AtRestartLabel, c.CancelLabel)));
         Assert.Equal(1, session.Fake.Count(Methods.RemoveOverride));
+        Assert.Equal(0, session.Fake.Count(Methods.ReloadDriver));
         await session.Ui.Run(() =>
         {
             Assert.Equal("Done: every value that was still as GPUTuner wrote it was deleted.", session.Page.KeepRemoveMessage);

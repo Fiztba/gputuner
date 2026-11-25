@@ -6,7 +6,9 @@ namespace GpuTuner.App.ViewModels;
 /// The "Beyond factory limits" page: the power-ceiling override of the GPU selected on the
 /// dashboard, from one <c>get_override</c> answer, and the requests that change it. It reads
 /// when a GPU is selected, when the connection comes up, when an <c>override</c> event names
-/// the GPU (whose state is shown as it came) and after every call of its own; it never polls.
+/// the GPU (whose state is shown as it came) and after every call of its own; it polls only
+/// while a reload of the graphics driver that it began is under way, once a second for at
+/// most ninety seconds (OverrideViewModel.Reload.cs).
 /// Everything that needs the <c>override</c> level is off while the window is not elevated,
 /// and nothing is sent that is known to be refused. Every member must be used on the UI thread.
 /// </summary>
@@ -35,6 +37,7 @@ public sealed partial class OverrideViewModel : ObservableObject
     private (string Text, bool IsError) _planMessage = (string.Empty, false);
     private (string Text, bool IsError) _keepRemoveMessage = (string.Empty, false);
     private (string Text, bool IsError) _allowMessage = (string.Empty, false);
+    private (string Text, bool IsError) _reloadMessage = (string.Empty, false);
 
     public OverrideViewModel()
     {
@@ -61,6 +64,17 @@ public sealed partial class OverrideViewModel : ObservableObject
     /// asks first.
     /// </summary>
     public Func<string, bool>? Confirm { get; set; }
+
+    /// <summary>
+    /// Asks the user one question with three answers: go on and reload the graphics driver now,
+    /// go on and leave the load to the next restart of Windows, or cancel. The window shows a
+    /// dialog of its own with "Cancel" as the default; tests give their own. Without it nothing
+    /// is ever sent that asks first.
+    /// </summary>
+    public Func<LoadQuestion, LoadChoice>? Choose { get; set; }
+
+    /// <summary>The latest telemetry sample of a GPU, for its utilisation in the questions; null when none has arrived.</summary>
+    public Func<string, TelemetrySample?>? LatestSample { get; set; }
 
     /// <summary>
     /// Tells the Tuning card to read a GPU again: the override decides how far a limit slider
@@ -137,6 +151,11 @@ public sealed partial class OverrideViewModel : ObservableObject
     public string StateText => Shown is { } state ? StatusText(state) : string.Empty;
 
     public bool StateIsCaution => Shown is { } state && IsCautionStatus(state.Status);
+
+    /// <summary>The line for a reload of the graphics driver that the state says is under way; empty when none is.</summary>
+    public string ReloadStateLine => Shown?.ReloadBegunAtUnixS is { } begun ? ReloadUnderWayText(begun) : string.Empty;
+
+    public bool HasReloadStateLine => ReloadStateLine.Length > 0;
 
     public IReadOnlyList<string> WrittenLines => WrittenLinesOf(Shown?.Own);
 
@@ -276,6 +295,12 @@ public sealed partial class OverrideViewModel : ObservableObject
 
     public bool HasPlanMessage => _planMessage.Text.Length > 0;
 
+    /// <summary>The proof's chain, one line per step as it happens; only for the GPU it runs on.</summary>
+    public IReadOnlyList<string> StepLines =>
+        _stepsGpu is { } gpu && string.Equals(gpu, _gpu, StringComparison.Ordinal) ? _steps.ToList() : [];
+
+    public bool HasStepLines => StepLines.Count > 0;
+
     // 6. Keep and remove.
 
     private bool ProofOnTrial => Shown is { Status: OverrideStatus.OnTrial, Own.Proof: true };
@@ -290,6 +315,31 @@ public sealed partial class OverrideViewModel : ObservableObject
             || state.Status is OverrideStatus.Written or OverrideStatus.OnTrial or OverrideStatus.Kept);
 
     public bool CanRemove => CanChange && ShowRemove;
+
+    // 6b. The load of the driver.
+
+    /// <summary>
+    /// True while the driver has to load again for the override to change anything: its values
+    /// are written and not loaded, or deleted and still held by the driver; and no reload is
+    /// under way.
+    /// </summary>
+    public bool ShowReload => Shown is { } state && state.ReloadBegunAtUnixS is null
+        && (state.Status == OverrideStatus.RemovalPending
+            || state is { Status: OverrideStatus.Written, Own.RestartNeeded: true });
+
+    public bool CanReload => CanChange && ShowReload;
+
+    public bool ShowReloadCard => ShowReload || HasReloadMessage;
+
+    public string ReloadHeadingText => ReloadHeading;
+
+    public string ReloadText => ReloadLabel;
+
+    public string ReloadMessage => _reloadMessage.Text;
+
+    public bool ReloadMessageIsError => _reloadMessage.IsError;
+
+    public bool HasReloadMessage => _reloadMessage.Text.Length > 0;
 
     public bool ShowKeepRemove => ShowKeep || ShowRemove || HasKeepRemoveMessage;
 
@@ -313,7 +363,8 @@ public sealed partial class OverrideViewModel : ObservableObject
     public string AllowLine => _settings is null ? AllowUnknownText
         : _settings.AllowUnvalidatedOverrides ? AllowOnText : AllowOffText;
 
-    public bool CanToggleAllow => _client is not null && !_calling && !_older && Elevated && _settings is not null;
+    public bool CanToggleAllow =>
+        _client is not null && !_calling && !_carrying && !_older && Elevated && _settings is not null;
 
     public string AllowMessage => _allowMessage.Text;
 
@@ -325,7 +376,7 @@ public sealed partial class OverrideViewModel : ObservableObject
     private bool CanRead => _client is not null && !_calling && Shown is not null;
 
     /// <summary>True while a call that needs the <c>override</c> level may be made for the selected GPU.</summary>
-    private bool CanChange => CanRead && Elevated;
+    private bool CanChange => CanRead && !_carrying && Elevated;
 
     /// <summary>
     /// Puts a new session's GPU names, their count and the machine settings in place. Makes no
@@ -354,7 +405,10 @@ public sealed partial class OverrideViewModel : ObservableObject
         // What was planned and said was about the GPU selected before.
         _plan = null;
         _planRequest = null;
-        _foreignMessage = _planMessage = _keepRemoveMessage = (string.Empty, false);
+        _foreignMessage = _planMessage = _keepRemoveMessage = _reloadMessage = (string.Empty, false);
+        // A line about a reload of this GPU that was said while another was selected, or that
+        // belongs to a reload still being carried out, is shown again.
+        if (gpu is not null && _held.Remove(gpu, out var held)) Report(held.Part, held.Text, held.IsError);
         var map = gpu is not null && _states.TryGetValue(gpu, out var state) ? state.Map : null;
         foreach (var input in Inputs) input.Reset(FactoryMax(map, input.Role));
         Render();
@@ -368,19 +422,28 @@ public sealed partial class OverrideViewModel : ObservableObject
     internal void OnOverrideEvent(OverrideState? state)
     {
         if (state?.Gpu is not { } gpu) return;
-        Store(gpu, state);
+        Store(gpu, state, long.MaxValue);
         if (_client is not null) _fresh.Add(gpu);
         _problems.Remove(gpu);
         ReadTuningAgain?.Invoke(gpu);
         Render();
     }
 
-    /// <summary>Puts one state in place, and the factory maxima of the selected GPU's map beside the boxes.</summary>
-    private void Store(string gpu, OverrideState state)
+    /// <summary>
+    /// Puts one state in place, and the factory maxima of the selected GPU's map beside the
+    /// boxes. <paramref name="epoch"/> says when the state was asked for (an event:
+    /// <see cref="long.MaxValue"/>): a reload that is being waited on looks at the states asked
+    /// for since it began.
+    /// </summary>
+    private void Store(string gpu, OverrideState state, long epoch)
     {
         _states[gpu] = state;
-        if (!string.Equals(gpu, _gpu, StringComparison.Ordinal)) return;
-        foreach (var input in Inputs) input.Refresh(FactoryMax(state.Map, input.Role));
+        if (string.Equals(gpu, _gpu, StringComparison.Ordinal))
+        {
+            foreach (var input in Inputs) input.Refresh(FactoryMax(state.Map, input.Role));
+        }
+
+        Observe(gpu, state, epoch);
     }
 
     private static MapField? FactoryMax(PowerMap? map, PowerPolicyRole role) =>

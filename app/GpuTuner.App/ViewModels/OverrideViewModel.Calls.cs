@@ -22,7 +22,7 @@ public sealed partial class OverrideViewModel
     internal Task Busy { get; private set; } = Task.CompletedTask;
 
     /// <summary>The section of the page a call's outcome line belongs under.</summary>
-    private enum Part { Plan, Foreign, KeepRemove, Allow }
+    private enum Part { Plan, Foreign, KeepRemove, Allow, Reload }
 
     /// <summary>
     /// One request of the page, with the words for each way it can end. <see cref="Send"/>
@@ -121,6 +121,7 @@ public sealed partial class OverrideViewModel
     /// </summary>
     private async Task<string?> ReadStateAsync(ServiceClient client, string gpu)
     {
+        var epoch = _epoch;
         _inFlight.Add(gpu);
         Render();
         try
@@ -132,7 +133,7 @@ public sealed partial class OverrideViewModel
             if (result.State is not { } state) return ReadFailed + UnreadableAnswer;
             // Showing one GPU's override under another GPU's name would be worse than none.
             if (!string.Equals(state.Gpu, gpu, StringComparison.Ordinal)) return ReadFailed + WrongGpu;
-            Store(gpu, state);
+            Store(gpu, state, epoch);
             _fresh.Add(gpu);
             _problems.Remove(gpu);
             return null;
@@ -172,24 +173,27 @@ public sealed partial class OverrideViewModel
             case Part.Plan: _planMessage = line; break;
             case Part.Foreign: _foreignMessage = line; break;
             case Part.KeepRemove: _keepRemoveMessage = line; break;
+            case Part.Reload: _reloadMessage = line; break;
             default: _allowMessage = line; break;
         }
     }
 
     /// <summary>Starts one call of the page and remembers it for tests; never throws.</summary>
-    private Task Start(ServiceClient client, string? gpu, PageCall call)
+    private Task<bool> Start(ServiceClient client, string? gpu, PageCall call)
     {
-        Busy = RunAsync(client, gpu, call);
-        return Busy;
+        var run = RunAsync(client, gpu, call);
+        Busy = run;
+        return run;
     }
 
     /// <summary>
     /// One request, then a fresh read of the GPU's state, then the Tuning card is told to read
     /// the GPU again. Nothing on the page changes until the answer and the read are in. When
     /// the outcome cannot be known the page says so, keeps what it showed, and has the
-    /// connection dropped so that the next one reads what really holds.
+    /// connection dropped so that the next one reads what really holds. Returns true when the
+    /// service answered without refusing and, for a GPU, its state was read again.
     /// </summary>
-    private async Task RunAsync(ServiceClient client, string? gpu, PageCall call)
+    private async Task<bool> RunAsync(ServiceClient client, string? gpu, PageCall call)
     {
         _calling = true;
         Render();
@@ -217,7 +221,7 @@ public sealed partial class OverrideViewModel
                     Report(call.Part, Refused(call.RefusedPrefix, ex), isError: true);
                 }
 
-                return;
+                return false;
             }
             catch (ServiceErrorException ex)
             {
@@ -230,7 +234,7 @@ public sealed partial class OverrideViewModel
             {
                 // The request was sent and may still be carried out.
                 Abandon(client, call, call.Writes ? Unanswered(call.What) : NoAnswerTo(call.What), ex);
-                return;
+                return false;
             }
             catch (ServiceDisconnectedException ex) when (TuningViewModel.IsUnreadableAnswer(ex, client))
             {
@@ -243,9 +247,10 @@ public sealed partial class OverrideViewModel
             catch (Exception ex)
             {
                 Abandon(client, call, call.Writes ? LostBefore(call.What) : LostBeforeCheck(call.What), ex);
-                return;
+                return false;
             }
 
+            var unread = false;
             if (gpu is not null)
             {
                 string? problem;
@@ -259,23 +264,29 @@ public sealed partial class OverrideViewModel
                 {
                     ReadTuningAgain?.Invoke(gpu);
                     Abandon(client, call, (message.Length > 0 ? message + " " : string.Empty) + ThenSilent, ex);
-                    return;
+                    return false;
                 }
 
                 // The override decides how far a limit slider goes.
                 ReadTuningAgain?.Invoke(gpu);
-                if (!ReferenceEquals(_client, client)) return;
-                if (problem is not null) Fail(gpu, problem);
+                if (!ReferenceEquals(_client, client)) return false;
+                if (problem is not null)
+                {
+                    Fail(gpu, problem);
+                    unread = true;
+                }
             }
 
             // A session that ended meanwhile has taken the page over; this answer is not for it.
-            if (!ReferenceEquals(_client, client)) return;
+            if (!ReferenceEquals(_client, client)) return false;
             // Another GPU was selected meanwhile: the line would be about the wrong one. The
             // machine switch is the machine's, not a GPU's.
             if (call.Part == Part.Allow || string.Equals(gpu, _gpu, StringComparison.Ordinal))
             {
                 Report(call.Part, message, failed);
             }
+
+            return !failed && !unread;
         }
         finally
         {

@@ -2395,6 +2395,35 @@ the same process as before both reloads. **So the whole proof (write, load, chec
 unload, back at factory) ran on the development laptop without a restart of Windows,**
 with two commands where the fixed chain needs one.
 
+**The third step of part (d) is built (2026-11-25): the window reloads the driver.**
+Tested against fakes (574 C# tests). **Not yet seen in the real window,** elevated or not:
+the builder's one look was interrupted at the safety warning, and the page's layouts were
+looked at as the layout tests render them.
+
+- *Now, or at the next restart.* The last question of a write, of a removal and of the
+  proof has three answers, in a dialog of the window's own: now, at the next restart of
+  Windows, or cancel, which is the default and what Enter, Esc and the close box give.
+  The text says what a reload does and names the GPU's utilisation when it is not idle;
+  that a reload is not taken back but the values are; and what to do if the screen does
+  not come back. The questions for a plan's warnings come before it, unchanged.
+- *The reload button.* While values are written and not loaded, or deleted and still
+  held by the driver, the page has "Reload the graphics driver now...", with one question.
+- *The wait* lives in the view model and outlasts the connection. After `restarting` the
+  page says that the driver is being reloaded and that the window reconnects by itself;
+  it reads the state once a second while connected, looks at every state that arrives, and
+  says what came of the reload when the state no longer carries the reload's beginning.
+  After ninety seconds it stops waiting and says so. `windows_restart_needed` is said at
+  once.
+- *The window during its own reload* shows one calm line in place of "the service is not
+  running", and connects again every second.
+- *The proof as one button:* write, reload, wait, remove, reload, wait, with a line per
+  step; where a step does not end as it should it stops and says the state and that
+  "Remove..." takes the value away.
+- *A step after a reload* goes out on the connection the window has then, and is tried
+  again on the next one for ten seconds when it was lost before an answer; a reload is
+  sent again only if the state read first does not say that one is under way.
+- The sentences for `written` and `removal_pending` give both ways of loading the driver.
+
 Left open by this step: after an override is closed as `unexpected` following a driver
 load this app did not make, the driver holds what it loaded until it next loads, and
 `reload_driver` is refused in that state, so only a restart of Windows clears it; a proof

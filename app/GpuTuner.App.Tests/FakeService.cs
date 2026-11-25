@@ -106,6 +106,8 @@ internal sealed class FakeService : IAsyncDisposable
                 asked.Add(method);
 
                 var reply = (answer is null ? null : await answer(request)) ?? Example(method);
+                // The fake hangs up instead of answering, as a service that drops the connection does.
+                if (ReferenceEquals(reply, Hangup)) break;
                 reply["id"] = request["id"]!.GetValue<ulong>();
                 try
                 {
@@ -130,6 +132,12 @@ internal sealed class FakeService : IAsyncDisposable
 
         return asked;
     }
+
+    /// <summary>
+    /// An answer function's way of saying "close the connection without answering": the
+    /// request was read, and its answer never comes.
+    /// </summary>
+    public static JsonNode Hangup { get; } = new JsonObject { ["hangup"] = true };
 
     /// <summary>The example of the pushed event <paramref name="name"/> from the schemas folder.</summary>
     public static JsonNode EventExample(string name) => JsonNode.Parse(

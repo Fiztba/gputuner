@@ -66,6 +66,9 @@ public sealed partial class MainViewModel
                 ShowDisconnected("The connection to the GPUTuner service was lost: " + ex.Message);
             }
 
+            // While a reload of the window's own is under way the service is expected back within
+            // seconds: ask every second.
+            if (OverrideCard.CarriesReload && delay > ReloadRetryInterval) delay = ReloadRetryInterval;
             try { await Task.Delay(delay, ct); }
             catch (OperationCanceledException) { return; }
         }
@@ -105,6 +108,15 @@ public sealed partial class MainViewModel
 
     private void ShowDisconnected(string reason)
     {
+        // A reload of the window's own ends every connection: that is not a service that is
+        // not running, and the panel that says so would be wrong.
+        if (OverrideCard.CarriesReload)
+        {
+            NotRunningReason = reason;
+            ShowWaiting(ReloadingMessage);
+            return;
+        }
+
         _client = null;
         PowerCard.SetClient(null);
         TuningCard.SetClient(null);
@@ -122,6 +134,7 @@ public sealed partial class MainViewModel
     /// </summary>
     private void ShowWaiting(string reason)
     {
+        if (OverrideCard.CarriesReload) reason = ReloadingMessage;
         _client = null;
         PowerCard.SetClient(null);
         TuningCard.SetClient(null);

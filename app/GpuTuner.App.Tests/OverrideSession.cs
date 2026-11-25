@@ -19,10 +19,43 @@ internal sealed class FakeOverride
     public const string Gpu = "pci-10de-2860-0100";
     public const string OtherGpu = "pci-8086-a788-0002";
 
+    /// <summary>When the fake's reloads begin, as the reload_driver example has it.</summary>
+    public const long ReloadBegun = 1763467204;
+
     private readonly object _gate = new();
     private readonly List<JsonNode> _requests = [];
     private JsonObject _state = Example(Methods.GetOverride);
     private bool _allow;
+    private JsonObject? _outcome;
+    private int _readsLeft;
+    private bool _dropDue;
+
+    /// <summary>What reload_driver answers: <c>restarting</c>, or <c>windows_restart_needed</c> (then nothing changes).</summary>
+    public string ReloadAnswer { get; set; } = "restarting";
+
+    /// <summary>
+    /// The state each reload that answers <c>restarting</c> comes back with, in order. A reload
+    /// with none left, or with null, stays under way.
+    /// </summary>
+    public Queue<JsonObject?> Outcomes { get; } = new();
+
+    /// <summary>Whether the fake drops the connection after it has answered <c>restarting</c>, as the service does.</summary>
+    public bool DropOnReload { get; set; } = true;
+
+    /// <summary>How many reads of the first GPU after the drop still say the reload is under way before its outcome shows.</summary>
+    public int ReadsUnderWay { get; set; }
+
+    /// <summary>Whether remove_override leaves the removal pending (the driver had loaded the values) instead of the example's <c>none</c>.</summary>
+    public bool RemoveLeavesPending { get; set; }
+
+    /// <summary>Methods whose next request is read and never answered: the connection is dropped. Nothing is done for it.</summary>
+    public HashSet<string> HangUpOnce { get; } = [];
+
+    /// <summary>Methods whose next request is carried out, and then the connection is dropped before the answer.</summary>
+    public HashSet<string> LoseAnswerOnce { get; } = [];
+
+    /// <summary>When the fake last dropped a connection after a reload, on <see cref="System.Diagnostics.Stopwatch"/>'s clock.</summary>
+    public long DroppedAt { get; private set; }
 
     /// <summary>The <c>state</c> of a schema example's answer.</summary>
     public static JsonObject Example(string method) =>
@@ -104,18 +137,97 @@ internal sealed class FakeOverride
         return state;
     }
 
+    /// <summary>A state with the given status, made from a schema example's.</summary>
+    public static JsonObject WithStatus(string example, string status, bool? proof = null)
+    {
+        var state = Example(example);
+        state["status"] = status;
+        if (proof is { } value && state["own"] is JsonObject own) own["proof"] = value;
+        return state;
+    }
+
+    /// <summary>
+    /// Asked after each answer on a connection: true once, after a reload answered
+    /// <c>restarting</c>, so that the connection is dropped, as the service drops every client
+    /// when the adapter is back. The reload's outcome shows from then on, after
+    /// <see cref="ReadsUnderWay"/> reads.
+    /// </summary>
+    public bool CloseNow(IReadOnlyList<string> asked)
+    {
+        lock (_gate)
+        {
+            if (asked.Count == 0 || asked[^1] != Methods.ReloadDriver || !_dropDue) return false;
+            _dropDue = false;
+            if (_readsLeft == 0) Settle();
+            DroppedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            return true;
+        }
+    }
+
+    /// <summary>The reload under way ends at its outcome, if it has one.</summary>
+    private void Settle()
+    {
+        if (_outcome is null) return;
+        _state = _outcome;
+        _outcome = null;
+    }
+
     /// <summary>The answer function for <see cref="FakeService.ServeRequestsAsync"/>.</summary>
     public async Task<JsonNode?> AnswerAsync(JsonNode request)
     {
-        lock (_gate) _requests.Add(request.DeepClone());
-        if (Respond is { } respond && await respond(request) is { } own) return own;
-
         var method = request["method"]!.GetValue<string>();
+        bool loseAnswer;
+        lock (_gate)
+        {
+            _requests.Add(request.DeepClone());
+            if (HangUpOnce.Remove(method)) return FakeService.Hangup;
+            loseAnswer = LoseAnswerOnce.Remove(method);
+        }
+
+        if (Respond is { } respond && await respond(request) is { } own) return loseAnswer ? FakeService.Hangup : own;
+        var answer = Answer(method, request);
+        if (!loseAnswer) return answer;
+        lock (_gate)
+        {
+            // The work was done, and the connection goes before its answer: the drop that
+            // follows a reload has happened.
+            if (method == Methods.ReloadDriver && _dropDue)
+            {
+                _dropDue = false;
+                if (_readsLeft == 0) Settle();
+            }
+        }
+
+        return FakeService.Hangup;
+    }
+
+    private JsonNode? Answer(string method, JsonNode request)
+    {
         var gpu = request["params"]?["gpu"]?.GetValue<string>();
         lock (_gate)
         {
             switch (method)
             {
+                case Methods.ReloadDriver:
+                    if (ReloadAnswer == "restarting")
+                    {
+                        _state = _state.DeepClone().AsObject();
+                        _state["reload_begun_at_unix_s"] = ReloadBegun;
+                        _outcome = Outcomes.Count > 0 ? Outcomes.Dequeue() : null;
+                        _readsLeft = ReadsUnderWay;
+                        _dropDue = DropOnReload;
+                    }
+
+                    return Ok(new JsonObject { ["state"] = _state.DeepClone(), ["answer"] = ReloadAnswer });
+                case Methods.GetOverride when gpu == Gpu && _outcome is not null && !_dropDue:
+                    if (_readsLeft == 0) Settle();
+                    else _readsLeft--;
+                    return Ok(new JsonObject { ["state"] = _state.DeepClone() });
+                case Methods.RemoveOverride when RemoveLeavesPending:
+                    var pending = FakeService.Example(method);
+                    pending["result"]!["state"]!["status"] = "removal_pending";
+                    _state = pending["result"]!["state"]!.DeepClone().AsObject();
+                    return pending;
                 case Methods.GetSettings:
                     return Ok(new JsonObject
                     {
@@ -181,6 +293,32 @@ internal sealed class OverrideSession : IAsyncDisposable
     /// <summary>The answers to the questions, in order; "yes" once they run out.</summary>
     public Queue<bool> Answers { get; } = new();
 
+    /// <summary>Every three-way question the page asked, in order; its text is in <see cref="Questions"/> too.</summary>
+    public List<LoadQuestion> Choices { get; } = [];
+
+    /// <summary>
+    /// The answers to the three-way questions, in order; "at the next restart" once they run
+    /// out, which is the way the page went before it could reload the driver.
+    /// </summary>
+    public Queue<LoadChoice> Picks { get; } = new();
+
+    /// <summary>The time on the page's clock, while <see cref="UseClock"/> has given it this one.</summary>
+    public DateTimeOffset Clock
+    {
+        get => new(Interlocked.Read(ref _clockTicks), TimeSpan.Zero);
+        set => Interlocked.Exchange(ref _clockTicks, value.UtcTicks);
+    }
+
+    private long _clockTicks = new DateTimeOffset(2026, 11, 25, 12, 0, 0, TimeSpan.Zero).UtcTicks;
+    private Task? _serving;
+    private int _stopped;
+
+    /// <summary>How many connections the fake has taken.</summary>
+    public int Connections { get; private set; }
+
+    /// <summary>When the fake took each connection, on <see cref="System.Diagnostics.Stopwatch"/>'s clock.</summary>
+    public List<long> AcceptedAt { get; } = [];
+
     /// <summary>What "Restart as administrator" comes to; never a real restart.</summary>
     public ElevatedRestart RestartOutcome { get; set; } = ElevatedRestart.Declined;
 
@@ -217,6 +355,12 @@ internal sealed class OverrideSession : IAsyncDisposable
                     session.Questions.Add(question);
                     return session.Answers.Count == 0 || session.Answers.Dequeue();
                 };
+                page.Choose = question =>
+                {
+                    session.Choices.Add(question);
+                    session.Questions.Add(question.Text);
+                    return session.Picks.Count == 0 ? LoadChoice.AtRestart : session.Picks.Dequeue();
+                };
                 var tuning = page.ReadTuningAgain;
                 page.ReadTuningAgain = gpu =>
                 {
@@ -245,11 +389,55 @@ internal sealed class OverrideSession : IAsyncDisposable
     /// <summary>Takes the window's next connection and waits until the page has read the selected GPU.</summary>
     public async Task AcceptAsync()
     {
-        Connection = await Service.AcceptAsync();
-        _ = FakeService.ServeRequestsAsync(Connection, Fake.AnswerAsync);
+        Take(await Service.AcceptAsync());
         await Ui.Until(() => Window.IsConnected, "the window is connected");
         await Settled();
     }
+
+    private void Take(NamedPipeServerStream connection)
+    {
+        lock (AcceptedAt)
+        {
+            Connection = connection;
+            Connections++;
+            AcceptedAt.Add(System.Diagnostics.Stopwatch.GetTimestamp());
+        }
+
+        _ = FakeService.ServeRequestsAsync(connection, Fake.AnswerAsync, closeWhen: Fake.CloseNow);
+    }
+
+    /// <summary>
+    /// From now on the fake takes every connection the window makes and serves it, as the
+    /// service does after it has dropped its clients. Without it a test takes each one itself.
+    /// </summary>
+    public void KeepServing()
+    {
+        _serving ??= Task.Run(async () =>
+        {
+            while (Volatile.Read(ref _stopped) == 0)
+            {
+                try
+                {
+                    Take(await Service.AcceptAsync());
+                }
+                catch (TimeoutException)
+                {
+                    // Nobody connected for a while; keep listening.
+                }
+                catch (Exception)
+                {
+                    return; // The fake service was disposed.
+                }
+            }
+        });
+    }
+
+    /// <summary>Gives the page this session's <see cref="Clock"/>, which only the test moves.</summary>
+    public Task UseClock() => Ui.Run(() => Page.Now = () => Clock);
+
+    /// <summary>Seconds between two of <see cref="System.Diagnostics.Stopwatch"/>'s timestamps.</summary>
+    public static TimeSpan Between(long from, long to) =>
+        TimeSpan.FromSeconds((to - from) / (double)System.Diagnostics.Stopwatch.Frequency);
 
     /// <summary>Waits until the page has nothing of its own in flight.</summary>
     public async Task Settled()
@@ -280,8 +468,14 @@ internal sealed class OverrideSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        Interlocked.Exchange(ref _stopped, 1);
         if (Window is not null) await Window.DisposeAsync();
         if (_ownsUi) Ui.Dispose();
         await Service.DisposeAsync();
+        if (_serving is not null)
+        {
+            try { await _serving.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException) { }
+        }
     }
 }

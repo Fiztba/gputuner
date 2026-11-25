@@ -148,8 +148,9 @@ fn each_ending_is_said_by_name_with_its_line_and_exit_code() {
             under_way(),
             OverrideStatus::Ineffective,
             "What came of the reload: closed as ineffective. The maximum the values set did not \
-             move, so the override does not work on this machine; the service deleted the values \
-             and reloaded the driver once more (ineffective).",
+             move, so the override does not work on this machine; the service deleted the \
+             values, and reloaded the driver once more only if it held a part of them \
+             (ineffective).",
             "ineffective",
             "The service has already deleted GPUTuner's values",
         ),

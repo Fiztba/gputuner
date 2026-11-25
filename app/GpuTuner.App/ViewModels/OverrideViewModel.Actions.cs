@@ -5,9 +5,12 @@ namespace GpuTuner.App.ViewModels;
 public sealed partial class OverrideViewModel
 {
     /// <summary>True while nothing of the page's own is in flight. For tests to wait on.</summary>
-    internal bool IsIdle => !_calling && _inFlight.Count == 0;
+    internal bool IsIdle => !_calling && !_carrying && _inFlight.Count == 0;
 
     private bool Ask(string question) => Confirm?.Invoke(question) == true;
+
+    /// <summary>Asks the three-way question; without a way to ask, or when it fails, the answer is "Cancel".</summary>
+    private LoadChoice Pick(LoadQuestion question) => Choose?.Invoke(question) ?? LoadChoice.Cancel;
 
     /// <summary>
     /// "Restart as administrator": asks Windows to start the window again elevated. On success
@@ -76,8 +79,10 @@ public sealed partial class OverrideViewModel
 
     /// <summary>
     /// "Write to the driver's settings...": one question per warning of the plan shown, then one
-    /// last question that says what will be written; then apply_override with every warning
-    /// named. Declining any question ends it and sends nothing. Never throws.
+    /// last question that says what will be written, with three answers: write and reload the
+    /// driver now, write and leave the load to the next restart of Windows, or cancel. Then
+    /// apply_override with every warning named, and for "now" reload_driver and the wait for
+    /// what came of it. Declining any question ends it and sends nothing. Never throws.
     /// </summary>
     public Task WriteAsync()
     {
@@ -95,7 +100,8 @@ public sealed partial class OverrideViewModel
             return Task.CompletedTask;
         }
 
-        if (!Ask(WriteQuestion(plan)))
+        var choice = Pick(WriteChoice(plan, Sample(gpu)));
+        if (choice == LoadChoice.Cancel)
         {
             Report(Part.Plan, Declined, isError: false);
             Render();
@@ -111,7 +117,13 @@ public sealed partial class OverrideViewModel
 
         var acknowledged = warnings.Select(w => w.Id).Distinct().ToList();
         var asked = request with { Proof = false, Acknowledged = acknowledged.Count > 0 ? acknowledged : null };
-        return Start(client, gpu, ApplyCall(gpu, asked, request));
+        if (choice == LoadChoice.AtRestart) return Start(client, gpu, ApplyCall(gpu, asked, request));
+        var run = CarryAsync(async () =>
+        {
+            if (await Start(client, gpu, ApplyCall(gpu, asked, request))) await ReloadAfterWriteAsync(gpu);
+        });
+        Busy = run;
+        return run;
     }
 
     /// <summary>
@@ -126,7 +138,7 @@ public sealed partial class OverrideViewModel
         {
             var state = (await service.ApplyOverrideAsync(gpu, request, ct)).State;
             if (state is null || !string.Equals(state.Gpu, gpu, StringComparison.Ordinal)) return (UnreadableResult, true);
-            if (ReferenceEquals(_client, service)) Store(gpu, state);
+            if (ReferenceEquals(_client, service)) Store(gpu, state, _epoch);
             return (WrittenMessage(state), false);
         })
     {
@@ -160,7 +172,9 @@ public sealed partial class OverrideViewModel
 
     /// <summary>
     /// "Run the proof...": asks for the proof's plan and shows it; when nothing stands in its
-    /// way, one question that says what the proof is, then apply_override with it. Never throws.
+    /// way, one question that says what the proof is, with three answers: run the whole proof
+    /// now (write, reload, check, remove, reload, check), write it and leave the check to the
+    /// next restart of Windows, or cancel. Never throws.
     /// </summary>
     public async Task RunProofAsync()
     {
@@ -180,7 +194,8 @@ public sealed partial class OverrideViewModel
             return;
         }
 
-        if (!Ask(ProofQuestion(plan)))
+        var choice = Pick(ProofChoice(plan, Sample(gpu)));
+        if (choice == LoadChoice.Cancel)
         {
             Report(Part.Plan, Declined, isError: false);
             Render();
@@ -188,7 +203,20 @@ public sealed partial class OverrideViewModel
         }
 
         if (!CanRunProof || !ReferenceEquals(_plan, plan) || !ReferenceEquals(_client, client)) return;
-        await Start(client, gpu, ApplyCall(gpu, request, request));
+        if (choice == LoadChoice.AtRestart)
+        {
+            await Start(client, gpu, ApplyCall(gpu, request, request));
+            return;
+        }
+
+        var run = CarryAsync(async () =>
+        {
+            _steps.Clear();
+            _stepsGpu = gpu;
+            if (await Start(client, gpu, ApplyCall(gpu, request, request))) await ProofChainAsync(gpu);
+        });
+        Busy = run;
+        await run;
     }
 
     /// <summary>"Keep": keeps the override on trial. Never throws.</summary>
@@ -201,36 +229,50 @@ public sealed partial class OverrideViewModel
             {
                 var state = (await service.KeepOverrideAsync(gpu, ct)).State;
                 if (state is null || !string.Equals(state.Gpu, gpu, StringComparison.Ordinal)) return (UnreadableResult, true);
-                if (ReferenceEquals(_client, service)) Store(gpu, state);
+                if (ReferenceEquals(_client, service)) Store(gpu, state, _epoch);
                 return (KeptMessage(state), state.Status != OverrideStatus.Kept);
             }));
     }
 
-    /// <summary>"Remove...": one question, then remove_override. Never throws.</summary>
+    /// <summary>
+    /// "Remove...": one question with three answers: remove and reload the driver now, remove
+    /// and leave the unload to the next restart of Windows, or cancel. Then remove_override, and
+    /// for "now", while the removal is pending, reload_driver and the wait. Never throws.
+    /// </summary>
     public Task RemoveAsync()
     {
         if (!CanRemove || _gpu is not { } gpu) return Task.CompletedTask;
-        if (!Ask(RemoveQuestion)) return Task.CompletedTask;
+        var choice = Pick(RemoveChoice(Sample(gpu)));
+        if (choice == LoadChoice.Cancel) return Task.CompletedTask;
         if (!CanRemove || _client is not { } client || !string.Equals(_gpu, gpu, StringComparison.Ordinal))
         {
             return Task.CompletedTask;
         }
 
-        return Start(client, gpu, new PageCall(
-            Methods.RemoveOverride, Part.KeepRemove, "Not removed. ", "the values were removed", Writes: true,
-            async (service, ct) =>
-            {
-                var result = await service.RemoveOverrideAsync(gpu, ct);
-                if (result.State is not { } state || !string.Equals(state.Gpu, gpu, StringComparison.Ordinal))
-                {
-                    return (UnreadableResult, true);
-                }
-
-                if (ReferenceEquals(_client, service)) Store(gpu, state);
-                var left = (result.Left ?? []).Where(v => v is not null).ToList();
-                return (RemovedMessage(state, left), state.Status is OverrideStatus.Written or OverrideStatus.OnTrial or OverrideStatus.Kept);
-            }));
+        if (choice == LoadChoice.AtRestart) return Start(client, gpu, RemoveCall(gpu));
+        var run = CarryAsync(async () =>
+        {
+            if (await Start(client, gpu, RemoveCall(gpu))) await ReloadAfterRemovalAsync(gpu);
+        });
+        Busy = run;
+        return run;
     }
+
+    /// <summary>A remove_override whose line says what the removal came to.</summary>
+    private PageCall RemoveCall(string gpu) => new(
+        Methods.RemoveOverride, Part.KeepRemove, "Not removed. ", "the values were removed", Writes: true,
+        async (service, ct) =>
+        {
+            var result = await service.RemoveOverrideAsync(gpu, ct);
+            if (result.State is not { } state || !string.Equals(state.Gpu, gpu, StringComparison.Ordinal))
+            {
+                return (UnreadableResult, true);
+            }
+
+            if (ReferenceEquals(_client, service)) Store(gpu, state, _epoch);
+            var left = (result.Left ?? []).Where(v => v is not null).ToList();
+            return (RemovedMessage(state, left), state.Status is OverrideStatus.Written or OverrideStatus.OnTrial or OverrideStatus.Kept);
+        });
 
     /// <summary>
     /// "Remove the other program's values...": one question that names them, then
@@ -256,7 +298,7 @@ public sealed partial class OverrideViewModel
                     return (UnreadableResult, true);
                 }
 
-                if (ReferenceEquals(_client, service)) Store(gpu, state);
+                if (ReferenceEquals(_client, service)) Store(gpu, state, _epoch);
                 return (ForeignRemovedMessage(result), false);
             }));
     }

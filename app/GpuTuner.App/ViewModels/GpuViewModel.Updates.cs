@@ -58,6 +58,7 @@ public sealed partial class GpuViewModel
     public void ApplySample(TelemetrySample? s)
     {
         IsStale = false;
+        LatestSample = s;
         PowerMw = s?.PowerMw;
         Power.Value = Format.Watts(s?.PowerMw);
         Power.Detail = "limit " + Format.Watts(s?.PowerLimitMw);

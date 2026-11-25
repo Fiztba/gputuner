@@ -181,6 +181,159 @@ public sealed class OverrideLayoutTests
     }
 
     [Fact]
+    public async Task TheProofsStepsTheReloadButtonAndItsLinesFitAtTheSmallestAndTheUsualSize()
+    {
+        await using var session = await OverrideSession.StartAsync(
+            s =>
+            {
+                s.Elevated = true;
+                s.Fake.State(OverrideReloadTests.Closed("none"));
+                s.Fake.RemoveLeavesPending = true;
+                // The proof passes, and the second reload leaves the removal pending: the chain
+                // stops at its last step with its longest line.
+                s.Fake.Outcomes.Enqueue(OverrideReloadTests.Proof("on_trial"));
+                s.Fake.Outcomes.Enqueue(OverrideReloadTests.Closed("removal_pending"));
+            },
+            ui: WpfHost.Ui);
+        session.KeepServing();
+        session.Fake.Respond = OverridePageTests.Answer(Methods.PlanOverride, _ => OverridePageTests.ProofPlan());
+        session.Picks.Enqueue(LoadChoice.Now);
+        await session.Press(p => p.RunProofAsync());
+        // Then the lone reload, which Windows answers with "restart Windows".
+        session.Fake.ReloadAnswer = "windows_restart_needed";
+        await session.Press(p => p.ReloadAsync());
+
+        var pages = await ShowAsync(session, tab: 1);
+        var shots = await AtEverySize(session, pages, "reload-stopped");
+
+        AssertNothingClipped(shots);
+        Assert.Equal(shots[0].Texts, shots[1].Texts);
+        await session.Ui.Run(() =>
+        {
+            var page = session.Page;
+            Assert.Equal(4, page.StepLines.Count);
+            foreach (var line in page.StepLines) Assert.Contains(line, shots[0].Texts);
+            Assert.Contains(page.PlanMessage, shots[0].Texts);
+            Assert.Contains(OverrideViewModel.ReloadHeading, shots[0].Texts);
+            Assert.Contains(page.ReloadMessage, shots[0].Texts);
+            Assert.StartsWith("Windows answered", page.ReloadMessage);
+            Assert.StartsWith("Removal pending:", page.StateText);
+        });
+        Assert.Contains(("Reload the graphics driver now...", true), shots[0].Buttons);
+
+        // Not elevated, the button is there and off.
+        session.Elevated = false;
+        await session.Press(p => p.ReadAgainAsync());
+        shots = await AtEverySize(session, pages, "reload-not-elevated");
+        AssertNothingClipped(shots);
+        Assert.Contains(("Reload the graphics driver now...", false), shots[0].Buttons);
+        Assert.Contains(("Restart as administrator", true), shots[0].Buttons);
+    }
+
+    [Fact]
+    public async Task AReloadUnderWayFitsAtTheSmallestAndTheUsualSize()
+    {
+        await using var session = await OverrideSession.StartAsync(
+            s =>
+            {
+                s.Elevated = true;
+                s.Fake.State(OverrideReloadTests.Ceilings("written", loaded: false));
+                s.Fake.DropOnReload = false;
+            },
+            ui: WpfHost.Ui);
+        await session.UseClock();
+        var pressing = session.Ui.RunAsync(() => session.Page.ReloadAsync());
+        await session.Ui.Until(() => session.Page.HasReloadStateLine && session.Page.CarriesReload, "the reload is under way");
+
+        var pages = await ShowAsync(session, tab: 1);
+        var shots = await AtEverySize(session, pages, "reload-under-way");
+
+        AssertNothingClipped(shots);
+        Assert.Contains(await session.Read(p => p.ReloadStateLine), shots[0].Texts);
+        Assert.Contains(OverrideViewModel.ReloadingLine, shots[0].Texts);
+        // While it is under way nothing that changes something can be pressed.
+        Assert.DoesNotContain(shots[0].Buttons, b => b.Item1 == "Reload the graphics driver now...");
+        Assert.Contains(("Remove...", false), shots[0].Buttons);
+        Assert.Contains(("Run the proof...", false), shots[0].Buttons);
+
+        session.Clock += TimeSpan.FromSeconds(91);
+        await pressing.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>The longest question with three answers the page can ask: three raised ceilings, a busy GPU.</summary>
+    private static LoadQuestion LongestQuestion()
+    {
+        var plan = System.Text.Json.JsonSerializer.Deserialize<PlanOverrideResult>(
+            FakeService.Example(Methods.PlanOverride)["result"]!.ToJsonString(), JsonOptions.Wire)!.Plan!;
+        var three = plan with
+        {
+            Values = [.. plan.Values!, plan.Values![1] with { Name = "romOverride02" }],
+        };
+        var busy = new TelemetrySample(
+            0, false, null, null, null, null, null, null, null, null, null, 100, 100, 100, 100, null, null, null, null, null);
+        LoadQuestion[] all =
+        [
+            OverrideViewModel.WriteChoice(three, busy), OverrideViewModel.ProofChoice(three, busy),
+            OverrideViewModel.RemoveChoice(busy),
+        ];
+        return all.MaxBy(q => q.Text.Length)!;
+    }
+
+    [Fact]
+    public async Task TheDialogWithItsLongestTextFitsWithoutClippingAndCancelIsTheDefault()
+    {
+        await WpfHost.Ui.RunAsync(async () =>
+        {
+            var question = LongestQuestion();
+            var view = new LoadChoiceView { DataContext = question };
+            // What the dialog's window gives its content: 640 wide less its frame.
+            var root = new Border
+            {
+                Child = view,
+                Width = 624,
+                Background = (System.Windows.Media.Brush)Application.Current.FindResource("WindowBrush"),
+                UseLayoutRounding = true,
+            };
+            System.Windows.Documents.TextElement.SetFontFamily(root, new System.Windows.Media.FontFamily("Segoe UI"));
+            System.Windows.Documents.TextElement.SetFontSize(root, 13);
+            root.Measure(new Size(624, double.PositiveInfinity));
+            root.Arrange(new Rect(root.DesiredSize));
+            root.UpdateLayout();
+            await Idle();
+            root.UpdateLayout();
+
+            var scroller = (ScrollViewer)view.FindName("TextScroller");
+            var text = (TextBlock)view.FindName("QuestionText");
+            Assert.Equal(question.Text, text.Text);
+            // The whole text is shown without scrolling, and nothing else is cut.
+            Assert.True(
+                scroller.ExtentHeight <= scroller.ViewportHeight + 0.5,
+                $"The text needs {scroller.ExtentHeight:0} of {scroller.ViewportHeight:0}.");
+            var buttons = new[] { "NowButton", "AtRestartButton", "CancelButton" }
+                .Select(n => (Button)view.FindName(n)).ToList();
+            Assert.Equal(
+                [question.NowLabel, question.AtRestartLabel, "Cancel"],
+                buttons.Select(b => (string)b.Content));
+            foreach (var button in buttons)
+            {
+                Assert.True(button.ActualWidth > 0 && button.ActualHeight > 0, $"{button.Content} has no size.");
+                Assert.Null(System.Windows.Controls.Primitives.LayoutInformation.GetLayoutClip(button));
+                var box = button.TransformToAncestor(root).TransformBounds(new Rect(button.RenderSize));
+                Assert.True(box.Left >= 0 && box.Right <= root.ActualWidth + 0.5, $"{button.Content} lies outside the dialog.");
+                var label = (ContentPresenter)System.Windows.Media.VisualTreeHelper.GetChild(
+                    System.Windows.Media.VisualTreeHelper.GetChild(button, 0), 0);
+                Assert.True(label.ActualWidth <= button.ActualWidth, $"{button.Content} is cut.");
+            }
+
+            Assert.True(buttons[2].IsDefault);
+            Assert.True(buttons[2].IsCancel);
+            Assert.False(buttons[0].IsDefault || buttons[1].IsDefault);
+            // A dialog that fits a laptop's screen at 150 %.
+            Assert.True(root.ActualHeight < 900, $"The dialog is {root.ActualHeight:0} high.");
+        });
+    }
+
+    [Fact]
     public async Task WrongInputsAreSaidBesideTheirBoxesAndFit()
     {
         await using var session = await OverrideSession.StartAsync(ui: WpfHost.Ui);

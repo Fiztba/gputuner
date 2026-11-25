@@ -123,6 +123,8 @@
                     <StackPanel>
                         <TextBlock Text="State" Style="{StaticResource Heading}" />
                         <TextBlock Text="{Binding StateText}" Tag="{Binding StateIsCaution}" Style="{StaticResource Caution}" />
+                        <TextBlock Text="{Binding ReloadStateLine}" Style="{StaticResource Line}" Margin="0,6,0,0"
+                                   Visibility="{Binding HasReloadStateLine, Converter={StaticResource BoolToVisibility}}" />
                         <ItemsControl ItemsSource="{Binding WrittenLines}" ItemTemplate="{StaticResource LineTemplate}"
                                       IsTabStop="False" Margin="0,8,0,0"
                                       Visibility="{Binding HasWrittenLines, Converter={StaticResource BoolToVisibility}}" />
@@ -231,6 +233,10 @@
                                     Foreground="{StaticResource TextBrush}" FontWeight="Normal"
                                     AutomationProperties.Name="Run the proof" />
                         </WrapPanel>
+                        <!-- The proof's chain: one line per step as it happens -->
+                        <ItemsControl ItemsSource="{Binding StepLines}" ItemTemplate="{StaticResource LineTemplate}"
+                                      IsTabStop="False" Margin="0,6,0,0"
+                                      Visibility="{Binding HasStepLines, Converter={StaticResource BoolToVisibility}}" />
                         <TextBlock Text="{Binding PlanMessage}" Tag="{Binding PlanMessageIsError}" Style="{StaticResource Outcome}"
                                    Visibility="{Binding HasPlanMessage, Converter={StaticResource BoolToVisibility}}" />
                     </StackPanel>
@@ -252,6 +258,22 @@
                         <TextBlock Text="{Binding KeepRemoveMessage}" Tag="{Binding KeepRemoveMessageIsError}"
                                    Style="{StaticResource Outcome}"
                                    Visibility="{Binding HasKeepRemoveMessage, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 6b. The load of the driver: while values are written and not loaded, or
+                     deleted and still held, the driver can be reloaded now -->
+                <Border x:Name="ReloadCard" Style="{StaticResource Card}"
+                        Visibility="{Binding ShowReloadCard, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding ReloadHeadingText}" Style="{StaticResource Heading}" />
+                        <Button Content="{Binding ReloadText}" Click="OnReload" Style="{StaticResource AdminButton}"
+                                IsEnabled="{Binding CanReload}" HorizontalAlignment="Left"
+                                AutomationProperties.Name="Reload the graphics driver now"
+                                Visibility="{Binding ShowReload, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock Text="{Binding ReloadMessage}" Tag="{Binding ReloadMessageIsError}"
+                                   Style="{StaticResource Outcome}"
+                                   Visibility="{Binding HasReloadMessage, Converter={StaticResource BoolToVisibility}}" />
                     </StackPanel>
                 </Border>
 

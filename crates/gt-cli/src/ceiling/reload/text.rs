@@ -245,8 +245,9 @@ pub(crate) fn ending_line(
             .to_owned(),
         Ending::Closed(OverrideStatus::Ineffective) => {
             "What came of the reload: closed as ineffective. The maximum the values set did not \
-             move, so the override does not work on this machine; the service deleted the values \
-             and reloaded the driver once more (ineffective)."
+             move, so the override does not work on this machine; the service deleted the \
+             values, and reloaded the driver once more only if it held a part of them \
+             (ineffective)."
                 .to_owned()
         }
         Ending::Closed(OverrideStatus::Unexpected) => {

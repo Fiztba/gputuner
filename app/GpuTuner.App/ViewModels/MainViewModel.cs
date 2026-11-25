@@ -12,8 +12,9 @@ namespace GpuTuner.App.ViewModels;
 /// settings file only), and <see cref="TuningCard"/> asks the service to apply or put back a
 /// hardware value (apply, revert) and to store, keep or delete a profile (put_profile, keep,
 /// delete_profile, the service's own list only). <see cref="OverrideCard"/> asks it to write,
-/// keep or remove the power-ceiling override and to switch "allow unvalidated overrides"
-/// (each needs the window to run as administrator). The window itself never touches hardware.
+/// keep or remove the power-ceiling override, to reload the graphics driver (reload_driver)
+/// and to switch "allow unvalidated overrides" (each needs the window to run as
+/// administrator). The window itself never touches hardware.
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
@@ -34,7 +35,17 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Shown while the service answers <c>busy</c>.</summary>
     public const string BusyMessage = "The GPUTuner service has no free connection right now.";
 
+    /// <summary>
+    /// Shown in place of the "not running" panel while a reload of the graphics driver that this
+    /// window began is under way: the service drops every connection when the driver is back.
+    /// </summary>
+    public const string ReloadingMessage =
+        "The graphics driver is being reloaded. The window is reconnecting to the GPUTuner service.";
+
     public static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(3);
+
+    /// <summary>Wait before connecting again while a reload of the window's own is under way.</summary>
+    public static readonly TimeSpan ReloadRetryInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>Wait before asking again a service that is still finding the hardware.</summary>
     public static readonly TimeSpan StartingRetryInterval = TimeSpan.FromSeconds(1);
@@ -71,6 +82,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         // The override decides how far a limit slider goes: each change of it has the Tuning
         // card read that GPU again.
         OverrideCard.ReadTuningAgain = gpu => TuningCard.ReadAgain(gpu);
+        // The questions before a reload name the GPU's utilisation from its latest reading.
+        OverrideCard.LatestSample = gpu => Gpus.FirstOrDefault(g => g.Id == gpu)?.LatestSample;
     }
 
     public ObservableCollection<GpuViewModel> Gpus { get; } = [];

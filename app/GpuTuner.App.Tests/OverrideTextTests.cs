@@ -28,8 +28,9 @@ public sealed class OverrideTextTests
         {
             OverrideStatus.Written, false, true,
             "Written: GPUTuner's values are in the driver's settings exactly as it wrote them, but nothing has " +
-            "changed for the GPU yet: the driver reads them only when it loads. Windows has to be restarted for " +
-            "them to take effect; this window does not restart it."
+            "changed for the GPU yet: the driver reads them only when it loads. The driver has to load again for " +
+            "them to take effect: reload it now with \"Reload the graphics driver now...\" on this page, or " +
+            "restart Windows."
         },
         {
             OverrideStatus.Written, false, false,
@@ -40,7 +41,8 @@ public sealed class OverrideTextTests
         {
             OverrideStatus.RemovalPending, null, true,
             "Removal pending: GPUTuner has deleted its values, but the driver keeps the maximum it loaded until " +
-            "Windows is restarted. Restart Windows to be back at the factory values."
+            "it loads again. To be back at the factory values, reload it now with \"Reload the graphics driver " +
+            "now...\" on this page, or restart Windows."
         },
         {
             OverrideStatus.OnTrial, false, false,
@@ -50,9 +52,9 @@ public sealed class OverrideTextTests
         },
         {
             OverrideStatus.OnTrial, true, false,
-            "The proof passed: after the restart the driver reported exactly the planned change and no other. " +
-            "The proof raises nothing and cannot be kept; it has done its work. Remove takes it back, and a " +
-            "restart of Windows after that is at the factory values."
+            "The proof passed: once the driver had loaded it, it reported exactly the planned change and no " +
+            "other. The proof raises nothing and cannot be kept; it has done its work. Remove takes it back: the " +
+            "driver lets go of it when it loads again, at once with a reload or at the next restart of Windows."
         },
         {
             OverrideStatus.Kept, false, false,
@@ -88,9 +90,9 @@ public sealed class OverrideTextTests
         },
         {
             OverrideStatus.ReloadFailed, null, true,
-            "Removed after a reload that went wrong: the service restarted the graphics adapter to load the " +
-            "values, and the adapter did not come back as it should. The service deleted its values. If the " +
-            "screen or the GPU is not as it was, restart Windows."
+            "Reload failed: the service restarted the display adapter to load or to unload GPUTuner's values, " +
+            "and the adapter did not come back as it should. The service deleted its values and restarted the " +
+            "adapter once more. If the screen or the GPU is still not as it was, restart Windows."
         },
         {
             OverrideStatus.RemovedExternally, null, true,
@@ -114,6 +116,57 @@ public sealed class OverrideTextTests
         Assert.Equal(expected, OverrideViewModel.StatusText(WithStatus(status, proof, restartNeeded)));
 
     [Fact]
+    public void WhileAReloadIsUnderWayTheStateSaysSoAndAdvisesNothing()
+    {
+        var written = WithStatus(OverrideStatus.Written, proof: false) with { ReloadBegunAtUnixS = 1763467204 };
+        Assert.Equal(
+            "Written: GPUTuner's values are in the driver's settings exactly as it wrote them, and the graphics " +
+            "driver is being reloaded to load them.",
+            OverrideViewModel.StatusText(written));
+        Assert.Equal(
+            "Removal pending: GPUTuner has deleted its values, and the graphics driver is being reloaded to let go " +
+            "of them.",
+            OverrideViewModel.StatusText(written with { Status = OverrideStatus.RemovalPending }));
+        Assert.Equal(
+            $"A reload of the graphics driver began {Format.LocalTime(1763467204)} and is under way: the display " +
+            "adapter is being restarted. What came of it shows here once the driver has loaded again.",
+            OverrideViewModel.ReloadUnderWayText(1763467204));
+        // The state of the reload_driver example says so too.
+        var example = Result<ReloadDriverResult>(Methods.ReloadDriver);
+        Assert.Equal(ReloadAnswer.Restarting, example.Answer);
+        Assert.StartsWith("Written: GPUTuner's values are in the driver's settings exactly as it wrote them, and the graphics",
+            OverrideViewModel.StatusText(example.State!));
+    }
+
+    [Fact]
+    public void EachEndingOfAReloadHasItsLineAndOnlyTheMeantOnesAreAsMeant()
+    {
+        OverrideState Of(OverrideStatus status, bool proof = false) => WithStatus(status, proof, restartNeeded: false);
+        Assert.Equal(OverrideViewModel.Ending.ProofPassed, OverrideViewModel.EndingOf(Of(OverrideStatus.OnTrial, proof: true)));
+        Assert.Equal(OverrideViewModel.Ending.InForce, OverrideViewModel.EndingOf(Of(OverrideStatus.OnTrial)));
+        Assert.Equal(OverrideViewModel.Ending.InForce, OverrideViewModel.EndingOf(Of(OverrideStatus.Kept)));
+        Assert.Equal(OverrideViewModel.Ending.Removed, OverrideViewModel.EndingOf(Of(OverrideStatus.None)));
+        Assert.Equal(OverrideViewModel.Ending.StillWaiting, OverrideViewModel.EndingOf(Of(OverrideStatus.RemovalPending)));
+        Assert.Equal(OverrideViewModel.Ending.Other, OverrideViewModel.EndingOf(Of(OverrideStatus.RemovedExternally)));
+        Assert.True(OverrideViewModel.AsMeant(OverrideStatus.Written, OverrideViewModel.Ending.InForce));
+        Assert.True(OverrideViewModel.AsMeant(OverrideStatus.Written, OverrideViewModel.Ending.ProofPassed));
+        Assert.True(OverrideViewModel.AsMeant(OverrideStatus.RemovalPending, OverrideViewModel.Ending.Removed));
+        Assert.False(OverrideViewModel.AsMeant(OverrideStatus.Written, OverrideViewModel.Ending.Removed));
+        Assert.False(OverrideViewModel.AsMeant(OverrideStatus.RemovalPending, OverrideViewModel.Ending.StillWaiting));
+        Assert.Equal(
+            "What came of the reload: the proof passed. The driver loaded the value and reported exactly the planned " +
+            "change, and nothing else moved.",
+            OverrideViewModel.EndingLine(Of(OverrideStatus.OnTrial, proof: true)));
+        Assert.Equal(
+            "What came of the reload: the override is now removed by something else.",
+            OverrideViewModel.EndingLine(Of(OverrideStatus.RemovedExternally)));
+        Assert.Equal(
+            "No end of the reload within 90 seconds: the connection to the service was lost, as it is once the " +
+            "display adapter is back. The service goes on by itself; Read again shows what holds.",
+            OverrideViewModel.TimedOutLine(OverrideViewModel.LostWhy));
+    }
+
+    [Fact]
     public void EveryStatusIsCovered()
     {
         var covered = Sentences().Select(row => (OverrideStatus)row[0]).ToHashSet();
@@ -124,7 +177,7 @@ public sealed class OverrideTextTests
     }
 
     [Fact]
-    public void TheApplyExampleSaysWhatWasWrittenAndThatWindowsHasToBeRestarted()
+    public void TheApplyExampleSaysWhatWasWrittenAndThatTheDriverHasToLoadAgainBothWays()
     {
         var state = State(Methods.ApplyOverride);
 
@@ -134,11 +187,18 @@ public sealed class OverrideTextTests
                 "  romOverride00: total board power maximum, factory 140.0 W, new 139.0 W.",
             ],
             OverrideViewModel.WrittenLinesOf(state.Own));
-        Assert.Contains("Windows has to be restarted", OverrideViewModel.StatusText(state));
+        Assert.Contains(
+            "The driver has to load again for them to take effect: reload it now with \"Reload the graphics " +
+            "driver now...\" on this page, or restart Windows.",
+            OverrideViewModel.StatusText(state));
         Assert.Equal(
-            "The proof was written. Nothing changes for the GPU until Windows is restarted; restart Windows " +
-            "when you are ready.",
+            "The proof was written. Nothing changes for the GPU until the driver loads again: reload it with " +
+            "\"Reload the graphics driver now...\", or restart Windows; the service then checks it.",
             OverrideViewModel.WrittenMessage(state));
+        Assert.Equal(
+            "Written to the driver's settings. Nothing changes for the GPU until the driver loads again: reload " +
+            "it with \"Reload the graphics driver now...\", or restart Windows.",
+            OverrideViewModel.WrittenMessage(state with { Own = state.Own! with { Proof = false } }));
         Assert.Equal(
             "romOverride00, GPUTuner's: sets the total board power maximum to 139.0 W (factory 140.0 W). " +
             "Bytes 950625004af4a3080004f81e0200.",
@@ -218,7 +278,8 @@ public sealed class OverrideTextTests
         Assert.Equal(
             "Done: every value that was still as GPUTuner wrote it was deleted. Left alone, because somebody " +
             "else changed them after GPUTuner wrote them: romOverride00. The driver keeps the values it loaded " +
-            "until Windows is restarted; restart Windows to be back at the factory values.",
+            "until it loads again: reload it with \"Reload the graphics driver now...\", or restart Windows, to be " +
+            "back at the factory values.",
             OverrideViewModel.RemovedMessage(pending, left));
 
         var foreign = Result<RemoveForeignOverrideResult>(Methods.RemoveForeignOverride);

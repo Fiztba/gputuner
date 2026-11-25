@@ -1,0 +1,34 @@
+<UserControl x:Class="GpuTuner.App.LoadChoiceView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The inside of the three-way question: the text, and "now", "at the next restart" and
+         "Cancel". Its DataContext is a LoadQuestion. "Cancel", the cautious answer, is the
+         default and the cancel button, so that Enter and Esc both give it. -->
+    <UserControl.Resources>
+        <!-- The two buttons that go on: quieter than the accent, so that neither looks like the default -->
+        <Style x:Key="GoOn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="{StaticResource RaisedBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Margin" Value="0,0,8,8" />
+        </Style>
+    </UserControl.Resources>
+    <StackPanel x:Name="ChoiceRoot" Margin="28,24,28,16">
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+            <Border Width="4" Background="{StaticResource CautionBrush}" Margin="0,2,12,2" />
+            <TextBlock Text="{Binding Title}" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" />
+        </StackPanel>
+        <ScrollViewer x:Name="TextScroller" MaxHeight="560" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" Focusable="False">
+            <TextBlock x:Name="QuestionText" Text="{Binding Text}" TextWrapping="Wrap" LineHeight="19" />
+        </ScrollViewer>
+        <WrapPanel Margin="0,20,0,0" HorizontalAlignment="Right">
+            <Button x:Name="NowButton" Content="{Binding NowLabel}" Style="{StaticResource GoOn}"
+                    Click="OnNow" AutomationProperties.Name="{Binding NowLabel}" />
+            <Button x:Name="AtRestartButton" Content="{Binding AtRestartLabel}" Style="{StaticResource GoOn}"
+                    Click="OnAtRestart" AutomationProperties.Name="{Binding AtRestartLabel}" />
+            <Button x:Name="CancelButton" Content="{Binding CancelLabel}" IsDefault="True" IsCancel="True"
+                    Margin="0,0,0,8" Click="OnCancel" AutomationProperties.Name="{Binding CancelLabel}" />
+        </WrapPanel>
+    </StackPanel>
+</UserControl>

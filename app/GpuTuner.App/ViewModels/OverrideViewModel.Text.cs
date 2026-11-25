@@ -183,9 +183,17 @@ public sealed partial class OverrideViewModel
     internal static string StatusText(OverrideState state)
     {
         var proof = state.Own?.Proof == true;
+        var reloading = state.ReloadBegunAtUnixS is not null;
         return state.Status switch
         {
             OverrideStatus.None => "GPUTuner has written no override on this GPU.",
+            // While a reload is under way its own line says so; nothing is advised.
+            OverrideStatus.Written when reloading =>
+                "Written: GPUTuner's values are in the driver's settings exactly as it wrote them, and the " +
+                "graphics driver is being reloaded to load them.",
+            OverrideStatus.RemovalPending when reloading =>
+                "Removal pending: GPUTuner has deleted its values, and the graphics driver is being reloaded " +
+                "to let go of them.",
             OverrideStatus.Written when state.Own is { RestartNeeded: false } =>
                 "Written: GPUTuner's values are in the driver's settings, and Windows has been " +
                 "restarted since. The service checks what the driver reports a few minutes after it " +
@@ -193,14 +201,17 @@ public sealed partial class OverrideViewModel
             OverrideStatus.Written =>
                 "Written: GPUTuner's values are in the driver's settings exactly as it wrote them, " +
                 "but nothing has changed for the GPU yet: the driver reads them only when it loads. " +
-                "Windows has to be restarted for them to take effect; this window does not restart it.",
+                "The driver has to load again for them to take effect: reload it now with " +
+                "\"Reload the graphics driver now...\" on this page, or restart Windows.",
             OverrideStatus.RemovalPending =>
                 "Removal pending: GPUTuner has deleted its values, but the driver keeps the maximum " +
-                "it loaded until Windows is restarted. Restart Windows to be back at the factory values.",
+                "it loaded until it loads again. To be back at the factory values, reload it now with " +
+                "\"Reload the graphics driver now...\" on this page, or restart Windows.",
             OverrideStatus.OnTrial when proof =>
-                "The proof passed: after the restart the driver reported exactly the planned change " +
-                "and no other. The proof raises nothing and cannot be kept; it has done its work. " +
-                "Remove takes it back, and a restart of Windows after that is at the factory values.",
+                "The proof passed: once the driver had loaded it, it reported exactly the planned " +
+                "change and no other. The proof raises nothing and cannot be kept; it has done its " +
+                "work. Remove takes it back: the driver lets go of it when it loads again, at once " +
+                "with a reload or at the next restart of Windows.",
             OverrideStatus.OnTrial =>
                 "On trial: the check after the driver loaded passed, the driver reports exactly the " +
                 "raised maximum and no other change. The service holds the power limit at the factory " +
@@ -232,9 +243,10 @@ public sealed partial class OverrideViewModel
                 "Removed by something else: the values GPUTuner wrote are gone from the driver's " +
                 "settings, or somebody else changed them. The service does not write them again by itself.",
             OverrideStatus.ReloadFailed =>
-                "Removed after a reload that went wrong: the service restarted the graphics adapter to " +
-                "load the values, and the adapter did not come back as it should. The service deleted " +
-                "its values. If the screen or the GPU is not as it was, restart Windows.",
+                "Reload failed: the service restarted the display adapter to load or to unload " +
+                "GPUTuner's values, and the adapter did not come back as it should. The service deleted " +
+                "its values and restarted the adapter once more. If the screen or the GPU is still not " +
+                "as it was, restart Windows.",
             OverrideStatus.Unknown =>
                 "Not known: the service cannot read its override journal, so it does not know what " +
                 "GPUTuner has written. Nothing is written until that is sorted out.",
@@ -403,32 +415,6 @@ public sealed partial class OverrideViewModel
         "GPUTuner service removes the values by itself. Where the service does not run, " +
         "gputuner override remove --offline from an administrator terminal deletes them.";
 
-    /// <summary>The last question before ceilings are written.</summary>
-    internal static string WriteQuestion(OverridePlan plan)
-    {
-        var values = string.Join("\n", (plan.Values ?? []).Where(v => v is not null).Select(v => "  " + ValueLine(v)));
-        return "Write these values to the GPU's driver settings?\n\n" + values + "\n\n" +
-               "Nothing changes until Windows is restarted. After the restart the service checks what " +
-               "the driver reports, and removes the values by itself if it is not exactly this change. " +
-               "To take it back, press Remove on this page.\n\n" + IfNotBack;
-    }
-
-    /// <summary>The one question before the proof is written.</summary>
-    internal static string ProofQuestion(OverridePlan plan)
-    {
-        var values = string.Join("\n", (plan.Values ?? []).Where(v => v is not null).Select(v => "  " + ValueLine(v)));
-        return "Write the proof to the GPU's driver settings?\n\n" +
-               "The proof lowers one maximum by a watt to show that the driver takes this app's " +
-               "values. It raises nothing. It needs a restart of Windows, after which the service " +
-               "checks it; it is removed again with Remove on this page." +
-               (values.Length > 0 ? "\n\n" + values : string.Empty) + "\n\n" + IfNotBack;
-    }
-
-    internal const string RemoveQuestion =
-        "Remove GPUTuner's override values from the GPU's driver settings?\n\n" +
-        "The values are deleted. A limit above the factory maximum that is applied is put back " +
-        "first. The driver keeps the raised maximum until Windows is restarted.";
-
     /// <summary>The one question before another program's values are removed; it names them.</summary>
     internal static string ForeignQuestion(IEnumerable<KeyValue> foreign) =>
         "Remove the values another program wrote: " + string.Join(", ", foreign.Select(v => v.Name)) + "?\n\n" +
@@ -439,11 +425,12 @@ public sealed partial class OverrideViewModel
     internal static string WrittenMessage(OverrideState? state) => state switch
     {
         { Status: OverrideStatus.Written, Own.Proof: true } =>
-            "The proof was written. Nothing changes for the GPU until Windows is restarted; restart " +
-            "Windows when you are ready.",
+            "The proof was written. Nothing changes for the GPU until the driver loads again: " +
+            "reload it with \"Reload the graphics driver now...\", or restart Windows; the service " +
+            "then checks it.",
         { Status: OverrideStatus.Written } =>
-            "Written to the driver's settings. Nothing changes for the GPU until Windows is " +
-            "restarted; restart Windows when you are ready.",
+            "Written to the driver's settings. Nothing changes for the GPU until the driver loads " +
+            "again: reload it with \"Reload the graphics driver now...\", or restart Windows.",
         _ => "The service answered. " + WhatHoldsNow,
     };
 
@@ -475,8 +462,9 @@ public sealed partial class OverrideViewModel
 
         if (state?.Status == OverrideStatus.RemovalPending)
         {
-            text += " The driver keeps the values it loaded until Windows is restarted; restart Windows " +
-                    "to be back at the factory values.";
+            text += " The driver keeps the values it loaded until it loads again: reload it with " +
+                    "\"Reload the graphics driver now...\", or restart Windows, to be back at the " +
+                    "factory values.";
         }
 
         return text;

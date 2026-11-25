@@ -137,6 +137,9 @@ public sealed partial class GpuViewModel : ObservableObject
     /// <summary>Power draw in the latest sample; null when the GPU reports none.</summary>
     public long? PowerMw { get; private set; }
 
+    /// <summary>The latest sample as it came, null until one has; the page beyond factory limits names its utilisation.</summary>
+    public TelemetrySample? LatestSample { get; private set; }
+
     /// <summary>
     /// Temperature limit in the latest sample; null when the GPU reports none. The Tuning card
     /// watches it, and shows it where the service gives no value for the control itself.

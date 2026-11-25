@@ -87,6 +87,26 @@ public sealed partial class ServiceClient
     }
 
     /// <summary>
+    /// Asks the service to reload the graphics driver of one GPU: it restarts the GPU's display
+    /// adapter, so that the driver loads the override written to its key, or lets go of one that
+    /// was removed. Allowed while the override is <c>written</c> or <c>removal_pending</c>. The
+    /// answer comes as soon as Windows has answered the restart (<c>restarting</c>, or
+    /// <c>windows_restart_needed</c> when Windows could not stop the adapter and nothing
+    /// changed), before the driver has loaded again; what came of it is in the override's state
+    /// afterwards. Every connection, this one too, is ended a few seconds later, when the
+    /// service takes a new engine into use. Throws <see cref="NotPermittedException"/> for a
+    /// client without the <c>override</c> level, and <see cref="ServiceErrorException"/> with
+    /// <c>not_available</c>, <c>unavailable</c>, <c>gpu_mismatch</c> or <c>internal</c> when it
+    /// refuses; in each of those cases nothing was restarted.
+    /// </summary>
+    public Task<ReloadDriverResult> ReloadDriverAsync(string gpu, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(gpu);
+        return CallAsync<ReloadDriverParams, ReloadDriverResult>(
+            Methods.ReloadDriver, new ReloadDriverParams(gpu), ct);
+    }
+
+    /// <summary>
     /// Switches the machine setting "allow unvalidated overrides" on or off and returns the
     /// settings afterwards. It changes only the service's own settings file. Throws
     /// <see cref="NotPermittedException"/> for a client without the <c>override</c> level and
