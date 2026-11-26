@@ -172,6 +172,8 @@
                             <TextBlock Text="{Binding RatingMessage}" Tag="{Binding RatingMessageIsError}" Style="{StaticResource Outcome}"
                                        Visibility="{Binding HasRatingMessage, Converter={StaticResource BoolToVisibility}}" />
                         </StackPanel>
+                        <TextBlock Text="{Binding RatingForgetsNote}" Style="{StaticResource Muted}" Margin="0,6,0,0"
+                                   Visibility="{Binding HasRatingForgetsNote, Converter={StaticResource BoolToVisibility}}" />
 
                         <!-- The total draw limit, with the standing note under it -->
                         <TextBlock Text="Total draw limit" Style="{StaticResource SubHeading}" />

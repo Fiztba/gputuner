@@ -122,6 +122,27 @@ public sealed partial class BudgetViewModel
         return lines;
     }
 
+    /// <summary>
+    /// What saving another adapter rating does to a learned limit, said under the rating's box
+    /// while one stands; empty when nothing is learned.
+    /// </summary>
+    internal static string RatingForgetsOf(BudgetState state) => state.Guard?.Learned is { } learned
+        ? $"Saving another rating, or clearing it, forgets the limit of {Format.Watts(learned.Mw)} the drain guard " +
+          "learned: it was learned for the adapter before."
+        : string.Empty;
+
+    /// <summary>
+    /// The switch-on question's paragraph on a learned limit in use; null when the limit in use
+    /// is the user's own or the rating.
+    /// </summary>
+    internal static string? SwitchOnLearnedOf(BudgetState state) =>
+        LearnedInUse(state) is { } inUse && state.Guard?.Learned is { } learned
+            ? $"The total draw limit in use is {Format.Watts(inUse)}, which the drain guard learned " +
+              $"{Format.LocalTime(learned.AtUnixS)} because {ProofWords(learned.Proof)}. The figures above are " +
+              "worked from it. \"Forget what was learned\" on this page puts your own limit, or the adapter's " +
+              "rating, back."
+            : null;
+
     /// <summary>The newest sag: when, by how much under what resting value, at what draw, what was lowered, whether it ended.</summary>
     internal static IReadOnlyList<string> SagLinesOf(Sag sag) =>
     [

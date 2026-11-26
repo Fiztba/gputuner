@@ -136,6 +136,26 @@ public sealed class BudgetPageTests
         Assert.Contains("A limit in watts does not cost that.", question.Text);
         Assert.Contains("set the CPU's sustained power limit, 79.0 W there holds the CPU to its share", question.Text);
         Assert.Contains("GPUTuner does not set that limit.", question.Text);
+        // The example carries a learned limit in use: the question names it and the way back.
+        Assert.Contains("The total draw limit in use is 285.0 W, which the drain guard learned", question.Text);
+        Assert.Contains("because the battery's voltage sagged under load twice within ten minutes.", question.Text);
+        Assert.Contains("\"Forget what was learned\" on this page puts your own limit, or the adapter's rating, back.", question.Text);
+        Assert.Equal(
+            "Saving another rating, or clearing it, forgets the limit of 285.0 W the drain guard learned: it was " +
+            "learned for the adapter before.",
+            await session.Read(p => p.RatingForgetsNote));
+
+        // With nothing learned neither is said.
+        var unlearned = With(FakeBudget.Ready(), s =>
+        {
+            s["guard"]!.AsObject()["learned"] = null;
+            s["limit_in_use_mw"] = 330000;
+        });
+        await session.PushAsync(unlearned);
+        var plain = await session.Read(p => BudgetViewModel.SwitchOnQuestion(p.State!));
+        Assert.DoesNotContain("drain guard", plain.Text);
+        Assert.False(await session.Read(p => p.HasRatingForgetsNote));
+        await session.PushAsync(FakeBudget.Ready());
 
         // At another limit the figures are that state's, not the example's.
         var lower = With(FakeBudget.Ready(), s =>

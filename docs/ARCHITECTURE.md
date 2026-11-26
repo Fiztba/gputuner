@@ -2094,9 +2094,15 @@ named constant):
 - Left open: none of it has run against a real battery, a real plan or the installed
   service. A firmware that discharges its battery on mains on purpose (a battery-care
   mode) while the machine draws near its limit would be learned from; "Forget what
-  was learned" is the way back, and a machine that does this is not known. Saving a
-  new rating in the window does not say beforehand that it forgets a learned limit.
-  The 150 mV of a sag rest on one trace.
+  was learned" is the way back, and a machine that does this is not known. The 150 mV
+  of a sag rest on one trace.
+- *Added the same day, after the commit of the rule:* while a learned limit stands, the
+  page says under the rating's box that saving another rating, or clearing it, forgets
+  it; the switch-on question names a learned limit that is in use, with its proof and
+  the way back; and `gputuner adapter set` and `adapter clear` say when the learned
+  limit went with the old rating (`--json`: `forgot_learned_limit_mw`), for which they
+  read the budget before the change and, when something was learned, after it. 2,247
+  Rust tests; 706 in the window.
 
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control

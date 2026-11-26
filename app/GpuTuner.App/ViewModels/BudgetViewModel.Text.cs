@@ -209,6 +209,8 @@ public sealed partial class BudgetViewModel
                 "those cores would have above the cap, although it would not have drawn much.");
         }
 
+        if (SwitchOnLearnedOf(state) is { } learnedInUse) paragraphs.Add(learnedInUse);
+
         paragraphs.Add(clamp?.FittingSustainedMw is { } fitting and > 0
             ? "A limit in watts does not cost that. Where the manufacturer's program of this machine lets you " +
               $"set the CPU's sustained power limit, {Format.Watts(fitting)} there holds the CPU to its share " +

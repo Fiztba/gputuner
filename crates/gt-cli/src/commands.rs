@@ -282,6 +282,13 @@ fn power_text(out: &mut String, power: &Value) {
 /// Setting and clearing ask the service, which changes nothing but its own
 /// settings file and decides by itself whether this caller may.
 fn adapter(source: &mut dyn Source, action: AdapterAction, json: bool) -> Result<String, CliError> {
+    // A new rating makes the service forget the limit its drain guard
+    // learned (it was learned for the adapter before): what is learned
+    // now is read first, so that the answer can say what went.
+    let learned_before = match action {
+        AdapterAction::Show => None,
+        AdapterAction::Set(_) | AdapterAction::Clear => learned_limit_mw(source),
+    };
     let (name, done, reply) = match action {
         AdapterAction::Show => ("show", "", source.call(Method::GetSettings, json!({}))),
         AdapterAction::Set(rating_mw) => (
@@ -310,11 +317,33 @@ fn adapter(source: &mut dyn Source, action: AdapterAction, json: bool) -> Result
     if !settings.is_object() {
         return Err(CliError::Data("the reply carries no settings".into()));
     }
+    let forgotten = learned_before.filter(|_| learned_limit_mw(source).is_none());
     if json {
-        return Ok(pretty(&json!({ "source": source.name(), "action": name, "settings": settings })));
+        let mut answer = json!({ "source": source.name(), "action": name, "settings": settings });
+        if let Some(mw) = forgotten {
+            answer["forgot_learned_limit_mw"] = json!(mw);
+        }
+        return Ok(pretty(&answer));
     }
     let rating = rating_text(&settings["adapter_rating_mw"], &Value::Null);
-    Ok(format!("{done}adapter rating (source: {}): {rating}\n", source.name()))
+    let mut text = format!("{done}adapter rating (source: {}): {rating}\n", source.name());
+    if let Some(mw) = forgotten {
+        let watts = gt_core::budget::watts_text(i64::try_from(mw).unwrap_or(i64::MAX));
+        let _ = writeln!(
+            text,
+            "The total draw limit of {watts} W that the drain guard had learned was forgotten with it: it \
+             was learned for the adapter before. (gputuner budget shows the limit in use now.)"
+        );
+    }
+    Ok(text)
+}
+
+/// The limit the drain guard has learned, in milliwatts, as `get_budget`
+/// answers it now; `None` when nothing is learned, the budget cannot be
+/// read, or the service is too old to know of it.
+fn learned_limit_mw(source: &mut dyn Source) -> Option<u64> {
+    let reply = source.call(Method::GetBudget, json!({})).ok()?;
+    reply["state"]["guard"]["learned"]["mw"].as_u64()
 }
 
 #[cfg(test)]

@@ -35,6 +35,12 @@ public sealed partial class BudgetViewModel
 
     public string ForgetText => ForgetLabel;
 
+    /// <summary>Under the rating's box while a learned limit stands: what saving another rating does to it.</summary>
+    public string RatingForgetsNote => HasStateShown ? RatingForgetsOf(_state!) : string.Empty;
+
+    /// <summary>True while that note has something to say.</summary>
+    public bool HasRatingForgetsNote => RatingForgetsNote.Length > 0;
+
     /// <summary>True while "Forget what was learned" may be pressed.</summary>
     public bool CanForget => CanCall && HasLearned;
 
