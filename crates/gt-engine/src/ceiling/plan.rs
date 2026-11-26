@@ -377,7 +377,11 @@ fn listed(parts: &[String]) -> String {
 /// not shown to fit; or everything known and within the limit while the
 /// budget is off, when nothing holds the CPU at its lowest draw (owner,
 /// 2026-11-26). The limit is named as what it is: the adapter's
-/// rating, the user's own limit, or the one the drain guard learned. Pure.
+/// rating, the user's own limit, or the one the drain guard learned.
+///
+/// The two measured figures, the CPU's floor draw and the reserve, are
+/// counted to the nearest tenth of a watt, as every page shows them, so
+/// that the sum in the sentence is the sum of the parts it names. Pure.
 pub fn adapter_rating_text(ceiling_mw: u32, figures: &AdapterFigures) -> Option<String> {
     let watts = |mw: u32| format_policy_value(PowerPolicyUnit::Milliwatt, mw);
     let shown = watts(ceiling_mw);
@@ -408,6 +412,7 @@ pub fn adapter_rating_text(ceiling_mw: u32, figures: &AdapterFigures) -> Option<
     for (name, figure) in named {
         match figure {
             Some(mw) => {
+                let mw = mw.saturating_add(50) / 100 * 100;
                 counted.push(format!("{name} of {}", watts(mw)));
                 sum = sum.saturating_add(mw);
             }

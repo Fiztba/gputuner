@@ -2106,6 +2106,29 @@ named constant):
   read the budget before the change and, when something was learned, after it. 2,247
   Rust tests; 706 in the window.
 
+*The guard's first look on the machine (2026-11-26, 18:45 to 18:48 local time; the owner
+agreed to it; the service installed is the build of 17:22, with the guard and the
+safeguard's battery part).* The machine idle on mains, the battery at 100 % and 16.208 V,
+the GPU idle, no load of this app's or anybody's.
+
+- `gputuner budget on` (18:45:34): the budget is on, the allowance 272.2 W, the CPU's
+  share 97.2 W, and the standing cap of 3000 MHz was set at once: the cap's own command
+  read it as applied by GPUTuner, and the Balanced plan held 3000 MHz on mains on every
+  efficiency class six seconds later.
+- *The guard* read `watching` at once and at every read for the 165 seconds, with no sag,
+  nothing learned and nothing set aside as not learned; the limit in use stayed 300 W.
+  The battery's voltage read 16.208 V in every sample, and its flag never said
+  discharging. The clamp read `holding` at 3000 MHz with the CPU at 15 to 17 W and the
+  GPU at 37 W.
+- `gputuner budget off` (18:48): the cap was taken away, the plan held no cap on any
+  class again, and the cap's control recorded no incident.
+- *Not seen:* the guard's lines in the service's log (the settling of its first minute is
+  said only there, and the data folder cannot be read without administrator rights; the
+  state has no status of its own for settling, so it reads `watching` from the first
+  second); a sag, a trim, a proof, a learning, or the safeguard's battery part, none of
+  which an idle machine produces; the budget page of the window against this service.
+  The samples of the three minutes are in `local/analysis/cpu-cap/guard_live_1845.csv`.
+
 *The battery's part of the safeguard. **Proposed 2026-11-26; the owner agreed the same
 day ("yes, as proposed"); built against fakes, not run on the machine.***
 The override's design leaves it to the adapter budget ("The battery's part of the
@@ -3130,6 +3153,15 @@ ceiling, because the CPU's part did not exist. Now:
   limit. With the budget on and the sum within the limit there is no warning. The other
   cases read the same either way. On the development laptop the budget is off today, so
   every power ceiling is warned of there until it is switched on.
+- *Seen on the installed service (2026-11-26, about 17:32; the owner had installed the build of
+  17:22, which a comparison of the two files confirmed).* `gputuner override plan --power
+  185`, which only reads, answered with the warning in this machine's numbers and the
+  budget off, as designed, and showed one flaw: "the CPU's lowest draw of 24.588 W and
+  the system reserve of 27.811 W come to 237.399 W", where every other page says 24.6 W
+  and 27.8 W. **Closed the same day:** the two measured figures are counted to the
+  nearest tenth of a watt, in the judgement and in the sentence alike, so that the sum
+  said is the sum of the parts named (237.4 W). The installed service still has the
+  three decimals until it is installed again. 2,256 Rust tests.
 
 *Baseline.* This app's own override is not an external modification: values that equal the
 journal are reported as the app's own. While they are in the key, a baseline records the

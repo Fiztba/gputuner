@@ -146,6 +146,38 @@ fn a_ceiling_that_fits_only_with_the_cpu_held_down_is_warned_of_while_the_budget
 }
 
 #[test]
+fn measured_figures_are_counted_to_a_tenth_of_a_watt_as_the_pages_show_them() {
+    // The development laptop's own: 24.588 W and 27.811 W, a limit of 300 W.
+    let laptop = AdapterFigures {
+        own_limit_mw: Some(300_000),
+        cpu_floor_mw: Some(24_588),
+        reserve_mw: Some(27_811),
+        budget_on: false,
+        ..measured()
+    };
+    assert_eq!(
+        text(185_000, laptop).as_deref(),
+        Some(
+            "a power ceiling of 185.0 W, the CPU's lowest draw of 24.6 W and the system reserve of \
+             27.8 W come to 237.4 W, within the total draw limit of 300.0 W set for this machine, but \
+             only with the CPU held at its lowest draw, and the adapter budget, which holds it there, \
+             is switched off"
+        )
+    );
+    // The sum that is judged is the sum that is said: 247.6 W and 52.4 W
+    // are 300 W, which fits; a tenth more does not.
+    let on = AdapterFigures { budget_on: true, ..laptop };
+    assert_eq!(text(247_600, on), None);
+    assert_eq!(
+        text(247_700, on).as_deref(),
+        Some(
+            "a power ceiling of 247.7 W, the CPU's lowest draw of 24.6 W and the system reserve of \
+             27.8 W come to 300.1 W, 0.1 W above the total draw limit of 300.0 W set for this machine"
+        )
+    );
+}
+
+#[test]
 fn everything_known_and_too_much_states_the_sum_and_by_how_much() {
     let found = run_with(&power(280_000), measured());
     let said = "a power ceiling of 280.0 W, the CPU's lowest draw of 26.4 W and the system reserve \
