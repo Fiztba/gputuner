@@ -431,7 +431,11 @@ pub struct BudgetState {
     /// The highest CPU package draw seen while the cap sat at its floor, in
     /// milliwatts.
     pub floor_draw_seen_mw: Option<u32>,
-    /// What the clamp is doing.
+    /// What the clamp is doing. While the budget is off its status is `off`
+    /// and its allowance, the GPUs' limits, the share, the standing cap, the
+    /// fitting sustained limit and the over-by figure say **what would hold
+    /// if the budget were switched on now**, as far as the numbers are known;
+    /// the cap held and the draws are empty.
     pub clamp: ClampState,
     /// The system reserve, once one is stored.
     pub reserve: Option<Reserve>,
@@ -440,6 +444,16 @@ pub struct BudgetState {
     /// The CPU's curve: the package's draw with every core busy at a row of
     /// caps, in rising order of cap. Empty until it has been measured.
     pub cpu_curve: Vec<CurvePoint>,
+    /// How much higher than the curve the rule reads every draw, in percent
+    /// ([`CURVE_MARGIN_PERCENT`]), so that a client can show the curve as the
+    /// rule reads it without a rule of its own. 0 from an older service.
+    #[serde(default)]
+    pub curve_margin_percent: u32,
+    /// The cap at which the curve in use stops rising
+    /// ([`curve_rise_end_mhz`]); none without a curve, and from an older
+    /// service.
+    #[serde(default)]
+    pub curve_rise_end_mhz: Option<u32>,
     /// The calibration under way, if one is.
     pub calibration: Option<CalibrationRun>,
     /// How the newest calibration ended, if one ever ran.
@@ -733,6 +747,8 @@ mod tests {
                 CurvePoint { cap_mhz: 3_000, mw: 87_000 },
                 CurvePoint { cap_mhz: 4_000, mw: 152_000 },
             ],
+            curve_margin_percent: CURVE_MARGIN_PERCENT,
+            curve_rise_end_mhz: Some(4_000),
             calibration: Some(CalibrationRun {
                 step: CalibrationStep::Reserve,
                 phase: CalibrationPhase::Loaded,

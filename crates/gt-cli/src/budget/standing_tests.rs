@@ -243,13 +243,22 @@ fn a_gpus_highest_limit_not_known_leaves_the_share_unknown() {
 }
 
 #[test]
-fn while_the_budget_is_off_no_share_is_made_up() {
-    for name in ["budget.event.json", "get_budget.response.json"] {
-        let shown = shown(&typed_state(name));
-        assert!(!has_line(&shown, "CPU's share"), "{shown}");
-        assert!(!has_line(&shown, "standing cap"), "{shown}");
-        assert!(has_line(&shown, "CPU's curve"), "{shown}");
-    }
+fn while_the_budget_is_off_the_share_is_what_would_hold_and_none_is_made_up() {
+    // Without a reserve the service gives no figure, and none is made up.
+    let shown_bare = shown(&typed_state("get_budget.response.json"));
+    assert!(!has_line(&shown_bare, "CPU's share"), "{shown_bare}");
+    assert!(!has_line(&shown_bare, "standing cap"), "{shown_bare}");
+    assert!(has_line(&shown_bare, "CPU's curve"), "{shown_bare}");
+    // With every number stored it says what would hold, and says that it
+    // would, not that it does.
+    let shown_ready = shown(&typed_state("budget.event.json"));
+    assert!(has_line(&shown_ready, "CPU's share"), "{shown_ready}");
+    assert_eq!(
+        line(&shown_ready, "standing cap once the budget is on"),
+        "standing cap once the budget is on: 3200 MHz, which the curve puts at 100.2 W with every \
+         core busy, read as 115.2 W with the margin of 15 %"
+    );
+    assert!(!shown_ready.contains("\n  standing cap: "), "{shown_ready}");
     // A share the service gave while off is said as what holds once it is on.
     let mut state = laptop();
     state.enabled = false;

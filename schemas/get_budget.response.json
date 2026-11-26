@@ -23,6 +23,8 @@
       "reserve": null,
       "cpu_minimum": null,
       "cpu_curve": [],
+      "curve_margin_percent": 15,
+      "curve_rise_end_mhz": null,
       "calibration": null,
       "last_calibration": null
     }

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gt_core::budget::BudgetState;
-use gt_core::SystemSample;
-use gt_engine::testing::{FakeLoad, FakePowerPlan};
+use gt_core::{GpuId, SystemSample, TelemetrySample};
+use gt_engine::testing::{FakeControls, FakeLoad, FakePowerPlan};
 use gt_engine::tuning::store::TuningStoreError;
 use gt_engine::{BudgetError, Engine, SampleEvent};
 use gt_ipc::methods as m;
@@ -26,10 +26,14 @@ use super::tuning_tests::schema;
 use super::wire_tests::{Client, Server};
 use super::Identify;
 use crate::log;
-use crate::testing::{administrator, budget_engine, cap_plan, standard_user, temp_dir, unique_plan};
+use crate::testing::{
+    administrator, budget_engine_over, cap_plan, controls_gpu, standard_user, temp_dir, unique_plan,
+};
 
-/// A server whose engine has no GPU, a power plan, a load and a clock in
-/// memory, its folder in a temporary folder.
+/// A server whose engine has one GPU, `g0`, with the development laptop's
+/// controls (a power limit of 175 W in force, whose highest is 175 W), as
+/// the wire examples have it, a power plan, a load and a clock in memory,
+/// its folder in a temporary folder.
 struct Rig {
     dir: PathBuf,
     plan: FakePowerPlan,
@@ -43,7 +47,8 @@ impl Rig {
         let dir = temp_dir(tag);
         let plan = cap_plan(&unique_plan(), &unique_plan());
         let (load, clock) = (FakeLoad::new(), Arc::new(AtomicU64::new(0)));
-        let engine = budget_engine(&dir, &plan, &load, &clock);
+        let gpus = vec![controls_gpu("g0", &FakeControls::laptop())];
+        let engine = budget_engine_over(&dir, &plan, &load, &clock, gpus);
         Self { dir, plan, load, clock, server: Server::start(tag, Some(engine), identify) }
     }
 
@@ -51,9 +56,17 @@ impl Rig {
         self.server.ctx.slot.get().unwrap()
     }
 
-    /// Hands the engine `sample` as the sampler's pass at `unix_s`.
+    /// Hands the engine `sample` as the sampler's pass at `unix_s`, after
+    /// the sample of `g0`, idle (it draws nothing that counts) under its
+    /// limit of 175 W.
     fn pass(&self, unix_s: u64, sample: SystemSample) -> Vec<String> {
         self.clock.store(unix_s * 1_000, Ordering::SeqCst);
+        let gpu = TelemetrySample {
+            power_mw: Some(0),
+            power_limit_mw: Some(175_000),
+            ..TelemetrySample::empty(unix_s * 1_000)
+        };
+        assert!(self.engine().calibration_sample(&SampleEvent::Gpu { gpu: GpuId::new("g0"), sample: gpu }).is_empty());
         let sample = SystemSample { timestamp_ms: unix_s * 1_000, ..sample };
         self.engine().calibration_sample(&SampleEvent::System { sample })
     }

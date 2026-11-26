@@ -14,7 +14,10 @@ namespace GpuTuner.App.ViewModels;
 /// delete_profile, the service's own list only). <see cref="OverrideCard"/> asks it to write,
 /// keep or remove the power-ceiling override, to reload the graphics driver (reload_driver)
 /// and to switch "allow unvalidated overrides" (each needs the window to run as
-/// administrator). The window itself never touches hardware.
+/// administrator). <see cref="BudgetCard"/> asks it to store the adapter budget's numbers, to
+/// switch the budget and to start or cancel its measurements (set_total_draw_limit,
+/// set_system_reserve, set_budget_enabled, start_calibration, cancel_calibration). The window
+/// itself never touches hardware.
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
@@ -71,6 +74,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private string _waitingReason = string.Empty;
     private string _serviceVersion = string.Empty;
     private GpuViewModel? _selectedGpu;
+    private int _selectedPage;
     private int _disposed;
 
     /// <param name="postToUi">Marshals a callback onto the UI thread.</param>
@@ -84,6 +88,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         OverrideCard.ReadTuningAgain = gpu => TuningCard.ReadAgain(gpu);
         // The questions before a reload name the GPU's utilisation from its latest reading.
         OverrideCard.LatestSample = gpu => Gpus.FirstOrDefault(g => g.Id == gpu)?.LatestSample;
+        // The adapter rating is shown and stored on the budget's page, as the Power card kept it;
+        // the budget's numbers follow from it, so the page reads them again after a change.
+        BudgetCard.Rating = PowerCard;
+        PowerCard.RatingStored += (_, _) => BudgetCard.ReadAfterRating();
     }
 
     public ObservableCollection<GpuViewModel> Gpus { get; } = [];
@@ -170,6 +178,22 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// its plan, and the requests that write, keep or remove it.
     /// </summary>
     public OverrideViewModel OverrideCard { get; } = new();
+
+    /// <summary>
+    /// The "Adapter budget" page: the budget's state, its numbers, the curve, the clamp, and the
+    /// requests that store a number, switch the budget or start a measurement. The dashboard's
+    /// Power card shows one line of it.
+    /// </summary>
+    public BudgetViewModel BudgetCard { get; } = new();
+
+    /// <summary>The index of the page the strip shows: 0 the dashboard, 1 "Beyond factory limits", 2 "Adapter budget".</summary>
+    public int SelectedPage { get => _selectedPage; set => Set(ref _selectedPage, value); }
+
+    /// <summary>The index of the "Adapter budget" page in the strip.</summary>
+    public const int BudgetPageIndex = 2;
+
+    /// <summary>The Power card's way to the budget's page.</summary>
+    public void ShowBudgetPage() => SelectedPage = BudgetPageIndex;
 
     public GpuViewModel? SelectedGpu
     {

@@ -1549,6 +1549,116 @@ runs before (the pair's at 260 W):
 The budget was switched off afterwards and the cap read back as gone. The stored limit
 is 280 W.
 
+*The window's budget page* (slice 6). **Designed 2026-11-26; the owner answered all
+four choices the same day: as recommended** (its own page; the limit is the rating
+until the user sets one, with the note; the curve drawn and in words; both calibrations
+from the page). Everything the page does exists on the
+wire and on the command line already (`get_budget`, `set_budget_enabled`,
+`set_total_draw_limit`, `set_system_reserve`, `start_calibration`,
+`cancel_calibration`, the `budget` event; all at the `configure` level, which the
+window has without being restarted as administrator). The page adds no rule of its own:
+every figure and every sentence of state is the service's.
+
+- *Where.* A third page beside "Dashboard" and "Beyond factory limits", named
+  "Adapter budget". The dashboard's power card keeps the battery's line, the CPU's
+  line and the pair, and gains one line of the budget's state (off; on with its cap;
+  what is missing) that leads to the page. The adapter's rating moves to the page,
+  where the other numbers are. *(Choice 1: its own page, or everything inside the
+  dashboard's card. Recommended: its own page; the card has no room for a curve.)*
+- *Top of the page:* what the budget is for in two sentences, its state (off, on, what
+  is missing with what to do about each), and one button, "Switch on" or "Switch off".
+  Switching on asks once, in a dialog that says what will happen in this machine's own
+  figures: the cap that will stand, that **no core runs above it whether one is busy or
+  all of them,** what that costs work that leans on a few fast cores, and that a limit
+  in watts in the manufacturer's program, where there is one, does not cost that (with
+  the figure to set there). Switching off asks nothing.
+- *The numbers,* each with its figure, where it came from and when, and its control:
+  the adapter's rating (a box, Save, Clear); the total draw limit (a box, Save, "Use the
+  rating"); the system reserve (measured or entered; "Measure", and a box to enter or
+  adjust it); the CPU's curve ("Measure"). Under the limit a standing note: the rating
+  is the adapter's own figure, and a laptop may let its battery help below it; how to
+  tell (the battery's line on the dashboard while everything is busy) and that the
+  limit is then to be lowered. *(Choice 2: what the limit is before the user has set
+  one. As now, the rating; or a share of the rating, since the one laptop measured
+  holds at 280 W of 330 W, which is 85 %. Recommended: the rating, with the note, until
+  the drain guard can find the figure by itself; one laptop is not a rule.)*
+- *The curve,* drawn: the points, the last rise, the share as a level line, the same
+  curve read with the margin, and the standing cap where the two meet; beneath it the
+  same in words and a table of the points, so that nothing is said by the drawing
+  alone. *(Choice 3: drawn and in words, or words and table only. Recommended: both;
+  the drawing is what makes the rule plain at a glance.)*
+- *The clamp,* live: the allowance and the share with their arithmetic, the standing
+  cap with the curve's draw and what it is read as, the cap held and whether it is
+  trimmed, the draws it steers by, the status in the service's words, the highest draw
+  seen at the floor, and the advice line on the sustained limit.
+- *Measuring from the page.* "Measure" opens a dialog that says what the step does,
+  how long it takes and what to do first, in the words the command line has (for the
+  curve: plug the adapter in, close what uses the GPU, the machine's strongest state;
+  for the reserve: that the adapter is to be unplugged when asked and plugged in again
+  after). While a calibration runs the page shows its phase, each point of the curve
+  as it comes with the cap that follows, the time left at most, and "Cancel". The
+  outcome is the service's sentence. The page starts nothing by itself and a
+  calibration started elsewhere shows the same way. *(Choice 4: both calibrations from
+  the page, or the curve only, with the reserve, which needs the adapter pulled, left
+  to the command line. Recommended: both; the dialog says when to unplug and the
+  service already ends the run if the power state is wrong.)*
+- *What the page never does:* it sets no cap by hand (that stays with `tune`), makes no
+  load of its own, and does not switch the budget on as a consequence of anything else
+  (a finished calibration, a saved number).
+- *Built as the other pages are:* a view model per card, the client's methods and the
+  `budget` event in `GpuTuner.Ipc`, texts in their own files, every state reachable in
+  tests against a fake client, and renderings of each state for checking the layout
+  without the real window.
+- *With it, one wart goes:* the first state after switching on says that no sustained
+  limit can be given until the first pass has read the GPUs' limits; the engine is to
+  read them before it answers.
+
+*The page is built (2026-11-26), tested against fakes and looked at in renderings; it
+has not been opened in the real window or met the real service yet.*
+
+- *On the wire, for the page:* the budget's state says the margin the rule reads the
+  curve with (`curve_margin_percent`) and where the curve in use stops rising
+  (`curve_rise_end_mhz`), so that a client draws the curve as the rule reads it without
+  a rule of its own. **While the budget is off the clamp says what would hold if it
+  were switched on** (status `off`; the allowance, the GPUs' limits, the share, the
+  standing cap, the fitting sustained limit, the over-by figure, each as far as its
+  numbers are known; no cap held, no draws). Nothing is written by that; the GPUs'
+  limits are read when the state is asked for and an allowance exists. The answer to
+  switching on has the fitting sustained limit at once.
+- *The page as built:* third in the strip, Alt+A. The state in a sentence with what is
+  missing; "Switch on..." opens the dialog with this machine's figures (the cap, that
+  no core runs above it, what that costs, the limit in watts to set in the
+  manufacturer's program instead) and Cancel is its default; switching off asks
+  nothing; a refusal is the service's sentence. The four numbers with their boxes and
+  buttons, the rating moved here from the dashboard. The curve drawn from WPF's own
+  shapes: the measured line, the same read with the margin up to the last rise, the
+  share, the standing cap, the last rise ringed; the same in words and a table. The
+  clamp live from the `budget` event. "Measure..." opens a dialog per step; a run under
+  way shows its step, each point with the cap that follows, the time left at most and
+  Cancel, and locks the other controls. An older service leaves a sentence and nothing
+  to press. The dashboard's power card has one line of the budget's state and a button
+  to the page in place of the rating's box.
+- *It never switches on by itself:* tests hold that no `set_budget_enabled` is sent
+  after a measurement or a saved number.
+- *Two sentences made right on the way.* The note under the limit said to watch for
+  "discharging" on mains; the night before had shown that this laptop does not report
+  it at 100 %, so the note names the falling charge as the sign as well. The command
+  line's sentence for `let_go` still said the cap was taken away; it stays where it
+  stands.
+- *The command line while the budget is off* says "standing cap once the budget is
+  on", from the would-hold figures.
+
+Tested: 2,176 Rust tests; 219 in the wire library and 447 in the window (666, from 609).
+Renderings of the page at the smallest and at a usual width for: off with things
+missing, off and ready, on and holding with the curve, a calibration under way, an older
+service, and the three dialogs; nothing clipped.
+
+Left open: the page in the real window and against the real service; a change of a
+GPU's highest limit while the budget is off sends no event (the page reads the state
+when it opens and after a saved number); while off, every `get_budget` reads the GPUs'
+controls once an allowance exists, without a cache; the line asking to plug the adapter
+in again after a reserve run clears only on the first sample on mains.
+
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
 that is set by hand (journal, read-back, put-back, recovery at start, the plan's change),

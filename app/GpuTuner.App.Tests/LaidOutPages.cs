@@ -10,7 +10,7 @@ using GpuTuner.App.ViewModels;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The window's real strip and its two pages, bound to a view model and laid out in memory at
+/// The window's real strip and its three pages, bound to a view model and laid out in memory at
 /// the size the window's content area has. Use it on <see cref="WpfHost.Ui"/> only. Nothing is
 /// ever shown.
 /// </summary>
@@ -45,8 +45,13 @@ internal sealed class LaidOutPages
 
     public TabControl Strip => View.Strip;
 
-    /// <summary>The page's own panel, inside its scroll viewer: everything on the page lies within it.</summary>
-    public FrameworkElement PageRoot => (FrameworkElement)View.OverrideViewPage.FindName("PageRoot");
+    /// <summary>
+    /// The page's own panel, inside its scroll viewer: everything on the page lies within it. The
+    /// "Adapter budget" page's while the strip shows it, "Beyond factory limits"'s otherwise.
+    /// </summary>
+    public FrameworkElement PageRoot => (FrameworkElement)(Strip.SelectedIndex == MainViewModel.BudgetPageIndex
+        ? View.BudgetViewPage.FindName("PageRoot")
+        : View.OverrideViewPage.FindName("PageRoot"));
 
     /// <summary>Measures and arranges everything at <paramref name="size"/>, as a window would.</summary>
     public void Layout(Size? size = null)

@@ -10,14 +10,14 @@
       "clamp": {
         "status": "off",
         "reason": null,
-        "allowance_mw": null,
+        "allowance_mw": 295000,
         "cpu_mw": null,
         "gpus_mw": null,
         "cap_mhz": null,
         "over_by_mw": null,
-        "fitting_sustained_mw": null,
-        "gpu_limits_mw": null,
-        "cpu_share_mw": null,
+        "fitting_sustained_mw": 120000,
+        "gpu_limits_mw": 175000,
+        "cpu_share_mw": 120000,
         "standing_cap_mhz": null
       },
       "reserve": {
@@ -30,6 +30,8 @@
       },
       "cpu_minimum": null,
       "cpu_curve": [],
+      "curve_margin_percent": 15,
+      "curve_rise_end_mhz": null,
       "calibration": null,
       "last_calibration": null
     }

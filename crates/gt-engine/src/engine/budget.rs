@@ -18,7 +18,7 @@ use gt_core::budget::{BudgetState, CalibrationStep};
 use gt_core::{ControlId, GpuId};
 
 use super::Engine;
-use crate::budget::{self, BudgetChange, BudgetError, CalibrationLoad, HighestLimits};
+use crate::budget::{self, BudgetChange, BudgetError, CalibrationLoad, GpuLimit, HighestLimits};
 use crate::sampler::SampleEvent;
 
 impl Engine {
@@ -221,25 +221,36 @@ impl Engine {
 impl HighestLimits for Engine {
     /// The top of each GPU's power limit's range as [`Engine::controls`]
     /// works it out: the ceiling while an override's ceiling is in force,
-    /// else the factory maximum. Reads each GPU's controls; writes nothing.
-    fn highest_limits(&self) -> Vec<(GpuId, Result<u32, String>)> {
+    /// else the factory maximum; and the limit in force, from the same read.
+    /// Reads each GPU's controls; writes nothing.
+    fn highest_limits(&self) -> Vec<GpuLimit> {
         let ids: Vec<GpuId> = self.gpus.iter().map(|gpu| gpu.identity.id.clone()).collect();
         ids.into_iter()
             .map(|gpu| {
-                let limit = self.highest_limit(&gpu);
-                (gpu, limit)
+                let (highest, in_force) = self.power_limit_of(&gpu);
+                GpuLimit { gpu, highest, in_force }
             })
             .collect()
     }
 }
 
 impl Engine {
-    /// One GPU's highest power limit, or why it is not known.
-    fn highest_limit(&self, gpu: &GpuId) -> Result<u32, String> {
-        let controls = self.controls(gpu).map_err(|error| error.to_string())?;
-        let Some(limit) = controls.into_iter().find(|info| info.id == ControlId::PowerLimit) else {
-            return Err("this app reads no power limit for it".to_owned());
+    /// One GPU's highest power limit, or why it is not known, and its limit
+    /// in force when known.
+    fn power_limit_of(&self, gpu: &GpuId) -> (Result<u32, String>, Option<u32>) {
+        let controls = match self.controls(gpu) {
+            Ok(controls) => controls,
+            Err(error) => return (Err(error.to_string()), None),
         };
+        let Some(limit) = controls.into_iter().find(|info| info.id == ControlId::PowerLimit) else {
+            return (Err("this app reads no power limit for it".to_owned()), None);
+        };
+        let in_force = limit.current.and_then(|mw| u32::try_from(mw).ok());
+        (Self::top_of(&limit), in_force)
+    }
+
+    /// The top of a power limit's range, or why it is not known.
+    fn top_of(limit: &gt_core::ControlInfo) -> Result<u32, String> {
         let top = limit.ceiling.or(limit.max).ok_or_else(|| {
             limit
                 .state

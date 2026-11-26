@@ -121,6 +121,8 @@ public sealed partial class MainViewModel
         PowerLimitsCard.ShowSession(data.System.Gpus ?? []);
         // The page names the GPU, says where another is chosen, and shows the machine switch.
         OverrideCard.ShowSession(data.System.Gpus ?? [], data.Settings);
+        // The budget page says where the machine gives no reading of the CPU package's draw.
+        BudgetCard.ShowSession(data.System.SystemCapabilities);
 
         var previous = SelectedGpu?.Id;
         Gpus.Clear();
@@ -142,6 +144,7 @@ public sealed partial class MainViewModel
         foreach (var gpu in Gpus) TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
         PowerCard.SetGpuPower(SelectedGpu?.PowerMw);
         PowerCard.ShowSample(data.Snapshot.System);
+        BudgetCard.ObservePowerSource(data.Snapshot.System?.OnAc);
         PowerCard.ApplySettings(data.Settings);
         PowerCard.SeedHistory(data.AssistHistory);
     }

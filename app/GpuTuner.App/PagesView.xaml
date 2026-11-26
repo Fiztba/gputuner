@@ -2,10 +2,11 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:GpuTuner.App">
-    <!-- The strip under the menu and the two pages. Its DataContext is the window's
+    <!-- The strip under the menu and the three pages. Its DataContext is the window's
          MainViewModel. A real tab control: Tab reaches the strip, the arrow keys and
-         Ctrl+Tab move between the pages, Alt+D and Alt+B choose one, and a screen reader
-         hears each by name. -->
+         Ctrl+Tab move between the pages, Alt+D, Alt+B and Alt+A choose one, and a screen
+         reader hears each by name. The page shown is the window's SelectedPage, so that the
+         dashboard's Power card can lead to the budget's page. -->
     <UserControl.Resources>
         <Style TargetType="TabControl">
             <Setter Property="Background" Value="Transparent" />
@@ -55,12 +56,15 @@
             </Setter>
         </Style>
     </UserControl.Resources>
-    <TabControl x:Name="Pages" SelectedIndex="0" AutomationProperties.Name="Pages">
+    <TabControl x:Name="Pages" SelectedIndex="0" SelectionChanged="OnPageChosen" AutomationProperties.Name="Pages">
         <TabItem x:Name="DashboardTab" Header="_Dashboard" AutomationProperties.Name="Dashboard">
             <local:DashboardView x:Name="Dashboard" />
         </TabItem>
         <TabItem x:Name="OverrideTab" Header="_Beyond factory limits" AutomationProperties.Name="Beyond factory limits">
             <local:OverrideView x:Name="OverridePage" DataContext="{Binding OverrideCard}" />
+        </TabItem>
+        <TabItem x:Name="BudgetTab" Header="_Adapter budget" AutomationProperties.Name="Adapter budget">
+            <local:BudgetView x:Name="BudgetPage" DataContext="{Binding BudgetCard}" />
         </TabItem>
     </TabControl>
 </UserControl>

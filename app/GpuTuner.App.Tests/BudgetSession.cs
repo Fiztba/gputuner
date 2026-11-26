@@ -1,0 +1,283 @@
+using System.IO.Pipes;
+using System.Text.Json.Nodes;
+using GpuTuner.App.ViewModels;
+using GpuTuner.Ipc;
+
+namespace GpuTuner.App.Tests;
+
+/// <summary>
+/// The budget side of the fake service: what a service that knows the adapter budget would
+/// answer, in memory only, in the shapes of the examples in <c>schemas/</c>. It starts with the
+/// <c>get_budget</c> example (nothing stored). A change answers with the state afterwards and
+/// makes that the state; switching on answers with the <c>set_budget_enabled</c> example's
+/// state. A test stages a state with <see cref="State"/> and may put an answer of its own in
+/// front with <see cref="Respond"/>. Nothing here switches a real budget, runs a calibration
+/// or touches any hardware.
+/// </summary>
+internal sealed class FakeBudget
+{
+    private readonly object _gate = new();
+    private readonly List<JsonNode> _requests = [];
+    private JsonObject _state = Example(Methods.GetBudget);
+
+    /// <summary>The <c>state</c> of a schema example's answer.</summary>
+    public static JsonObject Example(string method) =>
+        FakeService.Example(method)["result"]!["state"]!.DeepClone().AsObject();
+
+    /// <summary>The state of the <c>budget</c> event's example: off, with everything stored and what would hold.</summary>
+    public static JsonObject Ready() =>
+        FakeService.EventExample(Protocol.BudgetEvent)["data"]!["state"]!.DeepClone().AsObject();
+
+    /// <summary>The state of the <c>set_budget_enabled</c> example: on and holding.</summary>
+    public static JsonObject Holding() => Example(Methods.SetBudgetEnabled);
+
+    /// <summary>
+    /// Asked first for every request; an answer other than null is sent as it is, and the fake's
+    /// own state is left alone. It may wait before it answers.
+    /// </summary>
+    public Func<JsonNode, Task<JsonNode?>>? Respond { get; set; }
+
+    /// <summary>Replaces the state.</summary>
+    public void State(JsonObject state)
+    {
+        lock (_gate) _state = state;
+    }
+
+    /// <summary>Changes the state.</summary>
+    public void State(Action<JsonObject> change)
+    {
+        lock (_gate) change(_state);
+    }
+
+    /// <summary>A copy of the state as it is.</summary>
+    public JsonObject Current()
+    {
+        lock (_gate) return _state.DeepClone().AsObject();
+    }
+
+    public int Count(string method)
+    {
+        lock (_gate) return _requests.Count(r => r["method"]!.GetValue<string>() == method);
+    }
+
+    public List<JsonNode> Requests(string method)
+    {
+        lock (_gate) return _requests.Where(r => r["method"]!.GetValue<string>() == method).ToList();
+    }
+
+    /// <summary>The <c>budget</c> event the service would push for the state as it is.</summary>
+    public JsonNode Event()
+    {
+        lock (_gate)
+        {
+            return new JsonObject
+            {
+                ["event"] = Protocol.BudgetEvent,
+                ["data"] = new JsonObject { ["state"] = _state.DeepClone() },
+            };
+        }
+    }
+
+    public static JsonNode Ok(JsonObject state) =>
+        new JsonObject { ["id"] = 0, ["ok"] = true, ["result"] = new JsonObject { ["state"] = state } };
+
+    /// <summary>An error answer with the code and the service's sentence given.</summary>
+    public static JsonNode Refusal(string code, string message)
+    {
+        var node = FakeService.Error(code);
+        node["error"]!["message"] = message;
+        return node;
+    }
+
+    /// <summary>The answer function for <see cref="FakeService.ServeRequestsAsync"/>.</summary>
+    public async Task<JsonNode?> AnswerAsync(JsonNode request)
+    {
+        var method = request["method"]!.GetValue<string>();
+        lock (_gate) _requests.Add(request.DeepClone());
+        if (Respond is { } respond && await respond(request) is { } own) return own;
+        return Answer(method, request["params"]);
+    }
+
+    private JsonNode? Answer(string method, JsonNode? parameters)
+    {
+        lock (_gate)
+        {
+            switch (method)
+            {
+                case Methods.GetBudget:
+                    return Ok(_state.DeepClone().AsObject());
+                case Methods.SetBudgetEnabled:
+                    if (parameters!["enabled"]!.GetValue<bool>())
+                    {
+                        _state = Holding();
+                    }
+                    else
+                    {
+                        _state["enabled"] = false;
+                        var clamp = _state["clamp"]!.AsObject();
+                        clamp["status"] = "off";
+                        clamp["cap_mhz"] = null;
+                        clamp["cpu_mw"] = null;
+                        clamp["gpus_mw"] = null;
+                    }
+
+                    return Ok(_state.DeepClone().AsObject());
+                case Methods.SetTotalDrawLimit:
+                    _state["total_draw_limit_mw"] = parameters!["mw"]?.DeepClone();
+                    return Ok(_state.DeepClone().AsObject());
+                case Methods.SetSystemReserve:
+                    _state["reserve"] = parameters!["mw"] is { } mw
+                        ? new JsonObject
+                        {
+                            ["mw"] = mw.DeepClone(),
+                            ["origin"] = "entered",
+                            ["at_unix_s"] = 1762790700,
+                            ["idle_mw"] = null,
+                            ["loaded_mw"] = null,
+                            ["gpu_uncounted"] = false,
+                        }
+                        : null;
+                    return Ok(_state.DeepClone().AsObject());
+                case Methods.StartCalibration:
+                    var step = parameters!["step"]!.GetValue<string>();
+                    _state["calibration"] = new JsonObject
+                    {
+                        ["step"] = step,
+                        ["phase"] = step == "reserve" ? "idle" : "loaded",
+                        ["started_at_unix_s"] = 1762790600,
+                        ["ends_at_unix_s"] = step == "reserve" ? 1762790690 : 1762790782,
+                        ["cap_mhz"] = step == "reserve" ? null : 1000,
+                        ["last_point"] = null,
+                    };
+                    return Ok(_state.DeepClone().AsObject());
+                case Methods.CancelCalibration:
+                    _state["calibration"] = null;
+                    _state["last_calibration"] = Example(Methods.CancelCalibration)["last_calibration"]!.DeepClone();
+                    return Ok(_state.DeepClone().AsObject());
+                default:
+                    return null; // The example answers.
+            }
+        }
+    }
+}
+
+/// <summary>
+/// The window's view model on a UI thread, connected through a real pipe to a fake service that
+/// knows the adapter budget, with the page's questions and its clock given by the test. Nothing
+/// here reaches the real service or any hardware, and nothing is ever switched on for real.
+/// </summary>
+internal sealed class BudgetSession : IAsyncDisposable
+{
+    private readonly bool _ownsUi;
+
+    private BudgetSession(UiThread? ui)
+    {
+        _ownsUi = ui is null;
+        Ui = ui ?? new UiThread();
+    }
+
+    public FakeService Service { get; } = new();
+
+    public FakeBudget Fake { get; } = new();
+
+    public UiThread Ui { get; }
+
+    public MainViewModel Window { get; private set; } = null!;
+
+    public BudgetViewModel Page => Window.BudgetCard;
+
+    /// <summary>Every question the page asked, in order.</summary>
+    public List<BudgetQuestion> Questions { get; } = [];
+
+    /// <summary>The answers to the questions, in order; "go on" once they run out.</summary>
+    public Queue<bool> Answers { get; } = new();
+
+    /// <summary>The time on the page's clock, which only the test moves.</summary>
+    public DateTimeOffset Clock
+    {
+        get => new(Interlocked.Read(ref _clockTicks), TimeSpan.Zero);
+        set => Interlocked.Exchange(ref _clockTicks, value.UtcTicks);
+    }
+
+    private long _clockTicks = DateTimeOffset.FromUnixTimeSeconds(1762790620).UtcTicks;
+
+    /// <summary>The connection the window is on now.</summary>
+    public NamedPipeServerStream Connection { get; private set; } = null!;
+
+    public static async Task<BudgetSession> StartAsync(
+        Action<BudgetSession>? stage = null, TimeSpan? callTimeout = null, UiThread? ui = null)
+    {
+        var session = new BudgetSession(ui);
+        try
+        {
+            stage?.Invoke(session);
+            session.Window = await session.Ui.Run(() =>
+            {
+                var window = new MainViewModel(session.Ui.Post, session.Service.PipeName);
+                var page = window.BudgetCard;
+                page.Ask = question =>
+                {
+                    session.Questions.Add(question);
+                    return session.Answers.Count == 0 || session.Answers.Dequeue();
+                };
+                page.Now = () => session.Clock;
+                if (callTimeout is { } timeout)
+                {
+                    page.CallTimeout = timeout;
+                    page.WriteTimeout = timeout;
+                }
+
+                window.Start();
+                return window;
+            });
+            session.Connection = await session.Service.AcceptAsync();
+            _ = FakeService.ServeRequestsAsync(session.Connection, session.Fake.AnswerAsync);
+            await session.Ui.Until(() => session.Window.IsConnected, "the window is connected");
+            await session.Settled();
+            await session.Ui.Until(() => session.Page.State is not null || session.Page.StatusLine.Length > 0, "the budget is read");
+            return session;
+        }
+        catch
+        {
+            await session.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Waits until the page has nothing of its own in flight.</summary>
+    public async Task Settled()
+    {
+        await Ui.Until(() => Page.IsIdle, "the page has finished");
+        await Ui.RunAsync(() => Page.Busy);
+        await Ui.Until(() => Page.IsIdle, "the page has finished");
+    }
+
+    /// <summary>Runs one of the page's buttons on the UI thread and waits until it has finished.</summary>
+    public async Task Press(Func<BudgetViewModel, Task> button)
+    {
+        await Ui.RunAsync(() => button(Page));
+        await Settled();
+    }
+
+    public Task<T> Read<T>(Func<BudgetViewModel, T> read) => Ui.Run(() => read(Page));
+
+    /// <summary>Pushes the <c>budget</c> event of <paramref name="state"/> and waits until the page shows it.</summary>
+    public async Task PushAsync(JsonObject state)
+    {
+        Fake.State(state);
+        var expected = state.ToJsonString();
+        await FakeService.PushAsync(Connection, Fake.Event());
+        await Ui.Until(
+            () => Page.State is { } shown
+                  && System.Text.Json.JsonSerializer.Serialize(shown, JsonOptions.Wire) is { } now
+                  && JsonNode.DeepEquals(JsonNode.Parse(now), JsonNode.Parse(expected)),
+            "the event is shown");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Window is not null) await Window.DisposeAsync();
+        if (_ownsUi) Ui.Dispose();
+        await Service.DisposeAsync();
+    }
+}

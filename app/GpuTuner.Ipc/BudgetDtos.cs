@@ -70,7 +70,9 @@ public sealed record BudgetState(
     CpuMinimum? CpuMinimum,
     IReadOnlyList<CurvePoint>? CpuCurve,
     CalibrationRun? Calibration,
-    CalibrationOutcome? LastCalibration);
+    CalibrationOutcome? LastCalibration,
+    long CurveMarginPercent = 0,
+    long? CurveRiseEndMhz = null);
 
 /// <summary>
 /// The answer to <c>get_budget</c>, <c>start_calibration</c>, <c>cancel_calibration</c> and

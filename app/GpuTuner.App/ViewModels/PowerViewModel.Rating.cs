@@ -33,6 +33,12 @@ public sealed partial class PowerViewModel
     private bool _ratingMessageIsError;
     private string _gpuShare = string.Empty;
 
+    /// <summary>
+    /// Raised on the UI thread after the service has stored or cleared the rating through this
+    /// card: the adapter budget's numbers follow from it.
+    /// </summary>
+    public event EventHandler? RatingStored;
+
     /// <summary>The watts box. Whatever is typed stays until Save or Clear succeeds.</summary>
     public string RatingText { get => _ratingText; set => Set(ref _ratingText, value); }
 
@@ -86,6 +92,20 @@ public sealed partial class PowerViewModel
         UpdateRating();
     }
 
+    /// <summary>
+    /// The rating as the adapter budget's state has it, which the service reads from the same
+    /// settings: shown here too, so that the budget's page never says two things. The box keeps
+    /// whatever was typed into it.
+    /// </summary>
+    public void ObserveRating(long? ratingMw)
+    {
+        if (_ratingMw == ratingMw) return;
+        var shown = _ratingMw is { } old ? WattsText(old) : string.Empty;
+        _ratingMw = ratingMw;
+        if (RatingText == shown) RatingText = ratingMw is { } mw ? WattsText(mw) : string.Empty;
+        UpdateRating();
+    }
+
     public Task SaveRatingAsync()
     {
         if (!TryParseRating(RatingText, out var ratingMw))
@@ -134,6 +154,7 @@ public sealed partial class PowerViewModel
                     ? $"Saved: the service stored {WattsText(stored)} W."
                     : "Cleared: no adapter rating is stored.",
                 isError: false);
+            RatingStored?.Invoke(this, EventArgs.Empty);
         }
         catch (NotPermittedException)
         {

@@ -76,7 +76,11 @@ fn switching_on_sets_the_standing_cap_at_once_through_the_caps_journal_and_says_
     assert_eq!(rig.engine.cpu_cap_entry(), None);
     assert_eq!(rig.plan.caps(BALANCED), Some([0; 3]));
     assert!(change.lines.iter().any(|line| line.contains("was put back")), "{:?}", change.lines);
-    assert_eq!(change.state.clamp, gt_core::budget::ClampState::off());
+    // Off, the clamp says what would hold if it were switched on again; it
+    // holds no cap and reads no draw.
+    let clamp = change.state.clamp;
+    assert_eq!((clamp.status, clamp.cap_mhz, clamp.cpu_mw, clamp.gpus_mw), (ClampStatus::Off, None, None, None));
+    assert_eq!((clamp.allowance_mw, clamp.cpu_share_mw, clamp.standing_cap_mhz), (Some(299_000), Some(124_000), Some(3_200)));
     for second in 60..70 {
         assert!(pass(&rig, second, 152_000, 174_000).is_empty());
     }

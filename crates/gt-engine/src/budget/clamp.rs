@@ -36,7 +36,7 @@ use gt_core::{GpuId, SystemSample};
 
 use super::curve;
 use super::governor::{self, Action, Decision, Done, GpuDraw, Reading};
-use super::{file, Budget, BudgetFile, Ctx, Limits};
+use super::{file, Budget, BudgetFile, Ctx, GpuLimit, Limits};
 use crate::cpu_cap::CapEntry;
 use crate::tuning::store::Phase;
 
@@ -86,6 +86,40 @@ pub(super) fn limits_sum(each: &[(GpuId, Result<u32, String>)]) -> Result<u32, S
              be worked out"
         )),
     })
+}
+
+/// The GPUs' limits in force together, or `None` while one is not known.
+/// Pure.
+pub(super) fn in_force_sum(each: &[GpuLimit]) -> Option<u32> {
+    each.iter().try_fold(0u32, |sum, limit| Some(sum.saturating_add(limit.in_force?)))
+}
+
+/// The clamp of a budget that is off: status `off`, and the figures that
+/// would hold if it were switched on now, as far as the numbers are known.
+/// No allowance (no rating or no reserve): nothing after it. A GPU whose
+/// highest limit is not known: none of the share's figures. No curve: no
+/// standing cap. The cap held and the draws stay empty. Pure.
+pub(super) fn would_hold(file: &BudgetFile, rating_mw: Option<u32>, limits: &[GpuLimit]) -> ClampState {
+    let mut state = ClampState::off();
+    let Ok(allowance) = allowance(file, rating_mw) else { return state };
+    state.allowance_mw = Some(allowance);
+    state.fitting_sustained_mw = governor::fitting(Some(allowance), in_force_sum(limits));
+    let Ok(highest) = limits_sum(&highest_of(limits)) else { return state };
+    state.gpu_limits_mw = Some(highest);
+    state.cpu_share_mw = gt_core::budget::cpu_share_mw(allowance, highest);
+    let used = curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw);
+    if let Ok(rule) = curve::rule(&used, &Ok(allowance), &Ok(highest)) {
+        state.standing_cap_mhz = Some(rule.standing.cap_mhz());
+        if let curve::Standing::Floor { over_by_mw } = rule.standing {
+            state.over_by_mw = Some(over_by_mw);
+        }
+    }
+    state
+}
+
+/// Each GPU's highest limit alone.
+fn highest_of(limits: &[GpuLimit]) -> Vec<(GpuId, Result<u32, String>)> {
+    limits.iter().map(|limit| (limit.gpu.clone(), limit.highest.clone())).collect()
 }
 
 /// The clamp as clients see it: the governor's state, with the allowance
@@ -161,6 +195,11 @@ impl Budget {
     /// `fresh` or when the last read is [`LIMITS_REFRESH_MS`] old, else as
     /// read last. Reads the GPUs' controls (read-only) when it reads.
     pub(super) fn gpu_limits(&self, ctx: &Ctx<'_>, fresh: bool) -> Vec<(GpuId, Result<u32, String>)> {
+        highest_of(&self.read_limits(ctx, fresh))
+    }
+
+    /// As [`Budget::gpu_limits`], with each GPU's limit in force too.
+    pub(super) fn read_limits(&self, ctx: &Ctx<'_>, fresh: bool) -> Vec<GpuLimit> {
         let known = self.mem().limits.clone();
         if let Some(known) = known.filter(|known| {
             !fresh && ctx.now_ms.saturating_sub(known.at_ms) < LIMITS_REFRESH_MS
@@ -215,9 +254,23 @@ impl Budget {
         let Some(file) = self.mem().file.clone().ok().filter(|file| file.enabled) else {
             return Vec::new();
         };
-        let gpus = self.mem().newest_gpus.iter().map(|(_, gpu)| *gpu).collect();
+        // Each GPU as the newest pass read it, and its limit in force read
+        // now where that pass did not have it: so that the answer to the
+        // switch-on already says what sustained limit fits.
+        let limits = self.read_limits(ctx, true);
+        let newest_gpus = self.mem().newest_gpus.clone();
+        let gpus = limits
+            .iter()
+            .map(|limit| {
+                let seen = newest_gpus.iter().find(|(id, _)| *id == limit.gpu).map(|(_, gpu)| *gpu);
+                GpuDraw {
+                    draw_mw: seen.and_then(|gpu| gpu.draw_mw),
+                    limit_mw: seen.and_then(|gpu| gpu.limit_mw).or(limit.in_force),
+                }
+            })
+            .collect();
         let newest = self.mem().newest;
-        let reading = self.reading(ctx, &file, newest.as_ref(), gpus, true);
+        let reading = self.reading(ctx, &file, newest.as_ref(), gpus, false);
         let (before, decision) = {
             let mut mem = self.mem();
             let before = mem.governor.state().clone();

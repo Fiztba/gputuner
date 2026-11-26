@@ -139,7 +139,7 @@ pub(crate) fn status_sentence(clamp: &ClampState) -> String {
             )
         }
         ClampStatus::LetGo => format!(
-            "on, but it has let go: the cap was taken away, and nothing is steered until the \
+            "on, but it has let go: the cap stays where it stands, and nothing is steered until the \
              reading is back: {}",
             reason()
         ),

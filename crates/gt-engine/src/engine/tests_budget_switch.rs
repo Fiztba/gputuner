@@ -15,7 +15,7 @@ use super::tests_budget::{
 use super::tests::gpu;
 use super::*;
 use crate::baseline_store::BaselineStore;
-use crate::budget::BudgetError;
+use crate::budget::{BudgetError, BudgetFile};
 use crate::cpu_cap::CpuCapError;
 use crate::testing::{Fake, FakeBusy, FakeCpuMeter, FakeLoad, FakePowerPlan, FakeSystem, BALANCED};
 
@@ -267,5 +267,84 @@ fn switching_on_needs_a_curve_and_a_highest_limit_for_every_gpu() {
     let text = refused(rig.engine.set_budget_enabled(true, WHO), "not_available");
     assert!(text.contains("highest power limit of GPU g0 is not known"), "{text}");
     assert!(!rig.file().enabled && rig.plan.writes().is_empty());
+    rig.finish();
+}
+
+/// While the budget is off the clamp says what would hold if it were
+/// switched on, as far as each number is known, and writes nothing.
+#[test]
+fn off_the_clamp_says_what_would_hold_as_far_as_the_numbers_are_known() {
+    let rig = BudgetRig::seeded("budget-off-would-hold", &BudgetFile::default(), true);
+    let clamp = || rig.engine.budget_state().clamp;
+    let empty = gt_core::budget::ClampState::off();
+    // No rating: nothing at all.
+    assert_eq!(clamp(), empty);
+    let state = rig.engine.budget_state();
+    assert_eq!((state.curve_margin_percent, state.curve_rise_end_mhz), (15, None));
+    // A rating and no reserve: no allowance, and nothing after it.
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    assert_eq!(clamp(), empty);
+    // A reserve: the allowance, the GPU's highest limit (175 W), the share
+    // and the sustained limit that fits beside the 175 W in force; no curve,
+    // so no standing cap.
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    let off = clamp();
+    assert_eq!(off.status, ClampStatus::Off);
+    assert_eq!((off.allowance_mw, off.gpu_limits_mw, off.cpu_share_mw), (Some(299_000), Some(175_000), Some(124_000)));
+    assert_eq!((off.fitting_sustained_mw, off.standing_cap_mhz, off.over_by_mw), (Some(124_000), None, None));
+    assert_eq!((off.cap_mhz, off.cpu_mw, off.gpus_mw), (None, None, None));
+    // A limit that leaves nothing for the CPU, with no curve: no share.
+    rig.engine.set_total_draw_limit(Some(200_000), WHO).unwrap();
+    let off = clamp();
+    assert_eq!((off.allowance_mw, off.cpu_share_mw, off.standing_cap_mhz), (Some(169_000), None, None));
+    assert!(rig.plan.writes().is_empty(), "a reading writes nothing");
+    rig.finish();
+
+    // With the curve: the standing cap, and the curve's last rise.
+    let rig = BudgetRig::seeded("budget-off-would-hold-curve", &curve_file(), true);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    let state = rig.engine.budget_state();
+    assert_eq!((state.curve_margin_percent, state.curve_rise_end_mhz), (15, Some(4_000)));
+    assert_eq!((state.clamp.standing_cap_mhz, state.clamp.over_by_mw), (Some(3_200), None));
+    // No share: the floor, over by the margined floor (29.9 W) and the
+    // GPU's 175 W beyond the allowance of 169 W.
+    rig.engine.set_total_draw_limit(Some(200_000), WHO).unwrap();
+    let off = rig.engine.budget_state().clamp;
+    assert_eq!((off.cpu_share_mw, off.standing_cap_mhz, off.over_by_mw), (None, Some(1_000), Some(35_900)));
+    assert!(rig.plan.writes().is_empty(), "a reading writes nothing");
+    // The events of the changes carry the figures too.
+    let told = rig.told();
+    assert!(told.iter().any(|state| state.clamp.standing_cap_mhz == Some(3_200)), "{told:?}");
+    assert_eq!(told.last().map(|state| state.clamp.over_by_mw), Some(Some(35_900)));
+    rig.finish();
+
+    // A GPU whose highest limit is not known: none of the share's figures.
+    let dir = temp_dir("budget-off-no-limit");
+    crate::budget::file::save(&dir, &test_trust(), &curve_file()).unwrap();
+    let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
+    let clock = Arc::new(AtomicU64::new(START_MS));
+    let busy = FakeBusy::reading(Some(100.0));
+    let engine = budget_engine_over(&dir, &plan, &load, &clock, &busy, vec![gpu("g0", Fake::default())]);
+    let rig = BudgetRig::over(dir, plan, load, clock, busy, engine);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    let off = rig.engine.budget_state().clamp;
+    assert_eq!(off.allowance_mw, Some(299_000));
+    assert_eq!((off.gpu_limits_mw, off.cpu_share_mw, off.standing_cap_mhz), (None, None, None));
+    assert_eq!(off.fitting_sustained_mw, None);
+    rig.finish();
+}
+
+/// The answer to switching on already says what sustained limit fits beside
+/// the GPU's limit in force, before any pass has read it.
+#[test]
+fn the_answer_to_switching_on_has_the_fitting_sustained_limit() {
+    let rig = BudgetRig::seeded("budget-on-fitting", &curve_file(), true);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    let change = rig.engine.set_budget_enabled(true, WHO).unwrap();
+    assert_eq!(change.state.clamp.fitting_sustained_mw, Some(124_000));
+    assert_eq!(change.state.clamp.cap_mhz, Some(3_200));
     rig.finish();
 }

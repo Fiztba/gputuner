@@ -78,8 +78,9 @@ fn allowance_of(state: &BudgetState) -> Option<u32> {
 }
 
 /// Whether anything about the share is said: while the budget is on, or
-/// whenever the service gave a figure of it. While the budget is off the
-/// service works none out, and nothing is said.
+/// whenever the service gave a figure of it. While the budget is off a
+/// service of today says what would hold if it were switched on; an older
+/// one works nothing out, and nothing is said.
 fn share_said(state: &BudgetState) -> bool {
     let clamp = &state.clamp;
     state.enabled
@@ -153,6 +154,8 @@ fn standing_line(out: &mut String, state: &BudgetState) {
         )
     };
     let clamp = &state.clamp;
+    // While the budget is off the service says what would stand; no cap does.
+    let label = if state.enabled { "standing cap" } else { "standing cap once the budget is on" };
     let curve = rising(&state.cpu_curve);
     let rule = clamp.cpu_share_mw.and_then(|share| standing_cap(&curve, share));
     match clamp.standing_cap_mhz {
@@ -169,7 +172,7 @@ fn standing_line(out: &mut String, state: &BudgetState) {
                     };
                     let _ = writeln!(
                         out,
-                        "  standing cap: {cap} MHz, the floor, where the curve puts the CPU at {}: {met}",
+                        "  {label}: {cap} MHz, the floor, where the curve puts the CPU at {}: {met}",
                         read_as(draw)
                     );
                 }
@@ -181,7 +184,7 @@ fn standing_line(out: &mut String, state: &BudgetState) {
                 {
                     let _ = writeln!(
                         out,
-                        "  standing cap: {cap} MHz, where the curve stops rising, at {}\n    that is \
+                        "  {label}: {cap} MHz, where the curve stops rising, at {}\n    that is \
                          within the share; the cap stands all the same, because the machine may \
                          draw more in another state than the one the curve was measured in",
                         read_as(draw)
@@ -190,12 +193,12 @@ fn standing_line(out: &mut String, state: &BudgetState) {
                 (_, Some(draw)) => {
                     let _ = writeln!(
                         out,
-                        "  standing cap: {cap} MHz, which the curve puts at {}",
+                        "  {label}: {cap} MHz, which the curve puts at {}",
                         read_as(draw)
                     );
                 }
                 (_, None) => {
-                    let _ = writeln!(out, "  standing cap: {cap} MHz");
+                    let _ = writeln!(out, "  {label}: {cap} MHz");
                 }
             }
         }

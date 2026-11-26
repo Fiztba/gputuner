@@ -68,6 +68,8 @@
           "mw": 153000
         }
       ],
+      "curve_margin_percent": 15,
+      "curve_rise_end_mhz": 4000,
       "calibration": null,
       "last_calibration": {
         "step": "reserve",

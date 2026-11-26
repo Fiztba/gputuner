@@ -122,6 +122,7 @@ public sealed partial class MainViewModel
         TuningCard.SetClient(null);
         PowerLimitsCard.SetClient(null);
         OverrideCard.SetClient(null);
+        BudgetCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
         IsConnected = false;
@@ -140,6 +141,7 @@ public sealed partial class MainViewModel
         TuningCard.SetClient(null);
         PowerLimitsCard.SetClient(null);
         OverrideCard.SetClient(null);
+        BudgetCard.SetClient(null);
         Status = reason;
         IsConnected = false;
         WaitingReason = reason;
@@ -154,8 +156,11 @@ public sealed partial class MainViewModel
             Interlocked.Exchange(ref _lastEventTicks, Environment.TickCount64);
             _postToUi(() => OnTelemetry(e));
         };
-        EventHandler<SystemTelemetryEvent> onSystemTelemetry = (_, e) =>
-            _postToUi(() => PowerCard.ApplyEvent(e.Sample));
+        EventHandler<SystemTelemetryEvent> onSystemTelemetry = (_, e) => _postToUi(() =>
+        {
+            PowerCard.ApplyEvent(e.Sample);
+            BudgetCard.ObservePowerSource(e.Sample?.OnAc);
+        });
         // Attached before the session is read, so that a change made while it is being read
         // is not missed: the card notes it and reads that GPU again once it has the connection.
         EventHandler<TuningEvent> onTuning = (_, e) =>
@@ -173,6 +178,9 @@ public sealed partial class MainViewModel
             _postToUi(() => OverrideCard.OnOverrideEvent(e.State));
         client.ProfilesChanged += onProfiles;
         client.OverrideChanged += onOverride;
+        // The budget's state comes whole with its event too, the clamp's live figures with it.
+        EventHandler<BudgetEvent> onBudget = (_, e) => _postToUi(() => BudgetCard.OnBudgetEvent(e.State));
+        client.BudgetChanged += onBudget;
         try
         {
             // Everything is read before any of it is shown: see SessionData.
@@ -193,6 +201,9 @@ public sealed partial class MainViewModel
             // The override page reads the selected GPU now, and any call of its own that goes
             // unanswered ends the session in the same way.
             OverrideCard.SetClient(client, ex => lost.TrySetResult(ex));
+            // The budget page reads the budget now, and any call of its own that goes
+            // unanswered ends the session in the same way.
+            BudgetCard.SetClient(client, ex => lost.TrySetResult(ex));
             ServiceVersion = data.Hello.Build is null
                 ? data.Hello.ServiceVersion
                 : $"{data.Hello.ServiceVersion} ({data.Hello.Build})";
@@ -230,11 +241,13 @@ public sealed partial class MainViewModel
             client.TuningChanged -= onTuning;
             client.ProfilesChanged -= onProfiles;
             client.OverrideChanged -= onOverride;
+            client.BudgetChanged -= onBudget;
             _client = null;
             PowerCard.SetClient(null);
             TuningCard.SetClient(null);
             PowerLimitsCard.SetClient(null);
             OverrideCard.SetClient(null);
+            BudgetCard.SetClient(null);
         }
     }
 

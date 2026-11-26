@@ -5,9 +5,11 @@ namespace GpuTuner.App.ViewModels;
 
 /// <summary>
 /// The dashboard's Power card: battery state, battery assist, the CPU package's draw and the
-/// stored adapter rating. It only detects and reports; no CPU or GPU limit is changed. Every
-/// member must be used on the UI thread. The save half is in PowerViewModel.Rating.cs, the CPU
-/// lines are in PowerViewModel.Cpu.cs.
+/// selected GPU's share of the stored adapter rating. It only detects and reports; no CPU or
+/// GPU limit is changed. Every member must be used on the UI thread. The rating itself (its
+/// box, Save and Clear) is kept here, in PowerViewModel.Rating.cs, and shown on the "Adapter
+/// budget" page; the card's line of the budget is the page's. The CPU lines are in
+/// PowerViewModel.Cpu.cs.
 /// </summary>
 public sealed partial class PowerViewModel : ObservableObject
 {
@@ -26,14 +28,6 @@ public sealed partial class PowerViewModel : ObservableObject
     private long? _gpuPowerMw;
 
     public PowerViewModel() => Reset();
-
-    /// <summary>
-    /// Scoped to the adapter rating: the Tuning card below does change a GPU limit, so this
-    /// line must not read as if nothing in the window did.
-    /// </summary>
-    public string NothingLimitedNote =>
-        "Nothing is limited by the adapter rating yet: this card only detects and reports. " +
-        "The rating is stored by the service, and it changes no CPU or GPU limit.";
 
     /// <summary>Percent, mains or battery, and the charge or discharge rate; "n/a" where unknown.</summary>
     public string BatteryLine { get => _batteryLine; private set => Set(ref _batteryLine, value); }

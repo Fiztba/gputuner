@@ -141,7 +141,17 @@ fn both_numbers_measured_show_their_figures_and_nothing_is_missing() {
          4000 MHz 152.0 W, 4500 MHz 153.0 W; measured 2025-11-10 16:01:40 UTC (6 min ago); the \
          first of them is the CPU minimum\n  \
          allowance for the CPU and the GPUs: 299.0 W (330.0 W less the reserve of 31.0 W)\n  \
+         CPU's share: 124.0 W: the allowance of 299.0 W less 175.0 W, the highest limit the GPUs \
+         can be given\n    \
+         while the budget is on, the CPU is held to it whether or not the GPU is busy, because \
+         the adapter is lost within seconds of being passed\n  \
+         standing cap once the budget is on: 3200 MHz, which the curve puts at 100.2 W with every \
+         core busy, read as 115.2 W with the margin of 15 %\n  \
          clamp: off: the budget is switched off and holds nothing down\n  \
+         sustained limit that would fit beside the GPUs' limits in force: 124.0 W (the allowance \
+         less those limits)\n    \
+         GPUTuner does not set that limit: the manufacturer's program does, where the machine has \
+         one\n  \
          still missing: nothing\n  \
          calibration under way: none\n  \
          newest calibration: the system reserve, ended 2025-11-10 16:06:30 UTC (1 min ago); a \

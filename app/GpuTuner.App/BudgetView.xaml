@@ -1,0 +1,426 @@
+<UserControl x:Class="GpuTuner.App.BudgetView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The "Adapter budget" page. Its DataContext is a BudgetViewModel. The window only asks:
+         the service stores the numbers, switches the budget, measures, and works out every
+         figure shown. The page sets no cap by hand and makes no load of its own. -->
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+        <Style x:Key="Muted" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="Line" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="SubHeading" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource MutedTextBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,12,0,4" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <!-- A line that turns amber and bold when its Tag is true -->
+        <Style x:Key="Caution" TargetType="TextBlock" BasedOn="{StaticResource Line}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- What a call came to: green, or amber and bold when its Tag says it failed -->
+        <Style x:Key="Outcome" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Margin" Value="0,6,0,0" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <DataTemplate x:Key="LineTemplate">
+            <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,0,0,3" />
+        </DataTemplate>
+        <Style x:Key="Box" TargetType="TextBox">
+            <Setter Property="Width" Value="90" />
+            <Setter Property="MaxLength" Value="8" />
+            <Setter Property="Padding" Value="6,5" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Background" Value="{StaticResource RaisedBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="CaretBrush" Value="{StaticResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+        </Style>
+        <!-- The buttons in a row of numbers -->
+        <Style x:Key="RowButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Margin" Value="0,0,8,6" />
+        </Style>
+        <!-- The quieter buttons beside a box -->
+        <Style x:Key="QuietButton" TargetType="Button" BasedOn="{StaticResource RowButton}">
+            <Setter Property="Background" Value="{StaticResource RaisedBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="FontWeight" Value="Normal" />
+        </Style>
+        <!-- A figure on an axis, placed by its box's top left corner -->
+        <Style x:Key="TickPlace" TargetType="ContentPresenter">
+            <Setter Property="Canvas.Left" Value="{Binding LabelLeft}" />
+            <Setter Property="Canvas.Top" Value="{Binding LabelTop}" />
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="PageRoot" Margin="16">
+            <TextBlock Text="{Binding Heading}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding PurposeText}" Style="{StaticResource Muted}" Margin="0,4,0,0" />
+            <!-- The older service, no connection, a failed read, or a read under way -->
+            <TextBlock Text="{Binding StatusLine}" Tag="{Binding StatusIsCaution}" Style="{StaticResource Caution}"
+                       Margin="0,8,0,0"
+                       Visibility="{Binding HasStatusLine, Converter={StaticResource BoolToVisibility}}" />
+            <Button x:Name="ReadAgainButton" Content="Read again" Click="OnReadAgain" IsEnabled="{Binding CanReadAgain}"
+                    HorizontalAlignment="Left" Margin="0,10,0,0" Style="{StaticResource QuietButton}"
+                    AutomationProperties.Name="Read the adapter budget again" />
+
+            <StackPanel x:Name="Sections" Margin="0,8,0,0"
+                        Visibility="{Binding HasState, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsOld}" Value="True">
+                                <Setter Property="Opacity" Value="0.6" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+
+                <!-- 1. State, and the one button -->
+                <Border x:Name="StateCard" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="State" Style="{StaticResource Heading}" />
+                        <TextBlock Text="{Binding StateText}" Tag="{Binding StateIsCaution}" Style="{StaticResource Caution}" />
+                        <StackPanel Margin="0,6,0,0"
+                                    Visibility="{Binding HasMissing, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="{Binding NeedsHeadingText}" Style="{StaticResource Line}" Margin="0,0,0,4" />
+                            <ItemsControl ItemsSource="{Binding MissingLines}" IsTabStop="False" Margin="12,0,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding StringFormat='• {0}'}" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        <Button x:Name="SwitchButton" Content="{Binding SwitchText}" Click="OnSwitch"
+                                IsEnabled="{Binding CanSwitch}" HorizontalAlignment="Left" Margin="0,10,0,0"
+                                AutomationProperties.Name="{Binding SwitchName}" />
+                        <TextBlock Text="{Binding SwitchMessage}" Tag="{Binding SwitchMessageIsError}" Style="{StaticResource Outcome}"
+                                   Visibility="{Binding HasSwitchMessage, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 2. Measuring: a calibration under way, from here or elsewhere, and how the newest one ended -->
+                <Border x:Name="MeasureCard" Style="{StaticResource Card}"
+                        Visibility="{Binding ShowMeasuring, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="Measuring" Style="{StaticResource Heading}" />
+                        <StackPanel Visibility="{Binding HasRun, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="{Binding RunLine}" Style="{StaticResource Line}" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding RunNowLine}" Style="{StaticResource Line}" Margin="0,4,0,0"
+                                       Visibility="{Binding HasRunNowLine, Converter={StaticResource BoolToVisibility}}" />
+                            <ItemsControl ItemsSource="{Binding RunPointLines}" ItemTemplate="{StaticResource LineTemplate}"
+                                          IsTabStop="False" Margin="0,4,0,0"
+                                          Visibility="{Binding HasRunPoints, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Text="{Binding RunAskText}" Style="{StaticResource Line}" Margin="0,4,0,0"
+                                       Foreground="{StaticResource CautionBrush}" />
+                            <Button x:Name="CancelMeasureButton" Content="{Binding CancelMeasureText}" Click="OnCancelMeasure"
+                                    IsEnabled="{Binding CanCancelMeasure}" HorizontalAlignment="Left" Margin="0,10,0,0"
+                                    AutomationProperties.Name="Cancel the measurement under way" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding PlugInText}" Tag="True" Style="{StaticResource Caution}" Margin="0,0,0,6"
+                                   Visibility="{Binding ShowPlugIn, Converter={StaticResource BoolToVisibility}}" />
+                        <StackPanel Margin="0,6,0,0" Visibility="{Binding HasOutcome, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="{Binding OutcomeLine}" Style="{StaticResource Line}" />
+                            <TextBlock Text="{Binding OutcomeText}" Tag="{Binding OutcomeIsCaution}" Style="{StaticResource Caution}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding MeasureMessage}" Tag="{Binding MeasureMessageIsError}" Style="{StaticResource Outcome}"
+                                   Visibility="{Binding HasMeasureMessage, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 3. The numbers, each with its figure, where it came from and when, and its control -->
+                <Border x:Name="NumbersCard" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="The numbers" Style="{StaticResource Heading}" />
+
+                        <!-- The adapter's rating: the Power card's own, as it always worked -->
+                        <StackPanel x:Name="RatingPanel" DataContext="{Binding Rating}">
+                            <TextBlock Text="Adapter rating" Style="{StaticResource SubHeading}" Margin="0,0,0,4" />
+                            <TextBlock Text="{Binding RatingSummary}" Style="{StaticResource Line}" />
+                            <WrapPanel Margin="0,6,0,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,12,6">
+                                    <TextBox Text="{Binding RatingText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Box}"
+                                             IsEnabled="{Binding CanEditRating}"
+                                             AutomationProperties.Name="Adapter rating in watts" />
+                                    <TextBlock Text="W" VerticalAlignment="Center" Margin="6,0,0,0" />
+                                </StackPanel>
+                                <Button Content="Save" Click="OnSaveRating" IsEnabled="{Binding CanEditRating}"
+                                        Style="{StaticResource RowButton}" AutomationProperties.Name="Save the adapter rating" />
+                                <Button Content="Clear" Click="OnClearRating" IsEnabled="{Binding CanClearRating}"
+                                        Style="{StaticResource QuietButton}" AutomationProperties.Name="Clear the adapter rating" />
+                            </WrapPanel>
+                            <TextBlock Text="{Binding RatingMessage}" Tag="{Binding RatingMessageIsError}" Style="{StaticResource Outcome}"
+                                       Visibility="{Binding HasRatingMessage, Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
+
+                        <!-- The total draw limit, with the standing note under it -->
+                        <TextBlock Text="Total draw limit" Style="{StaticResource SubHeading}" />
+                        <TextBlock Text="{Binding LimitLine}" Style="{StaticResource Line}" />
+                        <WrapPanel Margin="0,6,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,12,6">
+                                <TextBox Text="{Binding LimitText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Box}"
+                                         IsEnabled="{Binding CanEditLimit}"
+                                         AutomationProperties.Name="Total draw limit in watts" />
+                                <TextBlock Text="W" VerticalAlignment="Center" Margin="6,0,0,0" />
+                            </StackPanel>
+                            <Button Content="Save" Click="OnSaveLimit" IsEnabled="{Binding CanEditLimit}"
+                                    Style="{StaticResource RowButton}" AutomationProperties.Name="Save the total draw limit" />
+                            <Button Content="{Binding UseRatingText}" Click="OnUseRating" IsEnabled="{Binding CanUseRating}"
+                                    Style="{StaticResource QuietButton}"
+                                    AutomationProperties.Name="Use the adapter's rating as the total draw limit" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding LimitMessage}" Tag="{Binding LimitMessageIsError}" Style="{StaticResource Outcome}"
+                                   Visibility="{Binding HasLimitMessage, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock Text="{Binding LimitNoteText}" Style="{StaticResource Muted}" Margin="0,6,0,0" />
+
+                        <!-- The system reserve -->
+                        <TextBlock Text="System reserve" Style="{StaticResource SubHeading}" />
+                        <TextBlock Text="{Binding ReserveLine}" Style="{StaticResource Line}" />
+                        <ItemsControl ItemsSource="{Binding ReserveDetailLines}" IsTabStop="False" Margin="0,2,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,0,0,2"
+                                               Foreground="{StaticResource MutedTextBrush}" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <WrapPanel Margin="0,6,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,12,6">
+                                <TextBox Text="{Binding ReserveText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Box}"
+                                         IsEnabled="{Binding CanEditReserve}"
+                                         AutomationProperties.Name="System reserve in watts" />
+                                <TextBlock Text="W" VerticalAlignment="Center" Margin="6,0,0,0" />
+                            </StackPanel>
+                            <Button Content="Save" Click="OnSaveReserve" IsEnabled="{Binding CanEditReserve}"
+                                    Style="{StaticResource RowButton}" AutomationProperties.Name="Save the system reserve as entered" />
+                            <Button Content="{Binding MeasureText}" Click="OnMeasureReserve" IsEnabled="{Binding CanMeasure}"
+                                    Style="{StaticResource QuietButton}" AutomationProperties.Name="Measure the system reserve" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding ReserveMessage}" Tag="{Binding ReserveMessageIsError}" Style="{StaticResource Outcome}"
+                                   Visibility="{Binding HasReserveMessage, Converter={StaticResource BoolToVisibility}}" />
+
+                        <!-- The CPU's curve -->
+                        <TextBlock Text="CPU's curve" Style="{StaticResource SubHeading}" />
+                        <TextBlock Text="{Binding CurveLine}" Style="{StaticResource Line}" />
+                        <Button Content="{Binding MeasureText}" Click="OnMeasureCurve" IsEnabled="{Binding CanMeasure}"
+                                Style="{StaticResource QuietButton}" HorizontalAlignment="Left" Margin="0,6,0,0"
+                                AutomationProperties.Name="Measure the CPU's curve" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 4. The curve, drawn, and the same in words and in a table -->
+                <Border x:Name="CurveCard" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="The curve" Style="{StaticResource Heading}" />
+                        <StackPanel Visibility="{Binding ShowNoCurve, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="{Binding NoCurveText}" Style="{StaticResource Line}" />
+                            <Button Content="{Binding MeasureText}" Click="OnMeasureCurve" IsEnabled="{Binding CanMeasure}"
+                                    HorizontalAlignment="Left" Margin="0,10,0,0"
+                                    AutomationProperties.Name="Measure the CPU's curve" />
+                        </StackPanel>
+                        <StackPanel Visibility="{Binding HasCurve, Converter={StaticResource BoolToVisibility}}">
+                            <Canvas x:Name="Drawing" Width="600" Height="240" HorizontalAlignment="Left"
+                                    AutomationProperties.Name="Drawing of the CPU's curve"
+                                    AutomationProperties.HelpText="The same is said in words and in the table below the drawing.">
+                                <!-- The level figures in watts, with their faint lines -->
+                                <ItemsControl ItemsSource="{Binding YTicks}" Width="600" Height="240" IsTabStop="False"
+                                              Focusable="False" ItemContainerStyle="{StaticResource TickPlace}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <Canvas />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Label}" Width="40" TextAlignment="Right" FontSize="11"
+                                                       Foreground="{StaticResource MutedTextBrush}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <ItemsControl ItemsSource="{Binding YTicks}" Width="600" Height="240" IsTabStop="False" Focusable="False">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <Canvas />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Line X1="{Binding DataContext.PlotLeft, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                  X2="{Binding DataContext.PlotRight, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                  Y1="{Binding At}" Y2="{Binding At}"
+                                                  Stroke="{StaticResource BorderBrush}" StrokeThickness="1" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <!-- The figures in megahertz -->
+                                <ItemsControl ItemsSource="{Binding XTicks}" Width="600" Height="240" IsTabStop="False"
+                                              Focusable="False" ItemContainerStyle="{StaticResource TickPlace}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <Canvas />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Label}" Width="40" TextAlignment="Center" FontSize="11"
+                                                       Foreground="{StaticResource MutedTextBrush}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <!-- The axes -->
+                                <Line X1="{Binding PlotLeft}" X2="{Binding PlotLeft}" Y1="{Binding PlotTop}" Y2="{Binding PlotBottom}"
+                                      Stroke="{StaticResource MutedTextBrush}" StrokeThickness="1" />
+                                <Line X1="{Binding PlotLeft}" X2="{Binding PlotRight}" Y1="{Binding PlotBottom}" Y2="{Binding PlotBottom}"
+                                      Stroke="{StaticResource MutedTextBrush}" StrokeThickness="1" />
+                                <!-- The share, as a level line -->
+                                <Line X1="{Binding PlotLeft}" X2="{Binding PlotRight}" Y1="{Binding ShareY}" Y2="{Binding ShareY}"
+                                      Stroke="{StaticResource CautionBrush}" StrokeThickness="1.5" StrokeDashArray="6 3"
+                                      Visibility="{Binding HasShareLine, Converter={StaticResource BoolToVisibility}}" />
+                                <TextBlock Text="{Binding ShareLabel}" Canvas.Left="440" Canvas.Top="{Binding ShareLabelTop}"
+                                           Width="130" TextAlignment="Right" FontSize="11" Foreground="{StaticResource CautionBrush}"
+                                           Visibility="{Binding HasShareLine, Converter={StaticResource BoolToVisibility}}" />
+                                <!-- The standing cap, upright where the rule put it -->
+                                <Line X1="{Binding CapX}" X2="{Binding CapX}" Y1="{Binding PlotTop}" Y2="{Binding PlotBottom}"
+                                      Stroke="{StaticResource TextBrush}" StrokeThickness="1.5" StrokeDashArray="2 2"
+                                      Visibility="{Binding HasCapLine, Converter={StaticResource BoolToVisibility}}" />
+                                <TextBlock Text="{Binding CapLabel}" Canvas.Left="{Binding CapLabelLeft}" Canvas.Top="{Binding PlotTop}"
+                                           Width="88" FontSize="11"
+                                           Visibility="{Binding HasCapLine, Converter={StaticResource BoolToVisibility}}" />
+                                <!-- The same curve with the margin on every draw, up to the last rise: the quieter line -->
+                                <Polyline Points="{Binding MarginPoints}" Stroke="{StaticResource MutedTextBrush}"
+                                          StrokeThickness="1.5" StrokeDashArray="4 3"
+                                          Visibility="{Binding HasMarginLine, Converter={StaticResource BoolToVisibility}}" />
+                                <!-- The measured points, joined -->
+                                <Polyline Points="{Binding MeasuredPoints}" Stroke="{StaticResource AccentBrush}" StrokeThickness="2" />
+                                <ItemsControl ItemsSource="{Binding Dots}" Width="600" Height="240" IsTabStop="False" Focusable="False">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <Canvas />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemContainerStyle>
+                                        <Style TargetType="ContentPresenter">
+                                            <Setter Property="Canvas.Left" Value="{Binding Left}" />
+                                            <Setter Property="Canvas.Top" Value="{Binding Top}" />
+                                        </Style>
+                                    </ItemsControl.ItemContainerStyle>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <!-- Where the curve stops rising -->
+                                <Ellipse Width="14" Height="14" Canvas.Left="{Binding RiseEndLeft}" Canvas.Top="{Binding RiseEndTop}"
+                                         Stroke="{StaticResource CautionBrush}" StrokeThickness="2"
+                                         Visibility="{Binding HasRiseEnd, Converter={StaticResource BoolToVisibility}}" />
+                            </Canvas>
+                            <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" FontSize="12"
+                                       Text="Across: the cap on the processor's frequency, in MHz. Up: what the CPU package draws, in W." />
+                            <!-- What each line is -->
+                            <WrapPanel Margin="0,6,0,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,16,4">
+                                    <Line X1="0" X2="22" Y1="8" Y2="8" Stroke="{StaticResource AccentBrush}" StrokeThickness="2" />
+                                    <TextBlock Text="measured, every core busy" Margin="6,0,0,0" FontSize="12" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,16,4"
+                                            Visibility="{Binding HasMarginLine, Converter={StaticResource BoolToVisibility}}">
+                                    <Line X1="0" X2="22" Y1="8" Y2="8" Stroke="{StaticResource MutedTextBrush}" StrokeThickness="1.5"
+                                          StrokeDashArray="4 3" />
+                                    <TextBlock Text="{Binding MarginLegend}" Margin="6,0,0,0" FontSize="12" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,16,4"
+                                            Visibility="{Binding HasShareLine, Converter={StaticResource BoolToVisibility}}">
+                                    <Line X1="0" X2="22" Y1="8" Y2="8" Stroke="{StaticResource CautionBrush}" StrokeThickness="1.5"
+                                          StrokeDashArray="6 3" />
+                                    <TextBlock Text="the CPU's share" Margin="6,0,0,0" FontSize="12" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,16,4"
+                                            Visibility="{Binding HasCapLine, Converter={StaticResource BoolToVisibility}}">
+                                    <Line X1="11" X2="11" Y1="0" Y2="16" Stroke="{StaticResource TextBrush}" StrokeThickness="1.5"
+                                          StrokeDashArray="2 2" Width="22" />
+                                    <TextBlock Text="the standing cap" Margin="6,0,0,0" FontSize="12" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,16,4"
+                                            Visibility="{Binding HasRiseEnd, Converter={StaticResource BoolToVisibility}}">
+                                    <Ellipse Width="12" Height="12" Stroke="{StaticResource CautionBrush}" StrokeThickness="2" Margin="5,0,5,0" />
+                                    <TextBlock Text="where the curve stops rising" Margin="6,0,0,0" FontSize="12" />
+                                </StackPanel>
+                            </WrapPanel>
+                            <!-- The same in words -->
+                            <ItemsControl ItemsSource="{Binding CurveWords}" ItemTemplate="{StaticResource LineTemplate}"
+                                          IsTabStop="False" Margin="0,8,0,0" />
+                            <!-- The table of the points -->
+                            <Grid Margin="0,8,0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="110" />
+                                    <ColumnDefinition Width="170" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Cap" Style="{StaticResource Muted}" FontWeight="SemiBold" />
+                                <TextBlock Grid.Column="1" Text="Draw, every core busy" Style="{StaticResource Muted}" FontWeight="SemiBold" />
+                                <TextBlock Grid.Column="2" Text="{Binding ReadAsHeading}" Style="{StaticResource Muted}" FontWeight="SemiBold" />
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding CurveRows}" IsTabStop="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,0,0,2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="110" />
+                                                <ColumnDefinition Width="170" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Cap}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Draw}" />
+                                            <TextBlock Grid.Column="2" Text="{Binding ReadAs}" Foreground="{StaticResource MutedTextBrush}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 5. The clamp, live from the budget event -->
+                <Border x:Name="ClampCard" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="The clamp" Style="{StaticResource Heading}" />
+                        <TextBlock Text="{Binding AllowanceLine}" Style="{StaticResource Line}" Margin="0,0,0,3" />
+                        <ItemsControl ItemsSource="{Binding ShareLines}" ItemTemplate="{StaticResource LineTemplate}" IsTabStop="False" />
+                        <TextBlock Text="{Binding StandingLine}" Style="{StaticResource Line}" Margin="0,0,0,3" />
+                        <TextBlock Text="{Binding ClampStatusLine}" Tag="{Binding ClampStatusIsCaution}" Style="{StaticResource Caution}"
+                                   Margin="0,6,0,3" />
+                        <ItemsControl ItemsSource="{Binding LiveLines}" ItemTemplate="{StaticResource LineTemplate}" IsTabStop="False" />
+                        <ItemsControl ItemsSource="{Binding AdviceLines}" IsTabStop="False" Margin="0,6,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -88,11 +88,11 @@ public sealed class PowerCardLayoutTests
                     board.Save(folder, $"power-{state}-{width:0}");
                 }
 
-                return (board.ShownTexts(), board.Problems(), session.Window.PowerCard.NothingLimitedNote);
+                return (board.ShownTexts(), board.Problems(), session.Window.BudgetCard.CardLine);
             });
 
-            // The heading, the battery's line, then the CPU's lines; the note that nothing is
-            // limited by the adapter rating stays the card's last line.
+            // The heading, the battery's line, then the CPU's lines; the line of the adapter
+            // budget, which took the rating's place, is the card's last line.
             Assert.Equal("Power", texts[0]);
             Assert.Equal("Battery", texts[1]);
             Assert.Equal(cpu, texts.Skip(3).Take(cpu.Length));

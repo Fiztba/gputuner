@@ -6,7 +6,7 @@ namespace GpuTuner.App;
 
 /// <summary>
 /// The dashboard. Its DataContext is the window's MainViewModel. It reads, except for its
-/// buttons: Save and Clear store the adapter rating in the service's settings; Apply and Put
+/// buttons: the Power card's button only shows the "Adapter budget" page; Apply and Put
 /// back ask the service to change or restore the GPU's limits; the profile buttons ask it to
 /// store, apply, keep or delete a profile, or to mark one as applied when Windows starts; and
 /// "Restart as administrator" asks Windows to start the window again with those rights.
@@ -15,25 +15,16 @@ public partial class DashboardView : UserControl
 {
     public DashboardView() => InitializeComponent();
 
-    private PowerViewModel? PowerCard => (DataContext as MainViewModel)?.PowerCard;
-
     private TuningViewModel? TuningCard => (DataContext as MainViewModel)?.TuningCard;
 
     /// <summary>The profile whose row a button or box belongs to.</summary>
     private static ProfileRowViewModel? RowOf(object sender) =>
         (sender as FrameworkElement)?.DataContext as ProfileRowViewModel;
 
+    // The Power card's line of the budget leads to the budget's page, where it is changed.
+    private void OnShowBudgetPage(object sender, RoutedEventArgs e) => (DataContext as MainViewModel)?.ShowBudgetPage();
+
     // Each call reports its own outcome on the card and does not throw for a refusal or a lost service.
-    private async void OnSaveRating(object sender, RoutedEventArgs e)
-    {
-        if (PowerCard is { } card) await card.SaveRatingAsync();
-    }
-
-    private async void OnClearRating(object sender, RoutedEventArgs e)
-    {
-        if (PowerCard is { } card) await card.ClearRatingAsync();
-    }
-
     private async void OnApplyTuning(object sender, RoutedEventArgs e)
     {
         if (TuningCard is { } card) await card.ApplyAsync();

@@ -111,9 +111,11 @@ fn a_limit_of_the_users_own_is_the_one_in_use_and_the_allowance_follows_it() {
 #[test]
 fn while_the_budget_is_off_the_allowance_is_still_worked_out_and_nothing_is_limited() {
     // The event's budget is off, with both numbers and the rating stored:
-    // the service gives no allowance then, and the command works it out.
-    let state = typed_state("budget.event.json");
-    assert_eq!(state.clamp.allowance_mw, None);
+    // the service says what would hold. An older service gave no allowance
+    // while off, and the command works it out then.
+    let mut state = typed_state("budget.event.json");
+    assert_eq!(state.clamp.allowance_mw, Some(299_000));
+    state.clamp.allowance_mw = None;
     let shown = shown(&state);
     assert!(shown.contains(&format!("\n{WHAT_THEY_ARE_FOR}\n")), "{shown}");
     assert!(shown.contains("nothing is limited by them yet"), "{shown}");
@@ -127,8 +129,9 @@ fn while_the_budget_is_off_the_allowance_is_still_worked_out_and_nothing_is_limi
         "allowance for the CPU and the GPUs: 299.0 W (330.0 W less the reserve of 31.0 W)"
     );
     assert_eq!(line(&shown, "clamp:"), "clamp: off: the budget is switched off and holds nothing down");
-    // No draws, no cap and no fitting limit are given while it is off.
-    for absent in ["draws it steers by", "cap it holds", "highest CPU package draw", "sustained"] {
+    // No draws and no cap are given while it is off; the fitting limit is,
+    // as what would hold.
+    for absent in ["draws it steers by", "cap it holds", "highest CPU package draw"] {
         assert!(!shown.contains(absent), "{absent:?} in:\n{shown}");
     }
     // While it is on, nothing says that nothing is limited.
@@ -159,6 +162,7 @@ fn the_allowance_is_named_as_unknown_or_as_nothing_when_it_is() {
     // A limit that leaves nothing beside the reserve.
     let mut state = typed_state("budget.event.json");
     state.total_draw_limit_mw = Some(31_000);
+    state.clamp.allowance_mw = None;
     let shown = self::shown(&state);
     assert_eq!(
         line(&shown, "allowance"),
@@ -215,7 +219,7 @@ fn each_status_is_said_in_one_sentence() {
             with_clamp(ClampStatus::LetGo, |clamp| {
                 clamp.reason = Some("the CPU package's draw could not be read for 10 s".into());
             }),
-            "on, but it has let go: the cap was taken away, and nothing is steered until the \
+            "on, but it has let go: the cap stays where it stands, and nothing is steered until the \
              reading is back: the CPU package's draw could not be read for 10 s",
         ),
         (

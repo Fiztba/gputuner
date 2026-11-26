@@ -166,21 +166,33 @@ struct Mem {
     announced: bool,
 }
 
-/// Every GPU's highest limit as read at `at_ms`.
+/// Every GPU's limits as read at `at_ms`.
 #[derive(Clone)]
 struct Limits {
     at_ms: u64,
-    each: Vec<(GpuId, Result<u32, String>)>,
+    each: Vec<GpuLimit>,
 }
 
-/// Where the GPUs' highest limits come from: the top of each GPU's power
-/// limit's range, as the engine works it out for its controls (the factory
-/// maximum, or the ceiling while an override's ceiling is in force). A
-/// trait so that the budget does not reach into the engine. Only reads.
-pub(crate) trait HighestLimits {
-    /// Every GPU with its highest limit in milliwatts, or why it is not
+/// One GPU's power limit as the budget needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GpuLimit {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// The top of its power limit's range, in milliwatts, or why it is not
     /// known.
-    fn highest_limits(&self) -> Vec<(GpuId, Result<u32, String>)>;
+    pub highest: Result<u32, String>,
+    /// Its power limit in force, in milliwatts, when known.
+    pub in_force: Option<u32>,
+}
+
+/// Where the GPUs' limits come from: the top of each GPU's power limit's
+/// range, as the engine works it out for its controls (the factory maximum,
+/// or the ceiling while an override's ceiling is in force), and the limit in
+/// force, from the same read. A trait so that the budget does not reach
+/// into the engine. Only reads.
+pub(crate) trait HighestLimits {
+    /// Every GPU with its limits.
+    fn highest_limits(&self) -> Vec<GpuLimit>;
 }
 
 /// The budget's numbers and calibration of one data folder, shared by every
@@ -252,14 +264,29 @@ impl Budget {
     }
 
     /// The state as clients see it, from memory. Reads nothing.
+    ///
+    /// While the budget is off, the clamp says what would hold if it were
+    /// switched on now ([`clamp::would_hold`]): for that the GPUs' controls
+    /// are read (read-only), as the state is asked for.
     pub(crate) fn state(&self, ctx: &Ctx<'_>) -> BudgetState {
+        let off = self.mem().file.as_ref().ok().filter(|file| !file.enabled).cloned();
+        // The GPUs are read only when an allowance makes their figures mean
+        // anything: with no rating or no reserve nothing after it is given.
+        let off_limits = match &off {
+            Some(file) if clamp::allowance(file, ctx.rating_mw).is_ok() => Some(self.read_limits(ctx, true)),
+            Some(_) => Some(Vec::new()),
+            None => None,
+        };
         let mem = self.mem();
         let file = mem.file.as_ref().ok();
         let enabled = file.is_some_and(|file| file.enabled);
-        let clamp = match file.filter(|_| enabled) {
-            Some(file) => clamp::view(&mem.governor, clamp::allowance(file, ctx.rating_mw)),
-            None => ClampState::off(),
+        let clamp = match (file.filter(|_| enabled), &off, &off_limits) {
+            (Some(file), _, _) => clamp::view(&mem.governor, clamp::allowance(file, ctx.rating_mw)),
+            (None, Some(off), Some(limits)) => clamp::would_hold(off, ctx.rating_mw, limits),
+            _ => ClampState::off(),
         };
+        let in_use = file.map(|file| curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw));
+        let rise_end = in_use.as_deref().and_then(gt_core::budget::curve_rise_end_mhz);
         let seen = file.and_then(|file| file.floor_draw_seen_mw);
         BudgetState {
             enabled,
@@ -270,6 +297,8 @@ impl Budget {
             reserve: file.and_then(|file| file.reserve),
             cpu_minimum: file.and_then(|file| file.cpu_minimum),
             cpu_curve: file.map(|file| file.cpu_curve.clone()).unwrap_or_default(),
+            curve_margin_percent: gt_core::budget::CURVE_MARGIN_PERCENT,
+            curve_rise_end_mhz: rise_end,
             calibration: mem.run.as_ref().map(|running| running.run.view()),
             last_calibration: file.and_then(|file| file.last_calibration.clone()),
         }

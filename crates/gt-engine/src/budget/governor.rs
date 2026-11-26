@@ -249,6 +249,8 @@ impl Governor {
     /// state. `rule` is the rule now; see [`Governor::decide`] for the rest.
     pub fn stand(&mut self, r: &Reading) -> Decision {
         self.pending = None;
+        self.limits_mw = limits_total(&r.gpus);
+        self.state.fitting_sustained_mw = fitting(r.allowance_mw.as_ref().ok().copied(), self.limits_mw);
         let mut lines = Vec::new();
         self.reconcile(r, &mut lines);
         let rule = match self.note_rule(r) {

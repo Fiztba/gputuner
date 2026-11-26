@@ -25,8 +25,9 @@
                     </ComboBox.ItemTemplate>
                 </ComboBox>
             </StackPanel>
-            <!-- Power: battery, battery assist, the CPU package's draw and the adapter rating.
-                 Detects and reports only. -->
+            <!-- Power: battery, battery assist, the CPU package's draw, the selected GPU's share
+                 of the adapter rating, and one line of the adapter budget. Detects and reports
+                 only; the budget's page is where it is changed. -->
             <Border x:Name="PowerPanel" Style="{StaticResource Card}" DataContext="{Binding PowerCard}">
                 <StackPanel>
                     <TextBlock Text="Power" Style="{StaticResource Heading}" />
@@ -83,42 +84,32 @@
                     </Border>
                     <TextBlock Text="{Binding AssistShare}" TextWrapping="Wrap" Margin="0,4,0,0"
                                Foreground="{StaticResource MutedTextBrush}" />
-                    <!-- Adapter rating -->
-                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                        <TextBlock Text="Adapter rating" VerticalAlignment="Center" Margin="0,0,10,0"
-                                   Foreground="{StaticResource MutedTextBrush}" />
-                        <TextBox Text="{Binding RatingText, UpdateSourceTrigger=PropertyChanged}"
-                                 IsEnabled="{Binding CanEditRating}" Width="90" MaxLength="8"
-                                 Padding="6,5" VerticalContentAlignment="Center"
-                                 Background="{StaticResource RaisedBrush}"
-                                 Foreground="{StaticResource TextBrush}"
-                                 CaretBrush="{StaticResource TextBrush}"
-                                 BorderBrush="{StaticResource BorderBrush}" />
-                        <TextBlock Text="W" VerticalAlignment="Center" Margin="6,0,12,0" />
-                        <Button Content="Save" Click="OnSaveRating" IsDefault="False"
-                                IsEnabled="{Binding CanEditRating}" Margin="0,0,8,0" />
-                        <Button Content="Clear" Click="OnClearRating"
-                                IsEnabled="{Binding CanClearRating}" />
-                    </StackPanel>
-                    <TextBlock Text="{Binding RatingMessage}" TextWrapping="Wrap" Margin="0,6,0,0"
-                               Visibility="{Binding HasRatingMessage, Converter={StaticResource BoolToVisibility}}">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding RatingMessageIsError}" Value="True">
-                                        <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
-                                        <Setter Property="FontWeight" Value="SemiBold" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
-                    <TextBlock Text="{Binding RatingSummary}" TextWrapping="Wrap" Margin="0,6,0,0" />
-                    <TextBlock Text="{Binding GpuShare}" TextWrapping="Wrap" Margin="0,2,0,0"
+                    <!-- The selected GPU's share of the stored adapter rating; the rating itself
+                         is shown and stored on the "Adapter budget" page -->
+                    <TextBlock Text="{Binding GpuShare}" TextWrapping="Wrap" Margin="0,6,0,0"
                                Visibility="{Binding HasRating, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock Text="{Binding NothingLimitedNote}" TextWrapping="Wrap" Margin="0,10,0,0"
-                               Foreground="{StaticResource MutedTextBrush}" />
+                    <!-- One line of the adapter budget's state, and the way to its page -->
+                    <StackPanel x:Name="BudgetLinePanel" Margin="0,12,0,0"
+                                DataContext="{Binding DataContext.BudgetCard, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                        <TextBlock x:Name="BudgetLine" Text="{Binding CardLine}" TextWrapping="Wrap">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding CardLineIsCaution}" Value="True">
+                                            <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
+                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <Button x:Name="BudgetPageButton" Content="{Binding CardPageText}" Click="OnShowBudgetPage"
+                                HorizontalAlignment="Left" Margin="0,8,0,0"
+                                Background="{StaticResource RaisedBrush}" Foreground="{StaticResource TextBrush}"
+                                FontWeight="Normal"
+                                AutomationProperties.Name="Open the Adapter budget page" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
             <!-- Tuning: the limits of the selected GPU (the temperature limit, then the power

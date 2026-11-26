@@ -20,7 +20,9 @@ public sealed record ConnectResult(ServiceClient? Client, string? Reason)
 /// service to change a hardware value. The service validates, journals, writes and reads back;
 /// this client only carries the request and the answer. The profile methods are in
 /// ServiceClient.Profiles.cs, and the power-ceiling override's methods, which ask the service
-/// to write or delete values in a GPU's driver key, in ServiceClient.Override.cs.
+/// to write or delete values in a GPU's driver key, in ServiceClient.Override.cs. The adapter
+/// power budget's methods and its event, which change only the service's own numbers or ask it
+/// to switch the budget or a calibration, are in ServiceClient.Budget.cs.
 /// </summary>
 public sealed partial class ServiceClient : IAsyncDisposable
 {
@@ -407,6 +409,15 @@ public sealed partial class ServiceClient : IAsyncDisposable
                             }
 
                             OverrideChanged?.Invoke(this, changed);
+                            break;
+                        case Protocol.BudgetEvent:
+                            // An event without a state says nothing: counted as unreadable.
+                            if (payload.Deserialize<BudgetEvent>(JsonOptions.Wire) is not { State: not null } budget)
+                            {
+                                throw new JsonException("The budget event carries no state.");
+                            }
+
+                            BudgetChanged?.Invoke(this, budget);
                             break;
                     }
                 }

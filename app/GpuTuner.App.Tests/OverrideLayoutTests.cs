@@ -381,8 +381,8 @@ public sealed class OverrideLayoutTests
         {
             var strip = pages.Strip;
             var tabs = strip.Items.OfType<TabItem>().ToList();
-            Assert.Equal(["Dashboard", "Beyond factory limits"], tabs.Select(AutomationProperties.GetName));
-            Assert.Equal(["_Dashboard", "_Beyond factory limits"], tabs.Select(t => (string)t.Header));
+            Assert.Equal(["Dashboard", "Beyond factory limits", "Adapter budget"], tabs.Select(AutomationProperties.GetName));
+            Assert.Equal(["_Dashboard", "_Beyond factory limits", "_Adapter budget"], tabs.Select(t => (string)t.Header));
             Assert.All(tabs, t => Assert.True(t.Focusable));
             Assert.Equal("Pages", AutomationProperties.GetName(strip));
 
