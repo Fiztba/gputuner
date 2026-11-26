@@ -1521,6 +1521,34 @@ limits in force.
 The budget was switched off after the run and the cap read back as gone. Nothing was
 changed for the control.
 
+**At a total draw limit of 280 W (2026-11-26, 03:32 to 03:35; the owner chose it and
+started FurMark).** The limit gives an allowance of 252.2 W, a share of 77.2 W and a
+standing cap of 2600 MHz (61.8 W on the curve, read as 71.0 W). Switched on with the
+GPU idle, the service's own load on every processor drew 62.1 W under it. Then, beside
+FurMark at 174 to 175 W, after twenty seconds of only watching, the app's work at the
+lowest priority on 8, 16 and 32 threads, twenty seconds each, with the stops of the
+runs before (the pair's at 260 W):
+
+| threads | 8 | 16 | 32 |
+|---|---|---|---|
+| CPU (W) | 35 to 36 | 45 to 49 | 63 |
+| the pair (W) | 210 to 211 | 219 to 224 | 237.5 |
+
+- Every stage ran. On mains, the battery at 100 % and neither charging nor
+  discharging. **The battery's voltage did not move:** 16.255 V before, through all
+  three stages and after, but for single steps of the reading's last digit (23 mV),
+  where the run at 256 W had it fall by about 0.2 V in its first seconds.
+- *At the lowest priority the load left FurMark alone:* the GPU stayed at 173 to
+  175 W and at 100 % use in all 202 readings; no brake, no slowdown flag, the driver's
+  counters unmoved.
+- So on this laptop, as it was that night, **a pair of 237.5 W (about 265 W for the
+  whole machine) leaves the battery alone and one of 256 W (about 285 W) does not.**
+  A total draw limit of 280 W is the highest shown to hold; 300 W is not shown to.
+  Twenty seconds at the top, once.
+
+The budget was switched off afterwards and the cap read back as gone. The stored limit
+is 280 W.
+
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
 that is set by hand (journal, read-back, put-back, recovery at start, the plan's change),
