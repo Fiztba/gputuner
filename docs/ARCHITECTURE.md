@@ -1478,6 +1478,49 @@ and what brought on the brake at 23:30. One wart: the first state after switchin
 says that no sustained limit can be given, until the first pass has read the GPUs'
 limits in force.
 
+**A longer run, stopped by its own safeguard, and a control (2026-11-26, 03:12 to
+03:16; the owner chose the longer run and closed FurMark for the control).**
+
+- *The run.* FurMark had run for thirteen minutes (GPU 174 W, 72 C). The budget was
+  switched on beside it (cap 3000 MHz; no brake, the GPU stayed at 174 W) and the app's
+  work started on all 32 processors at normal priority, meant for five minutes. After
+  18 seconds Windows counted no battery (Kernel-Power 521: 0 at 03:12:47, 1 again at
+  03:12:52) and the tool stopped every thread within a quarter of a second, as it is
+  meant to. The battery came back at 99 %, charging at about 6 W: the firmware had
+  announced it anew as it left 100 %, which is this laptop's routine.
+- *What the logs have.* The CPU at 82 W. **The battery's voltage fell from 16.19 V to
+  15.97 V within the first seconds and stayed there, while Windows said "not
+  discharging" at a rate of 0 throughout.** The GPU's draw fell to 127 to 150 W with
+  its use at 26 to 70 % and no limiter flag: FurMark was short of processor time,
+  because the load ran at normal priority (in the ten-second run before it had not
+  been). So the pair was 256 W for the first second or two and 210 to 233 W after. No
+  brake; the driver's counters unmoved.
+- *The control.* With FurMark closed and the budget off, the same work uncapped on all
+  32 processors for thirty seconds: 144 W falling to 132 W on the CPU, the GPU idle at
+  38 W, about 205 W for the whole machine. **The battery went on charging at 4.5 to
+  5 W and its voltage did not move** (16.37 V throughout). A jump in the CPU's load by
+  itself does not bring the battery in.
+- *What follows, as far as it goes.* The battery gave power in the run and not in the
+  control, nor during FurMark alone (about 223 W for the whole machine, the voltage
+  steady for thirteen minutes). The run began at about 285 W for the whole machine
+  (256 W and the reserve). So somewhere between 223 W and 285 W this laptop, warm,
+  lets its battery help; the owner's runs a month earlier put it near 295 W by the
+  gauge. How much the battery gave is not known (the gauge moves in whole percents),
+  and it is one trace.
+- **At 100 % this laptop does not tell Windows that its battery is discharging on
+  mains.** The drain guard as designed (slice 5) watches that flag and would have seen
+  nothing; the battery's voltage is the only sign there is. The guard's design has to
+  start from that.
+- *A load beside a game runs at the lowest priority,* as the service's own does:
+  otherwise it takes the game's processor time and the test measures less than it
+  means to.
+- *A total draw limit of 300 W is at the edge on this laptop,* not under it. At 280 W
+  the rule gives 2600 MHz (61.8 W on the curve, read as 71.1 W) and a pair of about
+  237 to 246 W under the heaviest work known. Not tried.
+
+The budget was switched off after the run and the cap read back as gone. Nothing was
+changed for the control.
+
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
 that is set by hand (journal, read-back, put-back, recovery at start, the plan's change),
