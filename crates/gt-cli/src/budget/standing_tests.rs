@@ -46,7 +46,7 @@ fn laptop_curve() -> Vec<CurvePoint> {
 
 /// The contract's example: a 330 W adapter, a reserve of 27.8 W, a GPU whose
 /// highest limit is 175 W, the laptop's curve and the standing cap of
-/// 3500 MHz the rule gives for a share of 127.2 W.
+/// 3300 MHz the rule gives for a share of 127.2 W, with its margin.
 fn laptop() -> BudgetState {
     let mut state = typed_state(ON_EXAMPLE);
     state.reserve.as_mut().unwrap().mw = 27_800;
@@ -56,8 +56,8 @@ fn laptop() -> BudgetState {
     clamp.gpu_limits_mw = Some(175_000);
     clamp.cpu_share_mw = Some(127_200);
     clamp.fitting_sustained_mw = Some(127_200);
-    clamp.standing_cap_mhz = Some(3_500);
-    clamp.cap_mhz = Some(3_500);
+    clamp.standing_cap_mhz = Some(3_300);
+    clamp.cap_mhz = Some(3_300);
     state
 }
 
@@ -66,7 +66,7 @@ fn the_wire_example_shows_the_curve_the_share_and_the_standing_cap() {
     let shown = shown(&typed_state(ON_EXAMPLE));
     let expected = "\n  CPU minimum: 26.0 W with every core busy and the cap at 1000 MHz, measured \
                     2025-11-10 16:01:40 UTC (6 min ago)\n    \
-                    without the cap: 152.0 W\n  \
+                    without the cap: 153.0 W\n  \
                     CPU's curve (the package's draw with every core busy at each cap): 1000 MHz \
                     26.0 W, 1500 MHz 34.0 W, 2000 MHz 47.0 W, 2500 MHz 66.0 W, 3000 MHz 87.0 W, \
                     3500 MHz 120.0 W, 4000 MHz 152.0 W, 4500 MHz 153.0 W; measured 2025-11-10 \
@@ -77,11 +77,12 @@ fn the_wire_example_shows_the_curve_the_share_and_the_standing_cap() {
                     the GPUs can be given\n    \
                     the CPU is held to it whether or not the GPU is busy, because the adapter is \
                     lost within seconds of being passed\n  \
-                    standing cap: 3300 MHz, which the curve puts at 106.8 W with every core busy\n  \
+                    standing cap: 3200 MHz, which the curve puts at 100.2 W with every core busy, \
+                    read as 115.2 W with the margin of 15 %\n  \
                     clamp: on, and holding";
     assert!(shown.contains(expected), "{shown}");
     // The cap it holds is the standing one: said as before.
-    assert_eq!(line(&shown, "cap it holds"), "cap it holds: 3300 MHz on mains");
+    assert_eq!(line(&shown, "cap it holds"), "cap it holds: 3200 MHz on mains");
     // The share's sentence is said once.
     assert_eq!(shown.matches(WHY_HELD).count(), 1, "{shown}");
 }
@@ -96,7 +97,8 @@ fn the_contracts_example_reads_as_the_brief_says_it() {
     );
     assert_eq!(
         line(&shown, "standing cap"),
-        "standing cap: 3500 MHz, which the curve puts at 119.5 W with every core busy"
+        "standing cap: 3300 MHz, which the curve puts at 106.5 W with every core busy, read as \
+         122.5 W with the margin of 15 %"
     );
     assert_eq!(
         line(&shown, "CPU's curve"),
@@ -150,19 +152,31 @@ fn no_curve_says_it_is_not_measured_with_the_command_and_holds_no_standing_cap()
 }
 
 #[test]
-fn no_cap_needed_is_said_with_the_curves_highest_draw() {
+fn a_share_the_curve_never_reaches_is_held_where_the_curve_stops_rising() {
     let mut state = laptop();
-    state.clamp.cpu_share_mw = Some(160_000);
-    state.clamp.gpu_limits_mw = Some(142_200);
-    (state.clamp.standing_cap_mhz, state.clamp.cap_mhz) = (None, None);
-    state.clamp.status = ClampStatus::Idle;
+    state.clamp.cpu_share_mw = Some(200_000);
+    state.clamp.gpu_limits_mw = Some(102_200);
+    (state.clamp.standing_cap_mhz, state.clamp.cap_mhz) = (Some(4_000), Some(4_000));
     let shown = shown(&state);
     assert_eq!(
         line(&shown, "standing cap"),
-        "standing cap: none is needed: where a cap no longer holds the CPU down, the curve puts it \
-         at 152.0 W with every core busy, within the share"
+        "standing cap: 4000 MHz, where the curve stops rising, at 152.0 W with every core busy, \
+         read as 174.8 W with the margin of 15 %"
     );
-    assert_eq!(line(&shown, "cap it holds"), "cap it holds: none");
+    assert!(
+        shown.contains(
+            "\n    that is within the share; the cap stands all the same, because the machine \
+             may draw more in another state than the one the curve was measured in\n"
+        ),
+        "{shown}"
+    );
+    // A service that holds none says so plainly.
+    (state.clamp.standing_cap_mhz, state.clamp.cap_mhz) = (None, None);
+    state.clamp.status = ClampStatus::Idle;
+    assert_eq!(
+        line(&self::shown(&state), "standing cap"),
+        "standing cap: none (the service holds none)"
+    );
 }
 
 #[test]
@@ -177,16 +191,16 @@ fn the_floor_says_by_how_much_the_share_cannot_be_met() {
     assert_eq!(
         line(&shown, "standing cap"),
         "standing cap: 1000 MHz, the floor, where the curve puts the CPU at 26.0 W with every core \
-         busy: the share cannot be met, by 6.0 W"
+         busy, read as 29.9 W with the margin of 15 %: the share cannot be met, by 9.9 W"
     );
     // The clamp's own sentence still gives the measured figure.
     assert!(line(&shown, "clamp:").contains("over the allowance by 7.5 W"), "{shown}");
     // A floor that only just meets the share.
-    state.clamp.cpu_share_mw = Some(28_000);
+    state.clamp.cpu_share_mw = Some(31_000);
     assert_eq!(
         line(&self::shown(&state), "standing cap"),
         "standing cap: 1000 MHz, the floor, where the curve puts the CPU at 26.0 W with every core \
-         busy: the share is only just met"
+         busy, read as 29.9 W with the margin of 15 %: the share is only just met"
     );
 }
 
@@ -197,10 +211,10 @@ fn a_cap_trimmed_below_the_standing_one_says_both() {
     let shown = shown(&state);
     assert_eq!(
         line(&shown, "cap it holds"),
-        "cap it holds: 3000 MHz on mains, trimmed below the standing cap of 3500 MHz because the \
+        "cap it holds: 3000 MHz on mains, trimmed below the standing cap of 3300 MHz because the \
          draw went over the allowance all the same"
     );
-    assert!(line(&shown, "standing cap").starts_with("standing cap: 3500 MHz,"), "{shown}");
+    assert!(line(&shown, "standing cap").starts_with("standing cap: 3300 MHz,"), "{shown}");
 }
 
 #[test]
@@ -407,7 +421,7 @@ fn json_carries_the_new_fields_as_the_service_sent_them() {
     assert_eq!(printed["state"]["cpu_curve"], result["state"]["cpu_curve"]);
     assert_eq!(printed["state"]["clamp"]["cpu_share_mw"], 124_000);
     assert_eq!(printed["state"]["clamp"]["gpu_limits_mw"], 175_000);
-    assert_eq!(printed["state"]["clamp"]["standing_cap_mhz"], 3_300);
+    assert_eq!(printed["state"]["clamp"]["standing_cap_mhz"], 3_200);
     // A state from a service that knows no curve is said to come from an
     // older service.
     let mut older = result["state"].clone();

@@ -26,7 +26,8 @@ public sealed record CpuMinimum(long Mw, long AtUnixS, long CapMhz, long Uncappe
 
 /// <summary>A calibration that is under way.</summary>
 public sealed record CalibrationRun(
-    CalibrationStep Step, CalibrationPhase Phase, long StartedAtUnixS, long EndsAtUnixS);
+    CalibrationStep Step, CalibrationPhase Phase, long StartedAtUnixS, long EndsAtUnixS,
+    long? CapMhz = null, CurvePoint? LastPoint = null);
 
 /// <summary>How the newest calibration ended, in the service's sentence.</summary>
 public sealed record CalibrationOutcome(CalibrationStep Step, long AtUnixS, bool Stored, string Text);

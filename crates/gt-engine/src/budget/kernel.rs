@@ -1,161 +1,83 @@
-//! The work each thread of the calibration's load does ("The clamp, second
-//! design: a standing cap": the load is made heavier): floating-point
-//! multiply-adds over a small array of independent streams, with the widest
-//! arithmetic the processor offers, chosen at run time.
+//! The work each thread of the calibration's load does.
 //!
-//! Three kernels share one body: one compiled for AVX-512 F, one for AVX2
-//! with FMA, and a plain one with the build's baseline instructions. The
-//! compiler turns the body's loop into vector instructions as wide as the
-//! function it is compiled into allows. Each returns the sum of its
-//! streams, so that its work is used and cannot be left out.
+//! What it has to be was found by measuring, on the development laptop on
+//! 2026-11-25 (`docs/ARCHITECTURE.md`, "Kinds of work compared"): with every
+//! core busy at full speed, kinds of work differ by a factor of two in what
+//! the package draws. Wide floating-point arithmetic kept in registers,
+//! which this module first used, is among the light ones (104 W). What
+//! draws is everything at once: integer multiplies, branches the processor
+//! cannot predict, loads and stores beyond the first-level cache. This
+//! kernel is the kind that drew the most of those tried, as much as an
+//! interpreter's work in thirty-two processes (146 W against 142 to 147 W),
+//! which was as much as that machine gave any work in that state.
+//!
+//! It is plain integer code: no instruction set to choose, nothing
+//! allocated while it runs, the same on every processor.
 //!
 //! Nothing here starts a thread or keeps a core busy by itself: the load
-//! ([`super::load::ThreadLoad`]) runs a kernel on each of its threads.
+//! ([`super::load::ThreadLoad`]) runs it on each of its threads.
 
 use std::hint::black_box;
 
-/// One of the load's kernels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kernel {
-    /// 512-bit vectors with fused multiply-add (AVX-512 F and FMA).
-    Avx512,
-    /// 256-bit vectors with fused multiply-add (AVX2 and FMA).
-    Avx2Fma,
-    /// The build's baseline instructions.
-    Plain,
-}
+/// How many chains each thread keeps going side by side, so that one
+/// chain's multiply does not wait for another's.
+pub const LANES: usize = 8;
 
-impl Kernel {
-    /// The widest kernel this processor runs.
-    pub fn widest() -> Self {
-        Self::available().into_iter().next().unwrap_or(Kernel::Plain)
-    }
+/// How many words the thread's table has: 128 KB, more than a first-level
+/// cache holds and well inside a second-level one.
+pub const TABLE_WORDS: usize = 1 << 14;
 
-    /// Every kernel this processor runs, widest first, as the standard
-    /// library detects the instruction sets at run time; `Plain` always.
-    pub fn available() -> Vec<Self> {
-        let mut kernels = Vec::new();
-        if avx512() {
-            kernels.push(Kernel::Avx512);
-        }
-        if avx2_fma() {
-            kernels.push(Kernel::Avx2Fma);
-        }
-        kernels.push(Kernel::Plain);
-        kernels
-    }
+/// The odd multiplier of each chain's step.
+const MULTIPLIER: u64 = 0x2545_F491_4F6C_DD1D;
+/// Mixed into each chain before it is multiplied, so that no chain can come
+/// to rest at zero.
+const STIR: u64 = 0x9E37_79B9_7F4A_7C15;
 
-    /// Runs `rounds` rounds of the kernel over `lanes` and returns the sum of
-    /// the streams. A kernel the processor lacks runs as `Plain`.
-    pub fn run(self, lanes: &mut Lanes, rounds: u32) -> f64 {
-        #[cfg(target_arch = "x86_64")]
-        {
-            if self == Kernel::Avx512 && avx512() {
-                // SAFETY: the processor has AVX-512 F and FMA, detected just
-                // now, which is all `rounds_avx512` needs.
-                return unsafe { rounds_avx512(lanes, rounds) };
-            }
-            if self == Kernel::Avx2Fma && avx2_fma() {
-                // SAFETY: the processor has AVX2 and FMA, detected just now,
-                // which is all `rounds_avx2` needs.
-                return unsafe { rounds_avx2(lanes, rounds) };
-            }
-        }
-        rounds_plain(lanes, rounds)
-    }
-}
-
-fn avx512() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("avx512f") && std::arch::is_x86_feature_detected!("fma")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
-}
-
-fn avx2_fma() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
-}
-
-/// How many independent streams each thread keeps: several registers of the
-/// widest vectors, so that the multiply-adds of one round do not wait for
-/// each other, and few enough to stay in registers.
-pub const LANES: usize = 64;
-
-/// One thread's small array of streams.
+/// One thread's work: its chains and its table.
 #[derive(Debug, Clone)]
-pub struct Lanes([f64; LANES]);
+pub struct LoadWork {
+    lanes: [u64; LANES],
+    table: Vec<u64>,
+}
 
-impl Lanes {
-    /// Streams that start apart from each other, from `seed`.
+impl LoadWork {
+    /// Work that starts apart from every other thread's, from `seed`. The
+    /// table is allocated here, once; [`Self::run`] allocates nothing.
     pub fn new(seed: u64) -> Self {
-        let mut lanes = [0.0; LANES];
+        let mut lanes = [0u64; LANES];
         for (index, lane) in lanes.iter_mut().enumerate() {
-            // Small whole numbers, exact as f64.
-            *lane = 1.0 + (seed as f64 + index as f64) * 1e-3;
+            *lane = STIR.wrapping_mul(seed.wrapping_add(1)).rotate_left(index as u32 * 7)
+                ^ (2 * index as u64 + 3);
         }
-        Self(lanes)
+        Self { lanes, table: vec![0; TABLE_WORDS] }
     }
-}
 
-/// Each stream becomes `x * M + A`: it stays finite and settles near
-/// `A / (1 - M)`, so no stream overflows or becomes subnormal.
-const M: f64 = 0.999_999;
-const A: f64 = 1e-6;
-
-/// The body every kernel shares, inlined into each so that it is compiled
-/// with that kernel's instruction set.
-#[inline(always)]
-fn rounds_body(lanes: &mut Lanes, rounds: u32) -> f64 {
-    for _ in 0..rounds {
-        for lane in lanes.0.iter_mut() {
-            *lane = lane.mul_add(M, A);
+    /// Runs `rounds` rounds over every chain and returns the chains folded
+    /// together, so that the work is used and cannot be left out.
+    ///
+    /// Each step of a chain: a multiply, a rotation and a count of bits; a
+    /// branch on one bit of the result, which is as good as random, one way
+    /// reading the table and the other not; and a store into the table at a
+    /// place the result picks.
+    pub fn run(&mut self, rounds: u32) -> u64 {
+        let mask = TABLE_WORDS - 1;
+        for round in 0..rounds as usize {
+            for lane in 0..LANES {
+                let before = self.lanes[lane];
+                let mut value = (before ^ STIR).wrapping_mul(MULTIPLIER).rotate_left(23)
+                    ^ u64::from(before.count_ones());
+                if value & 0x10 == 0 {
+                    value = value.wrapping_add(self.table[(value as usize >> 7) & mask]);
+                } else {
+                    value ^= value >> 29;
+                }
+                let index = (value as usize ^ round ^ lane) & mask;
+                self.table[index] = self.table[index].wrapping_add(value);
+                self.lanes[lane] = value;
+            }
         }
+        black_box(self.lanes.iter().fold(0, |folded, lane| folded ^ lane))
     }
-    black_box(&mut lanes.0);
-    lanes.0.iter().sum()
-}
-
-/// The kernel with 512-bit vectors.
-///
-/// # Safety
-/// The processor must have AVX-512 F and FMA.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f,fma")]
-unsafe fn rounds_avx512(lanes: &mut Lanes, rounds: u32) -> f64 {
-    rounds_body(lanes, rounds)
-}
-
-/// The kernel with 256-bit vectors.
-///
-/// # Safety
-/// The processor must have AVX2 and FMA.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-unsafe fn rounds_avx2(lanes: &mut Lanes, rounds: u32) -> f64 {
-    rounds_body(lanes, rounds)
-}
-
-/// The kernel with the baseline instructions: a multiply and an add, since a
-/// fused multiply-add without the instruction would be a slow library call.
-fn rounds_plain(lanes: &mut Lanes, rounds: u32) -> f64 {
-    for _ in 0..rounds {
-        for lane in lanes.0.iter_mut() {
-            *lane = *lane * M + A;
-        }
-    }
-    black_box(&mut lanes.0);
-    lanes.0.iter().sum()
 }
 
 #[cfg(test)]
@@ -164,23 +86,41 @@ mod tests {
 
     use super::*;
 
-    /// Each kernel this machine has runs on this one thread for a few
-    /// hundred rounds, far under 50 ms, and returns a finite sum, nearly the
-    /// same for every kernel: the work is done and used.
+    /// The work runs on this one thread for a few hundred rounds, far under
+    /// 50 ms, and is the same for the same seed and different for another:
+    /// it is done and it is used.
     #[test]
-    fn each_kernel_the_machine_has_runs_briefly_on_one_thread_and_agrees() {
+    fn the_work_runs_briefly_on_one_thread_and_is_used() {
         let started = Instant::now();
-        let mut sums = Vec::new();
-        for kernel in Kernel::available() {
-            let mut lanes = Lanes::new(3);
-            let sum = kernel.run(&mut lanes, 200);
-            assert!(sum.is_finite() && sum > 0.0, "{kernel:?}: {sum}");
-            sums.push(sum);
-        }
+        let (mut one, mut same, mut other) = (LoadWork::new(3), LoadWork::new(3), LoadWork::new(4));
+        let first = one.run(200);
+        assert_eq!(same.run(200), first, "the same seed does the same work");
+        assert_ne!(other.run(200), first, "another seed does other work");
+        assert_ne!(one.run(200), first, "the work goes on from where it was");
         assert!(started.elapsed() < Duration::from_millis(50), "{:?}", started.elapsed());
-        let first = sums[0];
-        assert!(sums.iter().all(|sum| (sum - first).abs() < 1e-9 * first), "{sums:?}");
-        assert_eq!(Kernel::available().last(), Some(&Kernel::Plain));
-        assert_eq!(Kernel::available()[0], Kernel::widest());
+    }
+
+    /// No chain comes to rest, the branch goes both ways about equally, and
+    /// the stores reach all of the table: the three things the work is for.
+    #[test]
+    fn the_chains_keep_moving_the_branch_goes_both_ways_and_the_table_fills() {
+        let mut work = LoadWork::new(0);
+        let mut seen = std::collections::HashSet::new();
+        let (mut ones, mut steps) = (0u32, 0u32);
+        for _ in 0..400 {
+            work.run(1);
+            for lane in work.lanes {
+                assert!(seen.insert(lane), "a chain came back to {lane:#x}");
+                // The way this chain's next step will branch.
+                let next = (lane ^ STIR).wrapping_mul(MULTIPLIER).rotate_left(23)
+                    ^ u64::from(lane.count_ones());
+                ones += u32::from(next & 0x10 != 0);
+                steps += 1;
+            }
+        }
+        assert!((steps * 2 / 5..=steps * 3 / 5).contains(&ones), "{ones} of {steps}");
+        work.run(4_000);
+        let filled = work.table.iter().filter(|word| **word != 0).count();
+        assert!(filled > TABLE_WORDS * 4 / 5, "{filled} of {TABLE_WORDS} words written");
     }
 }

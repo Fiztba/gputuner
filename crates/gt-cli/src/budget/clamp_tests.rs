@@ -56,7 +56,7 @@ fn the_holding_example_shows_every_line_of_the_clamp() {
          used\n  \
          CPU minimum: 26.0 W with every core busy and the cap at 1000 MHz, measured 2025-11-10 \
          16:01:40 UTC (6 min ago)\n    \
-         without the cap: 152.0 W\n  \
+         without the cap: 153.0 W\n  \
          CPU's curve (the package's draw with every core busy at each cap): 1000 MHz 26.0 W, \
          1500 MHz 34.0 W, 2000 MHz 47.0 W, 2500 MHz 66.0 W, 3000 MHz 87.0 W, 3500 MHz 120.0 W, \
          4000 MHz 152.0 W, 4500 MHz 153.0 W; measured 2025-11-10 16:01:40 UTC (6 min ago); the \
@@ -66,12 +66,13 @@ fn the_holding_example_shows_every_line_of_the_clamp() {
          can be given\n    \
          the CPU is held to it whether or not the GPU is busy, because the adapter is lost within \
          seconds of being passed\n  \
-         standing cap: 3300 MHz, which the curve puts at 106.8 W with every core busy\n  \
+         standing cap: 3200 MHz, which the curve puts at 100.2 W with every core busy, read as \
+         115.2 W with the margin of 15 %\n  \
          clamp: on, and holding the CPU down with a cap on the processor's frequency; the CPU's \
          share is kept approximately\n  \
          draws it steers by (each the average of the last 3 readings): CPU package 118.0 W, GPUs \
          172.0 W, together 290.0 W\n  \
-         cap it holds: 3300 MHz on mains\n  \
+         cap it holds: 3200 MHz on mains\n  \
          highest CPU package draw seen with the cap at its floor: 26.4 W\n  \
          sustained limit that would fit beside the GPUs' limits in force: 124.0 W (the allowance \
          less those limits)\n    \

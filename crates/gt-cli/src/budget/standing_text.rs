@@ -10,8 +10,8 @@
 use std::fmt::Write as _;
 
 use gt_core::budget::{
-    allowance_mw, curve_draw_mw, standing_cap, total_draw_limit_in_use, BudgetState, CurvePoint,
-    StandingCap,
+    allowance_mw, curve_draw_mw, curve_rise_end_mhz, standing_cap, total_draw_limit_in_use,
+    with_curve_margin_mw, BudgetState, CurvePoint, StandingCap, CURVE_MARGIN_PERCENT,
 };
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
 
@@ -144,6 +144,14 @@ fn share_lines(out: &mut String, state: &BudgetState) {
 /// it stands at the floor and by how much the share cannot be met; that
 /// none is needed; or why there is none.
 fn standing_line(out: &mut String, state: &BudgetState) {
+    // A draw from the curve, and what the rule reads it as.
+    let read_as = |draw: u32| {
+        format!(
+            "{} with every core busy, read as {} with the margin of {CURVE_MARGIN_PERCENT} %",
+            watts(draw),
+            watts(with_curve_margin_mw(draw))
+        )
+    };
     let clamp = &state.clamp;
     let curve = rising(&state.cpu_curve);
     let rule = clamp.cpu_share_mw.and_then(|share| standing_cap(&curve, share));
@@ -161,16 +169,29 @@ fn standing_line(out: &mut String, state: &BudgetState) {
                     };
                     let _ = writeln!(
                         out,
-                        "  standing cap: {cap} MHz, the floor, where the curve puts the CPU at {} \
-                         with every core busy: {met}",
-                        watts(draw)
+                        "  standing cap: {cap} MHz, the floor, where the curve puts the CPU at {}: {met}",
+                        read_as(draw)
+                    );
+                }
+                (_, Some(draw))
+                    if curve_rise_end_mhz(&curve) == Some(cap)
+                        && clamp
+                            .cpu_share_mw
+                            .is_some_and(|share| with_curve_margin_mw(draw) < share) =>
+                {
+                    let _ = writeln!(
+                        out,
+                        "  standing cap: {cap} MHz, where the curve stops rising, at {}\n    that is \
+                         within the share; the cap stands all the same, because the machine may \
+                         draw more in another state than the one the curve was measured in",
+                        read_as(draw)
                     );
                 }
                 (_, Some(draw)) => {
                     let _ = writeln!(
                         out,
-                        "  standing cap: {cap} MHz, which the curve puts at {} with every core busy",
-                        watts(draw)
+                        "  standing cap: {cap} MHz, which the curve puts at {}",
+                        read_as(draw)
                     );
                 }
                 (_, None) => {
@@ -187,19 +208,9 @@ fn standing_line(out: &mut String, state: &BudgetState) {
         None if clamp.cpu_share_mw.is_none() => {
             let _ = writeln!(out, "  standing cap: none: the CPU's share is not known");
         }
-        None => match (rule, curve.last()) {
-            (Some(StandingCap::NotNeeded), Some(last)) => {
-                let _ = writeln!(
-                    out,
-                    "  standing cap: none is needed: where a cap no longer holds the CPU down, the \
-                     curve puts it at {} with every core busy, within the share",
-                    watts(last.mw)
-                );
-            }
-            _ => {
-                let _ = writeln!(out, "  standing cap: none (the service holds none)");
-            }
-        },
+        None => {
+            let _ = writeln!(out, "  standing cap: none (the service holds none)");
+        }
     }
 }
 

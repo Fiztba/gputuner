@@ -115,8 +115,16 @@ mod tests {
         // Only reads; nothing is made busy.
         let mut busy = ProcessorBusy::open().expect("the processor counters open");
         assert_eq!(busy.busy_percent(), None, "the first reading has nothing to compare with");
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let percent = busy.busy_percent().expect("a reading");
+        // On a nearly idle machine a single short interval can give a value
+        // Windows will not format (seen on the development laptop, about
+        // one reading in three at 200 ms); a failed reading is `None`, and
+        // one of several must come.
+        let percent = (0..10)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                busy.busy_percent()
+            })
+            .expect("a reading within two seconds");
         assert!((0.0..=100.0).contains(&percent), "{percent}");
     }
 }

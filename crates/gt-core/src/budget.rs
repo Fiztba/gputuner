@@ -104,8 +104,17 @@ pub struct CalibrationRun {
     pub phase: CalibrationPhase,
     /// When it began, in seconds since 1970.
     pub started_at_unix_s: u64,
-    /// When it will have ended, in seconds since 1970.
+    /// When it will have ended, in seconds since 1970. For the CPU's curve
+    /// this is the latest it can end; it ends sooner as a rule.
     pub ends_at_unix_s: u64,
+    /// The cap the point under way is measured at, in megahertz; none for
+    /// the reserve, and none from an older service.
+    #[serde(default)]
+    pub cap_mhz: Option<u32>,
+    /// The newest point of the curve this run has measured; none before the
+    /// first, for the reserve, and from an older service.
+    #[serde(default)]
+    pub last_point: Option<CurvePoint>,
 }
 
 /// How the newest calibration ended.
@@ -172,12 +181,32 @@ pub fn curve_draw_mw(curve: &[CurvePoint], cap_mhz: u32) -> Option<u32> {
     Some((low + (high - low) * along as i64 / span as i64).max(0) as u32)
 }
 
-/// What the curve says about holding the CPU to a share.
+/// The cap at which the curve stops rising: the first point after which no
+/// later point is the band or more above it; the last point of a curve that
+/// rises to its end. `None` for an empty curve.
+///
+/// Where a curve stops rising, something other than the cap was holding the
+/// CPU when it was measured: the end of what the cores can do, or a limit of
+/// the machine's that may be lifted another day (a manufacturer's mode, a
+/// cooler that is attached or not). The two cannot be told apart, so above
+/// this cap the curve says nothing about what the CPU can draw.
+pub fn curve_rise_end_mhz(curve: &[CurvePoint]) -> Option<u32> {
+    curve
+        .iter()
+        .enumerate()
+        .find(|(index, point)| {
+            let reach = point.mw.saturating_add(CLAMP_BAND_MW);
+            curve[index + 1..].iter().all(|later| later.mw < reach)
+        })
+        .map(|(_, point)| point.cap_mhz)
+}
+
+/// What the curve says about holding the CPU to a share. There is no "no cap
+/// is needed" (since the first live curve, 2026-11-25): a curve that stays
+/// under the share proves nothing about the machine in another state, so a
+/// cap stands at the curve's last rise instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StandingCap {
-    /// No cap is needed: even where the cap no longer binds, the curve's
-    /// draw is within the share.
-    NotNeeded,
     /// This cap holds the CPU within the share.
     Cap(u32),
     /// Even at the floor the curve's draw is above the share, by this many
@@ -188,25 +217,40 @@ pub enum StandingCap {
     },
 }
 
+/// How much higher than the curve the rule reads every draw, in percent.
+///
+/// The curve is what this app's load drew. Measured against the heaviest
+/// work known on the development laptop (2026-11-25, "The curve with the new
+/// load"), that load was 2 to 14 % under at every cap; the owner chose 15 %.
+pub const CURVE_MARGIN_PERCENT: u32 = 15;
+
+/// A draw from the curve as the rule reads it: with the margin
+/// ([`CURVE_MARGIN_PERCENT`]) on top.
+pub fn with_curve_margin_mw(mw: u32) -> u32 {
+    let with = u64::from(mw) * u64::from(100 + CURVE_MARGIN_PERCENT) / 100;
+    u32::try_from(with).unwrap_or(u32::MAX)
+}
+
 /// The standing cap for a CPU share of `share_mw`: the highest cap, in whole
-/// steps from the floor up to the curve's last point, whose draw on the curve
-/// is at or below the share less half the band. `None` for an empty curve.
+/// steps from the floor up to where the curve stops rising
+/// ([`curve_rise_end_mhz`]), whose draw on the curve, read with the margin
+/// ([`with_curve_margin_mw`]), is at or below the share less half the band. A share above everything the curve reaches is held at
+/// the curve's last rise all the same: there the cap costs nothing in the
+/// state the curve was measured in, and it is the only thing that stands if
+/// the machine is in another. `None` for an empty curve.
 pub fn standing_cap(curve: &[CurvePoint], share_mw: u32) -> Option<StandingCap> {
-    let last = curve.last()?;
+    let top = curve_rise_end_mhz(curve)?;
     let floor = crate::cpu_cap::CPU_CAP_FLOOR_MHZ;
     let step = crate::cpu_cap::CPU_CAP_STEP_MHZ;
     let target = share_mw.saturating_sub(CLAMP_BAND_MW / 2);
-    if last.mw <= target {
-        return Some(StandingCap::NotNeeded);
-    }
-    let at_floor = curve_draw_mw(curve, floor)?;
+    let at_floor = with_curve_margin_mw(curve_draw_mw(curve, floor)?);
     if at_floor > target {
         return Some(StandingCap::AtFloor { over_by_mw: at_floor.saturating_sub(share_mw) });
     }
     let mut best = floor;
     let mut cap = floor;
-    while cap <= last.cap_mhz {
-        if curve_draw_mw(curve, cap)? <= target {
+    while cap <= top.max(floor) {
+        if with_curve_margin_mw(curve_draw_mw(curve, cap)?) <= target {
             best = cap;
         }
         cap += step;
@@ -594,17 +638,57 @@ mod tests {
     #[test]
     fn the_standing_cap_is_the_highest_cap_within_the_share() {
         let curve = laptop_curve();
-        // A share of 127.2 W: the target is 123.2 W; 3500 MHz gives 119.5 W and
-        // 3600 MHz gives 126 W.
-        assert_eq!(standing_cap(&curve, 127_200), Some(StandingCap::Cap(3_500)));
-        // A share the curve never reaches needs no cap.
-        assert_eq!(standing_cap(&curve, 160_000), Some(StandingCap::NotNeeded));
+        // A share of 127.2 W: the target is 123.2 W. With the margin of 15 %,
+        // 3300 MHz (106.5 W on the curve) reads 122.5 W and 3400 MHz (113 W)
+        // reads 130 W.
+        assert_eq!(with_curve_margin_mw(106_500), 122_475);
+        assert_eq!(standing_cap(&curve, 127_200), Some(StandingCap::Cap(3_300)));
+        // A share the curve never reaches is held at the curve's last rise
+        // all the same: its end is where the measuring stopped.
+        assert_eq!(standing_cap(&curve, 200_000), Some(StandingCap::Cap(4_000)));
         // A share below the floor's draw is held at the floor and says by how much.
-        assert_eq!(standing_cap(&curve, 20_000), Some(StandingCap::AtFloor { over_by_mw: 6_000 }));
-        assert_eq!(standing_cap(&curve, 30_000), Some(StandingCap::Cap(1_000)));
+        // The floor's 26 W reads 29.9 W.
+        assert_eq!(standing_cap(&curve, 20_000), Some(StandingCap::AtFloor { over_by_mw: 9_900 }));
+        assert_eq!(standing_cap(&curve, 35_000), Some(StandingCap::Cap(1_000)));
         assert_eq!(standing_cap(&[], 127_200), None);
         assert_eq!(cpu_share_mw(302_200, 175_000), Some(127_200));
         assert_eq!(cpu_share_mw(150_000, 175_000), None);
+    }
+
+    #[test]
+    fn a_curve_that_stops_rising_is_never_read_as_no_cap_needed() {
+        // The first live curve (2026-11-25, the machine held to about 100 W
+        // by itself): it stops rising at 3500 MHz.
+        let live: Vec<CurvePoint> = [
+            (1_000, 22_900),
+            (1_500, 28_100),
+            (2_000, 37_800),
+            (2_500, 50_400),
+            (3_000, 69_900),
+            (3_500, 93_300),
+            (4_000, 95_800),
+            (4_500, 93_200),
+        ]
+        .into_iter()
+        .map(|(cap_mhz, mw)| CurvePoint { cap_mhz, mw })
+        .collect();
+        assert_eq!(curve_rise_end_mhz(&live), Some(3_500));
+        // The share of 127.2 W is above everything it reaches, and the cap
+        // stands at 3500 MHz, not nowhere.
+        assert_eq!(standing_cap(&live, 127_200), Some(StandingCap::Cap(3_500)));
+        // A lower share is met on the rising part as before.
+        assert_eq!(standing_cap(&live, 60_000), Some(StandingCap::Cap(2_400)));
+        // A curve that rises to its end stops there; one point is its own end.
+        assert_eq!(curve_rise_end_mhz(&laptop_curve()), Some(4_000));
+        assert_eq!(curve_rise_end_mhz(&live[..1]), Some(1_000));
+        assert_eq!(curve_rise_end_mhz(&[]), None);
+        // A draw seen later that lifts the curve beyond the old rise moves
+        // the end with it.
+        let mut lifted = live.clone();
+        lifted[6].mw = 150_000;
+        lifted[7].mw = 150_000;
+        assert_eq!(curve_rise_end_mhz(&lifted), Some(4_000));
+        assert_eq!(standing_cap(&lifted, 127_200), Some(StandingCap::Cap(3_600)));
     }
 
     #[test]
@@ -654,6 +738,8 @@ mod tests {
                 phase: CalibrationPhase::Loaded,
                 started_at_unix_s: 1_764_050_100,
                 ends_at_unix_s: 1_764_050_190,
+                cap_mhz: None,
+                last_point: None,
             }),
             last_calibration: None,
         };

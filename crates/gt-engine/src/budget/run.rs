@@ -284,6 +284,8 @@ impl Run {
             phase: self.phase,
             started_at_unix_s: started,
             ends_at_unix_s: started + u64::from(self.seconds()),
+            cap_mhz: (self.step == CalibrationStep::CpuMinimum).then(|| self.cap_mhz()),
+            last_point: self.points().last().copied(),
         }
     }
 

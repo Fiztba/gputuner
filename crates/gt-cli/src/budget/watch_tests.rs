@@ -529,3 +529,43 @@ fn an_outcome_of_the_other_step_is_not_taken_for_this_runs() {
     assert!(script.run(CalibrationStep::Reserve, false).is_ok());
     assert_eq!(reads_after_gone(&script), (2, 2));
 }
+
+#[test]
+fn a_run_that_names_its_points_has_each_said_once_with_the_cap_that_follows() {
+    let ends = BEGAN + 182;
+    let point = |cap: u64, mw: u64, next: u64| {
+        let mut state = under_way("cpu_minimum", "loaded", ends);
+        state["calibration"]["cap_mhz"] = json!(next);
+        state["calibration"]["last_point"] = json!({ "cap_mhz": cap, "mw": mw });
+        state
+    };
+    let script = Script::new();
+    {
+        let mut shared = script.0.borrow_mut();
+        shared.start = Some(Reply::State(under_way("cpu_minimum", "loaded", ends)));
+        for _ in 0..7 {
+            shared.budgets.push_back(Reply::State(under_way("cpu_minimum", "loaded", ends)));
+        }
+        for _ in 0..6 {
+            shared.budgets.push_back(Reply::State(point(1_000, 26_000, 1_500)));
+        }
+        for _ in 0..6 {
+            shared.budgets.push_back(Reply::State(point(1_500, 34_000, 2_000)));
+        }
+        let stored = "the CPU's curve has 9 points";
+        shared.budgets.push_back(Reply::State(ended("cpu_minimum", true, stored, BEGAN + 20)));
+    }
+    script.run(CalibrationStep::CpuMinimum, false).unwrap();
+    let notes = &script.0.borrow().notes;
+    let points: Vec<&String> = notes.iter().filter(|line| line.contains("MHz")).collect();
+    assert_eq!(points.len(), 2, "{notes:?}");
+    assert_eq!(
+        notes[1..],
+        [
+            "calibration of the CPU's curve: with every core busy, 182 s left",
+            "calibration of the CPU's curve: 1000 MHz 26.0 W with every core busy; now at 1500 MHz, at most 174 s left",
+            "calibration of the CPU's curve: 1500 MHz 34.0 W with every core busy; now at 2000 MHz, at most 168 s left",
+        ],
+        "{notes:?}"
+    );
+}

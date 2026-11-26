@@ -135,7 +135,7 @@ fn both_numbers_measured_show_their_figures_and_nothing_is_missing() {
          used\n  \
          CPU minimum: 26.0 W with every core busy and the cap at 1000 MHz, measured 2025-11-10 \
          16:01:40 UTC (6 min ago)\n    \
-         without the cap: 152.0 W\n  \
+         without the cap: 153.0 W\n  \
          CPU's curve (the package's draw with every core busy at each cap): 1000 MHz 26.0 W, \
          1500 MHz 34.0 W, 2000 MHz 47.0 W, 2500 MHz 66.0 W, 3000 MHz 87.0 W, 3500 MHz 120.0 W, \
          4000 MHz 152.0 W, 4500 MHz 153.0 W; measured 2025-11-10 16:01:40 UTC (6 min ago); the \
@@ -189,7 +189,9 @@ fn before_a_start_each_step_says_what_it_does_and_what_to_do_first() {
         "on mains, the service first sets the cap on the processor's frequency to its floor",
         "keeps every core busy and raises the cap step by step",
         "The machine is slow at first and the fans rise.",
-        "the cap is taken away again",
+        "Then the load is stopped and the cap taken away again.",
+        "Measure it in the state in which this machine draws the most",
+        "never sets its cap above the point where the curve stopped rising",
         "plug the power adapter in",
         "gputuner cpu-cap clear",
         "To start it: gputuner budget calibrate cpu-minimum --yes",

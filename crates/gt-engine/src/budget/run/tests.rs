@@ -386,3 +386,21 @@ fn every_end_has_its_sentence() {
         "the calibration of the CPU minimum stored nothing: the cap did not lower the draw"
     );
 }
+
+#[test]
+fn the_runs_view_names_the_cap_under_way_and_the_newest_point() {
+    let mut run = curve_run(Some(302_200));
+    let view = run.view();
+    assert_eq!((view.cap_mhz, view.last_point), (Some(CPU_CAP_FLOOR_MHZ), None));
+    for second in 0..=8 {
+        if let Step::SetCap(_) = run.pass(at(second), &mains_with(26_000, 20_000)) {
+            run.mark_cap_set(at(second));
+        }
+    }
+    let view = run.view();
+    assert_eq!(view.cap_mhz, Some(1_500), "the cap the second point is measured at");
+    assert_eq!(view.last_point, Some(CurvePoint { cap_mhz: 1_000, mw: 26_000 }));
+    // The reserve has neither.
+    let view = Run::reserve(START).view();
+    assert_eq!((view.cap_mhz, view.last_point), (None, None));
+}

@@ -250,6 +250,8 @@ struct Points {
     seen: Vec<CurvePoint>,
     /// Whether the state has named a point during this run.
     named: bool,
+    /// The newest point the run itself has named.
+    last: Option<CurvePoint>,
     /// The run's clock: the end of the point under way, in seconds since
     /// 1970; `None` before the run has been seen.
     next_end: Option<u64>,
@@ -263,6 +265,7 @@ impl Points {
             curve: step == CalibrationStep::CpuMinimum,
             seen: standing_text::rising(&state.cpu_curve),
             named: false,
+            last: None,
             next_end: None,
         }
     }
@@ -280,6 +283,24 @@ impl Points {
             return Vec::new();
         }
         let what = step_words(run.step);
+        if let Some(point) = run.last_point {
+            // The run names its own points: each is said once, with the cap
+            // the next is measured at.
+            self.named = true;
+            if self.last == Some(point) {
+                return Vec::new();
+            }
+            self.last = Some(point);
+            let next = run
+                .cap_mhz
+                .filter(|cap| *cap != point.cap_mhz)
+                .map_or_else(String::new, |cap| format!("; now at {cap} MHz"));
+            return vec![format!(
+                "calibration of {what}: {} with every core busy{next}, at most {}",
+                standing_text::point_text(&point),
+                text::left(run, now)
+            )];
+        }
         let curve = standing_text::rising(&state.cpu_curve);
         if curve != self.seen {
             // The points this look adds: those past the part both share.

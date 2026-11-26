@@ -86,11 +86,12 @@ fn switching_on_is_refused_for_each_thing_missing_and_changes_nothing() {
     // With everything there it goes on.
     let change = on().unwrap();
     assert!(change.state.enabled && rig.file().enabled);
-    assert_eq!(change.state.clamp.status, ClampStatus::Idle);
+    // The cap stands at once, where the curve stops rising.
+    assert_eq!((change.state.clamp.status, change.state.clamp.cap_mhz), (ClampStatus::Holding, Some(4_000)));
     assert_eq!(change.state.clamp.allowance_mw, Some(299_000));
     assert!(change.lines[0].contains("switched on by") && change.lines[0].contains("299.0 W"));
     assert!(change.lines[0].contains("standing cap is set at once"), "{:?}", change.lines);
-    assert!(change.lines.iter().any(|line| line.contains("no cap is needed")), "{:?}", change.lines);
+    assert!(change.lines.iter().any(|line| line.contains("where the curve stops rising")), "{:?}", change.lines);
     // Asked again: nothing changes, and the line says so.
     let again = on().unwrap();
     assert!(again.lines[0].contains("on already"), "{:?}", again.lines);
@@ -182,12 +183,14 @@ fn the_total_draw_limit_is_judged_and_null_goes_back_to_the_rating() {
 fn while_the_budget_is_on_a_cap_by_hand_and_the_cpu_minimum_are_refused() {
     let rig = ready("budget-on-owns-cap");
     rig.engine.set_budget_enabled(true, WHO).unwrap();
+    // The standing cap is the one write; the refusals below add none.
+    let writes = rig.plan.writes().len();
     let error = rig.engine.set_cpu_cap(3_000, WHO).unwrap_err();
     assert!(matches!(error, CpuCapError::NotAvailable(_)), "{error:?}");
     assert!(error.to_string().contains("switch the budget off first"), "{error}");
     let error = rig.engine.clear_cpu_cap(WHO).unwrap_err();
     assert!(error.to_string().contains("switch the budget off first"), "{error}");
-    assert!(rig.plan.writes().is_empty());
+    assert_eq!(rig.plan.writes().len(), writes);
     // The CPU minimum is measured with the cap, which the budget owns.
     rig.pass(0, on_mains(Some(150_000)));
     let text = refused(rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO), "not_available");
@@ -205,7 +208,7 @@ fn while_the_budget_is_on_a_cap_by_hand_and_the_cpu_minimum_are_refused() {
 }
 
 #[test]
-fn a_new_engine_reads_the_budget_back_on_and_its_clamp_starts_with_no_cap() {
+fn a_new_engine_reads_the_budget_back_on_and_its_clamp_waits_for_mains_to_stand() {
     let rig = ready("budget-on-again");
     rig.engine.set_total_draw_limit(Some(300_000), WHO).unwrap();
     rig.engine.set_budget_enabled(true, WHO).unwrap();
@@ -223,14 +226,17 @@ fn a_new_engine_reads_the_budget_back_on_and_its_clamp_starts_with_no_cap() {
     assert!(state.enabled);
     assert_eq!(state.total_draw_limit_mw, Some(300_000));
     assert_eq!((state.clamp.status, state.clamp.cap_mhz), (ClampStatus::Idle, None));
-    assert!(again.cpu_cap_at_start().is_empty());
+    // The cap the run before left is the cap control's to put back.
+    again.cpu_cap_at_start();
+    let writes = plan.writes().len();
     let lines = again.budget_at_start();
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("no cap is needed") && lines[0].contains("269.0 W"), "{lines:?}");
+    assert!(lines[0].contains("where the curve stops rising") && lines[0].contains("269.0 W"), "{lines:?}");
+    assert!(lines[0].contains("first sample on mains"), "{lines:?}");
     // An engine that is taken into use after it, in the same process, says
     // that the clamp goes on as it was.
     assert!(again.budget_at_start()[0].contains("goes on as it was"));
-    assert!(plan.writes().is_empty(), "a start writes nothing");
+    assert_eq!(plan.writes().len(), writes, "the budget writes nothing at a start");
     drop(again);
     let _ = fs::remove_dir_all(&dir);
     let _ = BALANCED;

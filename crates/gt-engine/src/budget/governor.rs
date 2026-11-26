@@ -21,8 +21,9 @@
 //!   floor; and the draw seen at the cap it was at is handed back to be kept
 //!   ([`Decision::seen`]). Under by more than the band for
 //!   [`CLAMP_UNDER_SECONDS`](gt_core::budget::CLAMP_UNDER_SECONDS) readings in a row: one step back up, never above
-//!   the standing cap (with no standing cap, past the curve's end the cap is
-//!   taken away).
+//!   the standing cap. With a curve there is always a standing cap (a cap,
+//!   or the floor), so the clamp never takes its cap away by itself; only a
+//!   switch-off does.
 //! - *After a move* the draw is given [`ANSWER_MS`] to answer; the readings
 //!   of that time are not judged.
 //! - *At the floor and still over:* `at_floor` with `over_by_mw`; nothing
@@ -107,8 +108,6 @@ pub enum Action {
     Leave,
     /// Set it to this many megahertz.
     Set(u32),
-    /// Take it away.
-    TakeAway,
 }
 
 /// What a reading came to: the action, lines for the log that say why, and
@@ -131,8 +130,6 @@ pub enum Done {
     /// The cap was set to this many megahertz (it may be lower than asked
     /// for, where the power plan allows no more).
     Set(u32),
-    /// The cap was taken away.
-    TakenAway,
     /// It failed; `held` is the cap the control holds for the budget now.
     Failed {
         /// Why, as a sentence.
@@ -243,7 +240,7 @@ impl Governor {
         let rule = curve::rule(&r.curve, &r.allowance_mw, &r.gpu_limits_mw);
         let rule_ok = rule.as_ref().ok();
         self.state.cpu_share_mw = rule_ok.and_then(|rule| rule.share_mw);
-        self.state.standing_cap_mhz = rule_ok.and_then(|rule| rule.standing.cap_mhz());
+        self.state.standing_cap_mhz = rule_ok.map(|rule| rule.standing.cap_mhz());
         rule
     }
 
@@ -326,20 +323,9 @@ impl Governor {
                     }
                     Kind::Trim => self.trimmed = true,
                     Kind::Raise => {
-                        let top = self.standing.and_then(Standing::cap_mhz);
+                        let top = self.standing.map(Standing::cap_mhz);
                         self.trimmed = top.is_none_or(|top| mhz < top);
                     }
-                }
-                self.settle_until_ms = now_ms.saturating_add(ANSWER_MS);
-                self.clear_counts();
-                self.refresh_status();
-                Vec::new()
-            }
-            Done::TakenAway => {
-                self.cap = None;
-                self.trimmed = false;
-                if let Kind::Standing(standing) = kind {
-                    self.standing = Some(standing);
                 }
                 self.settle_until_ms = now_ms.saturating_add(ANSWER_MS);
                 self.clear_counts();

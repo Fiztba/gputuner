@@ -296,11 +296,7 @@ fn every_subscriber_is_sent_the_budget_event_and_both_numbers_end_as_the_wire_ex
     assert_eq!(said_with(&said, "ended: the system reserve is 31.0 W"), 1, "{said:?}");
     assert!(!rig.load.running());
 
-    let mut example = schema("budget.event.json");
-    // The example gives the CPU minimum's draw "without the cap" as 152 W
-    // beside a curve whose highest point is 153 W; the brief has it as the
-    // curve's highest point, which is what is stored.
-    example["data"]["state"]["cpu_minimum"]["uncapped_mw"] = json!(153_000);
+    let example = schema("budget.event.json");
     let event = budget_event_with(&mut listener, &example["data"]["state"]);
     assert_eq!(event.event, example["event"]);
     assert_eq!(event.data, example["data"]);

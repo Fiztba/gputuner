@@ -12,8 +12,9 @@ pub(super) const ALLOWANCE: u32 = 299_000;
 /// The GPU's highest limit.
 pub(super) const GPU_LIMIT: u32 = 175_000;
 /// The standing cap for a share of 124 W on [`laptop_curve`]: the target is
-/// 120 W; 3500 MHz gives 119.5 W and 3600 MHz 126 W.
-pub(super) const STANDING: u32 = 3_500;
+/// 120 W; 3200 MHz gives 100 W, read as 115 W with the margin of 15 %, and
+/// 3300 MHz gives 106.5 W, read as 122.475 W.
+pub(super) const STANDING: u32 = 3_200;
 
 /// The experiment's table, as a stored curve.
 pub(super) fn laptop_curve() -> Vec<CurvePoint> {
@@ -113,10 +114,6 @@ impl Rig {
                 self.held = Some(mhz);
                 Some(Done::Set(mhz))
             }
-            Action::TakeAway => {
-                self.held = None;
-                Some(Done::TakenAway)
-            }
         };
         if let Some(done) = done {
             self.actions.push((self.second(), decision.action));
@@ -142,7 +139,7 @@ fn a_switch_on_sets_the_standing_cap_at_once_whatever_the_power_state() {
     assert_eq!(state.cpu_share_mw, Some(ALLOWANCE - GPU_LIMIT));
     assert_eq!((state.standing_cap_mhz, state.cap_mhz), (Some(STANDING), Some(STANDING)));
     let line = rig.lines.last().unwrap();
-    assert!(line.contains("share is 124.0 W") && line.contains("standing cap is 3500 MHz"), "{line}");
+    assert!(line.contains("share is 124.0 W") && line.contains("standing cap is 3200 MHz"), "{line}");
     // Within the allowance afterwards: nothing more.
     for _ in 0..60 {
         assert_eq!(rig.on_mains(119_000, 172_000), Action::Leave);
@@ -192,11 +189,15 @@ fn not_on_mains_is_on_battery_at_once_and_nothing_moves() {
     rig.gov = Governor::new();
     rig.held = None;
     rig.stand();
-    // A trim, so that a raise would have somewhere to go.
+    // A trim, so that a raise would have somewhere to go: 126 W at 3200
+    // MHz beside 175 W is 2 W over.
     rig.now_ms += 3_000;
     rig.on_mains(126_000, 175_000);
     rig.on_mains(126_000, 175_000);
     assert!(rig.gov.trimmed());
+    // The draw it saw is forgotten, so that the standing cap stays where it
+    // was and the trim below it has somewhere to come back up to.
+    rig.seen.clear();
     let moves = rig.actions.len();
     for second in 0..120 {
         if second % 2 == 0 {
@@ -215,40 +216,46 @@ fn not_on_mains_is_on_battery_at_once_and_nothing_moves() {
     assert_eq!(rig.actions.len(), moves);
     rig.gov = Governor::new();
     rig.held = None;
+    rig.seen.clear();
     rig.on_mains(60_000, 56_000);
-    assert_eq!(rig.held, Some(3_800), "149 W of share: 3800 MHz gives 139 W");
+    // 149 W of share, a target of 145 W: 3600 MHz gives 126 W, read as
+    // 144.9 W; 3700 MHz gives 132.5 W, read as 152.4 W.
+    assert_eq!(rig.held, Some(3_600));
 }
 
 #[test]
 fn over_on_two_readings_in_a_row_trims_by_the_slope_and_keeps_the_draw_seen() {
     let mut rig = Rig::new();
     rig.stand();
-    // The load draws more than the curve at 3500 MHz: 126 W beside 175 W is
+    // The load draws more than the curve at 3200 MHz: 126 W beside 175 W is
     // 2 W over. One reading over is not enough.
     rig.now_ms += 3_000;
     assert_eq!(rig.on_mains(126_000, 175_000), Action::Leave);
     assert_eq!(rig.on_mains(110_000, 175_000), Action::Leave);
     assert_eq!(rig.on_mains(126_000, 175_000), Action::Leave);
-    // Two in a row: 6 W too many for the middle of the band at 65 W per
-    // 1000 MHz is about 92 MHz: one step.
-    assert_eq!(rig.on_mains(126_000, 175_000), Action::Set(3_400));
+    // Two in a row: 6 W too many for the middle of the band at the curve's
+    // real 65 W per 1000 MHz (no margin in a trim) is about 92 MHz: one step.
+    assert_eq!(rig.on_mains(126_000, 175_000), Action::Set(3_100));
     let line = rig.lines.iter().find(|line| line.contains("trimmed")).unwrap();
-    assert!(line.contains("from 3500 MHz to 3400 MHz") && line.contains("126.0 W was seen at 3500 MHz"), "{line}");
-    assert_eq!(rig.seen, [CurvePoint { cap_mhz: 3_500, mw: 126_000 }]);
+    assert!(line.contains("from 3200 MHz to 3100 MHz") && line.contains("126.0 W was seen at 3200 MHz"), "{line}");
+    // Kept as really seen, without the margin.
+    assert_eq!(rig.seen, [CurvePoint { cap_mhz: 3_200, mw: 126_000 }]);
     assert!(rig.gov.trimmed());
-    // The draw seen lowers the standing cap: 3500 MHz now gives 126 W,
-    // over the target; 3400 MHz gives 119.5 W, so the standing cap is 3400,
-    // where the trim holds the cap already.
+    // The draw seen lowers the standing cap: 3200 MHz now reads as 144.9 W;
+    // 3100 MHz, halfway to it from 87 W, gives 106.5 W, read as 122.475 W,
+    // over the target; 3000 MHz's 87 W reads as 100.05 W. The standing cap
+    // is 3000 MHz, below the trimmed cap, so the cap goes there.
     rig.now_ms += 3_000;
-    rig.on_mains(119_000, 175_000);
-    assert_eq!(rig.gov.state().standing_cap_mhz, Some(3_400));
-    assert_eq!(rig.held, Some(3_400));
+    assert_eq!(rig.on_mains(90_000, 175_000), Action::Set(3_000));
+    assert_eq!(rig.gov.state().standing_cap_mhz, Some(3_000));
     // A trim far over is at most five steps.
     let mut rig = Rig::new();
     rig.stand();
     rig.now_ms += 3_000;
+    // 335 W against a middle of the band of 295 W: 40 W at 65 W per 1000
+    // MHz is about 615 MHz, six steps, held to five.
     rig.on_mains(160_000, 175_000);
-    assert_eq!(rig.on_mains(160_000, 175_000), Action::Set(3_000));
+    assert_eq!(rig.on_mains(160_000, 175_000), Action::Set(2_700));
 }
 
 #[test]
@@ -258,7 +265,7 @@ fn under_by_more_than_the_band_comes_back_up_a_step_at_a_time_never_above_the_st
     rig.now_ms += 3_000;
     rig.on_mains(160_000, 175_000);
     rig.on_mains(160_000, 175_000);
-    assert_eq!(rig.held, Some(3_000));
+    assert_eq!(rig.held, Some(2_700));
     rig.seen.clear();
     let mut raises = Vec::new();
     for _ in 0..200 {
@@ -268,39 +275,45 @@ fn under_by_more_than_the_band_comes_back_up_a_step_at_a_time_never_above_the_st
             raises.push(rig.held.unwrap());
         }
     }
-    assert_eq!(raises, [3_100, 3_200, 3_300, 3_400, 3_500]);
+    assert_eq!(raises, [2_800, 2_900, 3_000, 3_100, 3_200]);
     assert!(!rig.gov.trimmed());
     assert_eq!(rig.status(), ClampStatus::Holding);
 }
 
 #[test]
-fn a_change_of_the_share_sets_the_standing_cap_again() {
+fn a_change_of_the_share_sets_the_standing_cap_again_and_a_share_above_the_curve_stands_at_its_last_rise() {
     let mut rig = Rig::new();
     rig.stand();
     // The override's ceiling raises the GPU's highest limit: less share.
     rig.limits = Ok(200_000);
-    assert_eq!(rig.on_mains(60_000, 100_000), Action::Set(3_100), "99 W of share");
+    // 99 W of share, a target of 95 W: 2800 MHz gives 79 W, read as 90.85
+    // W; 2900 MHz gives 83 W, read as 95.45 W.
+    assert_eq!(rig.on_mains(60_000, 100_000), Action::Set(2_800), "99 W of share");
     assert!(rig.lines.last().unwrap().contains("share is 99.0 W"));
     // Lower again: more share, and the cap rises with it at once.
     rig.limits = Ok(GPU_LIMIT);
     rig.now_ms += 3_000;
     assert_eq!(rig.on_mains(60_000, 100_000), Action::Set(STANDING));
-    // A share the curve never reaches: no cap is needed, and it goes.
+    // A share above everything the curve reaches (199 W, a target of 195 W;
+    // 152 W reads as 174.8 W): the cap stands where the curve stops rising,
+    // 4000 MHz, and the log says so.
     rig.limits = Ok(100_000);
     rig.now_ms += 3_000;
-    assert_eq!(rig.on_mains(60_000, 100_000), Action::TakeAway);
-    assert_eq!(rig.status(), ClampStatus::Idle);
-    assert_eq!(rig.gov.state().standing_cap_mhz, None);
-    // A trim with no cap standing starts from the curve's end.
+    assert_eq!(rig.on_mains(60_000, 100_000), Action::Set(4_000));
+    assert_eq!(rig.status(), ClampStatus::Holding);
+    assert_eq!(rig.gov.state().standing_cap_mhz, Some(4_000));
+    let line = rig.lines.last().unwrap();
+    assert!(line.contains("where the curve stops rising") && line.contains("stands all the same"), "{line}");
+    // A trim from there, sized by the curve's slope at 4000 MHz ...
     rig.now_ms += 3_000;
     rig.on_mains(160_000, 145_000);
     assert_eq!(rig.on_mains(160_000, 145_000), Action::Set(3_800));
-    // ... and comes back up past it to no cap.
+    // ... comes back up a step at a time, never above the standing cap.
     for _ in 0..200 {
         rig.on_mains(60_000, 100_000);
     }
-    assert_eq!(rig.held, None);
-    assert_eq!(rig.actions.last().map(|(_, action)| *action), Some(Action::TakeAway));
+    assert_eq!(rig.held, Some(4_000));
+    assert!(rig.actions.iter().all(|(_, action)| matches!(action, Action::Set(mhz) if *mhz <= 4_000)));
 }
 
 #[test]
@@ -310,7 +323,7 @@ fn a_rising_standing_cap_leaves_a_trim_where_it_is() {
     rig.now_ms += 3_000;
     rig.on_mains(160_000, 175_000);
     rig.on_mains(160_000, 175_000);
-    assert_eq!(rig.held, Some(3_000));
+    assert_eq!(rig.held, Some(2_700));
     rig.seen.clear();
     rig.limits = Ok(150_000);
     let moves = rig.actions.len();
@@ -318,20 +331,21 @@ fn a_rising_standing_cap_leaves_a_trim_where_it_is() {
     rig.on_mains(120_000, 150_000);
     assert_eq!(rig.actions.len(), moves, "the trim stays");
     assert!(rig.lines.last().unwrap().contains("comes back up by itself"));
-    assert_eq!(rig.gov.state().standing_cap_mhz, Some(3_800));
+    assert_eq!(rig.gov.state().standing_cap_mhz, Some(3_600));
 }
 
 #[test]
 fn at_the_floor_and_with_no_share_the_cap_stands_at_the_floor_and_says_by_how_much() {
-    // A share of 24 W: the floor's 26 W is over it by 2 W.
+    // A share of 24 W: the floor's 26 W, read as 29.9 W with the margin, is
+    // over it by 5.9 W.
     let mut rig = Rig::new();
     rig.limits = Ok(ALLOWANCE - 24_000);
     assert_eq!(rig.stand(), Action::Set(CPU_CAP_FLOOR_MHZ));
     let state = rig.gov.state();
-    assert_eq!((state.status, state.over_by_mw), (ClampStatus::AtFloor, Some(2_000)));
-    assert!(rig.lines.last().unwrap().contains("cannot be met by 2.0 W"));
-    // Over at the floor: nothing more is lowered, by how much is said, and
-    // the floor's draw seen is kept.
+    assert_eq!((state.status, state.over_by_mw), (ClampStatus::AtFloor, Some(5_900)));
+    assert!(rig.lines.last().unwrap().contains("cannot be met by 5.9 W"));
+    // Over at the floor: nothing more is lowered, by how much the real
+    // readings are over is said, and the floor's draw seen is kept.
     for _ in 0..10 {
         rig.on_mains(30_000, 280_000);
     }
@@ -346,7 +360,8 @@ fn at_the_floor_and_with_no_share_the_cap_stands_at_the_floor_and_says_by_how_mu
     assert_eq!(rig.stand(), Action::Set(CPU_CAP_FLOOR_MHZ));
     let state = rig.gov.state();
     assert_eq!(state.cpu_share_mw, None);
-    assert_eq!((state.status, state.over_by_mw), (ClampStatus::AtFloor, Some(31_000)));
+    // The margined floor's 29.9 W and the 304 W of the GPUs, over 299 W.
+    assert_eq!((state.status, state.over_by_mw), (ClampStatus::AtFloor, Some(34_900)));
     assert!(rig.lines.last().unwrap().contains("nothing is left for the CPU"));
 }
 
@@ -456,8 +471,8 @@ fn a_move_that_failed_is_not_asked_again_for_a_minute_and_a_second_failure_stops
 #[test]
 fn a_cap_the_plan_held_before_bounds_every_move() {
     let mut rig = Rig::new();
-    rig.highest = Some(3_250);
-    assert_eq!(rig.stand(), Action::Set(3_200));
+    rig.highest = Some(3_150);
+    assert_eq!(rig.stand(), Action::Set(3_100));
 }
 
 #[test]

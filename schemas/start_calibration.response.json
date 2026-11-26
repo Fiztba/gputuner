@@ -27,7 +27,9 @@
         "step": "reserve",
         "phase": "idle",
         "started_at_unix_s": 1762790600,
-        "ends_at_unix_s": 1762790690
+        "ends_at_unix_s": 1762790690,
+        "cap_mhz": null,
+        "last_point": null
       },
       "last_calibration": null
     }

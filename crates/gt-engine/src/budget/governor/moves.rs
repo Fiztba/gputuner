@@ -116,13 +116,11 @@ impl Governor {
         }
         let words = curve::rule_words(rule);
         let mut want = target.cap_mhz();
-        if let (Some(cap), Some(highest)) = (want, r.highest_mhz) {
-            if cap > highest {
-                want = Some(down_to_step(highest).max(CPU_CAP_FLOOR_MHZ));
-            }
+        if let Some(highest) = r.highest_mhz.filter(|&highest| want > highest) {
+            want = down_to_step(highest).max(CPU_CAP_FLOOR_MHZ);
         }
         if let (true, Some(cap)) = (self.trimmed, self.cap) {
-            if want.is_none_or(|want| want >= cap) {
+            if want >= cap {
                 self.standing = Some(target);
                 lines.push(format!(
                     "{words}; a trim holds the cap at {cap} MHz, below it, and it comes back up by \
@@ -131,16 +129,15 @@ impl Governor {
                 return Err(lines);
             }
         }
-        if want == self.cap {
+        if self.cap == Some(want) {
             self.standing = Some(target);
             self.trimmed = false;
-            lines.push(format!("{words}; the cap is {} already", cap_words(want)));
+            lines.push(format!("{words}; the cap is {want} MHz already"));
             return Err(lines);
         }
-        lines.push(format!("{words}: the cap goes from {} to {}", cap_words(self.cap), cap_words(want)));
+        lines.push(format!("{words}: the cap goes from {} to {want} MHz", cap_words(self.cap)));
         self.pending = Some(Kind::Standing(target));
-        let action = want.map_or(Action::TakeAway, Action::Set);
-        Ok(Decision { action, lines, seen: None })
+        Ok(Decision { action: Action::Set(want), lines, seen: None })
     }
 
     /// Judges a reading on mains with the rule: missing readings, the time
@@ -268,8 +265,7 @@ impl Governor {
     }
 
     /// One step back up after a trim, never above the standing cap nor the
-    /// cap the plan held before; with no standing cap, past the curve's end
-    /// the cap is taken away.
+    /// cap the plan held before.
     fn raise(&mut self, r: &Reading, rule: &Rule, mut lines: Vec<String>, total: u32) -> Decision {
         let Some(cap) = self.cap else {
             self.trimmed = false;
@@ -283,28 +279,16 @@ impl Governor {
             w(allowance.saturating_sub(total)),
             w(CLAMP_BAND_MW)
         );
-        let mut to = cap.saturating_add(CPU_CAP_STEP_MHZ);
-        if let Some(top) = rule.standing.cap_mhz() {
-            to = to.min(top);
-        }
-        let end = rule.curve.last().map_or(0, |point| point.cap_mhz);
-        let away = rule.standing.cap_mhz().is_none() && to > end;
-        if let (false, Some(highest)) = (away, r.highest_mhz) {
+        let mut to = cap.saturating_add(CPU_CAP_STEP_MHZ).min(rule.standing.cap_mhz());
+        if let Some(highest) = r.highest_mhz {
             to = to.min(down_to_step(highest));
         }
-        if !away && to <= cap {
+        if to <= cap {
             self.trimmed = false;
             self.under = 0;
             return leave(lines);
         }
         self.pending = Some(Kind::Raise);
-        if away {
-            lines.push(format!(
-                "{under}: past the curve's end, where no cap is needed, the cap of {cap} MHz is \
-                 taken away"
-            ));
-            return Decision { action: Action::TakeAway, lines, seen: None };
-        }
         lines.push(format!("{under}: the cap comes back up from {cap} to {to} MHz"));
         Decision { action: Action::Set(to), lines, seen: None }
     }

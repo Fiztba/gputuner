@@ -177,7 +177,7 @@ impl Engine {
     /// ([`BudgetError::Underway`]); and while a cap of this app's is applied
     /// ([`BudgetError::CapApplied`]: clear it first). Once on, the standing
     /// cap for the CPU's share is set at once, which **writes the power
-    /// plan** (unless no cap is needed).
+    /// plan**.
     ///
     /// Switching off takes away the cap the budget holds, if any, which
     /// **writes the power plan**. Asking for what is already so changes

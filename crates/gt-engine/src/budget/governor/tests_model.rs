@@ -72,13 +72,27 @@ fn a_load_as_the_curve_says_needs_no_trim_beside_a_gpu_at_its_limit() {
 }
 
 #[test]
-fn a_load_a_little_above_the_curve_is_trimmed_once_and_does_not_flap() {
+fn a_load_a_little_above_the_curve_stays_within_the_margin_and_needs_no_trim() {
     let mut rig = Rig::new();
     rig.stand();
     let mut held = vec![rig.held, rig.held];
-    // 7 W more than the curve at every cap: 126.5 W at 3500 MHz, beside the
-    // GPU at its 175 W, is over by 2.5 W.
+    // 7 W more than the curve at every cap: 107 W at 3200 MHz, beside the
+    // GPU at its 175 W, is 282 W, under the allowance: the margin of 15 %
+    // (100 W read as 115 W) covers it.
     let above = |_: u64, cap: Option<u32>| laptop(cap) + 7_000;
+    let pairs = run(&mut rig, 600, &mut held, above, |_| GPU_LIMIT);
+    assert_eq!(rig.actions.len(), 1, "only the standing cap: {:#?}", rig.lines);
+    assert!(pairs.iter().all(|&pair| pair <= ALLOWANCE), "{:?}", pairs.iter().max());
+}
+
+#[test]
+fn a_load_beyond_the_margin_is_trimmed_once_and_does_not_flap() {
+    let mut rig = Rig::new();
+    rig.stand();
+    let mut held = vec![rig.held, rig.held];
+    // 30 % more than the curve at every cap: 130 W at 3200 MHz, beside the
+    // GPU at its 175 W, is over by 6 W.
+    let above = |_: u64, cap: Option<u32>| laptop(cap) * 13 / 10;
     run(&mut rig, 120, &mut held, above, |_| GPU_LIMIT);
     let settled = rig.actions.len();
     assert!(settled <= 3, "{} moves: {:#?}", settled, rig.lines);

@@ -1125,9 +1125,10 @@ choice 1 of "The clamp" and what the governor was for; choices 2, 3 and 4 stand.
   the allowance, where it stops. So the calibration itself can never take the pair over.
   It is refused while a GPU draws more than a third of its highest limit: close what uses
   the GPU first. Its first point is the CPU minimum.
-- *The load is made heavier:* work that uses the processor's widest arithmetic on every
-  core, chosen at run time from what the processor offers, since the plain loop drew
-  103 W where another load drew 152 W. The curve is only worth what its load is.
+- *The load is made heavier,* since the plain loop drew 103 W where another load drew
+  152 W. The curve is only worth what its load is. (The first attempt, the processor's
+  widest arithmetic on every core, turned out lighter still; the load is now integer
+  work found by measuring, see "Kinds of work compared".)
 - *The governor only trims.* The standing cap is set when the budget is switched on, at
   the service's start with the budget on, and whenever the share changes. Above it the
   governor never goes. If the pair is over the allowance on two readings in a row all the
@@ -1154,7 +1155,8 @@ rule now):
   the cap (readings missing for ten seconds, no samples at all, no allowance, no curve
   or highest limit any more), the clamp now says `let_go` or `unavailable` and **leaves
   the cap where it stands,** at or below the standing cap. Only switching the budget
-  off, the service's stop and a standing cap that is no longer needed remove it.
+  off and the service's stop remove it (a standing cap is always needed now, see "What
+  stands beyond the curve's end").
 - *Not on mains is decided first.* The power state is taken from the sample that carries
   the draws, before anything else that could move the cap. Anything but "on mains" is
   `on_battery`: no move, no count kept, no letting go, no write of the plan.
@@ -1178,9 +1180,10 @@ rule now):
   **The load never runs without a cap this run has set:** if a write of the cap fails,
   the load is stopped before the cap is put back, and if the first write fails the load
   is not started.
-- *The load's kernel* is a multiply-add over 64 independent streams per thread, in three
-  forms chosen at run time: AVX-512 with FMA, AVX2 with FMA, and a plain one. The
-  development laptop has no AVX-512, so that form has not run anywhere.
+- *The load's kernel* was at first a multiply-add over 64 independent streams per
+  thread, in three forms chosen at run time (AVX-512 with FMA, AVX2 with FMA, a plain
+  one). **Measured, it was a light kind of work and was replaced the same day;** see
+  "Kinds of work compared" and what follows it.
 - *The GPUs' highest limits* are read again every ten seconds while the budget is on.
 
 Tested (2026-11-25): the whole Rust suite, 2,167 tests, and the window's 609, pass.
@@ -1198,10 +1201,282 @@ CPU by itself in that state). If another program changes the plan's cap while th
 is measured, the load runs without the run's cap until the next pass ends the run, up
 to about a second. One test outside the budget is sensitive to a loaded machine
 (`supervisor::reload_tests`, an adapter that does not come back). The curve has no time of its own on the wire (the
-command line takes the CPU minimum's, stored by the same step). The calibration's
-state does not name the point being measured (the command line counts the seconds
-itself). The wire examples give 152 W without the cap beside a curve whose highest
-point is 153 W; the rule is the highest point.
+command line takes the CPU minimum's, stored by the same step).
+
+*The run names its points* (added the same day, after the build above): a calibration
+under way says the cap its point is being measured at (`cap_mhz`) and the newest point
+it has measured (`last_point`), both empty for the reserve and from an older service.
+The command line's watch says each point once as it comes, with the cap that follows,
+and "at most" before the seconds left, since the curve's end time is the latest
+possible. The wire examples' "without the cap" is now the curve's highest point,
+153 W, as the rule has it. The Rust suite is 2,169 tests with these.
+
+**The curve's calibration, first live run (2026-11-25, 15:08; the owner had installed
+the build and agreed; GPU idle at 40 W, battery read first: 100 %, on mains).** It ran
+as designed: the cap at 1000 MHz before the load, eight points six seconds apart, the
+end by itself after 52 seconds because two points in a row no longer rose, the load
+stopped and the cap cleared (read afterwards: no cap). Watched from outside every two
+seconds: on mains throughout, the battery neither charging nor discharging, the pair
+at most 135 W. Stored:
+
+| cap (MHz) | 1000 | 1500 | 2000 | 2500 | 3000 | 3500 | 4000 | 4500 |
+|---|---|---|---|---|---|---|---|---|
+| this app's load (W) | 22.9 | 28.1 | 37.8 | 50.4 | 69.9 | 93.3 | 95.8 | 93.2 |
+| the owner's experiment (W) | 26 | 34 | 47 | | 87 | | 153 | |
+
+**The curve is too light, and as it stands it must not be used.** Up to 3000 MHz the
+app's load draws about a fifth less than the load of the owner's experiment. From
+3500 MHz it stops rising at about 95 W, where the other load went on to 152 W.
+
+*Why, found the same afternoon* (the owner agreed to a load on the CPU alone from an
+ordinary program; nothing was written; on mains and at 100 % throughout). It was first
+put down to where the load runs, the service against the user's session. **That was
+wrong.** The service's own load, run from an ordinary program in the user's session,
+drew 102 W; the same kernel at normal priority 98 W; the plain kernel 90 W; a single
+chain of multiply and add 90 W; integer work with branches and a table 95 W; and the
+Python load that had drawn about 145 W at every priority in the morning now drew
+116 W in its first case and 103 to 107 W after. Every kind of work, from either place,
+ends near 100 W, at an average of 2.7 to 3.4 GHz over the cores where full speed would
+be about 4.5. **The machine itself is holding the package to about 100 W sustained
+this afternoon,** which it did not in the morning (152 W in the owner's experiment,
+141 W in the first run of the clamp). **The owner had the answer: in the morning the
+laptop's external liquid cooler was attached, and in the afternoon it was not,** in the
+same mode of the manufacturer's program. Without the cooler the machine holds the
+package to about 100 W; with it, to much more. This app cannot read either limit. (Under
+such a limit every kind of work reads about the same, because the limit is in watts;
+without it the kinds differ, as the morning showed: 103 W for the old plain loop, about
+150 W for the Python load. What the new kernel draws with the cooler attached has not
+been measured.)
+
+- **A curve is a picture of the machine in one state.** The manufacturer's program can
+  change the package's limits at any time, and then the same cap draws more. Measured
+  under a limit of 100 W, the curve says nothing about what the CPU draws at 4000 MHz
+  under a limit of 205 W.
+- **Where a curve stops rising, something other than the cap was holding the CPU.**
+  That may be the end of what the cores can do, or a limit that can be lifted
+  tomorrow; the app cannot tell the two apart.
+- *What the rule would make of it:* a share of 127.2 W, a curve that never passes
+  96 W, so **no cap needed** — on the machine where 141 W beside the GPU's 174 W lost
+  the adapter. The budget was therefore **not** switched on.
+- *What follows for the design, whatever the cause:* a curve can only say what its own
+  load drew. Where it stops rising is not proof that nothing draws more there, and "no
+  cap needed" must not be concluded from it alone.
+- *Where the load is made is not open any more:* the service's load is as heavy as an
+  ordinary program's.
+
+**What stands beyond the curve's end** (built the same day; it replaces "no cap needed"
+in the second design):
+
+- *The curve's last rise* is the first point after which no later point is the band or
+  more above it; the last point, for a curve that rises to its end. The first live
+  curve's is 3500 MHz.
+- *The standing cap is never above it.* A share that is above everything the curve
+  reaches is held at the last rise all the same. In the state the curve was measured in
+  that costs nothing, since above that cap the CPU drew no more; in a stronger state
+  (the cooler attached, a higher mode) it is the only thing standing between the CPU
+  and the adapter. There is no "no cap needed" any more: with the budget on and a
+  curve stored, a cap always stands.
+- *The draws seen at each cap still lift the curve,* and a lifted curve moves its last
+  rise with it; so a curve measured in the weaker state learns from the stronger one,
+  but only after the draw has been seen once. That is the second line, not the first.
+- *The first line is where the curve is measured:* in the state in which the machine
+  draws the most (the highest mode of the manufacturer's program, any external cooler
+  attached). The command line says so before a calibration starts, and the window's
+  page must. A curve from the stronger state is safe in the weaker one: there the
+  machine itself holds the CPU lower than the cap does.
+- *What this does not cover:* a state stronger than any the curve has seen, met for the
+  first time under a load heavier than any seen. On the development laptop, with the
+  first live curve (measured without the cooler), the cap would stand at 3500 MHz;
+  from the owner's experiment the CPU with the cooler draws about 120 W there, which
+  with the GPU's 175 W and the reserve is about 323 W of 330 W. So that curve is to be
+  measured again with the cooler attached before the budget is switched on.
+
+With it the engine lost what only "no cap needed" had needed: the governor no longer
+takes a cap away on a change of the share, and no longer climbs past the curve's end to
+no cap; `idle` is only the moment before the first cap is set. Tested: 2,171 Rust tests
+and the window's 609, among them the first live curve itself (a standing cap of
+3500 MHz for the share of 127.2 W, and 3300 MHz once a draw of 150 W has been seen at
+3500). One test outside the budget that is known to be sensitive to a loaded machine
+(`applied::start_up_tests`, the watch settling after two minutes) failed once in the
+full run and passed twice alone.
+
+**The curve measured again, with the cooler attached (2026-11-25, 16:07; the owner had
+reconnected the cooler, installed the build and agreed; GPU idle at 34 W; battery
+100 %, on mains).** It ran as designed again: 62 seconds, nine points, ended by itself,
+load stopped, cap cleared (read afterwards: no cap), on mains and not discharging
+throughout, the pair at most 147 W.
+
+| cap (MHz) | 1000 | 1500 | 2000 | 2500 | 3000 | 3500 | 4000 | 4500 | 5000 |
+|---|---|---|---|---|---|---|---|---|---|
+| this app's load, cooler attached (W) | 22.3 | 27.9 | 36.3 | 48.8 | 66.5 | 102.8 | 111.7 | 108.0 | 108.4 |
+| this app's load, without (W) | 22.9 | 28.1 | 37.8 | 50.4 | 69.9 | 93.3 | 95.8 | 93.2 | |
+| the owner's experiment, cooler attached (W) | 26 | 34 | 47 | | 87 | | 153 | | |
+
+- *The curve's last rise is 4000 MHz,* and the rule gives a standing cap of 4000 MHz
+  for the share of 127.2 W (111.7 W on the curve).
+- **The app's load is lighter than the load of the owner's experiment at every cap,**
+  by 17 % at the floor, 22 %, 29 %, 31 % at 3000 MHz and 37 % at 4000 MHz, in the same
+  state of the machine. So it is the kind of work after all, where no limit of the
+  machine's flattens the difference: the wide arithmetic of the new kernel draws less
+  than an interpreter's mixed work of branches, memory and integer units.
+- *What that means for the cap:* at 4000 MHz a load like the owner's draws 153 W, which
+  beside the GPU's 175 W and the reserve is about 356 W. **This curve's cap would not
+  have kept the adapter.** The budget was not switched on.
+- *Open:* a load that is at least as heavy as real work (to be found by measuring kinds
+  of work against each other from an ordinary program), and a margin on the curve for
+  what no load of the app's can stand for.
+
+**Kinds of work compared (2026-11-25, 16:30; the owner agreed; cooler attached, no cap,
+GPU idle at 35 W, from an ordinary program on all 32 processors, ten seconds each; on
+mains and at 100 % throughout; nothing written).** The package's draw over the last five
+seconds, and how fast Windows says the processors ran, in percent of their nominal
+frequency:
+
+| kind of work | W | speed % |
+|---|---|---|
+| square roots and divisions over an array | 75 | 172 |
+| one chain of multiply and add | 85 | 181 |
+| the app's kernel, as the service runs it | 103 | 172 |
+| the app's kernel at normal priority | 104 | 172 |
+| the app's plain kernel, built for this processor | 120 | 169 |
+| the kernel, integer work and copies in turns | 122 | 172 |
+| integer work with branches and a table | 129 | 182 |
+| a little interpreter (opcodes, a stack, values behind pointers) | 133 | 181 |
+| the owner's Python load (32 processes) | 142 to 147 | 160 to 165 |
+
+- *At full speed the kinds of work differ by a factor of two,* and wide arithmetic kept
+  in registers is among the light ones. What draws is everything at once: branches,
+  loads and stores, integer units.
+- *The Python load is the heaviest and runs slower than the others,* which says that
+  at about 147 W something of the machine's holds it (in this state: this mode, the
+  cooler attached). The morning's 152 W fits. If that is the package's limit here, no
+  work draws more in this state, and a load that reaches it has measured the top.
+- *None of this app's kinds reaches it yet.* The best is 133 W.
+
+*Five more rounds the same afternoon* (the owner gave a standing go-ahead for rounds of
+this kind: the CPU alone, nothing written, the GPU idle, each round refusing to start
+without a battery, off mains or with the GPU busy; eight seconds a kind; on mains and at
+100 % after every round):
+
+| kind of work | W |
+|---|---|
+| fused multiply-adds over three arrays in the first-level cache | 107 |
+| the same in the second-level cache | 126 |
+| that, the interpreter and integer work in turns | 126 |
+| the interpreter over a flat heap with integer chains, nothing allocated | 130 |
+| integer chains with a second table read through the first | 138 |
+| chains of integer multiplies, bit counts and stores | 139 to 140 |
+| the interpreter with its numbers boxed anew as it goes | 142 to 143, at every heap size from 128 KB to 16 MB |
+| integer chains with a chain of multiply-adds beside each | 144 |
+| the boxing interpreter and the integer chains in turns | 144 to 145 |
+| integer chains with a table inside the first-level cache | 145 |
+| **integer chains with a branch nobody can predict and a table of 128 KB** | **146** |
+| all of the last four together | 147 |
+
+- *Several kinds end between 143 and 147 W and run a little slower than the lighter
+  ones:* that is the machine's own limit in this state, the same the Python load meets.
+- **The app's load is now the kind in bold** (`budget/kernel.rs`): eight chains per
+  thread, each step a multiply, a rotation and a count of bits, a branch on a bit of the
+  result that reads the table one way and not the other, and a store into the table.
+  Plain integer code: no instruction set to choose, nothing allocated while it runs.
+  Built into the app as the service's own build has it and run from an ordinary
+  program: **140 to 141 W as the service runs it** (lowest priority, never throttled),
+  145 W at normal priority, where the old kernel drew 103 W. The lowest priority costs
+  about 3 %.
+- *Not measured yet:* what it draws under each cap, against the owner's 26, 34, 47 and
+  87 W at 1000, 1500, 2000 and 3000 MHz. The next curve shows that.
+
+Tested: 2,172 Rust tests.
+
+**The curve with the new load (2026-11-25, 17:47; the owner had installed the build and
+agreed; cooler attached, GPU idle at 38 W, battery 100 %, on mains).** As designed
+again: 62 seconds, nine points, ended by itself, load stopped, cap cleared (read
+afterwards: no cap), on mains and not discharging throughout, the pair at most 188 W.
+
+| cap (MHz) | 1000 | 1500 | 2000 | 2500 | 3000 | 3500 | 4000 | 4500 | 5000 |
+|---|---|---|---|---|---|---|---|---|---|
+| the new load (W) | 24.6 | 31.4 | 41.3 | 57.4 | 79.4 | 118.9 | 149.3 | 147.6 | 140.4 |
+| the old kernel, same state (W) | 22.3 | 27.9 | 36.3 | 48.8 | 66.5 | 102.8 | 111.7 | 108.0 | 108.4 |
+| the owner's experiment (W) | 26 | 34 | 47 | | 87 | | 153 | | |
+| the owner's over the new load | 6 % | 8 % | 14 % | | 10 % | | 2 % | | |
+
+- *The new load is within 2 to 14 % of the owner's at every cap* (the old kernel was 17
+  to 37 % under). It reaches the machine's limit of this state at 4000 MHz.
+- *The curve's last rise is 4000 MHz.* For the share of 127.2 W the rule gives a
+  standing cap of 3500 MHz, where the curve has 118.9 W.
+- *What is still between the curve and the heaviest work known* is that 6 to 14 %. At
+  3500 MHz a load like the owner's draws about 120 to 130 W, which beside the GPU's
+  175 W is 295 to 305 W against an allowance of 302.2 W. **So the curve needs a margin
+  before the budget is switched on;** its size is the owner's choice.
+- *What the cap costs on this machine,* now that it can be said in numbers: with the
+  budget on, no core runs above about 3300 to 3500 MHz, whether one core is busy or all
+  of them. Work that leans on one or two fast cores (most games) loses the top third of
+  those cores' speed, although it would not have drawn much. A limit in watts, which
+  only the manufacturer's program can set here, would not cost that; the app's advice
+  line (a sustained limit of 127.2 W) says what to set there.
+
+**The margin on the curve** (the owner, 2026-11-25: 15 %). The rule reads every draw on
+the curve in use 15 % higher than it stands, the floor's included, before it compares
+it with the share less half the band. The curve is stored as measured and the draws
+seen are stored as seen; the margin is the rule's, applied once, when it reads. The
+governor's trimming works on real readings and does not use it. On the development
+laptop with the third live curve: 3300 MHz, where the curve has 103.1 W, read as
+118.6 W (3400 MHz would read 127.7 W against a target of 123.2 W). The clients say
+both figures. Fifteen is what covers the 14 % measured here; it is a constant
+(`CURVE_MARGIN_PERCENT`), not a setting.
+
+**The standing cap beside a loaded GPU, first live run (the night of 2026-11-25 to 26;
+the owner installed the build with the margin, chose a total draw limit of 300 W for
+it, and agreed to each step).**
+
+- *Why 300 W and not the rating.* With the margin the rule holds the pair to at most
+  278 to 294 W at a limit of 330 W. The adapter was lost that morning at 304 to 315 W,
+  and the owner's own runs a month earlier had the battery falling on mains at about
+  267 W for the pair and holding at about 263 W. The reserve was measured with the GPU
+  idle and is likely too small beside a GPU at full power. At 300 W the allowance is
+  272.2 W, the share 97.2 W, the standing cap 3000 MHz (79.4 W on the curve, read as
+  91.4 W).
+- *Switched on with the GPU idle (23:29).* The cap was written through the cap control,
+  3000 MHz on every class. A load on every processor from an ordinary program drew
+  79.4 W for ten seconds, the curve's own figure.
+- *Something the laptop did, not explained.* The owner then started FurMark and saw it
+  held at 24 frames a second with the GPU at about 50 W for a while, then normal. The
+  driver's counters, read minutes later, had 9.9 seconds of hardware power braking and
+  17.9 seconds of software slowdown since that afternoon's start of Windows; Windows
+  logged no change of the power source and the battery never discharged. It was the
+  same thing the first run of the clamp met that morning. Tried afterwards: FurMark
+  closed and started again with the budget on (02:59) reached 174 W within half a
+  minute with the counters unmoved, so the cap by itself does not bring it on; and the
+  pair held at 256.5 W for ten seconds (below) without it, so that level does not
+  either. What remains is the moment itself: the service installed a minute before,
+  the budget just switched on, and possibly FurMark starting while the ten-second CPU
+  round was still running. **Not reproduced, not understood.**
+- *The staged run (03:00).* Beside FurMark at 174 to 175 W, this app's work at normal
+  priority on 4, 8, 16 and 32 threads, ten seconds each, from an ordinary program that
+  looked at the power state four times a second and would have stopped at once off
+  mains, with the battery giving power, with the pair over 280 W or the GPU under
+  120 W. Every stage ran:
+
+  | threads | 4 | 8 | 16 | 32 |
+  |---|---|---|---|---|
+  | CPU (W) | 33 to 36 | 35 to 46 | 49 to 61 | 82 |
+  | the pair (W) | 207 to 210 | 210 to 220 | 224 to 236 | 256.5 |
+
+  On mains and not discharging throughout, the battery at 100 %, the GPU never under
+  173 W, no brake and no slowdown flag in 113 readings, the driver's counters unmoved.
+  **With every processor busy beside a GPU at its limit, the pair stood at 256.5 W,
+  15.7 W under the allowance,** where that morning, without a cap, it went to 315 W
+  and the adapter was lost.
+- *The governor had nothing to do,* which is the design: the pair never passed the
+  allowance, so no trim was made and none is recorded.
+- The budget was switched off afterwards, as announced; the cap was read back as gone.
+
+Not seen yet: the same for minutes rather than seconds (whether the battery gives power
+at 256 W); a heavier CPU load than the app's beside the GPU; the limit at 330 W; the
+governor trimming; the cap across a change of the plan, a shutdown, a killed service;
+and what brought on the brake at 23:30. One wart: the first state after switching on
+says that no sustained limit can be given, until the first pass has read the GPUs'
+limits in force.
 
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control

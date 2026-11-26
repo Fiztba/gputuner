@@ -129,7 +129,7 @@ pub(super) fn status_words(state: &ClampState) -> String {
              nothing is moved until a sample says mains again"
                 .to_owned()
         }
-        ClampStatus::Idle => "idle: no cap is needed for the CPU's share".to_owned(),
+        ClampStatus::Idle => "idle: the budget holds no cap yet".to_owned(),
         ClampStatus::Holding => match state.cap_mhz {
             Some(cap) => format!("holding the CPU to its share with a cap of {cap} MHz"),
             None => "holding the CPU to its share".to_owned(),
@@ -251,7 +251,6 @@ impl Budget {
         let done = match decision.action {
             Action::Leave => None,
             Action::Set(mhz) => Some(self.move_cap(ctx, mhz, &mut lines)),
-            Action::TakeAway => Some(self.take_away(ctx, &mut lines)),
         };
         if let Some(done) = done {
             let said = self.mem().governor.done(ctx.now_ms, done);
@@ -304,24 +303,6 @@ impl Budget {
             Ok(change) => {
                 lines.extend(change.lines);
                 Done::Set(mhz)
-            }
-            Err(error) => {
-                let held = budget_cap(ctx).map(|entry| entry.applied_mhz);
-                Done::Failed { why: error.to_string(), held }
-            }
-        }
-    }
-
-    /// Takes the budget's cap away through the cap control, where it holds
-    /// one. **Writes the power plan.**
-    fn take_away(&self, ctx: &Ctx<'_>, lines: &mut Vec<String>) -> Done {
-        if budget_cap(ctx).is_none() {
-            return Done::TakenAway;
-        }
-        match ctx.caps.clear(&ctx.cap, BUDGET_ACCOUNT) {
-            Ok(change) => {
-                lines.extend(change.lines);
-                Done::TakenAway
             }
             Err(error) => {
                 let held = budget_cap(ctx).map(|entry| entry.applied_mhz);

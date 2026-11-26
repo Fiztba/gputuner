@@ -57,7 +57,7 @@ mod switch;
 
 pub use clamp::{BUDGET_ACCOUNT, LIMITS_REFRESH_MS};
 pub use file::{BudgetFile, BUDGET_FILE};
-pub use kernel::Kernel;
+pub use kernel::LoadWork;
 pub use load::{CalibrationLoad, ThreadLoad};
 
 /// Why nothing is calibrated in Safe Mode.

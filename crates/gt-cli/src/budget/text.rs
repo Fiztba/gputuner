@@ -250,7 +250,7 @@ pub fn before_start(step: CalibrationStep) -> String {
                  cap, until the cap no longer holds the CPU down or the machine comes near what \
                  the adapter gives (the CPU and the GPUs together within {} of the allowance). \
                  That takes up to about three minutes. The machine is slow at first and the fans \
-                 rise. Then the cap is taken away again and the load stopped.",
+                 rise. Then the load is stopped and the cap taken away again.",
                 watts(CURVE_HEADROOM_MW)
             );
             let _ = writeln!(
@@ -258,6 +258,14 @@ pub fn before_start(step: CalibrationStep) -> String {
                 "What it is for: the draws at each cap are the CPU's curve, from which the budget \
                  finds the cap that holds the CPU to its share; the first of them, at the floor, \
                  is the CPU minimum."
+            );
+            let _ = writeln!(
+                out,
+                "Measure it in the state in which this machine draws the most: its highest \
+                 performance mode in the manufacturer's program, and any external cooler or dock \
+                 that lets it draw more attached. A curve measured while the machine holds the \
+                 CPU down says too little about the days when it does not; the budget never sets \
+                 its cap above the point where the curve stopped rising."
             );
             let _ = writeln!(
                 out,
