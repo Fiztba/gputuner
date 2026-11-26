@@ -46,6 +46,7 @@ mod offline;
 mod platform;
 mod power_plan;
 mod raised;
+mod voltage;
 
 pub use raised::{fake_ceiling_on_trial, fake_key_of, fake_raised_value};
 pub use ceiling::{
@@ -54,6 +55,7 @@ pub use ceiling::{
 };
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use cpu::FakeCpuMeter;
+pub use voltage::FakeVoltageMeter;
 pub use limit::FakeLimit;
 pub use load::{FakeBusy, FakeLoad};
 pub use offline::{CeilingRegistry, FAKE_SUBKEY};
@@ -69,6 +71,7 @@ pub struct FakeSystem {
     answer: std::sync::Mutex<Result<SystemSample, String>>,
     cpu: Option<FakeCpuMeter>,
     busy: Option<FakeBusy>,
+    voltage: Option<FakeVoltageMeter>,
 }
 
 impl Default for FakeSystem {
@@ -84,13 +87,18 @@ impl Default for FakeSystem {
 
 impl FakeSystem {
     pub fn answering(answer: Result<SystemSample, String>) -> Self {
-        Self { answer: std::sync::Mutex::new(answer), cpu: None, busy: None }
+        Self { answer: std::sync::Mutex::new(answer), cpu: None, busy: None, voltage: None }
     }
 
     /// The same source with `busy` as its meter of how busy the processors
     /// are.
     pub fn with_busy(self, busy: &FakeBusy) -> Self {
         Self { busy: Some(busy.clone()), ..self }
+    }
+
+    /// The same source with `meter` as its reader of the battery's voltage.
+    pub fn with_voltage_meter(self, meter: &FakeVoltageMeter) -> Self {
+        Self { voltage: Some(meter.clone()), ..self }
     }
 
     /// The same source with `meter` as its meter of the CPU package's draw.
@@ -111,6 +119,7 @@ impl FakeSystem {
             // Deliberately stale: the sampler derives the flag itself.
             battery_assist: None,
             cpu_package_power_mw: None,
+            battery_voltage_mv: None,
         }))
     }
 
@@ -148,6 +157,13 @@ impl SystemSource for FakeSystem {
         match &self.busy {
             Some(busy) => busy.open(),
             None => Err(crate::sampler::NO_BUSY_METER.to_owned()),
+        }
+    }
+
+    fn open_voltage_meter(&self) -> Result<Box<dyn crate::sampler::VoltageMeter>, String> {
+        match &self.voltage {
+            Some(meter) => meter.open(),
+            None => Err(crate::sampler::NO_VOLTAGE_METER.to_owned()),
         }
     }
 }

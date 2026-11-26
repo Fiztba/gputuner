@@ -254,6 +254,7 @@ mod tests {
                 battery_percent: Some(80),
                 battery_assist: Some(false),
                 cpu_package_power_mw: None,
+                battery_voltage_mv: None,
             }
         );
     }

@@ -81,6 +81,7 @@ pub mod adapter_registry;
 pub mod adapter_restart;
 pub mod adapter_watch;
 pub mod battery;
+pub mod battery_voltage;
 pub mod class_key;
 pub mod devices;
 pub mod dirs;

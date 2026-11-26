@@ -86,6 +86,22 @@ impl SystemSource for OnAcDischarging {
     fn open_busy_meter(&self) -> Result<Box<dyn gt_engine::BusyMeter>, String> {
         Ok(Box::new(ExampleBusy))
     }
+    fn open_voltage_meter(&self) -> Result<Box<dyn gt_engine::VoltageMeter>, String> {
+        Ok(Box::new(ExampleVoltage))
+    }
+}
+
+/// The battery's voltage the wire examples show, in millivolts.
+pub const EXAMPLE_BATTERY_VOLTAGE_MV: u32 = 16_255;
+
+/// A reader of the battery's voltage that always reads the wire examples'
+/// figure. Reads nothing from any hardware.
+struct ExampleVoltage;
+
+impl gt_engine::VoltageMeter for ExampleVoltage {
+    fn voltage_mv(&mut self) -> Option<u32> {
+        Some(EXAMPLE_BATTERY_VOLTAGE_MV)
+    }
 }
 
 /// A machine whose power state cannot be read without a panic, until it is

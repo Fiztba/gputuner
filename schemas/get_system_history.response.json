@@ -13,7 +13,8 @@
         "battery_rate_mw": 12400,
         "battery_percent": 74,
         "battery_assist": false,
-        "cpu_package_power_mw": 43070
+        "cpu_package_power_mw": 43070,
+        "battery_voltage_mv": 16255
       },
       {
         "timestamp_ms": 1762790400000,
@@ -24,7 +25,8 @@
         "battery_rate_mw": -18250,
         "battery_percent": 74,
         "battery_assist": true,
-        "cpu_package_power_mw": 43070
+        "cpu_package_power_mw": 43070,
+        "battery_voltage_mv": 16255
       },
       {
         "timestamp_ms": 1762790401000,
@@ -35,7 +37,8 @@
         "battery_rate_mw": null,
         "battery_percent": null,
         "battery_assist": null,
-        "cpu_package_power_mw": 43070
+        "cpu_package_power_mw": 43070,
+        "battery_voltage_mv": null
       }
     ],
     "battery_assist": {

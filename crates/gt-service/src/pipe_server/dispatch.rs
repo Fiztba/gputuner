@@ -23,7 +23,7 @@ use serde_json::Value;
 use super::budget::get_budget;
 use super::ceiling::{get_override, plan_override};
 use super::cpu_cap::get_cpu_cap;
-use super::history::{fit_history, history_cap};
+use super::history::{fit_history, history_cap, system_history_cap};
 use super::power::get_power_policies;
 use super::profiles::list_profiles;
 use super::session::{Failure, Session};
@@ -274,7 +274,7 @@ impl Session {
             }
             Method::GetSystemHistory => {
                 let p = parse::<m::GetSystemHistory>(params)?;
-                let max = history_cap(p.max_samples);
+                let max = system_history_cap(p.max_samples);
                 // Ask for one extra sample to learn whether more exist.
                 let mut samples = engine.system_history(p.since_ms, max + 1).samples;
                 let truncated = samples.len() > max;

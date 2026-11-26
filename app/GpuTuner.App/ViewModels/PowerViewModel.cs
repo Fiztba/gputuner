@@ -17,6 +17,7 @@ public sealed partial class PowerViewModel : ObservableObject
 
     private string _batteryLine = Format.NotAvailable;
     private bool _isBatteryAssist;
+    private bool _hasVoltage;
     private string _assistState = "Battery assist: " + Format.NotAvailable;
     private string _assistDetail = string.Empty;
     private string _assistShare = string.Empty;
@@ -31,6 +32,16 @@ public sealed partial class PowerViewModel : ObservableObject
 
     /// <summary>Percent, mains or battery, and the charge or discharge rate; "n/a" where unknown.</summary>
     public string BatteryLine { get => _batteryLine; private set => Set(ref _batteryLine, value); }
+
+    /// <summary>The quiet line under the battery's, while its voltage is shown. It judges nothing.</summary>
+    public const string VoltageNote =
+        "Some laptops let the battery help on mains without reporting a discharge; the sign is then a " +
+        "voltage that drops within seconds as the load rises.";
+
+    /// <summary>True while the latest sample carries the battery's voltage.</summary>
+    public bool HasVoltage { get => _hasVoltage; private set => Set(ref _hasVoltage, value); }
+
+    public string VoltageNoteText => VoltageNote;
 
     /// <summary>True only when the service reports on AC and discharging. Unknown is not true.</summary>
     public bool IsBatteryAssist
@@ -87,6 +98,7 @@ public sealed partial class PowerViewModel : ObservableObject
         _historySeeded = false;
         _budgetSupported = false;
         BatteryLine = Format.NotAvailable;
+        HasVoltage = false;
         IsBatteryAssist = false;
         AssistState = "Battery assist: " + Format.NotAvailable;
         AssistDetail = string.Empty;
@@ -139,7 +151,8 @@ public sealed partial class PowerViewModel : ObservableObject
     public void ShowSample(SystemSample? sample)
     {
         StaleNote = string.Empty;
-        BatteryLine = DescribeBattery(sample);
+        BatteryLine = DescribeBattery(sample) + Voltage(sample?.BatteryVoltageMv);
+        HasVoltage = sample?.BatteryVoltageMv is not null;
         ShowCpuSample(sample);
         IsBatteryAssist = sample?.BatteryAssist == true;
         AssistState = "Battery assist: " + sample?.BatteryAssist switch
@@ -174,6 +187,10 @@ public sealed partial class PowerViewModel : ObservableObject
         UpdateGpuShare();
         UpdateCpu();
     }
+
+    /// <summary>The battery's voltage after its line ("16.255 V"); nothing where the sample has none.</summary>
+    private static string Voltage(long? millivolts) =>
+        millivolts is { } mv ? ", " + (mv / 1000m).ToString("0.000", Inv) + " V" : string.Empty;
 
     private static string Rate(long? rateMw) =>
         rateMw is null ? "rate " + Format.NotAvailable : Format.Watts(Math.Abs(rateMw.Value));

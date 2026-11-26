@@ -192,10 +192,20 @@ fn power_json(sample: &Value, capabilities: &Value, settings: Result<Value, Stri
         // `null` where the machine has no energy meter, the reading failed,
         // or an older service does not send it.
         "cpu_package_power_mw": sample["cpu_package_power_mw"],
+        // `null` where there is no battery, the machine does not give it, the
+        // reading failed, or an older service does not send it.
+        "battery_voltage_mv": sample["battery_voltage_mv"],
         "system_capabilities": capabilities,
         "adapter_rating_mw": rating,
         "adapter_rating_error": rating_error,
     })
+}
+
+/// Millivolts as volts with three decimals ("16.255 V"); `None` for no
+/// reading.
+pub(crate) fn volts_text(mv: &Value) -> Option<String> {
+    let mv = mv.as_f64().filter(|mv| mv.is_finite() && *mv >= 0.0)?;
+    Some(format!("{:.3} V", mv / 1000.0))
 }
 
 /// "charging at 12.3 W", "discharging at 18.3 W" and so on. The rate is shown
@@ -238,6 +248,10 @@ fn power_text(out: &mut String, power: &Value) {
     let _ = writeln!(out, "  battery: {battery}");
     let _ = writeln!(out, "  running on: {running_on}");
     let _ = writeln!(out, "  battery state: {}", battery_state(power));
+    // Said only where there is one: a desktop gets no line for it.
+    if let Some(volts) = volts_text(&power["battery_voltage_mv"]) {
+        let _ = writeln!(out, "  battery voltage: {volts}");
+    }
     let assist = scalar("battery_assist", &power["battery_assist"]);
     let _ = writeln!(out, "  battery assist (on AC and discharging): {assist}");
     let cpu = scalar("cpu_package_power_mw", &power["cpu_package_power_mw"]);

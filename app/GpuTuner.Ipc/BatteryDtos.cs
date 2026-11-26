@@ -16,7 +16,8 @@ public sealed record SystemSample(
     long? BatteryRateMw,
     long? BatteryPercent,
     bool? BatteryAssist,
-    long? CpuPackagePowerMw = null);
+    long? CpuPackagePowerMw = null,
+    long? BatteryVoltageMv = null);
 
 /// <summary>
 /// How much of a run of system samples was spent in battery assist. <see cref="Samples"/> counts

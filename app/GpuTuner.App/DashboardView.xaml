@@ -39,13 +39,18 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <TextBlock Text="Battery" Style="{StaticResource Label}" />
                         <TextBlock Grid.Column="1" Text="{Binding BatteryLine}" TextWrapping="Wrap"
                                    Margin="0,0,0,4" />
+                        <!-- Only while the sample carries the battery's voltage. Says what to watch; judges nothing. -->
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding VoltageNoteText}" TextWrapping="Wrap"
+                                   Margin="0,0,0,4" Foreground="{StaticResource MutedTextBrush}"
+                                   Visibility="{Binding HasVoltage, Converter={StaticResource BoolToVisibility}}" />
                         <!-- The CPU package's draw; a quiet sentence where the machine gives none -->
-                        <TextBlock Grid.Row="1" Text="CPU package" Style="{StaticResource Label}" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding CpuLine}" TextWrapping="Wrap"
+                        <TextBlock Grid.Row="2" Text="CPU package" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding CpuLine}" TextWrapping="Wrap"
                                    Margin="0,0,0,4">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">

@@ -34,10 +34,13 @@ use crate::events::Subscribers;
 
 mod cpu_power;
 mod source;
+mod voltage;
 
 pub use cpu_power::{CpuMeter, NO_CPU_METER, REOPEN_AFTER_FAILURES, REOPEN_PACE};
 use cpu_power::CpuPower;
 pub use source::{PlatformSystemSource, SystemSource, NO_BUSY_METER};
+pub use voltage::{VoltageMeter, NO_VOLTAGE_METER};
+use voltage::Voltage;
 
 /// Default time between samples.
 pub const DEFAULT_INTERVAL_MS: u64 = 1_000;
@@ -165,6 +168,8 @@ struct Shared {
     system: Arc<dyn SystemSource>,
     /// The meter of the CPU package's draw, read in every pass.
     cpu: Mutex<CpuPower>,
+    /// The reader of the battery's voltage, read in every pass.
+    voltage: Mutex<Voltage>,
     /// Whether that meter is open now, and the reason when not; kept apart
     /// so that asking never waits for a pass that is reading the meter.
     cpu_status: Mutex<Result<(), String>>,
@@ -229,6 +234,8 @@ impl Shared {
         // The CPU package's draw comes from the meter alone, also when the
         // battery could not be read.
         system.cpu_package_power_mw = self.read_cpu();
+        // So does the battery's voltage, from its own reader.
+        system.battery_voltage_mv = lock(&self.voltage).read(&*self.system, Instant::now());
         let mut samples: Vec<TelemetrySample> = self
             .slots
             .iter()
@@ -370,7 +377,9 @@ impl Sampler {
         // Opened once, here, and kept: the first pass reads it.
         let cpu = CpuPower::open(&*system, Instant::now());
         let cpu_at_start = cpu.status();
+        let voltage = Voltage::open(&*system, Instant::now());
         let shared = Arc::new(Shared {
+            voltage: Mutex::new(voltage),
             slots,
             cpu_status: Mutex::new(cpu.status()),
             cpu: Mutex::new(cpu),

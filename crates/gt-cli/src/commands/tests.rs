@@ -468,3 +468,44 @@ fn monitor_summarises_the_cpu_package_in_text_and_json() {
         "{shown}"
     );
 }
+
+#[test]
+fn status_shows_the_battery_voltage_beside_the_battery_and_nothing_without_one() {
+    let mut examples = Examples::new();
+    let shown = run(&mut examples, &Command::Status, false).unwrap();
+    assert!(shown.contains("  battery state: discharging at 18.2 W\n  battery voltage: 16.255 V\n"), "{shown}");
+    assert_eq!(status_json(&mut examples)["power"]["battery_voltage_mv"], json!(16_255));
+    // A desktop, a reading that failed, or an older service: no line at all.
+    let mut none = Examples::new();
+    none.telemetry["system"]["battery_voltage_mv"] = Value::Null;
+    let mut older = Examples::new();
+    older.telemetry["system"].as_object_mut().unwrap().remove("battery_voltage_mv");
+    for source in [&mut none, &mut older] {
+        let shown = run(source, &Command::Status, false).unwrap();
+        assert!(!shown.contains("battery voltage"), "{shown}");
+        assert_eq!(status_json(source)["power"]["battery_voltage_mv"], Value::Null);
+    }
+}
+
+#[test]
+fn monitor_gives_the_lowest_and_highest_battery_voltage_and_nothing_without_one() {
+    let mut examples = Examples::new();
+    let first = examples.stream[0].clone();
+    let mut sagged = first.clone();
+    sagged["battery_voltage_mv"] = json!(15_980);
+    let mut unread = first.clone();
+    unread["battery_voltage_mv"] = Value::Null;
+    examples.stream = vec![first, sagged, unread];
+    let json: Value =
+        serde_json::from_str(&run(&mut examples, &Command::Monitor(3), true).unwrap()).unwrap();
+    assert_eq!(json["system"]["min_battery_voltage_mv"], json!(15_980.0));
+    assert_eq!(json["system"]["max_battery_voltage_mv"], json!(16_255.0));
+    let shown = run(&mut examples, &Command::Monitor(3), false).unwrap();
+    assert!(shown.contains("  battery voltage: lowest 15.980 V / highest 16.255 V\n"), "{shown}");
+    // None read over the watch: no line.
+    for sample in &mut examples.stream {
+        sample["battery_voltage_mv"] = Value::Null;
+    }
+    let shown = run(&mut examples, &Command::Monitor(3), false).unwrap();
+    assert!(!shown.contains("battery voltage"), "{shown}");
+}

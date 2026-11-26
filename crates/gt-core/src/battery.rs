@@ -41,6 +41,17 @@ pub struct SystemSample {
     /// has no such meter, or this reading could not be made.
     #[serde(default)]
     pub cpu_package_power_mw: Option<u32>,
+    /// The battery's voltage, in millivolts: from Windows' battery interface.
+    /// With more than one battery, the lowest. `None` where there is no
+    /// battery, the machine does not give it, or the reading could not be
+    /// made.
+    ///
+    /// It is here because some machines let the battery help on mains
+    /// without reporting a discharge (`docs/ARCHITECTURE.md`, "The drain
+    /// guard, second design"): a fall of the voltage within seconds, as the
+    /// draw rises, is then the only early sign.
+    #[serde(default)]
+    pub battery_voltage_mv: Option<u32>,
 }
 
 impl SystemSample {
@@ -164,6 +175,7 @@ mod tests {
                 "battery_percent",
                 "battery_present",
                 "battery_rate_mw",
+                "battery_voltage_mv",
                 "charging",
                 "cpu_package_power_mw",
                 "discharging",
@@ -188,6 +200,7 @@ mod tests {
             battery_percent: Some(74),
             battery_assist: Some(true),
             cpu_package_power_mw: None,
+            battery_voltage_mv: Some(15_974),
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains(r#""battery_rate_mw":-18250"#));

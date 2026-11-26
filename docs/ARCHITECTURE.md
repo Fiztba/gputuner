@@ -1517,6 +1517,8 @@ limits in force.
 - *A total draw limit of 300 W is at the edge on this laptop,* not under it. At 280 W
   the rule gives 2600 MHz (61.8 W on the curve, read as 71.1 W) and a pair of about
   237 to 246 W under the heaviest work known. Not tried.
+  **(Corrected two nights later by the experiment's first row: 300 W held for thirty
+  seconds with the battery untouched; see "The drain guard, second design".)**
 
 The budget was switched off after the run and the cap read back as gone. Nothing was
 changed for the control.
@@ -1658,6 +1660,201 @@ GPU's highest limit while the budget is off sends no event (the page reads the s
 when it opens and after a saved number); while off, every `get_budget` reads the GPUs'
 controls once an allowance exists, without a cache; the line asking to plug the adapter
 in again after a reserve run clears only on the first sample on mains.
+
+*The drain guard, second design* (slice 5). **Designed 2026-11-26; the owner answered
+all three choices the same day: as recommended** (the read-only step and the experiment
+first; a learned limit that stays; the CPU's cap only). Not built. It replaces "Layer 2: the drain
+guard" above where the two differ.
+
+- *What the first design assumed and the machine does not do.* The guard was to watch
+  for "on mains and discharging". On the development laptop, with the battery full, the
+  battery gave power beside a busy CPU and GPU while Windows reported it as not
+  discharging at a rate of 0 the whole time (the night of 2026-11-25). The first sign
+  was the battery's voltage, down by about 0.2 V within seconds; the second, later, its
+  charge leaving 100 %. So the flag alone would have seen nothing.
+- *What there is to watch,* each from Windows' documented battery interface, readable
+  without rights: the discharging flag and rate (where a machine reports them); the
+  battery's **voltage**; its remaining charge; and whether it stops charging under
+  load. What the voltage does is known from one trace on one laptop: steady to one step
+  of the reading (23 mV) at rest and under loads the adapter carries; a fall of about
+  200 mV in the first seconds of a load it does not carry. It also moves for other
+  reasons (about 120 mV down, over minutes, when a charge ends), so a rule needs both
+  the size and the speed of the fall, and the draw rising with it.
+- *First step, with nothing steered:* the system sample gains the battery's voltage;
+  the command line's monitor and the window's power card show it; and **an experiment
+  on the machine** finds what the voltage does at a row of loads: the budget on at
+  total draw limits from 270 W upwards in steps of 10 W, FurMark and the app's work at
+  the lowest priority beside it, thirty seconds each, stopping at the first limit where
+  the battery helps. That gives the laptop's own figure (it lies between about 265 W
+  and 285 W for the whole machine) and the numbers the rule needs. Every step with the
+  owner's agreement and the stops the runs so far had. *(Choice 1: this read-only step
+  and its experiment first, or a rule built now from the one trace. Recommended: the
+  step first; a rule from one trace would be a guess with a number on it.)*
+- *What the guard then does when the battery helps on mains:* it **lowers a learned
+  limit and keeps it.** The learned limit is a total draw limit of the machine's own,
+  stored beside the user's; the limit in use is the lower of the two. At a detection it
+  becomes what the machine was drawing at that moment (the pair and the reserve) less a
+  step, and the standing cap follows at once, as it does for any change of the limit.
+  It is not raised again by itself: the next time the same load comes, the cap already
+  stands where it has to. The clients show the learned limit, when and at what draw it
+  was learned, and a way to forget it. *(Choice 2: a learned limit that stays, or the
+  first design's lowering in steps and slow restoring with hysteresis. Recommended: the
+  learned limit; a guard that restores by itself walks back to the edge it has just
+  left, which is what the standing cap exists to avoid.)*
+- *It steers the CPU's cap only.* When the cap is at its floor and the battery still
+  helps, the guard says so and by how much; it does not lower a GPU's limit in this
+  slice. *(Choice 3: the CPU only, or the GPU's limit as well once the CPU is at its
+  floor. Recommended: the CPU only for now; lowering a GPU's limit under a running game
+  is its own design, with the profile that owns that limit.)*
+- *What it never does:* raise anything; act on battery; act on a sample without a power
+  state; or count a battery that is only charging more slowly.
+- *What the page gains:* the battery's voltage beside its line, the learned limit with
+  its origin, and "Forget what was learned".
+
+**The experiment, first row (2026-11-26, 05:06 to 05:10; the owner agreed; FurMark
+running at 174 to 175 W, the battery at 100 % and at rest, 16.185 V).** The budget on at
+each limit in turn, ten seconds of watching, then the app's work at the lowest priority
+on all 32 processors for thirty seconds, the battery's voltage read every two seconds:
+
+| limit (W) | 270 | 280 | 290 | 300 |
+|---|---|---|---|---|
+| standing cap (MHz) | 2400 | 2600 | 2800 | 3000 |
+| CPU (W) | 55.0 | 63.4 | 72.1 | 83.7 |
+| the pair (W) | 229.4 | 237.9 | 246.7 | 258.0 |
+| the battery's voltage under the load | unmoved | unmoved | unmoved | unmoved |
+
+- **At none of the four did the battery help:** 16.185 V before, under and after each
+  load, to the reading's last digit; never charging, never discharging, the remaining
+  charge the same; the GPU at 174 to 175 W throughout; no brake. Every stage ran to its
+  end. The budget was switched off afterwards and the limit put back to 280 W.
+- **That corrects what was concluded the night before.** There the voltage fell by
+  0.2 V with the pair between 210 and 256 W, and it was taken to mean that about 285 W
+  for the whole machine is more than the adapter carries. Here 258 W for the pair
+  (about 286 W for the machine) was carried for thirty seconds with nothing from the
+  battery. What differed in the earlier run: the load ran at normal priority and took
+  FurMark's processor time, so that the GPU's draw swung between 127 and 156 W from
+  one second to the next; and the battery sat exactly at the edge of 100 %. A battery
+  that covers quick swings of the draw while the adapter's regulation follows is one
+  reading of it; it is not established.
+- *So the laptop's own limit has not been found yet;* it is above 300 W. The row is to
+  go on upwards (310, 320, 330 W), each step with the owner's agreement, since the
+  adapter was lost that morning with the pair at 304 to 315 W and no cap.
+- *For the guard's rule this matters:* a fall of the voltage alone, for a few seconds,
+  is not yet proof that the limit is too high. The rule has to tell a battery that
+  smooths a swing from one that carries a steady share.
+
+**The experiment, second row (2026-11-26, 05:27 to 05:31; the owner agreed; the same
+arrangement, the tool's stop for the pair held at 295 W).**
+
+| limit (W) | 310 | 320 | 330 |
+|---|---|---|---|
+| standing cap (MHz) | 3100 | 3200 | 3300 |
+| CPU (W) | 87.8 | 88.5 to 90.6 | 97 to 104 |
+| GPU (W) | 174.4 | 174.5 | 128 to 163, about 146 on average |
+| the pair (W) | 262.2 | 263 to 265 | 215 to 259 |
+| the battery's voltage under the load | unmoved | unmoved | unmoved |
+
+- *At 310 and 320 W* everything was as in the first row: the GPU at its 175 W, the
+  battery untouched.
+- **At 330 W the GPU lost about 25 to 30 W within a second of the CPU's load starting,**
+  and had them back within a second of its end. Run twice, the second time with the
+  GPU's limit, use and limiter flags read twice a second: its limit in force stayed
+  175 W, no brake and no slowdown flag showed, its use stayed near 100 % at first, and
+  its draw settled around 150 W. The first time the tool stopped the stage after ten
+  seconds on its own rule (a reading under 120 W). The battery's voltage did not move
+  either time.
+- *What that is,* as far as it can be told from outside: the GPU's 175 W on this laptop
+  are 150 W and 25 W that the platform lends it while the CPU leaves room (the old
+  app's notes on this machine say as much); with the CPU near 100 W the platform takes
+  the 25 W back. It is the machine's own sharing between the two, not the adapter
+  giving out, and not something this app sets or reads.
+- **So on this laptop a total draw limit of 320 W is the highest at which the GPU keeps
+  all of its limit beside a CPU that is busy on every core:** cap 3200 MHz, CPU about
+  90 W, the pair about 265 W, the battery untouched. At 330 W the cap is 100 MHz
+  higher and the GPU pays 25 W for it.
+- *The laptop's limit by its battery has still not been found:* the battery gave
+  nothing at any of the seven limits. Above 320 W the platform's sharing comes first.
+- *For the rule that sets the share this is new:* the share is worked out against the
+  highest limit a GPU can be given (175 W), but the platform lends part of that limit
+  only while the CPU stays low. A machine can therefore have a CPU level above which
+  the GPU's real limit falls, and neither figure is on any interface this app reads.
+  What can be seen is its effect: the GPU's draw well under its limit in force while
+  it is fully used and the CPU is busy.
+- *Thirty seconds at each limit, twice at the last.* Minutes at 320 W have not been
+  run.
+
+**Minutes at 320 W (2026-11-26, 05:33; the owner agreed).** Meant for five minutes; the
+tool stopped it after two and a half on its own rule (a GPU reading under 120 W).
+
+- The CPU drew 93.5 W this time, steady, at the same cap of 3200 MHz at which it had
+  drawn 88.5 to 90.6 W six minutes before. **The GPU was without its lent watts from the
+  first second:** 139 to 146 W on average over each half minute, between 118 and 173 W
+  from one reading to the next; the pair about 235 W. Back at 174 W within a second of
+  the load's end.
+- The battery was untouched for the whole two and a half minutes: 16.185 to 16.208 V,
+  never charging or discharging, the same charge. No brake, the driver's counters
+  unmoved.
+- **So the edge is narrower than the row made it look:** at about 90 W on the CPU the
+  GPU keeps its 175 W, at about 93 W it does not, and the same cap gave both within
+  minutes of each other. A cap on frequency does not pin the watts to that precision
+  (a warmer processor draws a few watts more at the same frequency).
+- *Above the edge the machine does less, not more:* the pair was 235 W with the GPU
+  cut back, against 258 W at a limit of 300 W with the GPU whole.
+- **For this laptop the limit to live at is 300 W:** cap 3000 MHz, the CPU about 84 W,
+  six or more watts under the edge, the pair 258 W, the GPU whole, the battery
+  untouched. Thirty seconds were run there in the first row; minutes have not been.
+- *For the guard this is the sign to act on,* and a better one than the battery ever
+  gave here: **a GPU that is fully used, on mains, whose draw stays well under its
+  limit in force while the CPU is busy.** The platform is taking from the GPU what the
+  CPU is using. The guard's learned limit is to come down until that stops. What "well
+  under" and "stays" are in numbers is to be chosen from these logs: here the draw sat
+  25 to 50 W under the limit from the first second and for as long as the load ran.
+- *And for the rule of the share:* nothing in it knows of watts that are lent. On a
+  machine like this one the share that the arithmetic gives (the allowance less 175 W)
+  can be right by the adapter and still too much for the platform's own sharing.
+
+- *The owner's own experience fits* (told the same morning): with the old tools he
+  had raised the envelope the CPU and the GPU share, and the input current, and the GPU
+  then reached 250 W, but only while the CPU's load was low (250 W in FurMark, 200 to
+  220 W in most games). What this app reads as the "platform power budget" is 350 W on
+  this machine (range 175 to 350 W, nothing applied by this app), which is far above
+  the 265 W or so at which the GPU gave way here; and the GPU did not give way watt
+  for watt, as a shared pool would have it, but by 25 to 50 W at once. So either
+  another figure binds here, or that one is counted differently from the two draws
+  this app adds up. Not known.
+
+The budget was switched off afterwards, the cap read back as gone, and the stored limit
+put back to 280 W.
+
+The owner then chose **300 W as the stored limit** for this laptop (2026-11-26).
+
+*The guard's first step is built (2026-11-26): the battery's voltage in every sample.*
+Nothing is steered or judged by it.
+
+- *Read* through Windows' documented battery interface (the battery device class, the
+  battery's tag, its status), for reading only, by a reader that keeps its handles and
+  lists the batteries anew, at most every two seconds, when a read fails; a read in
+  those seconds is none. With several batteries the lowest; if one of them cannot be
+  read, none. 0 and anything above 100 V are no reading. On the development laptop it
+  read 16.185 V and 16.161 V.
+- *On the wire:* `battery_voltage_mv` in the system sample, in the telemetry answers,
+  the history and the event. With it the widest system samples no longer fit one frame
+  at 4096, so `get_system_history` has its own cap of 3600 samples (the GPUs' history
+  keeps 4096); 1800 are kept at the usual pace.
+- *Shown:* `status` has a line for it; `monitor`'s summary has its lowest and highest
+  over the watch, since a fall within seconds is the thing to look for; the window's
+  power card has it on the battery's line with one sentence on what a sudden drop
+  means; the budget page's note names it. Where a machine gives none, nothing is said.
+- Tested: 2,184 Rust tests; 219 and 454 in the window (673).
+- Left open: the reader has not met a battery being withdrawn and announced anew on
+  the real machine (only through the fake); on a machine without a battery it lists
+  the devices once at start and once a minute.
+
+**What the experiment changed in the guard's design** (to be put to the owner before
+the rule is built): on this laptop the battery never gave the sign; the GPU did. The
+rule's first sign is therefore **a GPU on mains that is fully used and whose draw stays
+well under its limit in force while the CPU is busy,** and the battery's voltage and
+flags are the second.
 
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control

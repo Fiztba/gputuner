@@ -62,7 +62,7 @@ public sealed partial class BudgetViewModel
         "reaches it. To tell, watch the battery's line on the dashboard while the CPU and the GPU are both " +
         "busy: if its charge falls, or it says discharging, while the adapter is plugged in, lower the " +
         "limit here until it no longer does. Some laptops do not report the discharge itself; a charge " +
-        "that drops from full under load is the same sign.";
+        "that drops from full, or a battery voltage that drops within seconds, under load is the same sign.";
 
     internal const string LimitInputError = "Enter the limit in watts, from 20 to 1000 (for example 280).";
 

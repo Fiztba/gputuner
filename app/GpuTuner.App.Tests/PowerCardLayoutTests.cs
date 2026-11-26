@@ -95,8 +95,11 @@ public sealed class PowerCardLayoutTests
             // budget, which took the rating's place, is the card's last line.
             Assert.Equal("Power", texts[0]);
             Assert.Equal("Battery", texts[1]);
-            Assert.Equal(cpu, texts.Skip(3).Take(cpu.Length));
-            Assert.DoesNotContain(texts.Skip(3 + cpu.Length), t => t.StartsWith("CPU", StringComparison.Ordinal));
+            // Every sample of the examples carries the battery's voltage: its quiet line sits
+            // under the battery's, before the CPU's.
+            Assert.Equal(PowerViewModel.VoltageNote, texts[3]);
+            Assert.Equal(cpu, texts.Skip(4).Take(cpu.Length));
+            Assert.DoesNotContain(texts.Skip(4 + cpu.Length), t => t.StartsWith("CPU", StringComparison.Ordinal));
             Assert.Equal(note, texts[^1]);
             Assert.True(problems.Count == 0, $"At {width:0} px wide: {string.Join("; ", problems)}.");
         }

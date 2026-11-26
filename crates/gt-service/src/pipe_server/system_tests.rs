@@ -9,7 +9,9 @@ use gt_ipc::{Response, ServerMessage};
 use serde_json::{json, Value};
 
 use super::dispatch::reply;
-use super::history::{fit_history, history_cap, Trim, MAX_HISTORY_SAMPLES};
+use super::history::{
+    fit_history, history_cap, system_history_cap, Trim, MAX_HISTORY_SAMPLES, MAX_SYSTEM_HISTORY_SAMPLES,
+};
 use super::live_identify;
 use super::wire_tests::{engine, Server};
 use crate::testing::EXAMPLE_CPU_PACKAGE_MW;
@@ -93,6 +95,7 @@ fn wide_sample(index: u64) -> SystemSample {
         battery_percent: Some(u32::MAX),
         battery_assist: None,
         cpu_package_power_mw: Some(u32::MAX),
+        battery_voltage_mv: Some(u32::MAX),
     }
     .with_derived_battery_assist()
 }
@@ -129,9 +132,12 @@ fn an_oversized_system_history_keeps_the_newest_and_recounts_assist() {
 
 #[test]
 fn the_most_system_samples_one_call_returns_fit_one_frame_untrimmed() {
-    let most = fit_history(system_history(MAX_HISTORY_SAMPLES as u64));
+    let most = fit_history(system_history(MAX_SYSTEM_HISTORY_SAMPLES as u64));
     assert!(!most.truncated);
-    assert_eq!(most.samples.len(), MAX_HISTORY_SAMPLES);
+    assert_eq!(most.samples.len(), MAX_SYSTEM_HISTORY_SAMPLES);
+    assert_eq!(system_history_cap(None), MAX_SYSTEM_HISTORY_SAMPLES);
+    assert_eq!(system_history_cap(Some(0)), 1);
+    assert_eq!(system_history_cap(Some(u32::MAX)), MAX_SYSTEM_HISTORY_SAMPLES);
     assert_eq!(history_cap(None), MAX_HISTORY_SAMPLES);
     assert_eq!(history_cap(Some(0)), 1);
     assert_eq!(history_cap(Some(7)), 7);
@@ -165,6 +171,7 @@ fn assert_like_example(sent: &Value, example: &Value) {
         "battery_percent",
         "battery_assist",
         "cpu_package_power_mw",
+        "battery_voltage_mv",
     ] {
         assert_eq!(sent[field], example[field], "{field}");
     }

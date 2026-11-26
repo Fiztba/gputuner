@@ -10,6 +10,12 @@ use gt_ipc::Event;
 
 /// Default and upper bound for `get_history` when the client names no limit.
 pub const MAX_HISTORY_SAMPLES: usize = 4096;
+/// Default and upper bound for `get_system_history`: lower than for a GPU's,
+/// so that the widest system samples the wire allows (with the battery's
+/// voltage among their fields) still fit one frame untrimmed: an hour of
+/// samples at the default pace of one a second, more than the thirty minutes
+/// the service keeps at that pace.
+pub const MAX_SYSTEM_HISTORY_SAMPLES: usize = 3_600;
 /// Room left in a frame for the response envelope around a history result.
 const HISTORY_ENVELOPE_BYTES: usize = 4096;
 
@@ -77,6 +83,14 @@ pub fn fit_history<R: Trim>(mut result: R) -> R {
 /// for, at least one, and never more than [`MAX_HISTORY_SAMPLES`].
 pub fn history_cap(max_samples: Option<u32>) -> usize {
     max_samples.map_or(MAX_HISTORY_SAMPLES, |n| n as usize).clamp(1, MAX_HISTORY_SAMPLES)
+}
+
+/// As [`history_cap`], for `get_system_history`, never more than
+/// [`MAX_SYSTEM_HISTORY_SAMPLES`].
+pub fn system_history_cap(max_samples: Option<u32>) -> usize {
+    max_samples
+        .map_or(MAX_SYSTEM_HISTORY_SAMPLES, |n| n as usize)
+        .clamp(1, MAX_SYSTEM_HISTORY_SAMPLES)
 }
 
 /// The event a subscriber is sent for one sample, or `None` when it is a

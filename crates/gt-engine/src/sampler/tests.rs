@@ -397,3 +397,26 @@ fn a_bounded_shutdown_gives_up_on_a_stuck_thread_and_drop_does_not_wait_either()
     drop(stuck);
     assert!(began.elapsed() < Duration::from_millis(1_000), "drop waited for the stuck thread");
 }
+
+#[test]
+fn the_battery_voltage_is_in_every_system_sample_from_its_own_reader() {
+    let meter = crate::testing::FakeVoltageMeter::reading(Some(16_255));
+    let system = Arc::new(FakeSystem::on_ac_discharging().with_voltage_meter(&meter));
+    let sampler = Sampler::start(Vec::new(), system, SamplerConfig::fast(5)).unwrap();
+    let rx = sampler.subscribe();
+    assert_eq!(recv_system(&rx).battery_voltage_mv, Some(16_255));
+    // A reading that fails leaves the field empty, and the sample goes on.
+    meter.set_reading(None);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let sample = recv_system(&rx);
+        if sample.battery_voltage_mv.is_none() {
+            assert_eq!(sample.battery_rate_mw, Some(-18_250));
+            break;
+        }
+        assert!(Instant::now() < deadline, "the failed reading never showed");
+    }
+    // A source with no reader: none, always.
+    let bare = Sampler::start(Vec::new(), Arc::new(FakeSystem::on_ac_discharging()), SamplerConfig::fast(5)).unwrap();
+    assert_eq!(recv_system(&bare.subscribe()).battery_voltage_mv, None);
+}

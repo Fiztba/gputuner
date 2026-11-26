@@ -58,6 +58,8 @@ struct SystemStats {
     battery_rate: Stat,
     /// The CPU package's draw, over the samples that had one.
     cpu_package: Stat,
+    /// The battery's voltage, over the samples that had one.
+    battery_voltage: Stat,
 }
 
 /// Collects samples per GPU, ordered by GPU id, plus the system samples.
@@ -79,6 +81,7 @@ impl Monitor {
         // Missing (an older service) and `null` (no meter, or the read
         // failed) are both a sample without a reading.
         s.cpu_package.add(sample, "cpu_package_power_mw");
+        s.battery_voltage.add(sample, "battery_voltage_mv");
     }
 
     pub fn add(&mut self, gpu: &str, sample: &Value) {
@@ -143,6 +146,8 @@ impl Monitor {
             "min_cpu_package_power_mw": sys.cpu_package.min,
             "avg_cpu_package_power_mw": sys.cpu_package.avg(),
             "max_cpu_package_power_mw": sys.cpu_package.max,
+            "min_battery_voltage_mv": sys.battery_voltage.min,
+            "max_battery_voltage_mv": sys.battery_voltage.max,
         });
         json!({
             "source": source,
@@ -236,6 +241,13 @@ fn system_text(out: &mut String, system: &Value) {
         scalar("avg_cpu_package_power_mw", &system["avg_cpu_package_power_mw"]),
         scalar("max_cpu_package_power_mw", &system["max_cpu_package_power_mw"])
     );
+    // Said only where a voltage was read: its lowest and highest, since a
+    // fall within seconds is what to look for.
+    let lowest = crate::commands::volts_text(&system["min_battery_voltage_mv"]);
+    let highest = crate::commands::volts_text(&system["max_battery_voltage_mv"]);
+    if let (Some(lowest), Some(highest)) = (lowest, highest) {
+        let _ = writeln!(out, "  battery voltage: lowest {lowest} / highest {highest}");
+    }
 }
 
 #[cfg(test)]

@@ -52,7 +52,7 @@ pub use events::EngineEvent;
 pub use profiles::{ProfileError, ProfilesUnreadable, Settle};
 pub use sampler::{
     CpuMeter, PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig,
-    SystemSource, NO_BUSY_METER, NO_CPU_METER,
+    SystemSource, VoltageMeter, NO_BUSY_METER, NO_CPU_METER, NO_VOLTAGE_METER,
 };
 pub use tuning::{ApplyLevel, TuningError, TuningStoreError};
 
