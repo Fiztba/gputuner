@@ -1096,8 +1096,10 @@ first, and if Windows does not see one the test is not run:** without a battery 
 lost adapter is a machine switched off.
 
 Left open: the wire cannot say whether no sustained limit fits or a GPU's limit is simply
-not known; when discovery builds two engines in one start the second one's log line says
-the clamp "goes on as it was"; `cpu_first` and a fixed split are not built.
+not known; `cpu_first` and a fixed split are not built. (Closed on 2026-11-26: when
+discovery builds two engines in one start, the second one's log line said the clamp
+"goes on as it was". It says so now only once the budget has had a sample; before that
+every engine says that the standing cap is set with the first sample on mains.)
 
 *The clamp, second design: a standing cap* (owner, 2026-11-25, after the adapter was lost
 twice). **Built and tested against fakes (2026-11-25); not seen live.** It replaces
@@ -2103,6 +2105,32 @@ named constant):
   limit went with the old rating (`--json`: `forgot_learned_limit_mw`), for which they
   read the budget before the change and, when something was learned, after it. 2,247
   Rust tests; 706 in the window.
+
+*The battery's part of the safeguard. **Proposed 2026-11-26; not agreed and not built.***
+The override's design leaves it to the adapter budget ("The battery's part of the
+safeguard comes with the adapter budget"), and the guard as built steers the CPU's cap
+only. One case is left without an answer: a power limit above the factory maximum is
+applied, the CPU's cap is already at its floor, and the battery still helps. The guard
+then learns nothing and says so, and nothing else happens, although the one thing that
+could still give way is this app's own raise.
+
+- *Proposed rule:* with the budget on, a proof of the guard's (any of its three) that
+  comes while the cap is at its floor and a limit above the factory maximum is applied
+  on a GPU **sets that limit aside**, as the safeguard does after a hardware power
+  brake: it is put back at once, the controller's target first; its profile, when it
+  came from one, becomes `suspect` and loses its start mark; an incident `set_aside`
+  says that the battery was helping on mains with the CPU already at its lowest, with
+  the draw. Bringing it back is applying and keeping it again by hand, as after every
+  setting aside. Nothing is learned from that proof.
+- *Why the CPU gives way first and the raise only then:* the raise is what the app is
+  for, and the budget already takes the CPU's share from what the GPUs' highest limits
+  leave. The other order (any proof under a raised limit sets it aside before a lower
+  limit is learned) would take the raise away at the first sag near the limit.
+- *With the budget off* nothing watches the battery, and the proposal leaves that so:
+  the plan's adapter warning is what is said then. Watching the battery whenever a
+  raised limit is applied, budget or not, would need the reserve and a limit to judge
+  "near the limit" by, which is the budget's numbers again.
+- It only lowers: a limit goes back to what the factory allows.
 
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
@@ -3792,7 +3820,48 @@ Not seen yet: anything from an elevated window (the write, the proof, keep, remo
 "allow" switch, a slider above the factory maximum and its question, a raised profile);
 the `override` event, which the installed service does not send; the coloured stretch.
 
-Left open: the window takes no firmware image (`gputuner override image` does); the
+*The window takes a firmware image (built 2026-11-26, against fakes; not seen in the real
+window).* Until then only `gputuner override image` could hand one over, so a user of the
+window alone never got a map.
+
+- *The button* sits in the page's "Factory values" part, under the image's line: "Give a
+  firmware image...", or "Replace the firmware image..." when the service holds one. It
+  needs the `override` level like the page's other writes: in a window that is not
+  elevated it is off, with the same hint and the same "Restart as administrator".
+- *The file* is chosen in Windows' own open-file dialog (filters: "Firmware image files
+  (*.rom;*.bin)" and "All files"), read once and whole off the UI thread, never more
+  than one byte beyond 2 MiB. A file that cannot be read, is empty or is too long is
+  refused on the page before anything is sent. The window does not look inside it.
+- *Replacing* asks first, in the state's figures: the image kept now (bytes, the first
+  twelve characters of its hash, when it was taken), the file that replaces it, and that
+  the service refuses a file that is not this GPU's and then keeps what it has.
+  "Replace" and "Cancel", Cancel the default. With none held there is no question.
+- *Sending* is the wire as designed: pieces of at most 256 KiB in order on the one
+  connection, each with the whole file's size and SHA-256; the page says how many bytes
+  have gone and is busy meanwhile; the whole send runs under the page's 20 seconds for a
+  write. The last answer's state is shown as every state is, with "The service took the
+  firmware image: N bytes." A refusal is the service's own sentence after "Not taken:",
+  followed by what stays (the image kept before, or none).
+- *One quiet sentence* under the button says what such a file is, that GPUTuner does not
+  read it out of the GPU, and that it must be this GPU's and of the firmware version the
+  driver reports. It names no other program and no way of getting one. The sentence that
+  sent the user to the command line is gone.
+- *Where it is:* `ServiceClient.Image.cs` (`PutFirmwareImageAsync`,
+  `SendFirmwareImageAsync`); `OverrideViewModel.Image.cs` and `.ImageText.cs`; the
+  chooser behind `IImageFileChooser` (`FirmwareFileChooser` is the real one), so that no
+  test opens a dialog. The question uses the budget page's two-answer dialog.
+- Tested: 233 and 497 in the window (730). No test image is a file of the repository:
+  they are bytes made in memory, or files under the system's temporary folder that the
+  test deletes. Looked at in renderings at 704 and 1084 wide: no image, one held, while
+  sending, taken, refused, and the question.
+- Left open: the dialog and the question were never opened for real; the two size limits
+  are written again in C# and only pinned by a test, not checked against the Rust
+  constants; `OverrideReloadTests.RemoveAndReloadNowEndsWithTheFactoryValuesAgain`, which
+  this build did not touch, failed once in one full run of the builder's (it ran a minute
+  and a half and sent a second `reload_driver`) and passed in every run since: a test that
+  depends on timing, not yet looked into.
+
+Left open: the
 "allow" switch and the adapter rating each keep their own copy of the machine settings
 until the next connection; the `set_aside` line stays for as long as that incident is the
 service's last one, also after the profile is kept again; a limit row puts "Now:" on a

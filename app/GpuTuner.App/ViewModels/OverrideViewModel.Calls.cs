@@ -22,7 +22,7 @@ public sealed partial class OverrideViewModel
     internal Task Busy { get; private set; } = Task.CompletedTask;
 
     /// <summary>The section of the page a call's outcome line belongs under.</summary>
-    private enum Part { Plan, Foreign, KeepRemove, Allow, Reload }
+    private enum Part { Plan, Foreign, KeepRemove, Allow, Reload, Image }
 
     /// <summary>
     /// One request of the page, with the words for each way it can end. <see cref="Send"/>
@@ -174,6 +174,7 @@ public sealed partial class OverrideViewModel
             case Part.Foreign: _foreignMessage = line; break;
             case Part.KeepRemove: _keepRemoveMessage = line; break;
             case Part.Reload: _reloadMessage = line; break;
+            case Part.Image: _imageMessage = line; break;
             default: _allowMessage = line; break;
         }
     }

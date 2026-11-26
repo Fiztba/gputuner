@@ -139,16 +139,28 @@
                     <StackPanel>
                         <TextBlock Text="Factory values" Style="{StaticResource Heading}" />
                         <TextBlock Text="{Binding ImageLine}" Style="{StaticResource Line}" />
-                        <TextBlock Text="{Binding FactoryHeading}" Style="{StaticResource Line}" Margin="0,8,0,4"
+                        <!-- The image: one button that gives or replaces it, what such a file is,
+                             the bytes sent while it goes, and what came of it -->
+                        <StackPanel x:Name="ImagePanel" Margin="0,10,0,0"
+                                    Visibility="{Binding ShowImageButton, Converter={StaticResource BoolToVisibility}}">
+                            <Button Content="{Binding ImageButtonText}" Click="OnGiveImage" Style="{StaticResource AdminButton}"
+                                    IsEnabled="{Binding CanGiveImage}" HorizontalAlignment="Left" Margin="0,0,0,6"
+                                    AutomationProperties.Name="{Binding ImageButtonName}" />
+                            <TextBlock Text="{Binding ImageNoteText}" Style="{StaticResource Muted}" />
+                            <TextBlock Text="{Binding ImageProgressLine}" Style="{StaticResource Line}" Margin="0,6,0,0"
+                                       Visibility="{Binding HasImageProgress, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Text="{Binding ImageMessage}" Tag="{Binding ImageMessageIsError}"
+                                       Style="{StaticResource Outcome}"
+                                       Visibility="{Binding HasImageMessage, Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding FactoryHeading}" Style="{StaticResource Line}" Margin="0,12,0,4"
                                    Visibility="{Binding HasMap, Converter={StaticResource BoolToVisibility}}" />
                         <ItemsControl ItemsSource="{Binding FactoryRows}" ItemTemplate="{StaticResource LineTemplate}"
                                       IsTabStop="False"
                                       Visibility="{Binding HasMap, Converter={StaticResource BoolToVisibility}}" />
                         <TextBlock Text="{Binding UnconfirmedNoteText}" Style="{StaticResource Muted}" Margin="0,4,0,0"
                                    Visibility="{Binding HasUnconfirmed, Converter={StaticResource BoolToVisibility}}" />
-                        <TextBlock Text="{Binding NoMapLine}" Style="{StaticResource Line}" Margin="0,8,0,0"
-                                   Visibility="{Binding HasNoMap, Converter={StaticResource BoolToVisibility}}" />
-                        <TextBlock Text="{Binding HowToGiveImageText}" Style="{StaticResource Muted}" Margin="0,4,0,0"
+                        <TextBlock Text="{Binding NoMapLine}" Style="{StaticResource Line}" Margin="0,12,0,0"
                                    Visibility="{Binding HasNoMap, Converter={StaticResource BoolToVisibility}}" />
                     </StackPanel>
                 </Border>

@@ -35,6 +35,10 @@ public partial class MainWindow : Window
         // graphics driver is reloaded), at the next restart of Windows, or "Cancel", which is
         // the default and what Enter and Esc give.
         _viewModel.OverrideCard.Choose = question => LoadChoiceWindow.Ask(this, question);
+        // The firmware image file is chosen in WPF's own open-file dialog. Replacing an image
+        // the service holds is asked about first, with "Cancel" as the default.
+        _viewModel.OverrideCard.FileChooser = new FirmwareFileChooser(this);
+        _viewModel.OverrideCard.AskToGoOn = question => BudgetQuestionWindow.Ask(this, question);
         // Once Windows has started the window again as administrator, this one closes.
         _viewModel.OverrideCard.Shutdown = () => Application.Current.Shutdown();
         DataContext = _viewModel;

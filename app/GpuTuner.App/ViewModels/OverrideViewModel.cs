@@ -38,6 +38,7 @@ public sealed partial class OverrideViewModel : ObservableObject
     private (string Text, bool IsError) _keepRemoveMessage = (string.Empty, false);
     private (string Text, bool IsError) _allowMessage = (string.Empty, false);
     private (string Text, bool IsError) _reloadMessage = (string.Empty, false);
+    private (string Text, bool IsError) _imageMessage = (string.Empty, false);
 
     public OverrideViewModel()
     {
@@ -188,8 +189,6 @@ public sealed partial class OverrideViewModel : ObservableObject
             ? "No map of the factory values, and the service gave no reason."
             : "No map of the factory values: " + Format.WithStop(state.NoMapReason)
         : string.Empty;
-
-    public string HowToGiveImageText => HowToGiveImage;
 
     // 4. In the driver's settings now.
 
@@ -405,7 +404,7 @@ public sealed partial class OverrideViewModel : ObservableObject
         // What was planned and said was about the GPU selected before.
         _plan = null;
         _planRequest = null;
-        _foreignMessage = _planMessage = _keepRemoveMessage = _reloadMessage = (string.Empty, false);
+        _foreignMessage = _planMessage = _keepRemoveMessage = _reloadMessage = _imageMessage = (string.Empty, false);
         // A line about a reload of this GPU that was said while another was selected, or that
         // belongs to a reload still being carried out, is shown again.
         if (gpu is not null && _held.Remove(gpu, out var held)) Report(held.Part, held.Text, held.IsError);

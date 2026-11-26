@@ -25,7 +25,7 @@ public sealed class OverrideLayoutTests
 
     private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 
-    private static Task<LaidOutPages> ShowAsync(OverrideSession session, int tab) =>
+    internal static Task<LaidOutPages> ShowAsync(OverrideSession session, int tab) =>
         session.Ui.RunAsync(async () =>
         {
             var pages = new LaidOutPages(session.Window, LaidOutPages.Usual);
@@ -38,7 +38,7 @@ public sealed class OverrideLayoutTests
         });
 
     /// <summary>Lays the page out at each size; returns its texts, buttons and problems at each.</summary>
-    private static async Task<List<(Size Size, List<string> Texts, List<(string, bool)> Buttons, List<string> Problems)>>
+    internal static async Task<List<(Size Size, List<string> Texts, List<(string, bool)> Buttons, List<string> Problems)>>
         AtEverySize(OverrideSession session, LaidOutPages pages, string state)
     {
         var shots = new List<(Size, List<string>, List<(string, bool)>, List<string>)>();
@@ -63,7 +63,7 @@ public sealed class OverrideLayoutTests
         return shots;
     }
 
-    private static void AssertNothingClipped(IEnumerable<(Size Size, List<string> Texts, List<(string, bool)> Buttons, List<string> Problems)> shots)
+    internal static void AssertNothingClipped(IEnumerable<(Size Size, List<string> Texts, List<(string, bool)> Buttons, List<string> Problems)> shots)
     {
         foreach (var (size, _, _, problems) in shots)
         {
@@ -133,7 +133,7 @@ public sealed class OverrideLayoutTests
             [
                 page.Heading, page.GpuLine, page.SelectionNoteText, page.AdminText, page.AdminMessage,
                 "State", page.StateText, .. page.WrittenLines, .. page.AfterLines,
-                "Factory values", page.ImageLine, page.FactoryHeading, .. page.FactoryRows, page.UnconfirmedNoteText,
+                "Factory values", page.ImageLine, page.ImageNoteText, page.FactoryHeading, .. page.FactoryRows, page.UnconfirmedNoteText,
                 "In the driver's settings now", .. page.KeyLines, page.KeyEffectLine, page.ForeignNoteText,
                 page.ForeignMessage,
                 "Raise a ceiling", page.RaiseNoteText,
@@ -154,6 +154,7 @@ public sealed class OverrideLayoutTests
         Assert.Equal(
             [
                 ("Read again", true), ("Restart as administrator", true),
+                ("Replace the firmware image...", false),
                 ("Remove the other program's values...", false), ("Check this request", true),
                 ("Write to the driver's settings...", false), ("Run the proof...", false), ("Keep", false),
                 ("Remove...", false),
@@ -360,7 +361,7 @@ public sealed class OverrideLayoutTests
         var shots = await AtEverySize(session, pages, "no-map");
         AssertNothingClipped(shots);
         Assert.Contains(OverrideViewModel.NoInputs, shots[0].Texts);
-        Assert.Contains(OverrideViewModel.HowToGiveImage, shots[0].Texts);
+        Assert.Contains(OverrideViewModel.ImageNote, shots[0].Texts);
         Assert.DoesNotContain(shots[0].Buttons, b => b.Item1 == "Check this request");
 
         session.Fake.Respond = request => Task.FromResult<JsonNode?>(

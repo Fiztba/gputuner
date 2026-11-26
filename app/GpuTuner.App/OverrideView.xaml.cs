@@ -7,9 +7,9 @@ namespace GpuTuner.App;
 /// <summary>
 /// The "Beyond factory limits" page. Its DataContext is the window's
 /// <see cref="OverrideViewModel"/>. "Check this request" and "Read again" only read; every
-/// other button asks the service to write, keep or remove the power-ceiling override, to reload
-/// the graphics driver, or to switch "allow unvalidated overrides", after the questions the
-/// view model asks.
+/// other button asks the service to take a firmware image, to write, keep or remove the
+/// power-ceiling override, to reload the graphics driver, or to switch "allow unvalidated
+/// overrides", after the questions the view model asks.
 /// </summary>
 public partial class OverrideView : UserControl
 {
@@ -53,6 +53,11 @@ public partial class OverrideView : UserControl
     private async void OnReload(object sender, RoutedEventArgs e)
     {
         if (Page is { } page) await page.ReloadAsync();
+    }
+
+    private async void OnGiveImage(object sender, RoutedEventArgs e)
+    {
+        if (Page is { } page) await page.GiveImageAsync();
     }
 
     private async void OnRemoveForeign(object sender, RoutedEventArgs e)

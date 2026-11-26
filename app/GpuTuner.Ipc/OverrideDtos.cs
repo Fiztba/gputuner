@@ -212,8 +212,9 @@ public sealed record GetOverrideParams(string Gpu);
 public sealed record GetOverrideResult(OverrideState? State);
 
 /// <summary>
-/// One piece of a firmware image file for <c>put_firmware_image</c>. The window does not send
-/// images: that needs an elevated client. The type exists so that the wire example is read.
+/// One piece of a firmware image file for <c>put_firmware_image</c>: the GPU, the size of the
+/// whole file, where the piece starts in it, the piece as lower-case hexadecimal text, and the
+/// SHA-256 of the whole file as lower-case hexadecimal. Sending needs the <c>override</c> level.
 /// </summary>
 public sealed record PutFirmwareImageParams(string Gpu, long TotalBytes, long Offset, string DataHex, string Sha256);
 

@@ -45,6 +45,19 @@ public static class Protocol
     /// <summary>Sent at every change of the adapter budget's numbers or of a calibration.</summary>
     public const string BudgetEvent = "budget";
 
+    /// <summary>
+    /// The longest firmware image file the service takes, in bytes (2 MiB). Must match
+    /// <c>gt_core::FIRMWARE_IMAGE_MAX_BYTES</c>.
+    /// </summary>
+    public const int FirmwareImageMaxBytes = 2 * 1024 * 1024;
+
+    /// <summary>
+    /// The most bytes of the file one <c>put_firmware_image</c> piece carries (256 KiB, sent as
+    /// twice as many hexadecimal characters). Must match
+    /// <c>gt_ipc::methods::FIRMWARE_PIECE_MAX_BYTES</c>.
+    /// </summary>
+    public const int FirmwarePieceMaxBytes = 256 * 1024;
+
     /// <summary>The only folder the window may write to.</summary>
     public static string UserDataFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolderName);
@@ -85,6 +98,12 @@ public static class Methods
 
     /// <summary>The power-ceiling override's state on one GPU. Only reads.</summary>
     public const string GetOverride = "get_override";
+
+    /// <summary>
+    /// One piece of a firmware image file for one GPU; the last piece builds the map
+    /// (<c>override</c> level). Writes nothing but the service's own copy of the file.
+    /// </summary>
+    public const string PutFirmwareImage = "put_firmware_image";
 
     /// <summary>What an override request would write, and what stands in the way. Only reads.</summary>
     public const string PlanOverride = "plan_override";

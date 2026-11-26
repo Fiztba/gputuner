@@ -22,6 +22,9 @@ internal sealed class FakeOverride
     /// <summary>When the fake's reloads begin, as the reload_driver example has it.</summary>
     public const long ReloadBegun = 1763467204;
 
+    /// <summary>When the fake says it took a firmware image whose last piece it received.</summary>
+    public const long ImageTaken = 1763640000;
+
     private readonly object _gate = new();
     private readonly List<JsonNode> _requests = [];
     private JsonObject _state = Example(Methods.GetOverride);
@@ -172,6 +175,34 @@ internal sealed class FakeOverride
         _outcome = null;
     }
 
+    /// <summary>
+    /// One piece of a firmware image: the answer says how much has been received, and with the
+    /// last piece the first GPU's state takes the image and the put_firmware_image example's map.
+    /// Called with the gate held.
+    /// </summary>
+    private JsonNode TakePiece(JsonNode parameters)
+    {
+        var total = parameters["total_bytes"]!.GetValue<long>();
+        var received = parameters["offset"]!.GetValue<long>() + parameters["data_hex"]!.GetValue<string>().Length / 2;
+        JsonNode? state = null;
+        if (received >= total)
+        {
+            _state = _state.DeepClone().AsObject();
+            _state["image"] = new JsonObject
+            {
+                ["sha256"] = parameters["sha256"]!.GetValue<string>(),
+                ["bytes"] = total,
+                ["stored"] = true,
+                ["taken_at_unix_s"] = ImageTaken,
+            };
+            _state["map"] = Example(Methods.PutFirmwareImage)["map"]!.DeepClone();
+            _state["no_map_reason"] = null;
+            state = _state.DeepClone();
+        }
+
+        return Ok(new JsonObject { ["received_bytes"] = received, ["total_bytes"] = total, ["state"] = state });
+    }
+
     /// <summary>The answer function for <see cref="FakeService.ServeRequestsAsync"/>.</summary>
     public async Task<JsonNode?> AnswerAsync(JsonNode request)
     {
@@ -228,6 +259,8 @@ internal sealed class FakeOverride
                     pending["result"]!["state"]!["status"] = "removal_pending";
                     _state = pending["result"]!["state"]!.DeepClone().AsObject();
                     return pending;
+                case Methods.PutFirmwareImage:
+                    return TakePiece(request["params"]!);
                 case Methods.GetSettings:
                     return Ok(new JsonObject
                     {
@@ -302,6 +335,25 @@ internal sealed class OverrideSession : IAsyncDisposable
     /// </summary>
     public Queue<LoadChoice> Picks { get; } = new();
 
+    /// <summary>Every two-way question the page asked, in order; its text is in <see cref="Questions"/> too.</summary>
+    public List<BudgetQuestion> GoOnQuestions { get; } = [];
+
+    /// <summary>The path the file chooser answers; null: the user chose no file. No real dialog is ever opened.</summary>
+    public string? ChosenFile { get; set; }
+
+    /// <summary>The title of every file chooser the page opened, in order.</summary>
+    public List<string> ChooserTitles { get; } = [];
+
+    /// <summary>The page's file chooser: it answers <see cref="ChosenFile"/>.</summary>
+    private sealed class FakeChooser(OverrideSession session) : IImageFileChooser
+    {
+        public string? ChooseFile(string title)
+        {
+            session.ChooserTitles.Add(title);
+            return session.ChosenFile;
+        }
+    }
+
     /// <summary>The time on the page's clock, while <see cref="UseClock"/> has given it this one.</summary>
     public DateTimeOffset Clock
     {
@@ -361,6 +413,13 @@ internal sealed class OverrideSession : IAsyncDisposable
                     session.Questions.Add(question.Text);
                     return session.Picks.Count == 0 ? LoadChoice.AtRestart : session.Picks.Dequeue();
                 };
+                page.AskToGoOn = question =>
+                {
+                    session.GoOnQuestions.Add(question);
+                    session.Questions.Add(question.Text);
+                    return session.Answers.Count == 0 || session.Answers.Dequeue();
+                };
+                page.FileChooser = new FakeChooser(session);
                 var tuning = page.ReadTuningAgain;
                 page.ReadTuningAgain = gpu =>
                 {

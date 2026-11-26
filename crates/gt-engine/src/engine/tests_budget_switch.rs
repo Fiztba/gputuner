@@ -233,10 +233,16 @@ fn a_new_engine_reads_the_budget_back_on_and_its_clamp_waits_for_mains_to_stand(
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("where the curve stops rising") && lines[0].contains("269.0 W"), "{lines:?}");
     assert!(lines[0].contains("first sample on mains"), "{lines:?}");
-    // An engine that is taken into use after it, in the same process, says
-    // that the clamp goes on as it was.
-    assert!(again.budget_at_start()[0].contains("goes on as it was"));
+    // An engine taken into use after it in the same start, before any
+    // sample has come, says the same: nothing has begun to go on with.
+    let second = again.budget_at_start();
+    assert!(second[0].contains("first sample on mains"), "{second:?}");
     assert_eq!(plan.writes().len(), writes, "the budget writes nothing at a start");
+    // Once a sample has come, one that replaces another says that the
+    // clamp goes on as it was.
+    again.calibration_sample(&SampleEvent::System { sample: on_mains(Some(20_000)) });
+    let later = again.budget_at_start();
+    assert!(later[0].contains("goes on as it was"), "{later:?}");
     drop(again);
     let _ = fs::remove_dir_all(&dir);
     let _ = BALANCED;

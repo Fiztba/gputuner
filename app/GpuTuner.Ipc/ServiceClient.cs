@@ -20,7 +20,8 @@ public sealed record ConnectResult(ServiceClient? Client, string? Reason)
 /// service to change a hardware value. The service validates, journals, writes and reads back;
 /// this client only carries the request and the answer. The profile methods are in
 /// ServiceClient.Profiles.cs, and the power-ceiling override's methods, which ask the service
-/// to write or delete values in a GPU's driver key, in ServiceClient.Override.cs. The adapter
+/// to write or delete values in a GPU's driver key, in ServiceClient.Override.cs, and the sending
+/// of a firmware image, which the service only keeps and reads, in ServiceClient.Image.cs. The adapter
 /// power budget's methods and its event, which change only the service's own numbers or ask it
 /// to switch the budget or a calibration, are in ServiceClient.Budget.cs.
 /// </summary>

@@ -4,7 +4,7 @@ using GpuTuner.App.ViewModels;
 namespace GpuTuner.App;
 
 /// <summary>
-/// Asks one <see cref="BudgetQuestion"/> of the budget page: go on, or cancel. "Cancel" has the
+/// Asks one <see cref="BudgetQuestion"/> of the budget page or the override page: go on, or cancel. "Cancel" has the
 /// focus and is what Enter, Esc and the close box give. The dialog only answers; the page sends.
 /// </summary>
 public partial class BudgetQuestionWindow : Window

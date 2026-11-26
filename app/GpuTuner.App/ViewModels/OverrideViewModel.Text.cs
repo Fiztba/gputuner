@@ -63,10 +63,6 @@ public sealed partial class OverrideViewModel
 
     internal const string NoImage = "No firmware image has been given to the service for this GPU.";
 
-    internal const string HowToGiveImage =
-        "The image is given to the service with gputuner override image <file> from an " +
-        "administrator terminal. This window does not take images yet.";
-
     internal const string KeyEmpty = "There are no override values in the driver's settings for this GPU.";
 
     internal const string ForeignNote =

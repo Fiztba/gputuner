@@ -840,7 +840,7 @@ public sealed class OverridePageTests
     }
 
     [Fact]
-    public async Task AGpuWithoutAMapOffersNoCeilingAndSaysHowAnImageIsGiven()
+    public async Task AGpuWithoutAMapOffersNoCeilingAndAButtonToGiveAnImage()
     {
         await using var session = await OverrideSession.StartAsync();
 
@@ -853,10 +853,8 @@ public sealed class OverridePageTests
             Assert.Equal("GPU: Intel(R) UHD Graphics", page.GpuLine);
             Assert.Equal("No firmware image has been given to the service for this GPU.", page.ImageLine);
             Assert.Equal("No map of the factory values: no firmware image has been given for this GPU.", page.NoMapLine);
-            Assert.Equal(
-                "The image is given to the service with gputuner override image <file> from an administrator " +
-                "terminal. This window does not take images yet.",
-                page.HowToGiveImageText);
+            Assert.Equal("Give a firmware image...", page.ImageButtonText);
+            Assert.Equal(OverrideViewModel.ImageNote, page.ImageNoteText);
             Assert.False(page.HasInputs);
             Assert.True(page.ShowNoInputs);
             Assert.True(page.IsKeyEmpty);

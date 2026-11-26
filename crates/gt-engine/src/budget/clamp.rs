@@ -485,8 +485,10 @@ impl Budget {
     /// What a start of the service says about the clamp, on every engine
     /// taken into use: with the budget on, the share and the standing cap
     /// that is set as soon as the first sample on mains has come (the first
-    /// engine of the process), or that the clamp goes on as it was (one that
-    /// replaces another). Writes nothing; reads the GPUs' controls.
+    /// engine of the process, and every engine taken into use before the
+    /// budget has had a sample: discovery may build two in one start), or
+    /// that the clamp goes on as it was (one that replaces another after
+    /// that). Writes nothing; reads the GPUs' controls.
     pub(crate) fn at_start(&self, ctx: &Ctx<'_>) -> Vec<String> {
         let Some(file) = self.mem().file.clone().ok().filter(|file| file.enabled) else {
             return Vec::new();
@@ -497,7 +499,8 @@ impl Budget {
         };
         let rule = self.rule_line(ctx, true);
         let mut mem = self.mem();
-        if mem.announced {
+        // Only a clamp that has had a sample has anything to go on with.
+        if mem.announced && mem.newest.is_some() {
             return vec![format!(
                 "budget: the adapter budget is on, with {allowance}, and the clamp goes on as it \
                  was in this run of the service; {rule}"
