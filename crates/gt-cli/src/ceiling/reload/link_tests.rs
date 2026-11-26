@@ -141,6 +141,31 @@ fn a_reload_lost_with_none_under_way_is_sent_again_once() {
 }
 
 #[test]
+fn a_reload_whose_answer_was_lost_and_that_has_ended_since_is_not_asked_for_again() {
+    // `override remove --now`: the removal leaves the values pending, the
+    // reload is written and its answer lost, and by the time a new
+    // connection reads the state the driver has let go of them.
+    let script = Script::one_gpu();
+    script.answer(Method::RemoveOverride, removed(&pending(false)));
+    script.disconnect(Method::ReloadDriver);
+    script.connects().state(&ended(OverrideStatus::None, true));
+    let remove = Override { action: Action::RemoveNow { yes: true }, gpu: None };
+    let out: Value = serde_json::from_str(&script.run(&remove, true).unwrap()).unwrap();
+    assert!(script.done());
+    assert_eq!(script.sent(Method::ReloadDriver), [0], "asked for once");
+    assert_eq!(script.sent(Method::GetOverride), [1], "one read, and no wait after it");
+    assert_eq!(out["outcome"], "removed", "{out}");
+
+    // The rule, by itself: only from the two statuses a reload is asked
+    // for in, and only when the status has moved on.
+    use super::link::reload_ended;
+    use OverrideStatus::{Kept, None as Gone, OnTrial, RemovalPending, Written};
+    assert!(reload_ended(Written, OnTrial) && reload_ended(RemovalPending, Gone));
+    assert!(!reload_ended(Written, Written) && !reload_ended(RemovalPending, RemovalPending));
+    assert!(!reload_ended(Kept, Gone) && !reload_ended(Gone, OnTrial));
+}
+
+#[test]
 fn a_step_that_never_gets_through_says_it_did_not_reach_the_service() {
     // The removal after the proof passed: no pipe for the whole time.
     let script = Script::one_gpu();

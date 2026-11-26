@@ -236,6 +236,15 @@ pub(crate) fn reload(
             let reply = json!({ "state": state, "answer": "restarting", "answer_lost": true });
             (reply, state, ReloadAnswer::Restarting)
         }
+        // The answer was lost, and the reload has ended since: there is
+        // nothing left to wait for. The connection the state was read on
+        // may still be dropped by the service's disconnect, as after a wait.
+        link::Delivered::Ended(state) => {
+            link.stale();
+            let reply = json!({ "state": state, "answer": "restarting", "answer_lost": true });
+            let begun = last.cloned().unwrap_or_else(|| state.clone());
+            return Ok(Reloaded { reply, begun, came: Came::Ended(state) });
+        }
     };
     let came = match answer {
         ReloadAnswer::WindowsRestartNeeded => Came::WindowsRestartNeeded,

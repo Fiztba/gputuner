@@ -18,7 +18,9 @@ namespace GpuTuner.App.ViewModels;
 /// after a reload goes on the connection the window has then, and is tried again on the next
 /// one when its connection is lost before an answer, for up to <see cref="StepRetryLimit"/>:
 /// a removal is sent again; a reload only when the state read first says that none is under
-/// way. That is what the command line's link.rs does. Only the service restarts anything.
+/// way and that the status is still the one it was asked in (a status that has moved on
+/// after a request that was sent and lost means the reload has ended already). That is
+/// what the command line's link.rs does. Only the service restarts anything.
 /// </remarks>
 public sealed partial class OverrideViewModel
 {
@@ -83,6 +85,9 @@ public sealed partial class OverrideViewModel
 
         public OverrideState? UnderWay { get; init; }
 
+        /// <summary>The state read after a reload's answer was lost, when it says the reload has ended.</summary>
+        public OverrideState? Ended { get; init; }
+
         public ServiceErrorException? Refusal { get; init; }
 
         public string? Failure { get; init; }
@@ -142,10 +147,13 @@ public sealed partial class OverrideViewModel
     /// Sends one step through the connection the window has, and tries it again on the next one
     /// when its connection is lost before an answer, for up to <see cref="StepRetryLimit"/>. For
     /// a reload every try after a lost one first reads the state, and a reload under way says
-    /// that the first request arrived. Never throws.
+    /// that the first request arrived; so does, after a request that was sent and lost, a
+    /// status other than <paramref name="from"/>, the one the reload was asked in: it has
+    /// ended. Never throws.
     /// </summary>
     private async Task<Delivered<T>> DeliverAsync<T>(
-        string gpu, string method, string what, bool reload, Func<ServiceClient, CancellationToken, Task<T>> send)
+        string gpu, string method, string what, bool reload, Func<ServiceClient, CancellationToken, Task<T>> send,
+        OverrideStatus from = OverrideStatus.Other)
     {
         _delivering = true;
         try
@@ -171,6 +179,7 @@ public sealed partial class OverrideViewModel
                             {
                                 if (ReferenceEquals(_client, client)) Store(gpu, read, _epoch);
                                 if (read.ReloadBegunAtUnixS is not null) return new Delivered<T> { UnderWay = read };
+                                if (sentAndLost && ReloadEnded(from, read.Status)) return new Delivered<T> { Ended = read };
                             }
                         }
 
@@ -227,6 +236,14 @@ public sealed partial class OverrideViewModel
         }
     }
 
+    /// <summary>
+    /// Whether a reload asked for in the status <paramref name="from"/> has ended, going by the
+    /// status read afterwards with no reload under way: a reload is asked for in
+    /// <c>written</c> or <c>removal_pending</c> only, and every end of one leaves that status.
+    /// </summary>
+    internal static bool ReloadEnded(OverrideStatus from, OverrideStatus now) =>
+        from is OverrideStatus.Written or OverrideStatus.RemovalPending && now != from;
+
     /// <summary>Waits <see cref="RetryPause"/>, or less when a new connection comes.</summary>
     private async Task PauseAsync(ServiceClient? at)
     {
@@ -266,7 +283,16 @@ public sealed partial class OverrideViewModel
         var before = _states.TryGetValue(gpu, out var known) ? known.Status : OverrideStatus.Other;
         var delivered = await DeliverAsync(
             gpu, Methods.ReloadDriver, "the graphics driver is being reloaded", reload: true,
-            (client, ct) => client.ReloadDriverAsync(gpu, ct));
+            (client, ct) => client.ReloadDriverAsync(gpu, ct), before);
+        if (delivered.Ended is { } already)
+        {
+            // The answer was lost, and the state read since says that the reload has ended:
+            // there is nothing to wait for, and nothing to ask for again.
+            ReadTuningAgain?.Invoke(gpu);
+            Render();
+            return new Reloaded(already, before);
+        }
+
         if (delivered.Refusal is { } refusal)
         {
             ReportFor(gpu, part, Refused("Not reloaded. ", refusal), isError: true);

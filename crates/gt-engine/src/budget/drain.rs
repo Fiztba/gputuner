@@ -151,15 +151,31 @@ impl Budget {
             match self.nothing_to_gain(ctx, &file, sample, gpus) {
                 // The cap stands at its floor already: a lower limit would
                 // change nothing, so none is learned ("it steers the CPU's
-                // cap only").
-                Some(why) => lines.push(format!(
-                    "budget: the battery helps on mains ({}) while the CPU and the GPUs draw {} W, and {why}: \
-                     a lower total draw limit would change nothing, because the drain guard steers the CPU's \
-                     cap only and lowers no GPU's limit, so the limit of {} W is not learned.",
-                    proof_words(learned.proof),
-                    w(learned.draw_mw),
-                    w(learned.mw)
-                )),
+                // cap only"). What can still give way is a GPU's limit above
+                // its factory maximum: that is the safeguard's, which is told.
+                Some((why, at_floor)) => {
+                    let safeguard = if at_floor {
+                        "; where a GPU's limit above its factory maximum is applied, the safeguard sets it aside"
+                    } else {
+                        ""
+                    };
+                    lines.push(format!(
+                        "budget: the battery helps on mains ({}) while the CPU and the GPUs draw {} W, and \
+                         {why}: a lower total draw limit would change nothing, because the drain guard \
+                         steers the CPU's cap only, so the limit of {} W is not learned{safeguard}.",
+                        proof_words(learned.proof),
+                        w(learned.draw_mw),
+                        w(learned.mw)
+                    ));
+                    if at_floor {
+                        self.mem().battery_aside = Some(format!(
+                            "the drain guard had proof that the battery helps on mains ({}) while the CPU \
+                             and the GPUs drew {} W, with the CPU's cap at its floor already",
+                            proof_words(learned.proof),
+                            w(learned.draw_mw)
+                        ));
+                    }
+                }
                 None => {
                     if let Some(next) = self.learn(ctx, &file, learned, lines) {
                         file = next;
@@ -185,23 +201,28 @@ impl Budget {
     /// Whether a lower limit would change nothing: the standing cap for the
     /// numbers as they are is the floor already, or nothing is left for the
     /// CPU and the GPUs beside the reserve. `Some` says which, as part of a
-    /// sentence; `None`: a lower limit lowers the cap. Where the rule cannot
-    /// be worked out for another reason (a GPU's highest limit is not known)
-    /// a limit is learned all the same and holds once the rule is back.
-    fn nothing_to_gain(&self, ctx: &Ctx<'_>, file: &BudgetFile, sample: &SystemSample, gpus: &[GpuDraw]) -> Option<String> {
+    /// sentence, and whether it is the floor (true); `None`: a lower limit
+    /// lowers the cap. Where the rule cannot be worked out for another
+    /// reason (a GPU's highest limit is not known) a limit is learned all
+    /// the same and holds once the rule is back.
+    fn nothing_to_gain(&self, ctx: &Ctx<'_>, file: &BudgetFile, sample: &SystemSample, gpus: &[GpuDraw]) -> Option<(String, bool)> {
         let reading = self.reading(ctx, file, Some(sample), gpus.to_vec(), false);
         if reading.allowance_mw.is_err() {
-            return Some("nothing is left for the CPU and the GPUs beside the system reserve as it is".to_owned());
+            let why = "nothing is left for the CPU and the GPUs beside the system reserve as it is";
+            return Some((why.to_owned(), false));
         }
         let rule = curve::rule(&reading.curve, &reading.allowance_mw, &reading.gpu_limits_mw).ok()?;
         match rule.standing {
-            curve::Standing::Floor { over_by_mw } => Some(format!(
-                "the standing cap is at its floor of {CPU_CAP_FLOOR_MHZ} MHz already, where the CPU's draw is \
-                 over its share by {} W",
-                w(over_by_mw)
+            curve::Standing::Floor { over_by_mw } => Some((
+                format!(
+                    "the standing cap is at its floor of {CPU_CAP_FLOOR_MHZ} MHz already, where the CPU's draw \
+                     is over its share by {} W",
+                    w(over_by_mw)
+                ),
+                true,
             )),
             curve::Standing::Cap(cap) if cap <= CPU_CAP_FLOOR_MHZ => {
-                Some(format!("the standing cap is at its floor of {CPU_CAP_FLOOR_MHZ} MHz already"))
+                Some((format!("the standing cap is at its floor of {CPU_CAP_FLOOR_MHZ} MHz already"), true))
             }
             curve::Standing::Cap(_) => None,
         }

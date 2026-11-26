@@ -187,6 +187,11 @@ struct Mem {
     last_sag: Option<gt_core::guard::Sag>,
     /// The newest proof not learned from since the service started.
     not_learned: Option<gt_core::guard::NotLearned>,
+    /// What the guard saw when a proof came with the cap at its floor, as
+    /// the end of a sentence, until the engine takes it
+    /// ([`Budget::take_battery_aside`]): the safeguard's sign to set a GPU's
+    /// limit above the factory maximum aside.
+    battery_aside: Option<String>,
 }
 
 /// Every GPU's limits as read at `at_ms`.
@@ -278,6 +283,7 @@ impl Budget {
             guard_trimming: false,
             last_sag: None,
             not_learned: None,
+            battery_aside: None,
         };
         Self { op: Mutex::new(()), mem: Mutex::new(mem) }
     }
@@ -369,11 +375,21 @@ impl Budget {
         let seen = higher(file.and_then(|file| file.floor_draw_seen_mw), mem.governor.floor_seen_mw());
         let minimum = file.and_then(|file| file.cpu_minimum).map(|minimum| minimum.mw);
         FitFigures {
+            enabled: file.is_some_and(|file| file.enabled),
             own_limit_mw: file.and_then(|file| file.total_draw_limit_mw),
             learned_limit_mw: file.and_then(|file| file.learned).map(|learned| learned.mw),
             reserve_mw: file.and_then(|file| file.reserve).map(|reserve| reserve.mw),
             cpu_floor_mw: gt_core::budget::cpu_floor_draw_mw(minimum, seen),
         }
+    }
+
+    /// Takes what the guard saw when a proof came with the cap at its floor
+    /// in a pass since the last call, as the end of a sentence; `None` when
+    /// none did. The engine asks after every pass and hands it to the
+    /// safeguard, which sets a limit above the factory maximum aside where
+    /// one is applied. Reads nothing.
+    pub(crate) fn take_battery_aside(&self) -> Option<String> {
+        self.mem().battery_aside.take()
     }
 
     /// Publishes the state as it is now to the engine's listeners.
@@ -398,6 +414,8 @@ impl Budget {
 /// in milliwatts ([`Budget::fit_figures`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FitFigures {
+    /// Whether the budget is switched on.
+    pub enabled: bool,
     /// The user's own total draw limit, where one is set.
     pub own_limit_mw: Option<u32>,
     /// The limit the drain guard learned, if any.

@@ -301,11 +301,105 @@ fn with_the_cap_at_its_floor_a_proof_learns_nothing_and_says_why() {
     let lines: Vec<String> = (62..62 + 200).flat_map(|s| pass(&rig, s, 30_000, GPU, REST, true)).collect();
     let said: Vec<&String> = lines.iter().filter(|line| line.contains("is not learned")).collect();
     assert_eq!(said.len(), 1, "said once for the run: {lines:#?}");
-    assert!(said[0].contains("at its floor of 1000 MHz already") && said[0].contains("lowers no GPU's limit"), "{said:?}");
+    assert!(said[0].contains("at its floor of 1000 MHz already"), "{said:?}");
+    assert!(said[0].contains("steers the CPU's cap only") && said[0].contains("the safeguard sets it aside"), "{said:?}");
+    // No limit above a factory maximum is applied here: the safeguard has
+    // nothing to set aside and says nothing.
+    assert!(!lines.iter().any(|line| line.starts_with("safeguard")), "{lines:#?}");
     let state = rig.engine.budget_state();
     assert_eq!(state.guard.learned, None);
     assert_eq!(state.limit_in_use_mw, Some(236_000));
     assert_eq!(rig.file().learned, None);
+    assert_eq!(rig.cap(), Some(1_000));
+    rig.finish();
+}
+
+#[test]
+fn a_proof_with_the_cap_at_its_floor_sets_a_raised_limit_aside() {
+    use std::sync::Arc;
+
+    use gt_core::{IncidentKind, ProfileState};
+
+    use super::tests::test_trust;
+    use super::tests_ceiling::id;
+    use super::tests_ceiling_path::Machine;
+    use super::tests_override_after::THURSDAY;
+    use super::tests_raised_start::kept_and_marked;
+    use crate::budget::file;
+    use crate::testing::FakePowerPlan;
+    use crate::ApplyLevel::Override;
+
+    // The machine of the safeguard's tests: a ceiling of 200 W on trial on a
+    // factory maximum of 175 W, and the profile "Raised" (190 W), kept and
+    // marked, applied by hand.
+    let mut machine = Machine::new("aside-battery");
+    machine.ceiling_on_trial();
+    let raised = kept_and_marked(&machine);
+    machine.engine().apply_profile(&id(), &raised.id, Override).unwrap();
+    assert_eq!(machine.limit.current(), Some(190_000));
+
+    // The CPU's curve goes into the numbers' file, and the service starts
+    // again in the same run of Windows, so that the file is read: engines
+    // over one data folder share what they hold of it. The raised limit
+    // stays on the hardware and in the journal.
+    file::save(&machine.dir, &test_trust(), &curve_file()).unwrap();
+    let whole = machine.whole();
+    machine.restart_with(THURSDAY, vec![whole]);
+    assert_eq!(machine.limit.current(), Some(190_000));
+    // An engine over the same data folder and the same GPU that has what
+    // the budget needs (a power plan, a meter, a clock), as the service's
+    // one engine has both.
+    let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
+    let clock = Arc::new(AtomicU64::new(START_MS));
+    let busy = FakeBusy::reading(Some(100.0));
+    let mut engine = budget_engine_over(&machine.dir, &plan, &load, &clock, &busy, vec![machine.whole()]);
+    engine.use_settings_dir(machine.dir.clone(), test_trust());
+    engine.set_boot_session_source(Arc::new(|| Some(THURSDAY)));
+    assert!(engine.holds_raised_limit(&id()));
+    let rig = BudgetRig::over(machine.dir.clone(), plan, load, clock, busy, engine);
+
+    // A limit of 236 W leaves the CPU a share its floor draw does not meet:
+    // the standing cap is the floor.
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    rig.engine.set_total_draw_limit(Some(236_000), WHO).unwrap();
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    for second in 1..=61 {
+        let lines = pass(&rig, second, 30_000, GPU, REST, false);
+        assert!(!lines.iter().any(|line| line.starts_with("safeguard")), "{lines:?}");
+    }
+    assert_eq!(rig.cap(), Some(1_000));
+    assert_eq!(machine.limit.current(), Some(190_000), "nothing is set aside without a proof");
+
+    // The battery discharges on mains near the limit: proof, and nothing is
+    // left for the CPU to give.
+    let lines: Vec<String> = (62..62 + 200).flat_map(|s| pass(&rig, s, 30_000, GPU, REST, true)).collect();
+    let aside: Vec<&String> = lines.iter().filter(|line| line.starts_with("safeguard")).collect();
+    assert_eq!(aside.len(), 1, "set aside once: {lines:#?}");
+    let seen = "the drain guard had proof that the battery helps on mains (the battery discharging on mains) \
+                while the CPU and the GPUs drew 200.0 W, with the CPU's cap at its floor already";
+    for part in [
+        "safeguard for g0: the power limit of 190.0 W, above its factory maximum of 175.0 W, was set aside: ",
+        seen,
+        "what was applied was put back at once",
+    ] {
+        assert!(aside[0].contains(part), "{part:?} missing from {}", aside[0]);
+    }
+
+    // The limit is back within the factory range, nothing raised is applied,
+    // the profile is suspect and without its mark, and the incident says why.
+    let limit = machine.limit.current().expect("a limit");
+    assert!(limit <= 175_000, "{limit}");
+    assert!(!rig.engine.holds_raised_limit(&id()));
+    let profile = rig.engine.profiles().into_iter().find(|profile| profile.id == raised.id).expect("stored");
+    assert_eq!((profile.state, profile.apply_at_start), (ProfileState::Suspect, false));
+    assert!(profile.state_detail.expect("a reason").contains(seen));
+    let incident = rig.engine.tuning_state(&id()).last_incident.expect("an incident");
+    assert_eq!(incident.kind, IncidentKind::SetAside);
+    assert!(incident.detail.contains(seen), "{}", incident.detail);
+
+    // Nothing was learned from it, and the cap stays where it was.
+    assert_eq!(rig.engine.budget_state().guard.learned, None);
     assert_eq!(rig.cap(), Some(1_000));
     rig.finish();
 }

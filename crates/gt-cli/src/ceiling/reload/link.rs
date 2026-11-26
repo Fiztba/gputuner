@@ -14,11 +14,14 @@
 //!   world's clock ([`Link::deliver`]). A removal is simply sent again: one
 //!   that already happened answers with the state it left. A reload is not
 //!   sent blindly a second time: the state is read first, and a reload under
-//!   way says that the first request arrived.
+//!   way says that the first request arrived. So does a status that has
+//!   moved on from the one the reload was asked in, after a request that was
+//!   written and lost: the reload has ended already, and asking again would
+//!   only be refused.
 
 use std::time::Duration;
 
-use gt_core::OverrideState;
+use gt_core::{OverrideState, OverrideStatus};
 use gt_ipc::Method;
 use serde_json::{json, Value};
 
@@ -63,6 +66,10 @@ pub(crate) enum Delivered {
     /// A `reload_driver` whose answer was lost: the state read afterwards
     /// says that a reload is under way, so the first request arrived.
     UnderWay(OverrideState),
+    /// A `reload_driver` that was written and whose answer was lost: the
+    /// state read afterwards shows no reload under way and a status other
+    /// than the one it was asked in, so the reload arrived and has ended.
+    Ended(OverrideState),
 }
 
 /// What a failure of a step's request means.
@@ -125,9 +132,11 @@ impl<'s> Link<'s> {
     /// a new connection every [`RETRY_PAUSE`] for up to [`RETRY_LIMIT`].
     /// For `reload_driver`, every try after a lost one first reads the
     /// state; a reload under way means the first request arrived, and it is
-    /// not sent again. `last` is the state at the last read, for the message
-    /// when the request never got through. Every refusal is as the user is
-    /// told it ([`explain_change`]).
+    /// not sent again; nor is it when an earlier try was written and lost
+    /// and the status has since moved on from `last`'s `written` or
+    /// `removal_pending` ([`Delivered::Ended`]). `last` is the state at the
+    /// last read, for that and for the message when the request never got
+    /// through. Every refusal is as the user is told it ([`explain_change`]).
     pub(crate) fn deliver(
         &mut self,
         world: &mut dyn World,
@@ -135,12 +144,14 @@ impl<'s> Link<'s> {
         last: Option<&OverrideState>,
     ) -> Result<Delivered, CliError> {
         let start = world.now();
+        let before = last.map(|state| state.status);
         let mut last = last.cloned();
         let mut sent_and_lost: Option<String> = None;
         let mut reason = String::new();
         let mut tried = false;
         loop {
-            match self.attempt(world, request, tried, &mut last) {
+            let lost_from = before.filter(|_| sent_and_lost.is_some());
+            match self.attempt(world, request, tried, lost_from, &mut last) {
                 Ok(delivered) => return Ok(delivered),
                 Err(Failed::Stop(error)) => return Err(error),
                 Err(Failed::SentAndLost(why)) => {
@@ -165,12 +176,15 @@ impl<'s> Link<'s> {
         }
     }
 
-    /// One try of `request`; `again` says that an earlier one was lost.
+    /// One try of `request`; `again` says that an earlier one was lost, and
+    /// `lost_from` is the status the request was first sent in when an
+    /// earlier try was written and its answer lost.
     fn attempt(
         &mut self,
         world: &mut dyn World,
         request: &Request<'_>,
         again: bool,
+        lost_from: Option<OverrideStatus>,
         last: &mut Option<OverrideState>,
     ) -> Result<Delivered, Failed> {
         let source = self.connection(world)?;
@@ -181,6 +195,9 @@ impl<'s> Link<'s> {
                     let state = state_of(&reply, &request.gpu.id).map_err(Failed::Stop)?;
                     if state.reload_begun_at_unix_s.is_some() {
                         return Ok(Delivered::UnderWay(state));
+                    }
+                    if lost_from.is_some_and(|from| reload_ended(from, state.status)) {
+                        return Ok(Delivered::Ended(state));
                     }
                     *last = Some(state);
                 }
@@ -213,6 +230,14 @@ impl<'s> Link<'s> {
             Err(error) => Err(Failed::Stop(explain_change(request.command, error))),
         }
     }
+}
+
+/// Whether a reload asked for in the status `from` has ended, going by the
+/// status read afterwards with no reload under way: a reload is asked for
+/// in `written` or `removal_pending` only, and every end of one leaves
+/// that status. Pure.
+pub(crate) fn reload_ended(from: OverrideStatus, now: OverrideStatus) -> bool {
+    matches!(from, OverrideStatus::Written | OverrideStatus::RemovalPending) && now != from
 }
 
 /// What a failed connection means: not there yet, unreachable, busy or

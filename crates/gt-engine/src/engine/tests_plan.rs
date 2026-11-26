@@ -221,8 +221,8 @@ fn the_plan_counts_the_budgets_numbers_as_they_are_stored_now() {
     use crate::budget::{file, BudgetFile};
     let dir = temp_dir("plan-adapter-fit");
     // The CPU was seen to draw 26.4 W with its cap at the floor; no reserve
-    // is stored yet.
-    let seen = BudgetFile { floor_draw_seen_mw: Some(26_400), ..BudgetFile::default() };
+    // is stored yet. The budget is switched on, as the file says.
+    let seen = BudgetFile { enabled: true, floor_draw_seen_mw: Some(26_400), ..BudgetFile::default() };
     file::save(&dir, &super::tests::test_trust(), &seen).unwrap();
     let ceiling = FakeCeiling::new();
     let bytes = image(4, 256);
@@ -260,6 +260,23 @@ fn the_plan_counts_the_budgets_numbers_as_they_are_stored_now() {
         )
     );
     assert_eq!(warned(190_000), None, "247.4 W fits 250 W");
+    // With the budget switched off nothing holds the CPU at its lowest: the
+    // same ceiling is warned of.
+    let off = BudgetFile { enabled: false, ..file::load(&dir, &super::tests::test_trust()).unwrap() };
+    file::save(&dir, &super::tests::test_trust(), &off).unwrap();
+    drop(engine);
+    let engine = service(in_dir(&dir), &ceiling);
+    let plan = engine.plan_override(&id(), &request(190_000)).unwrap();
+    let found = plan.warnings.iter().find(|w| w.id == OverrideWarningId::AdapterRating);
+    assert_eq!(
+        found.map(|w| w.text.as_str()),
+        Some(
+            "a power ceiling of 190.0 W, the CPU's lowest draw of 26.4 W and the system reserve of \
+             31.0 W come to 247.4 W, within the total draw limit of 250.0 W set for this machine, but \
+             only with the CPU held at its lowest draw, and the adapter budget, which holds it there, \
+             is switched off"
+        )
+    );
     // Planning wrote nothing but what the test stored itself.
     assert!(ceiling.writes().is_empty(), "a plan writes nothing to the key");
     drop(engine);

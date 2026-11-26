@@ -126,8 +126,12 @@ impl Engine {
     /// switched on, the drain guard judges the same sample first (a sag
     /// lowers the clamp's cap for a while; a proof stores a learned limit in
     /// the numbers' file), and the clamp may set, move or take away its cap
-    /// (**which writes the power plan**). Returns the lines for the log; with no
-    /// calibration under way and the budget off it only notes the sample.
+    /// (**which writes the power plan**). A proof of the guard's that comes
+    /// with the cap at its floor already is handed to the safeguard, which
+    /// **puts back a GPU's limit above its factory maximum** where one is
+    /// applied ([`Engine::battery_aside`]). Returns the lines for the log;
+    /// with no calibration under way and the budget off it only notes the
+    /// sample.
     pub fn calibration_sample(&self, event: &SampleEvent) -> Vec<String> {
         match event {
             SampleEvent::Gpu { gpu, sample } => {
@@ -143,7 +147,11 @@ impl Engine {
                 Vec::new()
             }
             SampleEvent::System { sample } => {
-                self.tuning.budget.system_sample(&self.budget_ctx(), sample)
+                let mut lines = self.tuning.budget.system_sample(&self.budget_ctx(), sample);
+                if let Some(seen) = self.tuning.budget.take_battery_aside() {
+                    lines.extend(self.battery_aside(&seen));
+                }
+                lines
             }
         }
     }

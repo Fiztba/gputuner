@@ -44,6 +44,21 @@ impl Engine {
         }
     }
 
+    /// The battery's part of the safeguard: sets every limit above its
+    /// control's factory maximum that is applied aside, because the drain
+    /// guard saw `seen` (a proof that the battery helps on mains, with the
+    /// CPU's cap at its floor already). **It is put back, which writes to
+    /// hardware**; the profile it came from becomes `suspect` and loses its
+    /// start mark, and the incident `set_aside` is recorded. Returns the
+    /// lines for the log; none where no raised limit is applied, and none
+    /// on a closed engine.
+    pub(super) fn battery_aside(&self, seen: &str) -> Vec<String> {
+        if self.is_closed() {
+            return Vec::new();
+        }
+        self.tuning.battery_aside(&self.tuning_home(), &self.tuning_targets(), seen)
+    }
+
     /// Whether a power ceiling of this app's is `on_trial` or `kept` on
     /// `gpu` at this moment, judged as [`Engine::override_state`] judges the
     /// status (from the override journal, the GPU's driver key and the run

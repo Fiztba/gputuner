@@ -35,12 +35,14 @@ fn rated(rating_mw: Option<u32>) -> AdapterFigures {
 }
 
 /// The development laptop's numbers: a 330 W adapter, a CPU that draws
-/// 26.4 W at its floor and a reserve of 31 W; 57.4 W beside the GPU.
+/// 26.4 W at its floor and a reserve of 31 W; 57.4 W beside the GPU. The
+/// budget is switched on.
 fn measured() -> AdapterFigures {
     AdapterFigures {
         rating_mw: Some(330_000),
         reserve_mw: Some(31_000),
         cpu_floor_mw: Some(26_400),
+        budget_on: true,
         ..AdapterFigures::default()
     }
 }
@@ -124,6 +126,23 @@ fn a_ceiling_that_fits_with_the_cpu_and_the_reserve_has_no_such_warning() {
     let ids: Vec<_> = found.warnings.iter().map(|w| w.id).collect();
     assert_eq!(ids, [OverrideWarningId::FarAboveFactory]);
     assert!(found.can_apply(), "{found:?}");
+}
+
+#[test]
+fn a_ceiling_that_fits_only_with_the_cpu_held_down_is_warned_of_while_the_budget_is_off() {
+    let off = AdapterFigures { budget_on: false, ..measured() };
+    let found = run_with(&power(185_000), off);
+    let said = "a power ceiling of 185.0 W, the CPU's lowest draw of 26.4 W and the system reserve \
+                of 31.0 W come to 242.4 W, within the power adapter's stored rating of 330.0 W, but only \
+                with the CPU held at its lowest draw, and the adapter budget, which holds it there, is \
+                switched off";
+    assert_eq!(adapter_warning(&found), Some((said, false)));
+    assert!(!found.can_apply(), "it is a warning, and needs acknowledging");
+    // What is too much is too much either way, in the same words.
+    assert_eq!(text(280_000, off), text(280_000, measured()));
+    // And a figure that is missing is named either way, in the same words.
+    let reserve = AdapterFigures { cpu_floor_mw: None, ..measured() };
+    assert_eq!(text(200_000, AdapterFigures { budget_on: false, ..reserve }), text(200_000, reserve));
 }
 
 #[test]

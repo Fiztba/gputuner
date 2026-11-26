@@ -365,6 +365,7 @@ impl Engine {
                 cpu_floor_mw: numbers.cpu_floor_mw,
                 other_gpus_mw,
                 other_gpu_unknown,
+                budget_on: numbers.enabled,
             },
         }
     }

@@ -89,6 +89,9 @@ pub struct AdapterFigures {
     pub other_gpus_mw: u32,
     /// Whether another GPU's highest power limit is not known.
     pub other_gpu_unknown: bool,
+    /// Whether the adapter budget is switched on: only then is the CPU held
+    /// to what the GPUs' limits leave it.
+    pub budget_on: bool,
 }
 
 impl AdapterFigures {
@@ -364,14 +367,16 @@ fn listed(parts: &[String]) -> String {
 /// The sentence of the soft limit `adapter_rating` for a power ceiling of
 /// `ceiling_mw`, or `None` when the ceiling is shown to fit: the ceiling,
 /// the other GPUs' highest limits, the CPU's floor draw and the system
-/// reserve together are at most the total draw limit in use, and none of
-/// them is missing.
+/// reserve together are at most the total draw limit in use, none of
+/// them is missing, and the adapter budget is switched on.
 ///
 /// Otherwise it says which case it is, with its numbers: no rating stored;
 /// everything known and the sum above the limit; what is known already
-/// above the limit, before what is not known is counted; or what is known
+/// above the limit, before what is not known is counted; what is known
 /// within the limit, with what is not known named, so that the ceiling is
-/// not shown to fit. The limit is named as what it is: the adapter's
+/// not shown to fit; or everything known and within the limit while the
+/// budget is off, when nothing holds the CPU at its lowest draw (owner,
+/// 2026-11-26). The limit is named as what it is: the adapter's
 /// rating, the user's own limit, or the one the drain guard learned. Pure.
 pub fn adapter_rating_text(ceiling_mw: u32, figures: &AdapterFigures) -> Option<String> {
     let watts = |mw: u32| format_policy_value(PowerPolicyUnit::Milliwatt, mw);
@@ -413,10 +418,17 @@ pub fn adapter_rating_text(ceiling_mw: u32, figures: &AdapterFigures) -> Option<
         }
     }
     let over = sum.checked_sub(limit).filter(|&over| over > 0);
-    if over.is_none() && missing.is_empty() {
-        return None;
-    }
     let subject = listed(&counted);
+    if over.is_none() && missing.is_empty() {
+        if figures.budget_on {
+            return None;
+        }
+        return Some(format!(
+            "{subject} come to {}, within {limit_text}, but only with the CPU held at its lowest draw, \
+             and the adapter budget, which holds it there, is switched off",
+            watts(sum)
+        ));
+    }
     let alone = counted.len() == 1;
     let verb = if missing.len() == 1 { "is" } else { "are" };
     let unknown = listed(&missing);

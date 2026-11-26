@@ -47,6 +47,7 @@ const OPEN: Gates = Gates {
         cpu_floor_mw: None,
         other_gpus_mw: 0,
         other_gpu_unknown: false,
+        budget_on: false,
     },
 };
 

@@ -494,6 +494,35 @@ public sealed class OverrideReloadTests
     }
 
     [Fact]
+    public async Task AReloadWhoseAnswerIsLostIsNotSentAgainWhenItHasEndedByTheNextRead()
+    {
+        // No read finds it under way: by the time the window is connected again the
+        // driver reports the planned change. A second reload_driver would be refused.
+        await using var session = await Start(s =>
+        {
+            s.Fake.State(Ceilings("written", loaded: false));
+            s.Fake.LoseAnswerOnce.Add(Methods.ReloadDriver);
+            s.Fake.Outcomes.Enqueue(Ceilings("on_trial"));
+        });
+
+        await session.Press(p => p.ReloadAsync());
+
+        Assert.Equal(1, session.Fake.Count(Methods.ReloadDriver));
+        Assert.Equal(InForceLine, await session.Read(p => p.ReloadMessage));
+        Assert.False(await session.Read(p => p.ReloadMessageIsError));
+    }
+
+    [Theory]
+    [InlineData(OverrideStatus.Written, OverrideStatus.OnTrial, true)]
+    [InlineData(OverrideStatus.RemovalPending, OverrideStatus.None, true)]
+    [InlineData(OverrideStatus.Written, OverrideStatus.Written, false)]
+    [InlineData(OverrideStatus.RemovalPending, OverrideStatus.RemovalPending, false)]
+    [InlineData(OverrideStatus.Kept, OverrideStatus.None, false)]
+    [InlineData(OverrideStatus.Other, OverrideStatus.OnTrial, false)]
+    public void AReloadHasEndedWhenTheStatusItWasAskedInIsLeft(OverrideStatus from, OverrideStatus now, bool ended) =>
+        Assert.Equal(ended, OverrideViewModel.ReloadEnded(from, now));
+
+    [Fact]
     public async Task AReloadThatNeverArrivedIsSentAgainOnTheNextConnection()
     {
         await using var session = await Start(s =>

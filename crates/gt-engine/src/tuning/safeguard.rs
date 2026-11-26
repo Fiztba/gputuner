@@ -26,8 +26,11 @@
 //! service's start (`recover`), the watch that drops a raised entry
 //! (`watch`), the boot guard (`crate::profiles`), and the hardware power
 //! brake or thermal slowdown ([`Tuning::brake_sample`], here), whose count
-//! is the pure [`brake_count`]. An apply at or below the factory maximum is
-//! never set aside.
+//! is the pure [`brake_count`], and the battery's part
+//! ([`Tuning::battery_aside`], here): the adapter budget's drain guard had
+//! proof that the battery helps on mains while the CPU's cap stood at its
+//! floor already, so that the raise is the one thing left that can give
+//! way. An apply at or below the factory maximum is never set aside.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -258,6 +261,38 @@ impl Tuning {
             ),
             None => format!("the profile {id} it came from is no longer stored"),
         }
+    }
+
+    /// The battery's part of the safeguard: sets the raised limit of every
+    /// GPU that has one applied aside, because the adapter budget's drain
+    /// guard saw `seen` (the end of a sentence). **Writes to hardware**
+    /// then, through [`Tuning::set_aside`]: the limit is put back at once.
+    /// Returns the lines for the log; none where no raised limit is
+    /// applied, which costs one look at memory for each GPU.
+    pub(crate) fn battery_aside(&self, home: &Home<'_>, targets: &[Target<'_>], seen: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        for target in targets {
+            let gpu = target.id;
+            if self.raised_now(gpu).is_empty() {
+                continue;
+            }
+            let _op = self.begin();
+            // Looked at again with the operation held: a revert may have
+            // come in between.
+            let raised = self.raised_now(gpu);
+            let journal = self.journal().unwrap_or_default();
+            let Some(entry) = journal.entry(gpu).filter(|_| !raised.is_empty()) else {
+                continue;
+            };
+            let aside = Aside {
+                gpu: gpu.clone(),
+                raised,
+                profile: self.profile_of(entry).map(|profile| profile.id),
+                seen: seen.to_owned(),
+            };
+            lines.extend(self.set_aside(home, Some(target), aside, Done::PutBackNow, |_| {}));
+        }
+        lines
     }
 
     /// Counts one sample's limiter reasons for `gpu` (`None`: they could not

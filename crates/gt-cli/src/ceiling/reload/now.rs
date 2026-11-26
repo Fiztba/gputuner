@@ -274,7 +274,9 @@ fn remove_then_reload(
     let removed = link.deliver(world, &request, before.as_ref()).and_then(|delivered| {
         let reply = match delivered {
             Delivered::Answer(reply) => reply,
-            Delivered::UnderWay(state) => json!({ "state": state, "left": [] }),
+            Delivered::UnderWay(state) | Delivered::Ended(state) => {
+                json!({ "state": state, "left": [] })
+            }
         };
         let (state, left) = remove::parse(&reply, gpu)?;
         Ok((reply, state, left))

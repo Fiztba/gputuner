@@ -2106,7 +2106,8 @@ named constant):
   read the budget before the change and, when something was learned, after it. 2,247
   Rust tests; 706 in the window.
 
-*The battery's part of the safeguard. **Proposed 2026-11-26; not agreed and not built.***
+*The battery's part of the safeguard. **Proposed 2026-11-26; the owner agreed the same
+day ("yes, as proposed"); built against fakes, not run on the machine.***
 The override's design leaves it to the adapter budget ("The battery's part of the
 safeguard comes with the adapter budget"), and the guard as built steers the CPU's cap
 only. One case is left without an answer: a power limit above the factory maximum is
@@ -2131,6 +2132,37 @@ could still give way is this app's own raise.
   raised limit is applied, budget or not, would need the reserve and a limit to judge
   "near the limit" by, which is the budget's numbers again.
 - It only lowers: a limit goes back to what the factory allows.
+
+*As built (2026-11-26):*
+
+- *The sign* is the guard's own: where a proof comes and the standing cap is the floor
+  already (the case in which nothing is learned), the budget leaves what it saw for the
+  engine, which hands it to the safeguard in the same pass. "Nothing is left beside the
+  reserve" is not that case and sets nothing aside.
+- *What is set aside:* on every GPU that has a limit above its factory maximum applied,
+  the whole apply is put back at once through the safeguard's one function
+  (`Tuning::set_aside`), exactly as after a hardware power brake. Where no raised limit
+  is applied, nothing is written and nothing is said beyond the guard's own line.
+- *What is said:* the guard's line ends "...so the limit of N W is not learned; where a
+  GPU's limit above its factory maximum is applied, the safeguard sets it aside." The
+  safeguard's line and the incident `set_aside` say: "the power limit of 190.0 W, above
+  its factory maximum of 175.0 W, was set aside: the drain guard had proof that the
+  battery helps on mains (the battery discharging on mains) while the CPU and the GPUs
+  drew 200.0 W, with the CPU's cap at its floor already; what was applied was put back at
+  once, to ...; the profile ... is suspect ...". Both clients show a `set_aside` incident
+  already; nothing of theirs changed.
+- *Once for a proof:* a proof that was acted on is used up, as for a learning, so a
+  battery that goes on discharging sets aside once and is not said again.
+- Tested: through the engine, on the safeguard's test machine (a ceiling of 200 W on
+  trial, a kept and marked profile of 190 W applied) with the budget's fakes over the
+  same data folder: 61 quiet seconds set nothing aside; 200 seconds of a battery
+  discharging on mains near the limit set the limit aside once, leave the profile
+  suspect and without its mark, record the incident, learn nothing and leave the cap at
+  its floor. And the same proof with no raised limit applied writes nothing.
+- Left open: a put-back that fails is tried again only at the guard's next proof, not at
+  every look as the watch's is; the budget page says nothing of a setting aside (the
+  dashboard and the override page show the incident); none of it has run on the machine,
+  and it cannot be produced there on purpose without risking the adapter.
 
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
@@ -3089,10 +3121,15 @@ ceiling, because the CPU's part did not exist. Now:
 - Tested: 2,252 Rust tests (each case of the sentence, each name of the limit, the
   other GPUs, and the engine's plan with numbers stored and changed under it). The
   window was not built again: nothing of it changed.
-- Left open: the warning says that a ceiling *can* fit with the CPU held at its lowest;
-  it does not look at whether the budget is switched on, which is what would hold the
-  CPU there. A ceiling that fits only with the budget on, planned while the budget is
-  off, passes without a word. Whether the plan should say so is the owner's to decide.
+- *With the budget switched off* (owner, 2026-11-26: "warn while it is off"; built the
+  same day): a ceiling that fits is warned of all the same, because nothing holds the
+  CPU at its lowest then: "a power ceiling of 185.0 W, the CPU's lowest draw of 24.6 W
+  and the system reserve of 27.8 W come to 237.4 W, within the total draw limit of 300.0
+  W set for this machine, but only with the CPU held at its lowest draw, and the adapter
+  budget, which holds it there, is switched off". It needs acknowledging like every soft
+  limit. With the budget on and the sum within the limit there is no warning. The other
+  cases read the same either way. On the development laptop the budget is off today, so
+  every power ceiling is warned of there until it is switched on.
 
 *Baseline.* This app's own override is not an external modification: values that equal the
 journal are reported as the app's own. While they are in the key, a baseline records the
@@ -3856,10 +3893,31 @@ window alone never got a map.
   sending, taken, refused, and the question.
 - Left open: the dialog and the question were never opened for real; the two size limits
   are written again in C# and only pinned by a test, not checked against the Rust
-  constants; `OverrideReloadTests.RemoveAndReloadNowEndsWithTheFactoryValuesAgain`, which
-  this build did not touch, failed once in one full run of the builder's (it ran a minute
-  and a half and sent a second `reload_driver`) and passed in every run since: a test that
-  depends on timing, not yet looked into.
+  constants.
+
+*A reload whose answer is lost and that has ended since (found and closed 2026-11-26).*
+`OverrideReloadTests.RemoveAndReloadNowEndsWithTheFactoryValuesAgain` failed once in a
+full run: it ran a minute and a half and sent a second `reload_driver`. The cause was in
+both clients, not in the test. After a `reload_driver` that was written and whose answer
+was lost, each read the state on the next connection and sent the request again unless a
+reload was under way. When the reload had already ended by then (the fake's drop of the
+connection had discarded the unread answer, and its outcome showed at once), nothing was
+under way, so the request went out a second time. The real service would have refused it
+(the state is no longer `written` or `removal_pending`), and the user would have read
+"Not reloaded" after a reload that worked.
+
+- *The rule now, in the window and on the command line:* after a request that was sent
+  and lost, a state with no reload under way and a status other than the one the reload
+  was asked in means the reload arrived and has ended. It is not asked for again, there
+  is nothing to wait for, and what came of it is said from that state. A status that is
+  still `written` or `removal_pending` means the request never arrived, and it is sent
+  again, as before. A request that was never written is sent again, as before.
+- *Not covered:* `gputuner override reload --yes` by itself reads no state before it
+  asks, so it has no status to compare with and sends again as before; the service's
+  refusal is then what the user reads.
+- Tested: one case each in the window and on the command line with the answer lost and
+  the outcome there at the first read, and the rule by itself. 2,253 Rust tests; 233 and
+  504 in the window (737).
 
 Left open: the
 "allow" switch and the adapter rating each keep their own copy of the machine settings
