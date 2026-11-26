@@ -32,6 +32,7 @@ use gt_core::budget::{
     allowance_mw, total_draw_limit_in_use, watts_text, ClampState, ClampStatus,
 };
 use gt_core::cpu_cap::{lowest_cap, CpuCapStatus, CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
+use gt_core::guard::limit_in_use_mw;
 use gt_core::{GpuId, SystemSample};
 
 use super::curve;
@@ -56,20 +57,31 @@ fn w(mw: u32) -> String {
     watts_text(i64::from(mw))
 }
 
+/// The total draw limit in use from the numbers' file and the adapter
+/// rating: the lower of the user's own limit (or the rating), never above
+/// the rating, and the limit the drain guard learned
+/// ([`gt_core::guard::limit_in_use_mw`]). `None` without a rating. Pure.
+pub(super) fn limit_in_use(file: &BudgetFile, rating_mw: Option<u32>) -> Option<u32> {
+    let own = total_draw_limit_in_use(rating_mw, file.total_draw_limit_mw)
+        .map(|limit| rating_mw.map_or(limit, |rating| limit.min(rating)));
+    limit_in_use_mw(own, file.learned.map(|learned| learned.mw))
+}
+
 /// The allowance from the numbers' file and the adapter rating: the total
-/// draw limit in use (never above the rating) less the system reserve, or
-/// why there is none. Pure.
+/// draw limit in use ([`limit_in_use`]) less the system reserve, or why
+/// there is none. Pure.
 pub(super) fn allowance(file: &BudgetFile, rating_mw: Option<u32>) -> Result<u32, String> {
-    let Some(limit) = total_draw_limit_in_use(rating_mw, file.total_draw_limit_mw) else {
+    let Some(limit) = limit_in_use(file, rating_mw) else {
         return Err("no adapter rating is stored, so there is no allowance to keep".to_owned());
     };
-    let limit = rating_mw.map_or(limit, |rating| limit.min(rating));
     let Some(reserve) = file.reserve.map(|reserve| reserve.mw) else {
         return Err("no system reserve is stored, so there is no allowance to keep".to_owned());
     };
     allowance_mw(limit, reserve).ok_or_else(|| {
+        let learned = file.learned.is_some_and(|learned| learned.mw == limit);
+        let whose = if learned { " (the one the drain guard learned)" } else { "" };
         format!(
-            "the total draw limit of {} W leaves nothing beside the system reserve of {} W",
+            "the total draw limit in use, {} W{whose}, leaves nothing beside the system reserve of {} W",
             w(limit),
             w(reserve)
         )
@@ -212,7 +224,7 @@ impl Budget {
     }
 
     /// The reading for the governor from `sample` and the GPUs of its pass.
-    fn reading(&self, ctx: &Ctx<'_>, file: &BudgetFile, sample: Option<&SystemSample>, mut gpus: Vec<GpuDraw>, fresh: bool) -> Reading {
+    pub(super) fn reading(&self, ctx: &Ctx<'_>, file: &BudgetFile, sample: Option<&SystemSample>, mut gpus: Vec<GpuDraw>, fresh: bool) -> Reading {
         let held = budget_cap(ctx);
         if gpus.len() < ctx.gpu_count {
             gpus.resize(ctx.gpu_count, GpuDraw { draw_mw: None, limit_mw: None });
@@ -238,13 +250,25 @@ impl Budget {
         let Some(file) = self.mem().file.clone().ok().filter(|file| file.enabled) else {
             return Vec::new();
         };
-        let reading = self.reading(ctx, &file, Some(sample), gpus, false);
+        // The drain guard first, with the same sample: a limit it learns is
+        // in this very pass's reading, and its trim a ceiling on this
+        // pass's decision.
+        let mut lines = Vec::new();
+        let fed = self.guard_pass(ctx, file, sample, &gpus, &mut lines);
+        let reading = self.reading(ctx, &fed.file, Some(sample), gpus, false);
+        let trim = self.place_ceiling(&fed, &reading, &mut lines);
         let (before, decision) = {
             let mut mem = self.mem();
             let before = mem.governor.state().clone();
             (before, mem.governor.decide(&reading))
         };
-        self.carry_out(ctx, before, decision)
+        let (said, notable) = self.carry(ctx, before, decision);
+        lines.extend(said);
+        let noted = self.note_trim(trim, &mut lines);
+        if notable || fed.notable || noted {
+            self.publish(ctx);
+        }
+        lines
     }
 
     /// Sets the standing cap at once, whatever the power state: what a
@@ -299,6 +323,16 @@ impl Budget {
     /// the governor how it went, keeps a higher draw seen, and says what
     /// changed: the lines for the log, and the event when it is notable.
     fn carry_out(&self, ctx: &Ctx<'_>, before: ClampState, decision: Decision) -> Vec<String> {
+        let (lines, notable) = self.carry(ctx, before, decision);
+        if notable {
+            self.publish(ctx);
+        }
+        lines
+    }
+
+    /// As [`Budget::carry_out`], without the event: the lines, and whether
+    /// the change is one the clients are to be told of.
+    fn carry(&self, ctx: &Ctx<'_>, before: ClampState, decision: Decision) -> (Vec<String>, bool) {
         let mut lines: Vec<String> =
             decision.lines.iter().map(|line| format!("budget: {line}")).collect();
         let done = match decision.action {
@@ -317,10 +351,7 @@ impl Budget {
         if before.status != after.status || before.reason != after.reason {
             lines.push(format!("budget: the clamp is now {}", status_words(&after)));
         }
-        if stored || notable(&before, &after) {
-            self.publish(ctx);
-        }
-        lines
+        (lines, stored || notable(&before, &after))
     }
 
     /// Sets the budget's cap to `mhz` through the cap control. **Writes the
@@ -366,7 +397,7 @@ impl Budget {
 
     /// Writes `next` to the file and memory; the line for the log when it
     /// could not be written.
-    fn save_file(&self, ctx: &Ctx<'_>, next: BudgetFile) -> Result<(), String> {
+    pub(super) fn save_file(&self, ctx: &Ctx<'_>, next: BudgetFile) -> Result<(), String> {
         let Some((dir, trust)) = ctx.folder() else {
             return Err("this engine has no data folder it writes".to_owned());
         };

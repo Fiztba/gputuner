@@ -98,6 +98,25 @@ internal sealed class FakeBudget
         return Answer(method, request["params"]);
     }
 
+    /// <summary>
+    /// Puts the limit in use right after a change, as the service would: the lower of the user's
+    /// own limit (else the rating) and the learned one. A state without the field (an older
+    /// service's) is left without it. The fake's own bookkeeping; the page computes no such rule.
+    /// </summary>
+    private void KeepLimitInUse()
+    {
+        if (!_state.ContainsKey("limit_in_use_mw")) return;
+        long? Read(JsonNode? node) => node?.GetValue<long>();
+        var own = Read(_state["total_draw_limit_mw"]) ?? Read(_state["adapter_rating_mw"]);
+        var learned = Read(_state["guard"]?["learned"]?["mw"]);
+        _state["limit_in_use_mw"] = (own, learned) switch
+        {
+            ({ } o, { } l) => Math.Min(o, l),
+            ({ } o, null) => o,
+            _ => null,
+        };
+    }
+
     private JsonNode? Answer(string method, JsonNode? parameters)
     {
         lock (_gate)
@@ -109,7 +128,11 @@ internal sealed class FakeBudget
                 case Methods.SetBudgetEnabled:
                     if (parameters!["enabled"]!.GetValue<bool>())
                     {
+                        // A learned limit is kept across switching, as the service keeps it.
+                        var learned = _state["guard"]?["learned"]?.DeepClone();
                         _state = Holding();
+                        if (learned is not null) _state["guard"]!["learned"] = learned;
+                        KeepLimitInUse();
                     }
                     else
                     {
@@ -119,11 +142,18 @@ internal sealed class FakeBudget
                         clamp["cap_mhz"] = null;
                         clamp["cpu_mw"] = null;
                         clamp["gpus_mw"] = null;
+                        if (_state["guard"] is JsonObject guard) guard["status"] = "off";
                     }
 
                     return Ok(_state.DeepClone().AsObject());
                 case Methods.SetTotalDrawLimit:
+                    // Setting the user's own limit does not forget a learned one.
                     _state["total_draw_limit_mw"] = parameters!["mw"]?.DeepClone();
+                    KeepLimitInUse();
+                    return Ok(_state.DeepClone().AsObject());
+                case Methods.ForgetLearnedLimit:
+                    if (_state["guard"] is JsonObject known) known["learned"] = null;
+                    KeepLimitInUse();
                     return Ok(_state.DeepClone().AsObject());
                 case Methods.SetSystemReserve:
                     _state["reserve"] = parameters!["mw"] is { } mw

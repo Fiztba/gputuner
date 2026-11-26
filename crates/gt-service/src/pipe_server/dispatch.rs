@@ -12,7 +12,8 @@
 //! `set_allow_unvalidated_overrides` in `ceiling`, and `get_cpu_cap`,
 //! `set_cpu_cap` and `clear_cpu_cap` in `cpu_cap`, and `get_budget`,
 //! `start_calibration`, `cancel_calibration`, `set_system_reserve`,
-//! `set_budget_enabled` and `set_total_draw_limit` in `budget`.
+//! `set_budget_enabled`, `set_total_draw_limit` and `forget_learned_limit`
+//! in `budget`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -125,8 +126,16 @@ impl Session {
                     return Err(starting());
                 }
                 let p = parse::<m::SetAdapterRating>(params)?;
-                let outcome = self.change_settings(|engine| engine.set_adapter_rating(p.rating_mw));
-                rating_answer(outcome.ok_or_else(starting)?)
+                let outcome = self.change_settings(|engine| engine.store_adapter_rating(p.rating_mw));
+                // A new rating forgets the drain guard's learned limit: the
+                // engine says so, and the log keeps it.
+                let outcome = outcome.ok_or_else(starting)?.map(|(settings, lines)| {
+                    for line in &lines {
+                        crate::log::line(line);
+                    }
+                    settings
+                });
+                rating_answer(outcome)
             }
             // Reached only by a client found to hold `tune`. The first two
             // write to hardware, through the engine in use and nowhere else;
@@ -174,7 +183,8 @@ impl Session {
             | Method::CancelCalibration
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
-            | Method::SetTotalDrawLimit => self.budget_write(method, params),
+            | Method::SetTotalDrawLimit
+            | Method::ForgetLearnedLimit => self.budget_write(method, params),
             _ => {
                 let engine = self.engine().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -331,7 +341,8 @@ impl Session {
             | Method::CancelCalibration
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
-            | Method::SetTotalDrawLimit => {
+            | Method::SetTotalDrawLimit
+            | Method::ForgetLearnedLimit => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

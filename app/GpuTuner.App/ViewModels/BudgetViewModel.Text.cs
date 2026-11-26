@@ -253,8 +253,19 @@ public sealed partial class BudgetViewModel
             "• Clear a cap on the processor's frequency that was set by hand (gputuner cpu-cap clear).",
             "Measure");
 
-    /// <summary>The line of the total draw limit in use.</summary>
-    internal static string LimitLineOf(BudgetState state) => (state.TotalDrawLimitMw, state.AdapterRatingMw) switch
+    /// <summary>
+    /// The line of the total draw limit: the user's own or the rating, and beside it the limit
+    /// in use where a learned one is lower, as the state says it.
+    /// </summary>
+    internal static string LimitLineOf(BudgetState state)
+    {
+        var line = OwnLimitLineOf(state);
+        return LearnedInUse(state) is { } inUse
+            ? line.TrimEnd('.') + $"; in use: {Format.Watts(inUse)}, learned."
+            : line;
+    }
+
+    private static string OwnLimitLineOf(BudgetState state) => (state.TotalDrawLimitMw, state.AdapterRatingMw) switch
     {
         ({ } own, { } rating) =>
             $"Total draw limit: {Format.Watts(own)}, set by hand (the adapter's rating is {Format.Watts(rating)}).",

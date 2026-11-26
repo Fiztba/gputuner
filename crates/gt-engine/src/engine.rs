@@ -483,6 +483,8 @@ mod tests_budget_curve;
 #[cfg(test)]
 mod tests_budget_ends;
 #[cfg(test)]
+mod tests_budget_guard;
+#[cfg(test)]
 mod tests_budget_load;
 #[cfg(test)]
 mod tests_budget_reserve;

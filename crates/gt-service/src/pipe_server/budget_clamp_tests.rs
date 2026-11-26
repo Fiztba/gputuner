@@ -103,9 +103,16 @@ impl Rig {
     }
 }
 
+/// A sample on mains with a battery at rest (full, not discharging, at
+/// 16.185 V), as the development laptop gives one, so that the drain guard
+/// watches it.
 fn mains(unix_s: u64, cpu: u32) -> SystemSample {
     SystemSample {
         on_ac: Some(true),
+        battery_present: Some(true),
+        discharging: Some(false),
+        battery_percent: Some(100),
+        battery_voltage_mv: Some(16_185),
         cpu_package_power_mw: Some(cpu),
         ..SystemSample::empty(unix_s * 1_000)
     }
@@ -190,6 +197,11 @@ fn both_methods_answer_as_their_wire_examples_and_log_what_they_did() {
     let stored = lines(WHO, "budget: set_total_draw_limit by S-1-5-21-8-8-9-1001 to 300000 mW: stored");
     assert_eq!(stored.len(), 1, "{stored:?}");
     assert_eq!(lines(WHO, "the total draw limit is 300.0 W, set by").len(), 1);
+    // Nothing learned to forget: the answer is the state, as the example.
+    let raw = client.call(m::ForgetLearnedLimit::NAME, schema("forget_learned_limit.request.json")["params"].clone());
+    assert_eq!(raw.outcome.unwrap(), schema("forget_learned_limit.response.json")["result"]);
+    let forgot = lines(WHO, "budget: forget_learned_limit by S-1-5-21-8-8-9-1001: nothing was learned");
+    assert_eq!(forgot.len(), 1, "{forgot:?}");
     // `null` goes back to the rating.
     let state = client.ok::<m::SetTotalDrawLimit>(json!({ "mw": null })).state;
     assert_eq!((state.total_draw_limit_mw, state.clamp.allowance_mw), (None, Some(299_000)));

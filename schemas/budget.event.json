@@ -9,15 +9,15 @@
       "clamp": {
         "status": "off",
         "reason": null,
-        "allowance_mw": 299000,
+        "allowance_mw": 254000,
         "cpu_mw": null,
         "gpus_mw": null,
         "cap_mhz": null,
         "over_by_mw": null,
-        "fitting_sustained_mw": 124000,
+        "fitting_sustained_mw": 79000,
         "gpu_limits_mw": 175000,
-        "cpu_share_mw": 124000,
-        "standing_cap_mhz": 3200
+        "cpu_share_mw": 79000,
+        "standing_cap_mhz": 2400
       },
       "reserve": {
         "mw": 31000,
@@ -75,6 +75,30 @@
         "at_unix_s": 1762790790,
         "stored": true,
         "text": "the system reserve is 31.0 W: 24.0 W with the machine idle and 31.0 W with every core busy, and the higher of the two is stored"
+      },
+      "limit_in_use_mw": 285000,
+      "guard": {
+        "status": "off",
+        "reason": null,
+        "learned": {
+          "mw": 285000,
+          "at_unix_s": 1762790985,
+          "draw_mw": 262000,
+          "proof": "second_sag"
+        },
+        "last_sag": {
+          "at_unix_s": 1762790985,
+          "resting_mv": 16185,
+          "fall_mv": 207,
+          "draw_mw": 262000,
+          "trimmed_to_mhz": 3000,
+          "ended_at_unix_s": 1762791041
+        },
+        "not_learned": {
+          "at_unix_s": 1762780000,
+          "draw_mw": 61000,
+          "proof": "discharging"
+        }
       }
     }
   }

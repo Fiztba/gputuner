@@ -458,6 +458,16 @@ pub struct BudgetState {
     pub calibration: Option<CalibrationRun>,
     /// How the newest calibration ended, if one ever ran.
     pub last_calibration: Option<CalibrationOutcome>,
+    /// The total draw limit in use: the lower of the user's own (or the
+    /// rating) and the limit the drain guard learned
+    /// ([`crate::guard::limit_in_use_mw`]). The allowance is worked from
+    /// it. None without a rating and a limit, and from an older service.
+    #[serde(default)]
+    pub limit_in_use_mw: Option<u32>,
+    /// The drain guard: what it is doing, what it learned, the newest sag.
+    /// From an older service: off, with nothing learned.
+    #[serde(default)]
+    pub guard: crate::guard::GuardState,
 }
 
 /// One second's figure for the reserve, in milliwatts: the battery's
@@ -758,8 +768,15 @@ mod tests {
                 last_point: None,
             }),
             last_calibration: None,
+            limit_in_use_mw: Some(330_000),
+            guard: crate::guard::GuardState {
+                status: crate::guard::GuardStatus::Watching,
+                ..Default::default()
+            },
         };
         let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["guard"]["status"], "watching");
+        assert_eq!(json["limit_in_use_mw"], 330_000);
         assert_eq!(json["reserve"]["origin"], "measured");
         assert_eq!(json["calibration"]["step"], "reserve");
         assert_eq!(json["clamp"]["status"], "holding");

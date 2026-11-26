@@ -77,6 +77,9 @@ fn the_holding_example_shows_every_line_of_the_clamp() {
          sustained limit that would fit beside the GPUs' limits in force: 124.0 W (the allowance \
          less those limits)\n    \
          {NOT_SET_HERE}\n  \
+         drain guard: watching: while the machine runs on mains it watches for the battery \
+         helping the adapter (a discharge, or its voltage sagging under load) and learns a lower \
+         limit only on proof of it; nothing is learned from a single sag\n  \
          still missing: nothing\n  \
          calibration under way: none\n  \
          newest calibration: the system reserve, ended 2025-11-10 16:06:30 UTC (1 min ago); a \
@@ -114,7 +117,8 @@ fn while_the_budget_is_off_the_allowance_is_still_worked_out_and_nothing_is_limi
     // the service says what would hold. An older service gave no allowance
     // while off, and the command works it out then.
     let mut state = typed_state("budget.event.json");
-    assert_eq!(state.clamp.allowance_mw, Some(299_000));
+    // The event's allowance is worked from the limit the drain guard learned.
+    assert_eq!(state.clamp.allowance_mw, Some(254_000));
     state.clamp.allowance_mw = None;
     let shown = shown(&state);
     assert!(shown.contains(&format!("\n{WHAT_THEY_ARE_FOR}\n")), "{shown}");
@@ -126,7 +130,8 @@ fn while_the_budget_is_off_the_allowance_is_still_worked_out_and_nothing_is_limi
     );
     assert_eq!(
         line(&shown, "allowance"),
-        "allowance for the CPU and the GPUs: 299.0 W (330.0 W less the reserve of 31.0 W)"
+        "allowance for the CPU and the GPUs: 254.0 W (285.0 W, the limit the drain guard learned, \
+         less the reserve of 31.0 W)"
     );
     assert_eq!(line(&shown, "clamp:"), "clamp: off: the budget is switched off and holds nothing down");
     // No draws and no cap are given while it is off; the fitting limit is,
@@ -162,6 +167,8 @@ fn the_allowance_is_named_as_unknown_or_as_nothing_when_it_is() {
     // A limit that leaves nothing beside the reserve.
     let mut state = typed_state("budget.event.json");
     state.total_draw_limit_mw = Some(31_000);
+    // The service's limit in use: the user's own, under the learned 285 W.
+    state.limit_in_use_mw = Some(31_000);
     state.clamp.allowance_mw = None;
     let shown = self::shown(&state);
     assert_eq!(

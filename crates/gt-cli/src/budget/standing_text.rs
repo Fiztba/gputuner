@@ -10,11 +10,13 @@
 use std::fmt::Write as _;
 
 use gt_core::budget::{
-    allowance_mw, curve_draw_mw, curve_rise_end_mhz, standing_cap, total_draw_limit_in_use,
-    with_curve_margin_mw, BudgetState, CurvePoint, StandingCap, CURVE_MARGIN_PERCENT,
+    allowance_mw, curve_draw_mw, curve_rise_end_mhz, standing_cap, with_curve_margin_mw,
+    BudgetState, CurvePoint, StandingCap, CURVE_MARGIN_PERCENT,
 };
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
+use gt_core::guard::GuardStatus;
 
+use super::guard_text;
 use super::text::{moment, watts};
 use super::CALIBRATE_CPU;
 
@@ -72,7 +74,7 @@ pub(crate) fn curve_line(out: &mut String, state: &BudgetState, now_unix_s: u64)
 /// The allowance the share is taken from: the service's figure, or the same
 /// rule where it gave none.
 fn allowance_of(state: &BudgetState) -> Option<u32> {
-    let limit = total_draw_limit_in_use(state.adapter_rating_mw, state.total_draw_limit_mw);
+    let limit = guard_text::limit_in_use(state);
     let reserve = state.reserve.as_ref().map(|reserve| reserve.mw);
     state.clamp.allowance_mw.or_else(|| allowance_mw(limit?, reserve?))
 }
@@ -227,11 +229,21 @@ pub(crate) fn share_and_standing_lines(out: &mut String, state: &BudgetState) {
     standing_line(out, state);
 }
 
-/// The line of the cap the budget holds: the cap, and, when the governor has
-/// trimmed it below the standing cap, both.
+/// The line of the cap the budget holds: the cap, and, when the governor or
+/// the drain guard has trimmed it below the standing cap, both, with which
+/// of the two did.
 pub(crate) fn held_cap_line(out: &mut String, state: &BudgetState) {
     let clamp = &state.clamp;
     match (clamp.cap_mhz, clamp.standing_cap_mhz) {
+        (Some(cap), Some(standing))
+            if cap < standing && state.guard.status == GuardStatus::Trimming =>
+        {
+            let _ = writeln!(
+                out,
+                "  cap it holds: {cap} MHz on mains, trimmed below the standing cap of {standing} \
+                 MHz by the drain guard while the battery's voltage sags"
+            );
+        }
         (Some(cap), Some(standing)) if cap < standing => {
             let _ = writeln!(
                 out,

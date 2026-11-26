@@ -359,6 +359,11 @@ impl Source for Direct {
             Method::SetTotalDrawLimit => {
                 return Err(CliError::BudgetNeedsService(crate::budget::LIMIT))
             }
+            // The learned limit is forgotten by the service alone: this
+            // engine stores nothing, and has no operation of its own for it.
+            Method::ForgetLearnedLimit => {
+                return Err(CliError::BudgetNeedsService(crate::budget::FORGET))
+            }
             Method::PutFirmwareImage => {
                 return Err(CliError::Data(
                     "direct mode takes a firmware image whole, not in pieces".into(),

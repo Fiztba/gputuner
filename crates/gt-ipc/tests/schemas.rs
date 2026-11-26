@@ -376,6 +376,16 @@ fn every_schema_file_round_trips_through_its_type() {
     let limited = check_method::<gt_ipc::methods::SetTotalDrawLimit>(&mut seen).state;
     assert_eq!(limited.total_draw_limit_mw, Some(300_000));
     assert_eq!(limited.clamp.allowance_mw, gt_core::budget::allowance_mw(300_000, 31_000));
+    // The drain guard: watching with nothing learned; a limit it learned
+    // and holds the allowance to; and that limit forgotten.
+    use gt_core::guard::{GuardProof, GuardStatus};
+    assert_eq!(on.guard.status, GuardStatus::Watching);
+    assert!(on.guard.learned.is_none() && on.limit_in_use_mw == Some(330_000));
+    assert_eq!(budget.guard.status, GuardStatus::Off);
+    let forgotten = check_method::<gt_ipc::methods::ForgetLearnedLimit>(&mut seen).state;
+    assert!(forgotten.guard.learned.is_none());
+    assert_eq!(forgotten.limit_in_use_mw, Some(300_000));
+    assert_eq!(forgotten.clamp.allowance_mw, gt_core::budget::allowance_mw(300_000, 31_000));
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     // The `override` event's example was checked above, beside the state it carries.
@@ -389,6 +399,28 @@ fn every_schema_file_round_trips_through_its_type() {
     assert_eq!(measured.origin, ReserveOrigin::Measured);
     assert_eq!(Some(measured.mw), measured.idle_mw.max(measured.loaded_mw), "the higher figure is stored");
     assert!(data.state.cpu_minimum.is_some() && data.state.last_calibration.is_some_and(|last| last.stored));
+    // The event's example also carries a limit the guard learned, a sag
+    // that has ended and a proof it did not learn from; the limit in use
+    // is the learned one, and the would-hold allowance is worked from it.
+    let guard = &data.state.guard;
+    let learned = guard.learned.expect("the event's example carries a learned limit");
+    assert_eq!(learned.proof, GuardProof::SecondSag);
+    assert_eq!(
+        Some(learned.mw),
+        gt_core::guard::learned_limit_mw(learned.draw_mw, measured.mw, 330_000),
+        "the example's learned limit follows the rule"
+    );
+    assert_eq!(data.state.limit_in_use_mw, Some(learned.mw));
+    assert_eq!(data.state.clamp.allowance_mw, gt_core::budget::allowance_mw(learned.mw, measured.mw));
+    let share = data.state.clamp.cpu_share_mw.expect("a share is left under the learned limit");
+    assert_eq!(
+        gt_core::budget::standing_cap(&data.state.cpu_curve, share),
+        data.state.clamp.standing_cap_mhz.map(gt_core::budget::StandingCap::Cap),
+        "the example's standing cap follows the learned limit"
+    );
+    let sag = guard.last_sag.expect("the event's example carries a sag");
+    assert!(sag.fall_mv >= gt_core::guard::SAG_MV && sag.ended_at_unix_s.is_some());
+    assert_eq!(guard.not_learned.map(|not| not.proof), Some(GuardProof::Discharging));
     seen.insert(name.to_owned());
     // The `cpu_cap` event: a cap that somebody else replaced.
     let name = "cpu_cap.event.json";
@@ -567,7 +599,8 @@ fn access_levels_follow_the_contract() {
             | Method::CancelCalibration
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
-            | Method::SetTotalDrawLimit => Access::Configure,
+            | Method::SetTotalDrawLimit
+            | Method::ForgetLearnedLimit => Access::Configure,
             // The two methods that change hardware, within its own limits,
             // and the three that change the stored profiles.
             Method::Apply

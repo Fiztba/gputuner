@@ -100,6 +100,8 @@ public sealed class SchemaRoundTripTests
         ["set_budget_enabled.response.json"] = typeof(Response<BudgetResult>),
         ["set_total_draw_limit.request.json"] = typeof(Request<SetTotalDrawLimitParams>),
         ["set_total_draw_limit.response.json"] = typeof(Response<BudgetResult>),
+        ["forget_learned_limit.request.json"] = typeof(Request<EmptyParams>),
+        ["forget_learned_limit.response.json"] = typeof(Response<BudgetResult>),
         ["keep_override.request.json"] = typeof(Request<KeepOverrideParams>),
         ["keep_override.response.json"] = typeof(Response<KeepOverrideResult>),
         ["set_allow_unvalidated_overrides.request.json"] = typeof(Request<SetAllowUnvalidatedOverridesParams>),

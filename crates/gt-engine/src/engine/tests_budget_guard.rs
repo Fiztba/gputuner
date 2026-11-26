@@ -1,0 +1,311 @@
+//! The drain guard through the engine, pass by pass, with fakes throughout:
+//! a power plan in memory, one GPU whose highest limit is 175 W, the stored
+//! curve shaped like the experiment's table, samples the test chooses (with
+//! the battery's voltage and Windows' flag) and a clock the test moves. An
+//! adapter of 330 W and a reserve of 31 W: an allowance of 299 W, a CPU
+//! share of 124 W, a standing cap of 3200 MHz. Here: a learning lowers the
+//! allowance and the standing cap at once and survives a restart;
+//! forgetting puts them back; a new rating forgets; the trim of a sag and
+//! the way back; the trim never lifts the cap above what the governor
+//! holds; a store that fails learns nothing. No real power plan is read or
+//! written.
+
+use std::sync::atomic::AtomicU64;
+
+use gt_core::budget::CalibrationStep;
+use gt_core::guard::{GuardProof, GuardStatus};
+
+use super::tests_budget::{budget_engine_over, curve_file, on_battery, BudgetRig, START_MS, WHO};
+use super::tests_power::controls_gpu;
+use super::*;
+use crate::testing::{FakeBusy, FakeControls, FakeLoad};
+
+/// The battery's voltage at rest.
+const REST: u32 = 16_185;
+/// The package's draw beside the GPU's 170 W: 280 W for the pair, under
+/// the allowance by more than the band, near the limit.
+const CPU: u32 = 110_000;
+const GPU: u32 = 170_000;
+
+/// A sample on mains with a battery at `percent`, at `voltage`, discharging
+/// by Windows' flag when `discharging`, the package drawing `cpu`.
+fn battery(cpu: u32, voltage: u32, discharging: bool, percent: u32) -> SystemSample {
+    SystemSample {
+        on_ac: Some(true),
+        battery_present: Some(true),
+        discharging: Some(discharging),
+        battery_percent: Some(percent),
+        battery_rate_mw: Some(0),
+        cpu_package_power_mw: Some(cpu),
+        battery_voltage_mv: Some(voltage),
+        ..SystemSample::empty(0)
+    }
+}
+
+/// One pass at `second`: `g0` drawing `gpu`, the rest as [`battery`] says.
+fn pass(rig: &BudgetRig, second: u64, cpu: u32, gpu: u32, voltage: u32, discharging: bool) -> Vec<String> {
+    rig.gpu_at(Some(gpu));
+    rig.pass(second, battery(cpu, voltage, discharging, 100))
+}
+
+/// A rig with the curve, the rating and the reserve, switched on at second
+/// 0, its guard settled by a minute at rest (seconds 1 to 61); its events
+/// read.
+fn settled(name: &str) -> BudgetRig {
+    let rig = BudgetRig::seeded(name, &curve_file(), true);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    assert_eq!(rig.engine.budget_state().guard.status, GuardStatus::Watching);
+    let first = pass(&rig, 1, CPU, GPU, REST, false);
+    assert!(first.iter().any(|line| line.contains("judges nothing for 60 s")), "{first:?}");
+    for second in 2..=61 {
+        pass(&rig, second, CPU, GPU, REST, false);
+    }
+    assert_eq!(rig.cap(), Some(3_200));
+    rig.told();
+    rig
+}
+
+/// Three passes discharging by the flag from `second`: the proof. Returns
+/// the lines.
+fn flagged(rig: &BudgetRig, second: u64) -> Vec<String> {
+    (second..second + 3).flat_map(|s| pass(rig, s, CPU, GPU, REST, true)).collect()
+}
+
+#[test]
+fn a_learning_lowers_the_allowance_and_the_standing_cap_at_once_and_survives_a_restart() {
+    let rig = settled("budget-guard-learn");
+    let lines = flagged(&rig, 62);
+    // 280 W for the pair and 31 W of reserve, less 8 W: 303 W.
+    assert!(lines.iter().any(|line| line.contains("learns a total draw limit of 303.0 W")), "{lines:#?}");
+    assert!(lines.iter().any(|line| line.contains("303.0 W, proved by the battery discharging on mains, is stored")), "{lines:#?}");
+    let state = rig.engine.budget_state();
+    let learned = state.guard.learned.expect("the limit learned");
+    assert_eq!((learned.mw, learned.draw_mw, learned.proof), (303_000, 280_000, GuardProof::Discharging));
+    assert_eq!(state.limit_in_use_mw, Some(303_000));
+    assert_eq!((state.clamp.allowance_mw, state.clamp.cpu_share_mw), (Some(272_000), Some(97_000)));
+    // The standing cap followed in the same pass, through the cap's journal.
+    let standing = state.clamp.standing_cap_mhz.unwrap();
+    assert!(standing < 3_200, "{standing}");
+    assert_eq!(rig.cap(), Some(standing));
+    assert_eq!(rig.file().learned, Some(learned));
+    // The clients were told.
+    assert!(rig.told().iter().any(|told| told.guard.learned == Some(learned)));
+    // A restart: the next engine over the same folder has it.
+    let dir = rig.dir.clone();
+    let mut old = rig;
+    old.engine.shutdown();
+    let BudgetRig { engine, plan, .. } = old;
+    drop(engine);
+    let (load, clock) = (FakeLoad::new(), std::sync::Arc::new(AtomicU64::new(START_MS)));
+    let busy = FakeBusy::reading(Some(100.0));
+    let gpus = vec![controls_gpu(&FakeControls::laptop())];
+    let again = budget_engine_over(&dir, &plan, &load, &clock, &busy, gpus);
+    let rig = BudgetRig::over(dir, plan, load, clock, busy, again);
+    let state = rig.engine.budget_state();
+    assert_eq!(state.guard.learned, Some(learned));
+    assert_eq!((state.limit_in_use_mw, state.clamp.allowance_mw), (Some(303_000), Some(272_000)));
+    // Off, it is shown all the same, and the would-hold figures use it.
+    rig.engine.set_budget_enabled(false, WHO).unwrap();
+    let state = rig.engine.budget_state();
+    assert_eq!((state.guard.status, state.guard.learned), (GuardStatus::Off, Some(learned)));
+    assert_eq!(state.clamp.allowance_mw, Some(272_000));
+    rig.finish();
+}
+
+#[test]
+fn forgetting_puts_the_limit_the_allowance_and_the_standing_cap_back() {
+    let rig = settled("budget-guard-forget");
+    flagged(&rig, 62);
+    let lowered = rig.cap().unwrap();
+    assert!(lowered < 3_200);
+    let change = rig.engine.forget_learned_limit(WHO).unwrap();
+    assert!(change.lines[0].contains("303.0 W") && change.lines[0].contains("was forgotten by"), "{:?}", change.lines);
+    assert_eq!(change.state.guard.learned, None);
+    assert_eq!((change.state.limit_in_use_mw, change.state.clamp.allowance_mw), (Some(330_000), Some(299_000)));
+    assert_eq!(rig.file().learned, None);
+    assert!(rig.told().iter().any(|told| told.guard.learned.is_none()));
+    // The standing cap follows at the next pass.
+    pass(&rig, 70, CPU, GPU, REST, false);
+    assert_eq!(rig.cap(), Some(3_200));
+    // The guard settles again: the flag is not counted for a minute.
+    for second in 71..120 {
+        pass(&rig, second, CPU, GPU, REST, true);
+    }
+    assert_eq!(rig.engine.budget_state().guard.learned, None);
+    // With nothing learned it changes nothing.
+    let change = rig.engine.forget_learned_limit(WHO).unwrap();
+    assert!(change.lines[0].contains("none is learned"), "{:?}", change.lines);
+    rig.finish();
+}
+
+#[test]
+fn forgetting_is_refused_while_a_calibration_is_under_way() {
+    let rig = BudgetRig::seeded("budget-guard-forget-calibration", &curve_file(), false);
+    rig.pass(0, on_battery(Some(-40_000), Some(16_000), 80));
+    rig.engine.start_calibration(CalibrationStep::Reserve, WHO).unwrap();
+    let error = rig.engine.forget_learned_limit(WHO).unwrap_err();
+    assert!(matches!(error, crate::BudgetError::Underway(_)), "{error}");
+    assert!(error.to_string().contains("can be forgotten once it has ended"), "{error}");
+    rig.engine.cancel_calibration(WHO);
+    rig.finish();
+}
+
+#[test]
+fn a_new_rating_forgets_and_the_same_rating_or_the_users_own_limit_does_not() {
+    let rig = settled("budget-guard-rating");
+    flagged(&rig, 62);
+    assert!(rig.file().learned.is_some());
+    let (_, lines) = rig.engine.store_adapter_rating(Some(330_000)).unwrap();
+    assert!(lines.is_empty(), "{lines:?}");
+    rig.engine.set_total_draw_limit(Some(320_000), WHO).unwrap();
+    assert!(rig.file().learned.is_some());
+    let (settings, lines) = rig.engine.store_adapter_rating(Some(300_000)).unwrap();
+    assert_eq!(settings.adapter_rating_mw, Some(300_000));
+    assert!(lines.iter().any(|line| line.contains("now 300.0 W (it was 330.0 W)") && line.contains("is forgotten")), "{lines:?}");
+    assert_eq!(rig.file().learned, None);
+    let state = rig.engine.budget_state();
+    assert_eq!((state.guard.learned, state.limit_in_use_mw), (None, Some(300_000)));
+    rig.finish();
+}
+
+#[test]
+fn a_sag_trims_the_cap_for_as_long_as_it_lasts_and_a_minute_more_then_it_comes_back() {
+    let rig = settled("budget-guard-sag");
+    let mut lines = Vec::new();
+    for second in 62..67 {
+        lines.extend(pass(&rig, second, CPU, GPU, REST - 207, false));
+    }
+    assert!(lines.iter().any(|line| line.contains("fell by 0.207 V under its resting value of 16.185 V for 5 s while the CPU and the GPUs drew 280.0 W")), "{lines:#?}");
+    assert!(lines.iter().any(|line| line.contains("lowers the cap to 3000 MHz, 2 step(s) under the standing cap of 3200 MHz")), "{lines:#?}");
+    assert_eq!(rig.cap(), Some(3_000));
+    let state = rig.engine.budget_state();
+    assert_eq!(state.guard.status, GuardStatus::Trimming);
+    let sag = state.guard.last_sag.unwrap();
+    assert_eq!((sag.fall_mv, sag.draw_mw, sag.trimmed_to_mhz, sag.ended_at_unix_s), (207, 280_000, Some(3_000), None));
+    assert!(rig.told().iter().any(|told| told.guard.last_sag.is_some_and(|sag| sag.trimmed_to_mhz == Some(3_000))));
+    // While it lasts and for a minute after: held, whatever the draw.
+    for second in 67..77 {
+        pass(&rig, second, 40_000, 60_000, REST - 207, false);
+    }
+    for second in 77..82 {
+        pass(&rig, second, 40_000, 60_000, REST, false);
+    }
+    let sag = rig.engine.budget_state().guard.last_sag.unwrap();
+    assert!(sag.ended_at_unix_s.is_some());
+    assert!(!rig.engine.budget_state().guard.learned.is_some());
+    let mut lines = Vec::new();
+    for second in 82..141 {
+        lines.extend(pass(&rig, second, 40_000, 60_000, REST, false));
+        assert_eq!(rig.cap(), Some(3_000), "second {second}");
+    }
+    assert_eq!(rig.engine.budget_state().guard.status, GuardStatus::Trimming);
+    // The minute is over: the trim ends, and the cap comes back up a step
+    // at a time, never above the standing cap.
+    let lines = pass(&rig, 141, 40_000, 60_000, REST, false);
+    assert!(lines.iter().any(|line| line.contains("trim ends")), "{lines:#?}");
+    assert_eq!(rig.engine.budget_state().guard.status, GuardStatus::Watching);
+    let mut caps = Vec::new();
+    for second in 142..200 {
+        pass(&rig, second, 40_000, 60_000, REST, false);
+        caps.push(rig.cap().unwrap());
+    }
+    assert!(caps.iter().all(|&cap| (3_000..=3_200).contains(&cap)), "{caps:?}");
+    assert_eq!(rig.cap(), Some(3_200));
+    rig.finish();
+}
+
+#[test]
+fn the_trim_never_lifts_the_cap_above_what_the_governor_holds_and_its_trims_go_on_beneath() {
+    let rig = settled("budget-guard-beneath");
+    for second in 62..67 {
+        pass(&rig, second, CPU, GPU, REST - 207, false);
+    }
+    assert_eq!(rig.cap(), Some(3_000));
+    // During the sag the pair goes over the allowance: the governor trims
+    // beneath the guard's cap, and never comes back above it.
+    let mut caps = Vec::new();
+    for second in 67..75 {
+        pass(&rig, second, 140_000, 175_000, REST - 207, false);
+        caps.push(rig.cap().unwrap());
+    }
+    assert!(caps.iter().any(|&cap| cap < 3_000), "{caps:?}");
+    for second in 75..130 {
+        pass(&rig, second, 30_000, 60_000, REST - 207, false);
+        caps.push(rig.cap().unwrap());
+    }
+    assert!(caps.iter().all(|&cap| cap <= 3_000), "{caps:?}");
+    rig.finish();
+}
+
+#[test]
+fn a_learning_that_cannot_be_stored_learns_nothing_and_the_guard_goes_on_watching() {
+    let rig = settled("budget-guard-unstored");
+    // The numbers' file cannot be written: a folder stands in its place.
+    let path = rig.dir.join(crate::BUDGET_FILE);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let lines = flagged(&rig, 62);
+    assert!(lines.iter().any(|line| line.contains("would learn could not be stored") && line.contains("nothing is learned")), "{lines:#?}");
+    let state = rig.engine.budget_state();
+    assert_eq!((state.guard.learned, state.limit_in_use_mw), (None, Some(330_000)));
+    assert_eq!((state.clamp.allowance_mw, rig.cap()), (Some(299_000), Some(3_200)));
+    // Watching on: a sag is recognised and trimmed.
+    for second in 65..70 {
+        pass(&rig, second, CPU, GPU, REST - 207, false);
+    }
+    assert_eq!(rig.engine.budget_state().guard.status, GuardStatus::Trimming);
+    assert_eq!(rig.cap(), Some(3_000));
+    std::fs::remove_dir(&path).unwrap();
+    rig.finish();
+}
+
+#[test]
+fn on_battery_without_a_battery_and_without_its_signs_the_guard_says_why_it_is_not_watching() {
+    let rig = settled("budget-guard-not-watching");
+    let reason = |rig: &BudgetRig| {
+        let guard = rig.engine.budget_state().guard;
+        assert_eq!(guard.status, GuardStatus::NotWatching);
+        guard.reason.unwrap()
+    };
+    rig.gpu_at(Some(GPU));
+    rig.pass(62, on_battery(Some(-40_000), Some(CPU), 90));
+    assert!(reason(&rig).contains("runs on battery"));
+    rig.gpu_at(Some(GPU));
+    rig.pass(63, SystemSample { battery_present: Some(false), battery_voltage_mv: None, ..battery(CPU, REST, false, 90) });
+    assert!(reason(&rig).contains("no battery"));
+    rig.gpu_at(Some(GPU));
+    rig.pass(64, SystemSample { discharging: None, battery_voltage_mv: None, ..battery(CPU, REST, false, 90) });
+    assert!(reason(&rig).contains("neither"));
+    assert!(rig.told().iter().any(|told| told.guard.status == GuardStatus::NotWatching));
+    rig.finish();
+}
+
+#[test]
+fn with_the_cap_at_its_floor_a_proof_learns_nothing_and_says_why() {
+    // A limit of 236 W: an allowance of 205 W, a share of 30 W, which the
+    // curve's floor draw (26 W, read 15 % higher) does not meet: the
+    // standing cap is the floor.
+    let rig = BudgetRig::seeded("budget-guard-floor", &curve_file(), true);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    rig.engine.set_total_draw_limit(Some(236_000), WHO).unwrap();
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    for second in 1..=61 {
+        pass(&rig, second, 30_000, GPU, REST, false);
+    }
+    assert_eq!(rig.cap(), Some(1_000));
+    // 200 W for the pair and the reserve are near the limit: the flag is
+    // proof, three readings running and for a long while after.
+    let lines: Vec<String> = (62..62 + 200).flat_map(|s| pass(&rig, s, 30_000, GPU, REST, true)).collect();
+    let said: Vec<&String> = lines.iter().filter(|line| line.contains("is not learned")).collect();
+    assert_eq!(said.len(), 1, "said once for the run: {lines:#?}");
+    assert!(said[0].contains("at its floor of 1000 MHz already") && said[0].contains("lowers no GPU's limit"), "{said:?}");
+    let state = rig.engine.budget_state();
+    assert_eq!(state.guard.learned, None);
+    assert_eq!(state.limit_in_use_mw, Some(236_000));
+    assert_eq!(rig.file().learned, None);
+    assert_eq!(rig.cap(), Some(1_000));
+    rig.finish();
+}

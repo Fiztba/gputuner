@@ -1763,12 +1763,14 @@ arrangement, the tool's stop for the pair held at 295 W).**
   its draw settled around 150 W. The first time the tool stopped the stage after ten
   seconds on its own rule (a reading under 120 W). The battery's voltage did not move
   either time.
-- *What that is,* as far as it can be told from outside: the GPU's 175 W on this laptop
+- *What that is,* as far as it can be told from outside (**withdrawn; see "The GPU's
+  logs of those runs, read again" below**): the GPU's 175 W on this laptop
   are 150 W and 25 W that the platform lends it while the CPU leaves room (the old
   app's notes on this machine say as much); with the CPU near 100 W the platform takes
   the 25 W back. It is the machine's own sharing between the two, not the adapter
   giving out, and not something this app sets or reads.
-- **So on this laptop a total draw limit of 320 W is the highest at which the GPU keeps
+- (**Withdrawn by the observing run of 2026-11-26 noon, below.**) **So on this laptop a
+  total draw limit of 320 W is the highest at which the GPU keeps
   all of its limit beside a CPU that is busy on every core:** cap 3200 MHz, CPU about
   90 W, the pair about 265 W, the battery untouched. At 330 W the cap is 100 MHz
   higher and the GPU pays 25 W for it.
@@ -1794,7 +1796,8 @@ tool stopped it after two and a half on its own rule (a GPU reading under 120 W)
 - The battery was untouched for the whole two and a half minutes: 16.185 to 16.208 V,
   never charging or discharging, the same charge. No brake, the driver's counters
   unmoved.
-- **So the edge is narrower than the row made it look:** at about 90 W on the CPU the
+- (**Withdrawn by the observing run of 2026-11-26 noon, below.**) **So the edge is
+  narrower than the row made it look:** at about 90 W on the CPU the
   GPU keeps its 175 W, at about 93 W it does not, and the same cap gave both within
   minutes of each other. A cap on frequency does not pin the watts to that precision
   (a warmer processor draws a few watts more at the same frequency).
@@ -1803,7 +1806,8 @@ tool stopped it after two and a half on its own rule (a GPU reading under 120 W)
 - **For this laptop the limit to live at is 300 W:** cap 3000 MHz, the CPU about 84 W,
   six or more watts under the edge, the pair 258 W, the GPU whole, the battery
   untouched. Thirty seconds were run there in the first row; minutes have not been.
-- *For the guard this is the sign to act on,* and a better one than the battery ever
+- *For the guard this is the sign to act on* (**not established; see "The GPU's logs
+  of those runs, read again" below**)*,* and a better one than the battery ever
   gave here: **a GPU that is fully used, on mains, whose draw stays well under its
   limit in force while the CPU is busy.** The platform is taking from the GPU what the
   CPU is using. The guard's learned limit is to come down until that stops. What "well
@@ -1850,11 +1854,249 @@ Nothing is steered or judged by it.
   the real machine (only through the fake); on a machine without a battery it lists
   the devices once at start and once a minute.
 
-**What the experiment changed in the guard's design** (to be put to the owner before
-the rule is built): on this laptop the battery never gave the sign; the GPU did. The
-rule's first sign is therefore **a GPU on mains that is fully used and whose draw stays
-well under its limit in force while the CPU is busy,** and the battery's voltage and
-flags are the second.
+**What the experiment changed in the guard's design** (as it was read that morning; **not
+established, see the next record**): on this laptop the battery never gave the sign; the
+GPU did. The rule's first sign was therefore to be a GPU on mains that is fully used and
+whose draw stays well under its limit in force while the CPU is busy, with the battery's
+voltage and flags second.
+
+**The GPU's logs of those runs, read again (2026-11-26, midday, before any rule was
+built). They do not show what the records above say they show.** The driver's own
+readings, twice a second, for the second run at 330 W and for the minutes at 320 W:
+
+| | before the load | 330 W, thirty seconds | 320 W, two and a half minutes |
+|---|---|---|---|
+| GPU's draw (W) | 172 to 175 | 129 to 163, about 147 | 117 to 173, about 142 |
+| GPU's use (%) | 95 to 100 | 91 to 100 at first, 58 to 82 later | 53 to 87 on average over ten seconds, down to 28 |
+| GPU's clock (MHz) | 2190 to 2310 | 2235 to 2355 | 2306 to 2355, at its top most of the time |
+| the driver's power-cap flag | on | on | **off** in two readings of three |
+
+- *A GPU that is held under a lower power limit* stays fully used, keeps the driver's
+  power-cap flag and lowers its clock. Here the clock went **up** to its top as the
+  draw fell, the use fell, and in the longer run the flag went off. That is the
+  picture of a GPU that has less work to do, or whose work is interrupted, not of one
+  whose 25 lent watts were taken back. **"The platform takes the 25 W back" (above,
+  under the second row) and "the GPU was without its lent watts" (under the minutes
+  at 320 W) are withdrawn as findings;** they were a reading of the draw alone.
+- *"Its use stayed near 100 %"* was true of the first seven seconds at 330 W only.
+- *"The driver's counters unmoved" proves nothing:* the driver's total for power
+  capping read the same before and after five and a half minutes in which its own
+  flag for it was on most of the time. Those totals are not kept up to the second.
+- **What stands:** beside the app's work on all 32 processors the GPU's draw fell by
+  25 to 50 W, swinging from one reading to the next, in the three runs from 05:29:50
+  on (330 W twice, 320 W for minutes) and in none of the six before (270 to 320 W,
+  thirty seconds each); it was back within a second of the load's end each time; the
+  battery gave nothing in any of them.
+- **Three readings, none established.** (a) *The platform's sharing lowers what the
+  GPU is granted:* the owner's experience with the shared envelope speaks for it; the
+  clock going up and the flag going off speak against it. (b) *FurMark is fed more
+  slowly by a CPU that is busy on every processor:* the GPU's side looks like it; but
+  the same work on every processor at lower caps, where FurMark's own thread runs
+  slower still, left the GPU whole, and a starved GPU draws steadily less rather than
+  swinging. (c) *The firmware brakes the GPU in short pulses when the machine's draw
+  passes a level of its own* (about 265 W for the pair, 293 W or so for the machine):
+  the level and the swinging fit; the driver's flag for a hardware brake was off in
+  every reading, which may or may not mean anything at two readings a second.
+- *It may also be time and not level:* the three runs in which the draw fell were the
+  last three of the night, and 320 W held four minutes before it did not. The
+  difference of 3 W on the CPU by which the record above explains that is thin.
+- **What this changes.** The stored limit of 300 W stays: nothing fell there, the
+  battery was untouched, and it is the owner's choice. "The edge is at 90 to 93 W on
+  the CPU" stands as what was seen with FurMark beside the app's work, not as a
+  property of the platform. And **the guard's rule is not built on "a fully used GPU
+  under its limit":** in these runs the GPU was not fully used, and a rule that
+  learns a limit and keeps it must not learn it from a GPU that is merely being fed
+  slowly.
+- *What settles it, with nothing new written to the machine:* two steps of the same
+  experiment beside one and the same FurMark, 270 W and then 330 W, thirty seconds
+  each, read through the service's own samples, which the build of that morning now
+  keeps: what the platform grants the GPU from second to second, the limiter's
+  reasons, the GPU's use, clock and core voltage, the battery's voltage; and beside
+  them the processor seconds of FurMark's own busiest threads over each load. If the
+  GPU is whole at 270 W, with every processor as busy and FurMark's thread slower,
+  (b) is out; the grant and the limiter's reasons then tell (a) from (c). The
+  readers for it are written (`local/analysis/cpu-cap/service_history.py`, and the
+  experiment's script calls it after each step); the run waits for the owner's
+  agreement.
+- *Seen with the service installed that noon and FurMark alone* (the owner's own
+  three minutes, read from the service's samples afterwards): draw 174 W, granted
+  175.0 W in every sample, limiter reason "power" in all but a handful (those with
+  "voltage reliability" beside it), use 98 to 99 %, clock about 2250 MHz, the
+  battery at 16.161 to 16.185 V. So the service reads all of it on this machine.
+
+**The observing run (2026-11-26, 12:42 to 12:44; the owner agreed; one FurMark at 174
+to 175 W and about 200 frames a second, the battery at 100 % and 16.185 V).** The two
+steps as described, the app's work at the lowest priority on all 32 processors for
+thirty seconds at each, read from the service's own samples once a second:
+
+| limit (W) | 270 | 330 |
+|---|---|---|
+| standing cap (MHz) | 2400 | 3300 |
+| CPU (W) | 54.1 to 54.6 | 99.9 to 104.7 |
+| GPU's draw (W) | 173.5 to 174.9 | 173.6 to 175.0 |
+| what the platform granted the GPU (W) | 175.0 in every sample | 175.0 in every sample |
+| GPU's use, limiter's reason | 100 %, power | 100 %, power |
+| the pair (W) | about 229 | 275 to 279 |
+| FurMark's frames a second, before and after | 231, 197 | 198, 200 |
+| FurMark's busiest thread, processor seconds over the load | 5.3 | 4.0 |
+| the battery | not used | not used |
+
+- **The GPU kept all of its limit at 330 W, beside a CPU at 100 to 105 W and with the
+  pair at 275 to 279 W.** That is more on the CPU and more for the pair than in any
+  of the three runs of the night in which the GPU's draw fell. So neither a level of
+  the CPU's draw nor a level of the pair's makes the GPU give way on this laptop:
+  readings (a) and (c) above are out as levels, and with them **"the edge at 90 to
+  93 W on the CPU" and "320 W is the highest limit at which the GPU keeps its limit"
+  are withdrawn.**
+- *What differed from the night is the GPU's load.* This FurMark is heavy by the
+  frame: the GPU held 175 W at a clock of about 1700 MHz, 200 frames a second, and
+  FurMark's busiest thread used about a sixth of one processor. The night's (and that
+  noon's) held 175 W at about 2250 MHz, so with lighter frames and more of them for
+  the CPU to prepare. That points at reading (b), the GPU being fed more slowly while
+  every processor is busy; it does not prove it, since the night's FurMark was not
+  read this way. **What a game loses to a CPU cap or to a busy CPU in its own frame
+  rate is not the adapter's business and not the guard's.**
+- *The battery:* never charging or discharging, the same charge. Its voltage was
+  47 mV lower for twelve seconds of the load at 330 W and back while the load still
+  ran; and 71 mV lower for three seconds before the load at 270 W had begun, with the
+  CPU at 20 W. **So falls of 50 to 70 mV for seconds happen with nothing loaded;** the
+  one trace of a battery that helped showed 200 mV.
+- *Put back afterwards:* the budget off, no cap in the plan, the limit at 300 W, each
+  read back.
+- **For the stored limit:** 300 W was chosen for an edge that is not there. Thirty
+  seconds at 330 W, the adapter's rating, have now been carried twice with the
+  battery untouched, the second time with the GPU whole. Minutes have not been run
+  at 330 W or at 300 W, and the adapter was lost on 2026-11-25 with the pair at 304
+  to 315 W. Whether to raise it is the owner's choice.
+- **For the guard:** "a GPU under its limit" is not a sign of anything this app
+  steers, and is no part of the rule. The guard watches the battery, as the second
+  design has it. On this laptop, under the standing cap, the battery has not helped
+  at any limit up to the adapter's rating; the guard is a net for what was not
+  measured: an adapter that gives less than its label, a reserve that is too small,
+  another machine.
+
+**The guard's rule, in numbers. Proposed 2026-11-26; the owner answered all three
+choices the same day: as recommended** (learn only from proof; learn only near the
+limit; build it now).
+
+- *When it watches:* the budget on, the sample on mains, a battery there, no
+  calibration under way.
+- *Proof that the battery helps,* any one of: (1) on mains and discharging by
+  Windows' flag in three samples running; (2) a **sag** (below) during which, or
+  within two minutes of which, the charge falls by a point with the machine on mains
+  throughout; (3) a second sag within ten minutes of the first one's end.
+- *A sag:* the battery's voltage 150 mV or more under its middle value of the minute
+  before, in five samples running, on mains, with the pair's draw and the reserve at
+  two thirds of the limit in use or more. 150 mV lies between what was seen at rest
+  (up to 71 mV, for seconds) and the one trace of a battery helping (200 mV); a
+  charge that ends lowers the voltage by about 120 mV over minutes, which a
+  comparison with the minute before does not catch.
+- *On a sag alone the guard does not learn.* It lowers the cap by the governor's
+  trim (as many steps as take one band off the CPU's draw by the curve), holds that
+  for as long as the sag lasts and a minute more, puts the standing cap back and says
+  what it did. *(Choice 1: learn only from proof, or from the first sag. Recommended:
+  from proof; the rule for the sag rests on one trace, and a learned limit stays.)*
+- *On proof it learns:* the learned limit becomes the pair's draw over the five
+  seconds before the first sign, with the reserve, less one band (8 W), in whole
+  watts; never above the limit in use less one band. It learns only when that draw
+  with the reserve was two thirds of the limit in use or more: a battery that
+  discharges on mains at a low draw is a weak charger or the firmware's own doing,
+  and is said, not learned. *(Choice 2: this bound, or learn at any draw.
+  Recommended: the bound.)*
+- *What is kept and shown:* the learned limit, when it was learned, at what draw and
+  by which proof; every sag with its size and what the guard did; "Forget what was
+  learned" in both clients.
+- *(Choice 3: build this now, or leave the guard until a machine shows a battery
+  that helps under the cap. Recommended: build it; it costs nothing while the battery
+  is left alone, and the case it is for cannot be made on purpose without risking
+  the adapter.)*
+
+*What the build fixes beyond those numbers* (`gt_core::guard` holds every one as a
+named constant):
+
+- *The limit in use* is the lower of the user's total draw limit (or the rating) and
+  the learned limit; the allowance, the share and the standing cap are worked from
+  it. The state says it (`limit_in_use_mw`).
+- *The middle value of the minute before* is the median of the voltage over the 60
+  samples before the sag's first low sample, counting only samples on mains that are
+  no part of a sag or of the hold after one; with fewer than 30 of them no sag is
+  judged. It is kept as it was for as long as the sag lasts.
+- *A sag ends* when the voltage is back within 75 mV of that value in five samples
+  running, or when the machine leaves mains or the voltage cannot be read for ten
+  seconds.
+- *The draw a limit is learned from:* the pair's draw averaged over the five samples
+  up to the first sign (the samples that made the sag, or the last five at the third
+  flagged sample); for a second sag, the lower of the two sags' draws.
+- *After the machine comes onto mains, and after a limit was learned,* nothing is
+  judged for 60 seconds, and the minute's values are gathered anew.
+- *A sample without a battery* (this laptop's firmware withdraws it for seconds)
+  breaks every run of samples and proves nothing.
+- *Where a machine gives no voltage* the guard watches the flag alone; where it gives
+  neither, it says that it cannot watch.
+- *Storing a new adapter rating forgets the learned limit:* it was learned for the
+  adapter before. Setting the user's own limit does not.
+- *On the wire:* the budget's state gains `limit_in_use_mw` and `guard` (its status,
+  the learned limit with its origin, the newest sag, the newest proof that was not
+  learned from); one new method, `forget_learned_limit`, at the `configure` level.
+- *Kept across restarts:* the learned limit, in the budget's own file. The newest
+  sag and the proof not learned from are the running service's memory.
+
+*The guard's rule is built (2026-11-26), against fakes; it has not run on the machine.*
+
+- *Where it is:* the numbers and the wire types in `gt_core::guard`; the rule as a
+  pure state machine fed one reading a second in the engine's `budget/guard.rs` (with
+  `guard/proofs.rs` and its sentences in `guard/words.rs`); the engine's side in
+  `budget/drain.rs` (the trim's ceiling, learning, forgetting). The guard is fed in
+  the clamp's pass, before the governor, with the same sample, so a limit it learns is
+  in that very pass's figures. The governor gained one seam: a ceiling on the cap.
+- *The trim* starts from the standing cap and takes as many steps off as lower the
+  CPU's draw by one band on the curve, rounded up, at least one. When it ends the cap
+  comes back up **a step at a time by the governor's own rule for raising**, not at
+  once: the standing cap is back within seconds where the draw leaves room, and not
+  at all where it does not.
+- *Off mains:* a reading known to be on battery ends a sag at once; a reading whose
+  power state is not known only breaks the runs, and ends the watch on the charge.
+  The minute's hold after a sag runs on by the clock.
+- **With the cap at its floor nothing more is learned.** A proof then says so in the
+  log, once for the run, with the draw and by how much the CPU's floor draw is over
+  its share: a lower limit would change nothing, since the guard steers the CPU's cap
+  only. (Without this a battery that keeps discharging beside a busy GPU would have
+  lowered the learned limit by a band every minute for as long as it lasted.) The
+  same where nothing is left beside the reserve.
+- *A proof that was acted on is used up:* its sags and its run of flagged readings do
+  not prove again, also where the limit could not be stored. A run of flagged
+  readings at a low draw is said once; if the draw rises near the limit while it
+  lasts, it is learned from then.
+- *A new rating:* any stored rating other than the one before, clearing it included,
+  forgets the learned limit, with a line in the log. If the file cannot be written
+  the learned limit stays in use, which only lowers.
+- *`forget_learned_limit`* is journalled and logged like the user's own limit, is
+  refused while a calibration is under way, restarts the guard's settling, and with
+  nothing learned changes nothing. Direct mode does not offer it (it stores nothing).
+- *The command line:* `gputuner budget` says the limit in use and where it comes
+  from, the guard's line for each status, the newest sag and the newest proof not
+  learned from; `gputuner budget forget`; `budget limit` says when a lower learned
+  limit still holds. Against an older service nothing is said of the guard.
+- *The window:* the page's part "Drain guard" under the clamp (the status in a
+  sentence, the learned limit with its origin, "Forget what was learned" behind a
+  question in the state's figures, the newest sag, the newest proof not learned
+  from); the limit's line and the allowance's arithmetic name the limit in use; the
+  dashboard's budget line names a learned limit. The page forgets only through that
+  button. An older service: the part is not shown.
+- *The log* carries every step as a sentence with its figures: mains coming back and
+  the settling, a sag with its voltages and draw, what the trim lowered to, the sag's
+  end and how, each proof, the limit learned with its arithmetic, a proof not learned
+  from and why.
+- Tested: 2,246 Rust tests (the rule reading by reading, a model test over random
+  walks, the engine pass by pass, the service's method and event); 225 and 481 in the
+  window (706). The releases are built. The wire example's learned time was made
+  equal to its sag's, since a second sag is proof at the moment it is recognised.
+- Left open: none of it has run against a real battery, a real plan or the installed
+  service. A firmware that discharges its battery on mains on purpose (a battery-care
+  mode) while the machine draws near its limit would be learned from; "Forget what
+  was learned" is the way back, and a machine that does this is not known. Saving a
+  new rating in the window does not say beforehand that it forgets a learned limit.
+  The 150 mV of a sag rest on one trace.
 
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control

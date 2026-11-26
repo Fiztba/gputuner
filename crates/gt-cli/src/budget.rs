@@ -16,9 +16,12 @@
 //!   `set_system_reserve`.
 //! - `budget on` and `budget off` send `set_budget_enabled`; `budget limit
 //!   <watts>` and `budget limit clear` send `set_total_draw_limit` ("The
-//!   clamp"). `budget` shows the CPU's curve, its share of the allowance and
-//!   the standing cap ("The clamp, second design: a standing cap";
-//!   [`standing_text`]).
+//!   clamp"). `budget forget` sends `forget_learned_limit` (the drain
+//!   guard, "The guard's rule, in numbers"); it needs no `--yes`, because it
+//!   only puts back the limit the user chose. `budget` shows the CPU's
+//!   curve, its share of the allowance and the standing cap ("The clamp,
+//!   second design: a standing cap"; [`standing_text`]), and the drain
+//!   guard with the limit in use ([`guard_text`]).
 //!
 //! The forms that change something need the service and the `configure`
 //! level, as `adapter set` does; the in-process engine of `--direct` stores
@@ -38,6 +41,7 @@ use crate::source::{CliError, Source};
 use crate::usage;
 
 pub(crate) mod clamp_text;
+pub(crate) mod guard_text;
 pub(crate) mod interrupt;
 pub(crate) mod standing_text;
 pub(crate) mod text;
@@ -61,6 +65,8 @@ pub(crate) const ON: &str = "budget on";
 pub(crate) const OFF: &str = "budget off";
 /// `budget limit`, as the user types it.
 pub(crate) const LIMIT: &str = "budget limit";
+/// `budget forget`, as the user types it.
+pub(crate) const FORGET: &str = "budget forget";
 
 /// What is said when `--yes` was given to a `budget` form that does not
 /// take it.
@@ -89,6 +95,9 @@ pub enum Action {
     /// Ask the service to store this total draw limit in milliwatts, or
     /// with `None` to go by the adapter's rating.
     Limit(Option<u32>),
+    /// Ask the service to forget the total draw limit the drain guard
+    /// learned.
+    Forget,
 }
 
 impl Action {
@@ -101,7 +110,8 @@ impl Action {
             | Self::Cancel
             | Self::Reserve(_)
             | Self::Enable(_)
-            | Self::Limit(_) => true,
+            | Self::Limit(_)
+            | Self::Forget => true,
         }
     }
 
@@ -115,6 +125,7 @@ impl Action {
             Self::Enable(true) => ON,
             Self::Enable(false) => OFF,
             Self::Limit(_) => LIMIT,
+            Self::Forget => FORGET,
         }
     }
 }
@@ -221,10 +232,12 @@ pub fn parse(words: &[&str], yes: bool) -> Result<Action, CliError> {
             }
         },
         ["limit", ..] => return Err(usage("too many arguments for 'budget limit'")),
+        ["forget"] => Action::Forget,
+        ["forget", ..] => return Err(usage("too many arguments for 'budget forget'")),
         [other, ..] => {
             return Err(usage(format!(
                 "unknown budget action '{other}' (use: calibrate cpu-minimum, calibrate reserve, \
-                 cancel, reserve <watts>, reserve clear, on, off, limit <watts>, limit clear)"
+                 cancel, reserve <watts>, reserve clear, forget, on, off, limit <watts>, limit clear)"
             )))
         }
     };
@@ -247,8 +260,8 @@ pub(crate) fn explain_read(error: CliError) -> CliError {
 }
 
 /// What the user is told when `start_calibration`, `cancel_calibration`,
-/// `set_system_reserve`, `set_budget_enabled` or `set_total_draw_limit`
-/// fails; `what` names the change in a sentence's words ("starting a
+/// `set_system_reserve`, `set_budget_enabled`, `set_total_draw_limit` or
+/// `forget_learned_limit` fails; `what` names the change in a sentence's words ("starting a
 /// calibration").
 ///
 /// - `access_denied` says who may change the budget's numbers, as `adapter
@@ -339,6 +352,13 @@ pub(crate) fn now_unix_s() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
+/// The state as `get_budget` answers it now, or `None` when it cannot be
+/// read: for a change whose text says what was there before it.
+fn read_quietly(source: &mut dyn Source) -> Option<BudgetState> {
+    let reply = source.call(Method::GetBudget, json!({})).ok()?;
+    state_of(&reply).ok().map(|(_, state)| state)
+}
+
 /// What a form answers without any source: a calibration without `--yes`,
 /// which sends nothing and says what the step does. `None` for every other
 /// form.
@@ -389,15 +409,7 @@ pub(crate) fn run_in(
             // What was under way is read first, so that the text can say
             // what was cancelled; the cancel is sent whatever that read
             // came to.
-            let before = if json {
-                None
-            } else {
-                source
-                    .call(Method::GetBudget, json!({}))
-                    .ok()
-                    .and_then(|reply| state_of(&reply).ok())
-                    .map(|(_, state)| state)
-            };
+            let before = if json { None } else { read_quietly(source) };
             let reply = source
                 .call(Method::CancelCalibration, json!({}))
                 .map_err(|error| explain_change(error, "cancelling a calibration"))?;
@@ -438,6 +450,19 @@ pub(crate) fn run_in(
             }
             Ok(clamp_text::limit_set(name, mw, &state, now_unix_s))
         }
+        Action::Forget => {
+            // What was learned is read first, so that the text can say what
+            // was forgotten; the forget is sent whatever that read came to.
+            let before = if json { None } else { read_quietly(source) };
+            let reply = source
+                .call(Method::ForgetLearnedLimit, json!({}))
+                .map_err(|error| explain_change(error, "forgetting the learned limit"))?;
+            let (raw, state) = state_of(&reply)?;
+            if json {
+                return Ok(as_json(name, "forget", &raw));
+            }
+            Ok(guard_text::forgotten(name, before.as_ref(), &state, now_unix_s))
+        }
     }
 }
 
@@ -445,6 +470,8 @@ pub(crate) fn run_in(
 mod clamp_tests;
 #[cfg(test)]
 mod direct_tests;
+#[cfg(test)]
+mod guard_tests;
 #[cfg(test)]
 mod parse_tests;
 #[cfg(test)]

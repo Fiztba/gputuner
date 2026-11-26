@@ -113,3 +113,14 @@ fn direct_mode_refuses_the_clamps_changes_and_shows_the_budget_as_the_engine_has
     assert!(text.contains("\n  clamp: "), "{text}");
     assert!(text.contains("\n  allowance for the CPU and the GPUs: "), "{text}");
 }
+
+#[test]
+fn direct_mode_refuses_budget_forget_in_the_source_itself() {
+    // The engine has no operation to forget a learned limit, and stores
+    // nothing: the service alone forgets it.
+    let mut source = direct();
+    for json in [false, true] {
+        let refused = run(&mut source, Action::Forget, json).unwrap_err();
+        assert!(matches!(refused, CliError::BudgetNeedsService(name) if name == FORGET), "{refused:?}");
+    }
+}

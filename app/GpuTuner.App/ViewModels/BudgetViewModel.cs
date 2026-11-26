@@ -17,11 +17,13 @@ public sealed record CurveDot(double Left, double Top);
 /// it. It reads when the connection comes up and after a call that could not be read; every
 /// <c>budget</c> event's state is shown as it came. It sets no cap by hand, makes no load, and
 /// switches the budget on only when the user has said "Switch on" in its question: never as a
-/// consequence of anything else. Every member must be used on the UI thread.
+/// consequence of anything else. It forgets the drain guard's learned limit only when the user
+/// has said "Forget" in its question. Every member must be used on the UI thread.
 /// </summary>
 /// <remarks>
 /// This file holds what is shown; the reads and the calls are in BudgetViewModel.Calls.cs, the
-/// words in BudgetViewModel.Text.cs and BudgetViewModel.ClampText.cs, the drawing's geometry
+/// drain guard's part in BudgetViewModel.Guard.cs, the words in BudgetViewModel.Text.cs,
+/// BudgetViewModel.ClampText.cs and BudgetViewModel.GuardText.cs, the drawing's geometry
 /// in <see cref="BudgetCurve"/>.
 /// </remarks>
 public sealed partial class BudgetViewModel : ObservableObject
@@ -323,7 +325,7 @@ public sealed partial class BudgetViewModel : ObservableObject
     // The dashboard's line.
 
     /// <summary>The Power card's one line of the budget's state.</summary>
-    public string CardLine => _older ? CardOlder : _state is { } state ? CardSentence(state, Missing.Count > 0) : CardUnknown;
+    public string CardLine => _older ? CardOlder : _state is { } state ? WithLearned(CardSentence(state, Missing.Count > 0), state) : CardUnknown;
 
     public bool CardLineIsCaution => HasStateShown && _state!.Enabled && IsCautionStatus(_state.Clamp?.Status);
 

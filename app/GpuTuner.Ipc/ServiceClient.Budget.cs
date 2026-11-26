@@ -74,4 +74,15 @@ public sealed partial class ServiceClient
     /// </summary>
     public Task<BudgetResult> CancelCalibrationAsync(CancellationToken ct = default) =>
         CallAsync<EmptyParams, BudgetResult>(Methods.CancelCalibration, new EmptyParams(), ct);
+
+    /// <summary>
+    /// Forgets the total draw limit the drain guard learned, and returns the state afterwards:
+    /// the limit in use is then the user's own limit, or the adapter's rating. That is a higher
+    /// limit, so the CPU is allowed more; the guard learns again if the battery helps again.
+    /// Changes only the service's own numbers. Needs <c>configure</c>: throws
+    /// <see cref="NotPermittedException"/> without it, and <see cref="ServiceErrorException"/>
+    /// with the service's sentence when it refuses.
+    /// </summary>
+    public Task<BudgetResult> ForgetLearnedLimitAsync(CancellationToken ct = default) =>
+        CallAsync<EmptyParams, BudgetResult>(Methods.ForgetLearnedLimit, new EmptyParams(), ct);
 }

@@ -1,7 +1,8 @@
 //! The engine's calls for the adapter power budget's numbers, their
-//! calibration and the clamp: the state, start, cancel, the reserve a user
-//! enters, switching the budget on and off, the total draw limit, the
-//! sampler's passes, the tick, the start and the stop.
+//! calibration, the clamp and its drain guard: the state, start, cancel,
+//! the reserve a user enters, switching the budget on and off, the total
+//! draw limit, forgetting the learned limit, the sampler's passes, the tick,
+//! the start and the stop.
 //!
 //! These are thin: each hands the engine's data folder, cap, load, meter,
 //! clock and Safe Mode to [`crate::budget`], where the rules are. A
@@ -122,8 +123,10 @@ impl Engine {
     /// noted, and each system sample makes, with them, one second's
     /// readings. A calibration under way may then set the cap (**which
     /// writes the power plan**), **start the load**, or end; with the budget
-    /// switched on, the clamp may set, move or take away its cap (**which
-    /// writes the power plan**). Returns the lines for the log; with no
+    /// switched on, the drain guard judges the same sample first (a sag
+    /// lowers the clamp's cap for a while; a proof stores a learned limit in
+    /// the numbers' file), and the clamp may set, move or take away its cap
+    /// (**which writes the power plan**). Returns the lines for the log; with no
     /// calibration under way and the budget off it only notes the sample.
     pub fn calibration_sample(&self, event: &SampleEvent) -> Vec<String> {
         match event {
@@ -195,6 +198,27 @@ impl Engine {
     /// Published as [`crate::EngineEvent::Budget`].
     pub fn set_total_draw_limit(&self, mw: Option<u32>, who: &str) -> Result<BudgetChange, BudgetError> {
         self.tuning.budget.set_limit(&self.budget_ctx(), mw, who)
+    }
+
+    /// Forgets the total draw limit the drain guard learned, for the client
+    /// `who`, and begins the guard's settling again; answers with the state.
+    /// Writes the numbers' file and nothing else: the allowance and the
+    /// share follow at once, the standing cap at the next pass, as for a
+    /// change of the user's own limit. With nothing learned it changes
+    /// nothing and answers with the state. Refused while a calibration is
+    /// under way ([`BudgetError::Underway`]); for an engine with no data
+    /// folder it writes, [`BudgetError::NotAvailable`]. Published as
+    /// [`crate::EngineEvent::Budget`].
+    pub fn forget_learned_limit(&self, who: &str) -> Result<BudgetChange, BudgetError> {
+        self.tuning.budget.forget_learned(&self.budget_ctx(), who)
+    }
+
+    /// After a new adapter rating was stored (`before` was the rating until
+    /// then): forgets the learned limit, which was learned for the adapter
+    /// before. Writes the numbers' file and nothing else. Returns the lines
+    /// for the log.
+    pub(super) fn forget_learned_for_rating(&self, before: Option<u32>) -> Vec<String> {
+        self.tuning.budget.forget_for_rating(&self.budget_ctx(), before)
     }
 
     /// What a start of the service says about the clamp, on every engine

@@ -130,6 +130,11 @@ fn both_numbers_measured_show_their_figures_and_nothing_is_missing() {
          adapter rating: 330.0 W\n  \
          total draw limit: 330.0 W, the adapter's rating (a lower one: gputuner budget limit \
          <watts>)\n  \
+         limit in use: 285.0 W, learned by the drain guard on 2025-11-10 16:09:45 UTC while the \
+         CPU and the GPUs drew 262.0 W: the battery's voltage sagged under load twice within ten \
+         minutes; to forget it: gputuner budget forget\n    \
+         the adapter's rating of 330.0 W is higher and does not count while the learned limit \
+         stands\n  \
          system reserve: 31.0 W, measured 2025-11-10 16:06:30 UTC (1 min ago)\n    \
          24.0 W with the machine idle and 31.0 W with every core busy; the higher of the two is \
          used\n  \
@@ -140,18 +145,27 @@ fn both_numbers_measured_show_their_figures_and_nothing_is_missing() {
          1500 MHz 34.0 W, 2000 MHz 47.0 W, 2500 MHz 66.0 W, 3000 MHz 87.0 W, 3500 MHz 120.0 W, \
          4000 MHz 152.0 W, 4500 MHz 153.0 W; measured 2025-11-10 16:01:40 UTC (6 min ago); the \
          first of them is the CPU minimum\n  \
-         allowance for the CPU and the GPUs: 299.0 W (330.0 W less the reserve of 31.0 W)\n  \
-         CPU's share: 124.0 W: the allowance of 299.0 W less 175.0 W, the highest limit the GPUs \
+         allowance for the CPU and the GPUs: 254.0 W (285.0 W, the limit the drain guard learned, \
+         less the reserve of 31.0 W)\n  \
+         CPU's share: 79.0 W: the allowance of 254.0 W less 175.0 W, the highest limit the GPUs \
          can be given\n    \
          while the budget is on, the CPU is held to it whether or not the GPU is busy, because \
          the adapter is lost within seconds of being passed\n  \
-         standing cap once the budget is on: 3200 MHz, which the curve puts at 100.2 W with every \
-         core busy, read as 115.2 W with the margin of 15 %\n  \
+         standing cap once the budget is on: 2400 MHz, which the curve puts at 62.2 W with every \
+         core busy, read as 71.5 W with the margin of 15 %\n  \
          clamp: off: the budget is switched off and holds nothing down\n  \
-         sustained limit that would fit beside the GPUs' limits in force: 124.0 W (the allowance \
+         sustained limit that would fit beside the GPUs' limits in force: 79.0 W (the allowance \
          less those limits)\n    \
          GPUTuner does not set that limit: the manufacturer's program does, where the machine has \
          one\n  \
+         drain guard: off, as the budget is: it watches the battery only while the budget is on\n  \
+         newest sag: 2025-11-10 16:09:45 UTC: the battery's voltage fell as far as 0.207 V under \
+         its resting value of 16.185 V while the CPU and the GPUs drew 262.0 W; the guard lowered \
+         the cap to 3000 MHz; it ended 2025-11-10 16:10:41 UTC\n  \
+         newest proof not learned from: 2025-11-10 13:06:40 UTC (3 h 1 min ago), while the CPU \
+         and the GPUs drew 61.0 W: the battery was discharging on mains; at so low a draw that \
+         points to a weak charger or the firmware's own doing, not to the limit, so nothing was \
+         learned\n  \
          still missing: nothing\n  \
          calibration under way: none\n  \
          newest calibration: the system reserve, ended 2025-11-10 16:06:30 UTC (1 min ago); a \

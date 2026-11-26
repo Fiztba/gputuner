@@ -8,12 +8,9 @@
 
 use std::fmt::Write as _;
 
-use gt_core::budget::{
-    allowance_mw, total_draw_limit_in_use, BudgetState, ClampState, ClampStatus,
-    CLAMP_AVERAGE_READINGS,
-};
+use gt_core::budget::{allowance_mw, BudgetState, ClampState, ClampStatus, CLAMP_AVERAGE_READINGS};
 
-use super::standing_text;
+use super::{guard_text, standing_text};
 use super::text::{heading, state_lines, watts};
 
 /// How to switch the budget on.
@@ -80,8 +77,15 @@ pub(crate) fn limit_line(out: &mut String, state: &BudgetState) {
 /// use less the system reserve. The service's figure where it gave one;
 /// the same rule otherwise, so that it is said also while the budget is off.
 fn allowance_line(out: &mut String, state: &BudgetState) {
-    let limit = total_draw_limit_in_use(state.adapter_rating_mw, state.total_draw_limit_mw);
+    let limit = guard_text::limit_in_use(state);
     let reserve = state.reserve.as_ref().map(|reserve| reserve.mw);
+    // The arithmetic names the limit in use; when the drain guard's is the
+    // one, it says so.
+    let learned = if guard_text::learned_in_use(state).is_some() {
+        ", the limit the drain guard learned,"
+    } else {
+        ""
+    };
     let (Some(limit), Some(reserve)) = (limit, reserve) else {
         let _ = writeln!(
             out,
@@ -94,7 +98,7 @@ fn allowance_line(out: &mut String, state: &BudgetState) {
         Some(allowance) => {
             let _ = writeln!(
                 out,
-                "  allowance for the CPU and the GPUs: {} ({} less the reserve of {})",
+                "  allowance for the CPU and the GPUs: {} ({}{learned} less the reserve of {})",
                 watts(allowance),
                 watts(limit),
                 watts(reserve)
@@ -103,8 +107,8 @@ fn allowance_line(out: &mut String, state: &BudgetState) {
         None => {
             let _ = writeln!(
                 out,
-                "  allowance for the CPU and the GPUs: none: the total draw limit of {} is not \
-                 above the reserve of {}",
+                "  allowance for the CPU and the GPUs: none: the total draw limit of {}{learned} is \
+                 not above the reserve of {}",
                 watts(limit),
                 watts(reserve)
             );
@@ -272,6 +276,7 @@ pub fn limit_set(source: &str, sent: Option<u32>, state: &BudgetState, now_unix_
             );
         }
     }
+    guard_text::still_holds_line(&mut out, state);
     let _ = writeln!(out);
     heading(&mut out, source, state);
     state_lines(&mut out, state, now_unix_s);

@@ -112,6 +112,8 @@ pub enum Method {
     SetBudgetEnabled,
     /// Store, or forget, the user's own total draw limit.
     SetTotalDrawLimit,
+    /// Forget the limit the drain guard learned.
+    ForgetLearnedLimit,
     /// Every stored profile.
     ListProfiles,
     /// Create a profile, or change one.
@@ -150,7 +152,7 @@ pub enum Method {
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 38] = [
+    pub const ALL: [Method; 39] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -175,6 +177,7 @@ impl Method {
         Method::SetSystemReserve,
         Method::SetBudgetEnabled,
         Method::SetTotalDrawLimit,
+        Method::ForgetLearnedLimit,
         Method::ListProfiles,
         Method::PutProfile,
         Method::DeleteProfile,
@@ -218,6 +221,7 @@ impl Method {
             Method::SetSystemReserve => SetSystemReserve::NAME,
             Method::SetBudgetEnabled => SetBudgetEnabled::NAME,
             Method::SetTotalDrawLimit => SetTotalDrawLimit::NAME,
+            Method::ForgetLearnedLimit => ForgetLearnedLimit::NAME,
             Method::ListProfiles => ListProfiles::NAME,
             Method::PutProfile => PutProfile::NAME,
             Method::DeleteProfile => DeleteProfile::NAME,
@@ -262,7 +266,8 @@ impl Method {
             | Method::CancelCalibration
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
-            | Method::SetTotalDrawLimit => Access::Configure,
+            | Method::SetTotalDrawLimit
+            | Method::ForgetLearnedLimit => Access::Configure,
             Method::Apply
             | Method::Revert
             | Method::PutProfile
@@ -347,7 +352,8 @@ pub use ceiling::{
 pub use power::{GetPowerPolicies, GetPowerPoliciesParams, GetPowerPoliciesResult};
 
 pub use budget::{
-    BudgetEvent, CancelCalibration, CancelCalibrationParams, CancelCalibrationResult, GetBudget,
+    BudgetEvent, CancelCalibration, CancelCalibrationParams, CancelCalibrationResult,
+    ForgetLearnedLimit, ForgetLearnedLimitParams, ForgetLearnedLimitResult, GetBudget,
     GetBudgetParams, GetBudgetResult, SetBudgetEnabled, SetBudgetEnabledParams,
     SetBudgetEnabledResult, SetSystemReserve, SetSystemReserveParams, SetSystemReserveResult,
     SetTotalDrawLimit, SetTotalDrawLimitParams, SetTotalDrawLimitResult, StartCalibration, StartCalibrationParams, StartCalibrationResult,

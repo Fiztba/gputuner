@@ -72,7 +72,38 @@ public sealed record BudgetState(
     CalibrationRun? Calibration,
     CalibrationOutcome? LastCalibration,
     long CurveMarginPercent = 0,
-    long? CurveRiseEndMhz = null);
+    long? CurveRiseEndMhz = null,
+    long? LimitInUseMw = null,
+    GuardState? Guard = null);
+
+/// <summary>What the drain guard is doing. <see cref="Other"/>: a newer service's.</summary>
+public enum GuardStatus { Off, NotWatching, Watching, Trimming, Other }
+
+/// <summary>What proved that the battery helps on mains. <see cref="Other"/>: a newer service's.</summary>
+public enum GuardProof { Discharging, ChargeFell, SecondSag, Other }
+
+/// <summary>The limit the drain guard learned and keeps.</summary>
+public sealed record LearnedLimit(long Mw, long AtUnixS, long DrawMw, GuardProof Proof);
+
+/// <summary>One sag of the battery's voltage under load on mains.</summary>
+public sealed record Sag(
+    long AtUnixS,
+    long RestingMv,
+    long FallMv,
+    long DrawMw,
+    long? TrimmedToMhz = null,
+    long? EndedAtUnixS = null);
+
+/// <summary>A proof the guard did not learn from: the machine drew too little.</summary>
+public sealed record NotLearned(long AtUnixS, long DrawMw, GuardProof Proof);
+
+/// <summary>The drain guard as the service sees it now.</summary>
+public sealed record GuardState(
+    GuardStatus Status,
+    string? Reason = null,
+    LearnedLimit? Learned = null,
+    Sag? LastSag = null,
+    NotLearned? NotLearned = null);
 
 /// <summary>
 /// The answer to <c>get_budget</c>, <c>start_calibration</c>, <c>cancel_calibration</c> and

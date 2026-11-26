@@ -78,11 +78,12 @@ public sealed class BudgetPageTests
         {
             var page = session.Page;
             Assert.Equal(
-                "Off. Switched on, it holds every core to 3200 MHz on mains, whether one core is busy or all of them.",
+                "Off. Switched on, it holds every core to 2400 MHz on mains, whether one core is busy or all of them.",
                 page.StateText);
             Assert.False(page.HasMissing);
             Assert.True(page.CanSwitch);
-            Assert.Equal("Total draw limit: 330.0 W, the adapter's rating (no lower limit is set).", page.LimitLine);
+            // The event's example has a limit learned by the drain guard, lower than the rating.
+            Assert.Equal("Total draw limit: 330.0 W, the adapter's rating (no lower limit is set); in use: 285.0 W, learned.", page.LimitLine);
             Assert.StartsWith("System reserve: 31.0 W, measured ", page.ReserveLine);
             Assert.Equal(
                 ["24.0 W with the machine idle and 31.0 W with every core busy; the higher of the two is used."],
@@ -92,27 +93,30 @@ public sealed class BudgetPageTests
             Assert.Equal("31", page.ReserveText);
             Assert.Equal(string.Empty, page.LimitText);
             Assert.Equal(
-                "Allowance for the CPU and the GPUs: 299.0 W (the total draw limit of 330.0 W less the reserve of 31.0 W).",
+                "Allowance for the CPU and the GPUs: 254.0 W (the limit in use of 285.0 W, learned by the drain guard, " +
+                "less the reserve of 31.0 W).",
                 page.AllowanceLine);
             Assert.Equal(
                 [
-                    "CPU's share: 124.0 W: the allowance of 299.0 W less 175.0 W, the highest limit the GPUs can be given.",
+                    "CPU's share: 79.0 W: the allowance of 254.0 W less 175.0 W, the highest limit the GPUs can be given.",
                     "While the budget is on, " + BudgetViewModel.WhyHeld,
                 ],
                 page.ShareLines);
-            // 3200 MHz lies between 3000 (87.0 W) and 3500 MHz (120.0 W): 100.2 W, read 15 % higher.
+            // 2400 MHz lies between 2000 (47.0 W) and 2500 MHz (66.0 W): 62.2 W, read 15 % higher.
             Assert.Equal(
-                "Standing cap once the budget is on: 3200 MHz, where the curve has 100.2 W with every core busy, " +
-                "read as 115.2 W with the margin of 15 %.",
+                "Standing cap once the budget is on: 2400 MHz, where the curve has 62.2 W with every core busy, " +
+                "read as 71.5 W with the margin of 15 %.",
                 page.StandingLine);
             Assert.Equal(
                 [
-                    "Sustained CPU limit that would fit beside the GPUs' limits: 124.0 W (the allowance less those limits).",
+                    "Sustained CPU limit that would fit beside the GPUs' limits: 79.0 W (the allowance less those limits).",
                     BudgetViewModel.NotSetHere,
                 ],
                 page.AdviceLines);
             Assert.Empty(page.LiveLines);
-            Assert.Equal("Adapter budget: off; switched on, it would hold every core to 3200 MHz.", page.CardLine);
+            Assert.Equal(
+                "Adapter budget: off; switched on, it would hold every core to 2400 MHz; limit learned: 285.0 W.",
+                page.CardLine);
         });
     }
 
@@ -125,12 +129,12 @@ public sealed class BudgetPageTests
         Assert.Equal("Switch the adapter budget on", question.Title);
         Assert.Equal("Switch on", question.GoLabel);
         Assert.Equal("Cancel", question.CancelLabel);
-        Assert.Contains("to a cap of 3200 MHz on its frequency. No core runs above 3200 MHz, whether one core is busy or all of them.", question.Text);
-        Assert.Contains("its share of 124.0 W: the 299.0 W the adapter leaves for the CPU and the GPUs, less 175.0 W", question.Text);
+        Assert.Contains("to a cap of 2400 MHz on its frequency. No core runs above 2400 MHz, whether one core is busy or all of them.", question.Text);
+        Assert.Contains("its share of 79.0 W: the 254.0 W the adapter leaves for the CPU and the GPUs, less 175.0 W", question.Text);
         Assert.Contains("work that leans on one or two fast cores", question.Text);
-        Assert.Contains("above 3200 MHz, although it would not have drawn much", question.Text);
+        Assert.Contains("above 2400 MHz, although it would not have drawn much", question.Text);
         Assert.Contains("A limit in watts does not cost that.", question.Text);
-        Assert.Contains("set the CPU's sustained power limit, 124.0 W there holds the CPU to its share", question.Text);
+        Assert.Contains("set the CPU's sustained power limit, 79.0 W there holds the CPU to its share", question.Text);
         Assert.Contains("GPUTuner does not set that limit.", question.Text);
 
         // At another limit the figures are that state's, not the example's.

@@ -447,3 +447,29 @@ fn the_usage_text_lists_the_clamps_forms_within_100_columns() {
     let widest = USAGE.lines().map(str::len).max().unwrap();
     assert!(widest <= 100, "a line of the usage text is {widest} columns wide");
 }
+
+#[test]
+fn budget_forget_goes_to_the_service_at_the_configure_level_and_direct_refuses_it() {
+    let words: &[&str] = &["budget", "forget"];
+    let chosen = command(words);
+    assert_eq!(chosen, Command::Budget(Action::Forget));
+    assert!(chosen.needs_configure());
+    assert!(!chosen.needs_override() && !chosen.direct_answers());
+    let refused = chosen.without_service().unwrap();
+    assert!(matches!(refused, CliError::BudgetNeedsService(name) if name == FORGET), "{refused:?}");
+    assert!(refused.to_string().starts_with("'gputuner budget forget' needs the installed GPUTuner service"));
+    // `--yes` is not taken: it needs none.
+    assert_eq!(usage_error(&["budget", "forget", "--yes"]), YES_ONLY);
+    let impersonation = Some(pipe::Level::Impersonation);
+    for service_runs in [true, false] {
+        let routed = route(true, &chosen, service_runs);
+        assert!(matches!(routed.source, Err(CliError::BudgetNeedsService(_))));
+        assert_eq!((routed.level, routed.engine_started), (None, false));
+    }
+    let routed = route(false, &chosen, false);
+    assert!(matches!(routed.source, Err(CliError::BudgetNeedsService(_))));
+    assert_eq!((routed.level, routed.engine_started), (impersonation, false));
+    let routed = route(false, &chosen, true);
+    assert_eq!(routed.source.unwrap(), "service");
+    assert_eq!((routed.level, routed.engine_started), (impersonation, false));
+}

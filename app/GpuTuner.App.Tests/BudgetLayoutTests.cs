@@ -30,7 +30,7 @@ public sealed class BudgetLayoutTests
 
     private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 
-    private static Task<LaidOutPages> ShowAsync(BudgetSession session) =>
+    internal static Task<LaidOutPages> ShowAsync(BudgetSession session) =>
         session.Ui.RunAsync(async () =>
         {
             var pages = new LaidOutPages(session.Window, LaidOutPages.Usual);
@@ -43,7 +43,7 @@ public sealed class BudgetLayoutTests
         });
 
     /// <summary>Lays the page out at each size; returns its texts, buttons and problems at each.</summary>
-    private static async Task<List<(Size Size, List<string> Texts, List<(string, bool)> Buttons, List<string> Problems)>>
+    internal static async Task<List<(Size Size, List<string> Texts, List<(string, bool)> Buttons, List<string> Problems)>>
         AtEverySize(BudgetSession session, LaidOutPages pages, string state)
     {
         var shots = new List<(Size, List<string>, List<(string, bool)>, List<string>)>();
@@ -68,7 +68,7 @@ public sealed class BudgetLayoutTests
         return shots;
     }
 
-    private static void AssertNothingClipped(IEnumerable<(Size Size, List<string> Texts, List<(string, bool)> Buttons, List<string> Problems)> shots)
+    internal static void AssertNothingClipped(IEnumerable<(Size Size, List<string> Texts, List<(string, bool)> Buttons, List<string> Problems)> shots)
     {
         foreach (var (size, _, _, problems) in shots)
         {
@@ -118,6 +118,7 @@ public sealed class BudgetLayoutTests
             [
                 ("Read again", true), ("Switch on...", true), ("Save", true), ("Clear", true), ("Save", true),
                 ("Use the rating", false), ("Save", true), ("Measure...", true), ("Measure...", true),
+                ("Forget what was learned", true),
             ],
             shots[0].Buttons);
     }
@@ -208,7 +209,7 @@ public sealed class BudgetLayoutTests
     }
 
     /// <summary>Lays a question out as its dialog does and checks that it fits; saves a picture of it.</summary>
-    private static async Task AssertTheQuestionFits(BudgetQuestion question, string name)
+    internal static async Task AssertTheQuestionFits(BudgetQuestion question, string name)
     {
         await WpfHost.Ui.RunAsync(async () =>
         {
@@ -297,6 +298,7 @@ public sealed class BudgetLayoutTests
 
             Assert.Contains(controls, c => AutomationProperties.GetName(c) == "Cancel the measurement under way");
             Assert.Contains(controls, c => AutomationProperties.GetName(c) == "Total draw limit in watts");
+            Assert.Contains(controls, c => AutomationProperties.GetName(c) == "Forget the limit the drain guard learned");
             var tab = pages.Strip.Items.OfType<TabItem>().Last();
             Assert.Equal("Adapter budget", AutomationProperties.GetName(tab));
             Assert.Equal("_Adapter budget", tab.Header);
@@ -357,7 +359,7 @@ public sealed class BudgetLayoutTests
 
         var expected = state switch
         {
-            "ready" => "Adapter budget: off; switched on, it would hold every core to 3200 MHz.",
+            "ready" => "Adapter budget: off; switched on, it would hold every core to 2400 MHz; limit learned: 285.0 W.",
             "holding" => "Adapter budget: on, every core held to 3200 MHz on mains.",
             _ => "Adapter budget: off; it still needs numbers that are missing.",
         };

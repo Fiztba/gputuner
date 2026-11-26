@@ -29,7 +29,7 @@ public sealed partial class BudgetViewModel
     internal bool IsIdle => !_calling && !_reading;
 
     /// <summary>The section of the page a call's outcome line belongs under.</summary>
-    private enum Part { Switch, Limit, Reserve, Measure }
+    private enum Part { Switch, Limit, Reserve, Measure, Guard }
 
     /// <summary>
     /// One request of the page: its method, the line it reports under, the words for a refusal
@@ -155,6 +155,7 @@ public sealed partial class BudgetViewModel
             case Part.Switch: _switchMessage = line; break;
             case Part.Limit: _limitMessage = line; break;
             case Part.Reserve: _reserveMessage = line; break;
+            case Part.Guard: _guardMessage = line; break;
             default: _measureMessage = line; break;
         }
     }

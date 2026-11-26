@@ -40,6 +40,11 @@
 //!   within [`FIGHT_WINDOW_MS`] of the first stops it: `let_go`, until the
 //!   budget is switched on again. So it never fights another program over the
 //!   setting.
+//! - *The drain guard's ceiling* ([`Governor::set_ceiling`]): while the
+//!   guard trims for a sag of the battery's voltage, the cap is held at or
+//!   under its ceiling. A cap above it is lowered to it as a trim; the
+//!   standing cap, the governor's own trims and its raises go on underneath
+//!   it. Once it is lifted the cap comes back up as after any trim.
 
 use std::collections::VecDeque;
 
@@ -173,6 +178,8 @@ pub struct Governor {
     floor_seen_mw: Option<u32>,
     limits_mw: Option<u32>,
     pending: Option<Kind>,
+    /// The drain guard's ceiling on the cap ([`Governor::set_ceiling`]).
+    ceiling: Option<u32>,
     state: ClampState,
 }
 
@@ -202,6 +209,7 @@ impl Governor {
             floor_seen_mw: None,
             limits_mw: None,
             pending: None,
+            ceiling: None,
             state: ClampState { status: ClampStatus::Idle, ..ClampState::off() },
         }
     }
@@ -219,6 +227,22 @@ impl Governor {
     /// Whether the cap is held below the standing cap by a trim.
     pub fn trimmed(&self) -> bool {
         self.trimmed
+    }
+
+    /// Sets (`Some`, in megahertz) or lifts (`None`) the drain guard's
+    /// ceiling on the cap: from the next judgement the governor holds the
+    /// cap at or under it. A cap above it is lowered to it as a trim; the
+    /// standing cap, its own trims and its raises go on underneath it and
+    /// never above it. Once it is lifted the cap comes back up to the
+    /// standing cap the way it does after the governor's own trims, a step
+    /// at a time while the draw leaves room.
+    pub fn set_ceiling(&mut self, ceiling_mhz: Option<u32>) {
+        self.ceiling = ceiling_mhz;
+    }
+
+    /// The drain guard's ceiling on the cap, in megahertz.
+    pub fn ceiling_mhz(&self) -> Option<u32> {
+        self.ceiling
     }
 
     /// The highest average of the package's draw seen with the cap at its
@@ -308,6 +332,10 @@ impl Governor {
             Ok(decision) => return decision,
             Err(lines) => lines,
         };
+        let lines = match self.ceiling_move(lines) {
+            Ok(decision) => return decision,
+            Err(lines) => lines,
+        };
         self.judge(r, &rule, lines)
     }
 
@@ -321,7 +349,11 @@ impl Governor {
                 match kind {
                     Kind::Standing(standing) => {
                         self.standing = Some(standing);
-                        self.trimmed = false;
+                        // Held under the standing cap by the guard's
+                        // ceiling: it comes back up as after a trim.
+                        self.trimmed = self
+                            .ceiling
+                            .is_some_and(|ceiling| mhz <= ceiling && mhz < standing.cap_mhz());
                     }
                     Kind::Trim => self.trimmed = true,
                     Kind::Raise => {
@@ -419,5 +451,7 @@ mod moves;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ceiling;
 #[cfg(test)]
 mod tests_model;

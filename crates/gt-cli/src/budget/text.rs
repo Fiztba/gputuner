@@ -12,7 +12,9 @@ use gt_core::budget::{
 use crate::source::DIRECT;
 use crate::tune::when;
 
-use super::{clamp_text, standing_text, CALIBRATE_CPU, CALIBRATE_CURVE, CALIBRATE_RESERVE};
+use super::{
+    clamp_text, guard_text, standing_text, CALIBRATE_CPU, CALIBRATE_CURVE, CALIBRATE_RESERVE,
+};
 
 /// What the numbers are for, said once under the heading while the budget
 /// is off: only then is nothing limited by them.
@@ -193,10 +195,12 @@ pub(crate) fn state_lines(out: &mut String, state: &BudgetState, now_unix_s: u64
         }
     }
     clamp_text::limit_line(out, state);
+    guard_text::limit_in_use_lines(out, state, now_unix_s);
     reserve_lines(out, state.reserve.as_ref(), now_unix_s);
     cpu_minimum_lines(out, state, now_unix_s);
     standing_text::curve_line(out, state, now_unix_s);
     clamp_text::clamp_lines(out, state);
+    guard_text::guard_lines(out, state, now_unix_s);
     missing_lines(out, state);
     match &state.calibration {
         Some(run) => {

@@ -29,6 +29,15 @@
 //!   through the engine's own cap control with the account
 //!   [`BUDGET_ACCOUNT`], journal first, and so **write the power plan**
 //!   ([`clamp`]).
+//! - *The drain guard* ("The guard's rule, in numbers"): the same passes,
+//!   while no calibration is under way, feed the pure rule ([`guard`])
+//!   first. A sag of the battery's voltage puts a ceiling on the governor's
+//!   cap for as long as it lasts and a minute more; a proof that the battery
+//!   helps on mains stores a **learned limit** in the numbers' file, and the
+//!   total draw limit in use (the allowance, the share, the standing cap)
+//!   is the lower of it and the user's own limit or the rating, at once.
+//!   Nothing is ever raised by it; the learned limit is forgotten only by a
+//!   client, or when a new adapter rating is stored (`drain`).
 //!
 //! The state belongs to the data folder, not to one engine: it hangs on the
 //! shared tuning state, so that an engine that replaces another goes on
@@ -37,6 +46,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gt_core::budget::{BudgetState, ClampState, LimitRefusal, ResultRefusal};
+use gt_core::guard::{GuardState, GuardStatus};
 use gt_core::{GpuId, SystemSample};
 use gt_platform::secure_dir::Trust;
 
@@ -45,8 +55,10 @@ use crate::tuning::store::TuningStoreError;
 
 mod clamp;
 pub mod curve;
+mod drain;
 pub mod file;
 pub mod governor;
+pub mod guard;
 pub mod kernel;
 pub mod load;
 mod ops;
@@ -164,6 +176,17 @@ struct Mem {
     governor: governor::Governor,
     /// Whether the start of this process has said how the clamp starts.
     announced: bool,
+    /// The drain guard's rule; a new one whenever the budget is switched on
+    /// or off, and for every new process.
+    guard: guard::Guard,
+    /// The ceiling the guard's trim holds the cap under, while it trims.
+    guard_ceiling: Option<u32>,
+    /// Whether the guard wanted a trim at the newest pass.
+    guard_trimming: bool,
+    /// The newest sag since the service started.
+    last_sag: Option<gt_core::guard::Sag>,
+    /// The newest proof not learned from since the service started.
+    not_learned: Option<gt_core::guard::NotLearned>,
 }
 
 /// Every GPU's limits as read at `at_ms`.
@@ -250,6 +273,11 @@ impl Budget {
             limits: None,
             governor: governor::Governor::new(),
             announced: false,
+            guard: guard::Guard::new(),
+            guard_ceiling: None,
+            guard_trimming: false,
+            last_sag: None,
+            not_learned: None,
         };
         Self { op: Mutex::new(()), mem: Mutex::new(mem) }
     }
@@ -301,6 +329,31 @@ impl Budget {
             curve_rise_end_mhz: rise_end,
             calibration: mem.run.as_ref().map(|running| running.run.view()),
             last_calibration: file.and_then(|file| file.last_calibration.clone()),
+            limit_in_use_mw: file.and_then(|file| clamp::limit_in_use(file, ctx.rating_mw)),
+            guard: self.guard_state(&mem, enabled),
+        }
+    }
+
+    /// The drain guard as clients see it, from memory: off with the budget,
+    /// not watching during a calibration, else as its newest reading said
+    /// (before its first, as the newest sample would make it).
+    fn guard_state(&self, mem: &Mem, enabled: bool) -> GuardState {
+        let (status, reason) = if !enabled {
+            (GuardStatus::Off, None)
+        } else if mem.run.is_some() {
+            (GuardStatus::NotWatching, Some(guard::CALIBRATION.to_owned()))
+        } else {
+            mem.guard.status().unwrap_or_else(|| match &mem.newest {
+                Some(s) => guard::watch_status(s.on_ac, s.battery_present, s.discharging, s.battery_voltage_mv),
+                None => (GuardStatus::Watching, None),
+            })
+        };
+        GuardState {
+            status,
+            reason,
+            learned: mem.file.as_ref().ok().and_then(|file| file.learned),
+            last_sag: mem.last_sag,
+            not_learned: mem.not_learned,
         }
     }
 

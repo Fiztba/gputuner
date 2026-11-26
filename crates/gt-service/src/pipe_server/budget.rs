@@ -1,8 +1,9 @@
 //! The adapter power budget's numbers, their calibration and the clamp ("The
 //! calibration" and "The clamp" in `docs/ARCHITECTURE.md`): `get_budget`,
 //! which only reads and is open to every client, and `start_calibration`,
-//! `cancel_calibration`, `set_system_reserve`, `set_budget_enabled` and
-//! `set_total_draw_limit`, for a client that holds `configure`.
+//! `cancel_calibration`, `set_system_reserve`, `set_budget_enabled`,
+//! `set_total_draw_limit` and `forget_learned_limit`, for a client that
+//! holds `configure`.
 //!
 //! - `start_calibration` and `cancel_calibration` pass through the gate for
 //!   changes to hardware ([`crate::slot::EngineSlot::change_hardware`]): a
@@ -12,7 +13,9 @@
 //!   throughout a run in Safe Mode, neither is done.
 //! - `set_system_reserve` writes the service's own numbers' file and
 //!   nothing else, on the engine in use while that engine cannot be
-//!   replaced, like `set_adapter_rating`; so does `set_total_draw_limit`.
+//!   replaced, like `set_adapter_rating`; so do `set_total_draw_limit` and
+//!   `forget_learned_limit` (the drain guard's learned limit; the standing
+//!   cap follows the limit in use at the clamp's next pass).
 //! - `set_budget_enabled` passes through the gate for changes to hardware:
 //!   switching the budget off takes away the cap it holds, which **writes
 //!   the power plan**, and once on, the clamp's moves (made by the watch's
@@ -117,7 +120,7 @@ impl Session {
     pub(super) fn budget_write(&self, method: Method, params: Value) -> Result<Value, Failure> {
         let call = format!("{} by {}", method.name(), self.who());
         let topic = match method {
-            Method::SetBudgetEnabled | Method::SetTotalDrawLimit => "budget",
+            Method::SetBudgetEnabled | Method::SetTotalDrawLimit | Method::ForgetLearnedLimit => "budget",
             _ => "calibration",
         };
         let Some(engine) = self.engine() else {
@@ -130,6 +133,7 @@ impl Session {
             Method::SetSystemReserve => self.set_system_reserve(&call, params),
             Method::SetBudgetEnabled => self.set_budget_enabled(&engine, &call, params),
             Method::SetTotalDrawLimit => self.set_total_draw_limit(&call, params),
+            Method::ForgetLearnedLimit => self.forget_learned_limit(&call, params),
             // `dispatch` sends no other method here.
             _ => Err((
                 format!("{call}: not attempted: this method does not change the budget"),
@@ -242,5 +246,26 @@ impl Session {
         let line = format!("{asked}: stored");
         let result = m::SetTotalDrawLimitResult { state: change.state };
         Ok((line, reply::<m::SetTotalDrawLimit>(result).map_err(|failure| unsent(&asked, failure))?))
+    }
+
+    /// Forgets the limit the drain guard learned, in the numbers' file and
+    /// nothing else, on the engine in use while it cannot be replaced, as
+    /// `set_total_draw_limit` does.
+    fn forget_learned_limit(&self, call: &str, params: Value) -> Written {
+        parse::<m::ForgetLearnedLimit>(params).map_err(|failure| unread(call, failure))?;
+        let had = self.engine().and_then(|engine| engine.budget_state().guard.learned);
+        let change = self
+            .change_settings(|engine| engine.forget_learned_limit(self.who()))
+            .ok_or_else(|| (format!("{call}: not attempted: {STARTING_MESSAGE}"), starting()))?
+            .map_err(|error| failed(call, &error))?;
+        log_engine_lines(&change.lines);
+        let line = match had {
+            Some(learned) if change.state.guard.learned.is_none() => {
+                format!("{call}: the learned limit of {} mW was forgotten", learned.mw)
+            }
+            _ => format!("{call}: nothing was learned, so nothing was changed"),
+        };
+        let result = m::ForgetLearnedLimitResult { state: change.state };
+        Ok((line, reply::<m::ForgetLearnedLimit>(result).map_err(|failure| unsent(call, failure))?))
     }
 }

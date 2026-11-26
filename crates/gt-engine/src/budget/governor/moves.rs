@@ -119,6 +119,11 @@ impl Governor {
         if let Some(highest) = r.highest_mhz.filter(|&highest| want > highest) {
             want = down_to_step(highest).max(CPU_CAP_FLOOR_MHZ);
         }
+        // The drain guard's ceiling holds the standing cap under it too.
+        let guarded = self.ceiling.filter(|&ceiling| want > ceiling);
+        if let Some(ceiling) = guarded {
+            want = ceiling;
+        }
         if let (true, Some(cap)) = (self.trimmed, self.cap) {
             if want >= cap {
                 self.standing = Some(target);
@@ -131,13 +136,33 @@ impl Governor {
         }
         if self.cap == Some(want) {
             self.standing = Some(target);
-            self.trimmed = false;
+            self.trimmed = guarded.is_some();
             lines.push(format!("{words}; the cap is {want} MHz already"));
             return Err(lines);
         }
-        lines.push(format!("{words}: the cap goes from {} to {want} MHz", cap_words(self.cap)));
+        match guarded {
+            Some(ceiling) => lines.push(format!(
+                "{words}; the drain guard holds the cap under {ceiling} MHz for now: the cap goes \
+                 from {} to {want} MHz",
+                cap_words(self.cap)
+            )),
+            None => lines.push(format!("{words}: the cap goes from {} to {want} MHz", cap_words(self.cap))),
+        }
         self.pending = Some(Kind::Standing(target));
         Ok(Decision { action: Action::Set(want), lines, seen: None })
+    }
+
+    /// The cap lowered to the drain guard's ceiling, when it is above it:
+    /// `Ok` with the move (a trim), or `Err` with the lines when there is
+    /// no ceiling, no cap, or the cap is at or under it already.
+    pub(super) fn ceiling_move(&mut self, mut lines: Vec<String>) -> Result<Decision, Vec<String>> {
+        let (Some(ceiling), Some(cap)) = (self.ceiling, self.cap) else { return Err(lines) };
+        if cap <= ceiling {
+            return Err(lines);
+        }
+        lines.push(format!("the drain guard holds the cap under {ceiling} MHz: it goes from {cap} to {ceiling} MHz"));
+        self.pending = Some(Kind::Trim);
+        Ok(Decision { action: Action::Set(ceiling), lines, seen: None })
     }
 
     /// Judges a reading on mains with the rule: missing readings, the time
@@ -271,6 +296,12 @@ impl Governor {
             self.trimmed = false;
             return leave(lines);
         };
+        // Held where it is by the drain guard's ceiling: no step up, and it
+        // stays a trim, to come back up once the ceiling is lifted.
+        if self.ceiling.is_some_and(|ceiling| ceiling <= cap) {
+            self.under = 0;
+            return leave(lines);
+        }
         let allowance = rule.allowance_mw;
         let under = format!(
             "the draw is under the allowance of {} W by {} W, more than the band of {} W, on \
@@ -282,6 +313,9 @@ impl Governor {
         let mut to = cap.saturating_add(CPU_CAP_STEP_MHZ).min(rule.standing.cap_mhz());
         if let Some(highest) = r.highest_mhz {
             to = to.min(down_to_step(highest));
+        }
+        if let Some(ceiling) = self.ceiling {
+            to = to.min(ceiling);
         }
         if to <= cap {
             self.trimmed = false;

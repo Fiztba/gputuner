@@ -26,7 +26,15 @@
       "curve_margin_percent": 15,
       "curve_rise_end_mhz": null,
       "calibration": null,
-      "last_calibration": null
+      "last_calibration": null,
+      "limit_in_use_mw": null,
+      "guard": {
+        "status": "off",
+        "reason": null,
+        "learned": null,
+        "last_sag": null,
+        "not_learned": null
+      }
     }
   }
 }

@@ -203,6 +203,84 @@ public sealed class BudgetClientTests
     }
 
     [Fact]
+    public async Task ForgetLearnedLimitSendsNoParamsAndReadsTheGuardWatchingWithNothingLearned()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var call = client.ForgetLearnedLimitAsync();
+        var request = await AnswerAsync(server, "forget_learned_limit.request.json", Example("forget_learned_limit.response.json"));
+        var state = (await call.WaitAsync(Patience)).State!;
+
+        Assert.Equal(Methods.ForgetLearnedLimit, request["method"]!.GetValue<string>());
+        Assert.Equal("{}", request["params"]!.ToJsonString());
+        Assert.True(state.Enabled);
+        Assert.Equal(300000, state.TotalDrawLimitMw);
+        // The limit in use is the user's own again; the would-hold figures follow it.
+        Assert.Equal(300000, state.LimitInUseMw);
+        Assert.Equal(269000, state.Clamp!.AllowanceMw);
+        Assert.Equal(3200, state.Clamp.StandingCapMhz);
+        Assert.Equal(new GuardState(GuardStatus.Watching), state.Guard);
+    }
+
+    [Fact]
+    public async Task ARefusalToForgetComesBackAsTheServicesCodeAndSentenceWithTheConnectionKept()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var refusal = Example("error.service_not_elevated.response.json");
+        var call = client.ForgetLearnedLimitAsync();
+        await AnswerAsync(server, "forget_learned_limit.request.json", refusal);
+        var ex = await Assert.ThrowsAsync<ServiceNotElevatedException>(() => call.WaitAsync(Patience));
+        Assert.Equal(Methods.ForgetLearnedLimit, ex.Method);
+        Assert.True(client.IsConnected);
+
+        var other = Example("error.not_available.response.json");
+        other["error"]!["message"] = "the learned limit cannot be forgotten now: the budget's file cannot be written";
+        var again = client.ForgetLearnedLimitAsync();
+        await AnswerAsync(server, "forget_learned_limit.request.json", other);
+        var refused = await Assert.ThrowsAsync<ServiceErrorException>(() => again.WaitAsync(Patience));
+        Assert.Equal(ErrorCode.NotAvailable, refused.Code);
+        Assert.Equal("the learned limit cannot be forgotten now: the budget's file cannot be written", refused.Message);
+
+        var denied = Example("error.response.json");
+        denied["error"]!["code"] = "access_denied";
+        var third = client.ForgetLearnedLimitAsync();
+        await AnswerAsync(server, "forget_learned_limit.request.json", denied);
+        await Assert.ThrowsAsync<NotPermittedException>(() => third.WaitAsync(Patience));
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
+    public void AStateFromAnOlderServiceWithoutTheGuardReadsAsNoLimitInUseAndNoGuard()
+    {
+        var state = Example("budget.event.json")["data"]!["state"]!.AsObject();
+        state.Remove("limit_in_use_mw");
+        state.Remove("guard");
+
+        var read = System.Text.Json.JsonSerializer.Deserialize<BudgetState>(state.ToJsonString(), JsonOptions.Wire)!;
+
+        Assert.Null(read.LimitInUseMw);
+        Assert.Null(read.Guard);
+    }
+
+    [Fact]
+    public void AGuardStatusOrAProofOfANewerServiceReadsAsOther()
+    {
+        var state = Example("budget.event.json")["data"]!["state"]!.AsObject();
+        state["guard"]!["status"] = "from_a_newer_service";
+        state["guard"]!["learned"]!["proof"] = "something_new";
+
+        var read = System.Text.Json.JsonSerializer.Deserialize<BudgetState>(state.ToJsonString(), JsonOptions.Wire)!;
+
+        Assert.Equal(GuardStatus.Other, read.Guard!.Status);
+        Assert.Equal(GuardProof.Other, read.Guard.Learned!.Proof);
+    }
+
+    [Fact]
     public async Task ARefusalComesBackAsTheServicesCodeAndSentenceWithTheConnectionKept()
     {
         var (client, server) = await ServiceClientTests.ConnectPair();
@@ -288,13 +366,21 @@ public sealed class BudgetClientTests
 
         await second.Task.WaitAsync(Patience);
         Assert.Equal(2, seen.Count);
-        // Off, with what would hold if it were switched on.
+        // Off, with what would hold if it were switched on, worked from the learned limit.
         var off = seen[0].State!;
         Assert.False(off.Enabled);
         Assert.Equal(ClampStatus.Off, off.Clamp!.Status);
         Assert.Null(off.Clamp.CapMhz);
-        Assert.Equal(3200, off.Clamp.StandingCapMhz);
-        Assert.Equal(124000, off.Clamp.FittingSustainedMw);
+        Assert.Equal(2400, off.Clamp.StandingCapMhz);
+        Assert.Equal(79000, off.Clamp.FittingSustainedMw);
+        Assert.Equal(254000, off.Clamp.AllowanceMw);
+        Assert.Equal(285000, off.LimitInUseMw);
+        var guard = off.Guard!;
+        Assert.Equal(GuardStatus.Off, guard.Status);
+        Assert.Null(guard.Reason);
+        Assert.Equal(new LearnedLimit(285000, 1762790985, 262000, GuardProof.SecondSag), guard.Learned);
+        Assert.Equal(new Sag(1762790985, 16185, 207, 262000, 3000, 1762791041), guard.LastSag);
+        Assert.Equal(new NotLearned(1762780000, 61000, GuardProof.Discharging), guard.NotLearned);
         Assert.True(seen[1].State!.Enabled);
         Assert.Equal(2, client.SkippedEvents);
         Assert.True(client.IsConnected);

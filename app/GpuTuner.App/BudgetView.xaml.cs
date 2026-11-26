@@ -8,7 +8,8 @@ namespace GpuTuner.App;
 /// The "Adapter budget" page. Its DataContext is the window's <see cref="BudgetViewModel"/>.
 /// "Read again" only reads; Save and Clear of the rating store it as the dashboard's card
 /// always did; every other button asks the service to store a number, to switch the budget, or
-/// to start or cancel a measurement, after the questions the view model asks.
+/// to start or cancel a measurement, or to forget the drain guard's learned limit, after the
+/// questions the view model asks.
 /// </summary>
 public partial class BudgetView : UserControl
 {
@@ -65,5 +66,10 @@ public partial class BudgetView : UserControl
     private async void OnCancelMeasure(object sender, RoutedEventArgs e)
     {
         if (Page is { } page) await page.CancelMeasureAsync();
+    }
+
+    private async void OnForget(object sender, RoutedEventArgs e)
+    {
+        if (Page is { } page) await page.ForgetAsync();
     }
 }

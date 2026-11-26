@@ -420,6 +420,44 @@
                         </ItemsControl>
                     </StackPanel>
                 </Border>
+
+                <!-- 6. The drain guard, under the clamp's live part: what it does, what it learned
+                     (and the one way to forget it), the newest sag, the newest proof not learned
+                     from. Not there at all for a service that does not give the guard. -->
+                <Border x:Name="GuardCard" Style="{StaticResource Card}"
+                        Visibility="{Binding HasGuard, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding GuardHeadingText}" Style="{StaticResource Heading}" />
+                        <TextBlock Text="{Binding GuardStatusLine}" Tag="{Binding GuardStatusIsCaution}" Style="{StaticResource Caution}" />
+                        <StackPanel Visibility="{Binding ShowGuardDetail, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="Learned limit" Style="{StaticResource SubHeading}" />
+                            <ItemsControl ItemsSource="{Binding LearnedLines}" ItemTemplate="{StaticResource LineTemplate}" IsTabStop="False" />
+                            <Button x:Name="ForgetButton" Content="{Binding ForgetText}" Click="OnForget"
+                                    IsEnabled="{Binding CanForget}" HorizontalAlignment="Left" Margin="0,6,0,0"
+                                    Style="{StaticResource QuietButton}"
+                                    Visibility="{Binding HasLearned, Converter={StaticResource BoolToVisibility}}"
+                                    AutomationProperties.Name="Forget the limit the drain guard learned" />
+                            <TextBlock Text="{Binding GuardMessage}" Tag="{Binding GuardMessageIsError}" Style="{StaticResource Outcome}"
+                                       Margin="0,0,0,6"
+                                       Visibility="{Binding HasGuardMessage, Converter={StaticResource BoolToVisibility}}" />
+                            <StackPanel Visibility="{Binding HasSag, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="Newest sag" Style="{StaticResource SubHeading}" />
+                                <ItemsControl ItemsSource="{Binding SagLines}" ItemTemplate="{StaticResource LineTemplate}" IsTabStop="False" />
+                                <TextBlock Text="{Binding SagNoteText}" Style="{StaticResource Muted}" />
+                            </StackPanel>
+                            <StackPanel Visibility="{Binding HasNotLearned, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="Not learned from" Style="{StaticResource SubHeading}" />
+                                <ItemsControl ItemsSource="{Binding NotLearnedLines}" IsTabStop="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </StackPanel>
     </ScrollViewer>

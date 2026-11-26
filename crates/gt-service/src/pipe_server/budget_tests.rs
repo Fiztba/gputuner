@@ -309,7 +309,22 @@ fn every_subscriber_is_sent_the_budget_event_and_both_numbers_end_as_the_wire_ex
     assert_eq!(said_with(&said, "ended: the system reserve is 31.0 W"), 1, "{said:?}");
     assert!(!rig.load.running());
 
-    let example = schema("budget.event.json");
+    // The example is the rich one: beside these numbers it has a limit the
+    // drain guard learned, and a sag and a proof from the service's memory.
+    // Here nothing was learned, so the limit in use is the rating and the
+    // would-hold figures are worked from it; the rest is the example's.
+    // (`budget_guard_tests` reads the example's guard, learned limit and
+    // would-hold figures as the engine gives them.)
+    let mut example = schema("budget.event.json");
+    let wanted = &mut example["data"]["state"];
+    wanted["guard"] = json!({
+        "status": "off", "reason": null, "learned": null, "last_sag": null, "not_learned": null
+    });
+    wanted["limit_in_use_mw"] = json!(330_000);
+    for (field, mw) in [("allowance_mw", 299_000), ("fitting_sustained_mw", 124_000), ("cpu_share_mw", 124_000)] {
+        wanted["clamp"][field] = json!(mw);
+    }
+    wanted["clamp"]["standing_cap_mhz"] = json!(3_200);
     let event = budget_event_with(&mut listener, &example["data"]["state"]);
     assert_eq!(event.event, example["event"]);
     assert_eq!(event.data, example["data"]);

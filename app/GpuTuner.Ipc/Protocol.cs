@@ -131,6 +131,9 @@ public static class Methods
     /// <summary>Store or forget the user's own total draw limit. Needs <c>configure</c>.</summary>
     public const string SetTotalDrawLimit = "set_total_draw_limit";
 
+    /// <summary>Forget the limit the drain guard learned. Needs <c>configure</c>.</summary>
+    public const string ForgetLearnedLimit = "forget_learned_limit";
+
     /// <summary>The machine switch "allow unvalidated overrides" (<c>override</c> level).</summary>
     public const string SetAllowUnvalidatedOverrides = "set_allow_unvalidated_overrides";
 }

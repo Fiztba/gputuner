@@ -20,19 +20,24 @@ public sealed partial class BudgetViewModel
         "GPUTuner does not set that limit: the manufacturer's program does, where the machine has one. Set " +
         "there, a limit in watts holds the CPU to its share without holding back one or two fast cores.";
 
-    /// <summary>The total draw limit in use: the user's own, else the adapter's rating.</summary>
-    private static long? LimitInUse(BudgetState state) => state.TotalDrawLimitMw ?? state.AdapterRatingMw;
-
-    /// <summary>The allowance with its arithmetic: the total draw limit in use less the reserve.</summary>
+    /// <summary>
+    /// The allowance with its arithmetic: the total draw limit in use less the reserve. Where a
+    /// learned limit is in use, the line names it, with the state's own figure; otherwise (and
+    /// from an older service) the limit is the user's own, else the adapter's rating.
+    /// </summary>
     internal static string AllowanceLineOf(BudgetState state)
     {
-        var limit = LimitInUse(state);
+        var learned = LearnedInUse(state);
+        var limit = state.LimitInUseMw ?? OwnOrRating(state);
         var reserve = state.Reserve?.Mw;
+        string Named(long l) => learned is null
+            ? $"the total draw limit of {Format.Watts(l)}"
+            : $"the limit in use of {Format.Watts(l)}, learned by the drain guard,";
         return (state.Clamp?.AllowanceMw, limit, reserve) switch
         {
             ({ } allowance, { } l, { } r) =>
-                $"Allowance for the CPU and the GPUs: {Format.Watts(allowance)} (the total draw limit of " +
-                $"{Format.Watts(l)} less the reserve of {Format.Watts(r)}).",
+                $"Allowance for the CPU and the GPUs: {Format.Watts(allowance)} ({Named(l)} less the reserve of " +
+                $"{Format.Watts(r)}).",
             ({ } allowance, _, _) => $"Allowance for the CPU and the GPUs: {Format.Watts(allowance)}.",
             (null, { } l, { } r) =>
                 $"Allowance for the CPU and the GPUs: none given by the service (the total draw limit is " +

@@ -31,7 +31,7 @@ fn w(mw: u32) -> String {
 impl Budget {
     /// The file as memory holds it, with the folder to write it to, or why
     /// nothing can be stored.
-    fn writable<'a>(
+    pub(super) fn writable<'a>(
         &self,
         ctx: &'a Ctx<'_>,
     ) -> Result<(BudgetFile, (&'a std::path::Path, &'a gt_platform::secure_dir::Trust)), BudgetError> {
@@ -83,6 +83,10 @@ impl Budget {
             mem.file = Ok(next);
             mem.governor = Governor::new();
             mem.announced = true;
+            // A new guard: it settles from its first reading on mains.
+            mem.guard = super::guard::Guard::new();
+            mem.guard_ceiling = None;
+            mem.guard_trimming = false;
         }
         let mut lines = Vec::new();
         if on {

@@ -3,8 +3,10 @@
 //! the newest calibration ended, each with when and how it came about; and
 //! the clamp's settings: whether the budget is on, the user's own total draw
 //! limit, the highest package draw seen with the cap at its floor, the CPU's
-//! curve and the highest draw seen at each cap. A file written before the
-//! clamp existed reads with the budget off, one before the curve without one.
+//! curve and the highest draw seen at each cap; and the limit the drain
+//! guard learned. A file written before the clamp existed reads with the
+//! budget off, one before the curve without one, one before the guard with
+//! nothing learned.
 //!
 //! It is read and written like the other files of the data folder
 //! ([`crate::tuning::store`]): only through [`gt_platform::secure_dir`],
@@ -18,6 +20,7 @@ use std::path::Path;
 use gt_core::budget::{
     CalibrationOutcome, CpuMinimum, CurvePoint, Reserve, RESERVE_MAX_MW, RESERVE_MIN_MW,
 };
+use gt_core::guard::LearnedLimit;
 use gt_platform::secure_dir::Trust;
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +59,10 @@ pub struct BudgetFile {
     /// of one step of the cap, in rising order of cap.
     #[serde(default)]
     pub curve_draw_seen_mw: Vec<CurvePoint>,
+    /// The total draw limit the drain guard learned, until it is forgotten
+    /// or a new adapter rating is stored; kept while the budget is off.
+    #[serde(default)]
+    pub learned: Option<LearnedLimit>,
 }
 
 impl Default for BudgetFile {
@@ -70,6 +77,7 @@ impl Default for BudgetFile {
             floor_draw_seen_mw: None,
             cpu_curve: Vec::new(),
             curve_draw_seen_mw: Vec::new(),
+            learned: None,
         }
     }
 }
@@ -101,6 +109,9 @@ impl Versioned for BudgetFile {
         }
         if !rising(&self.curve_draw_seen_mw) {
             return Some("its draws seen at each cap are not in rising order of cap".to_owned());
+        }
+        if self.learned.is_some_and(|learned| learned.mw == 0) {
+            return Some("its learned total draw limit is 0 mW".to_owned());
         }
         None
     }

@@ -76,6 +76,14 @@
         "at_unix_s": 1762790790,
         "stored": true,
         "text": "the system reserve is 31.0 W: 24.0 W with the machine idle and 31.0 W with every core busy, and the higher of the two is stored"
+      },
+      "limit_in_use_mw": 330000,
+      "guard": {
+        "status": "watching",
+        "reason": null,
+        "learned": null,
+        "last_sag": null,
+        "not_learned": null
       }
     }
   }

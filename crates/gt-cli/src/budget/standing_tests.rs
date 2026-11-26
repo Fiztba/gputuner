@@ -255,8 +255,8 @@ fn while_the_budget_is_off_the_share_is_what_would_hold_and_none_is_made_up() {
     assert!(has_line(&shown_ready, "CPU's share"), "{shown_ready}");
     assert_eq!(
         line(&shown_ready, "standing cap once the budget is on"),
-        "standing cap once the budget is on: 3200 MHz, which the curve puts at 100.2 W with every \
-         core busy, read as 115.2 W with the margin of 15 %"
+        "standing cap once the budget is on: 2400 MHz, which the curve puts at 62.2 W with every \
+         core busy, read as 71.5 W with the margin of 15 %"
     );
     assert!(!shown_ready.contains("\n  standing cap: "), "{shown_ready}");
     // A share the service gave while off is said as what holds once it is on.

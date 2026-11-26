@@ -276,6 +276,8 @@ impl ServerError {
 #[cfg(test)]
 mod budget_clamp_tests;
 #[cfg(test)]
+mod budget_guard_tests;
+#[cfg(test)]
 mod budget_tests;
 #[cfg(test)]
 mod cpu_cap_tests;

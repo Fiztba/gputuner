@@ -151,7 +151,9 @@ Commands:
                      limit that would fit beside the GPUs' limits, what is still missing, a
                      calibration under way and how the newest one ended. While it is on, the
                      service holds the CPU to its share at all times by capping its frequency,
-                     so that the CPU's and the GPUs' draw stay within the allowance
+                     so that the CPU's and the GPUs' draw stay within the allowance. It also
+                     shows the drain guard: what it is doing, the limit it learned, its newest
+                     sag of the battery's voltage and its newest proof not learned from
   budget on          switch the budget on; it needs the adapter rating, a system reserve, the
                      CPU's curve, an energy meter and the highest power limit of every GPU, and
                      no cap set with cpu-cap set (needs the service)
@@ -160,6 +162,9 @@ Commands:
                      a total draw limit below the adapter's rating, in watts with at most one
                      decimal (300, 299.5), for an adapter to be spared (needs the service)
   budget limit clear go by the adapter's rating again (needs the service)
+  budget forget      forget the total draw limit the drain guard learned; it only puts back the
+                     limit you chose, or the adapter's rating, so it needs no --yes (needs the
+                     service)
   budget calibrate cpu-minimum [--yes]
                      measure the CPU's curve: what the CPU draws with every core busy, its
                      frequency capped at the floor and then raised step by step; its first point
