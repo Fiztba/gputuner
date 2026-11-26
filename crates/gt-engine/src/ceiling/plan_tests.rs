@@ -36,7 +36,19 @@ fn state() -> OverrideState {
     state_with(Some(fake_current_map()))
 }
 
-const OPEN: Gates = Gates { proof_passed: true, unvalidated_allowed: true, adapter_rating_mw: None };
+const OPEN: Gates = Gates {
+    proof_passed: true,
+    unvalidated_allowed: true,
+    adapter: super::AdapterFigures {
+        rating_mw: None,
+        own_limit_mw: None,
+        learned_limit_mw: None,
+        reserve_mw: None,
+        cpu_floor_mw: None,
+        other_gpus_mw: 0,
+        other_gpu_unknown: false,
+    },
+};
 
 /// An encoder that records every list of changes and names each value
 /// after its offset.
@@ -63,7 +75,7 @@ fn run(state: &OverrideState, request: &OverrideRequest, gates: Gates) -> Result
 }
 
 /// A request of these ceilings that acknowledges `adapter_rating`, the
-/// soft limit every power ceiling passes until the CPU module exists, so
+/// soft limit every power ceiling passes here (no rating is stored), so
 /// that the other rules can be seen alone.
 fn ceilings(power: Option<u32>, core: Option<u32>, input: Option<u32>) -> OverrideRequest {
     OverrideRequest {

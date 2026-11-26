@@ -357,6 +357,25 @@ impl Budget {
         }
     }
 
+    /// What the override's adapter warning needs of the budget's numbers,
+    /// from memory: the user's own limit, the learned one, the reserve, and
+    /// the CPU's floor draw (the higher of the measured CPU minimum and the
+    /// highest package draw seen with the cap at its floor, stored or of
+    /// this run). With a numbers' file that cannot be read, none of them.
+    /// Reads nothing.
+    pub(crate) fn fit_figures(&self) -> FitFigures {
+        let mem = self.mem();
+        let file = mem.file.as_ref().ok();
+        let seen = higher(file.and_then(|file| file.floor_draw_seen_mw), mem.governor.floor_seen_mw());
+        let minimum = file.and_then(|file| file.cpu_minimum).map(|minimum| minimum.mw);
+        FitFigures {
+            own_limit_mw: file.and_then(|file| file.total_draw_limit_mw),
+            learned_limit_mw: file.and_then(|file| file.learned).map(|learned| learned.mw),
+            reserve_mw: file.and_then(|file| file.reserve).map(|reserve| reserve.mw),
+            cpu_floor_mw: gt_core::budget::cpu_floor_draw_mw(minimum, seen),
+        }
+    }
+
     /// Publishes the state as it is now to the engine's listeners.
     fn publish(&self, ctx: &Ctx<'_>) -> BudgetState {
         let state = self.state(ctx);
@@ -373,6 +392,20 @@ impl Budget {
     pub(crate) fn enabled(&self) -> bool {
         self.mem().file.as_ref().is_ok_and(|file| file.enabled)
     }
+}
+
+/// The budget's numbers the override's adapter warning is worked out from,
+/// in milliwatts ([`Budget::fit_figures`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FitFigures {
+    /// The user's own total draw limit, where one is set.
+    pub own_limit_mw: Option<u32>,
+    /// The limit the drain guard learned, if any.
+    pub learned_limit_mw: Option<u32>,
+    /// The system reserve, once one is stored.
+    pub reserve_mw: Option<u32>,
+    /// The CPU's floor draw, once it is measured or was seen.
+    pub cpu_floor_mw: Option<u32>,
 }
 
 /// The higher of two figures that may be missing. Pure.

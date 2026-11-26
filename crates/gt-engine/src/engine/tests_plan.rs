@@ -22,7 +22,8 @@ fn ids(plan: &gt_core::OverridePlan) -> Vec<PlanBlockerId> {
 }
 
 /// What the old app applied: 250 W, 270 A and 17.8 A, acknowledging the
-/// soft limit every power ceiling passes until the CPU module exists.
+/// soft limit a power ceiling passes while the adapter budget's numbers
+/// are not there to show that it fits.
 fn three_ceilings() -> OverrideRequest {
     OverrideRequest {
         power_ceiling_mw: Some(250_000),
@@ -213,4 +214,54 @@ fn the_plan_reads_the_adapter_rating_stored_now() {
     assert!(text(&engine).contains("is within the power adapter's stored rating of 330.0 W"));
     engine.set_adapter_rating(None).unwrap();
     assert!(text(&engine).starts_with("no power adapter rating is stored"));
+}
+
+#[test]
+fn the_plan_counts_the_budgets_numbers_as_they_are_stored_now() {
+    use crate::budget::{file, BudgetFile};
+    let dir = temp_dir("plan-adapter-fit");
+    // The CPU was seen to draw 26.4 W with its cap at the floor; no reserve
+    // is stored yet.
+    let seen = BudgetFile { floor_draw_seen_mw: Some(26_400), ..BudgetFile::default() };
+    file::save(&dir, &super::tests::test_trust(), &seen).unwrap();
+    let ceiling = FakeCeiling::new();
+    let bytes = image(4, 256);
+    ceiling.set_map(&bytes, Ok(fake_current_map()));
+    let engine = service(in_dir(&dir), &ceiling);
+    engine.put_firmware_image(&id(), &bytes).unwrap();
+    engine.set_adapter_rating(Some(330_000)).unwrap();
+    let request = |mw| OverrideRequest { power_ceiling_mw: Some(mw), ..OverrideRequest::default() };
+    let warned = |mw| {
+        let plan = engine.plan_override(&id(), &request(mw)).unwrap();
+        let found = plan.warnings.iter().find(|w| w.id == OverrideWarningId::AdapterRating);
+        found.map(|w| w.text.clone())
+    };
+    assert_eq!(
+        warned(200_000).as_deref(),
+        Some(
+            "a power ceiling of 200.0 W and the CPU's lowest draw of 26.4 W come to 226.4 W, within \
+             the power adapter's stored rating of 330.0 W, but the system reserve is not known, so it \
+             is not shown to fit; the adapter budget's calibration measures the system reserve"
+        )
+    );
+    // With a reserve of 31 W everything is known: 200 W fits 330 W, and
+    // the warning is gone, with its blocker.
+    engine.set_system_reserve(Some(31_000), "a test").unwrap();
+    assert_eq!(warned(200_000), None);
+    let plan = engine.plan_override(&id(), &request(200_000)).unwrap();
+    assert!(!ids(&plan).contains(&PlanBlockerId::UnacknowledgedWarning), "{plan:?}");
+    // The user's own limit of 250 W is the one in use: 257.4 W is above it.
+    engine.set_total_draw_limit(Some(250_000), "a test").unwrap();
+    assert_eq!(
+        warned(200_000).as_deref(),
+        Some(
+            "a power ceiling of 200.0 W, the CPU's lowest draw of 26.4 W and the system reserve of \
+             31.0 W come to 257.4 W, 7.4 W above the total draw limit of 250.0 W set for this machine"
+        )
+    );
+    assert_eq!(warned(190_000), None, "247.4 W fits 250 W");
+    // Planning wrote nothing but what the test stored itself.
+    assert!(ceiling.writes().is_empty(), "a plan writes nothing to the key");
+    drop(engine);
+    fs::remove_dir_all(&dir).unwrap();
 }

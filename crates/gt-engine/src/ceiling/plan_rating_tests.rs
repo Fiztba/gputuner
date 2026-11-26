@@ -1,14 +1,15 @@
 //! The soft limit `adapter_rating`, worked out from a state made up in
-//! memory: each of its three cases with its numbers, acknowledged and not,
-//! its place among the other warnings, and the requests that do not have
-//! it. No engine, no backend, nothing written.
+//! memory: each of its cases with its numbers, the ceiling that is shown to
+//! fit and so has no warning, the limit named as what it is, acknowledged
+//! and not, its place among the other warnings, and the requests that do not
+//! have it. No engine, no backend, nothing written.
 
 use gt_core::{
     GpuId, OverridePlan, OverrideRequest, OverrideState, OverrideStatus, OverrideValue,
     OverrideWarningId, PlanBlockerId,
 };
 
-use super::{adapter_rating_text, plan, Gates, STORE_ADAPTER_RATING};
+use super::{adapter_rating_text, plan, AdapterFigures, Gates, STORE_ADAPTER_RATING};
 use crate::testing::fake_current_map;
 
 /// The fake map's board power has a factory maximum of 175 W.
@@ -28,11 +29,23 @@ fn state() -> OverrideState {
     }
 }
 
-fn gates(rating_mw: Option<u32>) -> Gates {
-    Gates { proof_passed: true, unvalidated_allowed: true, adapter_rating_mw: rating_mw }
+/// A rating and nothing else: no reserve, no CPU minimum, one GPU.
+fn rated(rating_mw: Option<u32>) -> AdapterFigures {
+    AdapterFigures { rating_mw, ..AdapterFigures::default() }
 }
 
-fn run(request: &OverrideRequest, rating_mw: Option<u32>) -> OverridePlan {
+/// The development laptop's numbers: a 330 W adapter, a CPU that draws
+/// 26.4 W at its floor and a reserve of 31 W; 57.4 W beside the GPU.
+fn measured() -> AdapterFigures {
+    AdapterFigures {
+        rating_mw: Some(330_000),
+        reserve_mw: Some(31_000),
+        cpu_floor_mw: Some(26_400),
+        ..AdapterFigures::default()
+    }
+}
+
+fn run_with(request: &OverrideRequest, adapter: AdapterFigures) -> OverridePlan {
     let encode = |_: &_, changes: &[(u32, u32)]| {
         let value = |(n, _): (usize, &(u32, u32))| OverrideValue {
             name: format!("romOverride{n:02X}"),
@@ -41,7 +54,12 @@ fn run(request: &OverrideRequest, rating_mw: Option<u32>) -> OverridePlan {
         };
         Ok(changes.iter().enumerate().map(value).collect())
     };
-    plan(&state(), request, gates(rating_mw), encode).unwrap()
+    let gates = Gates { proof_passed: true, unvalidated_allowed: true, adapter };
+    plan(&state(), request, gates, encode).unwrap()
+}
+
+fn run(request: &OverrideRequest, rating_mw: Option<u32>) -> OverridePlan {
+    run_with(request, rated(rating_mw))
 }
 
 fn power(mw: u32) -> OverrideRequest {
@@ -57,15 +75,23 @@ fn blocker_texts(plan: &OverridePlan) -> Vec<&str> {
     plan.blockers.iter().map(|blocker| blocker.text.as_str()).collect()
 }
 
+fn text(ceiling_mw: u32, figures: AdapterFigures) -> Option<String> {
+    adapter_rating_text(ceiling_mw, &figures)
+}
+
 #[test]
 fn without_a_stored_rating_it_cannot_be_told_and_says_how_to_store_one() {
     let found = run(&power(200_000), None);
-    let text = "no power adapter rating is stored for this machine, so it cannot be told whether a \
+    let said = "no power adapter rating is stored for this machine, so it cannot be told whether a \
                 power ceiling of 200.0 W fits the power adapter; the rating on the adapter's label \
                 is stored with \"gputuner adapter set <watts>\"";
-    assert_eq!(adapter_warning(&found), Some((text, false)));
+    assert_eq!(adapter_warning(&found), Some((said, false)));
     assert_eq!(STORE_ADAPTER_RATING, "gputuner adapter set <watts>");
-    assert_eq!(adapter_rating_text(200_000, None), text);
+    assert_eq!(text(200_000, rated(None)).as_deref(), Some(said));
+    // Whatever else is known: without a rating there is no limit to go by,
+    // a learned one included.
+    let rest = AdapterFigures { rating_mw: None, learned_limit_mw: Some(285_000), ..measured() };
+    assert_eq!(text(200_000, rest).as_deref(), Some(said));
     // Unacknowledged it is the blocker `unacknowledged_warning`.
     let ids: Vec<_> = found.blockers.iter().map(|b| b.id).collect();
     assert_eq!(ids, [PlanBlockerId::UnacknowledgedWarning]);
@@ -74,33 +100,169 @@ fn without_a_stored_rating_it_cannot_be_told_and_says_how_to_store_one() {
 }
 
 #[test]
-fn a_ceiling_above_the_rating_states_both_numbers_and_by_how_much() {
-    let found = run(&power(250_000), Some(230_000));
-    let text = "a power ceiling of 250.0 W is 20.0 W above the power adapter's stored rating of \
-                230.0 W, before anything the CPU and the rest of the machine draw is counted";
-    assert_eq!(adapter_warning(&found), Some((text, false)));
-    // A fraction of a watt is shown as such.
-    let text = adapter_rating_text(200_000, Some(199_500));
+fn a_ceiling_that_fits_with_the_cpu_and_the_reserve_has_no_such_warning() {
+    // 185 W and 57.4 W are 242.4 W of 330 W.
+    let found = run_with(&power(185_000), measured());
+    assert_eq!(adapter_warning(&found), None, "{found:?}");
+    assert!(found.warnings.is_empty() && found.can_apply(), "{found:?}");
+    // Up to the limit itself: 272.6 W and 57.4 W are 330 W.
+    assert_eq!(text(272_600, measured()), None);
     assert_eq!(
-        text,
-        "a power ceiling of 200.0 W is 0.5 W above the power adapter's stored rating of 199.5 W, \
-         before anything the CPU and the rest of the machine draw is counted"
+        text(272_700, measured()).as_deref(),
+        Some(
+            "a power ceiling of 272.7 W, the CPU's lowest draw of 26.4 W and the system reserve of \
+             31.0 W come to 330.1 W, 0.1 W above the power adapter's stored rating of 330.0 W"
+        )
+    );
+    // Acknowledging a warning that is not there stands in nobody's way, and
+    // the other warnings are as they were.
+    let far = OverrideRequest {
+        acknowledged: vec![OverrideWarningId::FarAboveFactory, OverrideWarningId::AdapterRating],
+        ..power(270_000)
+    };
+    let found = run_with(&far, measured());
+    let ids: Vec<_> = found.warnings.iter().map(|w| w.id).collect();
+    assert_eq!(ids, [OverrideWarningId::FarAboveFactory]);
+    assert!(found.can_apply(), "{found:?}");
+}
+
+#[test]
+fn everything_known_and_too_much_states_the_sum_and_by_how_much() {
+    let found = run_with(&power(280_000), measured());
+    let said = "a power ceiling of 280.0 W, the CPU's lowest draw of 26.4 W and the system reserve \
+                of 31.0 W come to 337.4 W, 7.4 W above the power adapter's stored rating of 330.0 W";
+    assert_eq!(adapter_warning(&found), Some((said, false)));
+    assert!(!found.can_apply(), "it is a warning, and needs acknowledging");
+}
+
+#[test]
+fn the_limit_is_the_one_in_use_and_is_named_as_what_it_is() {
+    let figures = |own_limit_mw, learned_limit_mw| AdapterFigures { own_limit_mw, learned_limit_mw, ..measured() };
+    let tail = |figures| {
+        let said = text(250_000, figures).expect("307.4 W is above every limit here");
+        said.split_once(" above ").expect("an above").1.to_owned()
+    };
+    // The user's own limit, below the rating.
+    assert_eq!(tail(figures(Some(300_000), None)), "the total draw limit of 300.0 W set for this machine");
+    // The learned limit where it is the lower one.
+    let learned = "the total draw limit of 285.0 W that the drain guard learned";
+    assert_eq!(tail(figures(Some(300_000), Some(285_000))), learned);
+    assert_eq!(tail(figures(None, Some(285_000))), learned);
+    // A learned limit above the user's own does not count.
+    assert_eq!(
+        tail(figures(Some(290_000), Some(300_000))),
+        "the total draw limit of 290.0 W set for this machine"
+    );
+    // The user's own limit never counts above the rating (one stored before
+    // a lower rating was): the rating is the limit then, and is called so.
+    let above = AdapterFigures { rating_mw: Some(300_000), own_limit_mw: Some(320_000), ..measured() };
+    assert_eq!(tail(above), "the power adapter's stored rating of 300.0 W");
+    // And the figures follow the limit: 242.4 W fits 300 W, and does not fit
+    // a learned 240 W.
+    assert_eq!(text(185_000, figures(Some(300_000), None)), None);
+    assert_eq!(
+        text(185_000, figures(Some(300_000), Some(240_000))).as_deref(),
+        Some(
+            "a power ceiling of 185.0 W, the CPU's lowest draw of 26.4 W and the system reserve of \
+             31.0 W come to 242.4 W, 2.4 W above the total draw limit of 240.0 W that the drain guard \
+             learned"
+        )
     );
 }
 
 #[test]
-fn a_ceiling_at_or_below_the_rating_is_not_shown_to_fit_and_says_what_is_not_counted() {
+fn a_ceiling_above_the_limit_by_itself_says_so_before_what_is_not_known() {
+    let found = run(&power(250_000), Some(230_000));
+    let said = "a power ceiling of 250.0 W is 20.0 W above the power adapter's stored rating of \
+                230.0 W, before the CPU's lowest draw and the system reserve, which are not known, \
+                are counted";
+    assert_eq!(adapter_warning(&found), Some((said, false)));
+    // A fraction of a watt is shown as such.
+    assert_eq!(
+        text(200_000, rated(Some(199_500))).as_deref(),
+        Some(
+            "a power ceiling of 200.0 W is 0.5 W above the power adapter's stored rating of 199.5 W, \
+             before the CPU's lowest draw and the system reserve, which are not known, are counted"
+        )
+    );
+    // With the reserve known it is counted, and only the CPU is named.
+    let reserve = AdapterFigures { cpu_floor_mw: None, ..measured() };
+    assert_eq!(
+        text(310_000, reserve).as_deref(),
+        Some(
+            "a power ceiling of 310.0 W and the system reserve of 31.0 W come to 341.0 W, 11.0 W \
+             above the power adapter's stored rating of 330.0 W, before the CPU's lowest draw, which \
+             is not known, is counted"
+        )
+    );
+}
+
+#[test]
+fn what_is_known_within_the_limit_is_not_shown_to_fit_while_a_figure_is_missing() {
     for (ceiling, rating) in [(200_000, 330_000), (330_000, 330_000)] {
         let found = run(&power(ceiling), Some(rating));
-        let text = format!(
+        let said = format!(
             "a power ceiling of {}.0 W is within the power adapter's stored rating of 330.0 W, but \
-             what the CPU and the rest of the machine draw is not counted yet, so it is not shown \
-             to fit the power adapter",
+             the CPU's lowest draw and the system reserve are not known, so it is not shown to fit; \
+             the adapter budget's calibration measures the CPU's lowest draw and the system reserve",
             ceiling / 1000
         );
-        assert_eq!(adapter_warning(&found), Some((text.as_str(), false)), "{ceiling}");
+        assert_eq!(adapter_warning(&found), Some((said.as_str(), false)), "{ceiling}");
         assert!(!found.can_apply(), "it is a warning still, and needs acknowledging");
     }
+    // One of the two known: it is counted, and the other is named.
+    let reserve = AdapterFigures { cpu_floor_mw: None, ..measured() };
+    assert_eq!(
+        text(200_000, reserve).as_deref(),
+        Some(
+            "a power ceiling of 200.0 W and the system reserve of 31.0 W come to 231.0 W, within the \
+             power adapter's stored rating of 330.0 W, but the CPU's lowest draw is not known, so it \
+             is not shown to fit; the adapter budget's calibration measures the CPU's lowest draw"
+        )
+    );
+    let cpu = AdapterFigures { reserve_mw: None, ..measured() };
+    assert_eq!(
+        text(200_000, cpu).as_deref(),
+        Some(
+            "a power ceiling of 200.0 W and the CPU's lowest draw of 26.4 W come to 226.4 W, within \
+             the power adapter's stored rating of 330.0 W, but the system reserve is not known, so it \
+             is not shown to fit; the adapter budget's calibration measures the system reserve"
+        )
+    );
+}
+
+#[test]
+fn the_machines_other_gpus_are_counted_at_their_highest_limits() {
+    let two = AdapterFigures { other_gpus_mw: 115_000, ..measured() };
+    // 185 W, 115 W and 57.4 W are 357.4 W.
+    assert_eq!(
+        text(185_000, two).as_deref(),
+        Some(
+            "a power ceiling of 185.0 W, the other GPUs' highest power limits of 115.0 W, the CPU's \
+             lowest draw of 26.4 W and the system reserve of 31.0 W come to 357.4 W, 27.4 W above the \
+             power adapter's stored rating of 330.0 W"
+        )
+    );
+    assert_eq!(text(157_600, two), None, "157.6 W, 115 W and 57.4 W are 330 W");
+    // One whose highest limit is not known is named, and no calibration is
+    // pointed to for it.
+    let unknown = AdapterFigures { other_gpu_unknown: true, ..measured() };
+    assert_eq!(
+        text(185_000, unknown).as_deref(),
+        Some(
+            "a power ceiling of 185.0 W, the CPU's lowest draw of 26.4 W and the system reserve of \
+             31.0 W come to 242.4 W, within the power adapter's stored rating of 330.0 W, but another \
+             GPU's highest power limit is not known, so it is not shown to fit"
+        )
+    );
+    assert_eq!(
+        text(280_000, unknown).as_deref(),
+        Some(
+            "a power ceiling of 280.0 W, the CPU's lowest draw of 26.4 W and the system reserve of \
+             31.0 W come to 337.4 W, 7.4 W above the power adapter's stored rating of 330.0 W, before \
+             another GPU's highest power limit, which is not known, is counted"
+        )
+    );
 }
 
 #[test]
@@ -158,7 +320,7 @@ fn it_comes_after_far_above_factory_and_before_the_currents_which_are_unchanged(
     assert_eq!(
         texts[1],
         "a power ceiling of 300.0 W is 20.0 W above the power adapter's stored rating of 280.0 W, \
-         before anything the CPU and the rest of the machine draw is counted"
+         before the CPU's lowest draw and the system reserve, which are not known, are counted"
     );
     assert_eq!(
         texts[2],

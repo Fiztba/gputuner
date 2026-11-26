@@ -344,14 +344,28 @@ impl Engine {
     /// proof has passed; whether "allow unvalidated overrides" is switched
     /// on for this machine ([`Engine::set_allow_unvalidated_overrides`]; off,
     /// every ceiling is blocked by `unvalidated_not_allowed`, and the proof
-    /// needs no switch); and the adapter rating stored in the machine
-    /// settings, for the soft limit `adapter_rating`. Read-only.
+    /// needs no switch); and what the soft limit `adapter_rating` is worked
+    /// out from: the adapter rating stored in the machine settings, the
+    /// adapter budget's numbers from memory (the user's own limit, the
+    /// learned one, the reserve, the CPU's floor draw), and, on a machine
+    /// with more than one GPU, the other GPUs' highest power limits, for
+    /// which their controls are read. Read-only.
     pub(super) fn plan_gates(&self, gpu: &GpuId) -> Gates {
         let settings = self.settings();
+        let numbers = self.tuning.budget.fit_figures();
+        let (other_gpus_mw, other_gpu_unknown) = self.other_gpus_highest(gpu);
         Gates {
             proof_passed: self.proof_passed(gpu),
             unvalidated_allowed: settings.allow_unvalidated_overrides,
-            adapter_rating_mw: settings.adapter_rating_mw,
+            adapter: plan::AdapterFigures {
+                rating_mw: settings.adapter_rating_mw,
+                own_limit_mw: numbers.own_limit_mw,
+                learned_limit_mw: numbers.learned_limit_mw,
+                reserve_mw: numbers.reserve_mw,
+                cpu_floor_mw: numbers.cpu_floor_mw,
+                other_gpus_mw,
+                other_gpu_unknown,
+            },
         }
     }
 }

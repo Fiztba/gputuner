@@ -33,9 +33,9 @@ pub enum OverrideWarningId {
     /// proportion.
     CurrentBeyondProportion,
     /// The power ceiling cannot be shown to fit the power adapter: no
-    /// adapter rating is stored, or the ceiling by itself is above it. What
-    /// the CPU and the rest of the machine draw is not counted yet, and the
-    /// warning says so.
+    /// adapter rating is stored; or the ceiling with the CPU's lowest draw
+    /// and the system reserve is above the total draw limit in use; or one
+    /// of those figures is not known, which the warning names.
     AdapterRating,
 }
 

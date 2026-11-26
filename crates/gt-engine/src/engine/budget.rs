@@ -259,6 +259,23 @@ impl HighestLimits for Engine {
 }
 
 impl Engine {
+    /// The highest power limits of every GPU but `planned`, together, as
+    /// far as they are known, and whether one of them is not known: what a
+    /// power ceiling on `planned` has beside it at the adapter. With no
+    /// other GPU nothing is read. Reads the other GPUs' controls; writes
+    /// nothing.
+    pub(super) fn other_gpus_highest(&self, planned: &GpuId) -> (u32, bool) {
+        let others = self.gpus.iter().map(|gpu| &gpu.identity.id).filter(|id| *id != planned);
+        let (mut sum, mut unknown) = (0u32, false);
+        for gpu in others {
+            match self.power_limit_of(gpu).0 {
+                Ok(mw) => sum = sum.saturating_add(mw),
+                Err(_) => unknown = true,
+            }
+        }
+        (sum, unknown)
+    }
+
     /// One GPU's highest power limit, or why it is not known, and its limit
     /// in force when known.
     fn power_limit_of(&self, gpu: &GpuId) -> (Result<u32, String>, Option<u32>) {

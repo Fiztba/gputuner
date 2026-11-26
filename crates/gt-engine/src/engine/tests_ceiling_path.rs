@@ -32,8 +32,8 @@ pub(super) const FRIDAY: u64 = 1_005;
 pub(super) const SATURDAY: u64 = 1_006;
 
 /// The ceiling the tests write: 200 W on a factory maximum of 175 W, with
-/// the soft limit every power ceiling passes until the CPU module exists
-/// (`adapter_rating`) acknowledged.
+/// the soft limit a power ceiling passes while it is not shown to fit the
+/// power adapter (`adapter_rating`) acknowledged.
 pub(super) fn ceiling_request() -> OverrideRequest {
     OverrideRequest {
         power_ceiling_mw: Some(200_000),

@@ -4,7 +4,8 @@
 //!
 //! The work is pure: [`plan`] takes the override's state as
 //! [`crate::Engine::override_state`] gives it (a fresh map and a fresh read
-//! of the key), the request, the two gates of [`Gates`], and the backend's
+//! of the key), the request, the two gates and the adapter's figures of
+//! [`Gates`], and the backend's
 //! encoder, and reads and writes nothing else. The engine's call is
 //! [`crate::Engine::plan_override`].
 //!
@@ -60,10 +61,52 @@ pub struct Gates {
     pub proof_passed: bool,
     /// Whether "allow unvalidated overrides" is switched on.
     pub unvalidated_allowed: bool,
-    /// The power adapter's rating stored for this machine, in milliwatts;
-    /// `None` when none is stored. Only the soft limit `adapter_rating`
-    /// reads it.
-    pub adapter_rating_mw: Option<u32>,
+    /// What the soft limit `adapter_rating` is worked out from. Nothing
+    /// else reads it.
+    pub adapter: AdapterFigures,
+}
+
+/// What the soft limit `adapter_rating` holds a power ceiling against: the
+/// adapter budget's numbers and the machine's other GPUs, all in
+/// milliwatts. A figure that is missing is named in the warning, never
+/// assumed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AdapterFigures {
+    /// The power adapter's rating stored for this machine.
+    pub rating_mw: Option<u32>,
+    /// The user's own total draw limit, where one is set.
+    pub own_limit_mw: Option<u32>,
+    /// The total draw limit the drain guard learned, if any.
+    pub learned_limit_mw: Option<u32>,
+    /// The system reserve, once one is stored.
+    pub reserve_mw: Option<u32>,
+    /// The CPU's floor draw ([`gt_core::budget::cpu_floor_draw_mw`]): the
+    /// higher of the measured CPU minimum and the highest package draw
+    /// seen with the cap at its floor.
+    pub cpu_floor_mw: Option<u32>,
+    /// The highest power limits of the machine's other GPUs together, as
+    /// far as they are known; 0 with no other GPU.
+    pub other_gpus_mw: u32,
+    /// Whether another GPU's highest power limit is not known.
+    pub other_gpu_unknown: bool,
+}
+
+impl AdapterFigures {
+    /// The total draw limit in use and whose it is, as the adapter budget
+    /// works it out: the user's own limit or the rating, never above the
+    /// rating, and the learned limit where that is lower. `None` without a
+    /// rating.
+    fn limit(&self) -> Option<(u32, &'static str)> {
+        let rating = self.rating_mw?;
+        let own = self.own_limit_mw.filter(|&own| own < rating);
+        let base = own.unwrap_or(rating);
+        let limit = gt_core::guard::limit_in_use_mw(Some(base), self.learned_limit_mw)?;
+        Some(match (limit < base, own) {
+            (true, _) => (limit, "that the drain guard learned"),
+            (false, Some(_)) => (limit, "set for this machine"),
+            (false, None) => (limit, ""),
+        })
+    }
 }
 
 /// How the rating is stored, for the warning `adapter_rating` when none is:
@@ -157,7 +200,7 @@ pub(crate) fn plan_encoded(
         .collect();
 
     let warnings =
-        if request.proof { Vec::new() } else { warnings(map, request, gates.adapter_rating_mw) };
+        if request.proof { Vec::new() } else { warnings(map, request, &gates.adapter) };
     let mut blockers: Vec<PlanBlocker> = foreign.collect();
     for (policy, _) in touched.iter().filter(|(policy, _)| !policy.max.confirmed) {
         blockers.push(blocker(PlanBlockerId::UnconfirmedField, unconfirmed_text(policy)));
@@ -309,44 +352,111 @@ fn ratio_text(numerator: u32, denominator: u32) -> String {
     format!("{}.{:02}", hundredths / 100, hundredths % 100)
 }
 
+/// `parts` as a list in a sentence: "a", "a and b", "a, b and c".
+fn listed(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
 /// The sentence of the soft limit `adapter_rating` for a power ceiling of
-/// `ceiling_mw`, with the rating stored for the machine, if any. Until the
-/// CPU module exists, the CPU's minimum and the system reserve are missing,
-/// so the warning is there for every power ceiling and says which case it
-/// is: no rating stored; the ceiling by itself above the rating; or within
-/// it, with what is not counted yet. Pure.
-pub fn adapter_rating_text(ceiling_mw: u32, rating_mw: Option<u32>) -> String {
+/// `ceiling_mw`, or `None` when the ceiling is shown to fit: the ceiling,
+/// the other GPUs' highest limits, the CPU's floor draw and the system
+/// reserve together are at most the total draw limit in use, and none of
+/// them is missing.
+///
+/// Otherwise it says which case it is, with its numbers: no rating stored;
+/// everything known and the sum above the limit; what is known already
+/// above the limit, before what is not known is counted; or what is known
+/// within the limit, with what is not known named, so that the ceiling is
+/// not shown to fit. The limit is named as what it is: the adapter's
+/// rating, the user's own limit, or the one the drain guard learned. Pure.
+pub fn adapter_rating_text(ceiling_mw: u32, figures: &AdapterFigures) -> Option<String> {
     let watts = |mw: u32| format_policy_value(PowerPolicyUnit::Milliwatt, mw);
     let shown = watts(ceiling_mw);
-    match rating_mw {
-        None => format!(
+    let Some((limit, whose)) = figures.limit() else {
+        return Some(format!(
             "no power adapter rating is stored for this machine, so it cannot be told whether a \
              power ceiling of {shown} fits the power adapter; the rating on the adapter's label \
              is stored with \"{STORE_ADAPTER_RATING}\""
-        ),
-        Some(rating) if ceiling_mw > rating => format!(
-            "a power ceiling of {shown} is {} above the power adapter's stored rating of {}, \
-             before anything the CPU and the rest of the machine draw is counted",
-            watts(ceiling_mw - rating),
-            watts(rating)
-        ),
-        Some(rating) => format!(
-            "a power ceiling of {shown} is within the power adapter's stored rating of {}, but \
-             what the CPU and the rest of the machine draw is not counted yet, so it is not shown \
-             to fit the power adapter",
-            watts(rating)
-        ),
+        ));
+    };
+    let limit_text = match whose {
+        "" => format!("the power adapter's stored rating of {}", watts(limit)),
+        whose => format!("the total draw limit of {} {whose}", watts(limit)),
+    };
+    let mut counted = vec![format!("a power ceiling of {shown}")];
+    let mut sum = ceiling_mw;
+    let mut missing = Vec::new();
+    let mut measurable = Vec::new();
+    if figures.other_gpus_mw > 0 {
+        let others = watts(figures.other_gpus_mw);
+        counted.push(format!("the other GPUs' highest power limits of {others}"));
+        sum = sum.saturating_add(figures.other_gpus_mw);
     }
+    if figures.other_gpu_unknown {
+        missing.push("another GPU's highest power limit".to_owned());
+    }
+    let named = [("the CPU's lowest draw", figures.cpu_floor_mw), ("the system reserve", figures.reserve_mw)];
+    for (name, figure) in named {
+        match figure {
+            Some(mw) => {
+                counted.push(format!("{name} of {}", watts(mw)));
+                sum = sum.saturating_add(mw);
+            }
+            None => {
+                missing.push(name.to_owned());
+                measurable.push(name.to_owned());
+            }
+        }
+    }
+    let over = sum.checked_sub(limit).filter(|&over| over > 0);
+    if over.is_none() && missing.is_empty() {
+        return None;
+    }
+    let subject = listed(&counted);
+    let alone = counted.len() == 1;
+    let verb = if missing.len() == 1 { "is" } else { "are" };
+    let unknown = listed(&missing);
+    Some(match (over, missing.is_empty()) {
+        (Some(over), true) => {
+            format!("{subject} come to {}, {} above {limit_text}", watts(sum), watts(over))
+        }
+        (Some(over), false) => {
+            let head = if alone {
+                format!("{subject} is {} above {limit_text}", watts(over))
+            } else {
+                format!("{subject} come to {}, {} above {limit_text}", watts(sum), watts(over))
+            };
+            format!("{head}, before {unknown}, which {verb} not known, {verb} counted")
+        }
+        (None, _) => {
+            let head = if alone {
+                format!("{subject} is within {limit_text}")
+            } else {
+                format!("{subject} come to {}, within {limit_text}", watts(sum))
+            };
+            let how = if measurable.is_empty() {
+                String::new()
+            } else {
+                format!("; the adapter budget's calibration measures {}", listed(&measurable))
+            };
+            format!("{head}, but {unknown} {verb} not known, so it is not shown to fit{how}")
+        }
+    })
 }
 
 /// The soft limits the ceilings of `request` pass, each with whether the
 /// request acknowledges it, in the contract's order: far above factory,
-/// the adapter rating, then the currents. Every ceiling has been checked
-/// against `map`; `rating_mw` is the adapter rating stored, if any.
+/// the adapter rating (unless the ceiling is shown to fit), then the
+/// currents. Every ceiling has been checked against `map`; `adapter` is
+/// what the adapter's warning is worked out from.
 fn warnings(
     map: &PowerMap,
     request: &OverrideRequest,
-    rating_mw: Option<u32>,
+    adapter: &AdapterFigures,
 ) -> Vec<OverrideWarning> {
     let warning = |id: OverrideWarningId, text: String| OverrideWarning {
         id,
@@ -372,8 +482,9 @@ fn warnings(
             };
             found.push(warning(OverrideWarningId::FarAboveFactory, text));
         }
-        let text = adapter_rating_text(ceiling, rating_mw);
-        found.push(warning(OverrideWarningId::AdapterRating, text));
+        if let Some(text) = adapter_rating_text(ceiling, adapter) {
+            found.push(warning(OverrideWarningId::AdapterRating, text));
+        }
     }
     let currents = [
         (PowerPolicyRole::CoreRail, request.core_rail_ceiling_ma),

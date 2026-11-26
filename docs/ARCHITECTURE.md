@@ -3021,6 +3021,51 @@ soft limits above. An input that is missing (no rating stored, no reserve measur
 minimum before the CPU module exists) is named in the warning, not assumed. The drain guard
 is the backstop.
 
+*The warning with the adapter budget's numbers. Built 2026-11-26, against fakes; the
+installed service does not have it yet.* Until then the warning came with every power
+ceiling, because the CPU's part did not exist. Now:
+
+- *What is added up:* the ceiling; the highest power limits of the machine's other GPUs,
+  where it has any (the top of each one's range, as the clamp counts them); the CPU's
+  floor draw (the higher of the measured CPU minimum and the highest package draw seen
+  with the cap at its floor); and the system reserve.
+- *What it is held against:* the total draw limit in use, as the budget works it out: the
+  user's own limit or the rating, never above the rating, and the limit the drain guard
+  learned where that is lower. The sentence names it as what it is: "the power adapter's
+  stored rating of 330.0 W", "the total draw limit of 300.0 W set for this machine",
+  "the total draw limit of 285.0 W that the drain guard learned".
+- *Everything known and the sum at most the limit:* **no warning**, and nothing to
+  acknowledge. A request that acknowledges it all the same is not refused for that.
+- *Everything known and the sum above the limit:* "a power ceiling of 280.0 W, the CPU's
+  lowest draw of 26.4 W and the system reserve of 31.0 W come to 337.4 W, 7.4 W above the
+  power adapter's stored rating of 330.0 W".
+- *A figure missing:* what is known is added up and what is not is named. Already above
+  the limit: "..., before the CPU's lowest draw, which is not known, is counted". Within
+  it: "..., but the system reserve is not known, so it is not shown to fit; the adapter
+  budget's calibration measures the system reserve". Another GPU whose highest limit
+  cannot be read is named the same way, without the pointer to the calibration.
+- *No rating stored:* as before, whatever else is known: a learned limit alone is no
+  limit to go by.
+- *Where it is:* `adapter_rating_text` and `AdapterFigures` in the engine's
+  `ceiling/plan.rs`, pure; the engine fills the figures from the machine settings and
+  from the budget's numbers in memory (`Budget::fit_figures`), and reads the other GPUs'
+  controls only on a machine that has more than one. The wire, the warning's id
+  (`adapter_rating`) and both clients are unchanged: they show whatever warnings a plan
+  carries.
+- *On the development laptop* (330 W rating, the user's limit of 300 W, a reserve of
+  27.8 W, a CPU minimum of 24.6 W, nothing seen higher at the floor): 52.4 W stand beside
+  the GPU, so a ceiling up to 247 W will come without this warning, and from 248 W with
+  it. Not seen there: the command line's direct mode cannot read the data folder without
+  administrator rights, so it has no map and no warnings at all, and the service that is
+  installed is older.
+- Tested: 2,252 Rust tests (each case of the sentence, each name of the limit, the
+  other GPUs, and the engine's plan with numbers stored and changed under it). The
+  window was not built again: nothing of it changed.
+- Left open: the warning says that a ceiling *can* fit with the CPU held at its lowest;
+  it does not look at whether the budget is switched on, which is what would hold the
+  CPU there. A ceiling that fits only with the budget on, planned while the budget is
+  off, passes without a word. Whether the plan should say so is the owner's to decide.
+
 *Baseline.* This app's own override is not an external modification: values that equal the
 journal are reported as the app's own. While they are in the key, a baseline records the
 map's factory values for the fields they touch, not what the driver reports. A baseline that
@@ -3689,10 +3734,11 @@ The first half of part (c) of slice 6 is built (2026-11-19), tested against fake
 that a method or the service itself makes; `remove_foreign_override` and `gputuner
 override remove-foreign [--yes]`, which save another tool's values to a file in the data
 folder and only then delete them, in the one adapter that holds them; and the soft limit
-`adapter_rating`. Until the CPU's part of the adapter budget exists that warning comes
-with every power ceiling, because two of its inputs are missing, and it says which case
+`adapter_rating`. Until the CPU's part of the adapter budget existed that warning came
+with every power ceiling, because two of its inputs were missing, and it said which case
 it is: no rating stored, a ceiling above the rating by itself, or one within it that is
-not shown to fit. As built: the decisions at the service's start are made before any
+not shown to fit. (Since 2026-11-26 it counts them: see "The warning with the adapter
+budget's numbers".) As built: the decisions at the service's start are made before any
 client can be subscribed, so their events reach nobody, like recovery's `tuning` events;
 after a foreign removal the answer does not say that a restart is needed, only the log
 and the command line do. The second half is the window.
