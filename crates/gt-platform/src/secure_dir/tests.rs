@@ -200,18 +200,31 @@ fn the_descriptors_are_protected_and_name_only_plain_sids() {
         "O:S-1-5-32-544D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)\
          (A;;0x120080;;;S-1-5-32-545)"
     );
+    // The program folder: Users read and run on the folder itself, which
+    // nothing inside inherits; the same whichever program kind is named.
+    for kind in [Kind::Program, Kind::CommandLineProgram, Kind::ServiceProgram] {
+        assert_eq!(
+            machine.dir_sddl(kind),
+            "O:S-1-5-32-544D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)\
+             (A;;0x1200a9;;;S-1-5-32-545)",
+            "{kind:?}"
+        );
+    }
+    // A data file and the lock file: nothing for Users.
+    for kind in [Kind::Data, Kind::Program] {
+        assert_eq!(
+            machine.file_sddl(kind),
+            "O:S-1-5-32-544D:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)",
+            "{kind:?}"
+        );
+    }
     assert_eq!(
-        machine.dir_sddl(Kind::Program),
-        "O:S-1-5-32-544D:P(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)\
-         (A;OICI;0x1200a9;;;S-1-5-32-545)"
-    );
-    assert_eq!(
-        machine.file_sddl(Kind::Data),
-        "O:S-1-5-32-544D:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)"
-    );
-    assert_eq!(
-        machine.file_sddl(Kind::Program),
+        machine.file_sddl(Kind::CommandLineProgram),
         "O:S-1-5-32-544D:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;0x1200a9;;;S-1-5-32-545)"
+    );
+    assert_eq!(
+        machine.file_sddl(Kind::ServiceProgram),
+        "O:S-1-5-32-544D:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;0x120080;;;S-1-5-32-545)"
     );
     let with = Trust::with_account(USER).unwrap();
     for sddl in [with.dir_sddl(Kind::Data), with.dir_sddl(Kind::Program)] {
@@ -262,7 +275,7 @@ fn a_created_data_folder_is_protected_and_closed_to_users() {
 }
 
 #[test]
-fn a_created_program_folder_lets_users_read_and_run() {
+fn a_created_program_folder_lets_users_list_it_and_hands_nothing_down_to_them() {
     let (trust, me) = me();
     let scratch = Scratch::new("program");
     let dir = scratch.join("GPUTuner2");
@@ -272,10 +285,15 @@ fn a_created_program_folder_lets_users_read_and_run() {
         (LOCAL_SYSTEM_SID, FULL, INHERITS),
         (ADMINISTRATORS_GROUP_SID, FULL, INHERITS),
         (me.as_str(), FULL, INHERITS),
-        (USERS, USERS_PROGRAM_RIGHTS, INHERITS),
+        (USERS, USERS_PROGRAM_RIGHTS, 0),
     ];
     assert_eq!(granted(&found), expected);
     check_dir(&dir, &trust).unwrap();
+    // A folder made inside inherits the trusted accounts and no Users entry.
+    fs::create_dir(dir.join("inside")).unwrap();
+    let inside = dir_security(&dir.join("inside")).unwrap();
+    let inherited: Vec<_> = expected[..3].iter().map(|(s, m, f)| (*s, *m, f | INHERITED)).collect();
+    assert_eq!(granted(&inside), inherited);
 }
 
 #[test]

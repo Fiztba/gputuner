@@ -120,7 +120,7 @@ public sealed partial class TuningViewModel
             NotPermittedException when notPermitted is not null => notPermitted,
             ServiceNotElevatedException => prefix + NeedsInstalledService,
             _ when MainViewModel.RetryAfter(refusal.Code) is not null =>
-                prefix + MainViewModel.WaitingMessage(refusal.Code) + " Nothing was changed.",
+                prefix + MainViewModel.WaitingMessage(refusal.Code, refusal.Message) + " Nothing was changed.",
             _ => prefix + Format.Sentence(refusal.Message),
         };
 

@@ -152,8 +152,10 @@ public sealed class ConnectionLoopTests
 
         Assert.Equal([Methods.Hello], asked);
         await Eventually(() => window.IsWaiting, "the window says it is waiting");
-        Assert.Equal(MainViewModel.BusyMessage, window.WaitingReason);
-        Assert.Equal(MainViewModel.BusyMessage, window.Status);
+        // In the service's own words, which say why.
+        const string busy = "The GPUTuner service is busy: every client slot of the service is taken; try again shortly.";
+        Assert.Equal(busy, window.WaitingReason);
+        Assert.Equal(busy, window.Status);
         Assert.False(window.IsNotRunning);
         AssertNothingShown(window, identified);
 
@@ -262,6 +264,22 @@ public sealed class ConnectionLoopTests
         Assert.Equal(
             "The GPUTuner service has no free connection right now.",
             MainViewModel.WaitingMessage(ErrorCode.Busy));
+        Assert.Equal(
+            "The GPUTuner service has no free connection right now.",
+            MainViewModel.WaitingMessage(ErrorCode.Busy, "  "));
+        // The service's reason is shown as it gave it: there are several, and the window
+        // cannot tell them apart.
+        Assert.Equal(
+            "The GPUTuner service is busy: this account already has 4 connections open to the " +
+            "service, the most one account may have at a time; close one of them and try again.",
+            MainViewModel.WaitingMessage(
+                ErrorCode.Busy,
+                "this account already has 4 connections open to the service, the most one account " +
+                "may have at a time; close one of them and try again"));
+        // While it starts, the window's own sentence stands.
+        Assert.Equal(
+            MainViewModel.StartingMessage,
+            MainViewModel.WaitingMessage(ErrorCode.Starting, "still finding the hardware"));
     }
 
     [Fact]

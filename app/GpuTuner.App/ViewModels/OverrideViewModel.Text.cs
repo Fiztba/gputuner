@@ -507,7 +507,7 @@ public sealed partial class OverrideViewModel
             prefix + "The installed service is older than this window and cannot do this. Run gputuner " +
             "service install again from an administrator terminal.",
         _ when MainViewModel.RetryAfter(refusal.Code) is not null =>
-            prefix + MainViewModel.WaitingMessage(refusal.Code) + " Nothing was changed.",
+            prefix + MainViewModel.WaitingMessage(refusal.Code, refusal.Message) + " Nothing was changed.",
         _ => prefix + Format.Sentence(refusal.Message),
     };
 

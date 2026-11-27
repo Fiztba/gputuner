@@ -17,9 +17,18 @@ public sealed partial class MainViewModel
         _ => null,
     };
 
-    /// <summary>What the window says while it waits after <paramref name="code"/>.</summary>
-    internal static string WaitingMessage(ErrorCode code) =>
-        code == ErrorCode.Starting ? StartingMessage : BusyMessage;
+    /// <summary>
+    /// What the window says while it waits after <paramref name="code"/>. The service says in
+    /// <paramref name="said"/> why it is busy (every slot taken, too many connections of this
+    /// account, readings asked for too fast): that sentence is shown, and only an answer
+    /// without one gets the window's own.
+    /// </summary>
+    internal static string WaitingMessage(ErrorCode code, string? said = null) => code switch
+    {
+        ErrorCode.Starting => StartingMessage,
+        _ when string.IsNullOrWhiteSpace(said) => BusyMessage,
+        _ => BusyPrefix + Format.WithStop(said),
+    };
 
     /// <summary>
     /// True for the two answers that are about the whole connection and never about one call, so
@@ -53,7 +62,7 @@ public sealed partial class MainViewModel
             catch (ServiceErrorException ex) when (RetryAfter(ex.Code) is { } wait)
             {
                 // Not a failure. The connection is already closed and is made again after the wait.
-                ShowWaiting(WaitingMessage(ex.Code));
+                ShowWaiting(WaitingMessage(ex.Code, ex.Message));
                 delay = wait;
             }
             catch (TimeoutException ex)

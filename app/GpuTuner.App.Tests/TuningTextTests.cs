@@ -187,7 +187,7 @@ public sealed class TuningTextTests
             "Not put back. " + TuningViewModel.NeedsInstalledService,
             Refused(false, ErrorCode.ServiceNotElevated, "no"));
         Assert.Equal(
-            "Not applied. " + MainViewModel.BusyMessage + " Nothing was changed.",
+            "Not applied. The GPUTuner service is busy: every slot is taken. Nothing was changed.",
             Refused(true, ErrorCode.Busy, "every slot is taken"));
         Assert.Equal(
             "Not put back. " + MainViewModel.StartingMessage + " Nothing was changed.",

@@ -88,7 +88,7 @@ are labelled as unverified.
 | What | Where | Who can touch it |
 |---|---|---|
 | Machine state: baseline, machine settings, service log (later profiles) | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
-| Installed programs | Program folder: `GPUTuner2` in the Program Files folder | SYSTEM and Administrators write; Users read and run |
+| Installed programs | Program folder: `GPUTuner2` in the Program Files folder | SYSTEM and Administrators write; Users may list the folder and read and run `gputuner.exe`; of `gputuner-service.exe` they may read the attributes and security and nothing more (since 2026-11-27, see "What ordinary users may do in the program folder") |
 | The programs of a build before it is installed | Staging folder: `GPUTuner2-staged` beside the program folder, made by `service stage` | SYSTEM and Administrators only; Users can see that it is there and judge it, and nothing more |
 | The window's per-user settings (warning acknowledged, layout) | `%LocalAppData%\GPUTuner2\` | That user |
 
@@ -130,8 +130,8 @@ for the service, the CLI and install alike:
 - A folder is only ever created in one step, with its owner and a protected DACL
   (nothing inherited). Data folder: SYSTEM and Administrators full control; Users may
   read the folder's own attributes and security, so that `status` can judge it, and
-  nothing inside it. Program folder: SYSTEM and Administrators full control, Users read
-  and run.
+  nothing inside it. Program folder: SYSTEM and Administrators full control; Users read
+  and run on the folder itself, inherited by nothing in it (below).
 - Every file is created new, with its owner and a protected DACL set in the creating
   call, never by opening a name that is already there. A change is written to a new
   temporary file, flushed, and moved over the old file.
@@ -139,6 +139,67 @@ for the service, the CLI and install alike:
   The service then runs with empty settings and a baseline held in memory, writes no log
   file, and reports why; `set_adapter_rating` fails instead of storing the rating
   somewhere else.
+
+**What ordinary users may do in the program folder** (built 2026-11-27, the security
+review's last open point on install). Until then Users had read and run on the folder,
+inherited by everything in it, and the same on every file install created there. A user
+who opens a file for reading without sharing and keeps the handle keeps everyone else
+from running, renaming or replacing it, so an ordinary user could keep a stopped service
+from starting, and turn an administrator's upgrade into a stopped service: install
+stopped the old one, could not replace the program, and could not start the old one
+again either.
+
+| What | Users get | Why |
+|---|---|---|
+| the program folder itself | read and run (list, enter, read its attributes and security), on the folder only, **inherited by nothing** | `cd`, Explorer and a `PATH` entry keep working |
+| `gputuner.exe` and its `.new` | read and run | ordinary users run `gputuner status` |
+| `gputuner-service.exe` and its `.new` | **attributes and security only** (`FILE_READ_ATTRIBUTES`, `READ_CONTROL`, `SYNCHRONIZE`): enough for `status` to judge the file, not enough to open or run it | only Windows' service manager and administrators run it |
+| the lock file, anything else | nothing | |
+
+- *The fact this rests on:* Windows checks sharing only between opens that ask to read,
+  run, write or delete. A handle that holds attribute and security rights alone blocks
+  nothing, with or without sharing. Microsoft's pages state sharing more broadly and do
+  not say this, so **it rests on tests on real files and folders** (`gt-platform`,
+  `secure_dir/tests_sharing.rs`): with such a handle held, a file is still opened,
+  renamed and deleted and a folder listed and removed; with read access added, each of
+  those fails with a sharing violation. Seen on Windows 11; the tests run wherever the
+  code is built.
+- *An existing install is narrowed in place,* because every machine that has the app
+  has the old lists and install may run from the program folder, where nothing is
+  copied. Install opens the entry itself with rights that join no sharing, makes the
+  trust judgement on that handle, and only then, on the same handle, replaces a list
+  that grants an account outside the trust more than the table above. **It never
+  widens** (a list that grants less is left as it is), never touches the owner, and
+  never changes what fails the trust check. It does this for the folder in step 2 and
+  for both installed programs before the registration is written, and says each list
+  it narrowed in one line. The folder's list is set on the folder alone
+  (`SetKernelObjectSecurity`; the calls Microsoft recommends for files rewrite the
+  lists of everything inside): a test shows the children's lists unchanged byte for
+  byte, the new list protected and the owner as it was. This is the one place where
+  the app changes an access list of something it did not create in the same call.
+- *What stays possible, on purpose.* The command line program must stay readable and
+  runnable by everyone and the folder listable, so a user can still hold either open
+  without sharing. That now costs an upgrade or an uninstall its turn and nothing
+  else: **install looks before it stops the service** (step 2) whether both installed
+  programs can be replaced and whether the folder can be listed, and stops there, with
+  the service running and nothing changed, naming what is held and saying that it is
+  free again when the program holding it closes it or its user signs out. The look can
+  be passed and the file taken a moment later, so step 5 moves the command line
+  program into place first: when that one is held, nothing has been replaced yet.
+  Uninstall, a lock file left behind, and a start that Windows refuses with a sharing
+  violation say the same in the same words.
+- *Tried on 2026-11-27, in a temp folder:* a program starts by its full path from a
+  folder its caller may not list, from `cmd` and from PowerShell, but `cd` into a
+  folder without the right to enter it is refused. Taking the folder's list right
+  away would have closed nothing (the command line program can be held all the same)
+  and cost that, so it stays.
+- *Left open:* a lock file left behind by an older build keeps its old list until it
+  is removed; a list that is not protected but grants no more than the rule is left
+  as it is; on a machine where ordinary users were deliberately denied the right to
+  pass through folders they cannot enter, nothing changes, since the folder still
+  grants it. **Nothing of this has run elevated or against a real install:** the next
+  `service install` on the development laptop is the first, and should say that it
+  narrowed the program folder's list.
 
 "Administrator rights" in this document means exactly this: the process runs as SYSTEM,
 or its token is elevated and has the Administrators group enabled. Only such a process
@@ -270,7 +331,12 @@ process itself.
    hold nothing but the two programs and install's own leftovers; anything else stops the
    install with the list. Install then holds a lock file in the folder (opened with no
    sharing, deleted on close) until it ends, so that two installs cannot interleave.
-   `uninstall`, `start` and `stop` take the same lock.
+   `uninstall`, `start` and `stop` take the same lock. Since 2026-11-27, still in this
+   step and so before the service is touched: when programs are to be copied, install
+   looks whether each installed program can be replaced (it opens it for deletion and
+   closes it; a sharing violation is tried again three times) and stops here when one
+   is held; then it narrows the folder's own access list when an older build wrote a
+   wider one ("What ordinary users may do in the program folder").
 3. *Data folder.* Created protected when missing. An entry of any kind that fails the
    trust check, or cannot be inspected, is renamed (the entry itself: never through a
    link, never replacing anything) to `GPUTuner2.untrusted-<unix seconds>-<random>`. A
@@ -288,10 +354,14 @@ process itself.
 5. *Programs.* Each is read once into memory and written to a new file `<name>.new` in the
    program folder, created new with its owner and a protected DACL and with no sharing,
    then flushed and read back. Only when both are written is each moved over the old
-   file. A file that is in use is first renamed aside to `<name>.old.<unix ms>`. Leftover
+   file, **the command line program first** (since 2026-11-27: it is the one an
+   ordinary user can hold open, and when it is, nothing has been replaced yet). A file
+   that is in use is first renamed aside to `<name>.old.<unix ms>`. Leftover
    `.new` and `.old.*` files are removed at the start of every install and uninstall that
    can remove them. When install runs from the program folder nothing is copied. In every
-   case the installed service program must pass the file check before it is registered.
+   case the installed service program must pass the file check before it is registered,
+   and the access lists of both installed programs are narrowed when an older build
+   wrote wider ones.
 6. *Registration.* Created, or rewritten with every field written and none kept: own
    process; automatic start, not delayed; error control normal; LocalSystem; the quoted
    path of the installed service program; no load-order group; no dependencies; no
@@ -436,8 +506,8 @@ nothing and a stop cannot be prevented.
 | The `override` level did not look at the token's integrity level (the attack itself a suspicion: a copy of an elevated token with its integrity lowered) | elevated and Administrators enabled were enough | fixed: high integrity or above is required |
 | Both clients accepted a pipe owned by their own account, also when elevated | accepted | fixed: an elevated client accepts SYSTEM and Administrators only |
 | Characters that are no control characters and still end a line in some viewers, reorder text or hide it reached the log from a client's request | only control characters were taken out | fixed: `gt_core::text`, used by the service's log, by every line appended in the data folder and by the command line's display |
-| A user can open the program folder or the service program without sharing and so block an upgrade, or keep a stopped service from starting until the handle closes | Users may read and run everything in the program folder | **open**: denial of service only; closing it means narrower rights for Users on the service program and the folder, which changes what install writes and has to be tried elevated |
-| Clients that may only read can make the service read the hardware and parse the stored image as fast as they ask; whether that can starve the sampler until the watchdog stops the service is a suspicion | no pace for fresh reads | **open**; the limit of four sessions per account lowers it. Settling it needs sixteen looping clients against a real driver |
+| A user can open the program folder or the service program without sharing and so block an upgrade, or keep a stopped service from starting until the handle closes | Users may read and run everything in the program folder | fixed for the service program and the lock file (2026-11-27): ordinary users can no longer open either, an existing install is narrowed in place, and install looks for a held file before it stops the service. The command line program and the folder can still be held, which costs an upgrade its turn and nothing else ("What ordinary users may do in the program folder" under "Data locations"). Not yet run elevated |
+| Clients that may only read can make the service read the hardware and parse the stored image as fast as they ask; whether that can starve the sampler until the watchdog stops the service is a suspicion | no pace for fresh reads | bounded (2026-11-27): the read-only clients of one account get 30 fresh reads at once and one every 100 ms after; a read that comes sooner is answered late ("Fresh reads are paced" under "IPC"). Whether the stall could happen was never settled |
 | A request of 1 MiB of nested JSON costs many times its size in memory for a moment | parsed into a tree first | fixed: a request longer than 64 KiB from a client that does not hold `override` is answered `too_large` without being read as JSON (with the id 0), and the session carries on. Only the pieces of a firmware image, which need `override`, are longer |
 
 *Seen on the development laptop (2026-11-27).* The owner ran `service stage` from the
@@ -608,6 +678,48 @@ sent their first request yet are not counted per account, so a user who keeps op
 silent connections (each lasts 5 s at most) can still make a `tune` client's connect a
 race; and one user who withholds the token can use up the four connections that all
 such clients share, which turns away other users' reading calls, not anyone's changes.
+
+*Fresh reads are paced* (built 2026-11-27, the security review's last open point on the
+pipe). Most of what a client reads is answered from memory: the samples, the history,
+the baselines, the settings, the tuning state, the profiles, the budget. Seven methods
+ask the hardware, the driver's key or the power plan afresh, on the session's own
+thread: `get_system`, `get_report`, `get_controls`, `get_power_policies`,
+`get_override`, `plan_override` and `get_cpu_cap`. Any local user may call them, and a
+client in a loop made the service do that work as fast as it could ask, beside the
+sampler, which needs the same hardware once a second. **The clients of one account that
+hold only `read` now get 30 such reads at once and one every 100 ms after that,**
+counted for the account and not for the connection, so an account's four connections
+share one pace; clients whose account is not known share one, as they share their
+slots. **A read that comes too soon is answered late, not refused:** its session waits
+for its turn (at most a few tenths of a second with four connections asking at once),
+so a client that is merely quick sees no error, and a looping one is slowed to ten
+reads a second. Only when the wait would be longer than two seconds, which takes
+connections that ask and leave without waiting, is the read answered `busy` with the
+reason; nothing is counted for it, and the session stays. The wait ends at once when
+the service stops or the connection is told to leave. The log has a line for a read
+answered late or refused, at most one a minute.
+
+- *The numbers are this app's choice, not a measurement.* The window asks for a
+  handful of fresh reads for each GPU when it connects, one more when its user plans
+  an override or an event says something changed, and none on a timer; a command of
+  the command line asks for a few. Thirty at once leaves both alone, and ten a second
+  is far above what either does and far below what a loop can ask. With the twelve
+  slots for reading clients and four connections to an account, three accounts
+  together reach thirty reads a second at the very most.
+- *Clients that hold `tune` or more are not paced,* in their reads or their changes:
+  they are trusted with the hardware, and each change costs the service more than any
+  read. A program that runs without elevation in an administrator's account is such a
+  client (owner's decision of 2026-11-12, no elevation prompt for ordinary tuning).
+- *Whether a flood of reads could ever stall the sampler* until the watchdog stops the
+  service was a reviewer's suspicion and stays unproven either way: nobody ran sixteen
+  looping clients against a real driver. The pace bounds the work instead of settling
+  the question.
+- *Both clients show a `busy` answer in the service's own sentence* (same day). They
+  used to say "every client slot is taken" whatever the service had said, which was
+  already wrong for the limit per account. The window still takes `busy` as "come
+  back later": it closes the connection and connects again after three seconds.
+- Tested against fakes and private pipe names only; not seen against the installed
+  service, which is older.
 
 Both clients check who serves the pipe before they write anything to it: on the
 connected handle, the pipe's owner must be SYSTEM, Administrators or the client's own
@@ -4981,6 +5093,84 @@ does not come back, and agrees first.
 8. *Milestone 2 slice 2* is finished and committed first. This section's slices follow it.
 9. *The old app's leftover journal:* a note only. With no override values in the key it no
    longer makes a baseline untrusted; values that are present still do.
+
+### What is still open in the override and the adapter budget (audit of 2026-11-27)
+
+On 2026-11-27 the owner was told that these two features had nothing left that could
+be built without the machine under load or a decision. **That was wrong.** A reader
+who had not written the code then went through every "left open", "not seen" and
+"not built" in this document about the two features and checked each against the
+later sections and the code. What follows is that reader's list. Two of its points
+have been confirmed in the code since (marked); **the others are a report, not yet
+checked**, and each is to be checked before it is built.
+
+*Can be built against fakes, and worth it, in the audit's order of value:*
+
+1. **A partly removed override** (confirmed). When one of the values this app wrote
+   is gone from the driver's key, the state is `removed_externally`, and removing then
+   only closes the journal: the values that are still this app's own, byte for byte,
+   stay in the key, count as somebody else's from then on (so nothing can be written
+   until `remove_foreign_override`), and a raised maximum the driver still holds is
+   not held down. Whether the app should delete what is still its own there is a
+   choice for the owner: it changes what the service deletes from the driver's key.
+2. *The device's problem code* is not read at start, so the override's rule "its
+   device reports a problem" is half built.
+3. **The CPU's cap where Windows lacks one class's setting** (confirmed). The cap reads
+   as unavailable when the setting "maximum processor frequency" is missing for any one
+   of the three efficiency classes. Listings of Windows 10's power settings from 2017
+   show the first two and not the third, so on Windows 10 the cap, by hand or by the
+   budget, probably does not work at all. A class Windows has no setting for should
+   count as absent.
+4. *After `remove_foreign_override`* the answer does not say that the driver has to
+   load again, `reload_driver` is refused, and the window says to restart Windows,
+   against the rule that nothing needs a restart. Possibly a choice for the owner.
+5. *A stop of the service before its first discovery* puts no cap back. (Checked: it
+   matters only when an earlier run was killed with a cap set and this run stops
+   before it has found the hardware; the next full start puts it back. Minor.)
+6. *The safeguard's battery part* tries a failed put-back again only at the guard's
+   next proof, and the budget page says nothing of a setting aside.
+7. *An independent review* of the governor and the guard as code a client can drive,
+   of the vendor interface's writes and of the firmware map's encoder: owed since the
+   security review.
+8. *A shutdown of Windows within the two minutes* after a write for the next restart
+   is not settled as an orderly stop; `Profile::can_apply_at_start` says yes for a
+   raised profile although the service refuses the mark.
+9. *On the wire:* the guard has no status for the minute in which it settles, and
+   "no sustained limit fits" cannot be told from "a GPU's limit is not known".
+10. *A test* that a reload is accepted after an override was closed as `unexpected`
+    following a driver load this app did not make (the code appears to allow it).
+
+Also: two tests that fail now and then under load (`supervisor::reload_tests`,
+`applied::start_up_tests`), and about twenty small leftovers the audit judged
+negligible.
+
+*Choices that are the owner's:* whether a first baseline is marked when the firmware
+map does not reconcile, or waits for a second run of Windows; whether the power limit
+through NVIDIA's management library (desktop cards) is built against fakes now or
+waits for such a card; when validation (milestone 3) replaces the "allow unvalidated
+overrides" switch; whether the budget ever lowers a GPU's limit (`cpu_first`, a fixed
+split, an idle GPU's limit) or stays with the CPU's cap; whether the platform's
+envelope is dropped as a lever of the budget.
+
+*Needs the real machine, and shows whether the software does what it is designed to
+do* (in the audit's order of value; none is about this laptop's limits):
+
+1. The CPU's cap across a change of power plan, a change of mode in the maker's
+   control centre, a service that is killed and a restart of Windows. No load; it
+   lowers a limit and puts it back; killing the service needs an administrator.
+2. "Shut down" with fast start-up and a kept raised profile marked for start: does it
+   reach the service as a shutdown, and count as a new run of Windows?
+3. A reset of the driver while a raised limit is applied: it should be set aside.
+4. A real Safe Mode with a written value in the key: it should be deleted.
+5. A calibration that is cancelled, ended by the cable, or refused; a reserve typed
+   by hand.
+6. The budget page and the firmware image's dialog in the real, elevated window.
+7. Raised current ceilings applied; a reload under GPU load; "at the next restart"
+   in the dialog; a driver update with a kept ceiling.
+
+Several of these write the driver's key, raise a limit or restart the adapter, and
+the rule for such tests stands: the owner is told exactly what is written and how it
+is put back, and agrees, before each.
 
 ## Build order
 

@@ -16,7 +16,7 @@ public sealed class ProfileFailureTests
     private const string NoSuchProfile = "There is no profile with the id p-0000000000000000.";
 
     private const string NoFreeConnection =
-        "The GPUTuner service has no free connection right now. Nothing was changed.";
+        "The GPUTuner service is busy: every client slot of the service is taken; try again shortly. Nothing was changed.";
 
     private const string StillStarting =
         "The GPUTuner service is starting and still finding the hardware. Nothing was changed.";

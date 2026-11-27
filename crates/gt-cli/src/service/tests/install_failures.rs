@@ -15,7 +15,7 @@ use gt_svcctl::{StartType, State, SvcError, TYPE_OWN_PROCESS};
 use super::super::env::{wanted_failure_actions, PipeState};
 use super::super::install::install;
 use super::super::text;
-use super::{failure, Machine, OnStart, OnStop, NEW_PID, OLD_PID, STRANGER};
+use super::{failure, Machine, OnStart, OnStop, NEW_PID, NEW_SERVICE_BYTES, OLD_PID, STRANGER};
 
 #[test]
 fn without_rights_install_refuses_with_the_command_and_touches_nothing() {
@@ -179,43 +179,42 @@ fn an_unexpected_file_in_the_program_folder_stops_install_with_the_list() {
 }
 
 #[test]
-fn a_program_file_that_cannot_even_be_renamed_stops_step_5_with_the_old_pair_intact() {
-    let machine = Machine::new("locked").with_old_install(State::Running);
-    // Another program has the installed service program open for reading
-    // and lets nobody delete or rename it meanwhile.
-    let target = machine.program_dir.join(SERVICE_EXE_NAME);
-    let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&target).unwrap();
+fn a_program_file_that_cannot_even_be_renamed_stops_install_before_the_service_is_stopped() {
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+        let machine = Machine::new(&format!("locked-{name}")).with_old_install(State::Running);
+        // Another program has an installed program open for reading and
+        // lets nobody delete or rename it meanwhile.
+        let target = machine.program_dir.join(name);
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&target).unwrap();
 
-    let (step, message, aftermath) = failure(install(&machine.env()).unwrap_err());
-    drop(held);
-    assert_eq!(step, "Step 5 (programs)");
-    for part in [
-        "gputuner-service.exe is in use and could not be renamed aside",
-        "Close the program that has it open, then run install again.",
-        "The installed programs were not changed.",
-    ] {
-        assert!(message.contains(part), "{part:?} missing from: {message}");
+        let (step, message, aftermath) = failure(install(&machine.env()).unwrap_err());
+        drop(held);
+        assert_eq!(step, "Step 2 (program folder)", "{name}");
+        assert_eq!(
+            message,
+            format!(
+                "Another program has {} open in a way that keeps it from being replaced. It is \
+                 free again when that program closes it or its user signs out. Nothing was \
+                 changed.",
+                target.display()
+            )
+        );
+        assert_eq!(
+            aftermath.last().unwrap(),
+            "The service, its registration and the installed programs are as they were."
+        );
+        // The running service was left alone, and so were the programs:
+        // nothing was stopped, written, set aside or left behind.
+        assert_eq!(machine.events(), ["probe"], "{name}");
+        assert_eq!(machine.control.state(), Some(State::Running));
+        machine.old_build_is_still_installed();
+        // The look tried again before it gave up: the fake clock moved.
+        assert_eq!(gt_svcctl::Clock::now(&machine.clock).as_millis(), 300, "{name}");
     }
-    // Neither program was replaced, and the files written for the new
-    // build are gone again.
-    machine.old_build_is_still_installed();
-    // The old service was stopped for this; it is put back and running.
-    assert_eq!(
-        aftermath[0],
-        "Install stopped before: step 6 (registration), step 6b (Safe Mode registration), step 7 \
-         (start and verify), step 8 \
-         (failure actions)."
-    );
-    let report = aftermath.join("\n");
-    for part in [
-        "Put back: the service starts with Windows",
-        "Put back: the failure actions",
-        "Started the service program that is in place.",
-    ] {
-        assert!(report.contains(part), "{part:?} missing from:\n{report}");
-    }
-    assert_eq!(machine.control.state(), Some(State::Running));
-    assert!(!machine.events().contains(&"create_or_rewrite".to_owned()));
+    // Once the program lets go, the same install goes through.
+    let machine = Machine::new("locked-then-free").with_old_install(State::Running);
+    install(&machine.env()).unwrap();
+    assert_eq!(std::fs::read(machine.program_dir.join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);
 }
 
 #[test]

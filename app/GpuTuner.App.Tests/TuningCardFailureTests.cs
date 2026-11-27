@@ -35,7 +35,7 @@ public sealed class TuningCardFailureTests
         "from an administrator terminal. Nothing was changed.")]
     [InlineData("invalid_params", 3, "Not applied. Unknown method 'set_power_limit'.")]
     [InlineData("busy", 2,
-        "Not applied. The GPUTuner service has no free connection right now. Nothing was changed.")]
+        "Not applied. The GPUTuner service is busy: every client slot of the service is taken; try again shortly. Nothing was changed.")]
     [InlineData("starting", 2,
         "Not applied. The GPUTuner service is starting and still finding the hardware. Nothing was changed.")]
     public async Task EachRefusalOfAnApplyIsSaidInPlainWordsAndChangesNothingElse(
@@ -70,7 +70,7 @@ public sealed class TuningCardFailureTests
         "Only a member of this PC's Administrators group can apply or put back a value. " +
         "Nothing was changed.")]
     [InlineData("busy",
-        "Not put back. The GPUTuner service has no free connection right now. Nothing was changed.")]
+        "Not put back. The GPUTuner service is busy: every client slot of the service is taken; try again shortly. Nothing was changed.")]
     public async Task ARefusedPutBackIsSaidInPlainWordsAndChangesNothingElse(string code, string message)
     {
         await using var session = await TuningSession.StartAsync(s => s.Tuning.ApplyElsewhere(80000));

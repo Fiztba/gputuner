@@ -38,6 +38,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Shown while the service answers <c>busy</c>.</summary>
     public const string BusyMessage = "The GPUTuner service has no free connection right now.";
 
+    /// <summary>What comes before the service's own reason for a <c>busy</c> answer.</summary>
+    public const string BusyPrefix = "The GPUTuner service is busy: ";
+
     /// <summary>
     /// Shown in place of the "not running" panel while a reload of the graphics driver that this
     /// window began is under way: the service drops every connection when the driver is back.

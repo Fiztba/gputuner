@@ -132,7 +132,16 @@ fn retry_while_starting(
 /// (`starting` included); a pipe failure stays what it was.
 fn failure_error(failure: ServiceFailure, method: Method) -> CliError {
     match failure {
-        ServiceFailure::Refused { code: ErrorCode::Busy, .. } => CliError::ServiceBusy,
+        ServiceFailure::Refused { code: ErrorCode::Busy, message } => {
+            // The service says which of its limits was met; an answer
+            // without a sentence gets the usual one.
+            let said = gt_core::text::one_line(message.trim());
+            CliError::ServiceBusy(if said.is_empty() {
+                "every client slot is taken; try again shortly".to_owned()
+            } else {
+                said
+            })
+        }
         ServiceFailure::Refused { code, message } => CliError::Service {
             method: method.name().to_owned(),
             code: json!(code).as_str().unwrap_or("unknown").to_owned(),

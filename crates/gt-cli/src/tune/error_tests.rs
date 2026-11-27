@@ -172,7 +172,8 @@ fn any_other_failed_change_points_to_what_is_applied_now() {
         );
     }
     // Errors that say the service did nothing are passed on as they are.
-    assert!(matches!(explain_change(CliError::ServiceBusy), CliError::ServiceBusy));
+    let busy = CliError::ServiceBusy("every slot is taken".to_owned());
+    assert!(matches!(explain_change(busy), CliError::ServiceBusy(why) if why == "every slot is taken"));
     assert!(matches!(explain_change(CliError::ServiceStarting), CliError::ServiceStarting));
 }
 

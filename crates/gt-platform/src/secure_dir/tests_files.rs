@@ -49,10 +49,11 @@ fn a_written_file_reads_back_and_carries_its_own_protection() {
     assert_eq!(check_file(&dir.join("settings.json"), &trust).unwrap(), 0);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
-    // In the program folder Users may read and run the file, no more.
+    // In the program folder Users may read and run the command line
+    // program, no more.
     let program = dir.parent().unwrap().join("Program");
     assert!(ensure_dir(&program, &trust, Kind::Program).unwrap());
-    write_file(&program, "gputuner.exe", &trust, Kind::Program, b"MZ").unwrap();
+    write_file(&program, "gputuner.exe", &trust, Kind::CommandLineProgram, b"MZ").unwrap();
     let found = file_security(&program.join("gputuner.exe"));
     let mut expected = trusted.to_vec();
     expected.push((USERS, USERS_PROGRAM_RIGHTS, 0));

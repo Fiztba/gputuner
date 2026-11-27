@@ -121,7 +121,7 @@ fn after_connect(error: CliError) -> Seen {
         CliError::Pipe(reason) | CliError::Unsent(reason) => {
             Seen::NotYet(format!("the service could not be reached ({reason})"))
         }
-        CliError::ServiceBusy => Seen::NotYet("every client slot of the service is taken".to_owned()),
+        CliError::ServiceBusy(why) => Seen::NotYet(format!("the service is busy: {why}")),
         CliError::ServiceStarting => Seen::NotYet("the service is still finding the hardware".to_owned()),
         CliError::Service { code, message, .. } if not_yet(&code) => {
             Seen::NotYet(format!("the service answered '{code}': {message}"))
@@ -145,7 +145,7 @@ fn after_call(error: CliError) -> Seen {
         CliError::ServiceNotRunning => {
             Seen::Lost("the service's pipe is not there yet".to_owned())
         }
-        CliError::ServiceBusy => Seen::NotYet("every client slot of the service is taken".to_owned()),
+        CliError::ServiceBusy(why) => Seen::NotYet(format!("the service is busy: {why}")),
         CliError::ServiceStarting => Seen::NotYet("the service is still finding the hardware".to_owned()),
         CliError::Service { code, message, .. } if not_yet(&code) => {
             Seen::NotYet(format!("the service answered '{code}': {message}"))

@@ -4,7 +4,10 @@
 //! Every folder and file is created, checked, read and written through
 //! `gt_platform::secure_dir`. A folder that fails the trust check is never
 //! changed in place: its permissions are not reset, because whatever
-//! another account put in it would then pass the check.
+//! another account put in it would then pass the check. A program folder
+//! that passes it has its own access list narrowed when an earlier build
+//! wrote a wider one (`secure_dir::narrow_dir`, which judges the folder
+//! again on the handle it changes and never widens anything).
 
 use std::fs::File;
 use std::io::Read;
@@ -16,7 +19,7 @@ use gt_platform::secure_dir::{self, Kind, SecureDirError};
 use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
 
 use super::env::{Env, LOCK_FILE_NAME};
-use super::{text, winfile, Progress};
+use super::{programs, text, winfile, Progress};
 
 /// The name of step 2 in messages.
 pub const STEP_PROGRAM: &str = "Step 2 (program folder)";
@@ -78,10 +81,16 @@ fn entries(dir: &Path) -> std::io::Result<Vec<(String, Entry)>> {
 }
 
 /// What is in the program folder besides the two programs, the lock file
-/// and install's own leftovers.
+/// and install's own leftovers. A folder that another program holds open
+/// without letting it be listed is said to be so.
 pub fn unexpected_entries(dir: &Path) -> Result<Vec<String>, String> {
-    let all = entries(dir)
-        .map_err(|e| format!("The program folder {} could not be listed: {e}.", dir.display()))?;
+    let all = entries(dir).map_err(|e| {
+        if winfile::is_sharing_violation(&e) {
+            format!("The program folder could not be listed. {}", winfile::held_open(dir, "listed"))
+        } else {
+            format!("The program folder {} could not be listed: {e}.", dir.display())
+        }
+    })?;
     let unexpected = all.into_iter().filter(|(_, kind)| *kind == Entry::Unexpected);
     Ok(unexpected.map(|(name, _)| name).collect())
 }
@@ -104,15 +113,19 @@ pub fn remove_leftovers(dir: &Path) -> (Vec<String>, Vec<String>) {
 }
 
 /// Takes the lock file in the program folder: created new with its owner
-/// and a protected DACL, opened with no sharing, deleted when the returned
-/// handle closes. Fails when another `gputuner service` command holds it.
+/// and a protected DACL that gives Users nothing (so no ordinary user can
+/// open it, and so none can hold it), opened with no sharing, deleted when
+/// the returned handle closes. Fails when another `gputuner service`
+/// command holds it.
 ///
 /// The folder must have passed the trust check. A lock file that nobody
 /// holds is what a power failure in the middle of an earlier command leaves
 /// behind (Windows deletes the file when its handle closes, and then no
 /// handle was ever closed). It is removed, the entry itself and by name,
 /// and the lock is created anew. A lock that is held cannot be removed:
-/// its holder shares it with nobody.
+/// its holder shares it with nobody. (A lock left behind by an earlier
+/// build let Users read it, so an ordinary user may hold that one open; the
+/// message then names both possibilities.)
 pub fn take_lock(env: &Env<'_>, dir: &Path) -> Result<File, String> {
     take_named_lock(env, dir, LOCK_FILE_NAME, Kind::Program)
 }
@@ -126,8 +139,14 @@ pub fn take_named_lock(env: &Env<'_>, dir: &Path, name: &str, kind: Kind) -> Res
     let exists =
         |code: u32| matches!(code, winfile::ERROR_FILE_EXISTS | winfile::ERROR_ALREADY_EXISTS);
     let mut taken = winfile::create_lock(&path, &sddl);
-    if taken.as_ref().is_err_and(|code| exists(*code)) && std::fs::remove_file(&path).is_ok() {
-        taken = winfile::create_lock(&path, &sddl);
+    // Whether the removal of a lock file that is there failed with a
+    // sharing violation: something holds it open.
+    let mut removal_shared = false;
+    if taken.as_ref().is_err_and(|code| exists(*code)) {
+        match std::fs::remove_file(&path) {
+            Ok(()) => taken = winfile::create_lock(&path, &sddl),
+            Err(e) => removal_shared = winfile::is_sharing_violation(&e),
+        }
     }
     match taken {
         Ok(lock) => Ok(lock),
@@ -136,7 +155,15 @@ pub fn take_named_lock(env: &Env<'_>, dir: &Path, name: &str, kind: Kind) -> Res
                 || code == winfile::ERROR_SHARING_VIOLATION
                 || (code == winfile::ERROR_ACCESS_DENIED
                     && std::fs::symlink_metadata(&path).is_ok());
-            Err(if held {
+            Err(if held && (removal_shared || code == winfile::ERROR_SHARING_VIOLATION) {
+                format!(
+                    "Another 'gputuner service' command is running, or another program has the \
+                     lock file {} open: it is held in a way that keeps it from being removed. \
+                     Wait for the command to finish (a program that holds it lets go when it \
+                     closes it or its user signs out), then run the command again.",
+                    path.display()
+                )
+            } else if held {
                 format!(
                     "Another 'gputuner service' command is running: it holds the lock file {}. \
                      Wait for it to finish, then run the command again.",
@@ -180,10 +207,17 @@ fn folder_refused(what: &str, dir: &Path, error: &SecureDirError) -> String {
 /// Step 2. Creates the program folder protected, or confirms that an
 /// existing one passes the trust check and holds nothing but the two
 /// programs and install's own leftovers. Then takes the lock file, which
-/// the caller holds until the action ends, and removes the leftovers.
+/// the caller holds until the action ends. When install is going to copy
+/// (`copying`: it runs from another folder), it looks whether the installed
+/// programs can be replaced at all (`programs::check_replaceable`), so that
+/// an upgrade another program blocks stops here, before the service is
+/// stopped. Then it narrows the folder's own access list, when an earlier
+/// build wrote a wider one (on the folder only: what is inside keeps its
+/// list), and removes the leftovers.
 pub fn prepare_program_folder(
     env: &Env<'_>,
     dir: &Path,
+    copying: bool,
     progress: &mut Progress<'_>,
 ) -> Result<File, String> {
     let created = secure_dir::ensure_dir(dir, &env.trust, Kind::Program)
@@ -199,6 +233,16 @@ pub fn prepare_program_folder(
         ));
     }
     let lock = take_lock(env, dir)?;
+    if copying {
+        programs::check_replaceable(env, dir)?;
+    }
+    let narrowed = secure_dir::narrow_dir(dir, &env.trust, Kind::Program).map_err(|e| {
+        format!(
+            "The access list of the program folder {} could not be narrowed: it {e}. Its list \
+             was not changed.",
+            dir.display()
+        )
+    })?;
     let (removed, kept) = remove_leftovers(dir);
     let mut line = if created {
         format!("Created the program folder {}.", dir.display())
@@ -213,6 +257,13 @@ pub fn prepare_program_folder(
         line.push_str(&format!(" Still in use and left in place: {}.", kept.join(", ")));
     }
     progress.say(line);
+    if narrowed {
+        progress.say(format!(
+            "Narrowed the access list of the program folder {}: ordinary users may list and \
+             enter it, and nothing in it inherits that.",
+            dir.display()
+        ));
+    }
     Ok(lock)
 }
 

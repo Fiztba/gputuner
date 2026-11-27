@@ -38,10 +38,10 @@ use super::{api_err, Kind, LocalMem, SecureDirError, Trust};
 
 /// A security descriptor built from SDDL, kept allocated for as long as the
 /// `SECURITY_ATTRIBUTES` made from it are in use.
-struct Descriptor(LocalMem);
+pub(super) struct Descriptor(LocalMem);
 
 impl Descriptor {
-    fn from_sddl(sddl: &str) -> Result<Self, SecureDirError> {
+    pub(super) fn from_sddl(sddl: &str) -> Result<Self, SecureDirError> {
         let sddl = HSTRING::from(sddl);
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         // SAFETY: `sddl` is a NUL-terminated string that outlives the call
@@ -56,6 +56,12 @@ impl Descriptor {
         }
         .map_err(|e| api_err("ConvertStringSecurityDescriptorToSecurityDescriptorW", &e))?;
         Ok(Self(LocalMem(descriptor.0)))
+    }
+
+    /// The descriptor itself, for a call that reads it. It must not
+    /// outlive `self`.
+    pub(super) fn as_descriptor(&self) -> PSECURITY_DESCRIPTOR {
+        PSECURITY_DESCRIPTOR(self.0 .0)
     }
 
     /// Attributes that point at this descriptor. They must not outlive it.

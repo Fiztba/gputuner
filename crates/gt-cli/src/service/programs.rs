@@ -1,13 +1,22 @@
-//! Step 5 of install: putting the two programs into the program folder.
+//! Step 5 of install: putting the two programs into the program folder,
+//! and the look in step 2 at whether they can be replaced at all.
 //!
 //! Each program is read once into memory, through the file check, from the
 //! folder install runs from. It is written to a new file `<name>.new` in the
-//! program folder (created new with its owner and a protected DACL and with
-//! no sharing), flushed, and read back. Only when both are written is each
-//! moved over the old file, so a failure before that leaves the old pair as
-//! it was. A file that is in use is first renamed aside to
-//! `<name>.old.<unix ms>`. Nothing is ever copied by Windows itself, so a
-//! file keeps the security it was created with.
+//! program folder (created new with its owner and a protected DACL for what
+//! it becomes, see [`program_kind`], and with no sharing), flushed, and read
+//! back. Only when both are written is each moved over the old file, the
+//! command line program first: it is the one an ordinary user can still
+//! hold open, and when that stops the move nothing has been replaced yet. A
+//! failure before the second move leaves the old pair as it was. A file
+//! that is in use is first renamed aside to `<name>.old.<unix ms>`. Nothing
+//! is ever copied by Windows itself, so a file keeps the security it was
+//! created with.
+//!
+//! Then, whether or not anything was copied, the installed programs' access
+//! lists are narrowed to what a new install writes (`secure_dir::narrow_file`),
+//! so that a machine installed by an earlier build, on which Users could
+//! read and so hold the service program, gets the new lists too.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -24,6 +33,24 @@ pub const STEP: &str = "Step 5 (programs)";
 
 /// The two programs, the service first.
 pub const PROGRAM_NAMES: [&str; 2] = [SERVICE_EXE_NAME, CLI_EXE_NAME];
+
+/// The order in which the two programs are moved into place: the command
+/// line program first. An ordinary user may hold it open (Users may read
+/// and run it) and so keep it from being replaced; when that happens the
+/// service program has not been touched yet and the old pair is intact.
+/// The service program, which ordinary users cannot open, comes second.
+const MOVE_ORDER: [&str; 2] = [CLI_EXE_NAME, SERVICE_EXE_NAME];
+
+/// What a program in the program folder is, for its access list: the
+/// service program or the command line program. Its `.new` file takes the
+/// kind of the program it becomes. Pure.
+pub fn program_kind(name: &str) -> Kind {
+    if name.eq_ignore_ascii_case(SERVICE_EXE_NAME) {
+        Kind::ServiceProgram
+    } else {
+        Kind::CommandLineProgram
+    }
+}
 
 /// A program larger than this is not read (by install, nor by `stage`).
 /// The real ones are a few MiB; the cap only keeps an absurd file from
@@ -62,12 +89,17 @@ fn read_source(dir: &Path, name: &str, trust: &Trust) -> Result<Vec<u8>, String>
 
 /// Writes `bytes` to the new file `<name>.new` in the program folder,
 /// flushes it to disk, reads it back and compares.
-fn write_new(env: &Env<'_>, program_dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_new(
+    env: &Env<'_>,
+    program_dir: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
     let path = program_dir.join(new_name(name));
     let failed = |what: &str, e: &dyn std::fmt::Display| {
         format!("{} could not be {what}: {e}.", path.display())
     };
-    let mut file = match secure_dir::create_new_file(&path, &env.trust, Kind::Program) {
+    let mut file = match secure_dir::create_new_file(&path, &env.trust, program_kind(name)) {
         Ok(file) => file,
         Err(SecureDirError::AlreadyExists) => {
             return Err(format!(
@@ -105,6 +137,94 @@ pub fn move_with_retries(env: &Env<'_>, new: &Path, target: &Path) -> Result<(),
     }
 }
 
+/// Whether a failure from `secure_dir` is Windows error 32, a sharing
+/// violation.
+fn is_sharing_error(error: &SecureDirError) -> bool {
+    const SHARING_VIOLATION_HRESULT: u32 = 0x8007_0000 | winfile::ERROR_SHARING_VIOLATION;
+    matches!(error, SecureDirError::Api { code, .. } if *code == SHARING_VIOLATION_HRESULT)
+}
+
+/// Step 2, before the service is stopped, when install is going to copy:
+/// whether each of the two installed programs that is there can be renamed
+/// or replaced now. Each is opened, the entry itself, for `DELETE` with
+/// every kind of sharing and closed again. A sharing violation is tried
+/// again a few times, as [`move_with_retries`] does (a virus scanner looks
+/// at a file for a moment); one that stays stops install here, naming the
+/// file, before anything is changed. Any other error is not judged here:
+/// step 5 says it.
+///
+/// This check can be passed and the file taken a moment later. It is there
+/// so that the ordinary case (a program holding the command line program
+/// open, say) leaves the running service alone, not as a guarantee: step 5
+/// still handles a file that is in use when it gets there.
+pub fn check_replaceable(env: &Env<'_>, program_dir: &Path) -> Result<(), String> {
+    for name in MOVE_ORDER {
+        let path = program_dir.join(name);
+        let mut attempt = 0;
+        loop {
+            match winfile::try_open_for_delete(&path) {
+                Err(winfile::ERROR_SHARING_VIOLATION) if attempt < SHARING_RETRIES => {
+                    attempt += 1;
+                    env.clock.sleep(Duration::from_millis(100));
+                }
+                Err(winfile::ERROR_SHARING_VIOLATION) => {
+                    return Err(format!(
+                        "{} Nothing was changed.",
+                        winfile::held_open(&path, "replaced")
+                    ));
+                }
+                Ok(()) | Err(_) => break,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What Users may do with a program once its list is narrowed, for the
+/// progress line. Pure.
+fn narrowed_to(kind: Kind) -> &'static str {
+    match kind {
+        Kind::ServiceProgram => {
+            "ordinary users may read its attributes and security, not open or run it"
+        }
+        Kind::CommandLineProgram => "ordinary users may read and run it, no more",
+        Kind::Data | Kind::Program => "ordinary users may do nothing with it",
+    }
+}
+
+/// Step 5, after the programs are in place (copied or not), before the
+/// registration is written: narrows the access list of each installed
+/// program that grants other accounts more than a new install writes,
+/// on a handle that passes the file check, and says each one that was
+/// narrowed. A program that is not there is left to the other checks.
+pub fn narrow_installed(
+    env: &Env<'_>,
+    program_dir: &Path,
+    progress: &mut Progress<'_>,
+) -> Result<(), String> {
+    for name in PROGRAM_NAMES {
+        let path = program_dir.join(name);
+        let kind = program_kind(name);
+        match secure_dir::narrow_file(&path, &env.trust, kind) {
+            Ok(true) => progress.say(format!(
+                "Narrowed the access list of {}: {}.",
+                path.display(),
+                narrowed_to(kind)
+            )),
+            Ok(false) => {}
+            Err(error) if error.is_not_found() => {}
+            Err(error) => {
+                return Err(format!(
+                    "The access list of {} could not be narrowed: it {error}. Its list was not \
+                     changed.",
+                    path.display()
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Moves `<name>.new` over `<name>`. A short sharing violation is tried
 /// again; a file that stays in use is renamed aside to
 /// `<name>.old.<unix ms>` and the move is done once more. Returns the name
@@ -133,6 +253,12 @@ fn move_into_place(
         match secure_dir::rename_entry_aside(&target, &aside) {
             Ok(()) => break aside,
             Err(SecureDirError::AlreadyExists) if stamp < env.hooks.unix_ms() + 16 => stamp += 1,
+            Err(e) if is_sharing_error(&e) => {
+                return Err(format!(
+                    "{} Then run install again.",
+                    winfile::held_open(&target, "replaced or renamed")
+                ));
+            }
             Err(e) => {
                 return Err(format!(
                     "{} is in use and could not be renamed aside: it {e}. Close the program \
@@ -164,7 +290,9 @@ fn move_into_place(
 }
 
 /// Step 5 when install runs from another folder than the program folder.
-/// Both `.new` files are written before either is moved over the old file.
+/// Both `.new` files are written before either is moved over the old file;
+/// then the command line program is moved first and the service program
+/// second ([`MOVE_ORDER`]).
 pub fn copy_programs(
     env: &Env<'_>,
     source_dir: &Path,
@@ -192,7 +320,7 @@ pub fn copy_programs(
     }
     let mut moved: Vec<&str> = Vec::new();
     let mut set_aside = Vec::new();
-    for name in PROGRAM_NAMES {
+    for name in MOVE_ORDER {
         match move_into_place(env, program_dir, name) {
             Ok(aside) => {
                 moved.push(name);

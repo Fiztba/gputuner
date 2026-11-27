@@ -22,10 +22,30 @@
 //!   a new temporary file, flushed, and moved over the old file
 //!   ([`write_file`]).
 //! - What fails a check is not read, not written, not created and not
-//!   changed in place. Everything is refused (fail closed).
+//!   changed in place. Everything is refused (fail closed). The one change
+//!   made in place is to narrow, on a handle that passed the check, an
+//!   access list that grants another account more than a new install
+//!   writes ([`narrow_dir`], [`narrow_file`]; the rule is in `narrow.rs`).
 //!
 //! The checks read through a handle opened without following reparse
 //! points, so what is checked is the thing itself and not what it points at.
+//!
+//! What the local Users group may do ([`Kind`]). In the program folder an
+//! ordinary user must not be able to hold a file open in a way that keeps
+//! Windows from starting the service or install from replacing a program.
+//! Windows checks sharing only between opens that ask for reading
+//! (`FILE_READ_DATA`/`FILE_LIST_DIRECTORY`, `FILE_EXECUTE`/`FILE_TRAVERSE`),
+//! writing (`FILE_WRITE_DATA`, `FILE_APPEND_DATA`) or `DELETE`; a handle that
+//! holds only attribute and security rights, opened with no sharing at all,
+//! blocks nothing. Microsoft's pages on `CreateFileW` and `NtCreateFile`
+//! state sharing in general terms ("an open file that is not shared ...
+//! cannot be opened again"), not this limit, so the crate's tests
+//! (`tests_sharing.rs`) show it on real files and folders, with a control
+//! that does block. So Users get, on the service program and its `.new`
+//! file, only the attribute and security rights ([`USERS_SERVICE_PROGRAM_RIGHTS`])
+//! that `status` needs to judge it; on the lock file nothing; on the command
+//! line program read and run; on the program folder itself list and enter,
+//! inherited by nothing.
 //!
 //! References (Microsoft Learn):
 //! - `CreateDirectoryW` and `CreateFileW` with `SECURITY_ATTRIBUTES`; the
@@ -46,8 +66,12 @@
 //! - `FILE_FLAG_OPEN_REPARSE_POINT`, `FILE_FLAG_BACKUP_SEMANTICS`,
 //!   `SECURITY_SQOS_PRESENT` and `SECURITY_IDENTIFICATION`.
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew>
+//! - Sharing modes (`dwShareMode`) and the access they are compared with.
+//!   <https://learn.microsoft.com/en-us/windows/win32/fileio/creating-and-opening-files>
+//!   <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntcreatefile>
 //! - `GetFileType`, `GetFileInformationByHandle`, `MoveFileExW`,
-//!   `FlushFileBuffers`: see the submodules that call them.
+//!   `FlushFileBuffers`, `SetKernelObjectSecurity`: see the submodules that
+//!   call them.
 
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
 
@@ -56,6 +80,7 @@ use crate::token::{self, ADMINISTRATORS_GROUP_SID, LOCAL_SYSTEM_SID};
 mod check;
 mod create;
 mod file;
+mod narrow;
 mod store;
 
 pub use check::{
@@ -65,8 +90,10 @@ pub use check::{
 };
 pub use create::{create_new_file, create_protected_dir, ensure_dir};
 pub use file::{
-    check_file, check_open_file, check_source_file, open_source_file, open_trusted_file,
+    check_file, check_open_file, check_source_file, file_security, open_source_file,
+    open_trusted_file,
 };
+pub use narrow::{grants_more, narrow_dir, narrow_file};
 pub use store::{
     append_line, random_suffix, read_file, read_tail, rename_entry_aside, write_file,
 };
@@ -79,9 +106,18 @@ pub const USERS_GROUP_SID: &str = "S-1-5-32-545";
 /// that `status` can judge it. Nothing inside the folder inherits this.
 pub const USERS_DATA_DIR_RIGHTS: u32 = 0x0012_0080;
 
-/// What Users may do in the program folder: read and run
-/// (`FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`).
+/// What Users may do with the program folder itself and with the command
+/// line program in it: read and run (`FILE_GENERIC_READ |
+/// FILE_GENERIC_EXECUTE`). On the folder that is list, traverse, read
+/// attributes and security; nothing in the folder inherits it.
 pub const USERS_PROGRAM_RIGHTS: u32 = 0x0012_00a9;
+
+/// What Users may do with the service program (and its `.new` file): read
+/// its attributes and its security (`FILE_READ_ATTRIBUTES | READ_CONTROL |
+/// SYNCHRONIZE`), so that `status` can judge it. Not enough to open it for
+/// reading or running, and so not enough to hold it open in a way that
+/// keeps Windows from starting it or install from replacing it.
+pub const USERS_SERVICE_PROGRAM_RIGHTS: u32 = 0x0012_0080;
 
 /// Every right that lets its holder change a directory, its contents or its
 /// security: `FILE_WRITE_DATA`/`FILE_ADD_FILE`, `FILE_APPEND_DATA`/
@@ -221,16 +257,51 @@ fn api_err(call: &'static str, e: &windows::core::Error) -> SecureDirError {
     SecureDirError::Api { call, code: e.code().0 as u32 }
 }
 
-/// Which of the app's two folders something belongs to. It decides what the
-/// local Users group may do there; the trusted accounts always get full
-/// control.
+/// Which of the app's two folders something belongs to, and for a file in
+/// the program folder which file it is. It decides what the local Users
+/// group may do with it; the trusted accounts always get full control.
+///
+/// | Kind | the folder itself | a file |
+/// |---|---|---|
+/// | `Data` | [`USERS_DATA_DIR_RIGHTS`] | nothing |
+/// | `Program` | [`USERS_PROGRAM_RIGHTS`] | nothing (the lock file, anything else) |
+/// | `CommandLineProgram` | as `Program` | [`USERS_PROGRAM_RIGHTS`] |
+/// | `ServiceProgram` | as `Program` | [`USERS_SERVICE_PROGRAM_RIGHTS`] |
+///
+/// What Users get on a folder applies to that folder only: nothing inside
+/// inherits it. A `<program>.new` file is given the kind of the program it
+/// becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// The data folder: Users may read the folder's own attributes and
-    /// security and nothing inside it.
+    /// The data folder and its files: Users may read the folder's own
+    /// attributes and security and nothing inside it.
     Data,
-    /// The program folder: Users may read and run what is in it.
+    /// The program folder itself, and a file in it that is neither of the
+    /// two programs (the lock file): Users may list and enter the folder
+    /// and read its attributes and security, and may do nothing with such
+    /// a file.
     Program,
+    /// The command line program (`gputuner.exe`) in the program folder:
+    /// Users may read and run it.
+    CommandLineProgram,
+    /// The service program (`gputuner-service.exe`) in the program folder:
+    /// Users may read its attributes and security only.
+    ServiceProgram,
+}
+
+impl Kind {
+    /// The entry the local Users group gets on a folder (`directory`) or a
+    /// file of this kind: its access mask and its `AceFlags`, `None` for no
+    /// entry. No flags in any case: nothing is inherited from it. Pure.
+    pub fn users_entry(self, directory: bool) -> Option<(u32, u8)> {
+        let mask = match (self, directory) {
+            (Self::Data, true) => USERS_DATA_DIR_RIGHTS,
+            (Self::Data | Self::Program, false) => return None,
+            (_, true) | (Self::CommandLineProgram, false) => USERS_PROGRAM_RIGHTS,
+            (Self::ServiceProgram, false) => USERS_SERVICE_PROGRAM_RIGHTS,
+        };
+        Some((mask, 0))
+    }
 }
 
 /// Which accounts may own and write the app's folders and files.
@@ -285,41 +356,38 @@ impl Trust {
         self.trusted.iter().any(|trusted| trusted == sid)
     }
 
-    /// The owner and the start of a protected DACL (nothing inherited from
-    /// the parent) that gives each trusted account full control, with the
-    /// given inheritance flags.
-    fn sddl_start(&self, inherit: &str) -> String {
-        let mut sddl = format!("O:{}D:P", self.owner_sid);
+    /// The protected DACL (nothing inherited from the parent), as SDDL
+    /// without an owner, of a folder (`directory`) or file of `kind`: full
+    /// control for each trusted account (inherited by what is inside a
+    /// folder) and the entry [`Kind::users_entry`] gives Users, if any.
+    pub fn dacl_sddl(&self, kind: Kind, directory: bool) -> String {
+        let inherit = if directory { "OICI" } else { "" };
+        let mut sddl = "D:P".to_owned();
         for sid in &self.trusted {
             sddl.push_str(&format!("(A;{inherit};FA;;;{sid})"));
+        }
+        if let Some((mask, _)) = kind.users_entry(directory) {
+            sddl.push_str(&format!("(A;;{mask:#x};;;{USERS_GROUP_SID})"));
         }
         sddl
     }
 
     /// The security descriptor of a new folder of `kind`, as SDDL: the
     /// owner and a protected DACL. The trusted accounts get full control,
-    /// inherited by the files and folders inside. In the data folder Users
-    /// get [`USERS_DATA_DIR_RIGHTS`] on the folder itself only; in the
-    /// program folder Users get [`USERS_PROGRAM_RIGHTS`], inherited.
+    /// inherited by the files and folders inside. Users get what
+    /// [`Kind::users_entry`] says, on the folder itself only:
+    /// [`USERS_DATA_DIR_RIGHTS`] on the data folder, [`USERS_PROGRAM_RIGHTS`]
+    /// on the program folder.
     pub fn dir_sddl(&self, kind: Kind) -> String {
-        let mut sddl = self.sddl_start("OICI");
-        sddl.push_str(&match kind {
-            Kind::Data => format!("(A;;{USERS_DATA_DIR_RIGHTS:#x};;;{USERS_GROUP_SID})"),
-            Kind::Program => format!("(A;OICI;{USERS_PROGRAM_RIGHTS:#x};;;{USERS_GROUP_SID})"),
-        });
-        sddl
+        format!("O:{}{}", self.owner_sid, self.dacl_sddl(kind, true))
     }
 
-    /// The security descriptor of a new file in a folder of `kind`, as
-    /// SDDL: the owner and a protected DACL that gives the trusted accounts
-    /// full control and, in the program folder, Users
-    /// [`USERS_PROGRAM_RIGHTS`].
+    /// The security descriptor of a new file of `kind`, as SDDL: the owner
+    /// and a protected DACL that gives the trusted accounts full control
+    /// and Users what [`Kind::users_entry`] says (nothing for a data file
+    /// or the lock file).
     pub fn file_sddl(&self, kind: Kind) -> String {
-        let mut sddl = self.sddl_start("");
-        if kind == Kind::Program {
-            sddl.push_str(&format!("(A;;{USERS_PROGRAM_RIGHTS:#x};;;{USERS_GROUP_SID})"));
-        }
-        sddl
+        format!("O:{}{}", self.owner_sid, self.dacl_sddl(kind, false))
     }
 }
 
@@ -342,3 +410,7 @@ mod tests;
 mod tests_files;
 #[cfg(test)]
 mod tests_log;
+#[cfg(test)]
+mod tests_narrow;
+#[cfg(test)]
+mod tests_sharing;

@@ -247,7 +247,7 @@ fn after_connect(error: CliError) -> Failed {
     match error {
         CliError::ServiceNotRunning => Failed::NotYet("the service's pipe is not there".to_owned()),
         CliError::Pipe(why) | CliError::Unsent(why) => Failed::NotYet(why),
-        CliError::ServiceBusy => Failed::NotYet("every client slot of the service is taken".into()),
+        CliError::ServiceBusy(why) => Failed::NotYet(format!("the service is busy: {why}")),
         CliError::ServiceStarting => Failed::NotYet("the service is still finding the hardware".into()),
         other => Failed::Stop(other),
     }
@@ -259,7 +259,7 @@ fn after_read(error: CliError) -> Failed {
     match error {
         CliError::Pipe(why) | CliError::Unsent(why) => Failed::Unsent(why),
         CliError::ServiceNotRunning => Failed::Unsent("the service's pipe is not there".to_owned()),
-        CliError::ServiceBusy => Failed::NotYet("every client slot of the service is taken".into()),
+        CliError::ServiceBusy(why) => Failed::NotYet(format!("the service is busy: {why}")),
         CliError::Service { code, message, .. } if matches!(code.as_str(), "starting" | "unavailable") => {
             Failed::NotYet(format!("the service answered '{code}': {message}"))
         }

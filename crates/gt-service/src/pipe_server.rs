@@ -84,6 +84,7 @@ mod dispatch;
 mod fairness;
 mod history;
 mod image;
+mod pace;
 mod pipe;
 mod power;
 mod profiles;
@@ -157,6 +158,15 @@ pub struct Limits {
     /// request after that (counted from its last complete request, or from
     /// the answer to it).
     pub idle: Duration,
+    /// Fresh reads of the hardware (`pace`) that the clients of one
+    /// account that hold only `read` get at once.
+    pub fresh_reads_at_once: u32,
+    /// How long each such read after those keeps the account from the
+    /// next: a read that comes sooner is answered that much later.
+    pub fresh_read_every: Duration,
+    /// The longest a session waits for its turn at a fresh read; one
+    /// that would wait longer is answered `busy`.
+    pub fresh_read_wait: Duration,
     /// How long each step of turning away a client that connected while
     /// every slot was taken may take on the accept loop: its request
     /// arriving, the `busy` answer being written, and the wait for the
@@ -179,6 +189,9 @@ impl Default for Limits {
             max_clients: MAX_CLIENTS,
             per_account: PER_ACCOUNT,
             read_clients: READ_CLIENTS,
+            fresh_reads_at_once: pace::FRESH_READS_AT_ONCE,
+            fresh_read_every: pace::FRESH_READ_EVERY,
+            fresh_read_wait: pace::FRESH_READ_WAIT,
             first_request: Duration::from_secs(5),
             idle: Duration::from_secs(120),
             turn_away: TURN_AWAY,
@@ -201,6 +214,9 @@ pub struct Sessions {
     /// The identified sessions, per account and per level (see
     /// `fairness`).
     admitted: Mutex<fairness::Admitted>,
+    /// The pace of fresh reads of each account's read-only clients (see
+    /// `pace`).
+    paced: Mutex<pace::Paced>,
 }
 
 impl Sessions {
@@ -331,6 +347,8 @@ mod budget_tests;
 mod cpu_cap_tests;
 #[cfg(test)]
 mod fairness_tests;
+#[cfg(test)]
+mod pace_tests;
 #[cfg(test)]
 mod limit_tests;
 #[cfg(test)]

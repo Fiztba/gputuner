@@ -30,7 +30,7 @@ use super::check::{
     check_kind, judge_dacl, judge_owner, read_security, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_READ_ATTRIBUTES, READ_CONTROL, SECURITY_IDENTIFICATION,
 };
-use super::{SecureDirError, Trust};
+use super::{SecureDirError, Security, Trust};
 use crate::file_info::file_info;
 
 // Values from the Microsoft Learn pages listed above.
@@ -51,6 +51,17 @@ pub fn check_open_file(file: &File, trust: &Trust) -> Result<u64, SecureDirError
 /// [`check_open_file`], with the rule about a single name left out when
 /// `further_names` is true.
 fn judge_open_file(file: &File, trust: &Trust, further_names: bool) -> Result<u64, SecureDirError> {
+    judge_open_handle(file, trust, further_names).map(|(size, _)| size)
+}
+
+/// [`judge_open_file`], returning the owner and DACL the judgement was made
+/// on along with the size, so that a caller can act on exactly what was
+/// judged.
+pub(super) fn judge_open_handle(
+    file: &File,
+    trust: &Trust,
+    further_names: bool,
+) -> Result<(u64, Security), SecureDirError> {
     let handle = HANDLE(file.as_raw_handle());
     // First of all, and before anything is asked that a pipe could stall.
     // SAFETY: the handle belongs to `file`, borrowed for the whole call.
@@ -65,7 +76,7 @@ fn judge_open_file(file: &File, trust: &Trust, further_names: bool) -> Result<u6
     let security = read_security(handle)?;
     judge_owner(&security, trust)?;
     judge_dacl(&security, trust)?;
-    Ok(info.size)
+    Ok((info.size, security))
 }
 
 /// Opens the file at `path` for reading, without following a link and at
@@ -99,6 +110,21 @@ pub fn check_file(path: &Path, trust: &Trust) -> Result<u64, SecureDirError> {
         .open(path)
         .map_err(SecureDirError::Open)?;
     check_open_file(&file, trust)
+}
+
+/// Reads the owner and DACL of the file at `path` itself (a link is opened,
+/// not followed, and refused) after confirming it is not a folder. Asks
+/// only for the rights to read its attributes and security, so a file
+/// another program holds open without sharing can still be read. Read-only.
+pub fn file_security(path: &Path) -> Result<Security, SecureDirError> {
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(path)
+        .map_err(SecureDirError::Open)?;
+    check_kind(file_info(&file).map_err(SecureDirError::Open)?.attributes, false)?;
+    read_security(HANDLE(file.as_raw_handle()))
 }
 
 /// [`check_file`] for a file that is only read from a folder the caller has

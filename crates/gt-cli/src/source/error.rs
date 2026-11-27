@@ -46,8 +46,11 @@ pub enum CliError {
          Try again shortly; 'gputuner service status' shows what the service is doing"
     )]
     ServiceStarting,
-    #[error("the GPUTuner service is busy: every client slot is taken. Try again shortly")]
-    ServiceBusy,
+    /// The service answered `busy`, with its own sentence for why: every
+    /// slot taken, too many connections of this account, or readings asked
+    /// for too fast. Nothing was done.
+    #[error("the GPUTuner service is busy: {0}")]
+    ServiceBusy(String),
     #[error("the service refused '{method}': {message} ({code})")]
     Service { method: String, code: String, message: String },
     #[error(

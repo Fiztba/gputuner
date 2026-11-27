@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gt_engine::Engine;
 use gt_ipc::{ErrorCode, FrameError, Method, Request, Response, ServerMessage};
@@ -16,6 +16,7 @@ use serde_json::Value;
 use super::fairness::{Admission, Refusal};
 use super::history::message_for;
 use super::image::ImageInMaking;
+use super::pace::{self, Turn};
 use super::pipe::Pipe;
 use super::{tuning, Context, POLL_MS};
 use crate::access::{self, Caller, Identification};
@@ -75,6 +76,14 @@ pub fn identify_client(pipe: &Pipe, identify: &Identify) -> Result<Client, Strin
 /// Sessions turned away for their share of the slots: any client can make
 /// that happen as often as it likes, so it is logged sparingly.
 static TURNED_AWAY: Throttle = Throttle::new();
+
+/// Fresh reads that were answered late or refused for their account's
+/// pace (`pace`): logged as sparingly, for the same reason.
+static PACED: Throttle = Throttle::new();
+
+/// How long a session that waits for its turn at a fresh read sleeps
+/// between two looks at whether it is still wanted.
+const TURN_POLL: Duration = Duration::from_millis(25);
 
 /// A running event stream for one client.
 struct Subscription {
@@ -355,12 +364,51 @@ impl Session {
             }
             return Response::error(id, ErrorCode::AccessDenied, refusal.to_string());
         }
+        // A fresh read of the hardware by a client that holds only `read`
+        // waits for its account's turn, before anything is asked.
+        if let Err((code, message)) = self.take_turn(method) {
+            return Response::error(id, code, message);
+        }
         // A panic while answering must cost this request only.
         let outcome = catch_unwind(AssertUnwindSafe(|| self.dispatch(method, request.params)));
         match outcome {
             Ok(Ok(result)) => Response::ok(id, result),
             Ok(Err((code, message))) => Response::error(id, code, message),
             Err(_) => Response::error(id, ErrorCode::Internal, "internal error in the service"),
+        }
+    }
+
+    /// Keeps the pace of fresh reads (`pace`) for a client that holds only
+    /// `read`: returns at once for any other client or method, waits on
+    /// this session's own thread when the account's reads came too fast,
+    /// and refuses with `busy` when the wait would be too long. The wait
+    /// ends early when the connection is told to leave or the service
+    /// stops; the request is then handled as any other at that moment.
+    fn take_turn(&self, method: Method) -> Result<(), Failure> {
+        if !pace::reads_afresh(method) || self.level() != gt_ipc::Access::Read {
+            return Ok(());
+        }
+        let limits = &self.ctx.limits;
+        let account = self.client.user_sid.as_deref();
+        let said = |turn: Turn| pace::log_line(method, self.who(), turn, limits);
+        match self.ctx.sessions.fresh_read(account, Instant::now(), limits) {
+            Turn::Now => Ok(()),
+            turn @ Turn::After(wait) => {
+                PACED.line(|| said(turn));
+                let until = Instant::now() + wait;
+                while !self.pipe.gone() && !self.ctx.stop.is_set() {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(left.min(TURN_POLL));
+                }
+                Ok(())
+            }
+            Turn::Refused => {
+                PACED.line(|| said(Turn::Refused));
+                Err((ErrorCode::Busy, pace::refusal(limits)))
+            }
         }
     }
 

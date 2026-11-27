@@ -92,9 +92,19 @@ fn busy_is_reported_plainly_and_not_retried() {
         Method::Hello,
     )
     .unwrap_err();
-    assert!(matches!(error, CliError::ServiceBusy), "{error:?}");
+    assert!(matches!(error, CliError::ServiceBusy(_)), "{error:?}");
     assert_eq!(calls.get(), 1);
-    assert!(error.to_string().contains("every client slot"), "{error}");
+    // In the service's own words: it says which of its limits was met.
+    assert_eq!(error.to_string(), "the GPUTuner service is busy: said so");
+    // An answer without a sentence gets the usual one, and one with line
+    // breaks in it is said on one line.
+    let blank = ServiceFailure::Refused { code: ErrorCode::Busy, message: "  ".to_owned() };
+    assert_eq!(
+        failure_error(blank, Method::Hello).to_string(),
+        "the GPUTuner service is busy: every client slot is taken; try again shortly"
+    );
+    let lines = ServiceFailure::Refused { code: ErrorCode::Busy, message: "one\ntwo".to_owned() };
+    assert!(!failure_error(lines, Method::Hello).to_string().contains('\n'));
 }
 
 #[test]
@@ -238,7 +248,7 @@ fn call_once_returns_starting_at_once_and_does_not_wait() {
         other => panic!("{other:?}"),
     }
     let busy = service.call_once(Method::GetOverride, params.clone()).unwrap_err();
-    assert!(matches!(busy, CliError::ServiceBusy), "{busy:?}");
+    assert!(matches!(&busy, CliError::ServiceBusy(why) if why == "every slot is taken"), "{busy:?}");
     assert_eq!(service.call_once(Method::GetOverride, params.clone()).unwrap(), json!({ "state": null }));
     serving.join().unwrap();
     // The server is gone: the request cannot be written, so it did not

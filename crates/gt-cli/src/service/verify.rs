@@ -86,6 +86,13 @@ pub fn start_failure(error: &SvcError) -> String {
              ended. Nothing ends that process for you. Try again in a moment; 'gputuner \
              service status' shows the state of {SERVICE_NAME}."
         ),
+        // Windows could not open the service program to run it: another
+        // program holds it open without sharing.
+        SvcError::Other { call, code: 32 } => format!(
+            "The service could not be started: {call} failed with Windows error 32. Another \
+             program has the service program open in a way that keeps it from being run. It \
+             is free again when that program closes it or its user signs out."
+        ),
         // The code says why the program could not be run; name it.
         SvcError::Other { call, code } => format!(
             "The service could not be started: {call} failed with {}.",

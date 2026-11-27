@@ -11,6 +11,7 @@ mod data_folder;
 mod early_checks;
 mod fake_control;
 mod folder_tests;
+mod held_files;
 mod install_failures;
 mod install_tests;
 mod other_actions;

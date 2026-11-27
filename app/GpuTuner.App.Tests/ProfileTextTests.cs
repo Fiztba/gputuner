@@ -310,7 +310,7 @@ public sealed class ProfileTextTests
             "Not deleted. " + TuningViewModel.NeedsInstalledService,
             Refused("Not deleted. ", ErrorCode.ServiceNotElevated, "no"));
         Assert.Equal(
-            "Not kept. " + MainViewModel.BusyMessage + " Nothing was changed.",
+            "Not kept. The GPUTuner service is busy: every slot is taken. Nothing was changed.",
             Refused("Not kept. ", ErrorCode.Busy, "every slot is taken"));
         // No refusal tells the user to repair anything.
         foreach (var code in Enum.GetValues<ErrorCode>())

@@ -101,6 +101,15 @@ fn later_steps(
         }
     }
     programs::check_installed_service(env, program_dir).map_err(step)?;
+    // Whether or not anything was copied: an earlier build's lists let
+    // Users read the service program, and so hold it open.
+    programs::narrow_installed(env, program_dir, progress).map_err(|message| {
+        let copied = match source {
+            Source::ProgramFolder => "",
+            Source::Folder { .. } => "The new programs are in place. ",
+        };
+        step(format!("{copied}{message}"))
+    })?;
 
     // Step 6: the registration.
     let created = verify::register(env, program_dir).map_err(|m| (verify::STEP_REGISTER, m))?;
@@ -204,8 +213,11 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
         None => format!("Checks passed. The service {SERVICE_NAME} is not registered yet."),
     });
 
-    // Step 2: the program folder. The lock is held until install ends.
-    let _lock = folders::prepare_program_folder(env, &checked.program_dir, &mut progress)
+    // Step 2: the program folder. The lock is held until install ends. When
+    // programs are to be copied, one that another program keeps from being
+    // replaced stops install here, before the service is stopped.
+    let copying = matches!(source, Source::Folder { .. });
+    let _lock = folders::prepare_program_folder(env, &checked.program_dir, copying, &mut progress)
         .map_err(|message| early_failure(folders::STEP_PROGRAM, message))?;
 
     // Step 3: the data folder.

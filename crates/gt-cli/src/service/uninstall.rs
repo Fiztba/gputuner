@@ -19,7 +19,9 @@ use gt_svcctl::SvcError;
 
 use super::env::Env;
 use super::programs::PROGRAM_NAMES;
-use super::{checks, folders, safe_mode, staging, stop, verify, ActionError, Progress, Report};
+use super::{
+    checks, folders, safe_mode, staging, stop, verify, winfile, ActionError, Progress, Report,
+};
 use crate::ceiling::offline::Removal;
 
 /// The names of the stages in messages.
@@ -200,9 +202,17 @@ fn remove_programs(
 /// commands that finish the job from an administrator terminal.
 fn leftover_lines(program_dir: &Path, left: &[PathBuf]) -> Vec<String> {
     let heading = "Left in place, because a running program uses it (this program cannot delete \
-                   the file it runs from) or because install did not put it there:";
+                   the file it runs from), another program has it open, or install did not put \
+                   it there:";
     let mut lines = vec![heading.to_owned()];
     lines.extend(left.iter().map(|path| format!("  {}", path.display())));
+    // What another program holds open is said for what it is: looked at
+    // now, by opening each entry itself for deleting, sharing everything.
+    for path in left {
+        if winfile::try_open_for_delete(path) == Err(winfile::ERROR_SHARING_VIOLATION) {
+            lines.push(format!("  {}", winfile::held_open(path, "removed")));
+        }
+    }
     lines.push(
         "To finish, close the programs that use these files, change to another folder, and \
          run from an administrator terminal:"
