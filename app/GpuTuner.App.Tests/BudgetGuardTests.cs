@@ -22,12 +22,12 @@ public sealed class BudgetGuardTests
         return state;
     }
 
-    /// <summary>The event example's learned limit: 285 W, from a draw of 262 W, by a second sag.</summary>
+    /// <summary>The event example's learned limit: 285 W, from a draw of 263 W, by a second sag.</summary>
     private static JsonObject Learned(string proof = "second_sag") => new()
     {
         ["mw"] = 285000,
         ["at_unix_s"] = 1762790985,
-        ["draw_mw"] = 262000,
+        ["draw_mw"] = 263000,
         ["proof"] = proof,
     };
 
@@ -105,7 +105,7 @@ public sealed class BudgetGuardTests
             var page = session.Page;
             Assert.Equal(
                 [
-                    $"Learned limit: 285.0 W, learned {At(1762790985)}, when the CPU and the GPUs drew 262.0 W together.",
+                    $"Learned limit: 285.0 W, learned {At(1762790985)}, when the CPU and the GPUs drew 263.0 W together.",
                     proofLine,
                     "While it stands, the adapter's rating of 330.0 W does not count: the limit in use is 285.0 W, the learned one.",
                 ],
@@ -163,7 +163,7 @@ public sealed class BudgetGuardTests
                 ["at_unix_s"] = 1762790985,
                 ["resting_mv"] = 16185,
                 ["fall_mv"] = 207,
-                ["draw_mw"] = 262000,
+                ["draw_mw"] = 263000,
                 ["trimmed_to_mhz"] = 3000,
                 ["ended_at_unix_s"] = null,
             };
@@ -181,7 +181,7 @@ public sealed class BudgetGuardTests
             Assert.Equal(
                 [
                     $"Newest sag: {At(1762790985)}, 0.207 V under its resting value of 16.185 V, with the CPU and the GPUs " +
-                    "drawing 262.0 W together.",
+                    "drawing 263.0 W together.",
                     "The guard lowered the cap to 3000 MHz for it. It has not ended yet.",
                 ],
                 page.SagLines);
@@ -212,7 +212,7 @@ public sealed class BudgetGuardTests
             Assert.Equal(
                 [
                     $"Newest sag: {At(1762790985)}, 0.207 V under its resting value of 16.185 V, with the CPU and the GPUs " +
-                    "drawing 262.0 W together.",
+                    "drawing 263.0 W together.",
                     $"The guard lowered the cap to 3000 MHz for it. It ended {At(1762791041)}.",
                 ],
                 page.SagLines);
@@ -358,7 +358,7 @@ public sealed class BudgetGuardTests
         Assert.Equal(
             string.Join("\n\n",
                 $"The limit the drain guard learned is forgotten: 285.0 W, learned {At(1762790985)}, when the CPU and the " +
-                "GPUs drew 262.0 W together and the battery's voltage sagged under load twice within ten minutes.",
+                "GPUs drew 263.0 W together and the battery's voltage sagged under load twice within ten minutes.",
                 "Afterwards the limit in use is the adapter's rating of 330.0 W. That is a higher limit than the learned " +
                 "one: the CPU will be allowed more, and while the budget is on its standing cap rises with it.",
                 "If the battery has to help again near the limit, the guard learns a limit again and keeps it."),
@@ -371,7 +371,7 @@ public sealed class BudgetGuardTests
         var state = With(HoldingLearned("discharging"), s => s["total_draw_limit_mw"] = 300000);
         var question = BudgetViewModel.ForgetQuestion(Parse(state));
 
-        Assert.Contains("when the CPU and the GPUs drew 262.0 W together and the battery was discharging on mains.", question.Text);
+        Assert.Contains("when the CPU and the GPUs drew 263.0 W together and the battery was discharging on mains.", question.Text);
         Assert.Contains(
             "Afterwards the limit in use is your own total draw limit of 300.0 W. That is a higher limit than the learned " +
             "one: the CPU will be allowed more",

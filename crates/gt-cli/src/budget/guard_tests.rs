@@ -36,7 +36,7 @@ fn has_line(shown: &str, start: &str) -> bool {
 
 /// The event's learned limit, as the brief gives it.
 const LEARNED_LINE: &str = "limit in use: 285.0 W, learned by the drain guard on 2025-11-10 \
-                            16:09:45 UTC (5 min ago) while the CPU and the GPUs drew 262.0 W: \
+                            16:09:45 UTC (5 min ago) while the CPU and the GPUs drew 263.0 W: \
                             the battery's voltage sagged under load twice within ten minutes; to \
                             forget it: gputuner budget forget";
 
@@ -45,10 +45,10 @@ fn watching() -> BudgetState {
     typed_state("set_budget_enabled.response.json")
 }
 
-/// A learned limit of `mw` from a draw of 262 W, learned at the event's
+/// A learned limit of `mw` from a draw of 263 W, learned at the event's
 /// moment by `proof`.
 fn learned(mw: u32, proof: GuardProof) -> LearnedLimit {
-    LearnedLimit { mw, at_unix_s: 1_762_790_985, draw_mw: 262_000, proof }
+    LearnedLimit { mw, at_unix_s: 1_762_790_985, draw_mw: 263_000, proof }
 }
 
 /// A sag at the event's moment that lowered the cap to `trimmed`, and has
@@ -58,7 +58,7 @@ fn sag(trimmed: Option<u32>, ended: Option<u64>) -> Sag {
         at_unix_s: 1_762_790_985,
         resting_mv: 16_185,
         fall_mv: 207,
-        draw_mw: 262_000,
+        draw_mw: 263_000,
         trimmed_to_mhz: trimmed,
         ended_at_unix_s: ended,
     }
@@ -102,7 +102,7 @@ fn the_events_learned_limit_sag_and_proof_not_learned_from_are_said() {
     assert_eq!(
         line(&shown, "newest sag:"),
         "newest sag: 2025-11-10 16:09:45 UTC (5 min ago): the battery's voltage fell as far as \
-         0.207 V under its resting value of 16.185 V while the CPU and the GPUs drew 262.0 W; the \
+         0.207 V under its resting value of 16.185 V while the CPU and the GPUs drew 263.0 W; the \
          guard lowered the cap to 3000 MHz; it ended 2025-11-10 16:10:41 UTC (5 min ago)"
     );
     assert_eq!(
@@ -201,7 +201,7 @@ fn each_proof_is_said_in_its_words() {
         state.limit_in_use_mw = Some(285_000);
         let shown = shown(&state);
         assert!(
-            line(&shown, "limit in use:").contains(&format!("262.0 W: {}; to forget", proof_words(proof))),
+            line(&shown, "limit in use:").contains(&format!("263.0 W: {}; to forget", proof_words(proof))),
             "{shown}"
         );
         // A proof not learned from says the same words.
@@ -238,7 +238,7 @@ fn a_learned_limit_above_the_users_own_does_not_count_and_is_not_said_to() {
     assert_eq!(
         line(&shown, "learned limit:"),
         "learned limit: 285.0 W, learned by the drain guard on 2025-11-10 16:09:45 UTC (5 min ago) \
-         while the CPU and the GPUs drew 262.0 W: the battery's voltage sagged under load twice \
+         while the CPU and the GPUs drew 263.0 W: the battery's voltage sagged under load twice \
          within ten minutes; it does not count: your own total draw limit of 270.0 W is lower and \
          is the limit in use; to forget it: gputuner budget forget"
     );
@@ -343,7 +343,7 @@ fn budget_forget_sends_the_request_of_the_example_and_says_what_was_forgotten() 
     let after = typed_state("forget_learned_limit.response.json");
     let expected = format!(
         "learned limit forgotten, source: service: 285.0 W, learned by the drain guard on \
-         2025-11-10 16:09:45 UTC (5 min ago) while the CPU and the GPUs drew 262.0 W: the \
+         2025-11-10 16:09:45 UTC (5 min ago) while the CPU and the GPUs drew 263.0 W: the \
          battery's voltage sagged under load twice within ten minutes\n  \
          the limit in use is now 300.0 W, your own total draw limit; the standing cap that follows \
          from it is 3200 MHz\n  \
@@ -427,7 +427,7 @@ fn stored_under_a_learned_limit(own: Option<u32>) -> Fake {
     state["total_draw_limit_mw"] = json!(own);
     state["limit_in_use_mw"] = json!(285_000);
     state["guard"]["learned"] = json!({
-        "mw": 285_000, "at_unix_s": 1_762_790_985, "draw_mw": 262_000, "proof": "second_sag"
+        "mw": 285_000, "at_unix_s": 1_762_790_985, "draw_mw": 263_000, "proof": "second_sag"
     });
     let mut fake = Fake::service();
     fake.answer(Method::SetTotalDrawLimit, Answer::Result(json!({ "state": state })));
@@ -458,7 +458,7 @@ fn budget_limit_says_that_a_lower_learned_limit_still_holds() {
     state["total_draw_limit_mw"] = json!(270_000);
     state["limit_in_use_mw"] = json!(270_000);
     state["guard"]["learned"] = json!({
-        "mw": 285_000, "at_unix_s": 1_762_790_985, "draw_mw": 262_000, "proof": "second_sag"
+        "mw": 285_000, "at_unix_s": 1_762_790_985, "draw_mw": 263_000, "proof": "second_sag"
     });
     fake.answer(Method::SetTotalDrawLimit, Answer::Result(json!({ "state": state })));
     let shown = run(&mut fake, Action::Limit(Some(270_000)), false).unwrap();

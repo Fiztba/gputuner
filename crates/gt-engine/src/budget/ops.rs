@@ -147,7 +147,8 @@ impl Budget {
         let run = if loaded {
             let limits = self.gpu_refusal(ctx).map_err(BudgetError::WrongState)?;
             let allowance = self.mem().file.as_ref().ok().and_then(|file| {
-                super::clamp::allowance(file, ctx.rating_mw).ok()
+                let allowance = super::clamp::allowance(file, ctx.rating_mw).ok()?;
+                Some((allowance, super::clamp::limit_in_use(file, ctx.rating_mw)?))
             });
             // The cap first, then the load: no moment has the load running
             // without a cap that was measured.

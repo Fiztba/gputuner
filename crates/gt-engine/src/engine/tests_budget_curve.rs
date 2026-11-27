@@ -142,8 +142,9 @@ fn beside_a_gpu_the_curve_is_refused_while_it_is_busy_and_ends_when_it_wakes() {
 
 #[test]
 fn near_the_allowance_the_curve_ends_at_the_point_before_with_the_floor_first() {
-    // A limit of 240 W less a reserve of 31 W: an allowance of 209 W. Beside
-    // the GPU at 50 W, 4000 MHz makes 202 W, within 15 W of it.
+    // A limit of 240 W less a reserve of 31 W: an allowance of 209 W, and a
+    // headroom of two bands of 240 W, 12 W. Beside the GPU at 50 W, 4000
+    // MHz makes 202 W, within 12 W of it; 3500 MHz's 169.5 W is not.
     let rig = BudgetRig::seeded("budget-curve-headroom", &BudgetFile::default(), true);
     rig.engine.set_adapter_rating(Some(330_000)).unwrap();
     rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
@@ -155,7 +156,7 @@ fn near_the_allowance_the_curve_ends_at_the_point_before_with_the_floor_first() 
     drive_curve(&rig, 1, laptop_draw, Some(&|_| 50_000));
     let state = rig.engine.budget_state();
     let outcome = state.last_calibration.unwrap();
-    assert!(outcome.stored && outcome.text.contains("within 15.0 W"), "{}", outcome.text);
+    assert!(outcome.stored && outcome.text.contains("within 12.0 W"), "{}", outcome.text);
     assert_eq!(state.cpu_curve.last().map(|point| point.cap_mhz), Some(3_500));
     let writes = writes.lock().unwrap().clone();
     let n = writes.len();
@@ -168,7 +169,9 @@ fn after_thirty_points_it_ends_and_the_curve_is_stored() {
     let rig = BudgetRig::new("budget-curve-thirty");
     rig.pass(0, on_mains(Some(16_000)));
     rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap();
-    let draw = |cap: Option<u32>| 26_000 + (cap.unwrap_or(1_000) - 1_000) / 50 * 1_000;
+    // A tenth more a point: each rise is more than 5 % of the highest draw
+    // so far, so the cap never stops binding.
+    let draw = |cap: Option<u32>| (0..(cap.unwrap_or(1_000) - 1_000) / 500).fold(26_000u32, |mw, _| mw + mw / 10);
     let (_, second) = drive_curve(&rig, 1, draw, None);
     assert_eq!(second, 182);
     let state = rig.engine.budget_state();

@@ -298,7 +298,7 @@ fn a_calibration_without_yes_opens_nothing_and_sends_nothing() {
                 assert_eq!(value["started"], false);
                 assert_eq!(value["step"], step_wire(step));
             } else {
-                assert_eq!(printed, text::before_start(step));
+                assert_eq!(printed, text::before_start(step, None));
             }
         }
     }

@@ -23,8 +23,8 @@
 //!   state of the machine proves nothing about another.
 
 use gt_core::budget::{
-    cpu_share_mw, curve_draw_mw, curve_rise_end_mhz, standing_cap, watts_text, with_curve_margin_mw,
-    CurvePoint, StandingCap, CLAMP_BAND_MW, CURVE_MARGIN_PERCENT,
+    clamp_band_mw, cpu_share_mw, curve_draw_mw, curve_rise_end_mhz, standing_cap, watts_text,
+    with_curve_margin_mw, CurvePoint, StandingCap, CURVE_MARGIN_PERCENT,
 };
 use gt_core::cpu_cap::{CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
 
@@ -134,21 +134,37 @@ pub struct Rule {
     pub standing: Standing,
     /// The curve in use.
     pub curve: Vec<CurvePoint>,
+    /// The clamp's band, in milliwatts: [`clamp_band_mw`] of the total draw
+    /// limit in use.
+    pub band_mw: u32,
 }
 
 /// Why there is no curve to steer by.
 pub const NO_CURVE: &str = "no curve of the CPU is stored, so there is no standing cap: switch the \
     budget off and run the calibration of the CPU minimum, which measures the curve";
 
-/// The rule from the curve in use, the allowance and the GPUs' highest
-/// limits, or why there is none. Pure.
+/// Why there is no band: no total draw limit is in use. An allowance is
+/// worked from that limit, so this is never said where there is one.
+pub const NO_LIMIT: &str = "no total draw limit is in use, so there is no band to steer within";
+
+/// The band of the total draw limit in use ([`clamp_band_mw`]); `None`
+/// where no limit is in use. Pure.
+pub fn band_of(limit_in_use_mw: Option<u32>) -> Option<u32> {
+    limit_in_use_mw.map(clamp_band_mw)
+}
+
+/// The rule from the curve in use, the allowance, the GPUs' highest limits
+/// and the band of the total draw limit in use ([`band_of`]), or why there
+/// is none. Pure.
 pub fn rule(
     curve: &[CurvePoint],
     allowance_mw: &Result<u32, String>,
     gpu_limits_mw: &Result<u32, String>,
+    band_mw: Option<u32>,
 ) -> Result<Rule, String> {
     let allowance_mw = *allowance_mw.as_ref().map_err(Clone::clone)?;
     let gpu_limits_mw = *gpu_limits_mw.as_ref().map_err(Clone::clone)?;
+    let band_mw = band_mw.ok_or_else(|| NO_LIMIT.to_owned())?;
     if curve.is_empty() {
         return Err(NO_CURVE.to_owned());
     }
@@ -160,12 +176,12 @@ pub fn rule(
             let over = u64::from(floor) + u64::from(gpu_limits_mw) - u64::from(allowance_mw);
             Standing::Floor { over_by_mw: u32::try_from(over).unwrap_or(u32::MAX) }
         }
-        Some(share) => match standing_cap(curve, share).ok_or_else(|| NO_CURVE.to_owned())? {
+        Some(share) => match standing_cap(curve, share, band_mw).ok_or_else(|| NO_CURVE.to_owned())? {
             StandingCap::Cap(cap) => Standing::Cap(cap),
             StandingCap::AtFloor { over_by_mw } => Standing::Floor { over_by_mw },
         },
     };
-    Ok(Rule { allowance_mw, gpu_limits_mw, share_mw, standing, curve: curve.to_vec() })
+    Ok(Rule { allowance_mw, gpu_limits_mw, share_mw, standing, curve: curve.to_vec(), band_mw })
 }
 
 /// The share and the standing cap with why, in the words of the log.
@@ -191,7 +207,7 @@ pub fn rule_words(rule: &Rule) -> String {
         Standing::Cap(cap) => {
             let draw = curve_draw_mw(&rule.curve, cap).unwrap_or(0);
             let read = with_curve_margin_mw(draw);
-            let room = read < share.saturating_sub(CLAMP_BAND_MW / 2);
+            let room = read < share.saturating_sub(rule.band_mw / 2);
             if room && curve_rise_end_mhz(&rule.curve) == Some(cap) {
                 format!(
                     "{head}: the standing cap is {cap} MHz, where the curve stops rising, at {} W, \
@@ -205,9 +221,10 @@ pub fn rule_words(rule: &Rule) -> String {
                 format!(
                     "{head}: the standing cap is {cap} MHz, where the curve gives {} W, read as {} W \
                      with the margin of {CURVE_MARGIN_PERCENT} %, the highest cap within the share \
-                     less half the band",
+                     less half the band of {} W",
                     w(draw),
-                    w(read)
+                    w(read),
+                    w(rule.band_mw)
                 )
             }
         }
@@ -280,34 +297,63 @@ mod tests {
     #[test]
     fn the_rule_gives_the_share_and_the_standing_cap() {
         let ok = |mw: u32| Ok::<u32, String>(mw);
-        let rule = rule(&laptop(), &ok(302_200), &ok(175_000)).unwrap();
-        // The target is 123.2 W: 3300 MHz gives 106.5 W, read as 122.475 W;
+        // A limit of 330 W less a reserve of 27.8 W: a band of 8.3 W.
+        let band = band_of(Some(330_000));
+        assert_eq!(band, Some(8_300));
+        let rule = rule(&laptop(), &ok(302_200), &ok(175_000), band).unwrap();
+        // The target is 123.05 W: 3300 MHz gives 106.5 W, read as 122.475 W;
         // 3400 MHz gives 113 W, read as 129.95 W.
         assert_eq!((rule.share_mw, rule.standing), (Some(127_200), Standing::Cap(3_300)));
+        assert_eq!(rule.band_mw, 8_300);
         let said = rule_words(&rule);
         assert!(said.contains("127.2 W") && said.contains("standing cap is 3300 MHz"), "{said}");
         assert!(said.contains("gives 106.5 W, read as 122.5 W with the margin of 15 %"), "{said}");
+        assert!(said.contains("less half the band of 8.3 W"), "{said}");
         // A share above everything the curve reaches: the cap stands where
         // the curve stops rising, never nowhere, and the words say so.
-        let rule = super::rule(&laptop(), &ok(302_200), &ok(100_000)).unwrap();
+        let rule = super::rule(&laptop(), &ok(302_200), &ok(100_000), band).unwrap();
         assert_eq!((rule.share_mw, rule.standing), (Some(202_200), Standing::Cap(4_000)));
         let said = rule_words(&rule);
         assert!(said.contains("4000 MHz, where the curve stops rising, at 152.0 W, read as 174.8 W"), "{said}");
         assert!(said.contains("within the share; it stands all the same"), "{said}");
         // A share of 20 W: the floor's 26 W reads as 29.9 W, over by 9.9 W.
-        let rule = super::rule(&laptop(), &ok(200_000), &ok(180_000)).unwrap();
+        let rule = super::rule(&laptop(), &ok(200_000), &ok(180_000), band).unwrap();
         assert_eq!(rule.standing, Standing::Floor { over_by_mw: 9_900 });
         assert!(rule_words(&rule).contains("gives 26.0 W, read as 29.9 W"), "{}", rule_words(&rule));
         // No share: the floor, over by the margined floor draw and what the
         // GPUs take beyond the allowance: 29.9 + 175 - 170 W.
-        let rule = super::rule(&laptop(), &ok(170_000), &ok(175_000)).unwrap();
+        let rule = super::rule(&laptop(), &ok(170_000), &ok(175_000), band).unwrap();
         assert_eq!((rule.share_mw, rule.standing), (None, Standing::Floor { over_by_mw: 34_900 }));
         assert!(rule_words(&rule).contains("nothing is left for the CPU"));
         assert_eq!(Standing::Floor { over_by_mw: 1 }.cap_mhz(), CPU_CAP_FLOOR_MHZ);
         // What is missing, in order.
-        assert_eq!(super::rule(&[], &ok(1), &ok(1)), Err(NO_CURVE.to_owned()));
+        assert_eq!(super::rule(&[], &ok(1), &ok(1), band), Err(NO_CURVE.to_owned()));
         let no = Err::<u32, String>("no rating".to_owned());
-        assert_eq!(super::rule(&laptop(), &no, &ok(1)), Err("no rating".to_owned()));
-        assert_eq!(super::rule(&laptop(), &ok(1), &no), Err("no rating".to_owned()));
+        assert_eq!(super::rule(&laptop(), &no, &ok(1), band), Err("no rating".to_owned()));
+        assert_eq!(super::rule(&laptop(), &ok(1), &no, band), Err("no rating".to_owned()));
+        // No limit in use, so no band: no rule, never a band of nothing.
+        assert_eq!(band_of(None), None);
+        assert_eq!(super::rule(&laptop(), &ok(302_200), &ok(175_000), None), Err(NO_LIMIT.to_owned()));
+    }
+
+    #[test]
+    fn the_band_moves_the_standing_cap_on_a_small_adapter() {
+        // A 65 W adapter less a reserve of 10 W, beside a GPU of 35 W: a
+        // share of 20 W and a band of 1.6 W, so the target is 19.2 W. On a
+        // CPU that tops at 15 W, 3500 MHz (14 W) reads 16.1 W and 4000 MHz
+        // (15 W) 17.25 W: both within it, and the curve's end is 4000 MHz.
+        let small = points(&[(1_000, 5_000), (2_000, 8_000), (3_000, 12_000), (3_500, 14_000), (4_000, 15_000)]);
+        let ok = |mw: u32| Ok::<u32, String>(mw);
+        let rule = rule(&small, &ok(55_000), &ok(35_000), band_of(Some(65_000))).unwrap();
+        assert_eq!((rule.band_mw, rule.standing), (1_600, Standing::Cap(4_000)));
+        // A share of 16 W: the target is 15.2 W; 3000 MHz (12 W) reads 13.8
+        // W, 3100 MHz (12.4 W) 14.26 W, 3200 MHz (12.8 W) 14.72 W, 3300 MHz
+        // (13.2 W) 15.18 W, 3400 MHz (13.6 W) 15.64 W. The old 8 W would
+        // have aimed at 12 W: 2600 MHz (10.4 W) reads 11.96 W, 2700 MHz
+        // (10.8 W) 12.42 W.
+        let rule = super::rule(&small, &ok(51_000), &ok(35_000), band_of(Some(65_000))).unwrap();
+        assert_eq!(rule.standing, Standing::Cap(3_300));
+        let old = super::rule(&small, &ok(51_000), &ok(35_000), Some(8_000)).unwrap();
+        assert_eq!(old.standing, Standing::Cap(2_600));
     }
 }

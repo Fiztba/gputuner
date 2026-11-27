@@ -2,17 +2,21 @@
 //! design: a standing cap" with draws the test chooses. Nothing here touches
 //! a power plan.
 
-use gt_core::budget::{ClampStatus, CurvePoint, CLAMP_BAND_MW};
+use gt_core::budget::{clamp_band_mw, ClampStatus, CurvePoint};
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
 
 use super::*;
 
+/// The total draw limit in use of these tests.
+pub(super) const LIMIT: u32 = 330_000;
 /// The allowance of these tests: 330 W less a reserve of 31 W.
 pub(super) const ALLOWANCE: u32 = 299_000;
+/// The band of a limit of 330 W: 8.3 W.
+pub(super) const BAND: u32 = 8_300;
 /// The GPU's highest limit.
 pub(super) const GPU_LIMIT: u32 = 175_000;
 /// The standing cap for a share of 124 W on [`laptop_curve`]: the target is
-/// 120 W; 3200 MHz gives 100 W, read as 115 W with the margin of 15 %, and
+/// 119.85 W; 3200 MHz gives 100 W, read as 115 W with the margin of 15 %, and
 /// 3300 MHz gives 106.5 W, read as 122.475 W.
 pub(super) const STANDING: u32 = 3_200;
 
@@ -32,6 +36,8 @@ pub(super) struct Rig {
     pub held: Option<u32>,
     pub highest: Option<u32>,
     pub allowance: Result<u32, String>,
+    /// The band of the limit in use; `None`: no limit in use.
+    pub band: Option<u32>,
     pub limits: Result<u32, String>,
     pub curve: Vec<CurvePoint>,
     /// Every action other than `Leave`, with the second it was asked in.
@@ -55,6 +61,7 @@ impl Rig {
             held: None,
             highest: None,
             allowance: Ok(ALLOWANCE),
+            band: Some(clamp_band_mw(LIMIT)),
             limits: Ok(GPU_LIMIT),
             curve: laptop_curve(),
             actions: Vec::new(),
@@ -74,6 +81,7 @@ impl Rig {
             cpu_mw: cpu,
             gpus,
             allowance_mw: self.allowance.clone(),
+            band_mw: self.band,
             gpu_limits_mw: self.limits.clone(),
             curve: super::super::curve::in_use(&self.curve, &self.seen),
             held_mhz: self.held,
@@ -218,9 +226,10 @@ fn not_on_mains_is_on_battery_at_once_and_nothing_moves() {
     rig.held = None;
     rig.seen.clear();
     rig.on_mains(60_000, 56_000);
-    // 149 W of share, a target of 145 W: 3600 MHz gives 126 W, read as
-    // 144.9 W; 3700 MHz gives 132.5 W, read as 152.4 W.
-    assert_eq!(rig.held, Some(3_600));
+    // 149 W of share, a target of 144.85 W (half a band of 8.3 W under
+    // it): 3500 MHz gives 119.5 W, read as 137.4 W; 3600 MHz gives 126 W,
+    // read as 144.9 W, just over it.
+    assert_eq!(rig.held, Some(3_500));
 }
 
 #[test]
@@ -331,7 +340,8 @@ fn a_rising_standing_cap_leaves_a_trim_where_it_is() {
     rig.on_mains(120_000, 150_000);
     assert_eq!(rig.actions.len(), moves, "the trim stays");
     assert!(rig.lines.last().unwrap().contains("comes back up by itself"));
-    assert_eq!(rig.gov.state().standing_cap_mhz, Some(3_600));
+    // 149 W of share: 3500 MHz, as above.
+    assert_eq!(rig.gov.state().standing_cap_mhz, Some(3_500));
 }
 
 #[test]
@@ -484,5 +494,5 @@ fn a_trim_is_sized_to_the_nearest_step_between_one_and_five() {
     assert_eq!(steps_for(1, slope), 1);
     assert_eq!(steps_for(50_000, None), 1);
     assert_eq!(MOST_STEPS, 5);
-    let _ = CLAMP_BAND_MW;
+    assert_eq!(clamp_band_mw(LIMIT), BAND);
 }

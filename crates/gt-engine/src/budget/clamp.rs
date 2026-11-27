@@ -67,6 +67,13 @@ pub(super) fn limit_in_use(file: &BudgetFile, rating_mw: Option<u32>) -> Option<
     limit_in_use_mw(own, file.learned.map(|learned| learned.mw))
 }
 
+/// The clamp's band from the numbers' file and the adapter rating: the band
+/// of the total draw limit in use ([`curve::band_of`]); `None` without a
+/// limit in use, where there is no allowance either. Pure.
+pub(super) fn band(file: &BudgetFile, rating_mw: Option<u32>) -> Option<u32> {
+    curve::band_of(limit_in_use(file, rating_mw))
+}
+
 /// The allowance from the numbers' file and the adapter rating: the total
 /// draw limit in use ([`limit_in_use`]) less the system reserve, or why
 /// there is none. Pure.
@@ -120,7 +127,7 @@ pub(super) fn would_hold(file: &BudgetFile, rating_mw: Option<u32>, limits: &[Gp
     state.gpu_limits_mw = Some(highest);
     state.cpu_share_mw = gt_core::budget::cpu_share_mw(allowance, highest);
     let used = curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw);
-    if let Ok(rule) = curve::rule(&used, &Ok(allowance), &Ok(highest)) {
+    if let Ok(rule) = curve::rule(&used, &Ok(allowance), &Ok(highest), band(file, rating_mw)) {
         state.standing_cap_mhz = Some(rule.standing.cap_mhz());
         if let curve::Standing::Floor { over_by_mw } = rule.standing {
             state.over_by_mw = Some(over_by_mw);
@@ -235,6 +242,7 @@ impl Budget {
             cpu_mw: sample.and_then(|sample| sample.cpu_package_power_mw),
             gpus,
             allowance_mw: allowance(file, ctx.rating_mw),
+            band_mw: band(file, ctx.rating_mw),
             gpu_limits_mw: limits_sum(&self.gpu_limits(ctx, fresh)),
             curve: curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw),
             held_mhz: held.as_ref().map(|entry| entry.applied_mhz),
@@ -476,7 +484,7 @@ impl Budget {
         };
         let limits = limits_sum(&self.gpu_limits(ctx, fresh));
         let used = curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw);
-        match curve::rule(&used, &allowance(&file, ctx.rating_mw), &limits) {
+        match curve::rule(&used, &allowance(&file, ctx.rating_mw), &limits, band(&file, ctx.rating_mw)) {
             Ok(rule) => curve::rule_words(&rule),
             Err(why) => format!("there is no standing cap yet: {why}"),
         }

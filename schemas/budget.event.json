@@ -83,14 +83,14 @@
         "learned": {
           "mw": 285000,
           "at_unix_s": 1762790985,
-          "draw_mw": 262000,
+          "draw_mw": 263000,
           "proof": "second_sag"
         },
         "last_sag": {
           "at_unix_s": 1762790985,
           "resting_mv": 16185,
           "fall_mv": 207,
-          "draw_mw": 262000,
+          "draw_mw": 263000,
           "trimmed_to_mhz": 3000,
           "ended_at_unix_s": 1762791041
         },

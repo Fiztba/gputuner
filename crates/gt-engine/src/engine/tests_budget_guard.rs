@@ -77,14 +77,15 @@ fn flagged(rig: &BudgetRig, second: u64) -> Vec<String> {
 fn a_learning_lowers_the_allowance_and_the_standing_cap_at_once_and_survives_a_restart() {
     let rig = settled("budget-guard-learn");
     let lines = flagged(&rig, 62);
-    // 280 W for the pair and 31 W of reserve, less 8 W: 303 W.
-    assert!(lines.iter().any(|line| line.contains("learns a total draw limit of 303.0 W")), "{lines:#?}");
-    assert!(lines.iter().any(|line| line.contains("303.0 W, proved by the battery discharging on mains, is stored")), "{lines:#?}");
+    // 280 W for the pair and 31 W of reserve, less one band of 330 W, 8.3
+    // W: 302.7 W; in whole watts 302 W.
+    assert!(lines.iter().any(|line| line.contains("learns a total draw limit of 302.0 W")), "{lines:#?}");
+    assert!(lines.iter().any(|line| line.contains("302.0 W, proved by the battery discharging on mains, is stored")), "{lines:#?}");
     let state = rig.engine.budget_state();
     let learned = state.guard.learned.expect("the limit learned");
-    assert_eq!((learned.mw, learned.draw_mw, learned.proof), (303_000, 280_000, GuardProof::Discharging));
-    assert_eq!(state.limit_in_use_mw, Some(303_000));
-    assert_eq!((state.clamp.allowance_mw, state.clamp.cpu_share_mw), (Some(272_000), Some(97_000)));
+    assert_eq!((learned.mw, learned.draw_mw, learned.proof), (302_000, 280_000, GuardProof::Discharging));
+    assert_eq!(state.limit_in_use_mw, Some(302_000));
+    assert_eq!((state.clamp.allowance_mw, state.clamp.cpu_share_mw), (Some(271_000), Some(96_000)));
     // The standing cap followed in the same pass, through the cap's journal.
     let standing = state.clamp.standing_cap_mhz.unwrap();
     assert!(standing < 3_200, "{standing}");
@@ -105,12 +106,12 @@ fn a_learning_lowers_the_allowance_and_the_standing_cap_at_once_and_survives_a_r
     let rig = BudgetRig::over(dir, plan, load, clock, busy, again);
     let state = rig.engine.budget_state();
     assert_eq!(state.guard.learned, Some(learned));
-    assert_eq!((state.limit_in_use_mw, state.clamp.allowance_mw), (Some(303_000), Some(272_000)));
+    assert_eq!((state.limit_in_use_mw, state.clamp.allowance_mw), (Some(302_000), Some(271_000)));
     // Off, it is shown all the same, and the would-hold figures use it.
     rig.engine.set_budget_enabled(false, WHO).unwrap();
     let state = rig.engine.budget_state();
     assert_eq!((state.guard.status, state.guard.learned), (GuardStatus::Off, Some(learned)));
-    assert_eq!(state.clamp.allowance_mw, Some(272_000));
+    assert_eq!(state.clamp.allowance_mw, Some(271_000));
     rig.finish();
 }
 
@@ -121,7 +122,7 @@ fn forgetting_puts_the_limit_the_allowance_and_the_standing_cap_back() {
     let lowered = rig.cap().unwrap();
     assert!(lowered < 3_200);
     let change = rig.engine.forget_learned_limit(WHO).unwrap();
-    assert!(change.lines[0].contains("303.0 W") && change.lines[0].contains("was forgotten by"), "{:?}", change.lines);
+    assert!(change.lines[0].contains("302.0 W") && change.lines[0].contains("was forgotten by"), "{:?}", change.lines);
     assert_eq!(change.state.guard.learned, None);
     assert_eq!((change.state.limit_in_use_mw, change.state.clamp.allowance_mw), (Some(330_000), Some(299_000)));
     assert_eq!(rig.file().learned, None);

@@ -145,6 +145,10 @@ pub struct Run {
     limits: Vec<(GpuId, u32)>,
     /// The curve: the allowance, where a rating and a reserve are known.
     allowance_mw: Option<u32>,
+    /// The curve: how far under the allowance it stops raising the cap, in
+    /// milliwatts: [`gt_core::budget::curve_headroom_mw`] of the total draw
+    /// limit in use; 0 without an allowance, where it is not used.
+    headroom_mw: u32,
     /// The curve: whether the cap goes back to the floor before the load
     /// stops, at the end.
     floor_first: bool,
@@ -167,12 +171,14 @@ impl Run {
 
     /// A run of the curve (the step `cpu_minimum`) that begins at `now_ms`
     /// with the cap at its floor set already, and the load started after
-    /// it. `limits` is every GPU's highest limit; `allowance_mw` the
-    /// allowance, where it is known.
-    pub fn curve(now_ms: u64, limits: Vec<(GpuId, u32)>, allowance_mw: Option<u32>) -> Self {
+    /// it. `limits` is every GPU's highest limit; `allowance` the allowance
+    /// and the total draw limit in use it was worked from, in milliwatts,
+    /// where they are known (the headroom is worked from the limit).
+    pub fn curve(now_ms: u64, limits: Vec<(GpuId, u32)>, allowance: Option<(u32, u32)>) -> Self {
         let mut run = Self::new(CalibrationStep::CpuMinimum, CalibrationPhase::Loaded, now_ms);
         run.limits = limits;
-        run.allowance_mw = allowance_mw;
+        run.allowance_mw = allowance.map(|(allowance_mw, _)| allowance_mw);
+        run.headroom_mw = allowance.map_or(0, |(_, limit_mw)| gt_core::budget::curve_headroom_mw(limit_mw));
         run.cap_set = true;
         run
     }
@@ -195,6 +201,7 @@ impl Run {
             points: Vec::new(),
             limits: Vec::new(),
             allowance_mw: None,
+            headroom_mw: 0,
             floor_first: false,
         }
     }

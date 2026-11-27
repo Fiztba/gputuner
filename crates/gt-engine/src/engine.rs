@@ -489,6 +489,8 @@ mod tests_budget_load;
 #[cfg(test)]
 mod tests_budget_reserve;
 #[cfg(test)]
+mod tests_budget_shares;
+#[cfg(test)]
 mod tests_budget_switch;
 #[cfg(test)]
 mod tests_ceiling;

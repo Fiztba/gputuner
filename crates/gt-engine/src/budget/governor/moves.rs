@@ -3,8 +3,7 @@
 //! standing cap, trims and comes back up, and its status.
 
 use gt_core::budget::{
-    watts_text, ClampStatus, CurvePoint, CLAMP_BAND_MW, CLAMP_MISSING_SECONDS, CLAMP_OVER_SECONDS,
-    CLAMP_UNDER_SECONDS,
+    watts_text, ClampStatus, CurvePoint, CLAMP_MISSING_SECONDS, CLAMP_OVER_SECONDS, CLAMP_UNDER_SECONDS,
 };
 use gt_core::cpu_cap::{CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
 
@@ -196,7 +195,7 @@ impl Governor {
         if total > allowance {
             self.over_cpu.push(cpu);
             self.under = 0;
-        } else if total.saturating_add(CLAMP_BAND_MW) < allowance {
+        } else if total.saturating_add(rule.band_mw) < allowance {
             self.under += 1;
             self.over_cpu.clear();
         } else {
@@ -266,7 +265,7 @@ impl Governor {
             lines.push(format!("{over}: the cap is at the floor already, so nothing more is lowered"));
             return Decision { action: Action::Leave, lines, seen: Some(seen) };
         }
-        let excess = total.saturating_sub(allowance.saturating_sub(CLAMP_BAND_MW / 2));
+        let excess = total.saturating_sub(allowance.saturating_sub(rule.band_mw / 2));
         let slope = curve::slope_at(&rule.curve, from);
         let steps = steps_for(excess, slope);
         let to = from.saturating_sub(steps * CPU_CAP_STEP_MHZ).max(CPU_CAP_FLOOR_MHZ);
@@ -308,7 +307,7 @@ impl Governor {
              {CLAMP_UNDER_SECONDS} readings in a row",
             w(allowance),
             w(allowance.saturating_sub(total)),
-            w(CLAMP_BAND_MW)
+            w(rule.band_mw)
         );
         let mut to = cap.saturating_add(CPU_CAP_STEP_MHZ).min(rule.standing.cap_mhz());
         if let Some(highest) = r.highest_mhz {

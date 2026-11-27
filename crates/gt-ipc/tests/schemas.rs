@@ -413,8 +413,10 @@ fn every_schema_file_round_trips_through_its_type() {
     assert_eq!(data.state.limit_in_use_mw, Some(learned.mw));
     assert_eq!(data.state.clamp.allowance_mw, gt_core::budget::allowance_mw(learned.mw, measured.mw));
     let share = data.state.clamp.cpu_share_mw.expect("a share is left under the learned limit");
+    // The band is that of the example's own limit in use, the learned one.
+    let band = gt_core::budget::clamp_band_mw(learned.mw);
     assert_eq!(
-        gt_core::budget::standing_cap(&data.state.cpu_curve, share),
+        gt_core::budget::standing_cap(&data.state.cpu_curve, share, band),
         data.state.clamp.standing_cap_mhz.map(gt_core::budget::StandingCap::Cap),
         "the example's standing cap follows the learned limit"
     );

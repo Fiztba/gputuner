@@ -268,13 +268,13 @@ fn while_the_budget_is_off_the_share_is_what_would_hold_and_none_is_made_up() {
 
 #[test]
 fn the_calibration_says_that_it_measures_the_curve_and_what_to_do_first() {
-    let cpu = before_start(CalibrationStep::CpuMinimum);
+    let cpu = before_start(CalibrationStep::CpuMinimum, None);
     for part in [
         "Calibration of the CPU's curve: nothing was started.\n",
         "the service first sets the cap on the processor's frequency to its floor",
         "keeps every core busy and raises the cap step by step, 500 MHz at a time",
         "until the cap no longer holds the CPU down or the machine comes near what the adapter gives",
-        "within 15.0 W of the allowance",
+        "(the CPU and the GPUs together no closer to the allowance than 5 % of the total draw limit)",
         "up to about three minutes",
         "The machine is slow at first and the fans rise.",
         "the first of them, at the floor, is the CPU minimum",
@@ -289,6 +289,28 @@ fn the_calibration_says_that_it_measures_the_curve_and_what_to_do_first() {
         assert!(cpu.contains(part), "{part:?} missing from:\n{cpu}");
     }
     assert!(!cpu.contains("20 s"), "{cpu}");
+    // With a state, the headroom for its limit in use: two bands, 15 W at
+    // 300 W and 3.2 W at 65 W.
+    let mut state = laptop();
+    state.limit_in_use_mw = Some(300_000);
+    let at_300 = before_start(CalibrationStep::CpuMinimum, Some(&state));
+    let said = "(the CPU and the GPUs together no closer to the allowance than 15.0 W, which is 5 % of \
+                the total draw limit in use of 300.0 W)";
+    assert!(at_300.contains(said), "{at_300}");
+    state.limit_in_use_mw = Some(65_000);
+    let at_65 = before_start(CalibrationStep::CpuMinimum, Some(&state));
+    assert!(
+        at_65.contains(
+            "no closer to the allowance than 3.2 W, which is 5 % of the total draw limit in use of 65.0 W"
+        ),
+        "{at_65}"
+    );
+    // A state with no limit in use: the rule in words, as without one.
+    let mut none = typed_state("get_budget.response.json");
+    none.limit_in_use_mw = None;
+    none.adapter_rating_mw = None;
+    none.total_draw_limit_mw = None;
+    assert_eq!(before_start(CalibrationStep::CpuMinimum, Some(&none)), cpu);
 }
 
 #[test]
@@ -308,7 +330,7 @@ fn curve_is_another_name_for_the_same_step_with_and_without_yes() {
     let action = parse(&["calibrate", "curve"], false).unwrap();
     let printed = run_in(&mut fake, action, false, &mut TestWorld(Script::new())).unwrap();
     assert!(fake.calls.is_empty());
-    assert_eq!(printed, before_start(CalibrationStep::CpuMinimum));
+    assert_eq!(printed, before_start(CalibrationStep::CpuMinimum, None));
     // With --yes it starts the step the wire calls cpu_minimum.
     let script = Script::new();
     let done = super::watch_tests::ended("cpu_minimum", true, "the curve is stored", BEGAN);

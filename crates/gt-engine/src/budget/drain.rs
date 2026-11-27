@@ -5,7 +5,8 @@
 //!
 //! - *The trim:* when a sag is recognised, a ceiling on the cap is worked
 //!   out: the standing cap less as many steps as take one band
-//!   ([`CLAMP_BAND_MW`]) off the CPU's draw by the curve in use, at least
+//!   ([`gt_core::budget::clamp_band_mw`] of the total draw limit in use)
+//!   off the CPU's draw by the curve in use, at least
 //!   one, never under the floor. The governor holds the cap under it
 //!   ([`super::governor::Governor::set_ceiling`]) for as long as the guard
 //!   wants a trim; the move goes through the cap control like every move of
@@ -20,7 +21,7 @@
 //!   write the numbers' file and nothing else; the standing cap follows at
 //!   the next pass, as for a change of the user's own limit.
 
-use gt_core::budget::{watts_text, CLAMP_BAND_MW};
+use gt_core::budget::watts_text;
 use gt_core::cpu_cap::{CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
 use gt_core::guard::{GuardProof, LearnedLimit, HOLD_AFTER_SAG_SECONDS, SETTLE_SECONDS};
 use gt_core::SystemSample;
@@ -54,6 +55,8 @@ pub(super) struct Trim {
     pub standing_mhz: u32,
     /// How many steps under it.
     pub steps: u32,
+    /// The band it takes off the CPU's draw, in milliwatts: the rule's.
+    pub band_mw: u32,
 }
 
 /// The ceiling for a sag's trim, from the rule now, the highest cap the
@@ -72,13 +75,13 @@ pub(super) fn trim_ceiling(rule: &Result<Rule, String>, highest_mhz: Option<u32>
     }
     let steps = match curve::slope_at(&rule.curve, standing) {
         Some((mw, mhz)) => {
-            let need_mhz = (u64::from(CLAMP_BAND_MW) * u64::from(mhz)).div_ceil(u64::from(mw.max(1)));
+            let need_mhz = (u64::from(rule.band_mw) * u64::from(mhz)).div_ceil(u64::from(mw.max(1)));
             u32::try_from(need_mhz.div_ceil(u64::from(CPU_CAP_STEP_MHZ))).unwrap_or(u32::MAX).max(1)
         }
         None => 1,
     };
     let ceiling_mhz = standing.saturating_sub(steps.saturating_mul(CPU_CAP_STEP_MHZ)).max(CPU_CAP_FLOOR_MHZ);
-    Ok(Trim { ceiling_mhz, standing_mhz: standing, steps: (standing - ceiling_mhz) / CPU_CAP_STEP_MHZ })
+    Ok(Trim { ceiling_mhz, standing_mhz: standing, steps: (standing - ceiling_mhz) / CPU_CAP_STEP_MHZ, band_mw: rule.band_mw })
 }
 
 /// What the CPU package and the GPUs draw together, as the clamp counts
@@ -211,7 +214,7 @@ impl Budget {
             let why = "nothing is left for the CPU and the GPUs beside the system reserve as it is";
             return Some((why.to_owned(), false));
         }
-        let rule = curve::rule(&reading.curve, &reading.allowance_mw, &reading.gpu_limits_mw).ok()?;
+        let rule = curve::rule(&reading.curve, &reading.allowance_mw, &reading.gpu_limits_mw, reading.band_mw).ok()?;
         match rule.standing {
             curve::Standing::Floor { over_by_mw } => Some((
                 format!(
@@ -266,7 +269,7 @@ impl Budget {
         if !fed.new_sag {
             return None;
         }
-        let rule = curve::rule(&reading.curve, &reading.allowance_mw, &reading.gpu_limits_mw);
+        let rule = curve::rule(&reading.curve, &reading.allowance_mw, &reading.gpu_limits_mw, reading.band_mw);
         let mut mem = self.mem();
         let held = mem.governor.cap_mhz();
         match trim_ceiling(&rule, reading.highest_mhz, held) {
@@ -301,7 +304,7 @@ impl Budget {
                          has recovered and for {HOLD_AFTER_SAG_SECONDS} s after.",
                         trim.steps,
                         trim.standing_mhz,
-                        w(CLAMP_BAND_MW)
+                        w(trim.band_mw)
                     )
                 } else {
                     format!(
@@ -416,27 +419,45 @@ mod tests {
     #[test]
     fn the_trim_takes_one_band_off_by_the_curve_and_never_goes_under_the_floor() {
         let ok = |mw: u32| Ok::<u32, String>(mw);
-        // A share of 124 W: the standing cap is 3200 MHz, where the curve
-        // rises 65 W per 1000 MHz: 8 W takes 124 MHz, two steps.
-        let rule = curve::rule(&laptop(), &ok(299_000), &ok(175_000));
+        // A limit of 330 W: a band of 8.3 W. A share of 124 W: the standing
+        // cap is 3200 MHz, where the curve rises 65 W per 1000 MHz: 8.3 W
+        // takes 128 MHz, two steps.
+        let band = curve::band_of(Some(330_000));
+        let rule = curve::rule(&laptop(), &ok(299_000), &ok(175_000), band);
         let trim = trim_ceiling(&rule, None, Some(3_200)).unwrap();
-        assert_eq!(trim, Trim { ceiling_mhz: 3_000, standing_mhz: 3_200, steps: 2 });
-        // Held to a lower highest cap: from there.
+        assert_eq!(trim, Trim { ceiling_mhz: 3_000, standing_mhz: 3_200, steps: 2, band_mw: 8_300 });
+        // Held to a lower highest cap: from there, where the curve rises 40 W
+        // per 1000 MHz: 8.3 W takes 208 MHz, three steps.
         let trim = trim_ceiling(&rule, Some(2_950), Some(2_900)).unwrap();
-        assert_eq!((trim.standing_mhz, trim.ceiling_mhz), (2_900, 2_700));
-        // Between 1000 and 1500 MHz the curve rises 8 W per 500 MHz: 8 W
-        // takes 500 MHz, five steps, but never under the floor.
-        let low = curve::rule(&laptop(), &ok(212_000), &ok(175_000));
+        assert_eq!((trim.standing_mhz, trim.ceiling_mhz), (2_900, 2_600));
+        // Between 1000 and 1500 MHz the curve rises 8 W per 500 MHz: 8.3 W
+        // takes 519 MHz, six steps, but never under the floor.
+        let low = curve::rule(&laptop(), &ok(212_000), &ok(175_000), band);
         let trim = trim_ceiling(&low, None, Some(1_400)).unwrap();
         assert!((1_100..1_500).contains(&trim.standing_mhz), "{trim:?}");
         assert_eq!(trim.ceiling_mhz, CPU_CAP_FLOOR_MHZ);
         assert_eq!(trim.steps, (trim.standing_mhz - CPU_CAP_FLOOR_MHZ) / CPU_CAP_STEP_MHZ);
         // At the floor, with no cap, with no rule: nothing.
-        let floor = curve::rule(&laptop(), &ok(170_000), &ok(175_000));
+        let floor = curve::rule(&laptop(), &ok(170_000), &ok(175_000), band);
         assert!(trim_ceiling(&floor, None, Some(1_000)).unwrap_err().contains("floor"));
         assert!(trim_ceiling(&rule, None, Some(1_000)).unwrap_err().contains("floor"));
         assert!(trim_ceiling(&rule, None, None).unwrap_err().contains("holds no cap"));
         let none = Err("no rating".to_owned());
         assert!(trim_ceiling(&none, None, Some(3_200)).unwrap_err().contains("no rating"));
+    }
+
+    #[test]
+    fn on_a_small_adapter_the_trim_is_one_small_band() {
+        // A 65 W adapter: a band of 1.6 W. A CPU that tops at 15 W, its
+        // standing cap 3300 MHz for a share of 16 W, where the curve rises
+        // 2 W per 500 MHz: 1.6 W takes 400 MHz, four steps. The old 8 W
+        // would have taken 2000 MHz, down to the floor.
+        let small: Vec<CurvePoint> = [(1_000, 5_000), (2_000, 8_000), (3_000, 12_000), (3_500, 14_000), (4_000, 15_000)]
+            .into_iter()
+            .map(|(cap_mhz, mw)| CurvePoint { cap_mhz, mw })
+            .collect();
+        let rule = curve::rule(&small, &Ok(51_000), &Ok(35_000), curve::band_of(Some(65_000)));
+        let trim = trim_ceiling(&rule, None, Some(3_300)).unwrap();
+        assert_eq!(trim, Trim { ceiling_mhz: 2_900, standing_mhz: 3_300, steps: 4, band_mw: 1_600 });
     }
 }

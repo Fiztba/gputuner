@@ -1,7 +1,7 @@
 //! The calibration's state machine, second by second, with readings and a
 //! time the test chooses. Nothing here touches anything.
 
-use gt_core::budget::{CLAMP_BAND_MW, CURVE_HEADROOM_MW};
+use gt_core::budget::{curve_headroom_mw, curve_rise_mw};
 
 use super::*;
 
@@ -43,8 +43,9 @@ fn battery(rate: i32, cpu: u32, gpus: u32) -> Reading {
     }
 }
 
-/// A curve run beside one GPU whose highest limit is 175 W.
-fn curve_run(allowance: Option<u32>) -> Run {
+/// A curve run beside one GPU whose highest limit is 175 W; `allowance`
+/// is the allowance and the total draw limit in use it comes from.
+fn curve_run(allowance: Option<(u32, u32)>) -> Run {
     Run::curve(START, vec![(g0(), 175_000)], allowance)
 }
 
@@ -89,7 +90,7 @@ fn drive(run: &mut Run, draw: impl Fn(u32) -> u32, gpu: impl Fn(u64) -> u32) -> 
 
 #[test]
 fn a_whole_curve_rises_point_by_point_and_ends_where_the_cap_no_longer_binds() {
-    let mut run = curve_run(Some(302_200));
+    let mut run = curve_run(Some((302_200, 330_000)));
     assert_eq!(run.view().phase, CalibrationPhase::Loaded);
     assert!(run.cap_set(), "the cap stands at the floor from the start");
     assert_eq!(run.cap_mhz(), CPU_CAP_FLOOR_MHZ);
@@ -101,7 +102,8 @@ fn a_whole_curve_rises_point_by_point_and_ends_where_the_cap_no_longer_binds() {
     assert_eq!(asked[1], (14, 2_000));
     let caps: Vec<u32> = asked.iter().map(|(_, mhz)| *mhz).collect();
     assert_eq!(caps, [1_500, 2_000, 2_500, 3_000, 3_500, 4_000, 4_500, 5_000]);
-    // 4500 and 5000 MHz each rose by less than the band: the end, at 5000.
+    // 4500 and 5000 MHz each rose by less than 7.6 W, 5 % of the highest
+    // draw so far: the end, at 5000.
     assert_eq!(second, 8 + 8 * 6);
     let Step::Done(Ok(Measured::Curve { curve, minimum, how })) = step else { panic!("{step:?}") };
     let figures: Vec<(u32, u32)> = curve.iter().map(|point| (point.cap_mhz, point.mw)).collect();
@@ -122,6 +124,7 @@ fn a_whole_curve_rises_point_by_point_and_ends_where_the_cap_no_longer_binds() {
     );
     assert_eq!((minimum.mw, minimum.uncapped_mw, minimum.cap_mhz), (26_000, 152_000, CPU_CAP_FLOOR_MHZ));
     assert!(how.contains("no longer binds"), "{how}");
+    assert!(how.contains("less than 7.6 W (5 % of 152.0 W, the highest draw measured so far)"), "{how}");
     assert!(!run.floor_first());
     let text = stored_text(&Measured::Curve { curve, minimum, how });
     assert!(text.contains("9 points") && text.contains("26.0 W at 1000 MHz"), "{text}");
@@ -152,9 +155,11 @@ fn a_point_counts_only_the_readings_after_its_cap_was_really_set() {
 
 #[test]
 fn near_the_allowance_the_curve_ends_at_the_point_before_with_the_floor_first() {
-    // An allowance of 200 W, the GPU at 40 W: the pair reaches 185 W at
-    // 4000 MHz (152 + 40), within 15 W of it.
-    let mut run = curve_run(Some(200_000));
+    // A limit of 230 W less a reserve of 30 W: an allowance of 200 W and a
+    // headroom of two bands of 5.8 W. The GPU at 40 W: the pair reaches
+    // 192 W at 4000 MHz (152 + 40), within 11.6 W of it.
+    assert_eq!(curve_headroom_mw(230_000), 11_600);
+    let mut run = curve_run(Some((200_000, 230_000)));
     let (step, second, asked) = drive(&mut run, laptop, |_| 40_000);
     assert_eq!(asked.last(), Some(&(38, 4_000)));
     // The first two readings at 4000 MHz are settling ones (136 + 40 = 176
@@ -162,16 +167,17 @@ fn near_the_allowance_the_curve_ends_at_the_point_before_with_the_floor_first() 
     assert_eq!(second, 41);
     let Step::Done(Ok(Measured::Curve { curve, how, .. })) = step else { panic!("{step:?}") };
     assert_eq!(curve.last().map(|point| point.cap_mhz), Some(3_500), "the point before");
-    assert!(how.contains("192.0 W") && how.contains("within 15.0 W"), "{how}");
+    assert!(how.contains("192.0 W") && how.contains("within 11.6 W"), "{how}");
     assert!(run.floor_first(), "the cap goes back to the floor before the load stops");
-    let _ = CURVE_HEADROOM_MW;
 }
 
 #[test]
 fn after_thirty_points_it_ends() {
-    // A draw that rises 10 W a point and never stops binding.
+    // A draw that rises a tenth a point and never stops binding: each rise
+    // is more than 5 % of the highest draw so far, however high it gets.
     let mut run = curve_run(None);
-    let (step, _, asked) = drive(&mut run, |cap| 26_000 + (cap - 1_000) / 50 * 1_000, |_| 20_000);
+    let rising = |cap: u32| (0..(cap - 1_000) / 500).fold(26_000u32, |mw, _| mw + mw / 10);
+    let (step, _, asked) = drive(&mut run, rising, |_| 20_000);
     assert_eq!(asked.len(), CURVE_MOST_POINTS - 1);
     let Step::Done(Ok(Measured::Curve { curve, how, .. })) = step else { panic!("{step:?}") };
     assert_eq!(curve.len(), CURVE_MOST_POINTS);
@@ -181,7 +187,7 @@ fn after_thirty_points_it_ends() {
 
 #[test]
 fn a_gpu_that_wakes_up_ends_it_at_once_with_the_floor_first() {
-    let mut run = curve_run(Some(302_200));
+    let mut run = curve_run(Some((302_200, 330_000)));
     // 175 W / 3 is 58.3 W: 58 W is still idle, 59 W is not.
     let (step, second, _) = drive(&mut run, laptop, |second| if second < 20 { 58_000 } else { 59_000 });
     assert_eq!(second, 20);
@@ -194,23 +200,27 @@ fn a_gpu_that_wakes_up_ends_it_at_once_with_the_floor_first() {
 
 #[test]
 fn a_curve_too_short_or_that_falls_is_refused() {
-    // The allowance is near from the second point on: one point only.
-    let mut run = curve_run(Some(26_000 + 20_000 + CURVE_HEADROOM_MW + 5_000));
+    // The allowance is near from the second point on: one point only. At a
+    // limit of 100 W the headroom is 5 W.
+    let near = 26_000 + 20_000 + curve_headroom_mw(100_000) + 5_000;
+    let mut run = curve_run(Some((near, 100_000)));
     let (step, _, _) = drive(&mut run, laptop, |_| 20_000);
     let Step::Done(Err(why)) = step else { panic!("{step:?}") };
     assert!(why.contains("1 point") && why.contains("at least three"), "{why}");
 
-    // A draw that falls by more than the band from one point to the next.
+    // A draw that falls by more than a rise (5 % of the curve's highest
+    // draw of 60 W: 3 W) from one point to the next.
     let mut run = curve_run(None);
     let fall = |cap: u32| match cap {
         1_000 => 30_000,
         1_500 => 60_000,
-        2_000 => 60_000 - CLAMP_BAND_MW - 1_000,
+        2_000 => 60_000 - curve_rise_mw(60_000) - 1_000,
         _ => 52_000,
     };
     let (step, _, _) = drive(&mut run, fall, |_| 20_000);
     let Step::Done(Err(why)) = step else { panic!("{step:?}") };
     assert!(why.contains("fell from 60.0 W at 1500 MHz") && why.contains("does not hold together"), "{why}");
+    assert!(why.contains("by more than 3.0 W (5 % of 60.0 W, the curve's highest draw)"), "{why}");
 
     // A curve whose first point is its highest: the cap did nothing.
     let mut run = curve_run(None);
@@ -389,7 +399,7 @@ fn every_end_has_its_sentence() {
 
 #[test]
 fn the_runs_view_names_the_cap_under_way_and_the_newest_point() {
-    let mut run = curve_run(Some(302_200));
+    let mut run = curve_run(Some((302_200, 330_000)));
     let view = run.view();
     assert_eq!((view.cap_mhz, view.last_point), (Some(CPU_CAP_FLOOR_MHZ), None));
     for second in 0..=8 {

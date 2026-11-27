@@ -6,18 +6,22 @@
 //! readings of its last [`CURVE_COUNTED_SECONDS`], counted only from passes
 //! after its cap was really set.
 //!
-//! It ends well when two points in a row are less than the band above the
-//! point before them (the last of them is the curve's end); when the
-//! package's draw and the GPUs' together come within [`CURVE_HEADROOM_MW`]
+//! It ends well when two points in a row each rose by less than a rise
+//! ([`curve_rise_mw`] of the highest draw measured so far) above the point
+//! before them (the last of them is the curve's end); when the package's
+//! draw and the GPUs' together come within the headroom
+//! ([`gt_core::budget::curve_headroom_mw`] of the total draw limit in use)
 //! of the allowance on any reading (the curve ends at the point before); or
 //! after [`CURVE_MOST_POINTS`]. It ends at once when a GPU's draw rises
 //! above its highest limit divided by [`CURVE_GPU_IDLE_DIVISOR`]. In both of
-//! the last cases the cap goes back to the floor before the load stops.
+//! the last cases the cap goes back to the floor before the load stops. A
+//! curve does not hold together where the draw falls between two
+//! neighbours by more than a rise of the curve's highest draw.
 
 use gt_core::budget::{
-    cpu_minimum_result, median, watts_text, CpuMinimum, CurvePoint, CLAMP_BAND_MW,
-    CURVE_COUNTED_SECONDS, CURVE_FIRST_POINT_SECONDS, CURVE_GPU_IDLE_DIVISOR, CURVE_HEADROOM_MW,
-    CURVE_POINT_SECONDS, CURVE_STEP_MHZ,
+    cpu_minimum_result, curve_rise_mw, median, watts_text, CpuMinimum, CurvePoint,
+    CURVE_COUNTED_SECONDS, CURVE_FIRST_POINT_SECONDS, CURVE_GPU_IDLE_DIVISOR, CURVE_POINT_SECONDS,
+    CURVE_RISE_PER_10000, CURVE_STEP_MHZ,
 };
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
 
@@ -27,8 +31,34 @@ fn w(mw: u32) -> String {
     watts_text(i64::from(mw))
 }
 
+/// A share in ten-thousandths as a percentage: "5 %", "2.5 %".
+fn percent_text(per_10000: u32) -> String {
+    let tenths = per_10000 / 10;
+    if tenths % 10 == 0 {
+        format!("{} %", tenths / 10)
+    } else {
+        format!("{}.{} %", tenths / 10, tenths % 10)
+    }
+}
+
+/// What counts as a rise, in words, with what `highest_mw` is: "7.5 W (5 %
+/// of 149.3 W, the curve's highest draw)".
+fn rise_words(highest_mw: u32, what: &str) -> String {
+    format!(
+        "{} W ({} of {} W, {what})",
+        w(curve_rise_mw(highest_mw)),
+        percent_text(CURVE_RISE_PER_10000),
+        w(highest_mw)
+    )
+}
+
 /// Why the curve ended where it does, in the words of its sentence.
-const NO_LONGER_BINDS: &str = "two points in a row rose by less than the band, so the cap no longer binds there";
+fn no_longer_binds(highest_mw: u32) -> String {
+    format!(
+        "two points in a row each rose by less than {}, so the cap no longer binds there",
+        rise_words(highest_mw, "the highest draw measured so far")
+    )
+}
 const MOST_POINTS: &str = "it reached thirty points";
 
 impl Run {
@@ -41,14 +71,14 @@ impl Run {
         }
         if let (Some(allowance), Some(cpu)) = (self.allowance_mw, reading.cpu_mw) {
             let pair = cpu.saturating_add(reading.gpus_mw);
-            if pair.saturating_add(CURVE_HEADROOM_MW) >= allowance {
+            if pair.saturating_add(self.headroom_mw) >= allowance {
                 self.floor_first = true;
                 let how = format!(
                     "the CPU package and the GPUs drew {} W together at {} MHz, within {} W of \
                      the allowance of {} W, so the curve ends at the point before",
                     w(pair),
                     self.cap_mhz,
-                    w(CURVE_HEADROOM_MW),
+                    w(self.headroom_mw),
                     w(allowance)
                 );
                 return Step::Done(self.judge_curve(now_ms, &how));
@@ -76,8 +106,8 @@ impl Run {
             self.count_busy(busy);
         }
         self.points.push(CurvePoint { cap_mhz: self.cap_mhz, mw: to_mw(figure) });
-        if self.no_longer_binds() {
-            return Step::Done(self.judge_curve(now_ms, NO_LONGER_BINDS));
+        if let Some(highest) = self.no_longer_binds() {
+            return Step::Done(self.judge_curve(now_ms, &no_longer_binds(highest)));
         }
         if self.points.len() >= CURVE_MOST_POINTS {
             return Step::Done(self.judge_curve(now_ms, MOST_POINTS));
@@ -104,12 +134,15 @@ impl Run {
         })
     }
 
-    /// Whether the last two points each rose by less than the band above the
-    /// point before them.
-    fn no_longer_binds(&self) -> bool {
+    /// Whether the last two points each rose by less than a rise
+    /// ([`curve_rise_mw`] of the highest draw measured so far) above the
+    /// point before them: `Some` with that highest draw.
+    fn no_longer_binds(&self) -> Option<u32> {
         let n = self.points.len();
-        n >= 3
-            && (n - 2..n).all(|i| self.points[i].mw < self.points[i - 1].mw.saturating_add(CLAMP_BAND_MW))
+        let highest = self.points.iter().map(|point| point.mw).max()?;
+        let rise = curve_rise_mw(highest);
+        (n >= 3 && (n - 2..n).all(|i| self.points[i].mw < self.points[i - 1].mw.saturating_add(rise)))
+            .then_some(highest)
     }
 
     /// What the points measured come to at `now_ms`, with `how` it ended:
@@ -125,19 +158,20 @@ impl Run {
                 points.len()
             ));
         }
-        if let Some(pair) = points.windows(2).find(|pair| pair[1].mw.saturating_add(CLAMP_BAND_MW) < pair[0].mw) {
+        let first = points[0];
+        let highest = points.iter().map(|point| point.mw).max().unwrap_or(first.mw);
+        let rise = curve_rise_mw(highest);
+        if let Some(pair) = points.windows(2).find(|pair| pair[1].mw.saturating_add(rise) < pair[0].mw) {
             return Err(format!(
-                "the draw fell from {} W at {} MHz to {} W at {} MHz, by more than the band of {} \
-                 W, so the curve does not hold together",
+                "the draw fell from {} W at {} MHz to {} W at {} MHz, by more than {}, so the curve \
+                 does not hold together",
                 w(pair[0].mw),
                 pair[0].cap_mhz,
                 w(pair[1].mw),
                 pair[1].cap_mhz,
-                w(CLAMP_BAND_MW)
+                rise_words(highest, "the curve's highest draw")
             ));
         }
-        let first = points[0];
-        let highest = points.iter().map(|point| point.mw).max().unwrap_or(first.mw);
         let mw = cpu_minimum_result(first.mw, highest).map_err(|e| e.to_string())?;
         let minimum = CpuMinimum { mw, at_unix_s: now_ms / 1_000, cap_mhz: CPU_CAP_FLOOR_MHZ, uncapped_mw: highest };
         Ok(Measured::Curve { curve: points.clone(), minimum, how: how.to_owned() })

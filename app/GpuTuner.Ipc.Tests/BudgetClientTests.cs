@@ -378,8 +378,8 @@ public sealed class BudgetClientTests
         var guard = off.Guard!;
         Assert.Equal(GuardStatus.Off, guard.Status);
         Assert.Null(guard.Reason);
-        Assert.Equal(new LearnedLimit(285000, 1762790985, 262000, GuardProof.SecondSag), guard.Learned);
-        Assert.Equal(new Sag(1762790985, 16185, 207, 262000, 3000, 1762791041), guard.LastSag);
+        Assert.Equal(new LearnedLimit(285000, 1762790985, 263000, GuardProof.SecondSag), guard.Learned);
+        Assert.Equal(new Sag(1762790985, 16185, 207, 263000, 3000, 1762791041), guard.LastSag);
         Assert.Equal(new NotLearned(1762780000, 61000, GuardProof.Discharging), guard.NotLearned);
         Assert.True(seen[1].State!.Enabled);
         Assert.Equal(2, client.SkippedEvents);

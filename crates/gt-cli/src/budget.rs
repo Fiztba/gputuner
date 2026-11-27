@@ -369,10 +369,10 @@ pub fn without_source(action: Action, json: bool) -> Option<String> {
             "action": "calibrate",
             "step": step_wire(step),
             "started": false,
-            "text": text::before_start(step),
+            "text": text::before_start(step, None),
         })));
     }
-    Some(text::before_start(step))
+    Some(text::before_start(step, None))
 }
 
 /// Runs a `budget` command against `source` and returns the text to print,

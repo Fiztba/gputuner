@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::budget::CLAMP_BAND_MW;
+use crate::budget::clamp_band_mw;
 
 /// How far the battery's voltage must be under its resting value to count
 /// as low, in ten-thousandths of that resting value: 0.9 %. A fraction,
@@ -63,8 +63,11 @@ pub const NEAR_LIMIT_NUMERATOR: u32 = 2;
 /// The same share's denominator.
 pub const NEAR_LIMIT_DENOMINATOR: u32 = 3;
 /// What a learned limit lies under the draw it was learned from, and the
-/// least by which it lowers the limit in use, in milliwatts: one band.
-pub const LEARN_STEP_MW: u32 = CLAMP_BAND_MW;
+/// least by which it lowers the limit in use, in milliwatts: one band of
+/// the limit in use ([`clamp_band_mw`]).
+pub fn learn_step_mw(limit_in_use_mw: u32) -> u32 {
+    clamp_band_mw(limit_in_use_mw)
+}
 
 /// What the guard is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -187,8 +190,9 @@ pub fn learned_limit_mw(draw_mw: u32, reserve_mw: u32, limit_in_use_mw: u32) -> 
     if !near_limit(draw_mw, reserve_mw, limit_in_use_mw) {
         return None;
     }
-    let from_draw = draw_mw.saturating_add(reserve_mw).saturating_sub(LEARN_STEP_MW);
-    let from_limit = limit_in_use_mw.saturating_sub(LEARN_STEP_MW);
+    let step = learn_step_mw(limit_in_use_mw);
+    let from_draw = draw_mw.saturating_add(reserve_mw).saturating_sub(step);
+    let from_limit = limit_in_use_mw.saturating_sub(step);
     let whole_watts = from_draw.min(from_limit) / 1_000 * 1_000;
     (whole_watts > 0).then_some(whole_watts)
 }
@@ -263,15 +267,20 @@ mod tests {
 
     #[test]
     fn a_limit_is_learned_from_the_draw_less_a_step_in_whole_watts() {
-        // 258.0 W and 27.8 W are 285.8 W; less 8 W, 277.8 W; in whole watts 277 W.
-        assert_eq!(learned_limit_mw(258_000, 27_800, 300_000), Some(277_000));
+        // At a limit of 300 W a step is 7.5 W. 258.0 W and 27.8 W are 285.8 W;
+        // less 7.5 W, 278.3 W; in whole watts 278 W.
+        assert_eq!(learn_step_mw(300_000), 7_500);
+        assert_eq!(learned_limit_mw(258_000, 27_800, 300_000), Some(278_000));
+        // On a 65 W adapter a step is 1.6 W: 50.0 W and 6.0 W are 56.0 W;
+        // less 1.6 W, 54.4 W; in whole watts 54 W.
+        assert_eq!(learned_limit_mw(50_000, 6_000, 65_000), Some(54_000));
         // A draw at or over the limit lowers it by one step all the same.
         assert_eq!(learned_limit_mw(280_000, 27_800, 300_000), Some(292_000));
         assert_eq!(learned_limit_mw(400_000, 27_800, 300_000), Some(292_000));
         // Not near the limit: nothing is learned.
         assert_eq!(learned_limit_mw(60_000, 27_800, 300_000), None);
-        // Nothing left to learn.
-        assert_eq!(learned_limit_mw(5_000, 1_000, 8_000), None);
+        // Nothing left to learn: a step is never under 1 W.
+        assert_eq!(learned_limit_mw(500, 300, 1_000), None);
     }
 
     #[test]
@@ -279,7 +288,7 @@ mod tests {
         for limit in [100_000u32, 277_000, 300_000, 330_000] {
             for draw in (0..=400_000u32).step_by(7_919) {
                 if let Some(learned) = learned_limit_mw(draw, 27_800, limit) {
-                    assert!(learned + LEARN_STEP_MW <= limit, "{draw} at {limit}: {learned}");
+                    assert!(learned + learn_step_mw(limit) <= limit, "{draw} at {limit}: {learned}");
                     assert_eq!(learned % 1_000, 0);
                 }
             }

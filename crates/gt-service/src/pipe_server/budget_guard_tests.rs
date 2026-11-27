@@ -158,11 +158,13 @@ fn a_learning_sends_the_budget_event_and_forgetting_answers_with_the_state_and_i
     for second in 61..64 {
         said.extend(rig.pass(T0 + second, true));
     }
-    assert!(said.iter().any(|line| line.contains("learns a total draw limit of 303.0 W")), "{said:#?}");
+    // 280 W and the reserve of 31 W less one band of 330 W, 8.3 W: 302.7 W,
+    // in whole watts 302 W.
+    assert!(said.iter().any(|line| line.contains("learns a total draw limit of 302.0 W")), "{said:#?}");
     let told = budget_event(&mut listener, |state| state.guard.learned.is_some());
     let learned = told.guard.learned.unwrap();
-    assert_eq!((learned.mw, learned.draw_mw, learned.proof), (303_000, 280_000, GuardProof::Discharging));
-    assert_eq!((told.limit_in_use_mw, told.clamp.allowance_mw), (Some(303_000), Some(272_000)));
+    assert_eq!((learned.mw, learned.draw_mw, learned.proof), (302_000, 280_000, GuardProof::Discharging));
+    assert_eq!((told.limit_in_use_mw, told.clamp.allowance_mw), (Some(302_000), Some(271_000)));
     assert_eq!(client.ok::<m::GetBudget>(json!({})).state.guard.learned, Some(learned));
 
     // Forgotten by the client: the answer is the state, and the log says
@@ -170,9 +172,9 @@ fn a_learning_sends_the_budget_event_and_forgetting_answers_with_the_state_and_i
     let state = client.ok::<m::ForgetLearnedLimit>(json!({})).state;
     assert_eq!((state.guard.learned, state.limit_in_use_mw), (None, Some(330_000)));
     assert_eq!(state.clamp.allowance_mw, Some(299_000));
-    let asked = lines(WHO, "budget: forget_learned_limit by S-1-5-21-8-8-10-1001: the learned limit of 303000 mW was forgotten");
+    let asked = lines(WHO, "budget: forget_learned_limit by S-1-5-21-8-8-10-1001: the learned limit of 302000 mW was forgotten");
     assert_eq!(asked.len(), 1, "{asked:?}");
-    assert_eq!(lines(WHO, "303.0 W (learned at").len(), 1);
+    assert_eq!(lines(WHO, "302.0 W (learned at").len(), 1);
     assert!(budget_event(&mut listener, |state| state.guard.learned.is_none()).enabled);
     // Again: nothing learned, nothing changed, and the log says so.
     client.ok::<m::ForgetLearnedLimit>(json!({}));

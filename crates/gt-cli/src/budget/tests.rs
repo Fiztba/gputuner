@@ -62,7 +62,7 @@ fn a_calibration_without_yes_sends_nothing() {
         let mut fake = service();
         let shown = text(&mut fake, Action::Calibrate { step, yes: false });
         assert!(fake.calls.is_empty(), "{:?}", fake.calls);
-        assert_eq!(shown, text::before_start(step));
+        assert_eq!(shown, text::before_start(step, None));
         let printed = json_of(&mut fake, Action::Calibrate { step, yes: false });
         assert!(fake.calls.is_empty());
         assert_eq!(
@@ -71,7 +71,7 @@ fn a_calibration_without_yes_sends_nothing() {
                 "action": "calibrate",
                 "step": step_wire(step),
                 "started": false,
-                "text": text::before_start(step),
+                "text": text::before_start(step, None),
             })
         );
     }

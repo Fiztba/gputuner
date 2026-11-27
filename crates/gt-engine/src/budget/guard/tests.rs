@@ -5,7 +5,7 @@
 //! the development laptop at rest, and machines without a voltage or
 //! without the flag. Nothing here touches anything.
 
-use gt_core::guard::{GuardProof, GuardStatus, LEARN_STEP_MW};
+use gt_core::guard::{learn_step_mw, GuardProof, GuardStatus};
 
 use super::*;
 
@@ -168,10 +168,12 @@ fn the_flag_on_three_readings_running_near_the_limit_is_proof() {
     assert!(rig.feed(flagged).learn.is_none());
     let third = rig.feed(flagged);
     let learned = third.learn.unwrap();
-    // 262 W and 31 W are 293 W; less 8 W, 285 W.
+    // 262 W and 31 W are 293 W; less one band of 300 W, 7.5 W, 285.5 W; in
+    // whole watts 285 W.
     assert_eq!((learned.mw, learned.draw_mw, learned.proof), (285_000, HIGH, GuardProof::Discharging));
     assert_eq!(learned.at_unix_s, (T0 + 62_000) / 1_000);
-    assert!(learned.mw + LEARN_STEP_MW <= LIMIT);
+    assert!(learned.mw + learn_step_mw(LIMIT) <= LIMIT);
+    assert!(third.lines.iter().any(|line| line.contains("293.0 W, less one band of 7.5 W, in whole watts")), "{:?}", third.lines);
     let line = third.lines.iter().find(|line| line.contains("learns a total draw limit of 285.0 W")).unwrap();
     assert!(line.contains("discharging on mains in 3 readings running") && line.contains("262.0 W"), "{line}");
     // The run goes on: nothing more is learned from it, nor for the minute

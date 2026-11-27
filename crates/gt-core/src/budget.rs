@@ -143,9 +143,37 @@ pub const CURVE_FIRST_POINT_SECONDS: u32 = 8;
 pub const CURVE_POINT_SECONDS: u32 = 6;
 /// How many of the last seconds of a point count towards its figure.
 pub const CURVE_COUNTED_SECONDS: u32 = 3;
-/// How far below the allowance the curve's calibration stops raising the cap,
-/// in milliwatts, so that it never takes the machine over itself.
-pub const CURVE_HEADROOM_MW: u32 = 15_000;
+/// How far below the allowance the curve's calibration stops raising the
+/// cap, in milliwatts, so that it never takes the machine over itself: two
+/// bands ([`clamp_band_mw`]) of the total draw limit in use, which is 5 % of
+/// it and at least 2 W (15 W at 300 W, 3.2 W at 65 W).
+pub fn curve_headroom_mw(limit_in_use_mw: u32) -> u32 {
+    clamp_band_mw(limit_in_use_mw).saturating_mul(2)
+}
+
+/// What counts as a rise, or as a fall, between two draws of a CPU's curve,
+/// as a share of the highest draw the curve has reached, in ten-thousandths:
+/// 5 %. A share, because CPUs differ by a factor of ten in what they draw: a
+/// fixed 8 W, which this was, is more than a low-power CPU gains over 500
+/// MHz anywhere on its curve.
+pub const CURVE_RISE_PER_10000: u32 = 500;
+/// The least a rise is, in milliwatts: under it the meter's own unrest
+/// would pass for one.
+pub const CURVE_RISE_MIN_MW: u32 = 500;
+
+/// `per_10000` ten-thousandths of `mw`, to the nearest 100 mW.
+fn share_to_tenth_of_a_watt(mw: u32, per_10000: u32) -> u32 {
+    let share = u64::from(mw) * u64::from(per_10000) / 10_000;
+    u32::try_from((share + 50) / 100 * 100).unwrap_or(u32::MAX)
+}
+
+/// What counts as a rise or a fall on a curve whose highest draw is
+/// `highest_mw`, in milliwatts: [`CURVE_RISE_PER_10000`] of it to the
+/// nearest 0.1 W, at least [`CURVE_RISE_MIN_MW`] (7.5 W for a curve that
+/// tops at 149.3 W, 0.8 W for one that tops at 15 W).
+pub fn curve_rise_mw(highest_mw: u32) -> u32 {
+    share_to_tenth_of_a_watt(highest_mw, CURVE_RISE_PER_10000).max(CURVE_RISE_MIN_MW)
+}
 /// The curve's calibration is refused while a GPU draws more than its
 /// highest limit divided by this.
 pub const CURVE_GPU_IDLE_DIVISOR: u32 = 3;
@@ -182,8 +210,9 @@ pub fn curve_draw_mw(curve: &[CurvePoint], cap_mhz: u32) -> Option<u32> {
 }
 
 /// The cap at which the curve stops rising: the first point after which no
-/// later point is the band or more above it; the last point of a curve that
-/// rises to its end. `None` for an empty curve.
+/// later point is a rise ([`curve_rise_mw`] of the curve's highest draw) or
+/// more above it; the last point of a curve that rises to its end. `None`
+/// for an empty curve.
 ///
 /// Where a curve stops rising, something other than the cap was holding the
 /// CPU when it was measured: the end of what the cores can do, or a limit of
@@ -191,11 +220,12 @@ pub fn curve_draw_mw(curve: &[CurvePoint], cap_mhz: u32) -> Option<u32> {
 /// cooler that is attached or not). The two cannot be told apart, so above
 /// this cap the curve says nothing about what the CPU can draw.
 pub fn curve_rise_end_mhz(curve: &[CurvePoint]) -> Option<u32> {
+    let rise = curve_rise_mw(curve.iter().map(|point| point.mw).max()?);
     curve
         .iter()
         .enumerate()
         .find(|(index, point)| {
-            let reach = point.mw.saturating_add(CLAMP_BAND_MW);
+            let reach = point.mw.saturating_add(rise);
             curve[index + 1..].iter().all(|later| later.mw < reach)
         })
         .map(|(_, point)| point.cap_mhz)
@@ -234,15 +264,16 @@ pub fn with_curve_margin_mw(mw: u32) -> u32 {
 /// The standing cap for a CPU share of `share_mw`: the highest cap, in whole
 /// steps from the floor up to where the curve stops rising
 /// ([`curve_rise_end_mhz`]), whose draw on the curve, read with the margin
-/// ([`with_curve_margin_mw`]), is at or below the share less half the band. A share above everything the curve reaches is held at
+/// ([`with_curve_margin_mw`]), is at or below the share less half the band
+/// `band_mw` ([`clamp_band_mw`] of the limit in use). A share above everything the curve reaches is held at
 /// the curve's last rise all the same: there the cap costs nothing in the
 /// state the curve was measured in, and it is the only thing that stands if
 /// the machine is in another. `None` for an empty curve.
-pub fn standing_cap(curve: &[CurvePoint], share_mw: u32) -> Option<StandingCap> {
+pub fn standing_cap(curve: &[CurvePoint], share_mw: u32, band_mw: u32) -> Option<StandingCap> {
     let top = curve_rise_end_mhz(curve)?;
     let floor = crate::cpu_cap::CPU_CAP_FLOOR_MHZ;
     let step = crate::cpu_cap::CPU_CAP_STEP_MHZ;
-    let target = share_mw.saturating_sub(CLAMP_BAND_MW / 2);
+    let target = share_mw.saturating_sub(band_mw / 2);
     let at_floor = with_curve_margin_mw(curve_draw_mw(curve, floor)?);
     if at_floor > target {
         return Some(StandingCap::AtFloor { over_by_mw: at_floor.saturating_sub(share_mw) });
@@ -266,9 +297,25 @@ pub fn cpu_share_mw(allowance_mw: u32, gpu_limits_mw: u32) -> Option<u32> {
 /// How long the draw must be under the allowance by more than the band
 /// before the cap is raised, in seconds. A starting value.
 pub const CLAMP_UNDER_SECONDS: u32 = 10;
-/// The band under the allowance within which the cap is left as it is, in
-/// milliwatts. A starting value.
-pub const CLAMP_BAND_MW: u32 = 8_000;
+/// The band under the allowance within which the cap is left as it is, as
+/// a share of the total draw limit in use, in ten-thousandths: 2.5 %. A
+/// share, because adapters run from 45 W to 330 W and more: the fixed 8 W
+/// this was is an eighth of a 65 W adapter. A starting value: it is the
+/// development laptop's 8 W of 300 W to 330 W, and no small machine has
+/// been measured.
+pub const CLAMP_BAND_PER_10000: u32 = 250;
+/// The least the band is, in milliwatts.
+pub const CLAMP_BAND_MIN_MW: u32 = 1_000;
+
+/// The clamp's band for a total draw limit in use of `limit_in_use_mw`, in
+/// milliwatts: [`CLAMP_BAND_PER_10000`] of it to the nearest 0.1 W, at
+/// least [`CLAMP_BAND_MIN_MW`] (7.5 W at 300 W, 8.3 W at 330 W, 1.6 W at
+/// 65 W). The governor leaves the cap alone within it under the allowance,
+/// the standing cap aims half of it under the CPU's share, a sag's trim is
+/// worth one of it on the curve, and the drain guard learns in steps of it.
+pub fn clamp_band_mw(limit_in_use_mw: u32) -> u32 {
+    share_to_tenth_of_a_watt(limit_in_use_mw, CLAMP_BAND_PER_10000).max(CLAMP_BAND_MIN_MW)
+}
 /// How long the CPU package's draw may be missing before the clamp lets go,
 /// in seconds.
 pub const CLAMP_MISSING_SECONDS: u32 = 10;
@@ -662,19 +709,25 @@ mod tests {
     #[test]
     fn the_standing_cap_is_the_highest_cap_within_the_share() {
         let curve = laptop_curve();
-        // A share of 127.2 W: the target is 123.2 W. With the margin of 15 %,
-        // 3300 MHz (106.5 W on the curve) reads 122.5 W and 3400 MHz (113 W)
-        // reads 130 W.
+        // A limit of 330 W: a band of 8.3 W. A share of 127.2 W: the target
+        // is 123.05 W. With the margin of 15 %, 3300 MHz (106.5 W on the
+        // curve) reads 122.5 W and 3400 MHz (113 W) reads 130 W.
+        let band = clamp_band_mw(330_000);
+        assert_eq!(band, 8_300);
         assert_eq!(with_curve_margin_mw(106_500), 122_475);
-        assert_eq!(standing_cap(&curve, 127_200), Some(StandingCap::Cap(3_300)));
+        assert_eq!(standing_cap(&curve, 127_200, band), Some(StandingCap::Cap(3_300)));
         // A share the curve never reaches is held at the curve's last rise
         // all the same: its end is where the measuring stopped.
-        assert_eq!(standing_cap(&curve, 200_000), Some(StandingCap::Cap(4_000)));
+        assert_eq!(standing_cap(&curve, 200_000, band), Some(StandingCap::Cap(4_000)));
         // A share below the floor's draw is held at the floor and says by how much.
         // The floor's 26 W reads 29.9 W.
-        assert_eq!(standing_cap(&curve, 20_000), Some(StandingCap::AtFloor { over_by_mw: 9_900 }));
-        assert_eq!(standing_cap(&curve, 35_000), Some(StandingCap::Cap(1_000)));
-        assert_eq!(standing_cap(&[], 127_200), None);
+        assert_eq!(standing_cap(&curve, 20_000, band), Some(StandingCap::AtFloor { over_by_mw: 9_900 }));
+        assert_eq!(standing_cap(&curve, 35_000, band), Some(StandingCap::Cap(1_000)));
+        assert_eq!(standing_cap(&[], 127_200, band), None);
+        // The band moves the target: with none at all 3300 MHz still holds,
+        // and with one of 12 W (the target 121.2 W) it no longer does.
+        assert_eq!(standing_cap(&curve, 127_200, 0), Some(StandingCap::Cap(3_300)));
+        assert_eq!(standing_cap(&curve, 127_200, 12_000), Some(StandingCap::Cap(3_200)));
         assert_eq!(cpu_share_mw(302_200, 175_000), Some(127_200));
         assert_eq!(cpu_share_mw(150_000, 175_000), None);
     }
@@ -696,12 +749,15 @@ mod tests {
         .into_iter()
         .map(|(cap_mhz, mw)| CurvePoint { cap_mhz, mw })
         .collect();
+        // A rise is 5 % of its top of 95.8 W: 4.8 W.
+        assert_eq!(curve_rise_mw(95_800), 4_800);
         assert_eq!(curve_rise_end_mhz(&live), Some(3_500));
+        let band = clamp_band_mw(330_000);
         // The share of 127.2 W is above everything it reaches, and the cap
         // stands at 3500 MHz, not nowhere.
-        assert_eq!(standing_cap(&live, 127_200), Some(StandingCap::Cap(3_500)));
+        assert_eq!(standing_cap(&live, 127_200, band), Some(StandingCap::Cap(3_500)));
         // A lower share is met on the rising part as before.
-        assert_eq!(standing_cap(&live, 60_000), Some(StandingCap::Cap(2_400)));
+        assert_eq!(standing_cap(&live, 60_000, band), Some(StandingCap::Cap(2_400)));
         // A curve that rises to its end stops there; one point is its own end.
         assert_eq!(curve_rise_end_mhz(&laptop_curve()), Some(4_000));
         assert_eq!(curve_rise_end_mhz(&live[..1]), Some(1_000));
@@ -712,7 +768,58 @@ mod tests {
         lifted[6].mw = 150_000;
         lifted[7].mw = 150_000;
         assert_eq!(curve_rise_end_mhz(&lifted), Some(4_000));
-        assert_eq!(standing_cap(&lifted, 127_200), Some(StandingCap::Cap(3_600)));
+        assert_eq!(standing_cap(&lifted, 127_200, band), Some(StandingCap::Cap(3_600)));
+    }
+
+    #[test]
+    fn the_band_and_the_headroom_are_shares_of_the_limit_in_use() {
+        // 2.5 % to the nearest tenth of a watt, never under 1 W.
+        assert_eq!(clamp_band_mw(300_000), 7_500);
+        assert_eq!(clamp_band_mw(330_000), 8_300);
+        assert_eq!(clamp_band_mw(140_000), 3_500);
+        assert_eq!(clamp_band_mw(65_000), 1_600);
+        assert_eq!(clamp_band_mw(45_000), 1_100);
+        assert_eq!(clamp_band_mw(30_000), 1_000);
+        assert_eq!(clamp_band_mw(0), 1_000);
+        // The headroom is two bands: 5 %, never under 2 W.
+        assert_eq!(curve_headroom_mw(300_000), 15_000);
+        assert_eq!(curve_headroom_mw(65_000), 3_200);
+        assert_eq!(curve_headroom_mw(20_000), 2_000);
+    }
+
+    #[test]
+    fn a_low_power_cpus_curve_rises_to_its_end_and_gives_a_cap_above_the_floor() {
+        // A CPU that tops at 15 W gains 1 to 2 W for every 500 MHz: under
+        // the 8 W that used to count as a rise at every step, which ended
+        // its curve at its first point and stood its cap at the floor.
+        let small: Vec<CurvePoint> = [
+            (1_000, 5_000),
+            (1_500, 6_500),
+            (2_000, 8_000),
+            (2_500, 10_000),
+            (3_000, 12_000),
+            (3_500, 14_000),
+            (4_000, 15_000),
+        ]
+        .into_iter()
+        .map(|(cap_mhz, mw)| CurvePoint { cap_mhz, mw })
+        .collect();
+        // A rise is 5 % of the curve's top to the nearest tenth of a watt,
+        // never under half a watt.
+        assert_eq!(curve_rise_mw(15_000), 800);
+        assert_eq!(curve_rise_mw(149_300), 7_500);
+        assert_eq!(curve_rise_mw(4_000), 500);
+        assert_eq!(curve_rise_end_mhz(&small), Some(4_000));
+        // On a 65 W adapter (a band of 1.6 W) a share of 12 W aims at 11.2 W:
+        // 2400 MHz (9.6 W on the curve) reads 11.04 W, 2500 MHz 11.5 W.
+        assert_eq!(standing_cap(&small, 12_000, clamp_band_mw(65_000)), Some(StandingCap::Cap(2_400)));
+        // Where it stops rising, it ends: three points within 0.6 W of each
+        // other (5 % of 12.5 W) end the curve at the first of them.
+        let mut held = small.clone();
+        held[5].mw = 12_300;
+        held[6].mw = 12_500;
+        assert_eq!(curve_rise_mw(12_500), 600);
+        assert_eq!(curve_rise_end_mhz(&held), Some(3_000));
     }
 
     #[test]

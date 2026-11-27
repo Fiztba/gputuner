@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use gt_core::budget::{
     watts_text, BudgetState, CalibrationOutcome, CalibrationPhase, CalibrationRun, CalibrationStep,
-    Reserve, ReserveOrigin, CALIBRATION_BATTERY_MIN_PERCENT, CURVE_HEADROOM_MW, CURVE_STEP_MHZ,
-    RESERVE_PHASE_SECONDS,
+    curve_headroom_mw, Reserve, ReserveOrigin, CALIBRATION_BATTERY_MIN_PERCENT, CLAMP_BAND_PER_10000,
+    CURVE_STEP_MHZ, RESERVE_PHASE_SECONDS,
 };
 
 use crate::source::DIRECT;
@@ -239,9 +239,35 @@ pub fn show(source: &str, state: &BudgetState, now_unix_s: u64) -> String {
     out
 }
 
+/// How near the allowance the curve's calibration goes, in words: the
+/// headroom for the total draw limit in use of `state`, with the rule it
+/// comes from ("no closer to the allowance than 15.0 W, which is 5 % of
+/// the total draw limit in use of 300.0 W"); without a state or a limit
+/// in use, the rule alone ("no closer to the allowance than 5 % of the
+/// total draw limit").
+fn headroom_words(state: Option<&BudgetState>) -> String {
+    // The headroom is two of the clamp's bands (`curve_headroom_mw`).
+    let per_10000 = 2 * CLAMP_BAND_PER_10000;
+    let percent = if per_10000 % 100 == 0 {
+        format!("{} %", per_10000 / 100)
+    } else {
+        format!("{}.{} %", per_10000 / 100, per_10000 % 100 / 10)
+    };
+    match state.and_then(guard_text::limit_in_use) {
+        Some(limit) => format!(
+            "no closer to the allowance than {}, which is {percent} of the total draw limit in use of {}",
+            watts(curve_headroom_mw(limit)),
+            watts(limit)
+        ),
+        None => format!("no closer to the allowance than {percent} of the total draw limit"),
+    }
+}
+
 /// `budget calibrate <step>` without `--yes`: what the step does and what
-/// the user has to do first. Nothing was sent.
-pub fn before_start(step: CalibrationStep) -> String {
+/// the user has to do first. Nothing was sent. `state` is the budget as
+/// the service gave it, where it was read; the headroom is said for its
+/// limit in use, and without one by its rule.
+pub fn before_start(step: CalibrationStep, state: Option<&BudgetState>) -> String {
     let mut out = String::new();
     match step {
         CalibrationStep::CpuMinimum => {
@@ -252,10 +278,10 @@ pub fn before_start(step: CalibrationStep) -> String {
                  frequency to its floor. Then it keeps every core busy and raises the cap step by \
                  step, {CURVE_STEP_MHZ} MHz at a time, reading what the CPU package draws at each \
                  cap, until the cap no longer holds the CPU down or the machine comes near what \
-                 the adapter gives (the CPU and the GPUs together within {} of the allowance). \
+                 the adapter gives (the CPU and the GPUs together {}). \
                  That takes up to about three minutes. The machine is slow at first and the fans \
                  rise. Then the load is stopped and the cap taken away again.",
-                watts(CURVE_HEADROOM_MW)
+                headroom_words(state)
             );
             let _ = writeln!(
                 out,

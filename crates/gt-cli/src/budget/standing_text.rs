@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 
 use gt_core::budget::{
-    allowance_mw, curve_draw_mw, curve_rise_end_mhz, standing_cap, with_curve_margin_mw,
+    allowance_mw, clamp_band_mw, curve_draw_mw, curve_rise_end_mhz, standing_cap, with_curve_margin_mw,
     BudgetState, CurvePoint, StandingCap, CURVE_MARGIN_PERCENT,
 };
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
@@ -159,7 +159,9 @@ fn standing_line(out: &mut String, state: &BudgetState) {
     // While the budget is off the service says what would stand; no cap does.
     let label = if state.enabled { "standing cap" } else { "standing cap once the budget is on" };
     let curve = rising(&state.cpu_curve);
-    let rule = clamp.cpu_share_mw.and_then(|share| standing_cap(&curve, share));
+    // The band of the limit in use; with no limit there is no share either.
+    let band = guard_text::limit_in_use(state).map(clamp_band_mw);
+    let rule = clamp.cpu_share_mw.zip(band).and_then(|(share, band)| standing_cap(&curve, share, band));
     match clamp.standing_cap_mhz {
         Some(cap) => {
             let draw = curve_draw_mw(&curve, cap);

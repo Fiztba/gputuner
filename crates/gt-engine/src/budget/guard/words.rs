@@ -5,7 +5,7 @@
 use gt_core::budget::watts_text;
 use gt_core::guard::{
     GuardProof, Sag, CHARGE_AFTER_SAG_SECONDS, DRAW_SAMPLES, FLAG_SAMPLES, HOLD_AFTER_SAG_SECONDS,
-    sag_end_mv, LEARN_STEP_MW, SAG_END_SAMPLES, SAG_SAMPLES, SAG_UNREAD_SECONDS, SECOND_SAG_SECONDS,
+    learn_step_mw, sag_end_mv, SAG_END_SAMPLES, SAG_SAMPLES, SAG_UNREAD_SECONDS, SECOND_SAG_SECONDS,
     SETTLE_SECONDS,
 };
 
@@ -128,16 +128,18 @@ pub(super) fn nothing_to_judge_by(why: &str) -> String {
     )
 }
 
+/// The step is the one [`gt_core::guard::learned_limit_mw`] took: one band
+/// of the limit in use of the reading the limit was learned from.
 pub(super) fn learned(why: &str, mw: u32, draw_mw: u32, reserve_mw: u32, limit_mw: u32) -> String {
     format!(
         "the battery helps on mains: {why}. The drain guard learns a total draw limit of {} W: the CPU \
-         and the GPUs drew {} W, with the reserve of {} W that is {} W, less {} W, in whole watts, \
-         under the limit in use of {} W; it is kept until it is forgotten.",
+         and the GPUs drew {} W, with the reserve of {} W that is {} W, less one band of {} W, in \
+         whole watts, under the limit in use of {} W; it is kept until it is forgotten.",
         w(mw),
         w(draw_mw),
         w(reserve_mw),
         w(draw_mw.saturating_add(reserve_mw)),
-        w(LEARN_STEP_MW),
+        w(learn_step_mw(limit_mw)),
         w(limit_mw)
     )
 }

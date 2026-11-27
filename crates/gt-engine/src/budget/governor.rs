@@ -94,6 +94,10 @@ pub struct Reading {
     pub gpus: Vec<GpuDraw>,
     /// The allowance in milliwatts, or why there is none.
     pub allowance_mw: Result<u32, String>,
+    /// The clamp's band, in milliwatts: the band of the total draw limit in
+    /// use at this reading ([`curve::band_of`]); `None` where no limit is in
+    /// use, and then there is no rule and nothing is moved.
+    pub band_mw: Option<u32>,
     /// The GPUs' highest limits together, in milliwatts, or why one is not
     /// known.
     pub gpu_limits_mw: Result<u32, String>,
@@ -261,7 +265,7 @@ impl Governor {
     fn note_rule(&mut self, r: &Reading) -> Result<Rule, String> {
         self.state.allowance_mw = r.allowance_mw.as_ref().ok().copied();
         self.state.gpu_limits_mw = r.gpu_limits_mw.as_ref().ok().copied();
-        let rule = curve::rule(&r.curve, &r.allowance_mw, &r.gpu_limits_mw);
+        let rule = curve::rule(&r.curve, &r.allowance_mw, &r.gpu_limits_mw, r.band_mw);
         let rule_ok = rule.as_ref().ok();
         self.state.cpu_share_mw = rule_ok.and_then(|rule| rule.share_mw);
         self.state.standing_cap_mhz = rule_ok.map(|rule| rule.standing.cap_mhz());
@@ -455,3 +459,5 @@ mod tests;
 mod tests_ceiling;
 #[cfg(test)]
 mod tests_model;
+#[cfg(test)]
+mod tests_small;

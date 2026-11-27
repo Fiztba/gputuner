@@ -131,7 +131,7 @@ fn both_numbers_measured_show_their_figures_and_nothing_is_missing() {
          total draw limit: 330.0 W, the adapter's rating (a lower one: gputuner budget limit \
          <watts>)\n  \
          limit in use: 285.0 W, learned by the drain guard on 2025-11-10 16:09:45 UTC while the \
-         CPU and the GPUs drew 262.0 W: the battery's voltage sagged under load twice within ten \
+         CPU and the GPUs drew 263.0 W: the battery's voltage sagged under load twice within ten \
          minutes; to forget it: gputuner budget forget\n    \
          the adapter's rating of 330.0 W is higher and does not count while the learned limit \
          stands\n  \
@@ -160,7 +160,7 @@ fn both_numbers_measured_show_their_figures_and_nothing_is_missing() {
          one\n  \
          drain guard: off, as the budget is: it watches the battery only while the budget is on\n  \
          newest sag: 2025-11-10 16:09:45 UTC: the battery's voltage fell as far as 0.207 V under \
-         its resting value of 16.185 V while the CPU and the GPUs drew 262.0 W; the guard lowered \
+         its resting value of 16.185 V while the CPU and the GPUs drew 263.0 W; the guard lowered \
          the cap to 3000 MHz; it ended 2025-11-10 16:10:41 UTC\n  \
          newest proof not learned from: 2025-11-10 13:06:40 UTC (3 h 1 min ago), while the CPU \
          and the GPUs drew 61.0 W: the battery was discharging on mains; at so low a draw that \
@@ -207,7 +207,7 @@ fn the_in_process_engine_says_that_it_stores_nothing() {
 
 #[test]
 fn before_a_start_each_step_says_what_it_does_and_what_to_do_first() {
-    let cpu = before_start(CalibrationStep::CpuMinimum);
+    let cpu = before_start(CalibrationStep::CpuMinimum, None);
     for part in [
         "Calibration of the CPU's curve: nothing was started.\n",
         "on mains, the service first sets the cap on the processor's frequency to its floor",
@@ -223,7 +223,7 @@ fn before_a_start_each_step_says_what_it_does_and_what_to_do_first() {
     ] {
         assert!(cpu.contains(part), "{part:?} missing from:\n{cpu}");
     }
-    let reserve = before_start(CalibrationStep::Reserve);
+    let reserve = before_start(CalibrationStep::Reserve, None);
     for part in [
         "Calibration of the system reserve: nothing was started.\n",
         "about 45 s with the machine idle and then about 45 s with every core busy",

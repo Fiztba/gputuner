@@ -5,7 +5,7 @@
 //! proof in the readings. Walks without any proof in them never learn.
 
 use gt_core::guard::{
-    near_limit, GuardProof, GuardStatus, CHARGE_AFTER_SAG_SECONDS, FLAG_SAMPLES, LEARN_STEP_MW,
+    near_limit, GuardProof, GuardStatus, CHARGE_AFTER_SAG_SECONDS, FLAG_SAMPLES, learn_step_mw,
     SECOND_SAG_SECONDS,
 };
 
@@ -147,7 +147,7 @@ fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
         }
         if let Some(learn) = answer.learn {
             learned += 1;
-            assert!(learn.mw + LEARN_STEP_MW <= limit, "seed {seed}: {} at {limit}", learn.mw);
+            assert!(learn.mw + learn_step_mw(limit) <= limit, "seed {seed}: {} at {limit}", learn.mw);
             assert_eq!(learn.mw % 1_000, 0, "seed {seed}");
             assert!(near_limit(learn.draw_mw, RESERVE, limit), "seed {seed}: {learn:?} at {limit}");
             match learn.proof {
@@ -204,4 +204,28 @@ fn without_a_proof_in_the_readings_nothing_is_ever_learned() {
             assert!(!answer.trim, "seed {seed} at {i}");
         }
     }
+}
+
+#[test]
+fn on_a_65_w_adapter_the_guard_learns_in_steps_of_1_6_w() {
+    // A 65 W adapter with a reserve of 6 W, the pair drawing 50 W: 56 W
+    // for the machine, near the limit (two thirds of 65 W is 43.3 W).
+    assert_eq!(learn_step_mw(65_000), 1_600);
+    let small = |rig: &super::tests::Rig, discharging| GuardReading {
+        discharging: Some(discharging),
+        reserve_mw: Some(6_000),
+        limit_mw: Some(65_000),
+        ..rig.mains(Some(REST), Some(50_000))
+    };
+    let mut rig = super::tests::Rig::new();
+    for _ in 0..60 {
+        rig.feed(small(&rig, false));
+    }
+    let answers: Vec<GuardAnswer> = (0..FLAG_SAMPLES).map(|_| rig.feed(small(&rig, true))).collect();
+    let learned = answers.last().and_then(|a| a.learn).unwrap();
+    // 56 W less 1.6 W is 54.4 W; in whole watts 54 W. The old 8 W would
+    // have learned 48 W.
+    assert_eq!((learned.mw, learned.draw_mw), (54_000, 50_000));
+    let line = answers.last().unwrap().lines.iter().find(|line| line.contains("learns a total draw limit")).unwrap();
+    assert!(line.contains("of 54.0 W") && line.contains("56.0 W, less one band of 1.6 W") && line.contains("65.0 W"), "{line}");
 }

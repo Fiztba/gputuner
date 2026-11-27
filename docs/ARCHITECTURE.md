@@ -2127,6 +2127,94 @@ named constant):
   read the budget before the change and, when something was learned, after it. 2,247
   Rust tests; 706 in the window.
 
+*The budget's fixed watts, read for machines other than the development laptop
+(2026-11-26, after the owner's "this software is meant for a large audience").* Every
+constant of the budget was read again for whether it is a share, a time, or a figure in
+watts or megahertz that fits this laptop. The times, the shares (the curve's margin of
+15 %, two thirds for "near the limit", a third for an idle GPU, 30 % of charge) and
+the cap's floor and step carry to other machines. Three figures in watts do not:
+
+- **The band of 8 W breaks the budget on a low-power CPU.** It is used for three
+  different things. (1) *The clamp's band:* the governor leaves the cap alone within 8
+  W under the allowance, the standing cap aims half a band under the share, a sag's
+  trim is worth one band, and the guard learns in steps of one band. On a 65 W adapter
+  8 W is an eighth of everything. (2) *What counts as a rise of the CPU's curve:* the
+  calibration stops when two points in a row rose by less than 8 W ("the cap no longer
+  binds"), and the standing cap never goes above the last point that a later one tops
+  by 8 W. A CPU of the 15 to 45 W classes rises by less than 8 W for every 500 MHz
+  over its whole range. Worked through the code as it is, for a curve of 5.0, 6.5 and
+  8.0 W at 1000, 1500 and 2000 MHz: the calibration ends after those three points, the
+  curve's last rise is its first point, and **the standing cap is the floor of 1000
+  MHz whatever the share**. The development laptop's own first step (24.6 to 31.4 W)
+  is under 8 W already. (3) *Whether a curve holds together:* a fall of more than 8 W
+  between two points refuses it; on a small CPU no fall would ever be refused.
+- **The calibration's headroom of 15 W** (it stops raising the cap that far under the
+  allowance) is 5 % of this laptop's limit and a quarter of a 65 W adapter.
+
+**Proposed 2026-11-26; the owner agreed the same day ("yes, as proposed"):** each of the
+three takes the scale of the thing it judges. Each is taken to the nearest tenth of a watt.
+
+| figure | today | proposed | on this laptop at 300 W | on a 65 W adapter |
+|---|---|---|---|---|
+| the clamp's band, and the guard's learning step | 8 W | 2.5 % of the total draw limit in use, at least 1 W | 7.5 W (8.3 W at 330 W) | 1.6 W |
+| a rise or a fall of the curve | 8 W | 5 % of the highest draw the curve has reached, at least 0.5 W | 7.5 W at its top of 149.3 W | 0.8 W for a CPU that tops at 15 W |
+| the calibration's headroom | 15 W | two bands: 5 % of the limit in use, at least 2 W | 15.0 W | 3.2 W |
+
+- *On the development laptop nothing that was measured is judged differently:* its
+  curve still ends its rise at 4000 MHz (149.3 W, with 147.6 and 140.4 W after it), the
+  fall of 7.2 W at its end still passes, and the standing cap for 300 W is still 3000
+  MHz (the target moves from 93.2 to 93.4 W; 3000 MHz reads 91.4 W and 3100 MHz 100.4
+  W).
+- *The curve's scale is "the highest draw reached so far" while it is being measured,*
+  so that a small first step on a big CPU (6.8 W of 31.4 W) counts as the rise it is.
+- *What it costs:* the band stops being one constant. The pure functions of `gt-core`
+  that take it (`standing_cap`, `curve_rise_end_mhz`, `learned_limit_mw`) take a figure,
+  the governor and the guard are given it with each reading, and the log's sentences
+  name the figure in force. Neither client states the band today, so the wire need not
+  change. Many tests pin 8 W and are worked again.
+- *What stays one machine's evidence:* the 2.5 % and the 5 % are this laptop's 8 W
+  turned into shares. No small machine has been measured.
+- Also read, and left: the energy meter's instance is found by this laptop's names (an
+  AMD processor's are not known; already under "Left open"); the cap is written for
+  three efficiency classes, which is Windows' own number of them.
+
+*The shares are built (2026-11-26), against fakes; the installed service is older.*
+
+- *In `gt-core`:* `clamp_band_mw(limit in use)`, `curve_rise_mw(highest draw)`,
+  `curve_headroom_mw(limit in use)` and `learn_step_mw(limit in use)` take the place of
+  `CLAMP_BAND_MW`, `CURVE_HEADROOM_MW` and `LEARN_STEP_MW`; `standing_cap` takes the
+  band; `curve_rise_end_mhz` judges a curve by its own highest draw.
+- *In the engine* the band is worked out in every pass from the limit in use at that
+  moment and handed to the governor with its reading and to the rule; a limit learned
+  in a pass changes the band in that same pass. The calibration fixes its headroom at
+  its start, as it does the allowance. "No longer binds" counts the newest point into
+  "the highest draw measured so far". With no limit in use there is no band: the rule
+  refuses, the governor moves nothing and a trim lowers nothing (the allowance's own
+  refusal is what is said, since it comes first).
+- *The sentences* name the figure in force: "less half the band of 8.3 W", "less one
+  band of 8.3 W", "two points in a row each rose by less than 7.6 W (5 % of 152.0 W,
+  the highest draw measured so far)", "by more than 3.0 W (5 % of 60.0 W, the curve's
+  highest draw)". Before a calibration the command line says the rule, "the CPU and the
+  GPUs together no closer to the allowance than 5 % of the total draw limit": it reads
+  no state before `--yes`, so the figure for a state, which is written and tested, is
+  not what a user sees today.
+- *The wire and the clients* did not change. One example did: in `budget.event.json`
+  the draw a limit was learned from, and its sag's, are 263 W where they were 262 W, so
+  that the learned 285 W is still what the rule gives (294 W less 8.3 W).
+- *What moved at limits other than the development laptop's:* figures that follow from
+  a band of 8.3 W at 330 W in place of 8 W (a learned limit of 302 W for 303 W in one
+  test, a standing cap a step lower for a share of 149 W). At 300 W the laptop's
+  standing cap is 3000 MHz as before, its curve ends its rise at 4000 MHz and holds
+  together; each is a test now, on the curve as it was measured.
+- *A low-power machine, through the engine with fakes:* a CPU whose draw goes from 5 to
+  15 W on a 65 W adapter with a reserve of 10 W is measured to its real end (ten points,
+  not three), its curve stops rising at 4500 MHz, and beside a GPU of 40 W its standing
+  cap is 3400 MHz, not the floor. The governor's band there is 1.6 W and the guard's
+  step 1.6 W (54 W learned where 8 W would have given 48 W).
+- Tested: 2,268 Rust tests; 233 and 504 in the window (737). The releases are built.
+- Left open: no small machine has been measured, so 2.5 % and 5 % are the laptop's 8 W
+  as shares; the floors of 1 W, 0.5 W and 2 W are judgement, not measurement.
+
 *The guard's first look on the machine (2026-11-26, 18:45 to 18:48 local time; the owner
 agreed to it; the service installed is the build of 17:22, with the guard and the
 safeguard's battery part).* The machine idle on mains, the battery at 100 % and 16.208 V,

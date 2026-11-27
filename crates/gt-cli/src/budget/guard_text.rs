@@ -104,7 +104,7 @@ pub(crate) fn learned_in_use(state: &BudgetState) -> Option<LearnedLimit> {
 }
 
 /// A learned limit with its origin: `285.0 W, learned by the drain guard on
-/// <moment> while the CPU and the GPUs drew 262.0 W: <proof>`.
+/// <moment> while the CPU and the GPUs drew 263.0 W: <proof>`.
 pub(crate) fn learned_words(learned: &LearnedLimit, now_unix_s: u64) -> String {
     format!(
         "{}, learned by the drain guard on {} while the CPU and the GPUs drew {}: {}",
