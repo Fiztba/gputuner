@@ -2174,6 +2174,95 @@ budget off. Read from every column of its four logs:
   under it); a higher limit; the governor's trimming and the guard's trim, which a run
   under the allowance does not call for.
 
+*The step at 315 W stopped itself, and showed why the GPU's draw fell the night before
+(2026-11-26, 19:37 to 19:41; the owner had chosen 315 W and then 330 W, five minutes
+each).* The same run with the stored limit at 315 W for its length (standing cap 3100
+MHz, allowance 287.2 W) and 300 W stored again afterwards.
+
+- *What happened:* after 102 of its 300 seconds the load tool stopped every thread by
+  its own rule: the GPU's draw had fallen under 120 W (105.2 W in that reading). The
+  step at 330 W was not run.
+- *The battery had no part in it:* on mains, not discharging and not charging in all 154
+  readings, 80,080 mWh throughout, its voltage within one step of the reading; the
+  guard `watching` with no sag and nothing learned in all 46 reads; the platform's grant
+  175.0 W in every sample.
+- *FurMark's picture had changed,* between 19:36:45 and 19:37:05, seconds before the
+  budget was switched on (19:37:14) and two minutes before the load: the GPU's clock
+  went from 1575 to 2235 MHz and its core voltage from 715 to 900 mV at the same 174 W,
+  and FurMark's title read 1776 frames a second where it had read 164 to 172. It is the
+  same process (the same busiest thread). What changed it is not known; the owner had
+  just answered a question in another window.
+- *Under the load* that light picture lost its processor time: FurMark fell to 717
+  frames a second, the GPU's use to between 30 % and 100 %, its draw swung between 105
+  and 175 W (a median of 163.5 W in its last minute), and the limiter the driver
+  named was `voltage_reliability` in 38 of 101 samples, the top of the GPU's own
+  voltage, not `power`. With the cap alone, before the load, it had still read 1776
+  frames a second at 100 % use. When the load stopped, the draw was 174 W again within
+  a second.
+- *What it shows:* a GPU load that the CPU feeds loses draw when every processor is
+  busy, even with the other work at the lowest priority, with nothing of the platform
+  taking anything back. This is the fall of the night before, now with frames a second
+  and the limiter's reasons beside it, and the reading of it as "feeding" stands on
+  that. For the adapter it errs on the safe side: the pair drew 247.9 W on average
+  where 257.6 W had been drawn at 300 W.
+- *What it does not show:* anything about 315 W as a limit. The run's script now refuses
+  to start while the GPU's clock is above 1800 MHz, which is the sign of the light
+  picture on this machine.
+
+*Five minutes at 315 W and at 330 W (2026-11-26, 20:06 to 20:22; FurMark heavy again,
+206 frames a second; the owner's go-ahead).* The same run, the stored limit raised for
+its length and 300 W stored again after each. Both ran their 300 seconds. Beside the
+first run of the evening:
+
+| | 300 W (19:12) | 315 W (20:08) | 330 W (20:16) |
+|---|---|---|---|
+| FurMark running since | seconds | an hour | an hour |
+| standing cap | 3000 MHz | 3100 MHz | 3300 MHz |
+| CPU, first 20 s | 81.4 to 83 W | 80.1 to 88.4 W | 82.9 to 100.8 W |
+| CPU, last minute (median) | 83.7 W | 72.9 W | 74.0 W |
+| CPU and GPU together, highest reading | 258.9 W | 263.3 W | 275.2 W |
+| CPU and GPU together, mean | 257.6 W | 249.5 W | 251.5 W |
+| the machine by this app's arithmetic (mean, with the reserve) | 285 W | 277 W | 279 W |
+| GPU draw, limit, grant | 174.5, 175, 175 W | 174.6, 175, 175 W | 174.6, 175, 175 W |
+| FurMark before and after the load | 172, 164 fps | 206, 206 fps | 208, 206 fps |
+| battery: on mains, discharging, mWh | yes, never, 80,080 | the same | the same |
+| battery voltage | 16.138 to 16.185 V | 16.114 to 16.161 V | 16.114 to 16.161 V |
+| guard; clamp | watching, no sag; holding | the same | the same |
+
+- *The battery never helped,* at any of the three limits: every reading of its own log
+  (249 and 251 in these two runs) on mains, not discharging, not charging, both rates 0,
+  the charge unchanged, the voltage within one step of the reading. The guard saw no
+  sag and learned nothing. The platform's grant stayed 175.0 W and the GPU's use 100 %.
+- *The CPU did not stay where the cap puts it.* At 315 W and at 330 W it began high (up
+  to 88 W and 101 W) and sank within a minute to 75 to 80 W and then slowly to 73 to 74
+  W, under what it had held at 300 W with a lower cap. So a higher limit changed the
+  first minute only: 275 W for the pair at most, about 303 W for the machine.
+- *What held it was the CPU's temperature, not this app's cap* (read in the 330 W run
+  from Windows' own counters, every two seconds; not logged in the two runs before). The
+  thermal zone the firmware reports read 73 to 75 C beside FurMark alone, 87 C two
+  seconds into the load, and 92 to 93 C from the fifth second to the last. Over the same
+  time Windows' figure for the processors' speed fell from 146 % to 132 % of the nominal
+  1900 MHz, about 2770 to 2510 MHz, which is under the cap of 3300 MHz. The zone was
+  back at 78 C within twenty seconds of the load's end. Windows' "performance limit"
+  read 86 % with flag 2 in every row, loaded or not, budget on or off, so it says
+  nothing here. When the budget was switched off twenty seconds after the load (the cap
+  gone), the zone read 92 C again at once with the CPU at 56 W and 15 % busy: it follows
+  the hottest core, and 92 to 93 C is where something holds it. Which sensor the zone
+  is, and whose rule that is, is not known; the manufacturer's program has a temperature
+  limit of its own.
+- *The first run was a cooler machine:* FurMark had just been started, and the CPU held
+  83 W for the five minutes at 3000 MHz. No temperature was logged then, so that the
+  difference is heat is a reading, not a measurement.
+- *What this settles:* five minutes at each of 300, 315 and 330 W as the stored limit
+  pass without the battery's help beside a fully used GPU. *What it does not:* a
+  sustained draw near 330 W, which this machine, warm, did not reach whatever the limit
+  (the highest sustained figure of the evening is the cool run's 285 W; about 306 W was
+  carried for thirty seconds at noon); and so whether the adapter carries such a draw
+  for minutes. The governor's trimming and the guard's trim were not called for.
+- The logs are `local/analysis/cpu-cap/minutes_*_2006.*` and `minutes_*_2014.*`
+  (`minutes_limits_2014.log` holds the counters); `minutes_read.py` reads a run's every
+  column and gives its verdict.
+
 *The battery's part of the safeguard. **Proposed 2026-11-26; the owner agreed the same
 day ("yes, as proposed"); built against fakes, not run on the machine.***
 The override's design leaves it to the adapter budget ("The battery's part of the
