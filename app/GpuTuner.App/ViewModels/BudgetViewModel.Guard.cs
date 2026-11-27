@@ -56,6 +56,17 @@ public sealed partial class BudgetViewModel
 
     public string SagNoteText => SagTeaches;
 
+    /// <summary>
+    /// The newest setting aside the safeguard made for the battery, in one sentence; empty when
+    /// there was none since the service started, and from an older service.
+    /// </summary>
+    public string BatteryAsideLine => GuardKnown && Guard!.BatteryAside is { } aside ? BatteryAsideOf(aside) : string.Empty;
+
+    public bool HasBatteryAside => BatteryAsideLine.Length > 0;
+
+    /// <summary>True while the limit set aside may still be in place: its put-back keeps failing.</summary>
+    public bool BatteryAsideIsCaution => GuardKnown && Guard!.BatteryAside is { PutBack: false };
+
     public IReadOnlyList<string> NotLearnedLines =>
         GuardKnown && Guard!.NotLearned is { } proof ? NotLearnedLinesOf(proof) : [];
 

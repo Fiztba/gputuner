@@ -14,7 +14,60 @@ fn journal() -> OverrideJournal {
 
 /// The GPU as it was when the values were written, whole.
 fn well() -> GpuNow {
-    GpuNow { degraded: None, pci: None, firmware_version: Some("1.0".into()) }
+    GpuNow { degraded: None, pci: None, firmware_version: Some("1.0".into()), device_problem: None }
+}
+
+/// The GPU whole to its backend, while Windows records a problem on its
+/// display adapter's device (Code 43: Windows stopped it after it reported
+/// a failure).
+fn problem() -> GpuNow {
+    GpuNow { device_problem: Some(43), ..well() }
+}
+
+#[test]
+fn a_device_problem_is_decided_as_a_missing_or_degraded_gpu() {
+    // Not kept, before the minute: the decision waits; after it, removed at
+    // start, with the code in the reason.
+    let waits = decide(&journal(), Some(8), Some(&problem()), false, &DriverHolds::Planned);
+    assert_eq!(waits, Decision::Wait("its display adapter's device reports a problem to Windows (code 43 (CM_PROB_FAILED_POST_START)); the decision waits until discovery has had a minute".into()));
+    let Decision::Delete { how: closed, reason } = decide(&journal(), Some(8), Some(&problem()), true, &DriverHolds::Planned) else { panic!() };
+    assert_eq!(closed, Closing::RemovedAtStart);
+    assert_eq!(reason, "its display adapter's device reports a problem to Windows (code 43 (CM_PROB_FAILED_POST_START)) once discovery had had a minute, and no check after the driver loaded had passed yet");
+    // A code this build does not name is still a problem.
+    let unnamed = GpuNow { device_problem: Some(99), ..well() };
+    let Decision::Delete { reason, .. } = decide(&journal(), Some(8), Some(&unnamed), true, &DriverHolds::Planned) else { panic!() };
+    assert!(reason.starts_with("its display adapter's device reports a problem to Windows (code 99) once"), "{reason}");
+    // On trial and not kept: the same.
+    let mut on_trial = journal();
+    on_trial.first_run = Some(FirstRun { boot_session: 8, began_at_unix_s: 1 });
+    on_trial.check = Some(passed());
+    let decided = decide(&on_trial, Some(9), Some(&problem()), true, &DriverHolds::Planned);
+    assert_eq!(how(&decided), Some(Closing::RemovedAtStart), "{decided:?}");
+    // Kept: the values stay.
+    let mut kept = on_trial;
+    kept.kept = Some(crate::ceiling::KeptBy { at_unix_s: 2, by: "MACHINE\\owner".into() });
+    assert_eq!(decide(&kept, Some(9), Some(&problem()), true, &DriverHolds::Planned), Decision::Nothing("the override is kept".into()));
+    // In the run of the write, untouched: nothing, as for a missing GPU.
+    let same = decide(&journal(), Some(7), Some(&problem()), true, &DriverHolds::Factory);
+    assert!(matches!(&same, Decision::Nothing(why) if why.contains("this is the run of Windows the values were written in and its display adapter's device reports a problem")), "{same:?}");
+    // A reload this process began: the wait after Windows' answer decides.
+    let mut reloaded = journal();
+    reloaded.reload = Some(reload_record(1));
+    let decision = decide(&reloaded, Some(7), Some(&problem()), true, &DriverHolds::Planned);
+    assert!(matches!(&decision, Decision::Nothing(why) if why.contains("the wait after Windows' answer decides")), "{decision:?}");
+}
+
+#[test]
+fn no_known_problem_decides_as_before() {
+    // `None` is both "no problem" and "not known": a device switched off to
+    // save power, one whose status could not be read and an engine given no
+    // seam all decide exactly as a whole GPU does.
+    for minute in [false, true] {
+        let at = |driver: &DriverHolds| decide(&journal(), Some(8), Some(&well()), minute, driver);
+        assert_eq!(at(&DriverHolds::Planned), Decision::BeginFirstRun(8));
+        assert!(matches!(at(&DriverHolds::Factory), Decision::Nothing(_)));
+        assert_eq!(at(&DriverHolds::Other("moved".into())), Decision::CheckNow);
+    }
 }
 
 fn passed() -> OverrideCheck {

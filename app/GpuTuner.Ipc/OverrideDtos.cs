@@ -132,7 +132,34 @@ public sealed record OverrideState(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? ReloadBegunAtUnixS { get; init; }
+
+    /// <summary>
+    /// Override values GPUTuner did not write that the service deleted (<c>remove_foreign_override</c>)
+    /// after the driver may have loaded them, while that removal is the last thing the override
+    /// journal records; null otherwise, from an older service, and then not written to the wire.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ForeignRemoved? ForeignRemoved { get; init; }
 }
+
+/// <summary>
+/// Override values GPUTuner did not write, deleted while the driver may have loaded them: when,
+/// their names, whether the driver may still hold what it loaded from them (the status is
+/// <see cref="OverrideStatus.RemovalPending"/> meanwhile, and a reload of the driver or a restart of
+/// Windows lets go of it), and what was found once it had loaded again (null before that).
+/// </summary>
+public sealed record ForeignRemoved(
+    long RemovedAtUnixS,
+    IReadOnlyList<string>? Names,
+    bool LoadNeeded,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ForeignAfterLoad? AfterLoad);
+
+/// <summary>
+/// What was found once the driver had loaded again after values GPUTuner did not write were deleted:
+/// <see cref="AtFactory"/> when it reports every power policy as the firmware image holds it, false
+/// when that could not be checked; <see cref="Text"/> says what was found.
+/// </summary>
+public sealed record ForeignAfterLoad(bool AtFactory, string Text);
 
 /// <summary>
 /// The check the service made after the driver loaded with this app's values: whether it
@@ -180,7 +207,15 @@ public sealed record RemoveForeignOverrideParams(string Gpu);
 public sealed record RemoveForeignOverrideResult(
     OverrideState? State,
     IReadOnlyList<KeyValue>? Removed,
-    string? SavedAs);
+    string? SavedAs)
+{
+    /// <summary>
+    /// True when the driver may still hold what it loaded from the deleted values: where the state is
+    /// <see cref="OverrideStatus.RemovalPending"/> a reload of the driver lets go of it, otherwise a
+    /// restart of Windows. Null from an older service, which does not say.
+    /// </summary>
+    public bool? LoadNeeded { get; init; }
+}
 
 /// <summary>Parameters of <c>keep_override</c>.</summary>
 public sealed record KeepOverrideParams(string Gpu);

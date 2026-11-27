@@ -167,10 +167,15 @@ pub struct Profile {
     /// Whether it is applied when the service starts. At most one profile
     /// per GPU model is.
     pub apply_at_start: bool,
-    /// Whether it may be marked "apply at start": every value in it is of
-    /// the kind that cannot make the GPU unstable. Worked out from the
-    /// values ([`TuningValues::safe_for_start_up`]), never taken from a
-    /// client or from the file.
+    /// Whether the kinds of its values allow the mark "apply at start" at
+    /// all: every value in it is of a kind that may be applied at start
+    /// ([`TuningValues::safe_for_start_up`]). Worked out from the values,
+    /// never taken from a client or from the file. It says nothing of the
+    /// factory maximum, which this crate does not know: for a profile that
+    /// holds a limit above it, the service allows the mark only when the
+    /// profile is `kept` and the client holds the `override` level, and
+    /// refuses it otherwise (`access_denied` for the level, `invalid_params`
+    /// for a profile not kept), whatever this says.
     pub can_apply_at_start: bool,
     /// How far it has been proven.
     pub state: ProfileState,

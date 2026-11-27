@@ -278,7 +278,7 @@ impl Governor {
     pub fn stand(&mut self, r: &Reading) -> Decision {
         self.pending = None;
         self.limits_mw = limits_total(&r.gpus);
-        self.state.fitting_sustained_mw = fitting(r.allowance_mw.as_ref().ok().copied(), self.limits_mw);
+        self.state.set_fitting(r.allowance_mw.as_ref().ok().copied(), self.limits_mw);
         let mut lines = Vec::new();
         self.reconcile(r, &mut lines);
         let rule = match self.note_rule(r) {
@@ -303,7 +303,7 @@ impl Governor {
         self.first_ms.get_or_insert(r.now_ms);
         let mut lines = Vec::new();
         self.limits_mw = limits_total(&r.gpus);
-        self.state.fitting_sustained_mw = fitting(r.allowance_mw.as_ref().ok().copied(), self.limits_mw);
+        self.state.set_fitting(r.allowance_mw.as_ref().ok().copied(), self.limits_mw);
         self.reconcile(r, &mut lines);
         let rule = self.note_rule(r);
         // The power state first, from this very sample: anything but mains
@@ -435,9 +435,10 @@ pub fn limits_total(gpus: &[GpuDraw]) -> Option<u32> {
 
 /// The sustained limit that would fit beside the GPUs' limits in force:
 /// the allowance less those limits; `None` while either is not known, and
-/// when nothing is left. Pure.
+/// when nothing is left ([`gt_core::budget::fitting_sustained`] says
+/// which). Pure.
 pub fn fitting(allowance_mw: Option<u32>, limits_mw: Option<u32>) -> Option<u32> {
-    allowance_mw?.checked_sub(limits_mw?).filter(|&left| left > 0)
+    gt_core::budget::fitting_sustained(allowance_mw, limits_mw).ok()
 }
 
 /// What a reading lacks, in the words of the log.

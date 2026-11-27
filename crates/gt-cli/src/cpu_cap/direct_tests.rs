@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gt_core::cpu_cap::ClassCaps;
+use gt_core::cpu_cap::{ClassCaps, PlanCaps, EVERY_CLASS_PRESENT};
 use gt_core::{CpuInfo, MachineInfo, PowerSource, SystemInfo};
 use gt_engine::discovery::Discovery;
 use gt_engine::testing::FakeSystem;
@@ -29,11 +29,11 @@ impl PowerPlan for FakePlan {
         Ok(PLAN.to_owned())
     }
 
-    fn mains_caps(&self, _: &str) -> Result<ClassCaps, String> {
-        Ok(self.caps)
+    fn mains_caps(&self, _: &str) -> Result<PlanCaps, String> {
+        Ok(PlanCaps::new(self.caps, EVERY_CLASS_PRESENT))
     }
 
-    fn write_mains_caps(&self, _: &str, _: &ClassCaps) -> Result<(), String> {
+    fn write_mains_caps(&self, _: &str, _: &PlanCaps) -> Result<(), String> {
         panic!("direct mode must never write the power plan")
     }
 

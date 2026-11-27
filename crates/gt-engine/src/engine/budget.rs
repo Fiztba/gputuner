@@ -139,8 +139,10 @@ impl Engine {
     /// (**which writes the power plan**). A proof of the guard's that comes
     /// with the cap at its floor already is handed to the safeguard, which
     /// **puts back a GPU's limit above its factory maximum** where one is
-    /// applied ([`Engine::battery_aside`]). Returns the lines for the log;
-    /// with no calibration under way and the budget off it only notes the
+    /// applied ([`Engine::battery_aside`]); a put-back of it that fails is
+    /// tried again at every system sample until nothing raised is left
+    /// applied. Returns the lines for the log; with no calibration under
+    /// way, the budget off and no setting aside owed it only notes the
     /// sample.
     pub fn calibration_sample(&self, event: &SampleEvent) -> Vec<String> {
         match event {
@@ -149,22 +151,34 @@ impl Engine {
                 self.tuning.budget.gpu_sample(gpu, draw_mw, sample.power_limit_mw);
                 Vec::new()
             }
-            // With none under way and the budget off the sample is only
-            // noted, without asking anything of the engine's parts.
-            SampleEvent::System { sample }
-                if !self.calibration_under_way() && !self.budget_enabled() =>
-            {
-                self.tuning.budget.note_system(sample);
-                Vec::new()
-            }
             SampleEvent::System { sample } => {
-                let mut lines = self.tuning.budget.system_sample(&self.budget_ctx(), sample);
-                if let Some(seen) = self.tuning.budget.take_battery_aside() {
-                    lines.extend(self.battery_aside(&seen));
-                }
+                // With none under way and the budget off the sample is only
+                // noted, without asking anything of the engine's parts.
+                let mut lines = if !self.calibration_under_way() && !self.budget_enabled() {
+                    self.tuning.budget.note_system(sample);
+                    Vec::new()
+                } else {
+                    self.tuning.budget.system_sample(&self.budget_ctx(), sample)
+                };
+                // A setting aside that is owed is tried at every pass, also
+                // once the budget is off, until nothing raised is left.
+                lines.extend(self.battery_aside_owed());
                 lines
             }
         }
+    }
+
+    /// One try of a setting aside the battery's part of the safeguard owes
+    /// ([`Engine::battery_aside`]), when one is owed. **Puts back a GPU's
+    /// limit above its factory maximum**, which writes to hardware. Returns
+    /// the lines for the log; with nothing owed it costs one look at memory.
+    fn battery_aside_owed(&self) -> Vec<String> {
+        let Some(owed) = self.tuning.budget.battery_owed() else { return Vec::new() };
+        let Some(pass) = self.battery_aside(&owed.seen, owed.tried, &owed.said) else {
+            return Vec::new();
+        };
+        self.tuning.budget.battery_tried(&self.budget_ctx(), pass.owed, &pass.causes, &pass.aside);
+        pass.lines
     }
 
     /// One look at a calibration under way, and at the clamp, without a

@@ -1,12 +1,14 @@
 //! Setting the cap, clearing it, and every put-back: the journal first, the
 //! write, the read-back, and putting back what was there before.
 
-use gt_core::cpu_cap::{check_cpu_cap, ClassCaps, CpuCapIncident, CpuCapIncidentKind};
+use gt_core::cpu_cap::{
+    check_cpu_cap, ClassPresence, CpuCapIncident, CpuCapIncidentKind, PlanCaps, NO_CLASS_ZERO,
+};
 
 use super::state::{read_plan, unavailable, CAP_SAFE_MODE, NO_POWER_PLAN};
 use super::{
-    caps_text, every_class, put_back_target, CapEntry, CpuCap, CpuCapChange,
-    CpuCapError, Ctx, PowerPlan,
+    before_caps, caps_text, put_back_target, CapEntry, CpuCap, CpuCapChange, CpuCapError, Ctx,
+    PowerPlan,
 };
 use crate::tuning::store::Phase;
 use crate::tuning::unix_now;
@@ -17,15 +19,15 @@ pub(super) enum PutBack {
     /// `to` was written and read back.
     Done {
         /// What the plan held.
-        now: ClassCaps,
+        now: PlanCaps,
         /// What it holds now.
-        to: ClassCaps,
+        to: PlanCaps,
     },
     /// No class held this app's value any more (or already held what was
     /// there before): nothing was written. The plan holds `now`.
     Nothing {
         /// What the plan holds.
-        now: ClassCaps,
+        now: PlanCaps,
     },
 }
 
@@ -57,9 +59,11 @@ impl CpuCap {
         let now = power.mains_caps(plan).map_err(|why| {
             format!("the power plan {plan}'s maximum processor frequency cannot be read: {why}")
         })?;
+        // A class that is absent is never written and never expected back,
+        // whatever the entry holds for it.
         let to = match ours {
             Some(ours) => put_back_target(&now, ours, &entry.before_mhz),
-            None => entry.before_mhz,
+            None => before_caps(entry, now.present),
         };
         if to == now {
             return Ok(PutBack::Nothing { now });
@@ -112,7 +116,8 @@ impl CpuCap {
     }
 
     /// Writes `entry` to the journal first (flushed), then its cap to every
-    /// class of its plan, and reads it back. **Writes the power plan.** On
+    /// class of its plan that is in `present`, and reads it back. **Writes
+    /// the power plan.** On
     /// success the entry is marked applied. A write that Windows refused or
     /// that does not read back is put back in every class (what was there
     /// before this app's first change), the entry closed and the incident
@@ -125,17 +130,22 @@ impl CpuCap {
         &self,
         ctx: &Ctx<'_>,
         entry: CapEntry,
+        present: ClassPresence,
         on_failure: Option<&dyn Fn()>,
     ) -> Result<Option<String>, CpuCapError> {
         let power = power(ctx)?;
+        if !present[0] {
+            return Err(CpuCapError::NotAvailable(NO_CLASS_ZERO.to_owned()));
+        }
         let mut next = self.file().map_err(CpuCapError::NotAvailable)?;
         next.entry = Some(entry.clone());
         self.commit(ctx, next.clone())?;
         let (plan, mhz) = (&entry.plan, entry.applied_mhz);
-        let written = power.write_mains_caps(plan, &every_class(mhz));
+        let wanted = PlanCaps::every(mhz, present);
+        let written = power.write_mains_caps(plan, &wanted);
         let back = power.mains_caps(plan);
         let cause = match (&written, &back) {
-            (Ok(()), Ok(back)) if *back == every_class(mhz) => {
+            (Ok(()), Ok(back)) if *back == wanted => {
                 if let Some(held) = next.entry.as_mut() {
                     held.phase = Phase::Applied;
                 }
@@ -201,7 +211,8 @@ impl CpuCap {
         }
     }
 
-    /// Sets a cap of `mhz` on every class of the active plan, for the client
+    /// Sets a cap of `mhz` on every class of the active plan that this
+    /// Windows has the setting for, for the client
     /// `who`. **Writes the power plan.** See the module documentation. A
     /// request that fails after it changed something on the way (it put
     /// back a cap a run left, or the watch it ran first moved or dropped
@@ -278,13 +289,16 @@ impl CpuCap {
                 left.applied_mhz, left.plan
             )));
         }
+        if !now.present[0] {
+            return Err(CpuCapError::NotAvailable(NO_CLASS_ZERO.to_owned()));
+        }
         let in_force = |entry: &CapEntry| entry.phase == Phase::Applied && entry.plan == active;
         let held = self.entry().filter(in_force);
-        let before = held.as_ref().map_or(now, |entry| entry.before_mhz);
-        check_cpu_cap(mhz, &before)?;
+        let before = held.as_ref().map_or(now, |entry| before_caps(entry, now.present));
+        check_cpu_cap(mhz, &before.mhz)?;
         let entry = CapEntry {
             plan: active.clone(),
-            before_mhz: before,
+            before_mhz: before.mhz,
             applied_mhz: mhz,
             phase: Phase::Pending,
             applied_at_unix_s: unix_now(),
@@ -292,14 +306,14 @@ impl CpuCap {
             who: who.to_owned(),
             process: crate::ceiling::process_token(),
         };
-        let outcome = self.write_entry(ctx, entry, on_failure);
+        let outcome = self.write_entry(ctx, entry, now.present, on_failure);
         let state = self.publish(ctx);
         let unsaved = outcome?;
         lines.push(format!(
             "cap: {mhz} MHz written to every class of the power plan {active} on mains, for {who}: \
              {} -> {}; what a put-back writes: {}",
             caps_text(&now),
-            caps_text(&every_class(mhz)),
+            caps_text(&PlanCaps::every(mhz, now.present)),
             caps_text(&before)
         ));
         lines.extend(unsaved);

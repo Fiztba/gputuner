@@ -5111,8 +5111,12 @@ checked**, and each is to be checked before it is built.
    only closes the journal: the values that are still this app's own, byte for byte,
    stay in the key, count as somebody else's from then on (so nothing can be written
    until `remove_foreign_override`), and a raised maximum the driver still holds is
-   not held down. Whether the app should delete what is still its own there is a
-   choice for the owner: it changes what the service deletes from the driver's key.
+   not held down. **Decided by the owner (2026-11-27): `remove_override` in that
+   state deletes the values that are still, byte for byte, what this app wrote;**
+   what somebody else changed is left alone and named; the journal records the
+   deletion before it is made, as every removal does, and a raised maximum the
+   driver may still hold is held down until the driver next loads. Nothing more is
+   deleted at start than today: the service does not delete by itself there.
 2. *The device's problem code* is not read at start, so the override's rule "its
    device reports a problem" is half built.
 3. **The CPU's cap where Windows lacks one class's setting** (confirmed). The cap reads
@@ -5123,7 +5127,12 @@ checked**, and each is to be checked before it is built.
    count as absent.
 4. *After `remove_foreign_override`* the answer does not say that the driver has to
    load again, `reload_driver` is refused, and the window says to restart Windows,
-   against the rule that nothing needs a restart. Possibly a choice for the owner.
+   against the rule that nothing needs a restart. (Confirmed in the code.) **Decided
+   by the owner (2026-11-27): a reload of the driver is offered there.** After a
+   foreign removal in the same run of Windows `reload_driver` is accepted, still
+   only from a client that holds `override`; the answer and the state say that a
+   reload or a restart is needed, and both clients offer the reload beside the
+   restart.
 5. *A stop of the service before its first discovery* puts no cap back. (Checked: it
    matters only when an earlier run was killed with a cap set and this run stops
    before it has found the hardware; the next full start puts it back. Minor.)
@@ -5171,6 +5180,129 @@ do* (in the audit's order of value; none is about this laptop's limits):
 Several of these write the driver's key, raise a limit or restart the adapter, and
 the rule for such tests stands: the owner is told exactly what is written and how it
 is put back, and agrees, before each.
+
+### Built from that list (2026-11-27)
+
+Everything below is built and tested against fakes. **None of it has run in the
+installed service, on a real driver's key, or on a Windows 10.** Each point of the
+audit was first checked against the code by the builder who took it; where the audit
+was wrong, that is said. Where an earlier section of this document says "left open"
+about one of these, this section is the newer word.
+
+**The override.**
+
+- *Remove when the override is partly gone* (item 1, as the owner decided). In the state
+  `removed_externally`, `remove_override` now takes the ordinary path: what is applied
+  and raised is put back first, the journal records the deletion as owed, the values in
+  the key that are still byte for byte what the journal wrote are deleted and the key
+  is read back. The journal is closed as `removed_externally` with what was found, what
+  the user then had deleted and what was left alone because somebody else changed it;
+  when the driver may have loaded the deleted values in this run of Windows the state
+  is `removal_pending`, the hold applies, and a reload or a restart ends it. The same
+  holds after a start that already closed the journal: while a value it names is still
+  in the key as written, the state stays `removed_externally`, those values are marked
+  as this app's own, and Remove deletes them. **At start nothing more is deleted than
+  before.** `apply_override` in that state now answers "remove it first" where it used
+  to close the journal and leave the values to become somebody else's.
+- *Found on the way, and fixed.* The ordinary removal did not record the deletion as
+  owed before deleting, although this document says every removal does; it does now,
+  and a start looks at what is owed before it judges a journal `removed_externally`,
+  so a removal that failed part-way is finished and not taken for somebody else's. And
+  a journal closed as `removed` with a deletion made after the driver may have loaded
+  the values read `none`; it reads `removal_pending` now, as every such closing does
+  except `reload_failed`.
+- *A reload after `remove_foreign_override`* (item 4, as the owner decided). After the
+  deletion the service checks whether anything is still held: the key holds no
+  override value and the driver reports every policy's minimum, default and maximum
+  as the firmware image's map holds them. If not, the answer says `load_needed`, and,
+  where no override of this app's own is open, pending or owed, the removal gets a
+  journal entry of its own (closing `foreign_removed`: nothing written by this app,
+  the deleted values named, deleted after the driver may have loaded them). The state
+  is then `removal_pending`, and the existing "let go" reload is accepted, from a
+  client that holds `override` as before. After the adapter is back: at the map's
+  factory values, settled; still held, the record closes and the state says that a
+  restart of Windows is needed after all; **where it cannot be checked (no image, no
+  map, a key that cannot be read) the record closes and nothing is claimed**, never
+  "back at factory". The state carries `foreign_removed` and the answer `load_needed`
+  (both absent from an older service, which both clients read as "restart Windows").
+  Both clients offer the reload with its usual warning. Beside an own override that is
+  open, partly removed or pending, nothing changes: the words stay "restart Windows".
+- *The device's problem code* (item 2). The service reads each matched adapter's
+  status from Windows' configuration manager (`CM_Get_DevNode_Status`; a read of the
+  device tree's record that asks nothing of the device). A known problem counts at
+  start exactly as "missing" and "degraded" do in the table under "At start": not yet
+  kept, once discovery has had its minute, the values are deleted and the override
+  closed as `removed_at_start`, with the code in the record ("code 43
+  (CM_PROB_FAILED_POST_START)"). A status that cannot be read, and a GPU that cannot
+  be matched to one adapter, are not a problem. Only the flag `DN_HAS_PROBLEM` counts;
+  a device's power state is not part of it, so a GPU that Windows has merely switched
+  off is not taken for one with a problem (Microsoft's pages do not say this in so
+  many words; no switched-off device could be looked at here). Left open: every
+  problem code counts, also those that only say Windows wants a restart after a
+  driver was installed.
+- *A shutdown of Windows inside the two minutes* (item 8). **At a shutdown of Windows,
+  and at no other stop,** the record of a first run under an override that is still
+  before its check is settled, and so is a reload whose check has passed and that is
+  still inside its two minutes: the next start begins the first run again, with its
+  check, instead of deleting the values as `removed_at_start`. Not at a stop of the
+  service alone, although the builder first made it so: an override's values stay in
+  force with the driver when the service stops, the run of Windows they are tried in
+  is not over, and a crash later in it must still be found; a service that starts
+  again in the same run finds its record and carries on. So a service that is stopped
+  inside the two minutes and not started again before Windows shuts down still loses
+  the override at the next start, on the safe side.
+- *A raised profile marked for start* (item 8): no fault in the rule. The profile's
+  own flag is worked out from the kinds of controls, the service enforces the stricter
+  rule (kept, and the `override` level), and the command line tells the two refusals
+  apart by reading the controls. Two comments said otherwise and were corrected.
+- *A reload after an override closed as `unexpected`* (item 10): accepted, as the audit
+  read it, and pinned by a test. **Found by that test and left open:** the hold keeps
+  a raised maximum down only when the driver reports exactly the board power maximum
+  this app wrote; a driver load this app did not make that leaves another raised
+  maximum is not held until the reload.
+- Left open by these: Safe Mode, the offline removal and uninstall act on open journals
+  only, so they do not delete what a closed, partly removed journal still names;
+  reports and baselines still count such values as an outside modification; an entry
+  for a foreign removal replaces an older closed journal of the GPU (its proof is kept
+  elsewhere); an older build cannot read a journal with the new closing and would say
+  `unknown`.
+
+**The CPU's cap and the adapter budget.**
+
+- *A class Windows has no setting for is absent* (item 3). Windows answers "file not
+  found" (2) for a power setting it does not define; Microsoft's pages name no code,
+  so this was found by reading a setting id that no Windows defines and is pinned by
+  a test that only reads. A plan that does not exist answers the same, so a class
+  counts as absent only when both its mains and its battery read answer so and the
+  plan is among the machine's plans; every other failure stays a failure. The cap
+  then works on the classes that are there: the write, the read-back, the watch's
+  "somebody else changed it", every put-back, a plan change and the budget's and the
+  calibration's cap never write an absent class and never expect a value from it.
+  Without class 0 the cap is `unavailable` and says why. The journal's form is
+  unchanged; an earlier build's three numbers are read and an absent class is never
+  written from them. The state carries `absent_classes` (empty from an older service),
+  and the command line says "class 2: not on this Windows", never "no cap". **Not run
+  on a Windows that lacks a class:** the development laptop has all three.
+- *The battery's part of the safeguard tries again* (item 6). A setting aside that is
+  owed stays owed until a try leaves nothing raised applied, and is tried after every
+  system sample, also with the budget switched off since, bounded as the watch's look
+  is and skipped while another change runs. A failure is logged once for each cause.
+- *The budget says a setting aside* (item 6): the guard's state carries
+  `battery_aside` (when, which GPUs, whether it is put back), `gputuner budget show`
+  has a line for it and the window's drain guard card a sentence, shown as a caution
+  while the put-back has not succeeded. The window names the GPU by its id there.
+- *Two things the wire could not say* (item 9). While the guard settles its resting
+  voltage the state carries `settling_until_unix_s`; the status stays `watching`,
+  because an older command line reads the status strictly and would fail on a fifth.
+  And `fitting_none` says why no sustained limit is given: nothing is left for the
+  CPU, a GPU's limit is not known, or the allowance is not known. Both clients say
+  which; with an older service they keep their old words.
+
+**Not built:** a cap put back at a stop before the first discovery (item 5; minor, see
+there), the independent review (item 7), the two tests that fail now and then under
+load, and the small leftovers the audit called negligible.
+
+Tests: 2,437 Rust tests (5 ignored) and 259 and 536 in the window (795), run together after all three builders had finished.
 
 ## Build order
 

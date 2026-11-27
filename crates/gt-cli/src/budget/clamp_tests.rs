@@ -6,7 +6,7 @@
 //! each refusal in its words. Nothing here reaches a service, a power plan
 //! or any hardware.
 
-use gt_core::budget::{ClampState, ClampStatus};
+use gt_core::budget::{ClampState, ClampStatus, FittingNone};
 
 use super::clamp_text::{self, status_sentence, NOT_SET_HERE};
 use super::text::{show, WHAT_THEY_ARE_FOR, WHAT_THEY_DO};
@@ -77,9 +77,9 @@ fn the_holding_example_shows_every_line_of_the_clamp() {
          sustained limit that would fit beside the GPUs' limits in force: 124.0 W (the allowance \
          less those limits)\n    \
          {NOT_SET_HERE}\n  \
-         drain guard: watching: while the machine runs on mains it watches for the battery \
-         helping the adapter (a discharge, or its voltage sagging under load) and learns a lower \
-         limit only on proof of it; nothing is learned from a single sag\n  \
+         drain guard: settling: the machine came onto mains, or a limit was learned or forgotten, \
+         so for a minute the guard gathers the battery's resting voltage and judges nothing, until \
+         2025-11-10 16:07:40 UTC\n  \
          still missing: nothing\n  \
          calibration under way: none\n  \
          newest calibration: the system reserve, ended 2025-11-10 16:06:30 UTC (1 min ago); a \
@@ -291,6 +291,21 @@ fn the_fitting_sustained_limit_is_said_also_when_nothing_is_left() {
          not known"
     );
     assert!(!shown.contains(NOT_SET_HERE), "{shown}");
+    // A service of today says which it is.
+    for (why, said) in [
+        (FittingNone::NothingLeft, "none fits: nothing is left of the allowance beside those limits"),
+        (FittingNone::LimitNotKnown, "not known: a GPU's power limit in force could not be read"),
+        (FittingNone::AllowanceNotKnown, "not known: the allowance is not known"),
+    ] {
+        let state = with_clamp(ClampStatus::Holding, |clamp| {
+            clamp.fitting_sustained_mw = None;
+            clamp.fitting_none = Some(why);
+        });
+        assert_eq!(
+            line(&self::shown(&state), "sustained limit"),
+            format!("sustained limit that would fit beside the GPUs' limits in force: {said}")
+        );
+    }
     // A figure comes with who sets that limit, on the line after it.
     let shown = self::shown(&typed_state(ON_EXAMPLE));
     assert!(

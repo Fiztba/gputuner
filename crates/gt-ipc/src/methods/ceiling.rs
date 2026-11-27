@@ -217,6 +217,13 @@ pub struct RemoveForeignOverrideResult {
     /// The name of the file in the service's data folder they were saved to
     /// before anything was deleted. `None` when there was nothing to save.
     pub saved_as: Option<String>,
+    /// True when the driver may still hold what it loaded from the deleted
+    /// values: it lets go of it when it next loads. Where the state is
+    /// `removal_pending`, `reload_driver` makes that load now; otherwise
+    /// (an override of this app's is in the key beside them) a restart of
+    /// Windows does. False from an older service.
+    #[serde(default)]
+    pub load_needed: bool,
 }
 
 /// Parameters of `get_override`.

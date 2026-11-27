@@ -8,7 +8,9 @@
 
 use std::fmt::Write as _;
 
-use gt_core::budget::{allowance_mw, BudgetState, ClampState, ClampStatus, CLAMP_AVERAGE_READINGS};
+use gt_core::budget::{
+    allowance_mw, BudgetState, ClampState, ClampStatus, FittingNone, CLAMP_AVERAGE_READINGS,
+};
 
 use super::{guard_text, standing_text};
 use super::text::{heading, state_lines, watts};
@@ -191,11 +193,24 @@ fn fitting_lines(out: &mut String, state: &BudgetState) {
             let _ = writeln!(out, "    {NOT_SET_HERE}");
         }
         None if state.enabled => {
+            // Which of the cases it is, where the service says; an older
+            // one does not, and all of them are named.
+            let why = match state.clamp.fitting_none {
+                Some(FittingNone::NothingLeft) => {
+                    "none fits: nothing is left of the allowance beside those limits"
+                }
+                Some(FittingNone::LimitNotKnown) => {
+                    "not known: a GPU's power limit in force could not be read"
+                }
+                Some(FittingNone::AllowanceNotKnown) => "not known: the allowance is not known",
+                None => {
+                    "none can be given: nothing is left of the allowance beside those limits, or \
+                     one of them or the allowance is not known"
+                }
+            };
             let _ = writeln!(
                 out,
-                "  sustained limit that would fit beside the GPUs' limits in force: none can be \
-                 given: nothing is left of the allowance beside those limits, or one of them or \
-                 the allowance is not known"
+                "  sustained limit that would fit beside the GPUs' limits in force: {why}"
             );
         }
         None => {}

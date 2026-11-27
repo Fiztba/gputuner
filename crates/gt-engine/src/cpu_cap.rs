@@ -3,7 +3,10 @@
 //! by hand").
 //!
 //! The cap is the mains value of "Maximum processor frequency" in the active
-//! power plan, the same number of megahertz for each efficiency class. It
+//! power plan, the same number of megahertz for each efficiency class this
+//! Windows has the setting for. A class it has none for is *absent*: it is
+//! never written, never expected to hold a value, and never taken for a
+//! change by somebody else; without class 0 there is no cap at all. It
 //! has nothing to do with a GPU: an engine that has closed its hardware
 //! while a display adapter restarts still reads, sets, clears and watches
 //! it. It follows the discipline of every control of this app:
@@ -39,7 +42,9 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
-use gt_core::cpu_cap::{ClassCaps, CpuCapIncident, CpuCapRefusal, CPU_CAP_CLASSES};
+use gt_core::cpu_cap::{
+    ClassCaps, ClassPresence, CpuCapIncident, CpuCapRefusal, PlanCaps, CPU_CAP_CLASSES,
+};
 use gt_platform::secure_dir::Trust;
 
 use crate::tuning::store::TuningStoreError;
@@ -60,12 +65,15 @@ pub trait PowerPlan: Send + Sync {
     fn active_plan(&self) -> Result<String, String>;
 
     /// The caps the plan `plan` holds on mains, one per efficiency class, in
-    /// megahertz (`0`: none). Only reads.
-    fn mains_caps(&self, plan: &str) -> Result<ClassCaps, String>;
+    /// megahertz (`0`: none), with the classes this Windows has the setting
+    /// for; an absent class reads as `0`. Only reads.
+    fn mains_caps(&self, plan: &str) -> Result<PlanCaps, String>;
 
-    /// **Writes the mains caps** of the plan `plan`, and has Windows take
-    /// them when that plan is the active one. Nothing else is changed.
-    fn write_mains_caps(&self, plan: &str, mhz: &ClassCaps) -> Result<(), String>;
+    /// **Writes the mains caps** of the plan `plan` for the classes in
+    /// `caps.present`, and has Windows take them when that plan is the
+    /// active one. A class that is absent is not written; nothing else is
+    /// changed.
+    fn write_mains_caps(&self, plan: &str, caps: &PlanCaps) -> Result<(), String>;
 
     /// The processor's nominal frequency in megahertz, as Windows reports it
     /// for its fastest core; `None` when it does not say. Only reads.
@@ -100,17 +108,17 @@ impl PowerPlan for PlatformPowerPlan {
         gt_platform::power_plan::active_plan().map_err(|error| error.to_string())
     }
 
-    fn mains_caps(&self, plan: &str) -> Result<ClassCaps, String> {
+    fn mains_caps(&self, plan: &str) -> Result<PlanCaps, String> {
         gt_platform::power_plan::read_frequency_caps(plan)
-            .map(|caps| caps.mains_mhz)
+            .map(|caps| PlanCaps::new(caps.mains_mhz, caps.present))
             .map_err(|error| error.to_string())
     }
 
-    fn write_mains_caps(&self, plan: &str, mhz: &ClassCaps) -> Result<(), String> {
+    fn write_mains_caps(&self, plan: &str, caps: &PlanCaps) -> Result<(), String> {
         if !self.writes {
             return Err("this engine only reads the power plan and writes nothing".to_owned());
         }
-        gt_platform::power_plan::write_mains_frequency_caps(plan, mhz)
+        gt_platform::power_plan::write_mains_frequency_caps(plan, &caps.mhz, &caps.present)
             .map_err(|error| error.to_string())
     }
 
@@ -283,31 +291,48 @@ impl CpuCap {
 /// What a put-back writes into a plan that holds `now`: for every class
 /// whose value is one this app wrote (`ours`), the value from `before`; for
 /// every other class, what it holds, so that nobody else's value is written
-/// over. Pure.
-pub fn put_back_target(now: &ClassCaps, ours: &[u32], before: &ClassCaps) -> ClassCaps {
-    std::array::from_fn(|class| {
-        if ours.contains(&now[class]) {
+/// over. A class that is absent stays absent, whatever `before` says of it
+/// (an entry of an earlier build holds three numbers). Pure.
+pub fn put_back_target(now: &PlanCaps, ours: &[u32], before: &ClassCaps) -> PlanCaps {
+    let to = std::array::from_fn(|class| {
+        if now.present[class] && ours.contains(&now.mhz[class]) {
             before[class]
         } else {
-            now[class]
+            now.mhz[class]
         }
-    })
+    });
+    PlanCaps::new(to, now.present)
 }
 
 /// Caps as text for the log and the incidents: `3000 MHz` when every class
-/// holds the same, else each class's in turn, `3000 MHz / 2500 MHz / no
-/// cap`; `0` is "no cap". Pure.
-pub fn caps_text(caps: &ClassCaps) -> String {
+/// that is there holds the same, else each class's in turn, `3000 MHz /
+/// 2500 MHz / no cap`; `0` is "no cap". A class this Windows has no setting
+/// for is said to be absent, never "no cap". Pure.
+pub fn caps_text(caps: &PlanCaps) -> String {
     let one = |mhz: u32| if mhz == 0 { "no cap".to_owned() } else { format!("{mhz} MHz") };
-    if caps.iter().all(|&mhz| mhz == caps[0]) {
-        return one(caps[0]);
+    let there: Vec<u32> =
+        (0..CPU_CAP_CLASSES).filter(|&class| caps.present[class]).map(|c| caps.mhz[c]).collect();
+    let absent = caps.absent();
+    let values = if there.iter().all(|&mhz| Some(&mhz) == there.first()) {
+        there.first().map_or_else(|| "nothing".to_owned(), |&mhz| one(mhz))
+    } else {
+        (0..CPU_CAP_CLASSES)
+            .map(|class| if caps.present[class] { one(caps.mhz[class]) } else { "absent".to_owned() })
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    if absent.is_empty() {
+        return values;
     }
-    caps.iter().map(|&mhz| one(mhz)).collect::<Vec<_>>().join(" / ")
+    let numbers = absent.iter().map(usize::to_string).collect::<Vec<_>>().join(" and ");
+    let word = if absent.len() == 1 { "class" } else { "classes" };
+    format!("{values} (Windows has no setting for efficiency {word} {numbers} here)")
 }
 
-/// Every class at `mhz`.
-fn every_class(mhz: u32) -> ClassCaps {
-    [mhz; CPU_CAP_CLASSES]
+/// What the journal's values from before come to on a Windows whose
+/// classes are `present`: an absent class holds `0`.
+fn before_caps(entry: &CapEntry, present: ClassPresence) -> PlanCaps {
+    PlanCaps::new(entry.before_mhz, present)
 }
 
 #[cfg(test)]

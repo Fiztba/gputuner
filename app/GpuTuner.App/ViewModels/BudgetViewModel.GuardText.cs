@@ -59,6 +59,44 @@ public sealed partial class BudgetViewModel
             ? inUse
             : null;
 
+    /// <summary>
+    /// What a settling guard does, until the moment the state gives: it reads <c>watching</c> on
+    /// the wire, with the settling's end beside it.
+    /// </summary>
+    internal static string SettlingOf(long untilUnixS) =>
+        "Settling: the machine came onto mains, or a limit was learned or forgotten. For a minute the guard " +
+        $"gathers the battery's resting voltage and judges nothing, until {LocalSeconds(untilUnixS)}.";
+
+    /// <summary>A moment as the local time of day to the second: the settling lasts a minute only.</summary>
+    private static string LocalSeconds(long unixSeconds)
+    {
+        try
+        {
+            return DateTimeOffset.FromUnixTimeSeconds(unixSeconds).ToLocalTime()
+                .ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return Format.NotAvailable;
+        }
+    }
+
+    /// <summary>The newest setting aside for the battery, in one sentence.</summary>
+    internal static string BatteryAsideOf(BatteryAside aside)
+    {
+        var one = aside.Gpus.Count == 1;
+        var gpus = string.Join(", ", aside.Gpus);
+        var whose = one
+            ? $"the limit above its factory maximum on the GPU {gpus}"
+            : $"the limits above their factory maximum on the GPUs {gpus}";
+        var how = aside.PutBack
+            ? one ? "It was put back." : "They were put back."
+            : "Putting it back has failed so far and is tried again every time the service samples, so " +
+              (one ? "it" : "they") + " may still be in place.";
+        return $"On {Format.LocalTime(aside.AtUnixS)}, the drain guard had proof that the battery helps on mains while the " +
+               $"CPU's cap was at its floor already, so the safeguard set {whose} aside. {how}";
+    }
+
     /// <summary>What the guard is doing, in a sentence for every status.</summary>
     internal static string GuardStatusOf(BudgetState state)
     {
@@ -66,6 +104,7 @@ public sealed partial class BudgetViewModel
         return guard?.Status switch
         {
             GuardStatus.Off => GuardOff,
+            GuardStatus.Watching when guard.SettlingUntilUnixS is { } until => SettlingOf(until),
             GuardStatus.Watching => Watching,
             GuardStatus.NotWatching =>
                 "Not watching the battery now. " +

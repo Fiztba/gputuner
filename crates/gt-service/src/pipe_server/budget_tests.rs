@@ -318,7 +318,8 @@ fn every_subscriber_is_sent_the_budget_event_and_both_numbers_end_as_the_wire_ex
     let mut example = schema("budget.event.json");
     let wanted = &mut example["data"]["state"];
     wanted["guard"] = json!({
-        "status": "off", "reason": null, "learned": null, "last_sag": null, "not_learned": null
+        "status": "off", "reason": null, "learned": null, "last_sag": null, "not_learned": null,
+        "settling_until_unix_s": null, "battery_aside": null
     });
     wanted["limit_in_use_mw"] = json!(330_000);
     for (field, mw) in [("allowance_mw", 299_000), ("fitting_sustained_mw", 124_000), ("cpu_share_mw", 124_000)] {

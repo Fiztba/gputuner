@@ -122,7 +122,7 @@ pub(super) fn would_hold(file: &BudgetFile, rating_mw: Option<u32>, limits: &[Gp
     let mut state = ClampState::off();
     let Ok(allowance) = allowance(file, rating_mw) else { return state };
     state.allowance_mw = Some(allowance);
-    state.fitting_sustained_mw = governor::fitting(Some(allowance), in_force_sum(limits));
+    state.set_fitting(Some(allowance), in_force_sum(limits));
     let Ok(highest) = limits_sum(&highest_of(limits)) else { return state };
     state.gpu_limits_mw = Some(highest);
     state.cpu_share_mw = gt_core::budget::cpu_share_mw(allowance, highest);
@@ -147,7 +147,8 @@ fn highest_of(limits: &[GpuLimit]) -> Vec<(GpuId, Result<u32, String>)> {
 pub(super) fn view(governor: &governor::Governor, allowance: Result<u32, String>) -> ClampState {
     let mut state = governor.state().clone();
     state.allowance_mw = allowance.as_ref().ok().copied();
-    state.fitting_sustained_mw = governor::fitting(state.allowance_mw, governor.limits_mw());
+    let allowance_mw = state.allowance_mw;
+    state.set_fitting(allowance_mw, governor.limits_mw());
     // The share follows the numbers at once; the standing cap is the one
     // set, which follows at the next pass.
     if let (Some(allowance), Some(limits)) = (state.allowance_mw, state.gpu_limits_mw) {
@@ -204,6 +205,7 @@ fn notable(before: &ClampState, after: &ClampState) -> bool {
         || before.cap_mhz != after.cap_mhz
         || before.allowance_mw != after.allowance_mw
         || before.fitting_sustained_mw != after.fitting_sustained_mw
+        || before.fitting_none != after.fitting_none
         || before.gpu_limits_mw != after.gpu_limits_mw
         || before.cpu_share_mw != after.cpu_share_mw
         || before.standing_cap_mhz != after.standing_cap_mhz

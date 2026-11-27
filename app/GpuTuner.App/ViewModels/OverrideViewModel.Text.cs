@@ -187,6 +187,9 @@ public sealed partial class OverrideViewModel
             OverrideStatus.Written when reloading =>
                 "Written: GPUTuner's values are in the driver's settings exactly as it wrote them, and the " +
                 "graphics driver is being reloaded to load them.",
+            OverrideStatus.RemovalPending when reloading && state.ForeignRemoved is not null =>
+                "Removal pending: GPUTuner has deleted another program's values, and the graphics driver is " +
+                "being reloaded to let go of what it loaded from them.",
             OverrideStatus.RemovalPending when reloading =>
                 "Removal pending: GPUTuner has deleted its values, and the graphics driver is being reloaded " +
                 "to let go of them.",
@@ -199,6 +202,10 @@ public sealed partial class OverrideViewModel
                 "but nothing has changed for the GPU yet: the driver reads them only when it loads. " +
                 "The driver has to load again for them to take effect: reload it now with " +
                 "\"Reload the graphics driver now...\" on this page, or restart Windows.",
+            OverrideStatus.RemovalPending when state.ForeignRemoved is not null =>
+                "Removal pending: GPUTuner has deleted values another program wrote, but the driver keeps " +
+                "what it loaded from them until it loads again, and GPUTuner writes no override before " +
+                "that. Reload it now with \"Reload the graphics driver now...\" on this page, or restart Windows.",
             OverrideStatus.RemovalPending =>
                 "Removal pending: GPUTuner has deleted its values, but the driver keeps the maximum " +
                 "it loaded until it loads again. To be back at the factory values, reload it now with " +
@@ -235,6 +242,10 @@ public sealed partial class OverrideViewModel
                 "Removed in Safe Mode: Windows was started in Safe Mode, where the NVIDIA driver is not " +
                 "loaded, and the service removed GPUTuner's values there without being asked. The next " +
                 "normal start of Windows is at the factory values.",
+            OverrideStatus.RemovedExternally when (state.KeyValues ?? []).Any(v => v is { Own: true }) =>
+                "Partly removed by something else: some of the values GPUTuner wrote are gone from the " +
+                "driver's settings, or somebody else changed them; the rest are still there exactly as " +
+                "GPUTuner wrote them. Remove deletes those, and leaves alone what somebody else changed.",
             OverrideStatus.RemovedExternally =>
                 "Removed by something else: the values GPUTuner wrote are gone from the driver's " +
                 "settings, or somebody else changed them. The service does not write them again by itself.",
@@ -278,6 +289,20 @@ public sealed partial class OverrideViewModel
     internal static IReadOnlyList<string> AfterLinesOf(OverrideState state)
     {
         var lines = new List<string>();
+        if (state.ForeignRemoved is { } foreign)
+        {
+            var names = (foreign.Names ?? []).Where(n => n is not null).ToList();
+            lines.Add($"Values another program wrote, removed {Format.LocalTime(foreign.RemovedAtUnixS)}: " +
+                      (names.Count == 0 ? "none named." : string.Join(", ", names) + "."));
+            if (foreign.AfterLoad is { } after)
+            {
+                lines.Add("  " + (after.AtFactory
+                    ? "The driver has loaded again since, and reports the factory values."
+                    : "The driver has loaded again since; whether it reports the factory values could not be checked.") +
+                    (string.IsNullOrWhiteSpace(after.Text) ? string.Empty : " " + Format.Sentence(after.Text)));
+            }
+        }
+
         if (state.Check is { } check)
         {
             lines.Add($"Check after the driver loaded the values, {Format.LocalTime(check.AtUnixS)}: " +
@@ -414,8 +439,10 @@ public sealed partial class OverrideViewModel
     /// <summary>The one question before another program's values are removed; it names them.</summary>
     internal static string ForeignQuestion(IEnumerable<KeyValue> foreign) =>
         "Remove the values another program wrote: " + string.Join(", ", foreign.Select(v => v.Name)) + "?\n\n" +
-        "They are saved first to a file in the service's data folder. Windows has to be restarted " +
-        "afterwards: the driver keeps what it loaded until then, and GPUTuner writes no override before that.";
+        "They are saved first to a file in the service's data folder. The driver keeps what it loaded " +
+        "from them until it loads again, and GPUTuner writes no override before that: afterwards this " +
+        "page offers \"Reload the graphics driver now...\" beside a restart of Windows, unless an " +
+        "override of GPUTuner's is in the driver's settings beside them; then Windows has to be restarted.";
 
     /// <summary>The line after a write the service carried out.</summary>
     internal static string WrittenMessage(OverrideState? state) => state switch
@@ -479,8 +506,19 @@ public sealed partial class OverrideViewModel
         text += result.SavedAs is { Length: > 0 } file
             ? $"They were saved first, to {file} in the service's data folder. "
             : "The service's answer names no file they were saved to. ";
-        return text + "Restart Windows now: the driver keeps what it loaded until then, and GPUTuner " +
-               "writes no override before that.";
+        return text + result switch
+        {
+            { LoadNeeded: true, State.Status: OverrideStatus.RemovalPending } =>
+                "The driver keeps what it loaded from them until it loads again, and GPUTuner writes no " +
+                "override before that: reload it now with \"Reload the graphics driver now...\" on this " +
+                "page, or restart Windows.",
+            { LoadNeeded: false } =>
+                "The driver reports the factory values of the firmware image, so it holds nothing of them: " +
+                "no reload and no restart is needed.",
+            // An override of GPUTuner's beside them, or an older service that does not say.
+            _ => "Restart Windows now: the driver keeps what it loaded until then, and GPUTuner " +
+                 "writes no override before that.",
+        };
     }
 
     internal static string AllowOutcome(bool asked, MachineSettings? settings) => settings switch

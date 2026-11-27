@@ -100,9 +100,9 @@ pub enum Closing {
     /// planned change. This app deleted its values.
     Unexpected,
     /// The first run of Windows under the values did not end in an orderly
-    /// way, the GPU was missing or its backend degraded before a check had
-    /// passed, or the run could not be told. This app deleted its values at
-    /// start.
+    /// way, the GPU was missing, its backend degraded or its device
+    /// reporting a problem to Windows before the override was kept, or the
+    /// run could not be told. This app deleted its values at start.
     RemovedAtStart,
     /// The firmware version or the GPU is not the one the values were
     /// written for. This app deleted its values.
@@ -115,6 +115,14 @@ pub enum Closing {
     /// came back within the wait: the values were deleted through the
     /// registry alone ([`crate::ceiling::offline`]).
     ReloadFailed,
+    /// Not an override of this app's: the entry of a removal of override
+    /// values this app did not write (`remove_foreign_override`), made
+    /// while the driver may have loaded them. It names nothing written
+    /// (`written` is empty); `key_before` holds the values deleted, and
+    /// `deleted_after_load` says that the driver may hold what it loaded
+    /// from them, so that the state is `removal_pending` and a reload of
+    /// the driver lets go of it ([`OverrideJournal::is_foreign_removal`]).
+    ForeignRemoved,
 }
 
 impl Closing {
@@ -123,7 +131,9 @@ impl Closing {
     pub fn shown_status(self) -> Option<gt_core::OverrideStatus> {
         use gt_core::OverrideStatus as S;
         match self {
-            Self::NotWritten | Self::Removed | Self::RemovedExternally => None,
+            Self::NotWritten | Self::Removed | Self::RemovedExternally | Self::ForeignRemoved => {
+                None
+            }
             Self::Ineffective => Some(S::Ineffective),
             Self::Unexpected => Some(S::Unexpected),
             Self::RemovedAtStart => Some(S::RemovedAtStart),
@@ -145,6 +155,7 @@ impl Closing {
             Self::IdentityChanged => "identity changed",
             Self::RemovedInSafeMode => "removed in Safe Mode",
             Self::ReloadFailed => "reload failed",
+            Self::ForeignRemoved => "values GPUTuner did not write removed",
         }
     }
 }
@@ -331,6 +342,40 @@ impl OverrideJournal {
     /// this journal says was written. Pure.
     pub fn wrote(&self, name: &str, data_hex: &str) -> bool {
         self.written.iter().any(|value| value.name == name && same_bytes(&value.data_hex, data_hex))
+    }
+
+    /// True for a journal closed as `removed_externally`: somebody else
+    /// removed or changed some of what this app wrote.
+    pub fn closed_removed_externally(&self) -> bool {
+        matches!(self.status, JournalStatus::Closed { how: Closing::RemovedExternally, .. })
+    }
+
+    /// Whether this journal still has values of its own in `key`: it is
+    /// open, or closed as `removed_externally`, and `key` holds at least one
+    /// value it names byte for byte. Such a value is still this app's own:
+    /// `remove_override` deletes it. Pure.
+    pub fn own_left_in(&self, key: &[OverrideValue]) -> bool {
+        (self.is_written() || self.closed_removed_externally())
+            && key.iter().any(|value| self.wrote(&value.name, &value.data_hex))
+    }
+
+    /// True for the entry of a removal of values this app did not write
+    /// ([`Closing::ForeignRemoved`]).
+    pub fn is_foreign_removal(&self) -> bool {
+        matches!(self.status, JournalStatus::Closed { how: Closing::ForeignRemoved, .. })
+    }
+
+    /// This journal without the values it names that somebody else holds
+    /// under their names in `key` now (the name there, with other bytes):
+    /// what the driver reports of those fields is not about this app's
+    /// values. Pure.
+    pub fn without_theirs(&self, key: &[OverrideValue]) -> OverrideJournal {
+        let theirs = |name: &str| {
+            key.iter().any(|held| held.name == name && !self.wrote(&held.name, &held.data_hex))
+        };
+        let mut ours = self.clone();
+        ours.written.retain(|value| !theirs(&value.name));
+        ours
     }
 }
 

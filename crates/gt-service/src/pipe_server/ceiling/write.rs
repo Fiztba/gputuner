@@ -273,13 +273,15 @@ impl Session {
             log::line(&format!("override: {asked}: {line}"));
         }
         let (state, left) = removed.map_err(|error| refused(&asked, "not removed", &error))?;
-        let still = |value: &PlannedValue| {
+        let still = |value: &KeyValue| {
             let same = |held: &KeyValue| held.name == value.name && held.data_hex == value.data_hex;
             state.key_values.iter().any(same)
         };
-        let owned = before.as_ref().and_then(|before| before.own.as_ref());
-        let deleted: Vec<&PlannedValue> =
-            owned.iter().flat_map(|own| own.values.iter()).filter(|v| !still(v)).collect();
+        // The values that were the app's own before, and are not in the key
+        // now: what was written, or what was still as written of an
+        // override somebody else removed in part.
+        let owned = before.iter().flat_map(|before| before.key_values.iter()).filter(|v| v.own);
+        let deleted: Vec<&KeyValue> = owned.filter(|v| !still(v)).collect();
         let mut lines: Vec<String> = deleted
             .iter()
             .map(|value| format!("{asked}: deleted {} = {}", value.name, value.data_hex))
@@ -292,9 +294,15 @@ impl Session {
         }
         let was = before.as_ref().map(|before| before.status);
         let end = match (was, deleted.is_empty()) {
-            (Some(OverrideStatus::RemovedExternally), _) => format!(
+            (Some(OverrideStatus::RemovedExternally), true) => format!(
                 "the values GPUTuner wrote were gone or changed, so the override journal was \
                  closed; {}",
+                state_text(&state)
+            ),
+            (Some(OverrideStatus::RemovedExternally), false) => format!(
+                "somebody else had removed or changed part of the override, and what was still \
+                 as GPUTuner wrote it is deleted; the override journal is closed as removed \
+                 externally; {}",
                 state_text(&state)
             ),
             (_, true) => format!("nothing was deleted; {}", state_text(&state)),
@@ -338,10 +346,11 @@ impl Session {
         let p =
             parse::<m::RemoveForeignOverride>(params).map_err(|failure| unread(call, failure))?;
         let asked = format!("{call} on GPU {}", shown(p.gpu.as_str(), SHOWN_ID_CHARS));
+        let who = self.who().to_owned();
         let done = self
             .ctx
             .slot
-            .change_hardware(|| engine.remove_foreign_override(&p.gpu))
+            .change_hardware(|| engine.remove_foreign_override_by(&p.gpu, &who))
             .map_err(|why| not_made(&asked, why))?
             .map_err(|error| refused(&asked, "not removed", &error))?;
         let mut lines = Vec::new();
@@ -357,15 +366,26 @@ impl Session {
                 value.name, value.data_hex
             ));
         }
+        for line in &done.lines {
+            lines.push(format!("{asked}: {line}"));
+        }
         let end = if done.removed.is_empty() {
             format!(
                 "nothing was deleted: the key holds no value that GPUTuner did not write; {}",
                 state_text(&done.state)
             )
-        } else {
+        } else if done.load_needed && done.state.status == OverrideStatus::RemovalPending {
+            format!("done; {}", state_text(&done.state))
+        } else if done.load_needed {
             format!(
                 "done; {}; the driver keeps what it loaded from the deleted values until it next \
                  loads",
+                state_text(&done.state)
+            )
+        } else {
+            format!(
+                "done; {}; the driver reports the firmware image's factory values, so it holds \
+                 nothing of the deleted values",
                 state_text(&done.state)
             )
         };
@@ -374,6 +394,7 @@ impl Session {
             state: done.state,
             removed: done.removed,
             saved_as: done.saved_as,
+            load_needed: done.load_needed,
         };
         let answer =
             reply::<m::RemoveForeignOverride>(result).map_err(|failure| unsent(&asked, failure))?;

@@ -17,7 +17,8 @@
       "floor_mhz": 1000,
       "step_mhz": 100,
       "highest_mhz": null,
-      "last_incident": null
+      "last_incident": null,
+      "absent_classes": []
     }
   }
 }

@@ -18,8 +18,18 @@
 //! powrprof.h); "Processor power management options" for the subgroup and
 //! the setting ids; `CallNtPowerInformation` with `ProcessorInformation`,
 //! which fills one `PROCESSOR_POWER_INFORMATION` per logical processor.
+//! Pages read for the reads: learn.microsoft.com/windows/win32/api/powrprof/
+//! nf-powrprof-powerreadacvalueindex and nf-powrprof-powerreaddcvalueindex
+//! ("Returns ERROR_SUCCESS (zero) if the call was successful, and a nonzero
+//! value if the call failed"; the code for a setting that is not defined is
+//! not named there, see [`SETTING_NOT_DEFINED`]).
+//!
+//! Not every Windows has the setting for all three efficiency classes
+//! (listings of Windows 10's settings show classes 0 and 1 only). A class
+//! Windows has no setting for is *absent*: it is read as `0`, marked in
+//! [`FrequencyCaps::present`], and never written.
 
-use gt_core::cpu_cap::{ClassCaps, CPU_CAP_CLASSES};
+use gt_core::cpu_cap::{ClassCaps, ClassPresence, CPU_CAP_CLASSES};
 use windows::core::GUID;
 use windows::Win32::Foundation::{
     LocalFree, ERROR_NO_MORE_ITEMS, HLOCAL, STATUS_BUFFER_TOO_SMALL, WIN32_ERROR,
@@ -62,6 +72,9 @@ pub struct FrequencyCaps {
     pub mains_mhz: ClassCaps,
     /// The values that hold on battery. Read only; never written.
     pub battery_mhz: ClassCaps,
+    /// Which classes this Windows has the setting for; an absent class
+    /// reads as `0` in both lists.
+    pub present: ClassPresence,
 }
 
 /// A GUID as Windows writes a power plan's id: lower case, without braces,
@@ -182,6 +195,17 @@ pub fn check_plan(plan: &str) -> Result<GUID, DeviceError> {
     Ok(guid)
 }
 
+/// What `PowerReadACValueIndex` and `PowerReadDCValueIndex` answer for a
+/// setting this Windows does not define: `ERROR_FILE_NOT_FOUND` (2).
+/// Microsoft's pages for the two calls say only that they answer a nonzero
+/// error code on failure; the code was found by reading, from the active
+/// plan, a setting id in the processor subgroup that no Windows defines, and
+/// is pinned by a test that only reads
+/// (`a_setting_windows_does_not_define_reads_as_file_not_found`). A plan that
+/// is not there answers the same code, so [`read_class`] takes it for "this
+/// class is absent" only when the plan is among the machine's plans.
+pub const SETTING_NOT_DEFINED: u32 = 2;
+
 /// One class's value of the frequency cap in `plan`: mains when `mains`,
 /// else battery. Only reads.
 fn read_index(plan: &GUID, setting: &GUID, mains: bool) -> Result<u32, DeviceError> {
@@ -208,9 +232,35 @@ fn read_index(plan: &GUID, setting: &GUID, mains: bool) -> Result<u32, DeviceErr
     Ok(value)
 }
 
-/// The frequency caps the plan `plan` holds. Only reads. An error says why
-/// they cannot be read: the plan is not there, or this Windows has no such
-/// setting.
+/// Whether a read answered what Windows answers for a setting it does not
+/// define ([`SETTING_NOT_DEFINED`]).
+fn not_defined(result: &Result<u32, DeviceError>) -> bool {
+    matches!(result, Err(DeviceError::Api { code, .. }) if *code == SETTING_NOT_DEFINED)
+}
+
+/// One class's setting in `plan`, mains and battery; `None` when this
+/// Windows has no such setting: both reads answer [`SETTING_NOT_DEFINED`]
+/// and the plan is among the machine's plans. Every other failure is an
+/// error, as is the same answer for a plan that is not there. Only reads.
+fn read_class(plan: &GUID, setting: &GUID) -> Result<Option<(u32, u32)>, DeviceError> {
+    let mains = read_index(plan, setting, true);
+    let battery = read_index(plan, setting, false);
+    if not_defined(&mains) && not_defined(&battery) {
+        if plan_guids()?.contains(plan) {
+            return Ok(None);
+        }
+        return Err(DeviceError::Refused(format!(
+            "there is no power plan {} on this machine",
+            plan_text(plan)
+        )));
+    }
+    Ok(Some((mains?, battery?)))
+}
+
+/// The frequency caps the plan `plan` holds. Only reads. A class this
+/// Windows has no setting for is absent (`present` says so) and reads as `0`
+/// on mains and on battery. An error says why they cannot be read: the plan
+/// is not there, or a read failed for another reason than an absent setting.
 pub fn read_frequency_caps(plan: &str) -> Result<FrequencyCaps, DeviceError> {
     let Some(guid) = parse_plan(plan) else {
         return Err(DeviceError::Refused(format!(
@@ -218,40 +268,61 @@ pub fn read_frequency_caps(plan: &str) -> Result<FrequencyCaps, DeviceError> {
         )));
     };
     let none = [0; CPU_CAP_CLASSES];
-    let mut caps = FrequencyCaps { mains_mhz: none, battery_mhz: none };
+    let mut caps =
+        FrequencyCaps { mains_mhz: none, battery_mhz: none, present: [false; CPU_CAP_CLASSES] };
     for (class, setting) in FREQUENCY_MAXIMUM.iter().enumerate() {
-        caps.mains_mhz[class] = read_index(&guid, setting, true)?;
-        caps.battery_mhz[class] = read_index(&guid, setting, false)?;
+        if let Some((mains, battery)) = read_class(&guid, setting)? {
+            caps.mains_mhz[class] = mains;
+            caps.battery_mhz[class] = battery;
+            caps.present[class] = true;
+        }
     }
     Ok(caps)
 }
 
 /// What [`write_mains_frequency_caps`] writes for `mhz`: for each class in
-/// turn, the subgroup, the class's setting and its value. Pure.
-pub fn mains_writes(mhz: &ClassCaps) -> [(GUID, GUID, u32); CPU_CAP_CLASSES] {
-    std::array::from_fn(|class| (PROCESSOR_SUBGROUP, FREQUENCY_MAXIMUM[class], mhz[class]))
+/// `present`, in turn, the subgroup, the class's setting and its value. A
+/// class that is absent is not written. Pure.
+pub fn mains_writes(mhz: &ClassCaps, present: &ClassPresence) -> Vec<(GUID, GUID, u32)> {
+    (0..CPU_CAP_CLASSES)
+        .filter(|&class| present[class])
+        .map(|class| (PROCESSOR_SUBGROUP, FREQUENCY_MAXIMUM[class], mhz[class]))
+        .collect()
 }
 
 /// **Writes the mains value of the frequency cap** for each efficiency class
-/// in the plan `plan`, and, when that plan is the active one, has Windows
-/// take the changed values. It changes nothing else: no battery value, no
-/// other setting, no other plan. Needs an administrator or the service's
-/// account.
+/// in `present` in the plan `plan`, and, when that plan is the active one,
+/// has Windows take the changed values. It changes nothing else: no battery
+/// value, no class that is absent, no other setting, no other plan. Needs an
+/// administrator or the service's account.
 ///
-/// Before anything it refuses a plan id that is not a GUID and one that is
-/// not among the machine's power plans ([`check_plan`]). A plan that is not
+/// Before anything it refuses a `present` without class 0 (there is then no
+/// cap on this Windows), a plan id that is not a GUID and one that is not
+/// among the machine's power plans ([`check_plan`]). A plan that is not
 /// active is written and not made active: that is how a cap is put back in
 /// a plan the user has left. A write that fails part way says which classes
 /// were written; the caller reads the plan back either way.
-pub fn write_mains_frequency_caps(plan: &str, mhz: &ClassCaps) -> Result<(), DeviceError> {
+pub fn write_mains_frequency_caps(
+    plan: &str,
+    mhz: &ClassCaps,
+    present: &ClassPresence,
+) -> Result<(), DeviceError> {
+    if !present[0] {
+        return Err(DeviceError::Refused(format!(
+            "No power setting was written: {}.",
+            gt_core::cpu_cap::NO_CLASS_ZERO
+        )));
+    }
     let guid = check_plan(plan)?;
-    for (class, (subgroup, setting, value)) in mains_writes(mhz).iter().enumerate() {
+    let writes = mains_writes(mhz, present);
+    for (done, (subgroup, setting, value)) in writes.iter().enumerate() {
         write_mains_index(&guid, subgroup, setting, *value).map_err(|error| {
             DeviceError::Failed(format!(
                 "The power plan {}'s mains cap on the processor's frequency was written for {} of \
-                 its {CPU_CAP_CLASSES} efficiency classes; the next one failed: {error}.",
+                 the {} efficiency classes this Windows has it for; the next one failed: {error}.",
                 plan_text(&guid),
-                class
+                done,
+                writes.len()
             ))
         })?;
     }

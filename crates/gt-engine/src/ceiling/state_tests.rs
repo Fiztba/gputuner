@@ -21,12 +21,53 @@ fn status(journal: Result<Option<OverrideJournal>, String>, key: Result<Vec<Over
 #[test]
 fn no_journal_and_a_closed_one_are_none() {
     assert_eq!(status(Ok(None), Ok(vec![ours()]), Some(7)), OverrideStatus::None);
-    for how in [Closing::Removed, Closing::NotWritten, Closing::RemovedExternally] {
+    for how in [Closing::Removed, Closing::NotWritten, Closing::RemovedExternally, Closing::ForeignRemoved] {
         let mut journal = proof_journal("g0");
         journal.status = JournalStatus::Closed { closed_at_unix_s: 1, how, detail: "x".into() };
-        let judged = judge(&Ok(Some(journal)), &Ok(vec![ours()]), Some(7));
-        assert_eq!((judged.status, judged.own), (OverrideStatus::None, None), "{how:?}");
+        // Closed as removed externally, a value of it still in the key byte
+        // for byte is its own (brief P36-O, item 1): `remove_override`
+        // deletes it.
+        let still = match how {
+            Closing::RemovedExternally => OverrideStatus::RemovedExternally,
+            _ => OverrideStatus::None,
+        };
+        let judged = judge(&Ok(Some(journal.clone())), &Ok(vec![ours()]), Some(7));
+        assert_eq!((judged.status, judged.own), (still, None), "{how:?}");
+        let judged = judge(&Ok(Some(journal.clone())), &Ok(Vec::new()), Some(7));
+        assert_eq!(judged.status, OverrideStatus::None, "{how:?}: nothing of it in the key");
+        let unread = judge(&Ok(Some(journal)), &Err("no key".into()), Some(7));
+        assert_eq!(unread.status, OverrideStatus::None, "{how:?}: a key that cannot be read");
     }
+}
+
+#[test]
+fn a_deletion_after_the_driver_may_have_loaded_reads_pending_whatever_the_closing() {
+    for how in [Closing::Removed, Closing::RemovedExternally, Closing::ForeignRemoved, Closing::Unexpected] {
+        let mut journal = proof_journal("g0");
+        journal.status = JournalStatus::Closed { closed_at_unix_s: 1, how, detail: "x".into() };
+        journal.deleted_after_load = Some(crate::ceiling::journal::DeletedAfterLoad { in_session: Some(7) });
+        assert_eq!(status(Ok(Some(journal.clone())), Ok(Vec::new()), Some(7)), OverrideStatus::RemovalPending, "{how:?}");
+        // From the next run of Windows on, the closing shows.
+        let shown = how.shown_status().unwrap_or(OverrideStatus::None);
+        assert_eq!(status(Ok(Some(journal)), Ok(Vec::new()), Some(8)), shown, "{how:?}");
+    }
+    // A reload that failed keeps its status meanwhile, as before.
+    let mut failed = proof_journal("g0");
+    failed.status = JournalStatus::Closed { closed_at_unix_s: 1, how: Closing::ReloadFailed, detail: "x".into() };
+    failed.deleted_after_load = Some(crate::ceiling::journal::DeletedAfterLoad { in_session: Some(7) });
+    assert_eq!(status(Ok(Some(failed)), Ok(Vec::new()), Some(7)), OverrideStatus::ReloadFailed);
+}
+
+#[test]
+fn the_values_left_of_a_journal_closed_as_removed_externally_are_own() {
+    let mut closed = proof_journal("g0");
+    closed.status = JournalStatus::Closed { closed_at_unix_s: 1, how: Closing::RemovedExternally, detail: "x".into() };
+    let theirs = fake_key_value("romOverride01", 0x7000, 1);
+    let mut values: Vec<KeyValue> = [ours(), theirs.clone()].into_iter().map(|v| KeyValue::explain(v, None)).collect();
+    mark_own(&mut values, Some(&closed));
+    assert_eq!(values.iter().map(|v| v.own).collect::<Vec<_>>(), [true, false]);
+    // Reports and baselines go by the open journal alone.
+    assert_eq!(foreign(&[ours(), theirs], Some(&closed)).len(), 2);
 }
 
 #[test]

@@ -240,6 +240,21 @@ pub(crate) fn ending_line(
                             driver loaded the values and reported exactly the planned change, and \
                             nothing else moved (on_trial)."
             .to_owned(),
+        Ending::Removed if state.foreign_removed.as_ref().is_some_and(|f| {
+            f.after_load.as_ref().is_some_and(|after| !after.at_factory)
+        }) =>
+        {
+            let why = state.foreign_removed.as_ref().and_then(|f| f.after_load.as_ref());
+            format!(
+                "What came of the reload: the driver loaded again without the values GPUTuner did \
+                 not write; whether it reports the factory values could not be checked: {} (none).",
+                why.map_or("", |after| after.text.as_str())
+            )
+        }
+        Ending::Removed if state.foreign_removed.is_some() => "What came of the reload: the \
+                            values GPUTuner did not write are removed, and the driver reports the \
+                            factory values of the firmware image again (none)."
+            .to_owned(),
         Ending::Removed => "What came of the reload: the override is removed, and the driver \
                             reports the factory values again (none)."
             .to_owned(),

@@ -96,8 +96,10 @@ public sealed class OverrideTextTests
         },
         {
             OverrideStatus.RemovedExternally, null, true,
-            "Removed by something else: the values GPUTuner wrote are gone from the driver's settings, or " +
-            "somebody else changed them. The service does not write them again by itself."
+            // The example's values are GPUTuner's own: what is left of an override removed in part.
+            "Partly removed by something else: some of the values GPUTuner wrote are gone from the driver's " +
+            "settings, or somebody else changed them; the rest are still there exactly as GPUTuner wrote them. " +
+            "Remove deletes those, and leaves alone what somebody else changed."
         },
         {
             OverrideStatus.Unknown, null, true,
@@ -285,12 +287,64 @@ public sealed class OverrideTextTests
         var foreign = Result<RemoveForeignOverrideResult>(Methods.RemoveForeignOverride);
         Assert.Equal(
             "Removed 2 values that GPUTuner did not write: romOverride00, romOverride01. They were saved first, " +
-            "to saved-overrides-1763640000000.json in the service's data folder. Restart Windows now: the driver " +
-            "keeps what it loaded until then, and GPUTuner writes no override before that.",
+            "to saved-overrides-1763640000000.json in the service's data folder. The driver keeps what it loaded " +
+            "from them until it loads again, and GPUTuner writes no override before that: reload it now with " +
+            "\"Reload the graphics driver now...\" on this page, or restart Windows.",
             OverrideViewModel.ForeignRemovedMessage(foreign));
+        // An override of GPUTuner's beside them, or an older service that does not say: a restart.
+        const string restart = "Restart Windows now: the driver keeps what it loaded until then, and GPUTuner " +
+                               "writes no override before that.";
+        Assert.EndsWith(restart, OverrideViewModel.ForeignRemovedMessage(
+            foreign with { State = foreign.State! with { Status = OverrideStatus.OnTrial, ForeignRemoved = null } }));
+        Assert.EndsWith(restart, OverrideViewModel.ForeignRemovedMessage(foreign with { LoadNeeded = null }));
+        Assert.EndsWith(
+            "The driver reports the factory values of the firmware image, so it holds nothing of them: no reload " +
+            "and no restart is needed.",
+            OverrideViewModel.ForeignRemovedMessage(foreign with { LoadNeeded = false }));
         Assert.Equal(
             "Nothing was removed: the driver's settings hold no value that GPUTuner did not write.",
             OverrideViewModel.ForeignRemovedMessage(foreign with { Removed = [] }));
+    }
+
+    [Fact]
+    public void APartlyRemovedOverrideAndAForeignRemovalAreSaidWithWhatRemoveAndReloadDo()
+    {
+        // Partly removed: what is left is GPUTuner's own, and Remove deletes it.
+        var written = State(Methods.ApplyOverride);
+        var partly = written with { Status = OverrideStatus.RemovedExternally, Own = null };
+        Assert.Contains(partly.KeyValues!, v => v.Own);
+        Assert.Equal(
+            "Partly removed by something else: some of the values GPUTuner wrote are gone from the driver's " +
+            "settings, or somebody else changed them; the rest are still there exactly as GPUTuner wrote them. " +
+            "Remove deletes those, and leaves alone what somebody else changed.",
+            OverrideViewModel.StatusText(partly));
+        Assert.StartsWith("Removed by something else:", OverrideViewModel.StatusText(partly with { KeyValues = [] }));
+        var question = OverrideViewModel.RemoveChoice(null, partly);
+        Assert.StartsWith(OverrideViewModel.PartlyRemoveIntro + "The values are deleted.", question.Text);
+        Assert.StartsWith("Remove GPUTuner's override values", OverrideViewModel.RemoveChoice(null, written).Text);
+
+        // A foreign removal pending: its own words, the reload offered for it, and its endings.
+        var foreign = Result<RemoveForeignOverrideResult>(Methods.RemoveForeignOverride).State!;
+        Assert.StartsWith("Removal pending: GPUTuner has deleted values another program wrote", OverrideViewModel.StatusText(foreign));
+        Assert.Contains("It lets go of what the driver loaded from the values another program wrote",
+            OverrideViewModel.ReloadQuestion(foreign, null));
+        Assert.Contains("The screen goes black for a moment", OverrideViewModel.ReloadQuestion(foreign, null));
+        var back = foreign with
+        {
+            Status = OverrideStatus.None,
+            ForeignRemoved = foreign.ForeignRemoved! with { LoadNeeded = false, AfterLoad = new ForeignAfterLoad(true, "back") },
+        };
+        Assert.True(OverrideViewModel.AsMeant(OverrideStatus.RemovalPending, OverrideViewModel.EndingOf(back)));
+        Assert.Equal(
+            "What came of the reload: the values another program wrote are removed, and the driver reports the " +
+            "factory values of the firmware image again.",
+            OverrideViewModel.EndingLine(back));
+        var unchecked_ = back with { ForeignRemoved = back.ForeignRemoved! with { AfterLoad = new ForeignAfterLoad(false, "no image is held") } };
+        Assert.Equal(
+            "What came of the reload: the driver loaded again without the values another program wrote. Whether " +
+            "it reports the factory values could not be checked: no image is held.",
+            OverrideViewModel.EndingLine(unchecked_));
+        Assert.Contains(OverrideViewModel.AfterLinesOf(back), line => line.StartsWith("Values another program wrote, removed "));
     }
 
     [Fact]

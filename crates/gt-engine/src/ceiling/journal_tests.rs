@@ -162,6 +162,38 @@ fn a_journal_that_cannot_be_used_is_an_error_and_is_left_as_it_is() {
 }
 
 #[test]
+fn the_entry_of_a_foreign_removal_is_kept_and_an_older_file_reads_as_it_did() {
+    let dir = temp_dir("foreign-entry");
+    let gpu = GpuId::new("g0");
+    // A file an older build wrote: closed as removed externally, with its
+    // written list, and none of the closings of this build.
+    let mut older = proof_journal("g0");
+    older.status = JournalStatus::Closed { closed_at_unix_s: 12, how: Closing::RemovedExternally, detail: "f".into() };
+    save(&dir, &trust(), &older).unwrap();
+    let text = fs::read_to_string(dir.join("override-g0.json")).unwrap();
+    assert!(text.contains(r#""how": "removed_externally""#) || text.contains(r#""how":"removed_externally""#), "{text}");
+    let read = load(&dir, &trust(), &gpu).unwrap().unwrap();
+    assert!(read.closed_removed_externally() && !read.is_foreign_removal());
+    let ours = OverrideValue { name: "romOverride00".into(), data_hex: "01000000000a10000004b0a70200".into(), record: None };
+    assert!(read.own_left_in(&[fake_key_value("x", 1, 1), ours]));
+    assert!(!read.own_left_in(&[fake_key_value("romOverride00", 0x100A, 1)]), "other bytes are not its own");
+    // The entry of a removal of values this app did not write.
+    let mut entry = proof_journal("g0");
+    entry.written.clear();
+    entry.key_before = vec![fake_key_value("romOverride00", 0x100A, 210_000)];
+    entry.status = JournalStatus::Closed { closed_at_unix_s: 13, how: Closing::ForeignRemoved, detail: "g".into() };
+    entry.deleted_after_load = Some(DeletedAfterLoad { in_session: Some(7) });
+    save(&dir, &trust(), &entry).unwrap();
+    let text = fs::read_to_string(dir.join("override-g0.json")).unwrap();
+    assert!(text.contains("foreign_removed"), "{text}");
+    let read = load(&dir, &trust(), &gpu).unwrap().unwrap();
+    assert_eq!(read, entry);
+    assert!(read.is_foreign_removal() && !read.own_left_in(&entry.key_before));
+    assert_eq!(Closing::ForeignRemoved.shown_status(), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_journal_knows_which_values_it_wrote_byte_for_byte() {
     let journal = proof_journal("g0");
     assert!(journal.wrote("romOverride00", "01000000000a10000004b0a70200"));

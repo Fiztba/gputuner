@@ -397,3 +397,110 @@ fn an_override_on_trial_refuses_an_apply_and_its_removal_is_pending() {
     rig.restart(WEDNESDAY);
     assert_eq!(rig.state().status, OverrideStatus::None);
 }
+
+/// What Windows says of the devices, as a test sets it: the problem number
+/// of every GPU's device, or none; and how often it was asked.
+#[derive(Default)]
+struct Devices {
+    problem: std::sync::Mutex<Option<u32>>,
+    asked: AtomicU64,
+}
+
+impl crate::ceiling::at_start::DeviceProblems for Devices {
+    fn problem_of(&self, _gpu: &gt_core::GpuIdentity) -> Option<u32> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        *self.problem.lock().unwrap()
+    }
+}
+
+impl After {
+    /// A start in `marker` with `g0` whole to its backend and `devices` as
+    /// what Windows says of its device: the decisions.
+    fn restart_seen(&mut self, marker: u64, devices: &Arc<Devices>) -> Vec<String> {
+        self.restart_with(marker, vec![self.whole()]);
+        self.engine().use_device_status(devices.clone());
+        self.engine().override_at_start(false)
+    }
+}
+
+#[test]
+fn a_device_that_reports_a_problem_waits_a_minute_and_is_then_removed_at_start() {
+    let mut rig = After::new("after-device-problem");
+    // The vendor library half answers: the driver reports the values loaded.
+    rig.ceiling.set_power(Some(driver_with_max(174_000)));
+    let devices = Arc::new(Devices::default());
+    *devices.problem.lock().unwrap() = Some(43);
+    let lines = rig.restart_seen(TUESDAY, &devices);
+    assert_eq!(lines, ["override on GPU g0: its display adapter's device reports a problem to Windows (code 43 (CM_PROB_FAILED_POST_START)); the decision waits until discovery has had a minute"]);
+    assert_eq!(rig.ceiling.key_now(), [proof_value()]);
+    assert!(rig.journal().first_run.is_none(), "no first run begins on a device with a problem");
+    let lines = rig.tick(5);
+    assert!(has(&lines, "its display adapter's device reports a problem to Windows (code 43 (CM_PROB_FAILED_POST_START)) once discovery had had a minute, and no check after the driver loaded had passed yet, so the values GPUTuner wrote (romOverride00) are deleted and the override journal is closed as removed at start"), "{lines:?}");
+    assert!(has(&lines, "deleted romOverride00"), "{lines:?}");
+    assert!(rig.ceiling.key_now().is_empty());
+    assert_eq!(rig.closed_how(), Some(Closing::RemovedAtStart));
+    // The journal's closing names the code.
+    let JournalStatus::Closed { detail, .. } = rig.journal().status else { panic!() };
+    assert!(detail.contains("code 43 (CM_PROB_FAILED_POST_START)"), "{detail}");
+}
+
+#[test]
+fn a_device_with_no_problem_or_none_known_decides_as_before() {
+    // No problem known (a device switched off to save power has none, and
+    // a status that cannot be read is none): the first run begins.
+    let mut rig = After::new("after-device-none");
+    rig.ceiling.set_power(Some(driver_with_max(174_000)));
+    let devices = Arc::new(Devices::default());
+    let lines = rig.restart_seen(TUESDAY, &devices);
+    assert!(has(&lines, "this is the first run of Windows under the values GPUTuner wrote"), "{lines:?}");
+    assert!(devices.asked.load(Ordering::SeqCst) >= 1, "the seam was asked");
+    assert!(has(&rig.tick(120), "the check passed, and the override is on trial"));
+    assert_eq!(rig.ceiling.key_now(), [proof_value()]);
+    // (A kept override stays whatever its device reports: the proof cannot
+    // be kept, so that row is pinned by the decision's own tests.)
+}
+
+#[test]
+fn an_orderly_stop_inside_the_first_run_settles_it_and_the_next_start_begins_it_again() {
+    let mut rig = After::new("after-stop-settles");
+    rig.ceiling.set_power(Some(driver_with_max(174_000)));
+    rig.restart(TUESDAY);
+    rig.tick(60);
+    assert!(rig.journal().first_run_in_progress());
+    // A shutdown of Windows (the service calls this at no other stop) inside the two
+    // minutes: the record is settled, and only the journal is written.
+    let lines = rig.engine().settle_override_first_runs_at_stop();
+    assert_eq!(lines, ["override on GPU g0: Windows is shutting down inside the first run under the values GPUTuner wrote, before its check; the record of that first run is settled, so the next start begins the first run again instead of deleting the values"]);
+    assert_eq!(rig.journal().first_run, None);
+    assert!(rig.journal().is_written());
+    assert_eq!(rig.engine().override_checks_pending(), 0);
+    assert!(rig.ceiling.deletes().is_empty() && rig.ceiling.key_now() == [proof_value()]);
+    assert!(rig.engine().settle_override_first_runs_at_stop().is_empty(), "once");
+    // The next run of Windows begins the first run again, and checks it.
+    let lines = rig.restart(WEDNESDAY);
+    assert!(has(&lines, "this is the first run of Windows under the values GPUTuner wrote"), "{lines:?}");
+    assert_eq!(rig.journal().first_run.map(|first| first.boot_session), Some(WEDNESDAY));
+    assert!(has(&rig.tick(120), "the check passed, and the override is on trial"));
+    // Nothing to settle once the check has been made.
+    assert!(rig.engine().settle_override_first_runs_at_stop().is_empty());
+}
+
+#[test]
+fn a_first_run_left_without_an_orderly_stop_is_still_removed_at_start() {
+    // A crash, a kill or a power loss: the settling is never called.
+    let mut rig = After::new("after-stop-crash");
+    rig.ceiling.set_power(Some(driver_with_max(174_000)));
+    rig.restart(TUESDAY);
+    let lines = rig.restart(WEDNESDAY);
+    assert!(has(&lines, "did not end in an orderly way"), "{lines:?}");
+    assert_eq!(rig.closed_how(), Some(Closing::RemovedAtStart));
+    // A record of an earlier run of Windows is not settled by a stop in a
+    // later one: that run did not end in an orderly way.
+    let mut rig = After::new("after-stop-earlier");
+    rig.ceiling.set_power(Some(driver_with_max(174_000)));
+    rig.restart(TUESDAY);
+    let gpus = vec![rig.whole()];
+    rig.restart_with(WEDNESDAY, gpus);
+    assert!(rig.engine().settle_override_first_runs_at_stop().is_empty());
+    assert_eq!(rig.journal().first_run.map(|first| first.boot_session), Some(TUESDAY));
+}

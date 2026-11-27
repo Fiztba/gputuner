@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use gt_core::cpu_cap::ClassCaps;
+use gt_core::cpu_cap::{ClassCaps, ClassPresence, PlanCaps, CPU_CAP_CLASSES, EVERY_CLASS_PRESENT};
 
 use crate::cpu_cap::PowerPlan;
 
@@ -41,6 +41,10 @@ pub struct FakePowerPlan {
 
 struct PlanState {
     plans: Vec<(String, ClassCaps)>,
+    /// Which classes this Windows has the setting for (every plan alike).
+    present: ClassPresence,
+    /// Every write asked for a class that is absent: (plan, class).
+    absent_writes: Vec<(String, usize)>,
     active: String,
     nominal: Option<u32>,
     active_error: Option<String>,
@@ -67,6 +71,8 @@ impl FakePowerPlan {
         let plans = plans.into_iter().map(|(id, caps)| (id.to_owned(), caps)).collect();
         let state = PlanState {
             plans,
+            present: EVERY_CLASS_PRESENT,
+            absent_writes: Vec::new(),
             active: active.to_owned(),
             nominal,
             active_error: None,
@@ -81,6 +87,27 @@ impl FakePowerPlan {
 
     fn state(&self) -> MutexGuard<'_, PlanState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The development laptop's plans on a Windows that has the setting for
+    /// the classes in `present` only (Windows 10 is listed with the first
+    /// two).
+    pub fn laptop_with_classes(present: ClassPresence) -> Self {
+        let plan = Self::laptop();
+        plan.set_present(present);
+        plan
+    }
+
+    /// Which classes this Windows has the setting for, from now on. A class
+    /// that is absent reads as `0` and refuses a write as Windows does.
+    pub fn set_present(&self, present: ClassPresence) {
+        self.state().present = present;
+    }
+
+    /// Every write that was asked for a class this Windows has no setting
+    /// for: the plan and the class. Empty when the engine never tried.
+    pub fn absent_writes(&self) -> Vec<(String, usize)> {
+        self.state().absent_writes.clone()
     }
 
     /// What `plan` holds on mains now; `None` when there is no such plan.
@@ -154,17 +181,21 @@ impl PowerPlan for FakePowerPlan {
         }
     }
 
-    fn mains_caps(&self, plan: &str) -> Result<ClassCaps, String> {
+    fn mains_caps(&self, plan: &str) -> Result<PlanCaps, String> {
         let mut state = self.state();
         state.reads += 1;
         if let Some(reason) = &state.read_error {
             return Err(reason.clone());
         }
+        let present = state.present;
         let found = state.plans.iter().find(|(id, _)| id == plan).map(|(_, caps)| *caps);
-        found.ok_or_else(|| format!("there is no power plan {plan}"))
+        found
+            .map(|caps| PlanCaps::new(caps, present))
+            .ok_or_else(|| format!("there is no power plan {plan}"))
     }
 
-    fn write_mains_caps(&self, plan: &str, mhz: &ClassCaps) -> Result<(), String> {
+    fn write_mains_caps(&self, plan: &str, caps: &PlanCaps) -> Result<(), String> {
+        let mhz = &caps.mhz;
         // Run without the state held, so that the hook may look at it.
         let hook = self.state().hook.clone();
         if let Some(hook) = hook {
@@ -172,17 +203,33 @@ impl PowerPlan for FakePowerPlan {
         }
         let mut state = self.state();
         state.writes.push((plan.to_owned(), *mhz));
+        // A class Windows has no setting for refuses a write, as Windows'
+        // own call does; every such attempt is kept for the tests.
+        let present = state.present;
+        let asked_absent: Vec<usize> =
+            (0..CPU_CAP_CLASSES).filter(|&class| caps.present[class] && !present[class]).collect();
+        if !asked_absent.is_empty() {
+            for class in &asked_absent {
+                state.absent_writes.push((plan.to_owned(), *class));
+            }
+            return Err(format!("Windows has no setting for the classes {asked_absent:?}"));
+        }
         let next =
             if state.script.is_empty() { FakePlanWrite::Taken } else { state.script.remove(0) };
         let Some(held) = state.plans.iter_mut().find(|(id, _)| id == plan) else {
             return Err(format!("there is no power plan {plan}"));
         };
+        let written: Vec<usize> = (0..CPU_CAP_CLASSES).filter(|&class| caps.present[class]).collect();
         match next {
-            FakePlanWrite::Taken => held.1 = *mhz,
+            FakePlanWrite::Taken => {
+                for &class in &written {
+                    held.1[class] = mhz[class];
+                }
+            }
             FakePlanWrite::Refused(reason) => return Err(reason),
             FakePlanWrite::Ignored => {}
             FakePlanWrite::Partly(classes) => {
-                for class in 0..classes.min(mhz.len()) {
+                for &class in written.iter().take(classes) {
                     held.1[class] = mhz[class];
                 }
                 return Err(format!("the write failed after {classes} classes"));

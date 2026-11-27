@@ -18,7 +18,8 @@
         "fitting_sustained_mw": 120000,
         "gpu_limits_mw": 175000,
         "cpu_share_mw": 120000,
-        "standing_cap_mhz": null
+        "standing_cap_mhz": null,
+        "fitting_none": null
       },
       "reserve": {
         "mw": 35000,
@@ -40,7 +41,9 @@
         "reason": null,
         "learned": null,
         "last_sag": null,
-        "not_learned": null
+        "not_learned": null,
+        "settling_until_unix_s": null,
+        "battery_aside": null
       }
     }
   }

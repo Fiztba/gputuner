@@ -6,25 +6,58 @@ use gt_core::cpu_cap::{CpuCapIncident, CpuCapIncidentKind};
 use super::*;
 use crate::tuning::store::{Phase, Versioned};
 
+/// Every class there.
+fn all(mhz: ClassCaps) -> PlanCaps {
+    PlanCaps::new(mhz, gt_core::cpu_cap::EVERY_CLASS_PRESENT)
+}
+
 #[test]
 fn a_put_back_writes_only_where_this_apps_value_still_is() {
     let before = [0, 2_500, 0];
     // Every class holds this app's cap: all of it goes back.
-    assert_eq!(put_back_target(&[3_000; 3], &[3_000], &before), before);
+    assert_eq!(put_back_target(&all([3_000; 3]), &[3_000], &before), all(before));
     // Somebody changed one class: theirs stays, the rest goes back.
-    assert_eq!(put_back_target(&[3_000, 2_000, 3_000], &[3_000], &before), [0, 2_000, 0]);
+    assert_eq!(put_back_target(&all([3_000, 2_000, 3_000]), &[3_000], &before), all([0, 2_000, 0]));
     // Nothing of this app's is left: nothing changes.
-    let theirs = [2_600; 3];
+    let theirs = all([2_600; 3]);
     assert_eq!(put_back_target(&theirs, &[3_000], &before), theirs);
     // A second cap that failed half way: both values are this app's.
-    assert_eq!(put_back_target(&[2_000, 3_000, 3_000], &[3_000, 2_000], &before), before);
+    assert_eq!(put_back_target(&all([2_000, 3_000, 3_000]), &[3_000, 2_000], &before), all(before));
+}
+
+#[test]
+fn a_put_back_never_writes_a_class_that_is_absent() {
+    let two = [true, true, false];
+    let now = PlanCaps::every(3_000, two);
+    // An entry of an earlier build holds three numbers; the third is not
+    // written back on a Windows without that class.
+    let to = put_back_target(&now, &[3_000], &[0, 2_500, 4_000]);
+    assert_eq!(to, PlanCaps::new([0, 2_500, 0], two));
+    // Only class 0 there.
+    let one = [true, false, false];
+    let to = put_back_target(&PlanCaps::every(2_000, one), &[2_000], &[0, 0, 0]);
+    assert_eq!(to, PlanCaps::new([0; 3], one));
 }
 
 #[test]
 fn caps_read_plainly() {
-    assert_eq!(caps_text(&[0, 0, 0]), "no cap");
-    assert_eq!(caps_text(&[3_000; 3]), "3000 MHz");
-    assert_eq!(caps_text(&[3_000, 2_500, 0]), "3000 MHz / 2500 MHz / no cap");
+    assert_eq!(caps_text(&all([0, 0, 0])), "no cap");
+    assert_eq!(caps_text(&all([3_000; 3])), "3000 MHz");
+    assert_eq!(caps_text(&all([3_000, 2_500, 0])), "3000 MHz / 2500 MHz / no cap");
+    // An absent class is never "no cap".
+    let two = [true, true, false];
+    assert_eq!(
+        caps_text(&PlanCaps::every(3_000, two)),
+        "3000 MHz (Windows has no setting for efficiency class 2 here)"
+    );
+    assert_eq!(
+        caps_text(&PlanCaps::new([3_000, 0, 0], two)),
+        "3000 MHz / no cap / absent (Windows has no setting for efficiency class 2 here)"
+    );
+    assert_eq!(
+        caps_text(&PlanCaps::every(0, [true, false, false])),
+        "no cap (Windows has no setting for efficiency classes 1 and 2 here)"
+    );
 }
 
 fn entry() -> CapEntry {

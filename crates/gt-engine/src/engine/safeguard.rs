@@ -49,14 +49,20 @@ impl Engine {
     /// guard saw `seen` (a proof that the battery helps on mains, with the
     /// CPU's cap at its floor already). **It is put back, which writes to
     /// hardware**; the profile it came from becomes `suspect` and loses its
-    /// start mark, and the incident `set_aside` is recorded. Returns the
-    /// lines for the log; none where no raised limit is applied, and none
-    /// on a closed engine.
-    pub(super) fn battery_aside(&self, seen: &str) -> Vec<String> {
+    /// start mark, and the incident `set_aside` is recorded. `again` and
+    /// `said` are those of the note that it is owed
+    /// ([`crate::tuning::Tuning::battery_aside`] says what they do). `None`
+    /// on a closed engine, which tries nothing and leaves the note owed.
+    pub(super) fn battery_aside(
+        &self,
+        seen: &str,
+        again: bool,
+        said: &[String],
+    ) -> Option<crate::tuning::safeguard::BatteryPass> {
         if self.is_closed() {
-            return Vec::new();
+            return None;
         }
-        self.tuning.battery_aside(&self.tuning_home(), &self.tuning_targets(), seen)
+        Some(self.tuning.battery_aside(&self.tuning_home(), &self.tuning_targets(), seen, again, said))
     }
 
     /// Whether a power ceiling of this app's is `on_trial` or `kept` on

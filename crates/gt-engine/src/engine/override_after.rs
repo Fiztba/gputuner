@@ -24,7 +24,11 @@ use gt_platform::secure_dir::Trust;
 
 use super::override_write::values_text;
 use super::{unix_now, Engine, EngineGpu};
-use crate::ceiling::at_start::{decide, decide_removed, Decision, DriverHolds, GpuNow, Removed};
+use super::override_foreign::{foreign_check, FOREIGN_AT_FACTORY};
+use crate::ceiling::at_start::{
+    decide, decide_foreign_removed, decide_removed, Decision, DeviceProblems, DriverHolds, GpuNow,
+    Removed,
+};
 use crate::ceiling::journal::{
     self, Closing, DeletedAfterLoad, FirstRun, JournalStatus, Owed, OverrideJournal,
 };
@@ -72,9 +76,10 @@ impl Engine {
     /// To be called by the service on every engine it takes into use, once
     /// the GPU's backend has answered (discovery has finished), with
     /// `discovery_had_a_minute` saying whether discovery has had a minute
-    /// since the service started. A decision about a GPU that is missing
-    /// or degraded waits for that minute; [`Engine::override_tick`] makes it
-    /// once the minute has passed.
+    /// since the service started. A decision about a GPU that is missing,
+    /// degraded, or whose device reports a problem to Windows (through the
+    /// seam of [`Engine::use_device_status`]) waits for that minute;
+    /// [`Engine::override_tick`] makes it once the minute has passed.
     ///
     /// Also closes, as before, a journal whose values somebody else removed
     /// or changed (`removed_externally`), which writes the journal and
@@ -131,7 +136,27 @@ impl Engine {
             )
         });
         let degraded = fallback.or_else(|| found.health.degraded_reason().map(str::to_owned));
-        GpuNow { degraded, pci: identity.pci, firmware_version: identity.vbios_version }
+        let device_problem = self.tuning.overrides.device_problem(&identity);
+        GpuNow {
+            degraded,
+            pci: identity.pci,
+            firmware_version: identity.vbios_version,
+            device_problem,
+        }
+    }
+
+    /// Gives the engine what Windows says of its GPUs' devices: the problem
+    /// number its configuration manager records on a GPU's display adapter
+    /// (the "Code N" of Device Manager), read without asking the device. A
+    /// decision at start about an override that is not kept then treats a
+    /// known problem as it treats a GPU that is missing or degraded, once
+    /// discovery has had a minute ("At start" in the contract). Until this
+    /// is called no problem is known, and the decisions are as before; the
+    /// command line's direct mode never calls it. Shared by the engines of
+    /// the same data folder, like the rest of what the override's watch
+    /// remembers.
+    pub fn use_device_status(&self, seam: std::sync::Arc<dyn DeviceProblems>) {
+        self.tuning.overrides.use_device_status(seam);
     }
 
     /// Decides about the journal of `found` and carries it out. True when
@@ -155,6 +180,30 @@ impl Engine {
                     on(gpu),
                     view.unknown.unwrap_or_default()
                 ));
+                return false;
+            }
+            // A deletion that is owed comes first: a removal that failed
+            // part-way left it, and what it did not delete yet is still this
+            // app's own, not somebody else's. (An open journal whose values
+            // are all there has it made by `decide`.)
+            _ if view.journal.as_ref().is_some_and(|entry| {
+                entry.owed.is_some()
+                    && (!entry.is_written() || view.state.status == OverrideStatus::RemovedExternally)
+            }) =>
+            {
+                let Some(entry) = view.journal else { return false };
+                let Some(owed) = entry.owed.clone() else { return false };
+                self.tuning.overrides.forget(gpu);
+                lines.extend(self.delete_and_close(dir, trust, Some(found), entry, owed.how, &owed.reason));
+                self.override_after(found, &before);
+                return false;
+            }
+            // Closed as removed externally before, with values of it still in
+            // the key: nothing more is done at start. They stay this app's
+            // own, and `remove_override` deletes them when the user asks.
+            OverrideStatus::RemovedExternally
+                if view.journal.as_ref().is_some_and(|entry| !entry.is_written()) =>
+            {
                 return false;
             }
             OverrideStatus::RemovedExternally => {
@@ -262,8 +311,12 @@ impl Engine {
             return;
         }
         let before = view.state;
-        let driver = self.driver_report(found, &entry);
-        let line = match decide_removed(&entry, pending, &driver) {
+        let decided = match entry.is_foreign_removal() {
+            true => decide_foreign_removed(&entry, pending, &self.foreign_holds(found)),
+            false => decide_removed(&entry, pending, &self.driver_report(found, &entry)),
+        };
+        let foreign = entry.is_foreign_removal();
+        let line = match decided {
             Removed::Nothing(None) => return,
             Removed::Nothing(Some(why)) => {
                 lines.push(format!("{}: nothing is done: {why}", on(gpu)));
@@ -280,16 +333,33 @@ impl Engine {
                     entry.status = JournalStatus::Closed { closed_at_unix_s, how, detail };
                 }
                 entry.deleted_after_load = None;
-                "the driver reports every maximum the values touched at its factory value: it \
-                 holds nothing of GPUTuner's override any more, and the removal is complete"
-                    .to_owned()
+                if foreign {
+                    let text = FOREIGN_AT_FACTORY.to_owned();
+                    entry.check = Some(foreign_check(true, text.clone()));
+                    text
+                } else {
+                    "the driver reports every maximum the values touched at its factory value: it \
+                     holds nothing of GPUTuner's override any more, and the removal is complete"
+                        .to_owned()
+                }
             }
             Removed::StillHeld(why) => {
                 entry.reload = None;
+                let what = if foreign { "the removal" } else { "the override" };
                 format!(
-                    "{why}; the override stays removal pending, and a restart of Windows is \
-                     needed after all"
+                    "{why}; {what} stays removal pending, and a restart of Windows is needed \
+                     after all"
                 )
+            }
+            Removed::NotChecked(why) => {
+                entry.reload = None;
+                entry.deleted_after_load = None;
+                let text = format!(
+                    "the driver loaded again after the override values GPUTuner did not write were \
+                     deleted, and whether it reports the factory values cannot be checked: {why}"
+                );
+                entry.check = Some(foreign_check(false, text.clone()));
+                text
             }
         };
         match journal::save(dir, trust, &entry) {
@@ -482,7 +552,17 @@ impl Engine {
         entry: &OverrideJournal,
         now: Option<u64>,
     ) -> bool {
-        match found.map(|found| self.driver_report(found, entry)) {
+        // A value somebody else holds under one of its names now is not
+        // this app's: what the driver reports of its field says nothing
+        // about what this app deleted.
+        let report = |found: &EngineGpu| {
+            let backend: &dyn GpuBackend = found.backend.as_ref();
+            match backend.read_override_values(&found.identity.id) {
+                Ok(key) => self.driver_report_of(found, &entry.without_theirs(&key)),
+                Err(_) => self.driver_report_of(found, entry),
+            }
+        };
+        match found.map(report) {
             Some(DriverHolds::Factory) => false,
             Some(DriverHolds::Planned | DriverHolds::Other(_)) => true,
             None | Some(DriverHolds::Unread(_)) => {

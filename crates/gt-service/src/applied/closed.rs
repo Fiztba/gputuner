@@ -10,7 +10,9 @@ use crate::log;
 /// because a display adapter is restarting: it writes nothing to hardware
 /// and puts nothing back (a closed engine refuses it). The record of a
 /// start-up apply is settled as "stopped" as at every orderly stop, which
-/// writes the service's own file only; what is applied stays in the
+/// writes the service's own file only, and at a shutdown of Windows so is
+/// the record of a first run under an override, in the override journal
+/// (`settle_first_runs_at_shutdown`); what is applied stays in the
 /// journal, and the next start of the service settles it from what the
 /// hardware then holds.
 pub(super) fn settle_while_closed(engine: &Engine, stopping: Stopping) {
@@ -19,6 +21,7 @@ pub(super) fn settle_while_closed(engine: &Engine, stopping: Stopping) {
             log::line(&line);
         }
     }
+    super::settle_first_runs_at_shutdown(engine, stopping);
     let applied = applied_states(engine);
     if applied.is_empty() {
         log::line(

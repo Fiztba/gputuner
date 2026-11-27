@@ -129,9 +129,9 @@ public sealed partial class OverrideViewModel
     }
 
     /// <summary>The one question before this app's values are removed: unload now, at the next restart, or not at all.</summary>
-    internal static LoadQuestion RemoveChoice(TelemetrySample? sample) => new(
+    internal static LoadQuestion RemoveChoice(TelemetrySample? sample, OverrideState? state = null) => new(
         Title,
-        "Remove GPUTuner's override values from the GPU's driver settings?\n\n" +
+        (state?.Status == OverrideStatus.RemovedExternally ? PartlyRemoveIntro : RemoveIntro) +
         "The values are deleted. A limit above the factory maximum that is applied is put back first. " +
         "The driver keeps the maximum it loaded until it loads again.\n\n" +
         $"{RemoveNowLabel}: the values are deleted, and the graphics driver is reloaded at once, so " +
@@ -142,10 +142,23 @@ public sealed partial class OverrideViewModel
         RemoveNowLabel,
         RemoveLaterLabel);
 
+    private const string RemoveIntro = "Remove GPUTuner's override values from the GPU's driver settings?\n\n";
+
+    /// <summary>What Remove does when somebody else removed or changed part of the override.</summary>
+    internal const string PartlyRemoveIntro =
+        "Remove what is left of GPUTuner's override?\n\n" +
+        "Somebody else removed or changed some of the values GPUTuner wrote. Remove deletes the ones that " +
+        "are still exactly as GPUTuner wrote them, and leaves alone the ones somebody else changed: those " +
+        "are that program's now. ";
+
     /// <summary>The one question before the lone reload: what it is for here, and what it does.</summary>
     internal static string ReloadQuestion(OverrideState state, TelemetrySample? sample)
     {
-        var purpose = state.Status == OverrideStatus.RemovalPending
+        var purpose = state.Status == OverrideStatus.RemovalPending && state.ForeignRemoved is not null
+            ? "It lets go of what the driver loaded from the values another program wrote, which were deleted " +
+              "from the GPU's driver settings: the service then checks that the driver reports the factory " +
+              "values of the firmware image again, where it holds one."
+            : state.Status == OverrideStatus.RemovalPending
             ? "It lets go of the values that were deleted from the GPU's driver settings: the service " +
               "then checks that the driver reports the factory values again."
             : "It loads the values written to the GPU's driver settings: the service then checks at once " +
@@ -193,6 +206,12 @@ public sealed partial class OverrideViewModel
         Ending.InForce =>
             "What came of the reload: the override is in force, on trial. The driver loaded the values " +
             "and reported exactly the planned change, and nothing else moved.",
+        Ending.Removed when state.ForeignRemoved?.AfterLoad is { AtFactory: false } after =>
+            "What came of the reload: the driver loaded again without the values another program wrote. " +
+            "Whether it reports the factory values could not be checked: " + Format.WithStop(after.Text),
+        Ending.Removed when state.ForeignRemoved is not null =>
+            "What came of the reload: the values another program wrote are removed, and the driver reports " +
+            "the factory values of the firmware image again.",
         Ending.Removed =>
             "What came of the reload: the override is removed, and the driver reports the factory values again.",
         Ending.Ineffective =>

@@ -96,11 +96,43 @@ fn a_plan_whose_classes_differ_names_each_class() {
 
 #[test]
 fn classes_are_one_phrase_when_alike_and_na_when_unknown() {
-    assert_eq!(classes(&json!([0, 0, 0])), "no cap on any efficiency class");
-    assert_eq!(classes(&json!([2600, 2600, 2600])), "2600 MHz on every efficiency class");
-    assert_eq!(classes(&json!([3000, 0, 0])), "efficiency class 0: 3000 MHz, class 1: no cap, class 2: no cap");
-    assert_eq!(classes(&Value::Null), "n/a");
-    assert_eq!(classes(&json!([])), "n/a");
+    let all = Value::Null;
+    assert_eq!(classes(&json!([0, 0, 0]), &all), "no cap on any efficiency class");
+    assert_eq!(classes(&json!([2600, 2600, 2600]), &all), "2600 MHz on every efficiency class");
+    assert_eq!(classes(&json!([3000, 0, 0]), &all), "efficiency class 0: 3000 MHz, class 1: no cap, class 2: no cap");
+    assert_eq!(classes(&json!([3000, 0, 0]), &json!([])), "efficiency class 0: 3000 MHz, class 1: no cap, class 2: no cap");
+    assert_eq!(classes(&Value::Null, &all), "n/a");
+    assert_eq!(classes(&json!([]), &all), "n/a");
+}
+
+#[test]
+fn a_class_windows_has_no_setting_for_is_not_on_this_windows_never_no_cap() {
+    let two = json!([2]);
+    assert_eq!(
+        classes(&json!([3000, 3000, 0]), &two),
+        "3000 MHz on every efficiency class this Windows has (class 2: not on this Windows)"
+    );
+    assert_eq!(
+        classes(&json!([0, 0, 0]), &two),
+        "no cap on any efficiency class this Windows has (class 2: not on this Windows)"
+    );
+    assert_eq!(
+        classes(&json!([0, 2500, 0]), &two),
+        "efficiency class 0: no cap, class 1: 2500 MHz, class 2: not on this Windows"
+    );
+    assert_eq!(
+        classes(&json!([2000, 0, 0]), &json!([1, 2])),
+        "2000 MHz on every efficiency class this Windows has (class 1: not on this Windows, class \
+         2: not on this Windows)"
+    );
+    // The whole state, as the service sends it on such a Windows.
+    let mut state = state_of("set_cpu_cap.response.json");
+    state["mains_mhz"] = json!([3000, 3000, 0]);
+    state["absent_classes"] = two;
+    let text = text::show("service", &state, NOW);
+    assert!(text.contains("the plan holds on mains: 3000 MHz on every efficiency class this Windows has (class 2: not on this Windows)\n"), "{text}");
+    assert!(text.contains("puts back: no cap on any efficiency class this Windows has (class 2: not on this Windows)\n"), "{text}");
+    assert!(!text.contains("class 2: no cap"), "{text}");
 }
 
 /// A state the service sends where the cap cannot be set.

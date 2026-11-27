@@ -49,14 +49,31 @@ pub(crate) const ANOTHER_TOOL: &str = "Another tool wrote them. Where that tool 
                                        better one.";
 
 /// The restart that a removal needs, said before and after it.
-pub(crate) const RESTART_AFTER: &str = "Afterwards Windows has to be restarted: the driver holds \
-                                        the values it loaded until it next loads, and GPUTuner \
-                                        writes no override before that.";
+pub(crate) const RESTART_AFTER: &str = "Afterwards the driver has to load again: it holds what it \
+                                        loaded from them until it next loads, and GPUTuner writes \
+                                        no override before that. Without an override of GPUTuner's \
+                                        beside them, gputuner override reload does that at once \
+                                        (the screen goes black for a moment); otherwise a restart \
+                                        of Windows does.";
 
 /// The restart, said after values were removed.
 pub(crate) const RESTART_NOW: &str = "Restart Windows now: the driver holds the values it loaded \
                                       until it next loads, and GPUTuner writes no override before \
                                       Windows has been restarted.";
+
+/// The load of the driver, said after values were removed while the
+/// driver may hold them and the state offers the reload.
+pub(crate) const LOAD_NOW: &str = "The driver holds what it loaded from them until it next loads, \
+                                   and GPUTuner writes no override before that. Load it again \
+                                   with gputuner override reload, which reloads the graphics \
+                                   driver now (the screen goes black for a moment), or with the \
+                                   next restart of Windows.";
+
+/// Said after values were removed when the driver already reports the
+/// factory values of the firmware image.
+pub(crate) const NOTHING_HELD: &str = "The driver reports the factory values of the firmware \
+                                       image, so it holds nothing of them: no reload and no \
+                                       restart is needed.";
 
 /// Said when GPUTuner's own values are in the key as well.
 pub(crate) const OWN_STAY: &str = "GPUTuner's own values in the key are left alone; 'gputuner \
@@ -85,7 +102,8 @@ pub(crate) fn run(
     if json {
         return Ok(pretty(&reply));
     }
-    Ok(removed(source.name(), &gpu.label(), &result))
+    let known = reply.get("load_needed").is_some();
+    Ok(removed_with(source.name(), &gpu.label(), &result, known))
 }
 
 /// Without `--yes`: the values that are not GPUTuner's, from the state.
@@ -163,7 +181,19 @@ pub fn shown(source: &str, label: &str, gpu: Option<&str>, state: &OverrideState
 /// `override remove-foreign --yes` on the GPU `label`, read through
 /// `source`: what was removed and the file it was saved to, the restart,
 /// then the state as `override` prints it.
+#[cfg(test)]
 pub fn removed(source: &str, label: &str, result: &RemoveForeignOverrideResult) -> String {
+    removed_with(source, label, result, true)
+}
+
+/// [`removed`], where `known` says whether the answer says if the driver
+/// has to load again (`load_needed`); an older service's does not.
+pub fn removed_with(
+    source: &str,
+    label: &str,
+    result: &RemoveForeignOverrideResult,
+    known: bool,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "GPUTuner power-ceiling override remove-foreign (source: {source})");
     if result.removed.is_empty() {
@@ -193,7 +223,24 @@ pub fn removed(source: &str, label: &str, result: &RemoveForeignOverrideResult) 
                 );
             }
         }
-        let _ = writeln!(out, "{RESTART_NOW}");
+        let pending = result.state.status == gt_core::OverrideStatus::RemovalPending;
+        match (result.load_needed, pending) {
+            (true, true) => {
+                let _ = writeln!(out, "{LOAD_NOW}");
+            }
+            // An older service, or an override of GPUTuner's beside them:
+            // a restart of Windows, as before.
+            (true, false) => {
+                let _ = writeln!(out, "{RESTART_NOW}");
+            }
+            (false, _) if known => {
+                let _ = writeln!(out, "{NOTHING_HELD}");
+            }
+            // An older service, which does not say: a restart, as before.
+            (false, _) => {
+                let _ = writeln!(out, "{RESTART_NOW}");
+            }
+        }
     }
     state_lines(&mut out, label, &result.state);
     let _ = writeln!(out, "\n{JSON_NOTE}");

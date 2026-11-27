@@ -20,7 +20,8 @@
         "at_unix_s": 1762790520,
         "kind": "dropped",
         "detail": "the power plan holds 2600 MHz on mains where this app wrote 3000 MHz: somebody else changed it; nothing was put back over their value"
-      }
+      },
+      "absent_classes": []
     }
   }
 }

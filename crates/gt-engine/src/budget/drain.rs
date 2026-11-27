@@ -135,14 +135,18 @@ impl Budget {
         let answer = {
             let mut mem = self.mem();
             let before = mem.guard.status();
+            let settling = mem.guard.settling_until_ms();
             let answer = mem.guard.feed(&reading);
+            // The settling's start and end are told as a change of status
+            // is: a client then stops saying "settling" on time.
+            let settled = settling != mem.guard.settling_until_ms();
             if answer.sag.is_some() {
                 mem.last_sag = answer.sag;
             }
             if let Some(not_learned) = answer.not_learned {
                 mem.not_learned = Some(not_learned);
             }
-            let changed = before != Some((answer.status, answer.reason.clone()));
+            let changed = settled || before != Some((answer.status, answer.reason.clone()));
             (answer, changed)
         };
         let (answer, changed) = answer;
@@ -171,7 +175,7 @@ impl Budget {
                         w(learned.mw)
                     ));
                     if at_floor {
-                        self.mem().battery_aside = Some(format!(
+                        self.owe_battery_aside(format!(
                             "the drain guard had proof that the battery helps on mains ({}) while the CPU \
                              and the GPUs drew {} W, with the CPU's cap at its floor already",
                             proof_words(learned.proof),

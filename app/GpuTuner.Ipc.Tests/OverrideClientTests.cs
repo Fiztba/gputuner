@@ -127,6 +127,14 @@ public sealed class OverrideClientTests
         Assert.Equal(["romOverride00", "romOverride01"], cleared.Removed!.Select(v => v.Name));
         Assert.Equal("saved-overrides-1763640000000.json", cleared.SavedAs);
         Assert.Empty(cleared.State!.KeyValues!);
+        // The driver may still hold them: the answer and the state say so, and the state is the
+        // pending removal a reload lets go of.
+        Assert.True(cleared.LoadNeeded);
+        Assert.Equal(OverrideStatus.RemovalPending, cleared.State.Status);
+        var named = cleared.State.ForeignRemoved!;
+        Assert.Equal(["romOverride00", "romOverride01"], named.Names!);
+        Assert.True(named.LoadNeeded);
+        Assert.Null(named.AfterLoad);
 
         var allow = client.SetAllowUnvalidatedOverridesAsync(true);
         await AnswerAsync(
@@ -354,5 +362,21 @@ public sealed class OverrideClientTests
         Assert.Equal(
             OverrideWarningId.Other, JsonSerializer.Deserialize<OverrideWarningId>("\"newer\"", JsonOptions.Wire));
         Assert.Equal(PlanBlockerId.Other, JsonSerializer.Deserialize<PlanBlockerId>("\"newer\"", JsonOptions.Wire));
+    }
+
+    [Fact]
+    public void An_older_services_foreign_removal_has_no_load_and_names_no_removal()
+    {
+        var reply = Example("remove_foreign_override.response.json")["result"]!.AsObject();
+        reply.Remove("load_needed");
+        reply["state"]!.AsObject().Remove("foreign_removed");
+        var older = JsonSerializer.Deserialize<RemoveForeignOverrideResult>(reply.ToJsonString(), JsonOptions.Wire)!;
+        Assert.Null(older.LoadNeeded);
+        Assert.Null(older.State!.ForeignRemoved);
+        // And what a newer service found after the driver loaded again is read as it is.
+        var state = Example("remove_foreign_override.response.json")["result"]!["state"]!.AsObject();
+        state["foreign_removed"]!["after_load"] = JsonNode.Parse("{\"at_factory\": false, \"text\": \"no map\"}");
+        var read = JsonSerializer.Deserialize<OverrideState>(state.ToJsonString(), JsonOptions.Wire)!;
+        Assert.Equal(new ForeignAfterLoad(false, "no map"), read.ForeignRemoved!.AfterLoad);
     }
 }

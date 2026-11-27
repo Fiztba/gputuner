@@ -376,9 +376,47 @@ pub struct ClampState {
     /// The cap that stands for that share, from the curve; `None` when none
     /// is needed or the curve is not there.
     pub standing_cap_mhz: Option<u32>,
+    /// Why `fitting_sustained_mw` is `None`: nothing is left beside the
+    /// GPUs' limits, or a figure it is worked out from is not known. `None`
+    /// while it holds a figure, and from an older service (which did not
+    /// tell the cases apart).
+    #[serde(default)]
+    pub fitting_none: Option<FittingNone>,
+}
+
+/// Why no sustained CPU limit is given ([`ClampState::fitting_none`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FittingNone {
+    /// Both are known, and the GPUs' limits in force leave nothing of the
+    /// allowance: no sustained limit fits.
+    NothingLeft,
+    /// A GPU's power limit in force is not known.
+    LimitNotKnown,
+    /// The allowance is not known (no rating or no reserve).
+    AllowanceNotKnown,
+}
+
+/// The sustained CPU limit that fits beside the GPUs' limits in force
+/// (`limits_mw`, their sum) in the allowance, or why none is given. Pure.
+pub fn fitting_sustained(
+    allowance_mw: Option<u32>,
+    limits_mw: Option<u32>,
+) -> Result<u32, FittingNone> {
+    let allowance = allowance_mw.ok_or(FittingNone::AllowanceNotKnown)?;
+    let limits = limits_mw.ok_or(FittingNone::LimitNotKnown)?;
+    allowance.checked_sub(limits).filter(|&left| left > 0).ok_or(FittingNone::NothingLeft)
 }
 
 impl ClampState {
+    /// Sets the fitting sustained limit and why it is none, from the
+    /// allowance and the sum of the GPUs' limits in force.
+    pub fn set_fitting(&mut self, allowance_mw: Option<u32>, limits_mw: Option<u32>) {
+        let fitting = fitting_sustained(allowance_mw, limits_mw);
+        self.fitting_sustained_mw = fitting.ok();
+        self.fitting_none = fitting.err();
+    }
+
     /// The state of a budget that is switched off.
     pub fn off() -> Self {
         Self {
@@ -393,6 +431,7 @@ impl ClampState {
             gpu_limits_mw: None,
             cpu_share_mw: None,
             standing_cap_mhz: None,
+            fitting_none: None,
         }
     }
 }
@@ -849,6 +888,7 @@ mod tests {
                 gpu_limits_mw: Some(175_000),
                 cpu_share_mw: cpu_share_mw(299_000, 175_000),
                 standing_cap_mhz: Some(3_300),
+                fitting_none: None,
             },
             reserve: Some(Reserve {
                 mw: 31_000,
@@ -889,5 +929,25 @@ mod tests {
         assert_eq!(json["clamp"]["status"], "holding");
         assert_eq!(json["clamp"]["allowance_mw"], 299_000);
         assert_eq!(serde_json::from_value::<BudgetState>(json).unwrap(), state);
+    }
+
+    #[test]
+    fn no_fitting_sustained_limit_says_why() {
+        assert_eq!(fitting_sustained(Some(299_000), Some(175_000)), Ok(124_000));
+        assert_eq!(fitting_sustained(Some(299_000), Some(299_000)), Err(FittingNone::NothingLeft));
+        assert_eq!(fitting_sustained(Some(299_000), Some(320_000)), Err(FittingNone::NothingLeft));
+        assert_eq!(fitting_sustained(Some(299_000), None), Err(FittingNone::LimitNotKnown));
+        assert_eq!(fitting_sustained(None, None), Err(FittingNone::AllowanceNotKnown));
+        let mut clamp = ClampState::off();
+        clamp.set_fitting(Some(299_000), None);
+        assert_eq!((clamp.fitting_sustained_mw, clamp.fitting_none), (None, Some(FittingNone::LimitNotKnown)));
+        let json = serde_json::to_value(&clamp).unwrap();
+        assert_eq!(json["fitting_none"], "limit_not_known");
+        clamp.set_fitting(Some(299_000), Some(175_000));
+        assert_eq!((clamp.fitting_sustained_mw, clamp.fitting_none), (Some(124_000), None));
+        // An older service sends no reason.
+        let mut older = serde_json::to_value(ClampState::off()).unwrap();
+        older.as_object_mut().unwrap().remove("fitting_none");
+        assert_eq!(serde_json::from_value::<ClampState>(older).unwrap().fitting_none, None);
     }
 }

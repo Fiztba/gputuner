@@ -43,6 +43,7 @@
 mod access;
 mod adapters;
 mod applied;
+mod device_status;
 mod exit;
 mod idle;
 mod log;

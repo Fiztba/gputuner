@@ -20,7 +20,7 @@ fn the_ids_are_windows_own() {
 
 #[test]
 fn a_write_is_the_mains_value_of_each_class_in_turn() {
-    let writes = mains_writes(&[3_000, 2_500, 0]);
+    let writes = mains_writes(&[3_000, 2_500, 0], &[true; CPU_CAP_CLASSES]);
     assert_eq!(writes.len(), CPU_CAP_CLASSES);
     for (class, (subgroup, setting, value)) in writes.iter().enumerate() {
         assert_eq!(*subgroup, PROCESSOR_SUBGROUP);
@@ -80,6 +80,48 @@ fn the_highest_max_mhz_is_the_nominal_frequency() {
     assert_eq!(highest_max_mhz(&[]), None);
 }
 
+/// Reads only: what Windows answers for a setting it does not define. The
+/// id is the frequency cap's with a last byte no Windows uses. The answer is
+/// pinned, because [`read_frequency_caps`] takes exactly it for "this class
+/// is absent".
+#[test]
+fn a_setting_windows_does_not_define_reads_as_file_not_found() {
+    let active = parse_plan(&active_plan().unwrap()).unwrap();
+    let made_up = GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e1ff);
+    for mains in [true, false] {
+        match read_index(&active, &made_up, mains) {
+            Err(DeviceError::Api { code, .. }) => assert_eq!(code, SETTING_NOT_DEFINED, "{mains}"),
+            other => panic!("a made-up setting read as {other:?} ({mains})"),
+        }
+        assert_eq!(read_class(&active, &made_up).ok(), Some(None), "{mains}");
+    }
+    // A plan that is not there answers the same code, which is why the plan
+    // is looked for before a class is taken as absent.
+    let no_plan = GUID::from_u128(0x0badc0de_1234_4321_8888_a1b2c3d4e5f6);
+    match read_index(&no_plan, &FREQUENCY_MAXIMUM[0], true) {
+        Err(DeviceError::Api { code, .. }) => assert_eq!(code, SETTING_NOT_DEFINED),
+        other => panic!("a made-up plan read as {other:?}"),
+    }
+    assert!(read_class(&no_plan, &FREQUENCY_MAXIMUM[0]).is_err());
+    let text = plan_text(&no_plan);
+    assert!(read_frequency_caps(&text).is_err());
+}
+
+#[test]
+fn only_the_classes_that_are_there_are_written() {
+    let writes = mains_writes(&[3_000, 3_000, 0], &[true, true, false]);
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0], (PROCESSOR_SUBGROUP, FREQUENCY_MAXIMUM[0], 3_000));
+    assert_eq!(writes[1], (PROCESSOR_SUBGROUP, FREQUENCY_MAXIMUM[1], 3_000));
+    let only_first = mains_writes(&[2_000, 0, 0], &[true, false, false]);
+    assert_eq!(only_first, vec![(PROCESSOR_SUBGROUP, FREQUENCY_MAXIMUM[0], 2_000)]);
+    // Without class 0 nothing is written at all.
+    assert!(matches!(
+        write_mains_frequency_caps("381b4222-f694-41f0-9685-ff5bb260df2e", &[0; 3], &[false, true, true]),
+        Err(DeviceError::Refused(_))
+    ));
+}
+
 /// Reads only: the active plan, the list of plans, the caps of the active
 /// plan, the processor's nominal frequency.
 #[test]
@@ -94,6 +136,13 @@ fn the_machines_active_plan_and_its_caps_can_be_read() {
     // Megahertz, or 0 for no cap: never a number no processor runs at.
     for mhz in caps.mains_mhz.iter().chain(&caps.battery_mhz) {
         assert!(*mhz <= gt_core::cpu_cap::CPU_CAP_SANITY_MHZ, "{caps:?}");
+    }
+    // A class Windows has no setting for reads as no cap, on mains and on
+    // battery.
+    for (class, present) in caps.present.iter().enumerate() {
+        if !present {
+            assert_eq!((caps.mains_mhz[class], caps.battery_mhz[class]), (0, 0), "{caps:?}");
+        }
     }
     let nominal = nominal_mhz().expect("Windows reports the processor's frequency");
     assert!((400..=10_000).contains(&nominal), "{nominal} MHz");

@@ -1,18 +1,22 @@
 //! What the engines of one data folder remember, in this process, about
 //! the first runs under an override that wait for their check, about
 //! decisions at start that wait for discovery to have had a minute, and
-//! about how many times in a row the hold has failed on each GPU. In
-//! memory only: what matters after a restart is in the override journal.
+//! about how many times in a row the hold has failed on each GPU, and the
+//! seam through which Windows says whether a GPU's device reports a
+//! problem. In memory only: what matters after a restart is in the override
+//! journal.
 //!
 //! The two minutes are counted in the waits the service reports on its
 //! watch, never read from a clock, as for a start-up apply: a laptop that
 //! sleeps a minute after it started wakes up to a clock that has moved on
 //! by hours and has still run for one minute only under the values.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use gt_core::GpuId;
+use gt_core::{GpuId, GpuIdentity};
+
+use super::at_start::DeviceProblems;
 
 /// One first run that waits for its check.
 #[derive(Debug, Clone)]
@@ -46,11 +50,37 @@ struct Mem {
 #[derive(Debug, Default)]
 pub(crate) struct Watched {
     mem: Mutex<Mem>,
+    /// What Windows says of the GPUs' devices: the seam the service gave
+    /// ([`crate::Engine::use_device_status`]); `None` until then.
+    device: DeviceSeam,
+}
+
+/// The seam for the devices' problems, or none.
+#[derive(Default)]
+struct DeviceSeam(Mutex<Option<Arc<dyn DeviceProblems>>>);
+
+impl std::fmt::Debug for DeviceSeam {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let given = self.0.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+        f.debug_tuple("DeviceSeam").field(&given).finish()
+    }
 }
 
 impl Watched {
     fn mem(&self) -> MutexGuard<'_, Mem> {
         self.mem.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes `seam` as what Windows says of the GPUs' devices.
+    pub(crate) fn use_device_status(&self, seam: Arc<dyn DeviceProblems>) {
+        *self.device.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(seam);
+    }
+
+    /// The problem number Windows reports on the device of `gpu`, through
+    /// the seam; `None` without one, and whenever none is known.
+    pub(crate) fn device_problem(&self, gpu: &GpuIdentity) -> Option<u32> {
+        let seam = self.device.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        seam.and_then(|seam| seam.problem_of(gpu))
     }
 
     /// Starts counting for the first run on `gpu`, unless it is counted

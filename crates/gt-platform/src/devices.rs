@@ -1,5 +1,6 @@
 //! Enumeration of present display adapters (and of the monitors attached
-//! to them) through SetupAPI. Read-only; a
+//! to them) through SetupAPI, and a device node's status and problem
+//! number from the configuration manager ([`device_status`]). Read-only; a
 //! driver key is opened for writing only by [`crate::adapter_registry`]
 //! (found through SetupAPI) and [`crate::class_key`] (found under the
 //! display class key).
@@ -7,7 +8,9 @@
 use gt_core::{BusLocation, PciIds};
 use windows::core::GUID;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_Device_IDW, CM_Get_Parent, CR_SUCCESS, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+    CM_Get_DevNode_Status, CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW,
+    CM_DEVNODE_STATUS_FLAGS, CM_LOCATE_DEVNODE_NORMAL, CM_PROB, CR_SUCCESS,
+    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
     SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDevRegKey,
     DICS_FLAG_GLOBAL, DIGCF_PRESENT, DIREG_DRV, HDEVINFO, SETUP_DI_REGISTRY_PROPERTY,
     SPDRP_ADDRESS, SPDRP_BUSNUMBER, SPDRP_DEVICEDESC, SP_DEVINFO_DATA,
@@ -237,6 +240,129 @@ pub fn monitor_parents() -> Result<Vec<String>, DeviceError> {
     Ok(parents)
 }
 
+/// What Windows' configuration manager says of a device node's state:
+/// whether Device Manager would show it with a problem (the yellow mark).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceStatus {
+    /// The device node has no problem.
+    NoProblem,
+    /// The device node has a problem, with its problem number (`CM_PROB_*`,
+    /// the "Code N" Device Manager shows).
+    Problem(u32),
+    /// The status could not be read, with why. This is **not** a problem:
+    /// nothing is known.
+    Unread(String),
+}
+
+/// `DN_HAS_PROBLEM` (`cfg.h`): the device node has a problem, and the
+/// problem number is set.
+const DN_HAS_PROBLEM: u32 = 0x0000_0400;
+
+/// The status of a device node from what `CM_Get_DevNode_Status` returned:
+/// its `DN_*` flags and its problem number, which is used only when
+/// `DN_HAS_PROBLEM` is among the flags (Microsoft: "Used only if
+/// DN_HAS_PROBLEM is set in pulStatus"). Nothing else is looked at: a
+/// device's power state is not part of these flags, and a device that
+/// Windows has merely switched to a low power state (D1 to D3, the idle
+/// GPU of a hybrid laptop) is not a device with a problem. Pure.
+pub fn decode_devnode_status(status: u32, problem: u32) -> DeviceStatus {
+    if status & DN_HAS_PROBLEM != 0 {
+        DeviceStatus::Problem(problem)
+    } else {
+        DeviceStatus::NoProblem
+    }
+}
+
+/// The name of a device problem number as `cfg.h` defines it, for a log
+/// line; `None` for a number this build does not name. From Microsoft's
+/// "Device Manager Error Messages".
+pub fn problem_name(code: u32) -> Option<&'static str> {
+    Some(match code {
+        1 => "CM_PROB_NOT_CONFIGURED",
+        3 => "CM_PROB_OUT_OF_MEMORY",
+        9 => "CM_PROB_INVALID_DATA",
+        10 => "CM_PROB_FAILED_START",
+        12 => "CM_PROB_NORMAL_CONFLICT",
+        14 => "CM_PROB_NEED_RESTART",
+        16 => "CM_PROB_PARTIAL_LOG_CONF",
+        18 => "CM_PROB_REINSTALL",
+        19 => "CM_PROB_REGISTRY",
+        21 => "CM_PROB_WILL_BE_REMOVED",
+        22 => "CM_PROB_DISABLED",
+        24 => "CM_PROB_DEVICE_NOT_THERE",
+        28 => "CM_PROB_FAILED_INSTALL",
+        29 => "CM_PROB_HARDWARE_DISABLED",
+        31 => "CM_PROB_FAILED_ADD",
+        32 => "CM_PROB_DISABLED_SERVICE",
+        33 => "CM_PROB_TRANSLATION_FAILED",
+        34 => "CM_PROB_NO_SOFTCONFIG",
+        35 => "CM_PROB_BIOS_TABLE",
+        36 => "CM_PROB_IRQ_TRANSLATION_FAILED",
+        37 => "CM_PROB_FAILED_DRIVER_ENTRY",
+        38 => "CM_PROB_DRIVER_FAILED_PRIOR_UNLOAD",
+        39 => "CM_PROB_DRIVER_FAILED_LOAD",
+        40 => "CM_PROB_DRIVER_SERVICE_KEY_INVALID",
+        41 => "CM_PROB_LEGACY_SERVICE_NO_DEVICES",
+        42 => "CM_PROB_DUPLICATE_DEVICE",
+        43 => "CM_PROB_FAILED_POST_START",
+        44 => "CM_PROB_HALTED",
+        45 => "CM_PROB_PHANTOM",
+        46 => "CM_PROB_SYSTEM_SHUTDOWN",
+        47 => "CM_PROB_HELD_FOR_EJECT",
+        48 => "CM_PROB_DRIVER_BLOCKED",
+        49 => "CM_PROB_REGISTRY_TOO_LARGE",
+        50 => "CM_PROB_SETPROPERTIES_FAILED",
+        51 => "CM_PROB_WAITING_ON_DEPENDENCY",
+        52 => "CM_PROB_UNSIGNED_DRIVER",
+        53 => "CM_PROB_USED_BY_DEBUGGER",
+        54 => "CM_PROB_DEVICE_RESET",
+        55 => "CM_PROB_CONSOLE_LOCKED",
+        56 => "CM_PROB_NEED_CLASS_CONFIG",
+        57 => "CM_PROB_GUEST_ASSIGNMENT_FAILED",
+        _ => return None,
+    })
+}
+
+/// The status of the present device instance `instance_id`, as Windows'
+/// configuration manager keeps it: `CM_Locate_DevNodeW` (normal: present
+/// devices only) and `CM_Get_DevNode_Status`. Both read the device tree's
+/// record and ask nothing of the device or its driver, so the call cannot
+/// wake a GPU that Windows has switched off. A device that is not present,
+/// an empty id (which would name the root of the tree) and a call that
+/// fails are [`DeviceStatus::Unread`]. Read-only.
+///
+/// References (Microsoft Learn): `CM_Get_DevNode_Status` (cfgmgr32.h),
+/// "Retrieving the Status and Problem Code for a Device Instance", "Device
+/// Manager Error Messages", `CM_Locate_DevNodeW`.
+pub fn device_status(instance_id: &str) -> DeviceStatus {
+    if instance_id.is_empty() {
+        return DeviceStatus::Unread("no device instance id was given".to_owned());
+    }
+    let id = windows::core::HSTRING::from(instance_id);
+    let mut devinst = 0u32;
+    // SAFETY: `devinst` is a writable u32 and `id` a NUL-terminated wide
+    // string; both outlive the call, which only looks the instance up.
+    let found = unsafe { CM_Locate_DevNodeW(&mut devinst, &id, CM_LOCATE_DEVNODE_NORMAL) };
+    if found != CR_SUCCESS {
+        return DeviceStatus::Unread(format!(
+            "CM_Locate_DevNodeW answered {:#x} for {instance_id}",
+            found.0
+        ));
+    }
+    let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
+    // SAFETY: both out-pointers are writable values that outlive the call,
+    // `devinst` was just returned for the local machine, and the flags must
+    // be zero. The call copies the node's status and changes nothing.
+    let read = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, devinst, 0) };
+    if read != CR_SUCCESS {
+        return DeviceStatus::Unread(format!(
+            "CM_Get_DevNode_Status answered {:#x} for {instance_id}",
+            read.0
+        ));
+    }
+    decode_devnode_status(status.0, problem.0)
+}
+
 /// Lists the display adapters currently present on the machine.
 pub fn enumerate_display_adapters() -> Result<Vec<DisplayAdapter>, DeviceError> {
     let set = DevInfoSet::present_display_adapters()?;
@@ -324,6 +450,56 @@ mod tests {
         for parent in monitor_parents().unwrap() {
             println!("a monitor on {parent}");
             assert!(!parent.is_empty());
+        }
+    }
+
+    /// `DN_DRIVER_LOADED` and `DN_STARTED` (`cfg.h`).
+    const LOADED_AND_STARTED: u32 = 0x0000_0002 | 0x0000_0008;
+
+    #[test]
+    fn only_the_problem_flag_makes_a_problem_and_its_number_is_kept() {
+        // A working adapter: started, no problem; a problem number that is
+        // left in the out-value without the flag means nothing.
+        assert_eq!(decode_devnode_status(LOADED_AND_STARTED, 0), DeviceStatus::NoProblem);
+        assert_eq!(decode_devnode_status(LOADED_AND_STARTED, 43), DeviceStatus::NoProblem);
+        // A driver that failed to start (Code 10), one that Windows stopped
+        // after it reported a failure (Code 43), a disabled device (22).
+        for code in [10, 43, 22] {
+            let status = DN_HAS_PROBLEM | 0x0000_0002;
+            assert_eq!(decode_devnode_status(status, code), DeviceStatus::Problem(code));
+        }
+        assert_eq!(problem_name(43), Some("CM_PROB_FAILED_POST_START"));
+        assert_eq!(problem_name(10), Some("CM_PROB_FAILED_START"));
+        assert_eq!(problem_name(2), None);
+    }
+
+    /// A device that Windows has switched to a low power state: its power
+    /// state is not in the flags, and a node with no problem flag is no
+    /// problem whatever else its flags say (even with `DN_STARTED` clear,
+    /// as while a device is being restarted).
+    #[test]
+    fn a_device_switched_off_to_save_power_is_no_problem() {
+        assert_eq!(decode_devnode_status(LOADED_AND_STARTED, 0), DeviceStatus::NoProblem);
+        assert_eq!(decode_devnode_status(0x0000_0002, 0), DeviceStatus::NoProblem);
+        assert_eq!(decode_devnode_status(0, 0), DeviceStatus::NoProblem);
+    }
+
+    #[test]
+    fn an_unknown_or_empty_instance_is_unread_not_a_problem() {
+        assert!(matches!(device_status(""), DeviceStatus::Unread(_)));
+        let none = device_status(r"PCI\VEN_FFFF&DEV_FFFF\GPUTUNER-NO-SUCH-DEVICE");
+        assert!(matches!(none, DeviceStatus::Unread(_)), "{none:?}");
+    }
+
+    /// Reads the status of this machine's own display adapters: a read of
+    /// the configuration manager's record, which changes nothing and asks
+    /// nothing of a device.
+    #[test]
+    fn this_machines_display_adapters_status_can_be_read() {
+        for adapter in enumerate_display_adapters().unwrap() {
+            let status = device_status(&adapter.instance_id);
+            println!("{}: {status:?}", adapter.instance_id);
+            assert!(!matches!(status, DeviceStatus::Unread(_)), "a present adapter: {status:?}");
         }
     }
 

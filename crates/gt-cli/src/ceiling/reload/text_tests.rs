@@ -108,6 +108,38 @@ fn what_a_reload_does_and_how_busy_the_gpu_is() {
 }
 
 #[test]
+fn a_reload_after_a_foreign_removal_says_what_was_found_and_a_partly_removed_override_what_remove_does() {
+    use crate::ceiling::reload::Ending;
+    use gt_core::{ForeignAfterLoad, ForeignRemoved};
+    let mut state = under_way();
+    state.status = OverrideStatus::None;
+    state.reload_begun_at_unix_s = None;
+    let foreign = |after_load| ForeignRemoved {
+        removed_at_unix_s: 1_763_640_000,
+        names: vec!["romOverride00".into()],
+        load_needed: false,
+        after_load,
+    };
+    state.foreign_removed = Some(foreign(Some(ForeignAfterLoad { at_factory: true, text: "back".into() })));
+    let line = super::text::ending_line(Ending::Removed, &state, None, "");
+    assert_eq!(line, "What came of the reload: the values GPUTuner did not write are removed, and the driver reports the factory values of the firmware image again (none).");
+    state.foreign_removed = Some(foreign(Some(ForeignAfterLoad { at_factory: false, text: "no firmware image is held".into() })));
+    let line = super::text::ending_line(Ending::Removed, &state, None, "");
+    assert!(line.contains("could not be checked: no firmware image is held (none)."), "{line}");
+    // Pending: the state's own words, with both ways of loading the driver.
+    state.status = OverrideStatus::RemovalPending;
+    state.foreign_removed = Some(ForeignRemoved { load_needed: true, ..foreign(None) });
+    assert!(status_words(&state).starts_with("removal pending: it has deleted override values it did not write"));
+    // Partly removed: what is left is its own, and remove deletes it.
+    let mut partly = under_way();
+    partly.status = OverrideStatus::RemovedExternally;
+    assert!(partly.key_values.iter().any(|value| value.own), "the example's values are its own");
+    assert!(status_words(&partly).contains("gputuner override remove deletes those and leaves alone what somebody else changed"));
+    partly.key_values.clear();
+    assert!(status_words(&partly).starts_with("removed externally: the values it wrote are gone"));
+}
+
+#[test]
 fn each_state_says_which_command_takes_the_values_away() {
     let flag = " --gpu g1";
     for (status, part) in [

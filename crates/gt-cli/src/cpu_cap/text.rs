@@ -37,21 +37,43 @@ fn mhz(value: &Value) -> String {
 /// when they are alike, else each class with its own:
 /// `efficiency class 0: no cap, class 1: 2500 MHz, class 2: 4000 MHz`.
 /// `n/a` when the field holds none.
-pub(crate) fn classes(caps: &Value) -> String {
+///
+/// `absent` is the state's `absent_classes`: a class this Windows has no
+/// setting for is said to be not on this Windows, never "no cap", and the
+/// alike phrase speaks of the classes that are there only: `3000 MHz on
+/// every efficiency class this Windows has (class 2: not on this Windows)`.
+/// A state of an older service has no list, and every class is there.
+pub(crate) fn classes(caps: &Value, absent: &Value) -> String {
     let caps = list(caps);
-    let Some(first) = caps.first() else { return NA.to_owned() };
-    if caps.iter().all(|cap| cap == first) {
+    let absent: Vec<usize> =
+        list(absent).iter().filter_map(Value::as_u64).map(|class| class as usize).collect();
+    let there: Vec<&Value> =
+        caps.iter().enumerate().filter(|(class, _)| !absent.contains(class)).map(|(_, c)| c).collect();
+    let Some(first) = there.first() else { return NA.to_owned() };
+    let not_here = |class: usize| format!("class {class}: not on this Windows");
+    if there.iter().all(|cap| cap == first) {
+        let missing: Vec<String> =
+            absent.iter().filter(|&&class| class < caps.len()).map(|&c| not_here(c)).collect();
+        let (any, every) = if missing.is_empty() {
+            ("any efficiency class".to_owned(), "every efficiency class".to_owned())
+        } else {
+            let tail = format!("this Windows has ({})", missing.join(", "));
+            (format!("any efficiency class {tail}"), format!("every efficiency class {tail}"))
+        };
         return match first.as_u64() {
-            Some(0) => "no cap on any efficiency class".to_owned(),
-            _ => format!("{} on every efficiency class", mhz(first)),
+            Some(0) => format!("no cap on {any}"),
+            _ => format!("{} on {every}", mhz(first)),
         };
     }
     let each: Vec<String> = caps
         .iter()
         .enumerate()
-        .map(|(class, cap)| match class {
-            0 => format!("efficiency class 0: {}", mhz(cap)),
-            _ => format!("class {class}: {}", mhz(cap)),
+        .map(|(class, cap)| {
+            let said = if absent.contains(&class) { "not on this Windows".to_owned() } else { mhz(cap) };
+            match class {
+                0 => format!("efficiency class 0: {said}"),
+                _ => format!("class {class}: {said}"),
+            }
         })
         .collect();
     each.join(", ")
@@ -131,13 +153,14 @@ pub(crate) fn state_lines(out: &mut String, state: &Value, now_unix_s: u64) {
         let _ = writeln!(out, "  power plan: {}", scalar("plan", &state["plan"]));
     }
     if !unavailable || !state["mains_mhz"].is_null() {
-        let _ = writeln!(out, "  the plan holds on mains: {}", classes(&state["mains_mhz"]));
+        let holds = classes(&state["mains_mhz"], &state["absent_classes"]);
+        let _ = writeln!(out, "  the plan holds on mains: {holds}");
     }
     if status == Some("applied") || !state["before_mhz"].is_null() {
         let _ = writeln!(
             out,
             "  'gputuner cpu-cap clear' puts back: {}",
-            classes(&state["before_mhz"])
+            classes(&state["before_mhz"], &state["absent_classes"])
         );
     }
     if !unavailable {
@@ -174,7 +197,7 @@ pub fn set(source: &str, state: &Value, now_unix_s: u64) -> String {
         let _ = writeln!(
             out,
             "  before GPUTuner's first change: {}",
-            classes(&state["before_mhz"])
+            classes(&state["before_mhz"], &state["absent_classes"])
         );
         let _ = writeln!(out, "To put back what was there before: gputuner cpu-cap clear");
     } else {
@@ -196,8 +219,9 @@ pub fn clear(source: &str, before: Option<&Value>, state: &Value, now_unix_s: u6
     match before.map(|before| (before["status"].as_str(), before)) {
         Some((Some("applied"), before)) => {
             let _ = writeln!(out, "cap cleared, source: {source}");
-            let _ = writeln!(out, "  put back: {}", classes(&before["before_mhz"]));
-            let now = classes(&state["mains_mhz"]);
+            let put = classes(&before["before_mhz"], &before["absent_classes"]);
+            let _ = writeln!(out, "  put back: {put}");
+            let now = classes(&state["mains_mhz"], &state["absent_classes"]);
             let _ = writeln!(out, "  the plan holds on mains now: {now}");
         }
         Some(_) => {
@@ -207,7 +231,7 @@ pub fn clear(source: &str, before: Option<&Value>, state: &Value, now_unix_s: u6
         None => {
             // What was there before could not be read: only the outcome is known.
             let _ = writeln!(out, "clear sent, source: {source}");
-            let now = classes(&state["mains_mhz"]);
+            let now = classes(&state["mains_mhz"], &state["absent_classes"]);
             let _ = writeln!(out, "  the plan holds on mains now: {now}");
         }
     }

@@ -161,6 +161,15 @@ impl Engine {
         let mut key_values: Vec<KeyValue> =
             key.as_ref().map(|values| values.iter().map(explain).collect()).unwrap_or_default();
         state::mark_own(&mut key_values, journal.as_ref());
+        // The entry of a removal of somebody else's values keeps what was
+        // found after the driver loaded again in its `check`; it is not a
+        // check of this app's values.
+        let foreign = journal.as_ref().filter(|entry| entry.is_foreign_removal());
+        let foreign_removed = foreign.map(|entry| state::foreign_removed(entry, judged.status));
+        let check = match foreign {
+            Some(_) => None,
+            None => journal.as_ref().and_then(|journal| journal.check.clone()),
+        };
         let state = OverrideState {
             gpu: gpu.clone(),
             status: judged.status,
@@ -170,17 +179,33 @@ impl Engine {
             key_values,
             key_error: key.as_ref().err().cloned(),
             own: judged.own,
-            check: journal.as_ref().and_then(|journal| journal.check.clone()),
+            check,
             proof: self.proof_record(found),
             reload_begun_at_unix_s,
+            foreign_removed,
         };
         OverrideView { state, journal, key, unknown: judged.unknown }
     }
 
     /// What the driver of `found` reports now of the values `journal`
     /// names ([`crate::ceiling::at_start::driver_holds`]). Read-only: it
-    /// reads the power policies.
+    /// reads the power policies, and, for a journal whose values are no
+    /// longer meant to be in the key, the key: a value somebody else holds
+    /// under one of its names is left out ([`OverrideJournal::without_theirs`]),
+    /// since what the driver reports of that field is not about this app's
+    /// values (the rest of a partly removed override).
     pub(super) fn driver_report(&self, found: &EngineGpu, journal: &OverrideJournal) -> DriverHolds {
+        let backend: &dyn GpuBackend = found.backend.as_ref();
+        if !journal.is_written() {
+            if let Ok(key) = backend.read_override_values(&found.identity.id) {
+                return self.driver_report_of(found, &journal.without_theirs(&key));
+            }
+        }
+        self.driver_report_of(found, journal)
+    }
+
+    /// [`Engine::driver_report`] for exactly the values `journal` names.
+    pub(super) fn driver_report_of(&self, found: &EngineGpu, journal: &OverrideJournal) -> DriverHolds {
         let backend: &dyn GpuBackend = found.backend.as_ref();
         let power = backend.read_power(&found.identity.id);
         if power.value.policies.is_empty() {

@@ -549,17 +549,23 @@ public sealed class OverridePageTests
 
         Assert.Equal(
             "Remove the values another program wrote: romOverride00, romOverride01?\n\n" +
-            "They are saved first to a file in the service's data folder. Windows has to be restarted " +
-            "afterwards: the driver keeps what it loaded until then, and GPUTuner writes no override before that.",
+            "They are saved first to a file in the service's data folder. The driver keeps what it loaded " +
+            "from them until it loads again, and GPUTuner writes no override before that: afterwards this " +
+            "page offers \"Reload the graphics driver now...\" beside a restart of Windows, unless an " +
+            "override of GPUTuner's is in the driver's settings beside them; then Windows has to be restarted.",
             Assert.Single(session.Questions));
         Assert.Equal(1, session.Fake.Count(Methods.RemoveForeignOverride));
         await session.Ui.Run(() =>
         {
             Assert.Equal(
                 "Removed 2 values that GPUTuner did not write: romOverride00, romOverride01. They were saved " +
-                "first, to saved-overrides-1763640000000.json in the service's data folder. Restart Windows " +
-                "now: the driver keeps what it loaded until then, and GPUTuner writes no override before that.",
+                "first, to saved-overrides-1763640000000.json in the service's data folder. The driver keeps " +
+                "what it loaded from them until it loads again, and GPUTuner writes no override before that: " +
+                "reload it now with \"Reload the graphics driver now...\" on this page, or restart Windows.",
                 session.Page.ForeignMessage);
+            // The removal is pending, and the reload is offered for it beside the restart.
+            Assert.True(session.Page.ShowReload);
+            Assert.StartsWith("Removal pending: GPUTuner has deleted values another program wrote", session.Page.StateText);
             Assert.False(session.Page.ForeignMessageIsError);
             Assert.False(session.Page.HasForeign);
             Assert.True(session.Page.IsKeyEmpty);

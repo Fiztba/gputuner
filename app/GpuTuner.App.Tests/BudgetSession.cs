@@ -32,6 +32,17 @@ internal sealed class FakeBudget
     public static JsonObject Holding() => Example(Methods.SetBudgetEnabled);
 
     /// <summary>
+    /// <see cref="Holding"/> once the drain guard has settled: the example was read in the guard's
+    /// first minute on mains, and says so; here it watches.
+    /// </summary>
+    public static JsonObject Settled()
+    {
+        var state = Holding();
+        state["guard"]!["settling_until_unix_s"] = null;
+        return state;
+    }
+
+    /// <summary>
     /// Asked first for every request; an answer other than null is sent as it is, and the fake's
     /// own state is left alone. It may wait before it answers.
     /// </summary>

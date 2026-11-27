@@ -221,7 +221,7 @@ public sealed class BudgetClientTests
         Assert.Equal(300000, state.LimitInUseMw);
         Assert.Equal(269000, state.Clamp!.AllowanceMw);
         Assert.Equal(3200, state.Clamp.StandingCapMhz);
-        Assert.Equal(new GuardState(GuardStatus.Watching), state.Guard);
+        Assert.Equal(new GuardState(GuardStatus.Watching, SettlingUntilUnixS: 1762790860), state.Guard);
     }
 
     [Fact]

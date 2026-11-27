@@ -191,12 +191,20 @@ public sealed partial class BudgetViewModel
             $"Sustained CPU limit that would fit beside the GPUs' limits: {Format.Watts(mw)} (the allowance less those limits).",
             NotSetHere,
         ],
-        null when state.Enabled =>
-        [
-            "Sustained CPU limit that would fit beside the GPUs' limits: none can be given: nothing is left of the " +
-            "allowance beside those limits, or one of them is not known.",
-        ],
+        null when state.Enabled => [NoFittingOf(state.Clamp?.FittingNone)],
         _ => [],
+    };
+
+    /// <summary>
+    /// Why no sustained limit is given, as the service says it; an older service does not, and
+    /// then every case is named.
+    /// </summary>
+    internal static string NoFittingOf(FittingNone? why) => "Sustained CPU limit that would fit beside the GPUs' limits: " + why switch
+    {
+        FittingNone.NothingLeft => "none fits: nothing is left of the allowance beside those limits.",
+        FittingNone.LimitNotKnown => "not known: a GPU's power limit in force could not be read.",
+        FittingNone.AllowanceNotKnown => "not known: the allowance is not known.",
+        _ => "none can be given: nothing is left of the allowance beside those limits, or one of them is not known.",
     };
 
     /// <summary>The curve in words beneath the drawing, so that nothing is said by the drawing alone.</summary>

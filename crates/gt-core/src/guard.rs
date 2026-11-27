@@ -163,6 +163,38 @@ pub struct GuardState {
     /// started.
     #[serde(default)]
     pub not_learned: Option<NotLearned>,
+    /// While the guard settles (for [`SETTLE_SECONDS`] after the machine
+    /// comes onto mains, and after a limit was learned or forgotten), when
+    /// the settling ends, in seconds since 1970: until then it gathers the
+    /// battery's resting voltage and judges nothing. `None` once it judges,
+    /// whenever the status is not `watching` or `trimming`, and from an
+    /// older service.
+    ///
+    /// A field beside the status rather than a status of its own, so that
+    /// an older client, whose list of statuses has no fourth one, still
+    /// reads the state (as `watching`, which it is: on mains, gathering)
+    /// instead of failing on it.
+    #[serde(default)]
+    pub settling_until_unix_s: Option<u64>,
+    /// The newest time, since the service started, that a proof of the
+    /// guard's came with the CPU's cap at its floor already and the
+    /// safeguard set a GPU's limit above its factory maximum aside for it.
+    /// `None` when it never did, and from an older service.
+    #[serde(default)]
+    pub battery_aside: Option<BatteryAside>,
+}
+
+/// A setting aside the safeguard made for a proof of the guard's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatteryAside {
+    /// When it was set aside, in seconds since 1970.
+    pub at_unix_s: u64,
+    /// The GPUs whose limit above the factory maximum was set aside.
+    pub gpus: Vec<crate::GpuId>,
+    /// Whether the limit is put back. `false` while its put-back fails and
+    /// is tried again at every pass of the sampler: the limit may still be
+    /// in place.
+    pub put_back: bool,
 }
 
 /// The total draw limit in use: the lower of the user's own limit (or,
@@ -369,9 +401,20 @@ mod tests {
                 draw_mw: 61_000,
                 proof: GuardProof::Discharging,
             }),
+            settling_until_unix_s: Some(1_795_700_360),
+            battery_aside: Some(BatteryAside {
+                at_unix_s: 1_795_700_400,
+                gpus: vec![crate::GpuId::new("g0")],
+                put_back: false,
+            }),
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains(r#""status":"trimming""#) && json.contains(r#""proof":"second_sag""#));
+        assert!(json.contains(r#""settling_until_unix_s":1795700360"#), "{json}");
+        assert!(json.contains(r#""battery_aside":{"at_unix_s":1795700400,"gpus":["g0"],"put_back":false}"#), "{json}");
         assert_eq!(serde_json::from_str::<GuardState>(&json).unwrap(), state);
+        // An older service sends neither: nothing settles, nothing was set aside.
+        let older: GuardState = serde_json::from_str(r#"{"status":"watching"}"#).unwrap();
+        assert_eq!((older.settling_until_unix_s, older.battery_aside), (None, None));
     }
 }

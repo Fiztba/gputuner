@@ -6,7 +6,7 @@
 use std::fs;
 use std::sync::atomic::AtomicU64;
 
-use gt_core::budget::{CalibrationStep, ClampStatus};
+use gt_core::budget::{CalibrationStep, ClampStatus, FittingNone};
 
 use super::tests::{discovery_of, temp_dir, test_trust};
 use super::tests_budget::{
@@ -303,6 +303,9 @@ fn off_the_clamp_says_what_would_hold_as_far_as_the_numbers_are_known() {
     rig.engine.set_total_draw_limit(Some(200_000), WHO).unwrap();
     let off = clamp();
     assert_eq!((off.allowance_mw, off.cpu_share_mw, off.standing_cap_mhz), (Some(169_000), None, None));
+    // The 175 W in force take the whole allowance: no sustained limit fits,
+    // and the state says that this is why there is none.
+    assert_eq!((off.fitting_sustained_mw, off.fitting_none), (None, Some(FittingNone::NothingLeft)));
     assert!(rig.plan.writes().is_empty(), "a reading writes nothing");
     rig.finish();
 
@@ -339,6 +342,8 @@ fn off_the_clamp_says_what_would_hold_as_far_as_the_numbers_are_known() {
     assert_eq!(off.allowance_mw, Some(299_000));
     assert_eq!((off.gpu_limits_mw, off.cpu_share_mw, off.standing_cap_mhz), (None, None, None));
     assert_eq!(off.fitting_sustained_mw, None);
+    // Not because nothing fits: the GPU's limit in force is not known.
+    assert_eq!(off.fitting_none, Some(FittingNone::LimitNotKnown));
     rig.finish();
 }
 

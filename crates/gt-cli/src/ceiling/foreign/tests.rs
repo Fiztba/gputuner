@@ -12,12 +12,13 @@ use gt_ipc::Method;
 use serde_json::{json, Value};
 
 use super::{
-    command_line, removed, shown, ANOTHER_TOOL, FOREIGN_COMMAND, NOTHING_FOREIGN, OWN_STAY,
+    command_line, removed, removed_with, shown, ANOTHER_TOOL, FOREIGN_COMMAND, LOAD_NOW,
+    NOTHING_FOREIGN, NOTHING_HELD, OWN_STAY,
     RESTART_AFTER, RESTART_NOW, WHAT_YES_DOES,
 };
 use crate::ceiling::apply::REFUSALS;
 use crate::ceiling::tests::{clean_state, example_state, one_gpu};
-use crate::ceiling::text::JSON_NOTE;
+use crate::ceiling::text::{BOTH_WAYS, JSON_NOTE};
 use crate::ceiling::{run as run_override, Action, Override};
 use crate::source::CliError;
 use crate::tune::tests::{example, Answer, Fake, INTEL, NVIDIA, NVIDIA_LABEL};
@@ -241,7 +242,7 @@ Nothing was changed. To remove them, run from this terminal:
     assert!(WHAT_YES_DOES.contains("deletes them only once that file is written"));
     assert!(ANOTHER_TOOL.contains("Another tool wrote them"));
     assert!(ANOTHER_TOOL.contains("its own way of going back to the factory values"));
-    assert!(RESTART_AFTER.contains("Windows has to be restarted"));
+    assert!(RESTART_AFTER.contains("gputuner override reload") && RESTART_AFTER.contains("a restart of Windows"));
     assert!(RESTART_AFTER.contains("GPUTuner writes no override before that"));
 
     // --json gives the values it would remove, and still sends nothing else.
@@ -354,27 +355,33 @@ Removed 2 values that GPUTuner did not write from the GPU's driver key:
   romOverride00: sets the maximum of the total board power policy to 175.0 W; the factory value \
 is 140.0 W (for any firmware version)
     bytes 0000000000f4a308000498ab0200
-  romOverride01: puts 175000 at offset 0x8A441, a place the map does not describe (for any \
-firmware version)
+  romOverride01: puts 175000 at offset 0x8A441; with no map, what is there is not known (for \
+any firmware version)
     bytes 000000000041a408000498ab0200
 They were saved first, to saved-overrides-1763640000000.json in the service's data folder.
-{RESTART_NOW}
+{LOAD_NOW}
 
 GPU {NVIDIA_LABEL}
-  what this app has done: it has written no power-ceiling override
+  what this app has done: removal pending: it has deleted override values it did not write, but \
+the driver holds what it loaded from them until it loads again: gputuner override reload, which \
+reloads the graphics driver now (the screen goes black for a moment), or the next restart of \
+Windows (removal_pending)
+  values GPUTuner did not write, removed at 2025-11-20 12:00:00 UTC: romOverride00, romOverride01
+  load of the driver after that removal: still needed: the driver holds what it loaded from them \
+until it loads again with {BOTH_WAYS}
   firmware image: 262148 bytes, SHA-256 \
 5f2c1d0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d, taken 2025-11-10 16:00:00 UTC, \
 kept in the data folder
-  factory values (firmware version 95.06.25.00.4A):
-    total board power: minimum 35.0 W, default 115.0 W, maximum 140.0 W
-    board input current: minimum 1.0 A, default 9.8 A, maximum 9.8 A
-    core rail: minimum 0.001 A, default 150.0 A, maximum 150.0 A
+  factory values: no map (the firmware image does not reconcile with what the driver reports \
+now: the maximum of policy 2 reads 175.0 W, where the image holds 140.0 W and the key holds no \
+value that covers it)
   values in the GPU's driver key: none
 
 {JSON_NOTE}
 "
     );
     assert_eq!(text, expected);
+    assert!(LOAD_NOW.contains("gputuner override reload") && LOAD_NOW.contains("restart of Windows"));
     assert!(RESTART_NOW.starts_with("Restart Windows now"));
     assert!(RESTART_NOW.contains("GPUTuner writes no override before Windows has been restarted"));
 
@@ -386,10 +393,28 @@ kept in the data folder
     assert!(text.contains("\nRemoved 1 value that GPUTuner did not write"), "{text}");
     assert!(
         text.contains(&format!(
-            "\nThe service's answer names no file they were saved to.\n{RESTART_NOW}\n"
+            "\nThe service's answer names no file they were saved to.\n{LOAD_NOW}\n"
         )),
         "{text}"
     );
+}
+
+#[test]
+fn the_load_after_a_removal_is_a_reload_only_where_the_state_offers_one() {
+    // An override of GPUTuner's beside them: a restart, as before.
+    let mut result = typed_result();
+    result.state.status = gt_core::OverrideStatus::OnTrial;
+    result.state.foreign_removed = None;
+    assert!(removed("service", NVIDIA_LABEL, &result).contains(&format!("\n{RESTART_NOW}\n")));
+    // The driver reports the factory values: nothing to load.
+    let mut result = typed_result();
+    result.load_needed = false;
+    result.state.status = gt_core::OverrideStatus::None;
+    result.state.foreign_removed = None;
+    assert!(removed("service", NVIDIA_LABEL, &result).contains(&format!("\n{NOTHING_HELD}\n")));
+    // An older service says nothing of it: a restart, as before.
+    let text = removed_with("service", NVIDIA_LABEL, &result, false);
+    assert!(text.contains(&format!("\n{RESTART_NOW}\n")), "{text}");
 }
 
 #[test]

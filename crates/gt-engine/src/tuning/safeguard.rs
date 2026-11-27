@@ -144,6 +144,30 @@ pub(crate) fn raised_words(raised: &[RaisedValue]) -> String {
     }
 }
 
+/// What a set aside says when nothing of the apply was still applied.
+const NOTHING_STILL_APPLIED: &str = "nothing of it was still applied, so nothing was written";
+
+/// What one try of the battery's part came to ([`Tuning::battery_aside`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct BatteryPass {
+    /// The lines for the log.
+    pub lines: Vec<String>,
+    /// Whether a setting aside is still owed: a raised limit is still
+    /// applied on a GPU after this try (its put-back failed, or another
+    /// operation ran).
+    pub owed: bool,
+    /// Why a put-back failed in this try, one per GPU, as `g0: ...`.
+    pub causes: Vec<String>,
+    /// The GPUs this try set aside: at a first try every GPU whose raised
+    /// limit it acted on, at a later one those whose limit it put back.
+    pub aside: Vec<GpuId>,
+}
+
+/// Adds `lines` to the lines of `pass`.
+fn lines_of(pass: &mut BatteryPass, lines: Vec<String>) {
+    pass.lines.extend(lines);
+}
+
 /// What sets a raised limit aside, and on which GPU.
 pub(crate) struct Aside {
     /// The GPU.
@@ -219,27 +243,37 @@ impl Tuning {
     /// Puts back what is applied to `gpu` for a set aside, and says what
     /// came of it. **Writes to hardware** when the entry is still there.
     fn put_back_aside(&self, home: &Home<'_>, target: Option<&Target<'_>>, gpu: &GpuId) -> String {
-        let still = self.journal().is_some_and(|journal| journal.entry(gpu).is_some());
-        if !still {
-            return "nothing of it was still applied, so nothing was written".to_owned();
-        }
         let Some(target) = target else {
+            let still = self.journal().is_some_and(|journal| journal.entry(gpu).is_some());
+            if !still {
+                return NOTHING_STILL_APPLIED.to_owned();
+            }
             return "it could not be put back, because the GPU is not there to be written; it is \
                     looked at again when the service starts next"
                 .to_owned();
         };
-        match self.revert_locked(home, target) {
-            Ok(reverted) if reverted.restored.is_empty() => {
-                "nothing of it was still applied, so nothing was written".to_owned()
-            }
-            Ok(reverted) => format!(
-                "what was applied was put back at once, to {}",
-                plain(&reverted.restored)
-            ),
-            Err(error) => format!(
+        self.put_back_now(home, target).unwrap_or_else(|error| {
+            format!(
                 "it could not be put back ({error}), and it may still be in place; the put-back \
                  is tried again the next time the safeguard looks"
-            ),
+            )
+        })
+    }
+
+    /// Puts back what is applied to `target`'s GPU. **Writes to hardware**
+    /// when the entry is still there. `Ok` says what came of it, `Err` why
+    /// it could not be put back.
+    fn put_back_now(&self, home: &Home<'_>, target: &Target<'_>) -> Result<String, String> {
+        let still = self.journal().is_some_and(|journal| journal.entry(target.id).is_some());
+        if !still {
+            return Ok(NOTHING_STILL_APPLIED.to_owned());
+        }
+        match self.revert_locked(home, target) {
+            Ok(reverted) if reverted.restored.is_empty() => Ok(NOTHING_STILL_APPLIED.to_owned()),
+            Ok(reverted) => {
+                Ok(format!("what was applied was put back at once, to {}", plain(&reverted.restored)))
+            }
+            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -266,17 +300,46 @@ impl Tuning {
     /// The battery's part of the safeguard: sets the raised limit of every
     /// GPU that has one applied aside, because the adapter budget's drain
     /// guard saw `seen` (the end of a sentence). **Writes to hardware**
-    /// then, through [`Tuning::set_aside`]: the limit is put back at once.
-    /// Returns the lines for the log; none where no raised limit is
-    /// applied, which costs one look at memory for each GPU.
-    pub(crate) fn battery_aside(&self, home: &Home<'_>, targets: &[Target<'_>], seen: &str) -> Vec<String> {
-        let mut lines = Vec::new();
+    /// then: the limit is put back at once.
+    ///
+    /// A setting aside that is owed is tried at every pass of the sampler
+    /// until nothing raised is left applied (the caller keeps the note, and
+    /// says with `again` that this is not the first try), as the watch over
+    /// what is applied tries a failed put-back again at every look:
+    ///
+    /// - The first try is [`Tuning::set_aside`]: the put-back, the profile
+    ///   made suspect, the incident `set_aside`, a line for the log, whether
+    ///   the put-back worked or not.
+    /// - A later try, as the watch's look, is skipped while another
+    ///   operation runs (the note stays owed) and does one put-back per GPU.
+    ///   When it works, the setting aside is recorded as at a first try,
+    ///   saying that it came at a later try. When it fails, nothing more is
+    ///   recorded by this part; its cause (`"g0: ..."`) is returned, and a
+    ///   line for the log is given only for a cause not in `said` yet, so
+    ///   that a failure is logged once per cause, not once per pass.
+    ///
+    /// Returns what the pass came to; where no raised limit is applied it
+    /// costs one look at memory for each GPU and nothing is owed.
+    pub(crate) fn battery_aside(
+        &self,
+        home: &Home<'_>,
+        targets: &[Target<'_>],
+        seen: &str,
+        again: bool,
+        said: &[String],
+    ) -> BatteryPass {
+        let mut pass = BatteryPass::default();
         for target in targets {
             let gpu = target.id;
             if self.raised_now(gpu).is_empty() {
                 continue;
             }
-            let _op = self.begin();
+            let op = if again { self.try_begin() } else { Some(self.begin()) };
+            let Some(_op) = op else {
+                // Another operation runs: looked at again at the next pass.
+                pass.owed = true;
+                continue;
+            };
             // Looked at again with the operation held: a revert may have
             // come in between.
             let raised = self.raised_now(gpu);
@@ -290,9 +353,47 @@ impl Tuning {
                 profile: self.profile_of(entry).map(|profile| profile.id),
                 seen: seen.to_owned(),
             };
-            lines.extend(self.set_aside(home, Some(target), aside, Done::PutBackNow, |_| {}));
+            let outcome = self.put_back_now(home, target);
+            let failed = outcome.as_ref().err().map(|why| format!("{gpu}: {why}"));
+            if outcome.is_ok() || !again {
+                pass.aside.push(gpu.clone());
+            }
+            match (outcome, again) {
+                (Ok(done), false) => {
+                    lines_of(&mut pass, self.set_aside(home, Some(target), aside, Done::Already(done), |_| {}));
+                }
+                (Ok(done), true) => {
+                    let done = format!("{done}, at a later try: the put-back had failed before");
+                    lines_of(&mut pass, self.set_aside(home, Some(target), aside, Done::Already(done), |_| {}));
+                }
+                (Err(why), false) => {
+                    let done = format!(
+                        "it could not be put back ({why}), and it may still be in place; the \
+                         put-back is tried again at every pass of the sampler until it works"
+                    );
+                    lines_of(&mut pass, self.set_aside(home, Some(target), aside, Done::Already(done), |_| {}));
+                }
+                (Err(why), true) => {
+                    let cause = failed.clone().unwrap_or_default();
+                    if !said.contains(&cause) {
+                        pass.lines.push(format!(
+                            "safeguard for {gpu}: {} could still not be put back for the battery's part of \
+                             the safeguard ({seen}): {why}; it may still be in place, and the put-back is \
+                             tried again at every pass of the sampler until it works",
+                            raised_words(&aside.raised)
+                        ));
+                    }
+                }
+            }
+            if let Some(cause) = failed {
+                pass.causes.push(cause);
+            }
+            // Owed while anything raised is still applied there.
+            if !self.raised_now(gpu).is_empty() {
+                pass.owed = true;
+            }
         }
-        lines
+        pass
     }
 
     /// Counts one sample's limiter reasons for `gpu` (`None`: they could not

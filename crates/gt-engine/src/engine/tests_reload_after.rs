@@ -29,8 +29,13 @@ impl Machine {
     /// of the service). Returns its lines in the service's order: the
     /// hold, the decisions, the hold.
     fn reload_to(&mut self, max_mw: u32) -> Vec<String> {
+        self.reload_reading(driver_with_max(max_mw))
+    }
+
+    /// [`Machine::reload_to`] with the driver reporting `reading`.
+    fn reload_reading(&mut self, reading: gt_core::PowerReading) -> Vec<String> {
         self.engine().close_hardware(Duration::from_secs(3));
-        self.ceiling.set_power(Some(driver_with_max(max_mw)));
+        self.ceiling.set_power(Some(reading));
         self.limit.drop_own_limit();
         let old = self.replace_beside(vec![self.whole()]);
         let mut lines = self.engine().hold_ceilings();
@@ -192,6 +197,67 @@ fn a_driver_load_this_app_did_not_make_waits_its_two_minutes() {
     assert!(state.own.is_some_and(|own| !own.restart_needed), "the driver has loaded them");
     assert!(machine.tick(119).is_empty());
     assert!(has(&machine.tick(1), "the check passed, and the override is on trial"));
+}
+
+/// The contract says (step "the window, elevated", left open) that after an
+/// override is closed as `unexpected` following a driver load this app did
+/// not make, `reload_driver` is refused and only a restart of Windows
+/// clears what the driver holds. As built it is accepted: the deletion in a
+/// run in which the driver loaded the values reads `removal_pending` for
+/// the rest of that run, which the reload (an unload) and the hold accept.
+/// This pins that, end to end on the fake backend.
+///
+/// The hold covers the time until the reload only where the driver reports
+/// the board power maximum this app wrote ([`crate::ceiling::hold`] holds
+/// only then): a foreign load of the written 200 W with another field moved
+/// is held down at the factory maximum; one that left the driver at another
+/// raised maximum (190 W) is not held, as built.
+#[test]
+fn a_reload_after_a_foreign_load_closed_as_unexpected_is_accepted() {
+    // The written maximum loaded, with the default moved as well.
+    let mut machine = Machine::new("reload-after-foreign-unexpected");
+    machine.ceiling_written();
+    let mut reading = driver_with_max(200_000);
+    reading.policies[0].default_raw = reading.policies[0].default_raw.map(|mw| mw - 10_000);
+    let lines = machine.reload_reading(reading);
+    assert!(has(&lines, "the driver reports something that was not planned for the values GPUTuner wrote, so the check after the driver loaded is made at once"), "{lines:?}");
+    assert!(has(&lines, "the override journal is closed as unexpected; the driver may still hold them until it next loads"), "{lines:?}");
+    assert!(machine.ceiling.key_now().is_empty(), "the values are deleted");
+    assert_eq!(machine.closed_how(), Some(Closing::Unexpected));
+    assert!(machine.journal().deleted_after_load.is_some());
+    assert!(machine.engine().wanted_reloads().is_empty(), "no restart of this app's was under way");
+    assert_eq!(machine.state().status, OverrideStatus::RemovalPending);
+    // The hold covers the time until the driver lets go.
+    machine.limit.drop_own_limit();
+    let held = machine.hold();
+    assert!(has(&held, "it was written at 175.0 W and reads back so"), "{held:?}");
+    assert_eq!(machine.limit.current(), Some(175_000));
+    // `reload_driver`: accepted, to let go of the values.
+    let (begun, lines) = machine.begin();
+    let begun = begun.unwrap_or_else(|error| panic!("refused: {error:?} {lines:?}"));
+    assert_eq!(begun.purpose, ReloadPurpose::Unload);
+    // The driver lets go: the state says what happened, and nothing is held.
+    let lines = machine.reload_to(175_000);
+    assert!(has(&lines, "the removal is complete; the override is unexpected"), "{lines:?}");
+    assert_eq!(machine.state().status, OverrideStatus::Unexpected);
+    assert!(machine.journal().reload.is_none());
+    machine.limit.drop_own_limit();
+    assert!(machine.hold().is_empty(), "nothing of this app's is in force");
+
+    // Another raised maximum than the one written: the reload is accepted
+    // too, and the hold does not cover the time until then.
+    let mut machine = Machine::new("reload-after-foreign-other-max");
+    machine.ceiling_written();
+    let lines = machine.reload_to(190_000);
+    assert!(has(&lines, "the override journal is closed as unexpected"), "{lines:?}");
+    assert_eq!(machine.state().status, OverrideStatus::RemovalPending);
+    machine.limit.drop_own_limit();
+    assert!(machine.hold().is_empty(), "as built: no hold of a maximum GPUTuner did not write");
+    assert_ne!(machine.limit.current(), Some(175_000), "not held down");
+    let (begun, lines) = machine.begin();
+    assert_eq!(begun.unwrap_or_else(|error| panic!("refused: {error:?} {lines:?}")).purpose, ReloadPurpose::Unload);
+    machine.reload_to(175_000);
+    assert_eq!(machine.state().status, OverrideStatus::Unexpected);
 }
 
 #[test]

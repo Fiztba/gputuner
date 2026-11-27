@@ -74,6 +74,41 @@ fn flagged(rig: &BudgetRig, second: u64) -> Vec<String> {
 }
 
 #[test]
+fn the_guards_first_minute_on_mains_reads_as_settling_with_its_end() {
+    let rig = BudgetRig::seeded("budget-guard-settling", &curve_file(), true);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    // Before its first reading nothing is known of a settling.
+    assert_eq!(rig.engine.budget_state().guard.settling_until_unix_s, None);
+    // The first reading on mains, at second 1, begins it: a minute.
+    let start_s = START_MS / 1_000;
+    pass(&rig, 1, CPU, GPU, REST, false);
+    let guard = rig.engine.budget_state().guard;
+    assert_eq!(guard.status, GuardStatus::Watching, "an older client reads it as watching");
+    assert_eq!(guard.settling_until_unix_s, Some(start_s + 61));
+    assert!(rig.told().iter().any(|state| state.guard.settling_until_unix_s == Some(start_s + 61)));
+    for second in 2..=60 {
+        pass(&rig, second, CPU, GPU, REST, false);
+        assert_eq!(rig.engine.budget_state().guard.settling_until_unix_s, Some(start_s + 61), "{second}");
+    }
+    // From second 61 it judges, and the clients are told.
+    rig.told();
+    pass(&rig, 61, CPU, GPU, REST, false);
+    let guard = rig.engine.budget_state().guard;
+    assert_eq!((guard.status, guard.settling_until_unix_s), (GuardStatus::Watching, None));
+    assert_eq!(rig.told().last().map(|state| state.guard.settling_until_unix_s), Some(None));
+    // On battery it does not watch, and nothing settles.
+    rig.pass(62, on_battery(Some(-20_000), Some(CPU), 90));
+    let guard = rig.engine.budget_state().guard;
+    assert_eq!((guard.status, guard.settling_until_unix_s), (GuardStatus::NotWatching, None));
+    // Back on mains: settling again, a minute from then.
+    pass(&rig, 63, CPU, GPU, REST, false);
+    assert_eq!(rig.engine.budget_state().guard.settling_until_unix_s, Some(start_s + 123));
+    rig.finish();
+}
+
+#[test]
 fn a_learning_lowers_the_allowance_and_the_standing_cap_at_once_and_survives_a_restart() {
     let rig = settled("budget-guard-learn");
     let lines = flagged(&rig, 62);
@@ -402,5 +437,126 @@ fn a_proof_with_the_cap_at_its_floor_sets_a_raised_limit_aside() {
     // Nothing was learned from it, and the cap stays where it was.
     assert_eq!(rig.engine.budget_state().guard.learned, None);
     assert_eq!(rig.cap(), Some(1_000));
+    rig.finish();
+}
+
+#[test]
+fn a_put_back_for_the_battery_that_fails_is_tried_again_at_every_pass_and_logged_once_per_cause() {
+    use std::sync::Arc;
+
+    use gt_core::{GpuError, IncidentKind, ProfileState};
+
+    use super::tests::test_trust;
+    use super::tests_ceiling::id;
+    use super::tests_ceiling_path::Machine;
+    use super::tests_override_after::THURSDAY;
+    use super::tests_raised_start::kept_and_marked;
+    use crate::budget::file;
+    use crate::testing::FakePowerPlan;
+    use crate::ApplyLevel::Override;
+
+    // The machine and the budget of the test before.
+    let mut machine = Machine::new("aside-battery-again");
+    machine.ceiling_on_trial();
+    let raised = kept_and_marked(&machine);
+    machine.engine().apply_profile(&id(), &raised.id, Override).unwrap();
+    file::save(&machine.dir, &test_trust(), &curve_file()).unwrap();
+    let whole = machine.whole();
+    machine.restart_with(THURSDAY, vec![whole]);
+    let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
+    let clock = Arc::new(AtomicU64::new(START_MS));
+    let busy = FakeBusy::reading(Some(100.0));
+    let mut engine = budget_engine_over(&machine.dir, &plan, &load, &clock, &busy, vec![machine.whole()]);
+    engine.use_settings_dir(machine.dir.clone(), test_trust());
+    engine.set_boot_session_source(Arc::new(|| Some(THURSDAY)));
+    let rig = BudgetRig::over(machine.dir.clone(), plan, load, clock, busy, engine);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    rig.engine.set_total_draw_limit(Some(236_000), WHO).unwrap();
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    for second in 1..=61 {
+        pass(&rig, second, 30_000, GPU, REST, false);
+    }
+    assert_eq!(machine.limit.current(), Some(190_000));
+
+    // The driver refuses the limit's writes from now on.
+    let first = GpuError::other("the driver refused the limit");
+    machine.limit.fail_next_writes(1_000, first.clone());
+    let safeguard = |lines: &[String]| -> Vec<String> {
+        lines.iter().filter(|line| line.starts_with("safeguard")).cloned().collect()
+    };
+    // The proof: the first try sets the limit aside, and its put-back fails.
+    let mut second = 62;
+    let said = loop {
+        assert!(second < 262, "no proof came");
+        let lines = safeguard(&pass(&rig, second, 30_000, GPU, REST, true));
+        second += 1;
+        if !lines.is_empty() {
+            break lines;
+        }
+    };
+    let [said] = &said[..] else { panic!("{said:#?}") };
+    assert!(said.contains("was set aside") && said.contains("could not be put back"), "{said}");
+    assert!(said.contains("tried again at every pass of the sampler"), "{said}");
+    assert_eq!(machine.limit.current(), Some(190_000), "still in place");
+    assert!(rig.engine.holds_raised_limit(&id()));
+    let profile = rig.engine.profiles().into_iter().find(|profile| profile.id == raised.id).unwrap();
+    assert_eq!(profile.state, ProfileState::Suspect, "suspect at the first try already");
+    // The budget's state says it, for the budget page and `budget show`.
+    let aside = rig.engine.budget_state().guard.battery_aside.expect("the setting aside");
+    assert_eq!((aside.gpus.clone(), aside.put_back), (vec![id()], false));
+    assert_eq!(aside.at_unix_s, START_MS / 1_000 + second - 1);
+    assert!(rig.told().iter().any(|state| state.guard.battery_aside.as_ref() == Some(&aside)));
+
+    // Tried at every pass, with or without a proof: the same cause is not
+    // said again.
+    let writes = machine.limit.writes().len();
+    for _ in 0..10 {
+        let lines = safeguard(&pass(&rig, second, 30_000, GPU, REST, false));
+        second += 1;
+        assert!(lines.is_empty(), "the same cause is said once: {lines:#?}");
+    }
+    assert!(machine.limit.writes().len() >= writes + 10, "a try at every pass");
+    assert_eq!(machine.limit.current(), Some(190_000));
+
+    // Another cause is said once.
+    machine.limit.fail_next_writes(1_000, GpuError::other("the device is busy"));
+    let mut other = Vec::new();
+    for _ in 0..5 {
+        other.extend(safeguard(&pass(&rig, second, 30_000, GPU, REST, false)));
+        second += 1;
+    }
+    let [other] = &other[..] else { panic!("{other:#?}") };
+    assert!(other.contains("could still not be put back") && other.contains("the device is busy"), "{other}");
+    // Switched off, the budget passes no longer judge anything, and the
+    // owed setting aside is tried all the same.
+    rig.engine.set_budget_enabled(false, WHO).unwrap();
+    let writes = machine.limit.writes().len();
+    pass(&rig, second, 30_000, GPU, REST, false);
+    second += 1;
+    assert!(machine.limit.writes().len() > writes, "tried with the budget off");
+
+    // The driver takes the write again: the next pass puts the limit back,
+    // says so once, and nothing is owed after it.
+    machine.limit.fail_next_writes(0, first);
+    let done = safeguard(&pass(&rig, second, 30_000, GPU, REST, false));
+    second += 1;
+    let [done] = &done[..] else { panic!("{done:#?}") };
+    assert!(done.contains("put back at once") && done.contains("at a later try"), "{done}");
+    let limit = machine.limit.current().expect("a limit");
+    assert!(limit <= 175_000, "{limit}");
+    assert!(!rig.engine.holds_raised_limit(&id()));
+    let incident = rig.engine.tuning_state(&id()).last_incident.expect("an incident");
+    assert_eq!(incident.kind, IncidentKind::SetAside);
+    assert!(incident.detail.contains("at a later try"), "{}", incident.detail);
+    let back = rig.engine.budget_state().guard.battery_aside.expect("the setting aside");
+    assert_eq!((back.gpus, back.put_back, back.at_unix_s), (vec![id()], true, aside.at_unix_s));
+    assert_eq!(rig.told().last().and_then(|state| state.guard.battery_aside.clone()).map(|a| a.put_back), Some(true));
+    let writes = machine.limit.writes().len();
+    for _ in 0..5 {
+        assert!(safeguard(&pass(&rig, second, 30_000, GPU, REST, false)).is_empty());
+        second += 1;
+    }
+    assert_eq!(machine.limit.writes().len(), writes, "nothing owed: nothing more is written");
     rig.finish();
 }

@@ -18,7 +18,7 @@ use super::override_after::on;
 use super::override_write::values_text;
 use super::{unix_now, Engine, EngineGpu};
 use crate::tuning::{describe, AboveMax};
-use crate::ceiling::journal::{self, Closing, JournalStatus, OverrideJournal};
+use crate::ceiling::journal::{self, Closing, DeletedAfterLoad, JournalStatus, OverrideJournal, Owed};
 use crate::ceiling::OverrideError;
 
 /// The values `journal` names that are in `key` under their name with
@@ -100,9 +100,24 @@ impl Engine {
     ///   (`ineffective`, `unexpected`, `removed_at_start`,
     ///   `identity_changed`, `removed_in_safe_mode`): nothing to do; the
     ///   state is the answer.
-    /// - `removed_externally`: the journal is closed and nothing is deleted;
-    ///   the values under its names that hold other bytes are returned.
+    /// - `removed_externally` (somebody else removed or changed part of the
+    ///   override, and the journal is open, or was closed so at start): the
+    ///   values in the key that are still, byte for byte, what the journal
+    ///   says was written are deleted by the same path as above (put back
+    ///   first, journal first, read back), and the journal is closed as
+    ///   `removed_externally` with what was found, what was deleted and
+    ///   what was left; when the driver may have loaded the deleted values
+    ///   in this run of Windows it records so (`deleted_after_load`), and
+    ///   the state is `removal_pending` until the driver next loads. The
+    ///   values under its names that hold other bytes are left alone and
+    ///   returned. With nothing of it left as written, the journal is
+    ///   closed and nothing is deleted.
     /// - `unknown`: refused ([`OverrideError::StateUnknown`]).
+    ///
+    /// Before a value is deleted the journal records that the deletion is
+    /// owed, and is flushed: a removal that fails part-way is finished by
+    /// the next start of the service ([`Engine::override_at_start`]), which
+    /// looks at what is owed before anything else.
     ///
     /// An engine without a data folder it may write refuses whatever would
     /// change the journal ([`OverrideError::NoJournal`]).
@@ -209,7 +224,7 @@ impl Engine {
         lines: &mut Vec<String>,
     ) -> Result<(OverrideState, Vec<KeyValue>), OverrideError> {
         let gpu = &found.identity.id;
-        match view.state.status {
+        let partly = match view.state.status {
             OverrideStatus::None
             | OverrideStatus::RemovalPending
             | OverrideStatus::Ineffective
@@ -221,18 +236,22 @@ impl Engine {
             OverrideStatus::Unknown => {
                 return Err(OverrideError::StateUnknown(view.unknown.unwrap_or_default()))
             }
-            OverrideStatus::RemovedExternally => {
-                let (dir, trust) = self.override_home()?;
-                let left = self.explained(&view, view.key.as_deref().unwrap_or_default());
-                self.close_removed_externally(dir, trust, &view, who)?;
-                return Ok((self.override_view(found).state, left));
-            }
-            OverrideStatus::Written | OverrideStatus::OnTrial | OverrideStatus::Kept => {}
-        }
+            OverrideStatus::RemovedExternally => true,
+            OverrideStatus::Written | OverrideStatus::OnTrial | OverrideStatus::Kept => false,
+        };
         let (dir, trust) = self.override_home()?;
         let Some(mut entry) = view.journal.clone() else {
             return Err(OverrideError::StateUnknown("the override journal is gone".to_owned()));
         };
+        if partly && !entry.own_left_in(view.key.as_deref().unwrap_or_default()) {
+            // Nothing of it is left as GPUTuner wrote it: the journal is
+            // closed, and nothing is deleted.
+            let left = self.explained(&view, view.key.as_deref().unwrap_or_default());
+            if entry.is_written() {
+                self.close_removed_externally(dir, trust, &view, who)?;
+            }
+            return Ok((self.override_view(found).state, left));
+        }
         self.put_back_first(found, who, lines)?;
         let backend: &dyn GpuBackend = found.backend.as_ref();
         let key = backend
@@ -243,6 +262,34 @@ impl Engine {
             .filter(|value| entry.wrote(&value.name, &value.data_hex))
             .map(|value| value.name.clone())
             .collect();
+        // What was found before anything is deleted, for the record of a
+        // partly removed override: the sentence of the closing at start, or
+        // what the key shows now.
+        let found_text = match &entry.status {
+            JournalStatus::Closed { detail, .. } => detail.clone(),
+            _ => format!("{} (found by {who})", what_became(&entry, &key)),
+        };
+        // Journal first: the deletion is recorded as owed and flushed before
+        // a value is deleted, so that a removal that fails part-way is
+        // finished at the next start, not taken for somebody else's.
+        if !ours.is_empty() {
+            let (how, reason) = if partly {
+                let reason = format!(
+                    "{who} removed the override after somebody else had removed or changed part of \
+                     it: {found_text}"
+                );
+                (Closing::RemovedExternally, reason)
+            } else {
+                (Closing::Removed, format!("{who} removed the override"))
+            };
+            entry.owed = Some(Owed { how, reason });
+            journal::save(dir, trust, &entry).map_err(|error| {
+                OverrideError::NotSaved(format!(
+                    "the override was not removed, and nothing was deleted, because the override \
+                     journal could not record the deletion first: {error}"
+                ))
+            })?;
+        }
         let deleted =
             if ours.is_empty() { Ok(()) } else { backend.delete_override_values(gpu, &ours) };
         let after = backend.read_override_values(gpu);
@@ -264,8 +311,9 @@ impl Engine {
             let now = after.as_ref().map_or_else(unread, |after| values_text(after));
             return Err(OverrideError::ReadbackMismatch(format!(
                 "the override was not removed: {failure}. To be deleted: {}. The key now holds \
-                 {now}. The override journal still names the values, so that the removal can be \
-                 tried again",
+                 {now}. The override journal still names the values and records that they are to \
+                 be deleted, so that the removal can be tried again; otherwise the service deletes \
+                 what is left of them at its next start",
                 ours.join(", ")
             )));
         }
@@ -273,6 +321,18 @@ impl Engine {
         let left = self.explained(&view, &after);
         let session = (self.boot_session)();
         let deleted_text = if ours.is_empty() { "nothing".to_owned() } else { ours.join(", ") };
+        entry.owed = None;
+        if partly {
+            self.close_partly(&mut entry, found, who, &found_text, &deleted_text, &left, session);
+            journal::save(dir, trust, &entry).map_err(|error| {
+                OverrideError::NotSaved(format!(
+                    "the values that were still as GPUTuner wrote them were deleted from the GPU's \
+                     driver key ({deleted_text}), but the override journal could not be updated; \
+                     it records that they were to be deleted: {error}"
+                ))
+            })?;
+            return Ok((self.override_view(found).state, left));
+        }
         // The driver keeps what it loaded until it next loads: from what it
         // reports, or else from the run of Windows and what is known of a
         // reload.
@@ -301,6 +361,48 @@ impl Engine {
         Ok((self.override_view(found).state, left))
     }
 
+    /// Closes `entry`, a partly removed override whose values that were
+    /// still as this app wrote them are now deleted (`deleted_text`), as
+    /// `removed_externally`: the record keeps what was found (`found_text`)
+    /// and says what `who` then deleted and what was left (`left`). When
+    /// the driver may have loaded the deleted values in this run of Windows
+    /// the journal says so (`deleted_after_load`), so that the state is
+    /// `removal_pending`, the hold keeps a raised maximum down, and a reload
+    /// of the driver or a restart of Windows ends it, as after an ordinary
+    /// removal. Changes `entry` only.
+    #[allow(clippy::too_many_arguments)]
+    fn close_partly(
+        &self,
+        entry: &mut OverrideJournal,
+        found: &EngineGpu,
+        who: &str,
+        found_text: &str,
+        deleted_text: &str,
+        left: &[KeyValue],
+        session: Option<u64>,
+    ) {
+        let deleted_any = deleted_text != "nothing";
+        if deleted_any && self.driver_may_hold(Some(found), entry, session) {
+            entry.deleted_after_load = Some(DeletedAfterLoad { in_session: session });
+        }
+        let left_text = match left.is_empty() {
+            true => String::new(),
+            false => {
+                let names: Vec<&str> = left.iter().map(|value| value.name.as_str()).collect();
+                format!("; left alone, because somebody else changed them: {}", names.join(", "))
+            }
+        };
+        entry.reload = None;
+        entry.status = JournalStatus::Closed {
+            closed_at_unix_s: unix_now(),
+            how: Closing::RemovedExternally,
+            detail: format!(
+                "{found_text}; then {who} removed the override: deleted {deleted_text}, what was \
+                 still as GPUTuner wrote it{left_text}"
+            ),
+        };
+    }
+
     /// The values under the names the journal of `view` names that hold
     /// other bytes in `key`, explained by the map of `view`. Pure.
     fn explained(&self, view: &OverrideView, key: &[OverrideValue]) -> Vec<KeyValue> {
@@ -309,3 +411,7 @@ impl Engine {
         changed(entry, key).into_iter().map(|value| KeyValue::explain(value.clone(), map)).collect()
     }
 }
+
+#[cfg(test)]
+#[path = "tests_override_partly.rs"]
+mod tests_partly;

@@ -2,7 +2,8 @@
 //! journal and a fresh read of the power plan, and why it may not be set.
 
 use gt_core::cpu_cap::{
-    lowest_cap, CpuCapState, CpuCapStatus, CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ,
+    absent_classes, lowest_cap, only_present, CpuCapState, CpuCapStatus, PlanCaps,
+    CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ, EVERY_CLASS_PRESENT, NO_CLASS_ZERO,
 };
 
 use super::{CpuCap, Ctx};
@@ -27,7 +28,7 @@ pub(super) struct Read {
     /// The active plan's id, or why it could not be read.
     pub(super) plan: Result<String, String>,
     /// Its caps on mains, or why they could not be read.
-    pub(super) mains: Result<gt_core::cpu_cap::ClassCaps, String>,
+    pub(super) mains: Result<PlanCaps, String>,
 }
 
 impl CpuCap {
@@ -37,7 +38,8 @@ impl CpuCap {
     /// It is `unavailable`, with the reason, for an engine with no power
     /// plan, in Safe Mode, for an engine with no data folder it writes (the
     /// command line's direct mode), when the journal cannot be read, when
-    /// the active plan or its caps cannot be read, and when Windows does not
+    /// the active plan or its caps cannot be read, when this Windows has no
+    /// setting for efficiency class 0, and when Windows does not
     /// report a nominal frequency above the floor. Otherwise it is `applied`
     /// while the journal holds an applied entry, and `none` without one. The
     /// applied values are shown whenever the journal holds an applied entry,
@@ -47,24 +49,30 @@ impl CpuCap {
         let file = self.file();
         let entry = file.as_ref().ok().and_then(|file| file.entry.clone());
         let applied = entry.filter(|entry| entry.phase == Phase::Applied);
+        let caps = read.as_ref().and_then(|read| read.mains.clone().ok());
+        // What is known of the classes: from the fresh read, else every one
+        // (an entry's values are then shown as the journal holds them).
+        let present = caps.map_or(EVERY_CLASS_PRESENT, |caps| caps.present);
+        let before = applied.as_ref().map(|entry| only_present(&entry.before_mhz, &present));
         let mut state = CpuCapState {
             status: CpuCapStatus::None,
             reason: None,
             plan: read.as_ref().and_then(|read| read.plan.clone().ok()),
-            mains_mhz: read.as_ref().and_then(|read| read.mains.clone().ok()),
+            mains_mhz: caps.map(|caps| caps.mhz),
             applied_mhz: applied.as_ref().map(|entry| entry.applied_mhz),
-            before_mhz: applied.as_ref().map(|entry| entry.before_mhz),
+            before_mhz: before,
             applied_at_unix_s: applied.as_ref().map(|entry| entry.applied_at_unix_s),
             floor_mhz: CPU_CAP_FLOOR_MHZ,
             step_mhz: CPU_CAP_STEP_MHZ,
             highest_mhz: None,
             last_incident: self.incident(),
+            absent_classes: absent_classes(&present),
         };
         // The upper end is what was there before this app's first change:
         // the journal's while a cap is applied in the active plan, else what
         // the plan holds now.
-        state.highest_mhz = match (&applied, &state.plan) {
-            (Some(entry), Some(plan)) if &entry.plan == plan => lowest_cap(&entry.before_mhz),
+        state.highest_mhz = match (&applied, &state.plan, &before) {
+            (Some(entry), Some(plan), Some(before)) if &entry.plan == plan => lowest_cap(before),
             _ => state.mains_mhz.as_ref().and_then(lowest_cap),
         };
         match unavailable(ctx, read.as_ref(), file.as_ref().err()) {
@@ -113,10 +121,14 @@ pub(super) fn unavailable(
     if let Err(why) = &read.plan {
         return Some(format!("the active power plan cannot be read: {why}"));
     }
-    if let Err(why) = &read.mains {
-        return Some(format!(
-            "the active power plan's maximum processor frequency cannot be read: {why}"
-        ));
+    match &read.mains {
+        Err(why) => {
+            return Some(format!(
+                "the active power plan's maximum processor frequency cannot be read: {why}"
+            ))
+        }
+        Ok(caps) if !caps.present[0] => return Some(NO_CLASS_ZERO.to_owned()),
+        Ok(_) => {}
     }
     match power.nominal_mhz() {
         None => Some("Windows does not report the processor's nominal frequency".to_owned()),

@@ -12,9 +12,12 @@
 //! cannot be read (`unknown`) are settled before this, as they were:
 //!
 //! 1. A deletion decided earlier that could not be made: it is made now.
-//! 2. The GPU is missing, its backend is degraded, its firmware version or
-//!    its power policies cannot be read. With a reload this process of the
-//!    service began under way, nothing: the wait counted from Windows'
+//! 2. The GPU is missing, its backend is degraded, its display adapter's
+//!    device reports a problem to Windows (a problem number in the
+//!    configuration manager's record, known through [`DeviceProblems`]; a
+//!    device that is merely switched off to save power has none), its
+//!    firmware version or its power policies cannot be read. With a reload
+//!    this process of the service began under way, nothing: the wait counted from Windows'
 //!    answer decides (the supervisor: `reload_failed`, one more restart).
 //!    In the run of Windows of the
 //!    write, with no reload of this app's begun and no first run recorded,
@@ -72,6 +75,33 @@ pub struct GpuNow {
     pub pci: Option<PciIds>,
     /// The firmware version the driver reports now, when it could be read.
     pub firmware_version: Option<String>,
+    /// The problem number Windows reports on its display adapter's device
+    /// (the "Code N" of Device Manager), when it is known to have one.
+    /// `None` when it has none, and also when that is not known (no seam,
+    /// a GPU that matches no single adapter, a status that could not be
+    /// read): the rule fires only on what is known.
+    pub device_problem: Option<u32>,
+}
+
+/// What Windows says of the device of each GPU, from its configuration
+/// manager's record, without asking the device or a vendor library: the
+/// seam the service gives the engines ([`crate::Engine::use_device_status`]).
+/// An engine given none knows of no problem, and decides as before.
+pub trait DeviceProblems: Send + Sync {
+    /// The problem number Windows reports on the display adapter of `gpu`;
+    /// `None` when it reports none, when the GPU cannot be matched to
+    /// exactly one display adapter, and when the status cannot be read.
+    /// Only reads.
+    fn problem_of(&self, gpu: &gt_core::GpuIdentity) -> Option<u32>;
+}
+
+/// A device problem number in the words of a log line: `code 43
+/// (CM_PROB_FAILED_POST_START)`. Pure.
+pub fn problem_words(code: u32) -> String {
+    match gt_platform::devices::problem_name(code) {
+        Some(name) => format!("code {code} ({name})"),
+        None => format!("code {code}"),
+    }
 }
 
 /// What the driver reports now of the values a journal names.
@@ -162,12 +192,17 @@ fn written_for(journal: &OverrideJournal) -> &str {
 }
 
 /// Why the GPU of `journal` cannot be asked now, if it cannot: missing,
-/// degraded, its firmware version or (unless `driver` is not needed) its
-/// power policies unread. Pure.
+/// degraded, its device reporting a problem to Windows, its firmware
+/// version or (unless `driver` is not needed) its power policies unread.
+/// Pure.
 fn unwell(gpu: Option<&GpuNow>, driver: &DriverHolds, driver_needed: bool) -> Option<String> {
     match gpu {
         None => Some("the GPU was not found".to_owned()),
         Some(GpuNow { degraded: Some(why), .. }) => Some(format!("its backend was degraded ({why})")),
+        Some(GpuNow { device_problem: Some(code), .. }) => Some(format!(
+            "its display adapter's device reports a problem to Windows ({})",
+            problem_words(*code)
+        )),
         Some(GpuNow { firmware_version: None, .. }) => {
             Some("the firmware version it runs could not be read".to_owned())
         }
@@ -371,6 +406,119 @@ pub enum Removed {
     /// driver still holds a touched maximum raised: the record is closed,
     /// and a restart of Windows is needed after all.
     StillHeld(String),
+    /// Only for the entry of a removal of values this app did not write: a
+    /// reload of this app's was made to let go of them, the driver loaded
+    /// again, and whether it reports the factory values cannot be checked,
+    /// for the reason given. The record is closed and the removal no longer
+    /// waits for a load (a restart of Windows would check no more); nothing
+    /// is said to be back at factory.
+    NotChecked(String),
+}
+
+/// What the driver and the key come to after override values this app did
+/// not write were deleted ([`decide_foreign_removed`]). This app does not
+/// know what those values did, so the factory values are those of the
+/// firmware image's map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForeignHolds {
+    /// The key holds no override value, and the driver reports every power
+    /// policy's minimum, default and maximum as the map of the firmware
+    /// image holds them: nothing of the deleted values is left.
+    Factory,
+    /// The key holds override values again, or the driver reports
+    /// something else than the image holds, in a sentence.
+    Held(String),
+    /// It cannot be checked, in a sentence: no firmware image is held, none
+    /// that maps the policies, or the key cannot be read.
+    NotChecked(String),
+    /// The power policies could not be read, in a sentence.
+    Unread(String),
+}
+
+/// Whether the driver's numbers are those of the firmware image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AtFactory {
+    /// Every one is.
+    Yes,
+    /// Not all: the numbers that are not, in a sentence.
+    No(String),
+    /// A policy of the map is not reported by the driver, in a sentence:
+    /// nothing can be told.
+    Missing(String),
+}
+
+/// Whether `policies`, as the driver reports them now, are every policy of
+/// `map` at what the firmware image holds: its minimum, default and
+/// maximum. Pure.
+pub fn at_map_factory(map: &gt_core::PowerMap, policies: &[PowerPolicyEntry]) -> AtFactory {
+    use gt_core::MapFieldKind;
+    let mut differ = Vec::new();
+    for policy in &map.policies {
+        let Some(read) = policies.iter().find(|read| read.index == policy.index) else {
+            return AtFactory::Missing(format!(
+                "the driver does not report policy {}, which the map of the firmware image holds",
+                policy.index
+            ));
+        };
+        for kind in MapFieldKind::ALL {
+            let now = match kind {
+                MapFieldKind::Minimum => read.min_raw,
+                MapFieldKind::Default => read.default_raw,
+                MapFieldKind::Maximum => read.max_raw,
+            };
+            let factory = policy.field(kind).factory;
+            if now != Some(factory) {
+                let shown = |raw: u32| gt_core::format_policy_value(policy.unit, raw);
+                let now = now.map_or_else(|| "nothing".to_owned(), shown);
+                differ.push(format!(
+                    "the {} of policy {} reads {now}, where the firmware image holds {}",
+                    kind.label(),
+                    policy.index,
+                    shown(factory)
+                ));
+            }
+        }
+    }
+    match differ.is_empty() {
+        true => AtFactory::Yes,
+        false => AtFactory::No(differ.join("; ")),
+    }
+}
+
+/// Decides about `journal`, the entry of a removal of values this app did
+/// not write ([`super::journal::Closing::ForeignRemoved`]), while the
+/// driver may still hold what it loaded from them (`pending`) or it has a
+/// reload record, from what the driver and the key come to. Pure.
+///
+/// - Back at the image's factory values: the removal is complete
+///   ([`Removed::Settled`]).
+/// - After a reload of this app's: still held, the record is closed and a
+///   restart of Windows is needed after all ([`Removed::StillHeld`]); not
+///   to be checked, the record is closed and nothing is claimed
+///   ([`Removed::NotChecked`]).
+/// - Without one (a driver load this app did not make, or none): it waits.
+pub fn decide_foreign_removed(journal: &OverrideJournal, pending: bool, holds: &ForeignHolds) -> Removed {
+    let record = journal.reload.as_ref();
+    match holds {
+        ForeignHolds::Factory if pending || record.is_some() => Removed::Settled,
+        ForeignHolds::Factory => Removed::Nothing(None),
+        ForeignHolds::Unread(why) => Removed::Nothing(Some(format!(
+            "the power policies could not be read ({why}), so whether the driver still holds what \
+             it loaded from the values GPUTuner did not write is not known"
+        ))),
+        ForeignHolds::Held(why) => match record {
+            Some(record) => Removed::StillHeld(format!(
+                "after the restart of the display adapter GPUTuner made (restart {} of the \
+                 request), {why}",
+                record.attempt
+            )),
+            None => Removed::Nothing(None),
+        },
+        ForeignHolds::NotChecked(why) => match record {
+            Some(_) => Removed::NotChecked(why.clone()),
+            None => Removed::Nothing(None),
+        },
+    }
 }
 
 /// Decides about `journal` (not `written`), whose values this app deleted

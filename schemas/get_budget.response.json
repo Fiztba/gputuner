@@ -18,7 +18,8 @@
         "fitting_sustained_mw": null,
         "gpu_limits_mw": null,
         "cpu_share_mw": null,
-        "standing_cap_mhz": null
+        "standing_cap_mhz": null,
+        "fitting_none": null
       },
       "reserve": null,
       "cpu_minimum": null,
@@ -33,7 +34,9 @@
         "reason": null,
         "learned": null,
         "last_sag": null,
-        "not_learned": null
+        "not_learned": null,
+        "settling_until_unix_s": null,
+        "battery_aside": null
       }
     }
   }

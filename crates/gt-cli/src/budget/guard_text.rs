@@ -14,9 +14,10 @@ use std::fmt::Write as _;
 
 use gt_core::budget::{total_draw_limit_in_use, BudgetState};
 use gt_core::guard::{
-    self, GuardProof, GuardState, GuardStatus, LearnedLimit, Sag, HOLD_AFTER_SAG_SECONDS,
-    SECOND_SAG_SECONDS,
+    self, BatteryAside, GuardProof, GuardState, GuardStatus, LearnedLimit, Sag,
+    HOLD_AFTER_SAG_SECONDS, SECOND_SAG_SECONDS, SETTLE_SECONDS,
 };
+use gt_core::GpuId;
 
 use super::text::{heading, moment, state_lines, watts};
 use crate::tune::when;
@@ -162,9 +163,29 @@ fn until_words(sag: Option<&Sag>) -> String {
     }
 }
 
+/// The words of a guard that settles until `until`: what it does meanwhile,
+/// and until when.
+fn settling_words(until: u64, now_unix_s: u64) -> String {
+    let left = until
+        .checked_sub(now_unix_s)
+        .filter(|&left| left > 0)
+        .map_or_else(String::new, |left| format!(", in {left} s"));
+    format!(
+        "settling: the machine came onto mains, or a limit was learned or forgotten, so for {} \
+         the guard gathers the battery's resting voltage and judges nothing, until {}{left}",
+        duration_words(SETTLE_SECONDS),
+        when::utc(until)
+    )
+}
+
 /// The line of what the guard is doing.
-fn status_line(out: &mut String, state: &BudgetState) {
+fn status_line(out: &mut String, state: &BudgetState, now_unix_s: u64) {
     let guard = &state.guard;
+    let settling = guard.settling_until_unix_s.filter(|_| guard.status == GuardStatus::Watching);
+    if let Some(until) = settling {
+        let _ = writeln!(out, "  drain guard: {}", settling_words(until, now_unix_s));
+        return;
+    }
     let sentence = match guard.status {
         GuardStatus::Off => {
             "off, as the budget is: it watches the battery only while the budget is on".to_owned()
@@ -218,15 +239,47 @@ fn sag_line(out: &mut String, sag: &Sag, now_unix_s: u64) {
     );
 }
 
+/// The one sentence of a setting aside the safeguard made for a proof of
+/// the guard's.
+pub(crate) fn aside_words(aside: &BatteryAside, now_unix_s: u64) -> String {
+    let gpus: Vec<&str> = aside.gpus.iter().map(GpuId::as_str).collect();
+    let (whose, it) = match gpus.as_slice() {
+        [one] => (format!("the limit above its factory maximum on {one}"), "it"),
+        _ => (format!("the limits above their factory maximum on {}", gpus.join(", ")), "they"),
+    };
+    let how = if aside.put_back {
+        format!("{it} {} put back", if it == "it" { "was" } else { "were" })
+    } else {
+        format!(
+            "the put-back has failed so far and is tried again at every pass of the sampler, so \
+             {it} may still be in place"
+        )
+    };
+    format!(
+        "{}: the drain guard had proof that the battery helps on mains while the CPU's cap was at \
+         its floor already, so the safeguard set {whose} aside; {how}",
+        moment(aside.at_unix_s, now_unix_s)
+    )
+}
+
+/// The line of a setting aside for the battery.
+fn aside_line(out: &mut String, aside: &BatteryAside, now_unix_s: u64) {
+    let _ = writeln!(out, "  set aside for the battery: {}", aside_words(aside, now_unix_s));
+}
+
 /// The lines of the guard, after the clamp's: what it is doing, its newest
-/// sag and its newest proof not learned from. Nothing for an older service.
+/// sag, its newest setting aside for the battery and its newest proof not
+/// learned from. Nothing for an older service.
 pub(crate) fn guard_lines(out: &mut String, state: &BudgetState, now_unix_s: u64) {
     if !guard_known(state) {
         return;
     }
-    status_line(out, state);
+    status_line(out, state, now_unix_s);
     if let Some(sag) = &state.guard.last_sag {
         sag_line(out, sag, now_unix_s);
+    }
+    if let Some(aside) = &state.guard.battery_aside {
+        aside_line(out, aside, now_unix_s);
     }
     if let Some(proof) = &state.guard.not_learned {
         let _ = writeln!(

@@ -2,10 +2,10 @@
 //! about an entry it finds ("The cap as a control set by hand", its bullets
 //! "The watch" and "When it goes away").
 
-use gt_core::cpu_cap::{check_cpu_cap, ClassCaps, CpuCapIncidentKind, CpuCapRefusal};
+use gt_core::cpu_cap::{check_cpu_cap, CpuCapIncidentKind, CpuCapRefusal, PlanCaps, NO_CLASS_ZERO};
 
 use super::apply::{incident, put_back_words, PutBack};
-use super::{caps_text, every_class, put_back_target, CapEntry, CpuCap, Ctx, PowerPlan};
+use super::{caps_text, put_back_target, CapEntry, CpuCap, Ctx, PowerPlan};
 use crate::tuning::store::Phase;
 use crate::tuning::unix_now;
 
@@ -41,8 +41,10 @@ impl CpuCap {
         if active != entry.plan {
             return self.plan_changed(ctx, power, &entry, &active);
         }
+        // Only the classes that are there are compared: an absent class is
+        // never taken for a change by somebody else.
         match power.mains_caps(&active) {
-            Ok(now) if now != every_class(entry.applied_mhz) => {
+            Ok(now) if now != PlanCaps::every(entry.applied_mhz, now.present) => {
                 self.dropped(ctx, power, &entry, now)
             }
             _ => Vec::new(),
@@ -58,7 +60,7 @@ impl CpuCap {
         ctx: &Ctx<'_>,
         power: &dyn PowerPlan,
         entry: &CapEntry,
-        now: ClassCaps,
+        now: PlanCaps,
     ) -> Vec<String> {
         let (plan, mhz) = (&entry.plan, entry.applied_mhz);
         let to = put_back_target(&now, &[mhz], &entry.before_mhz);
@@ -143,7 +145,15 @@ impl CpuCap {
                 return lines;
             }
         };
-        if let Err(CpuCapRefusal::WouldRaise { existing, .. }) = check_cpu_cap(mhz, &caps) {
+        if !caps.present[0] {
+            let detail = format!(
+                "the active power plan became {active}, where {NO_CLASS_ZERO}: this app's cap of \
+                 {mhz} MHz was put back in {left} and ends there"
+            );
+            ends(&mut lines, detail);
+            return lines;
+        }
+        if let Err(CpuCapRefusal::WouldRaise { existing, .. }) = check_cpu_cap(mhz, &caps.mhz) {
             let detail = format!(
                 "the active power plan became {active}, which already holds a lower cap of \
                  {existing} MHz on mains: it is left as it is, and this app's cap of {mhz} MHz, \
@@ -154,7 +164,7 @@ impl CpuCap {
         }
         let next = CapEntry {
             plan: active.to_owned(),
-            before_mhz: caps,
+            before_mhz: caps.mhz,
             applied_mhz: mhz,
             phase: Phase::Pending,
             applied_at_unix_s: unix_now(),
@@ -162,14 +172,14 @@ impl CpuCap {
             who: entry.who.clone(),
             process: crate::ceiling::process_token(),
         };
-        match self.write_entry(ctx, next, None) {
+        match self.write_entry(ctx, next, caps.present, None) {
             Ok(unsaved) => {
                 lines.push(format!(
                     "cap: {mhz} MHz applied in the active power plan {active}, as for {}: {} -> \
                      {}; what a put-back writes: {}",
                     entry.who,
                     caps_text(&caps),
-                    caps_text(&every_class(mhz)),
+                    caps_text(&PlanCaps::every(mhz, caps.present)),
                     caps_text(&caps)
                 ));
                 lines.extend(unsaved);

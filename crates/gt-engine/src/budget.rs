@@ -187,11 +187,29 @@ struct Mem {
     last_sag: Option<gt_core::guard::Sag>,
     /// The newest proof not learned from since the service started.
     not_learned: Option<gt_core::guard::NotLearned>,
-    /// What the guard saw when a proof came with the cap at its floor, as
-    /// the end of a sentence, until the engine takes it
-    /// ([`Budget::take_battery_aside`]): the safeguard's sign to set a GPU's
-    /// limit above the factory maximum aside.
-    battery_aside: Option<String>,
+    /// The note that a setting aside is owed: what the guard saw when a
+    /// proof came with the cap at its floor, the safeguard's sign to set a
+    /// GPU's limit above the factory maximum aside. It stays until a try
+    /// leaves nothing raised applied ([`Budget::battery_tried`]).
+    battery_aside: Option<BatteryOwed>,
+    /// The newest setting aside the safeguard made for a proof of the
+    /// guard's, since the service started, as clients see it.
+    battery_set_aside: Option<gt_core::guard::BatteryAside>,
+}
+
+/// The note that the battery's part of the safeguard owes a setting aside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BatteryOwed {
+    /// What the guard saw, as the end of a sentence.
+    pub seen: String,
+    /// Whether it was tried already: a later try is a try again.
+    pub tried: bool,
+    /// Every cause of a failed put-back already logged for this note
+    /// (`g0: ...`), so that each is logged once, not once per pass.
+    pub said: Vec<String>,
+    /// Whether a try of this note set something aside and the state's
+    /// record of it is this note's.
+    pub recorded: bool,
 }
 
 /// Every GPU's limits as read at `at_ms`.
@@ -284,6 +302,7 @@ impl Budget {
             last_sag: None,
             not_learned: None,
             battery_aside: None,
+            battery_set_aside: None,
         };
         Self { op: Mutex::new(()), mem: Mutex::new(mem) }
     }
@@ -354,12 +373,16 @@ impl Budget {
                 None => (GuardStatus::Watching, None),
             })
         };
+        // Settling only where the status is the guard's own reading's.
+        let own = enabled && mem.run.is_none();
         GuardState {
             status,
             reason,
             learned: mem.file.as_ref().ok().and_then(|file| file.learned),
             last_sag: mem.last_sag,
             not_learned: mem.not_learned,
+            settling_until_unix_s: mem.guard.settling_until_ms().filter(|_| own).map(|ms| ms.div_ceil(1_000)),
+            battery_aside: mem.battery_set_aside.clone(),
         }
     }
 
@@ -383,13 +406,73 @@ impl Budget {
         }
     }
 
-    /// Takes what the guard saw when a proof came with the cap at its floor
-    /// in a pass since the last call, as the end of a sentence; `None` when
-    /// none did. The engine asks after every pass and hands it to the
-    /// safeguard, which sets a limit above the factory maximum aside where
-    /// one is applied. Reads nothing.
-    pub(crate) fn take_battery_aside(&self) -> Option<String> {
-        self.mem().battery_aside.take()
+    /// The note that a setting aside is owed, when one is: since a proof
+    /// came with the cap at its floor, and until a try leaves nothing raised
+    /// applied. The engine asks after every pass of the sampler and hands
+    /// it to the safeguard, which sets a limit above the factory maximum
+    /// aside where one is applied. Reads nothing.
+    pub(crate) fn battery_owed(&self) -> Option<BatteryOwed> {
+        self.mem().battery_aside.clone()
+    }
+
+    /// Notes that a setting aside is owed for what the guard saw, `seen`.
+    /// A note that is owed already stays as it is: the new proof asks for
+    /// what it asks for already.
+    pub(crate) fn owe_battery_aside(&self, seen: String) {
+        let mut mem = self.mem();
+        if mem.battery_aside.is_none() {
+            mem.battery_aside =
+                Some(BatteryOwed { seen, tried: false, said: Vec::new(), recorded: false });
+        }
+    }
+
+    /// What a try of the note came to: with nothing owed any more the note
+    /// is gone; else it is marked tried and keeps the causes of `causes`
+    /// among those already logged. `aside` are the GPUs whose raised limit
+    /// the try set aside (a first try, or a later one that put it back):
+    /// the state's record of the newest setting aside follows, and the
+    /// state is published when that changed it.
+    pub(crate) fn battery_tried(&self, ctx: &Ctx<'_>, owed: bool, causes: &[String], aside: &[GpuId]) {
+        let changed = {
+            let mut mem = self.mem();
+            let Some(mut note) = mem.battery_aside.take() else { return };
+            let before = mem.battery_set_aside.clone();
+            match mem.battery_set_aside.as_mut() {
+                // A later try of the same note: what it put back joins the
+                // record, which is put back once nothing is owed.
+                Some(record) if note.recorded => {
+                    for gpu in aside {
+                        if !record.gpus.contains(gpu) {
+                            record.gpus.push(gpu.clone());
+                        }
+                    }
+                    record.put_back = !owed;
+                }
+                // The note's first setting aside is a new record.
+                _ if !aside.is_empty() => {
+                    mem.battery_set_aside = Some(gt_core::guard::BatteryAside {
+                        at_unix_s: ctx.now_ms / 1_000,
+                        gpus: aside.to_vec(),
+                        put_back: !owed,
+                    });
+                    note.recorded = true;
+                }
+                _ => {}
+            }
+            if owed {
+                note.tried = true;
+                for cause in causes {
+                    if !note.said.contains(cause) {
+                        note.said.push(cause.clone());
+                    }
+                }
+                mem.battery_aside = Some(note);
+            }
+            before != mem.battery_set_aside
+        };
+        if changed {
+            let _ = self.publish(ctx);
+        }
     }
 
     /// Publishes the state as it is now to the engine's listeners.

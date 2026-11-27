@@ -439,12 +439,16 @@ impl Engine {
         lines: &mut Vec<String>,
     ) -> Option<OverrideJournal> {
         let gpu = entry.gpu.clone();
+        let detail = match entry.is_foreign_removal() {
+            true => "GPUTuner restarted the display adapter to let go of override values it had \
+                     removed and had not written, and the GPU did not come back within the wait",
+            false => "GPUTuner restarted the display adapter to let go of the values it had \
+                      removed, and the GPU did not come back within the wait",
+        };
         entry.status = JournalStatus::Closed {
             closed_at_unix_s: unix_now(),
             how: Closing::ReloadFailed,
-            detail: "GPUTuner restarted the display adapter to let go of the values it had \
-                     removed, and the GPU did not come back within the wait"
-                .to_owned(),
+            detail: detail.to_owned(),
         };
         lines.push(format!(
             "{}: the values were deleted already; the override journal is closed as reload failed",

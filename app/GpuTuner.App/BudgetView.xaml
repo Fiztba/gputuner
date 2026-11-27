@@ -447,6 +447,11 @@
                                 <ItemsControl ItemsSource="{Binding SagLines}" ItemTemplate="{StaticResource LineTemplate}" IsTabStop="False" />
                                 <TextBlock Text="{Binding SagNoteText}" Style="{StaticResource Muted}" />
                             </StackPanel>
+                            <StackPanel Visibility="{Binding HasBatteryAside, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="Set aside for the battery" Style="{StaticResource SubHeading}" />
+                                <TextBlock x:Name="BatteryAsideText" Text="{Binding BatteryAsideLine}"
+                                           Tag="{Binding BatteryAsideIsCaution}" Style="{StaticResource Caution}" />
+                            </StackPanel>
                             <StackPanel Visibility="{Binding HasNotLearned, Converter={StaticResource BoolToVisibility}}">
                                 <TextBlock Text="Not learned from" Style="{StaticResource SubHeading}" />
                                 <ItemsControl ItemsSource="{Binding NotLearnedLines}" IsTabStop="False">

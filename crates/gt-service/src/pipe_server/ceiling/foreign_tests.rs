@@ -115,6 +115,15 @@ fn the_wire_example_is_reproduced_logged_and_sent_to_a_subscriber() {
     let mut watcher = rig.server.connect();
     watcher.ok::<m::Subscribe>(json!({}));
     let mut client = rig.server.connect();
+    // The driver holds what it loaded from the values: once they are gone
+    // from the key, the image no longer reconciles with what it reports.
+    let (ceiling, image) = (rig.ceiling.clone(), image_of(80));
+    let example = schema("remove_foreign_override.response.json")["result"].clone();
+    let reason = example["state"]["no_map_reason"].as_str().unwrap().to_owned();
+    rig.registry.check_before_delete(Arc::new(move || {
+        ceiling.set_map(&image, Err(gt_core::MapError::DoesNotReconcile(reason.clone())));
+        true
+    }));
 
     let request = schema("remove_foreign_override.request.json");
     assert_eq!(request["method"], m::RemoveForeignOverride::NAME);
@@ -129,6 +138,8 @@ fn the_wire_example_is_reproduced_logged_and_sent_to_a_subscriber() {
     let mut shown = answer.clone();
     shown["state"]["image"] = example["state"]["image"].clone();
     shown["saved_as"] = example["saved_as"].clone();
+    // And the time of the removal, which the clock gives.
+    shown["state"]["foreign_removed"]["removed_at_unix_s"] = example["state"]["foreign_removed"]["removed_at_unix_s"].clone();
     assert_eq!(answer["state"]["image"]["stored"], true);
     assert_eq!(shown, example, "the answer is the example");
     assert!(rig.ceiling.key_now().is_empty());
@@ -143,8 +154,15 @@ fn the_wire_example_is_reproduced_logged_and_sent_to_a_subscriber() {
         format!("{asked}: deleted romOverride00 = {FIRST}, which GPUTuner did not write"),
         format!("{asked}: deleted romOverride01 = {SECOND}, which GPUTuner did not write"),
         format!(
-            "{asked}: done; the override is none; the driver keeps what it loaded from the deleted \
-             values until it next loads"
+            "{asked}: override on GPU {EXAMPLE_GPU}: the driver may still hold what it loaded from \
+             the deleted values until it next loads (the driver does not report what the firmware \
+             image holds ({})); the override journal records the removal, so the override is \
+             removal pending and a reload of the graphics driver lets go of them",
+            example["state"]["no_map_reason"].as_str().unwrap()
+        ),
+        format!(
+            "{asked}: done; the override is removal_pending; the driver keeps what it loaded until \
+             it loads again: a reload of the driver on request, or the next restart of Windows"
         ),
     ];
     for line in &expected {
@@ -155,7 +173,7 @@ fn the_wire_example_is_reproduced_logged_and_sent_to_a_subscriber() {
     let event = next_override_event(&mut watcher);
     let data: m::OverrideEvent = serde_json::from_value(event.data).unwrap();
     assert_eq!(serde_json::to_value(&data.state).unwrap(), answer["state"]);
-    assert_eq!(data.state.status, OverrideStatus::None);
+    assert_eq!(data.state.status, OverrideStatus::RemovalPending);
     drop((watcher, client));
     rig.finish();
 }
@@ -264,6 +282,7 @@ fn the_override_event_is_an_event_of_its_gpu_and_the_filter_holds_it_back() {
         check: None,
         proof: None,
         reload_begun_at_unix_s: None,
+        foreign_removed: None,
     };
     let sent = override_event(state.clone(), None).expect("no filter");
     assert_eq!(sent.event, m::OVERRIDE_EVENT);

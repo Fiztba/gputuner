@@ -68,11 +68,13 @@ impl Engine {
     /// `apply` takes it. One apply or removal of an override runs at a time.
     ///
     /// 1. A request that is neither the proof nor ceilings is refused
-    ///    before anything is read ([`OverrideError::Invalid`]). A journal
-    ///    whose values somebody else removed or changed is first closed as
-    ///    `removed_externally` (when the engine may write its folder), so
-    ///    that values of it that are still in the key count as somebody
-    ///    else's from then on.
+    ///    before anything is read ([`OverrideError::Invalid`]). While a
+    ///    journal whose values somebody else removed or changed in part still
+    ///    has values of its own in the key, byte for byte as written, it is
+    ///    [`OverrideError::AlreadyWritten`]: `remove_override` deletes them
+    ///    first. With nothing of it left as written, the journal is first
+    ///    closed as `removed_externally` (when the engine may write its
+    ///    folder).
     ///    While the status is `unknown` it is refused here
     ///    ([`OverrideError::StateUnknown`]): without a journal that can be
     ///    read, the plan could not tell the app's own values from anybody
@@ -155,6 +157,12 @@ impl Engine {
     ) -> Result<OverrideState, OverrideError> {
         let gpu = &found.identity.id;
         if view.state.status == OverrideStatus::RemovedExternally {
+            // Values of it still as GPUTuner wrote them are its own: they are
+            // removed first, as any override of GPUTuner's in the key is.
+            let key = view.key.as_deref().unwrap_or_default();
+            if view.journal.as_ref().is_some_and(|entry| entry.own_left_in(key)) {
+                return Err(OverrideError::AlreadyWritten);
+            }
             if let Ok((dir, trust)) = self.override_home() {
                 self.close_removed_externally(dir, trust, &view, who)?;
                 *touched = true;

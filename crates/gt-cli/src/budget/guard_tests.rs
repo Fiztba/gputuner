@@ -40,9 +40,13 @@ const LEARNED_LINE: &str = "limit in use: 285.0 W, learned by the drain guard on
                             the battery's voltage sagged under load twice within ten minutes; to \
                             forget it: gputuner budget forget";
 
-/// The budget on and the guard watching, with nothing learned.
+/// The budget on and the guard watching, with nothing learned: the
+/// switch-on example once its guard has settled.
 fn watching() -> BudgetState {
-    typed_state("set_budget_enabled.response.json")
+    let mut state = typed_state("set_budget_enabled.response.json");
+    assert!(state.guard.settling_until_unix_s.is_some(), "the example shows the settling");
+    state.guard.settling_until_unix_s = None;
+    state
 }
 
 /// A learned limit of `mw` from a draw of 263 W, learned at the event's
@@ -166,6 +170,50 @@ fn a_trimming_guard_says_the_cap_it_holds_and_until_when_while_the_sag_lasts() {
         ),
         "{shown}"
     );
+}
+
+#[test]
+fn a_settling_guard_says_so_and_until_when() {
+    let mut state = watching();
+    state.guard.settling_until_unix_s = Some(NOW + 42);
+    assert_eq!(
+        line(&shown(&state), "drain guard:"),
+        "drain guard: settling: the machine came onto mains, or a limit was learned or forgotten, \
+         so for a minute the guard gathers the battery's resting voltage and judges nothing, until \
+         2025-11-10 16:16:23 UTC, in 42 s"
+    );
+    // Past its end (the state was read a while ago): no time left is said.
+    state.guard.settling_until_unix_s = Some(NOW - 5);
+    assert!(line(&shown(&state), "drain guard:").ends_with("until 2025-11-10 16:15:36 UTC"));
+    // Only a watching guard settles; an older service sends no end.
+    state.guard.status = GuardStatus::NotWatching;
+    assert!(line(&shown(&state), "drain guard:").starts_with("drain guard: not watching"));
+    let state = watching();
+    assert!(line(&shown(&state), "drain guard:").starts_with("drain guard: watching:"));
+}
+
+#[test]
+fn a_setting_aside_for_the_battery_is_one_sentence() {
+    let mut state = watching();
+    assert!(!has_line(&shown(&state), "set aside for the battery"));
+    state.guard.battery_aside = Some(gt_core::guard::BatteryAside {
+        at_unix_s: NOW - 300,
+        gpus: vec![gt_core::GpuId::new("g0")],
+        put_back: true,
+    });
+    assert_eq!(
+        line(&shown(&state), "set aside for the battery:"),
+        "set aside for the battery: 2025-11-10 16:10:41 UTC (5 min ago): the drain guard had proof \
+         that the battery helps on mains while the CPU's cap was at its floor already, so the \
+         safeguard set the limit above its factory maximum on g0 aside; it was put back"
+    );
+    let aside = state.guard.battery_aside.as_mut().unwrap();
+    aside.put_back = false;
+    aside.gpus.push(gt_core::GpuId::new("g1"));
+    assert!(line(&shown(&state), "set aside for the battery:").ends_with(
+        "set the limits above their factory maximum on g0, g1 aside; the put-back has failed so far \
+         and is tried again at every pass of the sampler, so they may still be in place"
+    ));
 }
 
 #[test]
@@ -352,9 +400,10 @@ fn budget_forget_sends_the_request_of_the_example_and_says_what_was_forgotten() 
     );
     assert_eq!(shown, expected);
     assert!(ONLY_PUTS_BACK.starts_with("Forgetting only puts back the limit you chose"));
-    // The answer's state: the guard watching, nothing learned.
+    // The answer's state: nothing learned, and the guard settling again, as
+    // a forget begins its settling anew.
     assert!(!expected.contains("\n  limit in use:"), "{expected}");
-    assert!(expected.contains("\n  drain guard: watching: "), "{expected}");
+    assert!(expected.contains("\n  drain guard: settling: "), "{expected}");
 }
 
 #[test]
@@ -370,7 +419,9 @@ fn budget_forget_with_nothing_learned_says_so_and_changes_nothing() {
         ),
         "{shown}"
     );
-    assert!(!shown.contains("forgotten"), "{shown}");
+    // (The settling guard's sentence says "learned or forgotten" of what
+    // starts a settling; the forget's own line is what must not be there.)
+    assert!(!shown.contains("learned limit forgotten"), "{shown}");
     // A read that fails does not hold the forget back.
     let mut fake = forgetting();
     fake.answer(Method::GetBudget, Answer::Pipe("the pipe broke"));

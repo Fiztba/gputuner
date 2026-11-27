@@ -39,6 +39,11 @@
 //!   that arrives inside the two minutes of a start-up apply first settles
 //!   its record as "stopped", so that an ordinary shutdown soon after start
 //!   is not mistaken for a crash; that writes the service's own file only.
+//!   The record of a first run under an override that is still before its
+//!   check is settled in the override journal **at a shutdown of Windows
+//!   only**, so that the next start begins that first run again. A stop of
+//!   the service alone leaves it: the values stay with the driver, the run
+//!   of Windows goes on, and the service's next start in it carries on.
 //!
 //! - **A calibration of the adapter power budget.** On every wait the same
 //!   thread hands the engine every sample its sampler took
@@ -424,6 +429,20 @@ pub const SHUTDOWN_PUTS_BACK_RAISED: &str = "stopping: Windows is shutting down,
 /// that stops by itself because something failed claims no such thing: its
 /// record is settled only by the put-back below, when that succeeds.
 ///
+/// At a shutdown of Windows, and only then, the record of a first run
+/// under an override of this run of Windows whose check is not made yet is
+/// settled (`Engine::settle_override_first_runs_at_stop`), which writes the
+/// override journal only: the next start begins that first run again
+/// instead of deleting the values as `removed_at_start`. So is the record of
+/// a reload of this process whose check passed and that is still inside its
+/// two minutes: the same guard's record when a reload loaded the values.
+/// Not at a stop of
+/// the service: unlike what a start-up apply wrote, an override's values
+/// stay in force with the driver when the service stops, so the run of
+/// Windows they are first tried in is not over, and a crash later in it
+/// must still be found at the next start. A service that starts again in
+/// the same run of Windows finds its record and carries on with the check.
+///
 /// Then a calibration under way is ended, at a stop and at a shutdown
 /// alike ([`calibration`]): its load is stopped and a cap it set taken
 /// away, which **writes the power plan**. Then the cap on the processor's
@@ -442,6 +461,16 @@ pub const SHUTDOWN_PUTS_BACK_RAISED: &str = "stopping: Windows is shutting down,
 ///
 /// It can take as long as a driver call, so the stop runs it on a thread of
 /// its own ([`spawn_settle`]) and waits for it within a limit.
+/// The first run under an override, settled when Windows shuts down and at
+/// no other stop ([`settle_at_stop`] says why). The journal only.
+fn settle_first_runs_at_shutdown(engine: &Engine, stopping: Stopping) {
+    if stopping == Stopping::Shutdown {
+        for line in engine.settle_override_first_runs_at_stop() {
+            log::line(&line);
+        }
+    }
+}
+
 pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
     slot.end_tuning();
     let Some(engine) = slot.get() else {
@@ -467,6 +496,7 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
             log::line(&line);
         }
     }
+    settle_first_runs_at_shutdown(&engine, stopping);
     let applied = applied_states(&engine);
     if applied.is_empty() {
         log::line("stopping: the service has nothing applied, so nothing has to be put back");

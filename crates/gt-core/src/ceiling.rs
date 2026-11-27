@@ -375,6 +375,45 @@ pub struct OverrideState {
     /// out of the wire form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reload_begun_at_unix_s: Option<u64>,
+    /// The override values this app did not write that it deleted from
+    /// the key (`remove_foreign_override`) after the driver may have loaded
+    /// them, while that removal is the last thing the override journal
+    /// records. `None` otherwise, and then left out of the wire form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign_removed: Option<ForeignRemoved>,
+}
+
+/// Override values this app did not write, deleted from the GPU's driver
+/// key by `remove_foreign_override` while the driver may have loaded them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForeignRemoved {
+    /// When they were deleted, in seconds since the Unix epoch.
+    pub removed_at_unix_s: u64,
+    /// Their names.
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// True while the driver may still hold what it loaded from them: it
+    /// lets go of it when it next loads, at a reload of the driver or a
+    /// restart of Windows. The status is `removal_pending` meanwhile.
+    pub load_needed: bool,
+    /// What was found once the driver had loaded again without them;
+    /// `None` before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_load: Option<ForeignAfterLoad>,
+}
+
+/// What was found once the driver had loaded again after override values
+/// this app did not write were deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForeignAfterLoad {
+    /// True when the driver was found to report every power policy's
+    /// minimum, default and maximum as the firmware image holds them, with
+    /// no override value in the key. False when that could not be checked
+    /// (no firmware image held, or none that maps the policies): the driver
+    /// loaded again, and nothing is claimed about what it reports.
+    pub at_factory: bool,
+    /// What was found, in a sentence.
+    pub text: String,
 }
 
 #[cfg(test)]
@@ -506,9 +545,23 @@ mod tests {
             check: None,
             proof: None,
             reload_begun_at_unix_s: None,
+            foreign_removed: None,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<OverrideState>(&text).unwrap(), state);
+        assert!(!text.contains("foreign_removed"), "left out while there is none");
+        let mut foreign = state.clone();
+        foreign.foreign_removed = Some(ForeignRemoved {
+            removed_at_unix_s: 1_794_690_100,
+            names: vec!["romOverride00".into()],
+            load_needed: false,
+            after_load: Some(ForeignAfterLoad { at_factory: true, text: "back".into() }),
+        });
+        let text = serde_json::to_string(&foreign).unwrap();
+        assert_eq!(serde_json::from_str::<OverrideState>(&text).unwrap(), foreign);
+        // An answer of an older service has none.
+        let older = serde_json::to_value(&state).unwrap();
+        assert_eq!(serde_json::from_value::<OverrideState>(older).unwrap().foreign_removed, None);
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["map"]["policies"][0]["max"]["factory"], 175_000);
         assert_eq!(json["key_values"][0]["touches"]["field"], "maximum");

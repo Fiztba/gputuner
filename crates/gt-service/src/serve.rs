@@ -105,6 +105,9 @@ impl Service {
                 // GPU"): a GPU left alone is not asked by the service's own
                 // periodic work. It only reads.
                 engine.use_windows_facts(crate::idle::PlatformFacts::new());
+                // Whether each GPU's device reports a problem to Windows,
+                // for the override's decisions at start. It only reads.
+                engine.use_device_status(crate::device_status::PlatformDevices::new());
                 Ok(engine)
             }),
             reload_settings: Box::new(slot::reload_machine_settings),

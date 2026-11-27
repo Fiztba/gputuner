@@ -163,6 +163,8 @@ pub struct Guard {
     draws: VecDeque<Option<u32>>,
     last_sag: Option<Sag>,
     status: Option<(GuardStatus, Option<String>)>,
+    /// When the newest reading was taken.
+    read_at_ms: u64,
 }
 
 impl Guard {
@@ -175,6 +177,15 @@ impl Guard {
     /// What the guard said of the newest reading; `None` before the first.
     pub fn status(&self) -> Option<(GuardStatus, Option<String>)> {
         self.status.clone()
+    }
+
+    /// When the settling ends, in milliseconds since 1970, while the guard
+    /// settles: its newest reading was on mains, judged (the status is
+    /// `watching` or `trimming`) and taken before the settling's end. `None`
+    /// before the first reading and once it judges.
+    pub fn settling_until_ms(&self) -> Option<u64> {
+        let judging = matches!(self.status, Some((GuardStatus::Watching | GuardStatus::Trimming, _)));
+        (judging && self.on_mains && self.read_at_ms < self.settle_until_ms).then_some(self.settle_until_ms)
     }
 
     /// The newest sag since this guard was made.
@@ -223,6 +234,7 @@ impl Guard {
             reason: None,
             lines: Vec::new(),
         };
+        self.read_at_ms = r.now_ms;
         self.draws.push_back(r.draw_mw);
         while self.draws.len() > DRAW_SAMPLES as usize {
             self.draws.pop_front();

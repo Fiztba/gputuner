@@ -26,6 +26,59 @@ pub const CPU_CAP_SANITY_MHZ: u32 = 20_000;
 /// megahertz. `0` is Windows' own way of saying "no cap".
 pub type ClassCaps = [u32; CPU_CAP_CLASSES];
 
+/// Which efficiency classes this Windows has the setting for, in the order
+/// of the classes. Windows 10 is listed with the first two only. A class
+/// that is absent is never written and never expected to hold a value; it
+/// reads as `0` in every [`ClassCaps`].
+pub type ClassPresence = [bool; CPU_CAP_CLASSES];
+
+/// Every class there: what a Windows with all three settings has.
+pub const EVERY_CLASS_PRESENT: ClassPresence = [true; CPU_CAP_CLASSES];
+
+/// What one plan holds on mains, with the classes it holds them for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanCaps {
+    /// One value per class, in megahertz (`0`: no cap); `0` for a class
+    /// that is absent.
+    pub mhz: ClassCaps,
+    /// Which classes this Windows has the setting for.
+    pub present: ClassPresence,
+}
+
+impl PlanCaps {
+    /// `mhz` on the classes in `present`; every absent class is set to `0`
+    /// whatever `mhz` says of it, so that two reads compare equal on what
+    /// is there only.
+    pub fn new(mhz: ClassCaps, present: ClassPresence) -> Self {
+        Self { mhz: only_present(&mhz, &present), present }
+    }
+
+    /// `mhz` on every class in `present`.
+    pub fn every(mhz: u32, present: ClassPresence) -> Self {
+        Self::new([mhz; CPU_CAP_CLASSES], present)
+    }
+
+    /// The classes Windows has no setting for, by number.
+    pub fn absent(&self) -> Vec<usize> {
+        absent_classes(&self.present)
+    }
+}
+
+/// `caps` with every class that is not in `present` set to `0`. Pure.
+pub fn only_present(caps: &ClassCaps, present: &ClassPresence) -> ClassCaps {
+    std::array::from_fn(|class| if present[class] { caps[class] } else { 0 })
+}
+
+/// The numbers of the classes that are not in `present`. Pure.
+pub fn absent_classes(present: &ClassPresence) -> Vec<usize> {
+    (0..CPU_CAP_CLASSES).filter(|&class| !present[class]).collect()
+}
+
+/// Why the cap cannot be set on a Windows that has no setting for class 0.
+pub const NO_CLASS_ZERO: &str = "Windows has no setting \"maximum processor frequency\" for the \
+     processor's first efficiency class here, so the cap on the processor's frequency cannot be \
+     set on this Windows";
+
 /// Whether this app has a cap applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,6 +153,13 @@ pub struct CpuCapState {
     pub highest_mhz: Option<u32>,
     /// The newest incident, if any.
     pub last_incident: Option<CpuCapIncident>,
+    /// The efficiency classes this Windows has no setting for, by number
+    /// (`0`, `1`, `2`). Their places in `mains_mhz` and `before_mhz` hold
+    /// `0`, which then means "not on this Windows", never "no cap". Empty
+    /// when every class is there, and when the plan could not be read; an
+    /// older service never sends it, and every class was there for it.
+    #[serde(default)]
+    pub absent_classes: Vec<usize>,
 }
 
 /// Why a cap is refused before anything is written.
@@ -218,11 +278,31 @@ mod tests {
             step_mhz: CPU_CAP_STEP_MHZ,
             highest_mhz: None,
             last_incident: None,
+            absent_classes: vec![2],
         };
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["status"], "applied");
         assert_eq!(json["mains_mhz"], serde_json::json!([3000, 3000, 3000]));
+        assert_eq!(json["absent_classes"], serde_json::json!([2]));
         assert!(json["highest_mhz"].is_null() && json["last_incident"].is_null());
-        assert_eq!(serde_json::from_value::<CpuCapState>(json).unwrap(), state);
+        assert_eq!(serde_json::from_value::<CpuCapState>(json.clone()).unwrap(), state);
+        // An older service sends no list: every class is there.
+        let mut older = json;
+        older.as_object_mut().unwrap().remove("absent_classes");
+        let read = serde_json::from_value::<CpuCapState>(older).unwrap();
+        assert!(read.absent_classes.is_empty());
+    }
+
+    #[test]
+    fn an_absent_class_reads_as_zero_and_compares_on_what_is_there() {
+        let present = [true, true, false];
+        let caps = PlanCaps::new([3_000, 3_000, 4_000], present);
+        assert_eq!(caps.mhz, [3_000, 3_000, 0]);
+        assert_eq!(caps, PlanCaps::every(3_000, present));
+        assert_eq!(caps.absent(), vec![2]);
+        assert_eq!(absent_classes(&EVERY_CLASS_PRESENT), Vec::<usize>::new());
+        assert_eq!(only_present(&[1, 2, 3], &[true, false, false]), [1, 0, 0]);
+        // An absent class is no cap to `lowest_cap`, so it never bounds a request.
+        assert_eq!(lowest_cap(&caps.mhz), Some(3_000));
     }
 }

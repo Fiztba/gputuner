@@ -309,6 +309,22 @@ fn every_schema_file_round_trips_through_its_type() {
     let foreign = check_method::<gt_ipc::methods::RemoveForeignOverride>(&mut seen);
     assert!(!foreign.removed.is_empty() && foreign.removed.iter().all(|value| !value.own));
     assert!(foreign.saved_as.is_some() && foreign.state.key_values.is_empty());
+    // The driver may still hold what it loaded from them: the answer and the
+    // state say that it has to load again, and the state is the pending
+    // removal that `reload_driver` lets go of.
+    assert!(foreign.load_needed);
+    assert_eq!(foreign.state.status, OverrideStatus::RemovalPending);
+    let named = foreign.state.foreign_removed.as_ref().expect("the state names the removal");
+    assert!(named.load_needed && named.after_load.is_none());
+    let removed_names: Vec<&str> = foreign.removed.iter().map(|value| value.name.as_str()).collect();
+    assert_eq!(named.names, removed_names);
+    assert_eq!(foreign.state.map.is_some(), foreign.state.no_map_reason.is_none());
+    // An older service's answer has neither, and still reads.
+    let mut older = serde_json::to_value(&foreign).unwrap();
+    older.as_object_mut().unwrap().remove("load_needed");
+    older["state"].as_object_mut().unwrap().remove("foreign_removed");
+    let older: gt_ipc::methods::RemoveForeignOverrideResult = serde_json::from_value(older).unwrap();
+    assert!(!older.load_needed && older.state.foreign_removed.is_none());
     // The `override` event carries the state `keep_override` returned.
     let name = "override.event.json";
     let event: Event = round_trip(name, &load(name));

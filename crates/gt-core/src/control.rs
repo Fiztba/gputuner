@@ -119,13 +119,16 @@ impl ControlId {
         matches!(self, ControlId::GpuTempLimit)
     }
 
-    /// Whether a value of this control is of the kind that cannot make the
-    /// GPU unstable, so that a profile holding it may be applied when the
-    /// service starts. That is the GPU temperature limit, which can only be
-    /// lowered, and the power limit, the current limits and the platform
-    /// power budget, which this build applies within the machine's own
-    /// factory range only. Fan settings join them when they can be set;
-    /// clocks and voltage only once validation exists.
+    /// Whether a value of this control is of a kind that a profile may hold
+    /// and still be applied when the service starts. That is the GPU
+    /// temperature limit, which can only be lowered, and the power limit,
+    /// the current limits and the platform power budget. Within the
+    /// machine's own factory range they cannot make the GPU unstable; a
+    /// limit above the factory maximum (with a power-ceiling override in
+    /// force) is of the same kind, and the service adds its own rule for it:
+    /// the mark needs the `override` level and a profile that is `kept`.
+    /// Fan settings join them when they can be set; clocks and voltage only
+    /// once validation exists.
     pub const fn safe_for_start_up(self) -> bool {
         match self {
             ControlId::GpuTempLimit

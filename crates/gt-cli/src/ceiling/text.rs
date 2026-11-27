@@ -60,6 +60,18 @@ pub(crate) fn status_words(state: &OverrideState) -> &'static str {
             "written: its override values are in the GPU's driver key, byte for byte as it wrote \
              them (written)"
         }
+        OverrideStatus::RemovalPending if state.foreign_removed.is_some() => {
+            "removal pending: it has deleted override values it did not write, but the driver holds \
+             what it loaded from them until it loads again: gputuner override reload, which \
+             reloads the graphics driver now (the screen goes black for a moment), or the next \
+             restart of Windows (removal_pending)"
+        }
+        OverrideStatus::RemovedExternally if state.key_values.iter().any(|value| value.own) => {
+            "removed externally, in part: somebody else removed or changed some of the values it \
+             wrote; the rest are still in the GPU's driver key as it wrote them, and gputuner \
+             override remove deletes those and leaves alone what somebody else changed \
+             (removed_externally)"
+        }
         OverrideStatus::RemovalPending => {
             "removal pending: it has deleted its override values, but the driver holds the values \
              it loaded until it loads again: gputuner override reload, which reloads the graphics \
@@ -345,12 +357,33 @@ fn key_lines(out: &mut String, state: &OverrideState) {
 }
 
 /// The lines of one GPU's state, under a heading with its label.
+/// The removal of override values this app did not write that the state
+/// names: when, which, and whether the driver has loaded again since.
+fn foreign_removed_lines(out: &mut String, foreign: &gt_core::ForeignRemoved) {
+    let names = if foreign.names.is_empty() { "none named".to_owned() } else { foreign.names.join(", ") };
+    let _ = writeln!(
+        out,
+        "  values GPUTuner did not write, removed at {}: {names}",
+        when::utc(foreign.removed_at_unix_s)
+    );
+    let after = match (&foreign.after_load, foreign.load_needed) {
+        (_, true) => format!("still needed: the driver holds what it loaded from them until it loads again with {BOTH_WAYS}"),
+        (Some(after), false) if after.at_factory => format!("done, and the driver reports the factory values: {}", after.text),
+        (Some(after), false) => format!("done, and it could not be checked what the driver reports: {}", after.text),
+        (None, false) => "done: Windows has been started again since".to_owned(),
+    };
+    let _ = writeln!(out, "  load of the driver after that removal: {after}");
+}
+
 pub(crate) fn state_lines(out: &mut String, label: &str, state: &OverrideState) {
     let _ = writeln!(out, "\nGPU {label}");
     let _ = writeln!(out, "  what this app has done: {}", status_words(state));
     reload_line(out, state);
     if let Some(own) = &state.own {
         own_lines(out, own);
+    }
+    if let Some(foreign) = &state.foreign_removed {
+        foreign_removed_lines(out, foreign);
     }
     after_write_lines(out, state);
     match &state.image {

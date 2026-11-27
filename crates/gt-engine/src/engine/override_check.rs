@@ -16,6 +16,20 @@ use crate::ceiling::check::{judge_check, platform_words, Verdict};
 use crate::ceiling::journal::{self, Closing};
 use crate::ceiling::proofs;
 
+/// Whether `entry` holds the record of a reload this process of the service
+/// made in the run of Windows `now`, whose check passed at once and which is
+/// still inside its two minutes (the override is on trial). Pure but for
+/// the process token.
+fn guard_in_progress(entry: &crate::ceiling::OverrideJournal, now: Option<u64>) -> bool {
+    entry.on_trial()
+        && entry.reload.as_ref().is_some_and(|record| {
+            record.checked_at_unix_s.is_some()
+                && !record.from_another_process()
+                && now.is_some()
+                && record.boot_session == now
+        })
+}
+
 impl Engine {
     /// What the service's watch calls on every one of its waits. **Deletes
     /// values from the registry** when a check is not passed, or when a
@@ -73,6 +87,116 @@ impl Engine {
             lines.extend(self.settle_reload_guard(dir, trust, &gpu));
         }
         lines
+    }
+
+    /// What an orderly shutdown of Windows does about a first run under an
+    /// override that is still in
+    /// progress (recorded in this run of Windows, its check not yet made):
+    /// the record of that first run is taken out of the journal, so that
+    /// the next start begins the first run again (and makes its check two
+    /// minutes into it) instead of taking it for one that did not end in an
+    /// orderly way and deleting the values ("At start" in the contract).
+    /// So is the record of a reload of this process whose check passed and
+    /// that is still inside its two minutes, the same guard's record when
+    /// the values were loaded by a reload ([`Engine::begin_reload`]).
+    /// The start-up apply's record is settled at the same moments, as
+    /// "stopped". Writes the override journal and nothing else: no driver,
+    /// no key, no hardware. Also on a closed engine.
+    ///
+    /// The service calls it only at a shutdown of Windows: never at a stop
+    /// of the service alone (the values stay with the driver and the run of
+    /// Windows goes on; the service's next start in it finds the record and
+    /// carries on), and never when it winds down because something failed.
+    /// A crash, a kill or a loss of power never gets here, so their
+    /// record stays "in progress". A first run of an earlier run of Windows
+    /// still in progress is left as it is: that one did not end in an
+    /// orderly way. Returns the lines for the service log.
+    pub fn settle_override_first_runs_at_stop(&self) -> Vec<String> {
+        let Ok((dir, trust)) = self.override_home() else { return Vec::new() };
+        let now = (self.boot_session)();
+        let mut lines = Vec::new();
+        for found in &self.gpus {
+            let gpu = &found.identity.id;
+            let _one = journal::lock();
+            let mut entry = match journal::load(dir, trust, gpu) {
+                Ok(Some(entry)) if entry.first_run_in_progress() || guard_in_progress(&entry, now) => {
+                    entry
+                }
+                Ok(_) => continue,
+                Err(error) => {
+                    lines.push(format!(
+                        "{}: the record of a first run under the values is not looked at as the \
+                         service stops, because the override journal cannot be used: {error}",
+                        on(gpu)
+                    ));
+                    continue;
+                }
+            };
+            if guard_in_progress(&entry, now) {
+                lines.push(self.settle_guard_at_shutdown(dir, trust, gpu, entry));
+                continue;
+            }
+            let this_run = entry.first_run.is_some_and(|first| Some(first.boot_session) == now);
+            if !this_run {
+                continue;
+            }
+            entry.first_run = None;
+            self.tuning.overrides.forget(gpu);
+            lines.push(match journal::save(dir, trust, &entry) {
+                Ok(()) => format!(
+                    "{}: Windows is shutting down inside the first run under the \
+                     values GPUTuner wrote, before its check; the record of that first run is \
+                     settled, so the next start begins the first run again instead of deleting \
+                     the values",
+                    on(gpu)
+                ),
+                Err(error) => format!(
+                    "{}: Windows is shutting down inside the first run under the \
+                     values GPUTuner wrote, and its record could not be settled, so the next \
+                     start takes it for a run that did not end in an orderly way: {error}",
+                    on(gpu)
+                ),
+            });
+        }
+        lines
+    }
+
+    /// The other half of [`Engine::settle_override_first_runs_at_stop`]: a
+    /// reload of this process whose check passed at once and whose record
+    /// is still inside its two minutes. That record is the boot guard's
+    /// record of the first run under the values, and is settled by the same
+    /// rule: the reload's record, the first run it began and the check are
+    /// taken out, so that the next start begins the first run under the
+    /// values again (the override reads `written` until its check two
+    /// minutes into that run passes) instead of taking the record for a
+    /// reload that did not end in an orderly way and deleting the values.
+    /// Writes the override journal only. Returns the log line.
+    fn settle_guard_at_shutdown(
+        &self,
+        dir: &Path,
+        trust: &Trust,
+        gpu: &GpuId,
+        mut entry: crate::ceiling::OverrideJournal,
+    ) -> String {
+        entry.reload = None;
+        entry.first_run = None;
+        entry.check = None;
+        self.tuning.overrides.forget(gpu);
+        match journal::save(dir, trust, &entry) {
+            Ok(()) => format!(
+                "{}: Windows is shutting down inside the two minutes after the reload of the \
+                 graphics driver that loaded the values GPUTuner wrote; the record of that first \
+                 run is settled, so the next start begins the first run again, with its check, \
+                 instead of deleting the values",
+                on(gpu)
+            ),
+            Err(error) => format!(
+                "{}: Windows is shutting down inside the two minutes after the reload of the \
+                 graphics driver, and the record could not be settled, so the next start takes it \
+                 for a reload that did not end in an orderly way: {error}",
+                on(gpu)
+            ),
+        }
     }
 
     /// How many first runs under an override wait for their check in this
@@ -343,7 +467,7 @@ impl Engine {
             .as_ref()
             .map(|reason| format!("it runs on the generic backend ({reason})"))
             .or_else(|| found.health.degraded_reason().map(str::to_owned));
-        GpuNow { degraded, pci: None, firmware_version: None }
+        GpuNow { degraded, pci: None, firmware_version: None, device_problem: None }
     }
 
     /// Records the proof's outcome, from `check`, for the model, firmware
@@ -392,3 +516,7 @@ impl Engine {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests_override_shutdown.rs"]
+mod tests_shutdown;

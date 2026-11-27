@@ -6,15 +6,20 @@
 //! The rules ("The state" in brief P8-E, "Removal" and "Baseline" in "The
 //! power-ceiling override" of `docs/ARCHITECTURE.md`):
 //!
-//! - No journal, or one closed as not written, removed or removed
-//!   externally: `none`.
+//! - No journal, or one closed as not written, removed, removed externally
+//!   or as the entry of a removal of values this app did not write: `none`.
 //! - A journal closed as `ineffective`, `unexpected`, `removed_at_start`,
 //!   `identity_changed`, `removed_in_safe_mode` or `reload_failed`: that
 //!   status, with no `own`, until the next apply. `reload_failed` keeps its
 //!   status also while the driver may hold the values.
-//!   While the values were deleted in this run of Windows and the driver
-//!   may have loaded them, it is `removal_pending` instead: that is how a
-//!   client learns that a restart of Windows is needed, after any deletion.
+//!   While values were deleted in this run of Windows and the driver may
+//!   have loaded them (`deleted_after_load`), it is `removal_pending`
+//!   instead, whatever the closing: that is how a client learns that a
+//!   reload of the driver or a restart of Windows is needed, after any
+//!   deletion.
+//! - A journal closed as `removed_externally` while a value it names is
+//!   still in the key byte for byte: `removed_externally`, and that value is
+//!   still the app's own, so that `remove_override` deletes it.
 //! - A journal that says `written`, and every value it names is in the key
 //!   byte for byte: `written`, with `restart_needed` while the driver has
 //!   not loaded the values yet (from what it reports when the caller knows
@@ -32,13 +37,15 @@
 //! A run of Windows that cannot be told is never taken for the one a value
 //! was written or deleted in.
 //!
-//! A value is the app's own when an open journal (`written`) names it with
-//! exactly those bytes. An own value is not somebody else's: it is not
-//! foreign to a plan and not an external modification.
+//! A value is the app's own when an open journal (`written`), or one closed
+//! as `removed_externally`, names it with exactly those bytes. An own value
+//! is not somebody else's: it is not foreign to a plan. Reports and
+//! baselines go by the open journal alone ([`without_own`]), so a value
+//! left of a closed one still counts there as an external modification.
 
 use gt_core::{
-    ExternalModification, GpuError, KeyValue, ModificationKind, OverrideStatus, OverrideValue,
-    OwnOverride, Partial,
+    ExternalModification, ForeignAfterLoad, ForeignRemoved, GpuError, KeyValue, ModificationKind,
+    OverrideStatus, OverrideValue, OwnOverride, Partial,
 };
 
 use super::journal::{JournalStatus, OverrideJournal};
@@ -103,14 +110,26 @@ pub(crate) fn judge_loaded(
         Ok(Some(journal)) => journal,
     };
     match &journal.status {
+        // Closed as removed externally, and values of it are still in the
+        // key byte for byte: those are still this app's own, and
+        // `remove_override` deletes them. A key that cannot be read shows
+        // nothing of the kind.
+        JournalStatus::Closed { .. }
+            if key.as_ref().is_ok_and(|key| journal.own_left_in(key)) =>
+        {
+            plain(OverrideStatus::RemovedExternally)
+        }
         JournalStatus::Closed { how, .. } => match how.shown_status() {
-            None => plain(OverrideStatus::None),
             Some(OverrideStatus::ReloadFailed) => plain(OverrideStatus::ReloadFailed),
             // Deleted after the driver may have loaded them: it holds them
-            // until it next loads, as after a removal in a later run.
-            Some(_) if journal.deleted_after_load.is_some_and(|d| pending(d.in_session, now)) => {
+            // until it next loads, as after a removal in a later run. So
+            // for every closing: a removal of somebody else's values, the
+            // rest of a partly removed override, a deletion owed and made
+            // at start.
+            _ if journal.deleted_after_load.is_some_and(|d| pending(d.in_session, now)) => {
                 plain(OverrideStatus::RemovalPending)
             }
+            None => plain(OverrideStatus::None),
             Some(status) => plain(status),
         },
         JournalStatus::RemovalPending { removed_in_session, .. } => {
@@ -165,11 +184,35 @@ pub(crate) fn judge_loaded(
     }
 }
 
+/// What the state says of `entry`, the entry of a removal of values this
+/// app did not write, judged as `status`: when they were deleted, their
+/// names, whether the driver may still hold what it loaded from them (the
+/// status is `removal_pending`), and what was found after it loaded again
+/// (kept in the entry's `check`). Pure.
+pub(crate) fn foreign_removed(entry: &OverrideJournal, status: OverrideStatus) -> ForeignRemoved {
+    let removed_at_unix_s = match &entry.status {
+        JournalStatus::Closed { closed_at_unix_s, .. } => *closed_at_unix_s,
+        _ => entry.written_at_unix_s,
+    };
+    ForeignRemoved {
+        removed_at_unix_s,
+        names: entry.key_before.iter().map(|value| value.name.clone()).collect(),
+        load_needed: status == OverrideStatus::RemovalPending,
+        after_load: entry.check.as_ref().map(|check| ForeignAfterLoad {
+            at_factory: check.passed,
+            text: check.text.clone(),
+        }),
+    }
+}
+
 /// Marks the values in `key` that `journal` says this app wrote, byte for
-/// byte, while the journal is open. With no open journal nothing is the
-/// app's own.
+/// byte, while the journal is open, or closed as `removed_externally` (what
+/// somebody else left of the override is still this app's own until
+/// `remove_override` deletes it). With no such journal nothing is the app's
+/// own.
 pub(crate) fn mark_own(key: &mut [KeyValue], journal: Option<&OverrideJournal>) {
-    let Some(journal) = journal.filter(|journal| journal.is_written()) else { return };
+    let own = |journal: &&OverrideJournal| journal.is_written() || journal.closed_removed_externally();
+    let Some(journal) = journal.filter(own) else { return };
     for value in key {
         value.own = journal.wrote(&value.name, &value.data_hex);
     }

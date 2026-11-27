@@ -508,6 +508,8 @@ mod tests_cpu_cap;
 #[cfg(test)]
 mod tests_cpu_cap_watch;
 #[cfg(test)]
+mod tests_cpu_cap_classes;
+#[cfg(test)]
 mod tests_cpu_power;
 #[cfg(test)]
 mod tests_ceiling_path;

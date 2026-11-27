@@ -21,6 +21,10 @@ public sealed record CpuCapIncident(long AtUnixS, CpuCapIncidentKind Kind, strin
 /// efficiency class in megahertz (0 means no cap), and what the service applied. A request may
 /// name <see cref="FloorMhz"/> upwards in steps of <see cref="StepMhz"/>, and nothing above
 /// <see cref="HighestMhz"/> when the plan already holds a cap: the service only lowers.
+/// <see cref="AbsentClasses"/> lists the efficiency classes this Windows has no such setting for
+/// (Windows 10 is listed with classes 0 and 1 only); their places in <see cref="MainsMhz"/> and
+/// <see cref="BeforeMhz"/> hold 0, which then means "not on this Windows", never "no cap". An
+/// older service does not send it (null), and every class was there for it.
 /// </summary>
 public sealed record CpuCapState(
     CpuCapStatus Status,
@@ -33,7 +37,8 @@ public sealed record CpuCapState(
     long FloorMhz,
     long StepMhz,
     long? HighestMhz,
-    CpuCapIncident? LastIncident);
+    CpuCapIncident? LastIncident,
+    IReadOnlyList<long>? AbsentClasses = null);
 
 /// <summary>The answer to <c>get_cpu_cap</c>, <c>set_cpu_cap</c> and <c>clear_cpu_cap</c>.</summary>
 public sealed record CpuCapResult(CpuCapState? State);

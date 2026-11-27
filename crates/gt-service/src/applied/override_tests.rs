@@ -152,6 +152,44 @@ fn the_watch_deletes_an_ineffective_override_and_logs_every_value_deleted() {
     written.finish();
 }
 
+/// A shutdown of Windows inside the first run under the values settles its
+/// record, so that the next start begins the first run again. A stop of the
+/// service does not, asked for or not: the values stay with the driver and
+/// the run of Windows goes on, so if no service of that run settles it, the
+/// next run of Windows removes the values as before.
+#[test]
+fn only_a_shutdown_of_windows_inside_the_first_run_settles_it() {
+    for stopping in [Stopping::Requested, Stopping::Shutdown, Stopping::Failed] {
+        let written = Written::new(&format!("svc-ovr-stop-{stopping:?}"));
+        written.driver_reports(174_000);
+        let (slot, stop) = (EngineSlot::new(), Stop::new());
+        let engine = written.engine(TUESDAY, true);
+        recover_tuning(&engine, &slot, &stop);
+        slot.install(engine);
+        settle_at_stop(&slot, stopping);
+        let settled = written.lines("the record of that first run is settled, so the next start begins the first run again instead of deleting the values");
+        assert_eq!(settled.len(), usize::from(stopping == Stopping::Shutdown), "{stopping:?}: {settled:?}");
+        assert_eq!(written.ceiling.key_now().len(), 1, "nothing is deleted at a stop");
+        let engine = slot.get().unwrap();
+        engine.shutdown_within(Duration::from_secs(5));
+        drop(engine);
+        drop(slot);
+        // The next run of Windows.
+        let (slot, stop) = (EngineSlot::new(), Stop::new());
+        let engine = written.engine(WEDNESDAY, true);
+        let lines = recover_tuning(&engine, &slot, &stop);
+        if stopping != Stopping::Shutdown {
+            assert!(lines.iter().any(|line| line.contains("did not end in an orderly way")), "{lines:?}");
+            assert!(written.ceiling.key_now().is_empty());
+        } else {
+            assert!(lines.iter().any(|line| line.contains("this is the first run of Windows under the values GPUTuner wrote")), "{stopping:?}: {lines:?}");
+            assert_eq!(written.ceiling.key_now().len(), 1);
+        }
+        engine.shutdown_within(Duration::from_secs(5));
+        written.finish();
+    }
+}
+
 #[test]
 fn a_gpu_missing_at_start_is_decided_on_by_the_watch_once_discovery_had_a_minute() {
     let written = Written::new("svc-ovr-missing");

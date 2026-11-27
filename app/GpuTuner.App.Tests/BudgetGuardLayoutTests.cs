@@ -18,7 +18,7 @@ public sealed class BudgetGuardLayoutTests
     [Fact]
     public async Task WatchingWithNothingLearnedFitsAtTheSmallestAndTheUsualSize()
     {
-        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Holding()), ui: WpfHost.Ui);
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Settled()), ui: WpfHost.Ui);
         var pages = await BudgetLayoutTests.ShowAsync(session);
 
         var shots = await BudgetLayoutTests.AtEverySize(session, pages, "guard-watching");
@@ -64,6 +64,41 @@ public sealed class BudgetGuardLayoutTests
             Assert.Contains(page.AllowanceLine, texts);
         });
         Assert.Equal((BudgetViewModel.ForgetLabel, true), shots[0].Buttons[^1]);
+    }
+
+    [Fact]
+    public async Task SettlingAndASettingAsideForTheBatteryFitAtTheSmallestAndTheUsualSize()
+    {
+        var state = FakeBudget.Holding();
+        var guard = state["guard"]!.AsObject();
+        guard["settling_until_unix_s"] = 1762790985;
+        guard["battery_aside"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["at_unix_s"] = 1762790900,
+            ["gpus"] = new System.Text.Json.Nodes.JsonArray("pci-10de-2860-0100"),
+            ["put_back"] = false,
+        };
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(state), ui: WpfHost.Ui);
+        var pages = await BudgetLayoutTests.ShowAsync(session);
+
+        var shots = await BudgetLayoutTests.AtEverySize(session, pages, "guard-settling-aside");
+
+        BudgetLayoutTests.AssertNothingClipped(shots);
+        Assert.Equal(shots[0].Texts, shots[1].Texts);
+        var texts = shots[0].Texts;
+        await session.Ui.Run(() =>
+        {
+            var page = session.Page;
+            Assert.StartsWith("Settling: ", page.GuardStatusLine);
+            Assert.True(page.HasBatteryAside);
+            Assert.True(page.BatteryAsideIsCaution);
+            var heading = texts.LastIndexOf(BudgetViewModel.GuardHeading);
+            var expected = new List<string> { BudgetViewModel.GuardHeading, page.GuardStatusLine, "Learned limit" };
+            expected.AddRange(page.LearnedLines);
+            expected.Add("Set aside for the battery");
+            expected.Add(page.BatteryAsideLine);
+            Assert.Equal(expected, texts.Skip(heading));
+        });
     }
 
     [Fact]

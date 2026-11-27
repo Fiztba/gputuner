@@ -242,7 +242,7 @@ public sealed partial class OverrideViewModel
     public Task RemoveAsync()
     {
         if (!CanRemove || _gpu is not { } gpu) return Task.CompletedTask;
-        var choice = Pick(RemoveChoice(Sample(gpu)));
+        var choice = Pick(RemoveChoice(Sample(gpu), Shown));
         if (choice == LoadChoice.Cancel) return Task.CompletedTask;
         if (!CanRemove || _client is not { } client || !string.Equals(_gpu, gpu, StringComparison.Ordinal))
         {

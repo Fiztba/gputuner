@@ -36,9 +36,17 @@ public sealed record CalibrationOutcome(CalibrationStep Step, long AtUnixS, bool
 public enum ClampStatus { Off, Unavailable, OnBattery, Idle, Holding, AtFloor, LetGo, Other }
 
 /// <summary>
+/// Why the clamp gives no sustained CPU limit (<see cref="ClampState.FittingNone"/>).
+/// <see cref="Other"/>: a newer service's.
+/// </summary>
+public enum FittingNone { NothingLeft, LimitNotKnown, AllowanceNotKnown, Other }
+
+/// <summary>
 /// The clamp as the service sees it: the allowance (the total draw limit less the system
 /// reserve), the draws it steers by, the cap it holds, by how much the draw is over with the
 /// cap at its floor, and the sustained CPU limit that would fit beside the GPUs' limits.
+/// <see cref="FittingNone"/> says why that limit is null: nothing is left, or a figure is not
+/// known; null while it holds a figure, and from an older service, which did not say.
 /// </summary>
 public sealed record ClampState(
     ClampStatus Status,
@@ -51,7 +59,8 @@ public sealed record ClampState(
     long? FittingSustainedMw,
     long? GpuLimitsMw = null,
     long? CpuShareMw = null,
-    long? StandingCapMhz = null);
+    long? StandingCapMhz = null,
+    FittingNone? FittingNone = null);
 
 /// <summary>
 /// One point of the CPU's curve: what the package draws with every core busy at one cap on the
@@ -97,13 +106,28 @@ public sealed record Sag(
 /// <summary>A proof the guard did not learn from: the machine drew too little.</summary>
 public sealed record NotLearned(long AtUnixS, long DrawMw, GuardProof Proof);
 
-/// <summary>The drain guard as the service sees it now.</summary>
+/// <summary>
+/// A setting aside the safeguard made for a proof of the drain guard's that came with the CPU's
+/// cap at its floor already: when, the GPUs whose limit above the factory maximum was set aside,
+/// and whether it is put back (false while the put-back fails and is tried again at every pass
+/// of the sampler: the limit may still be in place).
+/// </summary>
+public sealed record BatteryAside(long AtUnixS, IReadOnlyList<string> Gpus, bool PutBack);
+
+/// <summary>
+/// The drain guard as the service sees it now. <see cref="SettlingUntilUnixS"/> is set while
+/// the guard settles (it gathers the battery's resting voltage and judges nothing), with the
+/// status <c>watching</c>; <see cref="BatteryAside"/> is the newest setting aside for the
+/// battery since the service started. Both are null from an older service.
+/// </summary>
 public sealed record GuardState(
     GuardStatus Status,
     string? Reason = null,
     LearnedLimit? Learned = null,
     Sag? LastSag = null,
-    NotLearned? NotLearned = null);
+    NotLearned? NotLearned = null,
+    long? SettlingUntilUnixS = null,
+    BatteryAside? BatteryAside = null);
 
 /// <summary>
 /// The answer to <c>get_budget</c>, <c>start_calibration</c>, <c>cancel_calibration</c> and

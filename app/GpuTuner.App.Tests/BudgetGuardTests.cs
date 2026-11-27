@@ -68,7 +68,7 @@ public sealed class BudgetGuardTests
     [Fact]
     public async Task WatchingWithNothingLearnedSaysWhatItWatchesFor()
     {
-        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Holding()));
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Settled()));
 
         await session.Ui.Run(() =>
         {
@@ -416,7 +416,7 @@ public sealed class BudgetGuardTests
             var page = session.Page;
             Assert.Equal("Forgotten: the limit in use is 300.0 W.", page.GuardMessage);
             Assert.False(page.GuardMessageIsError);
-            Assert.Equal(BudgetViewModel.Watching, page.GuardStatusLine);
+            Assert.Equal(BudgetViewModel.SettlingOf(1762790860), page.GuardStatusLine);
             Assert.False(page.HasLearned);
             Assert.False(page.CanForget);
             Assert.Equal([BudgetViewModel.NothingLearned], page.LearnedLines);
@@ -506,5 +506,82 @@ public sealed class BudgetGuardTests
         Assert.Equal(285000, await session.Read(p => p.State!.Guard!.Learned!.Mw));
         // The only questions asked were switching on's.
         Assert.Equal(["Switch the adapter budget on"], session.Questions.Select(q => q.Title));
+    }
+
+    [Fact]
+    public async Task ASettlingGuardSaysSoWithItsEndAndAnOlderServiceReadsAsWatching()
+    {
+        const long until = 1762790985;
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(HoldingWith(g =>
+            g["settling_until_unix_s"] = until)));
+
+        var expectedEnd = DateTimeOffset.FromUnixTimeSeconds(until).ToLocalTime()
+            .ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(
+            "Settling: the machine came onto mains, or a limit was learned or forgotten. For a minute the guard " +
+            $"gathers the battery's resting voltage and judges nothing, until {expectedEnd}.",
+            await session.Read(p => p.GuardStatusLine));
+        Assert.False(await session.Read(p => p.GuardStatusIsCaution));
+
+        // Its end, told by the service: watching.
+        await session.PushAsync(FakeBudget.Settled());
+        Assert.Equal(BudgetViewModel.Watching, await session.Read(p => p.GuardStatusLine));
+        // Only a watching guard settles.
+        await session.PushAsync(HoldingWith(g =>
+        {
+            g["status"] = "not_watching";
+            g["reason"] = "the machine runs on battery";
+            g["settling_until_unix_s"] = until;
+        }));
+        Assert.StartsWith("Not watching the battery now.", await session.Read(p => p.GuardStatusLine));
+    }
+
+    [Fact]
+    public async Task ASettingAsideForTheBatteryIsOneSentenceAndACautionWhileItIsNotPutBack()
+    {
+        static JsonObject Aside(bool putBack, params string[] gpus) => new()
+        {
+            ["at_unix_s"] = 1762790900,
+            ["gpus"] = new JsonArray(gpus.Select(g => (JsonNode)JsonValue.Create(g)!).ToArray()),
+            ["put_back"] = putBack,
+        };
+
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Holding()));
+        Assert.False(await session.Read(p => p.HasBatteryAside));
+        Assert.Equal(string.Empty, await session.Read(p => p.BatteryAsideLine));
+
+        await session.PushAsync(HoldingWith(g => g["battery_aside"] = Aside(false, "pci-10de-2860-0100")));
+        Assert.Equal(
+            $"On {At(1762790900)}, the drain guard had proof that the battery helps on mains while the CPU's cap was at " +
+            "its floor already, so the safeguard set the limit above its factory maximum on the GPU pci-10de-2860-0100 " +
+            "aside. Putting it back has failed so far and is tried again every time the service samples, so it may " +
+            "still be in place.",
+            await session.Read(p => p.BatteryAsideLine));
+        Assert.True(await session.Read(p => p.HasBatteryAside));
+        Assert.True(await session.Read(p => p.BatteryAsideIsCaution));
+
+        await session.PushAsync(HoldingWith(g => g["battery_aside"] = Aside(true, "g0", "g1")));
+        Assert.EndsWith(
+            "so the safeguard set the limits above their factory maximum on the GPUs g0, g1 aside. They were put back.",
+            await session.Read(p => p.BatteryAsideLine));
+        Assert.False(await session.Read(p => p.BatteryAsideIsCaution));
+    }
+
+    [Theory]
+    [InlineData("nothing_left", "Sustained CPU limit that would fit beside the GPUs' limits: none fits: nothing is left of the allowance beside those limits.")]
+    [InlineData("limit_not_known", "Sustained CPU limit that would fit beside the GPUs' limits: not known: a GPU's power limit in force could not be read.")]
+    [InlineData("allowance_not_known", "Sustained CPU limit that would fit beside the GPUs' limits: not known: the allowance is not known.")]
+    [InlineData(null, "Sustained CPU limit that would fit beside the GPUs' limits: none can be given: nothing is left of the allowance beside those limits, or one of them is not known.")]
+    public async Task NoSustainedLimitSaysWhyWhereTheServiceSays(string? why, string line)
+    {
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(With(FakeBudget.Holding(), state =>
+        {
+            var clamp = state["clamp"]!.AsObject();
+            clamp["fitting_sustained_mw"] = null;
+            if (why is null) clamp.Remove("fitting_none");
+            else clamp["fitting_none"] = why;
+        })));
+
+        Assert.Equal([line], await session.Read(p => p.AdviceLines));
     }
 }

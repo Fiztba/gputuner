@@ -1,0 +1,100 @@
+//! A reload's two minutes and a shutdown of Windows (brief P36-O, item 3):
+//! a reload of this app's whose check passed at once and whose record is
+//! still inside its two minutes is settled at a shutdown of Windows by the
+//! same call and the same rule as a first run before its check, so that
+//! the next start begins the first run again; a stop of the service alone
+//! and a crash do not call it, and the next start then deletes the values
+//! as before. On the fake backend of [`Machine`]; nothing is restarted.
+
+use gt_core::OverrideStatus;
+
+use crate::ceiling::journal::{self, Closing};
+use crate::engine::tests::test_trust;
+use crate::engine::tests_ceiling_path::{has, Machine};
+use crate::engine::tests_override::{MONDAY, TUESDAY};
+use crate::engine::tests_override_after::driver_with_max;
+
+/// The proof loaded by a reload in MONDAY, its check passed at once, and
+/// the record of the reload inside its two minutes.
+fn on_trial_by_a_reload(tag: &str) -> Machine {
+    let mut machine = Machine::new(tag);
+    machine.proof_written();
+    machine.begin().0.unwrap();
+    machine.reloaded_p36(driver_with_max(174_000));
+    assert_eq!(machine.state().status, OverrideStatus::OnTrial);
+    assert!(machine.journal().reload.is_some_and(|record| record.checked_at_unix_s.is_some()));
+    assert!(machine.tick(60).is_empty(), "inside its two minutes");
+    machine
+}
+
+/// The next start of the service, in another process of it, after Windows
+/// started again into `marker` with the driver loading the proof's value.
+fn next_start(machine: &mut Machine, marker: u64) -> Vec<String> {
+    // Another process: a record that is still there was written by one
+    // that ended.
+    if let Some(mut entry) = journal::load(&machine.dir, &test_trust(), &crate::engine::tests_ceiling::id()).unwrap() {
+        if let Some(record) = entry.reload.as_mut() {
+            record.process ^= 0xFFFF;
+            journal::save(&machine.dir, &test_trust(), &entry).unwrap();
+        }
+    }
+    machine.boot(marker, 174_000)
+}
+
+#[test]
+fn a_shutdown_inside_the_two_minutes_settles_the_record_and_the_next_start_begins_again() {
+    let mut machine = on_trial_by_a_reload("shutdown-reload-guard");
+    let lines = machine.engine().settle_override_first_runs_at_stop();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("Windows is shutting down inside the two minutes after the reload of the graphics driver that loaded the values GPUTuner wrote; the record of that first run is settled"), "{lines:?}");
+    let entry = machine.journal();
+    assert!(entry.reload.is_none() && entry.first_run.is_none() && entry.check.is_none());
+    assert!(entry.is_written());
+    assert!(machine.engine().settle_override_first_runs_at_stop().is_empty(), "once");
+    // The next start: the first run under the values again, not a deletion.
+    let lines = next_start(&mut machine, TUESDAY);
+    assert!(has(&lines, "this is the first run of Windows under the values GPUTuner wrote (romOverride00)"), "{lines:?}");
+    assert_eq!(machine.ceiling.key_now().len(), 1, "the value stays");
+    assert_eq!(machine.state().status, OverrideStatus::Written);
+    assert!(has(&machine.tick(120), "the check passed, and the override is on trial"));
+    assert_eq!(machine.state().status, OverrideStatus::OnTrial);
+}
+
+#[test]
+fn a_stop_of_the_service_or_a_crash_leaves_the_record_and_the_next_start_deletes_the_values() {
+    // Neither a stop of the service alone nor a crash calls the settling
+    // (the service calls it at a shutdown of Windows only, as its own tests
+    // of `settle_first_runs_at_shutdown` show): the record stays.
+    for (tag, marker) in [("stop-reload-guard", MONDAY), ("crash-reload-guard", TUESDAY)] {
+        let mut machine = on_trial_by_a_reload(tag);
+        let lines = next_start(&mut machine, marker);
+        assert!(has(&lines, "did not end in an orderly way"), "{tag}: {lines:?}");
+        assert!(machine.ceiling.key_now().is_empty(), "{tag}");
+        assert_eq!(machine.closed_how(), Some(Closing::RemovedAtStart), "{tag}");
+    }
+}
+
+#[test]
+fn a_record_of_another_run_or_process_and_one_still_under_way_are_left_alone() {
+    // A reload still under way (its check not made) is not this rule's.
+    let machine = Machine::new("shutdown-reload-under-way");
+    machine.proof_written();
+    machine.begin().0.unwrap();
+    assert!(machine.engine().settle_override_first_runs_at_stop().is_empty());
+    assert!(machine.journal().reload.is_some_and(|record| record.under_way()));
+    // A record of another process, or of another run of Windows: that one
+    // did not end in an orderly way, and is left for the next start.
+    for change in [0u8, 1] {
+        let machine = on_trial_by_a_reload(&format!("shutdown-reload-other-{change}"));
+        let mut entry = machine.journal();
+        let record = entry.reload.as_mut().unwrap();
+        if change == 0 {
+            record.process ^= 0xFFFF;
+        } else {
+            record.boot_session = Some(TUESDAY);
+        }
+        journal::save(&machine.dir, &test_trust(), &entry).unwrap();
+        assert!(machine.engine().settle_override_first_runs_at_stop().is_empty(), "{change}");
+        assert!(machine.journal().reload.is_some(), "{change}");
+    }
+}
