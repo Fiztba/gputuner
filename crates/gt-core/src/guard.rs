@@ -15,15 +15,20 @@ use serde::{Deserialize, Serialize};
 use crate::budget::CLAMP_BAND_MW;
 
 /// How far the battery's voltage must be under its resting value to count
-/// as low, in millivolts. Between what was seen at rest on the development
-/// laptop (up to 71 mV for seconds) and its one trace of a battery that
-/// helped (200 mV).
-pub const SAG_MV: u32 = 150;
+/// as low, in ten-thousandths of that resting value: 0.9 %. A fraction,
+/// not a number of millivolts, because batteries rest at different
+/// voltages (three cells in series near 12 V, four near 16 V) and the same
+/// strain moves each by its own share ([`sag_mv`]). The fraction itself
+/// rests on one machine: between what the development laptop showed at
+/// rest (up to 71 mV of 16.185 V for seconds, 0.44 %) and its one trace of
+/// a battery that helped (200 mV, 1.2 %).
+pub const SAG_PER_10000: u32 = 90;
 /// How many samples in a row must be low to make a sag.
 pub const SAG_SAMPLES: u32 = 5;
-/// Within how many millivolts of the resting value the voltage must be back
-/// for a sag to end.
-pub const SAG_END_MV: u32 = 75;
+/// Within what share of the resting value the voltage must be back for a
+/// sag to end, in ten-thousandths of it: 0.45 %, half of
+/// [`SAG_PER_10000`] ([`sag_end_mv`]).
+pub const SAG_END_PER_10000: u32 = 45;
 /// How many samples in a row must be back to end a sag.
 pub const SAG_END_SAMPLES: u32 = 5;
 /// For how long a sag whose voltage cannot be read is carried before it is
@@ -188,16 +193,36 @@ pub fn learned_limit_mw(draw_mw: u32, reserve_mw: u32, limit_in_use_mw: u32) -> 
     (whole_watts > 0).then_some(whole_watts)
 }
 
-/// Whether a voltage is low against a resting value: [`SAG_MV`] or more
-/// under it.
+/// `per_10000` ten-thousandths of `resting_mv`, to the nearest millivolt.
+fn share_mv(resting_mv: u32, per_10000: u32) -> u32 {
+    let share = (u64::from(resting_mv) * u64::from(per_10000) + 5_000) / 10_000;
+    u32::try_from(share).unwrap_or(u32::MAX)
+}
+
+/// The fall under `resting_mv` that makes a voltage low, in millivolts:
+/// [`SAG_PER_10000`] of the resting value, to the nearest millivolt (146 mV
+/// for 16.185 V, 112 mV for 12.4 V).
+pub fn sag_mv(resting_mv: u32) -> u32 {
+    share_mv(resting_mv, SAG_PER_10000)
+}
+
+/// How near `resting_mv` a voltage must be to count as back, in
+/// millivolts: [`SAG_END_PER_10000`] of the resting value, to the nearest
+/// millivolt (73 mV for 16.185 V).
+pub fn sag_end_mv(resting_mv: u32) -> u32 {
+    share_mv(resting_mv, SAG_END_PER_10000)
+}
+
+/// Whether a voltage is low against a resting value: [`sag_mv`] or more
+/// under it. Against a resting value of nothing, no voltage is low.
 pub fn is_low(voltage_mv: u32, resting_mv: u32) -> bool {
-    voltage_mv.saturating_add(SAG_MV) <= resting_mv
+    resting_mv > 0 && voltage_mv.saturating_add(sag_mv(resting_mv)) <= resting_mv
 }
 
 /// Whether a voltage is back against a resting value: within
-/// [`SAG_END_MV`] of it, or above it.
+/// [`sag_end_mv`] of it, or above it.
 pub fn is_back(voltage_mv: u32, resting_mv: u32) -> bool {
-    voltage_mv.saturating_add(SAG_END_MV) >= resting_mv
+    voltage_mv.saturating_add(sag_end_mv(resting_mv)) >= resting_mv
 }
 
 /// The resting value of a run of voltages: their median (of an even count,
@@ -263,15 +288,39 @@ mod tests {
 
     #[test]
     fn low_and_back_leave_a_gap_between_them() {
-        assert!(is_low(16_035, 16_185));
-        assert!(!is_low(16_036, 16_185));
-        // What the development laptop showed at rest is not low.
+        // Four cells in series, as the development laptop's: 0.9 % of
+        // 16.185 V is 146 mV, and 0.45 % is 73 mV.
+        assert_eq!((sag_mv(16_185), sag_end_mv(16_185)), (146, 73));
+        assert!(is_low(16_039, 16_185));
+        assert!(!is_low(16_040, 16_185));
+        // What the development laptop showed at rest is not low, and its
+        // one trace of a battery that helped is.
         assert!(!is_low(16_185 - 71, 16_185));
-        assert!(is_back(16_110, 16_185));
-        assert!(!is_back(16_109, 16_185));
+        assert!(is_low(16_185 - 200, 16_185));
+        assert!(is_back(16_112, 16_185));
+        assert!(!is_back(16_111, 16_185));
         assert!(is_back(16_300, 16_185));
         // A voltage can be neither: under the way back and above low.
         assert!(!is_low(16_100, 16_185) && !is_back(16_100, 16_185));
+    }
+
+    #[test]
+    fn the_sag_is_a_share_of_the_resting_voltage_whatever_the_battery() {
+        // Three cells in series: 112 mV and 56 mV of 12.4 V. The 146 mV of
+        // a four-cell battery would be too deaf here.
+        assert_eq!((sag_mv(12_400), sag_end_mv(12_400)), (112, 56));
+        assert!(is_low(12_288, 12_400) && !is_low(12_289, 12_400));
+        assert!(is_back(12_344, 12_400) && !is_back(12_343, 12_400));
+        // Two cells, and six: the same share.
+        assert_eq!((sag_mv(8_300), sag_mv(24_900)), (75, 224));
+        // The way back is always the nearer of the two, so there is a gap.
+        for resting in [7_000u32, 8_400, 11_100, 12_600, 14_800, 16_800, 25_200] {
+            assert!(sag_end_mv(resting) < sag_mv(resting), "{resting}");
+            let between = resting - (sag_mv(resting) + sag_end_mv(resting)) / 2;
+            assert!(!is_low(between, resting) && !is_back(between, resting), "{resting}");
+        }
+        // A resting value of nothing makes no voltage low.
+        assert!(!is_low(0, 0));
     }
 
     #[test]

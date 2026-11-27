@@ -419,7 +419,7 @@ fn every_schema_file_round_trips_through_its_type() {
         "the example's standing cap follows the learned limit"
     );
     let sag = guard.last_sag.expect("the event's example carries a sag");
-    assert!(sag.fall_mv >= gt_core::guard::SAG_MV && sag.ended_at_unix_s.is_some());
+    assert!(sag.fall_mv >= gt_core::guard::sag_mv(sag.resting_mv) && sag.ended_at_unix_s.is_some());
     assert_eq!(guard.not_learned.map(|not| not.proof), Some(GuardProof::Discharging));
     seen.insert(name.to_owned());
     // The `cpu_cap` event: a cap that somebody else replaced.

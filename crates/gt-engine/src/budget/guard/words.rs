@@ -5,7 +5,7 @@
 use gt_core::budget::watts_text;
 use gt_core::guard::{
     GuardProof, Sag, CHARGE_AFTER_SAG_SECONDS, DRAW_SAMPLES, FLAG_SAMPLES, HOLD_AFTER_SAG_SECONDS,
-    LEARN_STEP_MW, SAG_END_MV, SAG_END_SAMPLES, SAG_SAMPLES, SAG_UNREAD_SECONDS, SECOND_SAG_SECONDS,
+    sag_end_mv, LEARN_STEP_MW, SAG_END_SAMPLES, SAG_SAMPLES, SAG_UNREAD_SECONDS, SECOND_SAG_SECONDS,
     SETTLE_SECONDS,
 };
 
@@ -75,7 +75,7 @@ pub(super) fn sag_ended(sag: &Sag, how: EndHow) -> String {
     let what = match how {
         EndHow::Back => format!(
             "the battery's voltage is back within {} of {} for {SAG_END_SAMPLES} s",
-            volts_text(SAG_END_MV),
+            volts_text(sag_end_mv(sag.resting_mv)),
             volts_text(sag.resting_mv)
         ),
         EndHow::Unread => format!("the battery's voltage has not been read on mains for {SAG_UNREAD_SECONDS} s"),

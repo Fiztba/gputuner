@@ -1992,7 +1992,9 @@ limit; build it now).
   two thirds of the limit in use or more. 150 mV lies between what was seen at rest
   (up to 71 mV, for seconds) and the one trace of a battery helping (200 mV); a
   charge that ends lowers the voltage by about 120 mV over minutes, which a
-  comparison with the minute before does not catch.
+  comparison with the minute before does not catch. **(Changed on 2026-11-26: the
+  150 mV and the 75 mV below are now shares of the resting voltage; see "The sag as a
+  share of the resting voltage".)**
 - *On a sag alone the guard does not learn.* It lowers the cap by the governor's
   trim (as many steps as take one band off the CPU's draw by the curve), holds that
   for as long as the sag lasts and a minute more, puts the standing cap back and says
@@ -2098,6 +2100,25 @@ named constant):
   mode) while the machine draws near its limit would be learned from; "Forget what
   was learned" is the way back, and a machine that does this is not known. The 150 mV
   of a sag rest on one trace.
+- **The sag as a share of the resting voltage** (owner, 2026-11-26: the app is for a
+  large audience, not for the development laptop; "yes, make it relative"). A sag was
+  150 mV under the resting value and over within 75 mV of it: figures in millivolts
+  taken from one battery that rests at 16.185 V. Batteries rest at different voltages
+  (three cells in series near 12 V, four near 16 V), and the same strain moves each by
+  its own share, so the same millivolts would be too deaf on one machine and too jumpy
+  on another. Now: **low is 0.9 % of the resting value or more under it, and back is
+  within 0.45 % of it,** each to the nearest millivolt, of the resting value the guard
+  already keeps (`SAG_PER_10000`, `SAG_END_PER_10000`, `sag_mv`, `sag_end_mv` in
+  `gt_core::guard`). On the development laptop that is 146 mV and 73 mV, so nothing it
+  showed is judged differently: its wobble at rest (71 mV, 0.44 %) is not low, its one
+  trace of a battery that helped (200 mV, 1.2 %) is. On a battery resting at 12.4 V it
+  is 112 mV and 56 mV. The log's sentence for a sag's end names the figure for the
+  battery at hand ("back within 0.073 V of 16.185 V"). Nothing on the wire or in the
+  clients changed: a sag carries its resting value and its fall, as before. Everything
+  else of the rule is as it was. **The fraction itself still rests on one machine's
+  readings;** what would correct it is traces from other batteries, which the service's
+  log gives whenever a sag is recognised. 2,258 Rust tests (a three-cell battery beside
+  the four-cell one, through the rule).
 - *Added the same day, after the commit of the rule:* while a learned limit stands, the
   page says under the rating's box that saving another rating, or clearing it, forgets
   it; the switch-on question names a learned limit that is in use, with its proof and

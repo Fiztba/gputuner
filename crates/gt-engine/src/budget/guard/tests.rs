@@ -124,7 +124,8 @@ fn a_single_sag_only_trims_and_its_hold_ends_after_the_minute() {
     assert!(back[..4].iter().all(|a| a.trim && a.sag.unwrap().ended_at_unix_s.is_none()));
     assert!(back[4].sag_ended && back[4].trim);
     let ended = back[4].sag.unwrap().ended_at_unix_s.unwrap();
-    assert!(back[4].lines[0].contains("back within 0.075 V of 16.185 V"), "{:?}", back[4].lines);
+    // 0.45 % of 16.185 V.
+    assert!(back[4].lines[0].contains("back within 0.073 V of 16.185 V"), "{:?}", back[4].lines);
     // Held for the minute after its end, then watching.
     let after = rig.rest(HOLD_AFTER_SAG_SECONDS);
     assert!(after[..59].iter().all(|a| a.trim && a.status == GuardStatus::Trimming));
@@ -132,6 +133,31 @@ fn a_single_sag_only_trims_and_its_hold_ends_after_the_minute() {
     assert_eq!(after[59].status, GuardStatus::Watching);
     assert_eq!(after[59].sag.unwrap().ended_at_unix_s, Some(ended));
     assert!(rig.learned().is_empty());
+}
+
+#[test]
+fn the_sag_is_judged_by_the_resting_voltage_of_the_battery_at_hand() {
+    // Three cells in series resting at 12.4 V: a fall of 120 mV is 0.97 %
+    // of it, and a sag.
+    let mut three = Rig::new();
+    three.run(60, 12_400, HIGH);
+    let low = three.run(SAG_SAMPLES, 12_400 - 120, 251_000);
+    assert!(low[..4].iter().all(|a| !a.new_sag && !a.trim));
+    assert!(low[4].new_sag && low[4].trim, "{:?}", low[4].lines);
+    let sag = low[4].sag.unwrap();
+    assert_eq!((sag.resting_mv, sag.fall_mv), (12_400, 120));
+    assert!(low[4].lines[0].contains("fell by 0.120 V under its resting value of 12.400 V"), "{:?}", low[4].lines);
+    // Its way back is 0.45 % of 12.4 V, 56 mV: 60 mV under is not back yet.
+    let near = three.run(SAG_END_SAMPLES, 12_400 - 60, 251_000);
+    assert!(near.iter().all(|a| !a.sag_ended));
+    let back = three.run(SAG_END_SAMPLES, 12_400 - 50, 251_000);
+    assert!(back[4].sag_ended, "{:?}", back[4].lines);
+    assert!(back[4].lines[0].contains("back within 0.056 V of 12.400 V"), "{:?}", back[4].lines);
+    // On four cells resting at 16.185 V the same 120 mV is 0.74 %: no sag,
+    // however long it lasts.
+    let mut four = Rig::settled();
+    let low = four.run(SAG_SAMPLES * 4, REST - 120, 251_000);
+    assert!(low.iter().all(|a| !a.new_sag && !a.trim));
 }
 
 #[test]
