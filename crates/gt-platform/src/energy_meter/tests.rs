@@ -47,6 +47,24 @@ fn a_machine_that_lists_every_core_beside_its_package_counts_the_package_alone()
 }
 
 #[test]
+fn a_machine_without_the_counter_set_is_told_which_windows_has_it() {
+    // PDH's "the specified object was not found" and "the specified counter
+    // could not be found": what a Windows without the energy meter answers.
+    for status in [0xC000_0BB8u32, 0xC000_0BB9] {
+        assert_eq!(
+            super::query::open_failure(status),
+            "this machine has no \"Energy Meter\" performance counters with a \"Power\" counter, so \
+             the CPU package's draw cannot be read (Windows 11 provides them on most machines; \
+             Windows 10 usually does not)"
+        );
+    }
+    // Any other failure is said with its status and no guess about Windows.
+    let other = super::query::open_failure(0xC000_0BC6);
+    assert!(other.contains("could not be opened (PDH status 0xC0000BC6)"), "{other}");
+    assert!(!other.contains("Windows 10"), "{other}");
+}
+
+#[test]
 fn no_package_among_the_instances_is_none() {
     assert!(package_instances(["rapl_package0_pp0", "rapl_package0_dram", "_Total"]).is_empty());
     assert!(package_instances([]).is_empty());

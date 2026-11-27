@@ -30,11 +30,18 @@ const PDH_FMT_NOSCALE: u32 = 0x0000_1000;
 const POWER_COUNTER: &str = "Power";
 
 /// The reason, in a sentence, for a PDH call that failed while opening.
-fn open_failure(status: u32) -> String {
+///
+/// A machine without the counter set is told which Windows has it: the app
+/// supports Windows 10 and 11 (owner, 2026-11-26), and the set came with
+/// Windows 11's own processor driver, so on Windows 10 this is the usual
+/// answer and not a fault of the machine. The Windows it runs on is not
+/// looked up: the sentence says what is usual, not what this machine is.
+pub(super) fn open_failure(status: u32) -> String {
     if status == PDH_CSTATUS_NO_OBJECT || status == PDH_CSTATUS_NO_COUNTER {
         format!(
             "this machine has no \"{COUNTER_SET}\" performance counters with a \
-             \"{POWER_COUNTER}\" counter, so the CPU package's draw cannot be read"
+             \"{POWER_COUNTER}\" counter, so the CPU package's draw cannot be read \
+             (Windows 11 provides them on most machines; Windows 10 usually does not)"
         )
     } else {
         format!(

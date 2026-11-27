@@ -8,6 +8,12 @@ A Windows GPU tuning app, laptop-first, for public release. NVIDIA is first-clas
 AMD and Intel GPUs get every feature that is viable on them; the rest is shown as
 unavailable, never hidden failures. Closed source for now, with a no-warranty notice.
 
+It is for a large audience and many machines, not for the one it is developed on (owner,
+2026-11-26): a rule or a figure that rests on the development laptop's readings is said
+to be so, and is given a form that carries to other machines. It supports Windows 10 and
+Windows 11; the adapter budget needs the CPU's energy meter, which Windows 11 provides
+and Windows 10 usually does not.
+
 The headline feature is raising power and current ceilings beyond factory limits
 (late milestone). Everything else exists to make that safe and worth using:
 validation, crash-safe revert, a boot guard, good telemetry and an overlay.
@@ -689,8 +695,9 @@ program's source was opened).*
   Windows 11's own processor driver. There the capability `cpu_power` reads
   `unavailable` with its reason, and **the adapter budget cannot be switched on**: it
   needs the meter. That is a limit of the audience, not a fault, and the clients say
-  it as they say every missing piece; whether the app should say "Windows 11" by name
-  is not decided.
+  it as they say every missing piece. (Decided the same day: the app supports Windows
+  10 and 11, and the meter's reason names both; see "Which versions of Windows the app
+  supports".)
 - *Not known:* an Arm machine's names, and whether any machine lists a package under
   another word than `package`.
 
@@ -2232,6 +2239,40 @@ three takes the scale of the thing it judges. Each is taken to the nearest tenth
 - Tested: 2,268 Rust tests; 233 and 504 in the window (737). The releases are built.
 - Left open: no small machine has been measured, so 2.5 % and 5 % are the laptop's 8 W
   as shares; the floors of 1 W, 0.5 W and 2 W are judgement, not measurement.
+
+*The rest of the code, read the same way (2026-11-26).* Every place outside the budget
+where the code cites the development laptop was read for whether it is a figure that
+fits only that machine. None was found:
+
+- *The vendor interface's buffers* (sizes, version words, offsets of the power policies,
+  the thermal limit and the platform controller) were confirmed on one GPU and one
+  driver. They are interface facts, and a driver that does not know a version word is
+  answered as refused with nothing decoded, so the control reads `unavailable` there.
+  That is the largest thing a wide audience will test for this app: other GPU models
+  and driver branches.
+- *The platform controller's habits* (what its two values beside the target are, that it
+  clears the policy's own limit after it took a target, that it follows the board power
+  maximum) are recorded as seen, and the code does not rest on them: the wait for the
+  clearing looks until it is gone and gives up after two seconds, and every write is
+  read back and watched.
+- *The app's own choices* that happen to have been tried here carry over: the cap's
+  floor of 1000 MHz and its steps of 100 MHz, the soft limit at 1.5 times the factory
+  maximum, the current ceilings' proportion.
+- *One share is a measurement of this machine:* the curve's margin of 15 %, which is how
+  far this app's load fell short of the heaviest work known on the laptop's processor.
+  Another processor may differ; the governor steers by the measured draw whatever the
+  curve says, and the guard watches the battery.
+- **Which versions of Windows the app supports: Windows 10 and Windows 11** (owner,
+  2026-11-26). Tuning and the override need nothing that Windows 10 lacks as far as is
+  known. **The adapter budget needs the CPU's energy meter, which Windows 11 provides
+  and Windows 10 usually does not;** on a machine without it the budget cannot be
+  switched on, the capability `cpu_power` reads `unavailable`, and the reason every
+  client shows now ends "(Windows 11 provides them on most machines; Windows 10
+  usually does not)". The Windows the app runs on is not looked up for that sentence:
+  it says what is usual. Left open: nothing has been run on Windows 10, so "as far as
+  is known" is a reading of the code (the power plan's settings, the battery, the
+  pipe and the service use interfaces that Windows 10 has), not a test. "Product", at
+  the top of this document, names the versions.
 
 *The guard's first look on the machine (2026-11-26, 18:45 to 18:48 local time; the owner
 agreed to it; the service installed is the build of 17:22, with the guard and the
