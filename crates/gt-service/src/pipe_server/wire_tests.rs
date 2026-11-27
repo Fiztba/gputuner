@@ -318,6 +318,36 @@ fn only_a_token_that_cannot_be_read_is_logged_and_then_sparingly() {
 }
 
 #[test]
+fn a_long_request_from_a_client_below_override_is_not_read_and_the_session_goes_on() {
+    let dir = temp_dir("long-request");
+    let server = Server::start("long-request", Some(engine(Some(&dir))), live_identify());
+    // A client that may only read: the token offered for identification.
+    let pipe = open_client_at(&server.name, SECURITY_IDENTIFICATION);
+    let mut limited = Client { pipe, next_id: 1 };
+    limited.ok::<m::GetSystem>(json!({}));
+    // 100,000 nested arrays' worth of bytes: well under a frame's megabyte,
+    // over the 64 KiB read from such a client.
+    let nested = json!({ "pad": vec![[0u8; 1]; 30_000] });
+    // Sent by hand: the answer cannot carry the request's id.
+    let request = Request::new(77, m::GetSystem::NAME, nested);
+    gt_ipc::write_frame(&mut limited.pipe, &serde_json::to_string(&request).unwrap()).unwrap();
+    let ServerMessage::Response(long) = limited.message() else { panic!("a response") };
+    let error = long.outcome.expect_err("a long request is refused");
+    assert_eq!(error.code, ErrorCode::TooLarge);
+    assert_eq!(long.id, 0, "it was not read as JSON, so its id is not known");
+    assert!(error.message.contains("is longer than the 65536 bytes"), "{}", error.message);
+    assert!(error.message.contains("it was not read"), "{}", error.message);
+    // The frame was read whole: the session is still in step.
+    limited.ok::<m::GetSystem>(json!({}));
+    // A request just under the limit is read as before.
+    let under = limited.call(m::GetSystem::NAME, json!({ "pad": "x".repeat(60_000) }));
+    assert_ne!(under.id, 0);
+    drop(limited);
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_identification_level_client_reads_but_cannot_configure() {
     let dir = temp_dir("sqos-session");
     let server = Server::start("sqos-session", Some(engine(Some(&dir))), live_identify());

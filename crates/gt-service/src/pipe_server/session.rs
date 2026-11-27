@@ -126,6 +126,15 @@ pub fn send(
     Ok(pipe.write_frame_bytes(&bytes, cancel)?)
 }
 
+/// The refusal of a request of `bytes` bytes from a client below `override`.
+pub fn long_request(bytes: usize) -> String {
+    format!(
+        "a request of {bytes} bytes is longer than the {} bytes the service reads from a client \
+         that does not hold the `override` level; it was not read",
+        super::REQUEST_BYTES_BELOW_OVERRIDE
+    )
+}
+
 /// The `id` of a request when the frame is JSON that carries a readable
 /// one, else 0, so that an error can be answered to the right call.
 pub fn request_id(text: &str) -> u64 {
@@ -245,7 +254,9 @@ impl Session {
                         TURNED_AWAY.line(|| {
                             format!("a connection of {} was answered `busy`: {message}", self.who())
                         });
-                        self.respond(Response::error(request_id(&text), ErrorCode::Busy, message));
+                        // A long frame is not read as JSON for its id either.
+                        let id = if text.len() > super::REQUEST_BYTES_BELOW_OVERRIDE { 0 } else { request_id(&text) };
+                        self.respond(Response::error(id, ErrorCode::Busy, message));
                         break;
                     }
                 }
@@ -291,7 +302,15 @@ impl Session {
     }
 
     /// Turns one frame into exactly one response, whatever the frame holds.
+    ///
+    /// A frame longer than [`super::REQUEST_BYTES_BELOW_OVERRIDE`] from a
+    /// client that does not hold `override` is answered `too_large` without
+    /// being read as JSON (so with the id 0), and the session carries on: the
+    /// frame was read whole, so the stream is still in step.
     fn answer(&mut self, text: &str) -> Response {
+        if text.len() > super::REQUEST_BYTES_BELOW_OVERRIDE && self.level() != gt_ipc::Access::Override {
+            return Response::error(0, ErrorCode::TooLarge, long_request(text.len()));
+        }
         let value: Value = match serde_json::from_str(text) {
             Ok(value) => value,
             Err(error) => {

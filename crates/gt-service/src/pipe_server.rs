@@ -118,6 +118,13 @@ pub const BUSY_MESSAGE: &str = "every client slot of the service is taken; try a
 
 /// Clients served at any one time ([`Limits::max_clients`]).
 pub const MAX_CLIENTS: u32 = 16;
+/// The longest request, in bytes, that is read as JSON for a client that
+/// does not hold `override`. Only the pieces of a firmware image, which need
+/// that level, come near a frame's megabyte; every other request is a few
+/// hundred bytes, and a profile with its curve a few thousand. A megabyte
+/// of nested JSON costs many times its size once it is a tree, for every
+/// session at once (security review, 2026-11-27).
+pub const REQUEST_BYTES_BELOW_OVERRIDE: usize = 64 * 1024;
 /// Sessions one account may have at a time ([`Limits::per_account`]).
 pub const PER_ACCOUNT: u32 = 4;
 /// Slots that clients holding no more than `read` may take together
