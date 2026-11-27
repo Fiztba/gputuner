@@ -257,7 +257,7 @@ public sealed partial class MainViewModel
         {
             if (gpu.Id != e.Gpu) continue;
             gpu.ApplySample(e.Sample);
-            if (ReferenceEquals(gpu, SelectedGpu)) PowerCard.SetGpuPower(gpu.PowerMw);
+            if (ReferenceEquals(gpu, SelectedGpu)) PowerCard.SetGpuPower(gpu.PowerMw, gpu.State);
             TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
             return;
         }

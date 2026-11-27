@@ -44,6 +44,7 @@ mod access;
 mod adapters;
 mod applied;
 mod exit;
+mod idle;
 mod log;
 mod pipe_server;
 mod safe_mode;

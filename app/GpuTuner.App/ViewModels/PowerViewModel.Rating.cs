@@ -231,6 +231,13 @@ public sealed partial class PowerViewModel
         GpuShare = _gpuPowerMw is { } power
             ? $"Selected GPU draw: {Format.Watts(power)}, " +
               (100.0 * power / rating).ToString("0", Inv) + $" % of the {WattsText(rating)} W adapter rating."
-            : $"Selected GPU draw: {Format.NotAvailable} (this GPU reports no power reading).";
+            : _gpuState switch
+            {
+                // Not read on purpose: "reports no power reading" would be wrong, and so would 0 W.
+                GpuState.Resting => "Selected GPU draw: not read while nothing uses it.",
+                GpuState.PoweredDown => "Selected GPU draw: not read; Windows has switched it off.",
+                GpuState.Other => $"Selected GPU draw: {Format.NotAvailable} (not in the latest sample).",
+                _ => $"Selected GPU draw: {Format.NotAvailable} (this GPU reports no power reading).",
+            };
     }
 }

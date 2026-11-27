@@ -15,7 +15,7 @@ const PDH_MORE_DATA: u32 = 0x8000_07D2;
 const PDH_CSTATUS_VALID_DATA: u32 = 0;
 const PDH_CSTATUS_NEW_DATA: u32 = 1;
 
-fn check(call: &'static str, status: u32) -> Result<(), GenericError> {
+pub(super) fn check(call: &'static str, status: u32) -> Result<(), GenericError> {
     if status == 0 { Ok(()) } else { Err(GenericError::Pdh { call, status }) }
 }
 
@@ -34,7 +34,7 @@ pub struct GpuCounters {
 // through `&mut self`, so moving the owner to another thread is sound.
 unsafe impl Send for GpuCounters {}
 
-enum Value {
+pub(super) enum Value {
     Double(f64),
     Large(i64),
 }
@@ -116,7 +116,7 @@ impl Drop for GpuCounters {
 }
 
 /// Reads every instance of a wildcard counter as (instance name, value).
-fn read_array(counter: PDH_HCOUNTER, format: PDH_FMT) -> Result<Vec<(String, Value)>, GenericError> {
+pub(super) fn read_array(counter: PDH_HCOUNTER, format: PDH_FMT) -> Result<Vec<(String, Value)>, GenericError> {
     const CALL: &str = "PdhGetFormattedCounterArrayW";
     // u64 storage keeps the buffer aligned for PDH_FMT_COUNTERVALUE_ITEM_W.
     let mut buf: Vec<u64> = Vec::new();

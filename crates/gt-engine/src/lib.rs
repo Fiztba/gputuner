@@ -27,6 +27,7 @@ pub mod cpu_cap;
 pub mod discovery;
 pub mod engine;
 pub mod events;
+pub mod idle;
 pub mod profiles;
 pub mod sampler;
 pub mod settings_store;
@@ -49,6 +50,8 @@ pub use budget::{
 };
 pub use cpu_cap::{CpuCapChange, CpuCapError, PlatformPowerPlan, PowerPlan};
 pub use events::EngineEvent;
+pub use idle::platform::{PlatformReads, WindowsReads};
+pub use idle::{WindowsGpuFacts, WindowsSays};
 pub use profiles::{ProfileError, ProfilesUnreadable, Settle};
 pub use sampler::{
     CpuMeter, PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig,

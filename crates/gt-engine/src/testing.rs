@@ -40,6 +40,7 @@ use crate::sampler::{CpuMeter, SystemSource};
 mod ceiling;
 mod controls;
 mod cpu;
+mod idle;
 mod limit;
 mod load;
 mod offline;
@@ -55,6 +56,7 @@ pub use ceiling::{
 };
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use cpu::FakeCpuMeter;
+pub use idle::{discrete, switched_off, FakeAsked, FakeWindows};
 pub use voltage::FakeVoltageMeter;
 pub use limit::FakeLimit;
 pub use load::{FakeBusy, FakeLoad};
@@ -218,6 +220,9 @@ pub struct Fake {
     /// What `close_within` answers, and a record of every call; `None` is a
     /// backend with nothing to close, as the trait's default.
     pub close: Option<FakeClose>,
+    /// A count of the samples and identity re-reads asked of it; `None`
+    /// counts nothing.
+    pub asked: Option<FakeAsked>,
 }
 
 /// The closing of a [`Fake`]: every limit it was given, and whether it
@@ -332,6 +337,9 @@ impl GpuBackend for Fake {
     }
     fn sample(&self, _: &GpuId, timestamp_ms: u64) -> Partial<TelemetrySample> {
         self.trip();
+        if let Some(asked) = &self.asked {
+            asked.sample();
+        }
         let mut sample = TelemetrySample::empty(timestamp_ms);
         sample.limiter = self.limiter.as_ref().and_then(FakeLimiter::now);
         Partial::complete(sample)
@@ -437,6 +445,9 @@ impl GpuBackend for Fake {
         }
     }
     fn current_identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {
+        if let Some(asked) = &self.asked {
+            asked.identity();
+        }
         let driver = self.driver_now.as_ref()?.lock().ok()?.clone();
         Some(identity(gpu.as_str(), 0x10de, &driver))
     }

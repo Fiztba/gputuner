@@ -29,6 +29,7 @@ pub mod decode;
 pub mod error;
 pub mod guard;
 pub mod identity;
+pub mod idle;
 pub mod limiter;
 pub mod limits;
 pub mod power_policy;
@@ -89,6 +90,7 @@ pub use settings::{
     validate_adapter_rating_mw, MachineSettings, SettingsError, ADAPTER_RATING_MAX_MW,
     ADAPTER_RATING_MIN_MW,
 };
+pub use idle::{GpuState, KeepsAwake};
 pub use telemetry::{FanReading, PlatformPowerBudget, TelemetrySample};
 pub use thermal_rule::{reduce_only_temp_limit, ReduceOnlyDecision, ReduceOnlyUnavailable};
 pub use tuning::{

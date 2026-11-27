@@ -102,6 +102,12 @@ impl StartUp {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner).len()
     }
 
+    /// Whether a start-up apply on `gpu` is waiting to be settled.
+    pub(crate) fn has(&self, gpu: &GpuId) -> bool {
+        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.iter().any(|one| &one.gpu == gpu)
+    }
+
     fn take(&self, gpu: &GpuId) -> Option<Pending> {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let index = pending.iter().position(|one| &one.gpu == gpu)?;

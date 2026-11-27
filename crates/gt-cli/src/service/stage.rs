@@ -268,6 +268,8 @@ fn put_in_place(env: &Env<'_>, dir: &Path, contents: &[(&str, Vec<u8>)]) -> Resu
 
 /// Stages the two programs from the folder this program is in. Needs
 /// administrator rights, as install does; without them nothing is touched.
+/// The tests' short form of [`stage_from`] without a folder.
+#[cfg(test)]
 pub fn stage(env: &Env<'_>) -> Result<Staged, ActionError> {
     stage_from(env, None)
 }

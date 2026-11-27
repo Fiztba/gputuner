@@ -200,6 +200,26 @@ internal sealed class LaidOutDashboard
         encoder.Save(file);
     }
 
+    /// <summary>
+    /// Saves a picture of <see cref="Card"/> alone, from its top to its bottom (or to
+    /// <paramref name="maxHeight"/> below its top), for a card that lies far down the dashboard.
+    /// </summary>
+    public void SaveCard(string folder, string name, double maxHeight = double.PositiveInfinity)
+    {
+        Directory.CreateDirectory(folder);
+        var box = Card.TransformToAncestor(_root).TransformBounds(new Rect(Card.RenderSize));
+        var bitmap = new RenderTargetBitmap(
+            (int)_root.Width, (int)_root.Height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(_root);
+        var top = (int)Math.Max(0, box.Top - 8);
+        var bottom = (int)Math.Min(_root.Height, Math.Min(box.Bottom + 8, box.Top + maxHeight));
+        var cropped = new CroppedBitmap(bitmap, new Int32Rect(0, top, (int)_root.Width, bottom - top));
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(cropped));
+        using var file = File.Create(Path.Combine(folder, name + ".png"));
+        encoder.Save(file);
+    }
+
     /// <summary>The elements written in the dashboard's XAML under <paramref name="root"/>, in order.</summary>
     private static IEnumerable<FrameworkElement> Declared(FrameworkElement root)
     {

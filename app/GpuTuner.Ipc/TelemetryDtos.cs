@@ -27,7 +27,24 @@ public sealed record TelemetrySample(
     long? MemoryTotalBytes,
     IReadOnlyList<FanSample>? Fans,
     LimiterStatus? Limiter,
-    PlatformPowerBudget? PlatformPowerBudget);
+    PlatformPowerBudget? PlatformPowerBudget,
+    GpuState State = GpuState.Awake,
+    KeepsAwake? KeptAwakeBy = null);
+
+/// <summary>
+/// How the service treated the GPU in a pass. A sample that is not <see cref="Awake"/> has
+/// no readings: the service did not ask the vendor's libraries, so that the GPU can stay
+/// switched off (<see cref="PoweredDown"/>) or be switched off (<see cref="Resting"/>).
+/// <see cref="Awake"/> is first, so that an older service's samples, which have no state,
+/// read as awake. <see cref="Other"/>: a newer service's.
+/// </summary>
+public enum GpuState { Awake, Resting, PoweredDown, Other }
+
+/// <summary>
+/// The service's own work that keeps a GPU awake although nothing uses it.
+/// <see cref="Other"/>: a newer service's.
+/// </summary>
+public enum KeepsAwake { Applied, Override, StartUpApply, Budget, Calibration, Other }
 
 public sealed record GpuTelemetry(string Gpu, TelemetrySample? Sample);
 

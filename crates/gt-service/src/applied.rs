@@ -303,6 +303,8 @@ impl Watch {
             if let Some(engine) = self.slot.get() {
                 feed_brakes(&engine, &self.slot, samples.of(&engine));
                 feed_calibration(&engine, &self.slot, calibrating.of(&engine));
+                // Every change of a GPU's state, one line each.
+                crate::idle::log_idle_lines(&engine);
             }
             if Instant::now() >= next {
                 // With nothing applied this is one look at memory. A look

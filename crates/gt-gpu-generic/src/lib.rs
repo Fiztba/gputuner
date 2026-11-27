@@ -10,8 +10,8 @@ pub mod pdh;
 
 pub use backend::GenericBackend;
 
-pub use dxgi::{enumerate_adapters, AdapterInfo, Luid};
-pub use pdh::{GpuCounters, GpuUsage};
+pub use dxgi::{enumerate_adapters, enumerate_adapters_with_outputs, AdapterInfo, Luid};
+pub use pdh::{EngineUse, GpuCounters, GpuUsage};
 
 /// Errors of the generic backend.
 #[derive(Debug, thiserror::Error)]

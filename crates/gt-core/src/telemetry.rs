@@ -51,6 +51,16 @@ pub struct TelemetrySample {
     /// but they are older than `timestamp_ms` suggests.
     #[serde(default)]
     pub late: bool,
+    /// How the service treated the GPU in this pass ("The idle GPU" in the
+    /// contract). A sample that is not `awake` has no readings: the
+    /// vendor's libraries were not asked, so that the GPU can stay switched
+    /// off or be switched off. `awake` from an older service.
+    #[serde(default)]
+    pub state: crate::idle::GpuState,
+    /// The service's own work that keeps the GPU awake although nothing
+    /// uses it; `None` when it is in use anyway, and when it is not awake.
+    #[serde(default)]
+    pub kept_awake_by: Option<crate::idle::KeepsAwake>,
     /// Power the GPU is drawing, in milliwatts.
     #[serde(default)]
     pub power_mw: Option<u32>,

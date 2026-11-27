@@ -8,7 +8,9 @@ use std::collections::HashMap;
 
 use crate::dxgi::Luid;
 
+mod engine_use;
 mod query;
+pub use engine_use::EngineUse;
 pub use query::GpuCounters;
 
 /// Usage of one adapter at one sampling instant. A reading is `None` when

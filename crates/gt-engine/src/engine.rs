@@ -17,6 +17,9 @@
 //!   factory.
 //! - `health` says whether discovery should be repeated and gives the lines
 //!   for the service log.
+//! - `idle` takes the seam through which the service says what Windows
+//!   says of each GPU, and gives the newest state of each GPU and the log's
+//!   lines about each change ([`crate::idle`]).
 //! - `report` builds the compatibility report.
 //! - `close` closes the hardware when Windows is about to stop a display
 //!   adapter; a closed engine does nothing to hardware from then on.
@@ -75,6 +78,7 @@ mod ceiling;
 mod close;
 mod cpu_cap;
 mod health;
+mod idle;
 mod override_after;
 mod override_check;
 mod override_foreign;
@@ -251,6 +255,9 @@ pub struct Engine {
     /// The clock a calibration counts its seconds by, in milliseconds since
     /// 1970: the machine's, unless a test gives its own.
     calibration_clock: CalibrationClock,
+    /// Which GPUs the engine's own periodic work may ask now ("The idle
+    /// GPU"): shared with the sampler, which works it out in every pass.
+    idle: Arc<crate::idle::Gate>,
     sampler: Sampler,
 }
 
@@ -514,6 +521,8 @@ mod tests_current;
 mod tests_current_watch;
 #[cfg(test)]
 mod tests_health;
+#[cfg(test)]
+mod tests_idle;
 #[cfg(test)]
 mod tests_override;
 #[cfg(test)]

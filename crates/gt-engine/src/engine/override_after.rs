@@ -94,6 +94,12 @@ impl Engine {
         let mut lines = Vec::new();
         let mut waits = false;
         for found in &self.gpus {
+            // A GPU that is left alone ("The idle GPU") has no journal that
+            // keeps it awake, so there is nothing of this app's to decide on
+            // it, and nothing is asked of it.
+            if !self.idle.may_ask(&found.identity.id) {
+                continue;
+            }
             let _one = journal::lock();
             waits |= self.decide_on(dir, trust, found, discovery_had_a_minute, &mut lines);
         }

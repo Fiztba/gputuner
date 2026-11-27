@@ -5,6 +5,8 @@
     "sample": {
       "timestamp_ms": 1762790401000,
       "late": false,
+      "state": "awake",
+      "kept_awake_by": null,
       "power_mw": 113100,
       "power_limit_mw": 115000,
       "temp_limit_mc": 87000,

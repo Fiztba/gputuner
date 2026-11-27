@@ -479,7 +479,17 @@
                 </Border>
                 <!-- Live tiles -->
                 <TextBlock Text="Live readings" Style="{StaticResource Heading}" />
-                <ItemsControl ItemsSource="{Binding Tiles}">
+                <!-- Awake only because of GPUTuner's own work: what keeps it awake, and how to let it go -->
+                <TextBlock x:Name="KeptAwakeLine" Text="{Binding KeptAwakeText}" TextWrapping="Wrap"
+                           Margin="0,0,0,10" Foreground="{StaticResource MutedTextBrush}"
+                           Visibility="{Binding HasKeptAwakeText, Converter={StaticResource BoolToVisibility}}" />
+                <!-- The newest sample is not awake: it has no readings, and this says why in their place -->
+                <Border x:Name="LeftAlonePanel" Style="{StaticResource Card}"
+                        Visibility="{Binding IsLeftAlone, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock x:Name="LeftAloneText" Text="{Binding StateText}" TextWrapping="Wrap" />
+                </Border>
+                <ItemsControl x:Name="TileList" ItemsSource="{Binding Tiles}"
+                              Visibility="{Binding ShowsReadings, Converter={StaticResource BoolToVisibility}}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>

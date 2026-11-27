@@ -1,4 +1,5 @@
-//! Enumeration of present display adapters through SetupAPI. Read-only; a
+//! Enumeration of present display adapters (and of the monitors attached
+//! to them) through SetupAPI. Read-only; a
 //! driver key is opened for writing only by [`crate::adapter_registry`]
 //! (found through SetupAPI) and [`crate::class_key`] (found under the
 //! display class key).
@@ -6,7 +7,7 @@
 use gt_core::{BusLocation, PciIds};
 use windows::core::GUID;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+    CM_Get_Device_IDW, CM_Get_Parent, CR_SUCCESS, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
     SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDevRegKey,
     DICS_FLAG_GLOBAL, DIGCF_PRESENT, DIREG_DRV, HDEVINFO, SETUP_DI_REGISTRY_PROPERTY,
     SPDRP_ADDRESS, SPDRP_BUSNUMBER, SPDRP_DEVICEDESC, SP_DEVINFO_DATA,
@@ -127,10 +128,12 @@ impl Drop for DevInfoSet {
 
 impl DevInfoSet {
     pub(crate) fn present_display_adapters() -> Result<Self, DeviceError> {
+        Self::present_of_class(&DISPLAY_CLASS_GUID)
+    }
+
+    fn present_of_class(class: &GUID) -> Result<Self, DeviceError> {
         // SAFETY: the GUID pointer is valid for the call; no window, no enumerator.
-        let set = unsafe {
-            SetupDiGetClassDevsW(Some(&DISPLAY_CLASS_GUID), None, None, DIGCF_PRESENT)
-        };
+        let set = unsafe { SetupDiGetClassDevsW(Some(class), None, None, DIGCF_PRESENT) };
         set.map(Self).map_err(|e| api_err("SetupDiGetClassDevsW", &e))
     }
 
@@ -198,6 +201,40 @@ impl DevInfoSet {
             unsafe { SetupDiOpenDevRegKey(self.0, dev, DICS_FLAG_GLOBAL.0, 0, DIREG_DRV, access) };
         key.map(KeyGuard).map_err(|e| api_err("SetupDiOpenDevRegKey", &e))
     }
+}
+
+/// Device setup class GUID of monitors,
+/// `{4d36e96e-e325-11ce-bfc1-08002be10318}`.
+pub const MONITOR_CLASS_GUID: GUID = GUID::from_u128(0x4d36e96e_e325_11ce_bfc1_08002be10318);
+
+/// The device instance id of the parent of every monitor present: the
+/// display adapter it is attached to, one entry per monitor. From the
+/// configuration manager's device tree alone, which works in session 0
+/// (where DXGI enumerates no outputs) and asks nothing of a device or a
+/// driver. A monitor whose parent cannot be told is left out. Read-only.
+pub fn monitor_parents() -> Result<Vec<String>, DeviceError> {
+    let set = DevInfoSet::present_of_class(&MONITOR_CLASS_GUID)?;
+    let mut parents = Vec::new();
+    let mut index = 0;
+    while let Some(dev) = set.device(index) {
+        index += 1;
+        let mut parent = 0u32;
+        // SAFETY: `parent` is a writable u32 and `dev.DevInst` a device
+        // instance handle of this set; the call only reads the device tree.
+        if unsafe { CM_Get_Parent(&mut parent, dev.DevInst, 0) } != CR_SUCCESS {
+            continue;
+        }
+        let mut buf = [0u16; 512];
+        // SAFETY: `parent` was just returned by CM_Get_Parent and the
+        // buffer's length is passed with the slice.
+        if unsafe { CM_Get_Device_IDW(parent, &mut buf, 0) } == CR_SUCCESS {
+            let id = wide_to_string(&buf);
+            if !id.is_empty() {
+                parents.push(id);
+            }
+        }
+    }
+    Ok(parents)
 }
 
 /// Lists the display adapters currently present on the machine.
@@ -278,6 +315,16 @@ mod tests {
     fn wide_string_stops_at_nul() {
         assert_eq!(wide_to_string(&[0x41, 0x42, 0, 0x43]), "AB");
         assert_eq!(wide_to_string(&[0x41]), "A");
+    }
+
+    /// Lists this machine's own monitors' adapters: a read of the device
+    /// tree.
+    #[test]
+    fn monitors_name_a_parent() {
+        for parent in monitor_parents().unwrap() {
+            println!("a monitor on {parent}");
+            assert!(!parent.is_empty());
+        }
     }
 
     #[test]

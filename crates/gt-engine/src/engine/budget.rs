@@ -16,11 +16,21 @@
 use std::sync::Arc;
 
 use gt_core::budget::{BudgetState, CalibrationStep};
-use gt_core::{ControlId, GpuId};
+use gt_core::{ControlId, GpuId, GpuState, TelemetrySample};
 
 use super::Engine;
 use crate::budget::{self, BudgetChange, BudgetError, CalibrationLoad, GpuLimit, HighestLimits};
 use crate::sampler::SampleEvent;
+
+/// The draw the budget counts for a GPU's sample: its reading, and 0 W for
+/// a GPU that Windows has switched off ("The idle GPU"), whose sample has
+/// no readings and which draws nothing. Pure.
+pub(super) fn counted_draw_mw(sample: &TelemetrySample) -> Option<u32> {
+    match sample.state {
+        GpuState::PoweredDown => Some(0),
+        _ => sample.power_mw,
+    }
+}
 
 impl Engine {
     /// Gives the engine the load a calibration makes. Until it is given
@@ -135,7 +145,8 @@ impl Engine {
     pub fn calibration_sample(&self, event: &SampleEvent) -> Vec<String> {
         match event {
             SampleEvent::Gpu { gpu, sample } => {
-                self.tuning.budget.gpu_sample(gpu, sample.power_mw, sample.power_limit_mw);
+                let draw_mw = counted_draw_mw(sample);
+                self.tuning.budget.gpu_sample(gpu, draw_mw, sample.power_limit_mw);
                 Vec::new()
             }
             // With none under way and the budget off the sample is only

@@ -201,7 +201,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         set
         {
             if (!Set(ref _selectedGpu, value)) return;
-            PowerCard.SetGpuPower(value?.PowerMw);
+            PowerCard.SetGpuPower(value?.PowerMw, value?.State ?? GpuState.Awake);
             TuningCard.SetGpu(value?.Id);
             PowerLimitsCard.SetGpu(value?.Id);
             OverrideCard.SetGpu(value?.Id);

@@ -463,6 +463,8 @@ impl Supervisor {
         let until = wait.map(|wait| Instant::now() + wait);
         let mut refresh_at = Instant::now() + self.timing.refresh_every;
         let mut look_at = None;
+        // Whether the log has said that the repeat due waits.
+        let mut said_waits = false;
         loop {
             if self.stop.is_set() {
                 return Idle::Stop;
@@ -471,7 +473,17 @@ impl Supervisor {
             let closed = self.slot.get().is_some_and(|engine| engine.is_closed());
             let waiting_for_return = closed && closes_at_wake != Some(self.adapters.closes());
             if until.is_some_and(|until| now >= until) && !waiting_for_return {
-                return Idle::Due;
+                // A repeat asks every GPU's vendor libraries: it waits while
+                // a GPU of the engine in use is left alone ("The idle GPU").
+                let left_alone = self.slot.get().map(|engine| engine.gpus_left_alone());
+                match crate::idle::repeat_waits_line(&left_alone.unwrap_or_default()) {
+                    None => return Idle::Due,
+                    Some(line) if !said_waits => {
+                        log::line(&line);
+                        said_waits = true;
+                    }
+                    Some(_) => {}
+                }
             }
             if now >= refresh_at {
                 if let Some(engine) = self.slot.get() {

@@ -25,6 +25,7 @@ use super::{health, BootSessionSource, Engine, EngineGpu, Live, SettingsHome};
 use crate::baseline_store::{self, BaselineStore, Book, JournalFinding, StoreError};
 use crate::ceiling::Images;
 use crate::discovery::{self, Discovery};
+use crate::idle::{EngineWatch, Gate};
 use crate::sampler::{GpuSource, PlatformSystemSource, Sampler, SamplerConfig, SystemSource};
 use crate::settings_store::Trust;
 use crate::tuning::Tuning;
@@ -175,6 +176,8 @@ fn assemble(
             images: &images,
             boot_session: &boot_session,
             retakes,
+            // Discovery has just asked every GPU: so may the pass at start.
+            may_ask: &|_| true,
         };
         lookout.pass(&mut live, Pass::Start);
         for (gpu, built) in gpus.iter().zip(&live.build_errors) {
@@ -208,7 +211,13 @@ fn assemble(
     // (`Engine::recover_tuning_at_start`). An engine that takes the place of
     // one still running shares that engine's tuning state.
     let tuning = Tuning::for_store(store.as_ref());
-    let sampler = Sampler::start(sources, system.clone(), config)?;
+    // The gate knows the GPUs and what of this app's keeps one awake from
+    // the first pass; what Windows says of them it learns only once the
+    // service gives it the seam (`Engine::use_windows_facts`).
+    let idle = Arc::new(Gate::default());
+    idle.set_gpus(gpus.iter().map(|gpu| gpu.identity.clone()).collect());
+    idle.use_watch(Arc::new(EngineWatch::new(Arc::clone(&tuning), store.clone())));
+    let sampler = Sampler::start_with_gate(sources, system.clone(), config, Arc::clone(&idle))?;
     let closing = Closing::new(
         sampler.closed_flag(),
         gpus.iter().map(|gpu| {
@@ -242,6 +251,7 @@ fn assemble(
         safe_mode: false,
         calibration_load: None,
         calibration_clock: Arc::new(super::unix_now_ms),
+        idle,
         sampler,
     })
 }

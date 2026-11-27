@@ -111,35 +111,47 @@ pub fn adapters_of(gpus: &[GpuIdentity], present: &[DisplayAdapter]) -> Result<V
     }
     let mut ids: Vec<String> = Vec::new();
     for gpu in gpus {
-        let by_bus: Vec<&DisplayAdapter> = match gpu.bus {
-            Some(bus) => present.iter().filter(|adapter| adapter.bus == Some(bus)).collect(),
-            None => Vec::new(),
-        };
-        let by_ids: Vec<&DisplayAdapter> = match gpu.pci {
-            Some(pci) => present
-                .iter()
-                .filter(|adapter| {
-                    adapter.pci.is_some_and(|ids| {
-                        ids.vendor_id == pci.vendor_id
-                            && ids.device_id == pci.device_id
-                            && (pci.subsystem_device_id.is_none()
-                                || ids.subsystem_device_id == pci.subsystem_device_id)
-                            && (pci.subsystem_vendor_id.is_none()
-                                || ids.subsystem_vendor_id == pci.subsystem_vendor_id)
-                    })
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        let found = match (by_bus.as_slice(), by_ids.as_slice()) {
-            ([one], _) | ([], [one]) => one,
-            _ => return Err(format!("the GPU {} matches no single display adapter", gpu.id)),
+        let Some(found) = adapter_of(gpu, present) else {
+            return Err(format!("the GPU {} matches no single display adapter", gpu.id));
         };
         if !ids.iter().any(|id| id.eq_ignore_ascii_case(&found.instance_id)) {
             ids.push(found.instance_id.clone());
         }
     }
     Ok(ids)
+}
+
+/// The display adapter behind `gpu`, from the adapters present: by its PCI
+/// bus location, or else by its PCI ids when exactly one present adapter
+/// has them. `None` when it matches no adapter, or more than one. Pure.
+pub fn adapter_of<'a>(
+    gpu: &GpuIdentity,
+    present: &'a [DisplayAdapter],
+) -> Option<&'a DisplayAdapter> {
+    let by_bus: Vec<&DisplayAdapter> = match gpu.bus {
+        Some(bus) => present.iter().filter(|adapter| adapter.bus == Some(bus)).collect(),
+        None => Vec::new(),
+    };
+    let by_ids: Vec<&DisplayAdapter> = match gpu.pci {
+        Some(pci) => present
+            .iter()
+            .filter(|adapter| {
+                adapter.pci.is_some_and(|ids| {
+                    ids.vendor_id == pci.vendor_id
+                        && ids.device_id == pci.device_id
+                        && (pci.subsystem_device_id.is_none()
+                            || ids.subsystem_device_id == pci.subsystem_device_id)
+                        && (pci.subsystem_vendor_id.is_none()
+                            || ids.subsystem_vendor_id == pci.subsystem_vendor_id)
+                })
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    match (by_bus.as_slice(), by_ids.as_slice()) {
+        ([one], _) | ([], [one]) => Some(one),
+        _ => None,
+    }
 }
 
 /// The log lines of a watch's report: the adapters Windows asks about

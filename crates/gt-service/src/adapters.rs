@@ -39,7 +39,8 @@ mod seam;
 
 pub use reloads::Reloading;
 pub use seam::{
-    adapters_of, report_lines, AdapterWatcher, PlatformWatcher, RestartFailure, RunningWatch,
+    adapter_of, adapters_of, report_lines, AdapterWatcher, PlatformWatcher, RestartFailure,
+    RunningWatch,
 };
 
 /// How long the handler of [`AdapterEvent::Stopping`] waits, at most, for

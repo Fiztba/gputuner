@@ -8,6 +8,8 @@
         "sample": {
           "timestamp_ms": 1762790400000,
           "late": false,
+          "state": "awake",
+          "kept_awake_by": null,
           "power_mw": 112400,
           "power_limit_mw": 115000,
           "temp_limit_mc": 87000,
@@ -52,6 +54,8 @@
         "sample": {
           "timestamp_ms": 1762790400000,
           "late": true,
+          "state": "awake",
+          "kept_awake_by": null,
           "power_mw": null,
           "power_limit_mw": null,
           "temp_limit_mc": null,

@@ -6,6 +6,12 @@
 //! samples are marked late. Sampling only reads from the backends, and
 //! once the engine has closed its hardware it reads nothing at all.
 //!
+//! A GPU's backend is asked for its sample only while the GPU is awake
+//! ("The idle GPU": [`crate::idle`]). The state of every GPU is worked out
+//! at the start of each pass; a GPU that rests or is powered down gets a
+//! sample that carries the time and the state and nothing else, and an
+//! awake one that only this app's own work keeps awake says what does.
+//!
 //! Each pass also takes one system sample (mains and battery, and the CPU
 //! package's draw from its own meter: see [`cpu_power`]) into its own ring
 //! buffer of the same length, and publishes it after the pass's GPU samples.
@@ -26,11 +32,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gt_core::{GpuBackend, GpuId, RingBuffer, SystemSample, TelemetrySample};
+use gt_core::{GpuBackend, GpuId, GpuState, RingBuffer, SystemSample, TelemetrySample};
 
 use crate::awake::AwakeInstant;
 use crate::discovery::panic_message;
 use crate::events::Subscribers;
+use crate::idle::Gate;
 
 mod cpu_power;
 mod source;
@@ -61,12 +68,16 @@ pub const SAMPLER_THREAD_NAME: &str = "gt-sampler";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SamplerConfig {
     interval_ms: u64,
+    /// How much of the sampler's time a pass stands for when the time a GPU
+    /// has been unused is counted: the interval, except in tests.
+    counted_ms: u64,
 }
 
 impl SamplerConfig {
     /// Builds a configuration; the interval is clamped to the allowed range.
     pub fn new(interval_ms: u64) -> Self {
-        Self { interval_ms: interval_ms.clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS) }
+        let interval_ms = interval_ms.clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS);
+        Self { interval_ms, counted_ms: interval_ms }
     }
 
     /// Time between samples, in milliseconds.
@@ -184,6 +195,12 @@ struct Shared {
     /// Set when the engine that owns the sampler has closed its hardware:
     /// from then on a pass takes no sample at all (see [`Sampler::closed_flag`]).
     closed: Arc<AtomicBool>,
+    /// Which GPUs may be asked in a pass ([`crate::idle`]).
+    gate: Arc<Gate>,
+    /// The ids of `slots`, in their order, for the gate.
+    ids: Vec<GpuId>,
+    /// How much a pass counts towards the time a GPU has been unused.
+    counted_ms: u64,
 }
 
 /// Locks a mutex, carrying on with the data if another thread panicked.
@@ -236,20 +253,32 @@ impl Shared {
         system.cpu_package_power_mw = self.read_cpu();
         // So does the battery's voltage, from its own reader.
         system.battery_voltage_mv = lock(&self.voltage).read(&*self.system, Instant::now());
+        // Only a GPU that is awake is asked; one that rests or is powered
+        // down gets a sample with its state and nothing else.
+        let verdicts = self.gate.judge(&self.ids, self.counted_ms);
         let mut samples: Vec<TelemetrySample> = self
             .slots
             .iter()
-            .map(|slot| {
+            .zip(&verdicts)
+            .map(|(slot, verdict)| {
                 let at_ms = stamper.next((self.clock)());
+                if !verdict.state.may_be_asked() {
+                    let state = verdict.state;
+                    return TelemetrySample { state, ..TelemetrySample::empty(at_ms) };
+                }
                 let mut sample = slot.source.backend.sample(&slot.source.id, at_ms).value;
-                // Whatever the backend put there, the stamp is the pass's own.
+                // Whatever the backend put there, the stamp and the state
+                // are the pass's own.
                 sample.timestamp_ms = at_ms;
+                sample.state = GpuState::Awake;
+                sample.kept_awake_by = verdict.kept_awake_by;
                 sample
             })
             .collect();
         let late = started.elapsed() > interval;
         for (slot, mut sample) in self.slots.iter().zip(samples.drain(..)) {
-            sample.late = late;
+            // A sample with no readings has nothing that could be stale.
+            sample.late = late && sample.state.may_be_asked();
             lock(&slot.history).push(sample.clone());
             self.publish(&SampleEvent::Gpu { gpu: slot.source.id.clone(), sample });
         }
@@ -360,8 +389,29 @@ impl Sampler {
         config: SamplerConfig,
         clock: Clock,
     ) -> std::io::Result<Self> {
+        Self::start_gated(sources, system, config, clock, Arc::new(Gate::default()))
+    }
+
+    /// As [`Sampler::start`], asking `gate` in every pass which GPUs may be
+    /// asked: the engine's way in.
+    pub(crate) fn start_with_gate(
+        sources: Vec<GpuSource>,
+        system: Arc<dyn SystemSource>,
+        config: SamplerConfig,
+        gate: Arc<Gate>,
+    ) -> std::io::Result<Self> {
+        Self::start_gated(sources, system, config, Box::new(unix_ms), gate)
+    }
+
+    pub(crate) fn start_gated(
+        sources: Vec<GpuSource>,
+        system: Arc<dyn SystemSource>,
+        config: SamplerConfig,
+        clock: Clock,
+        gate: Arc<Gate>,
+    ) -> std::io::Result<Self> {
         let capacity = config.history_capacity();
-        let slots = sources
+        let slots: Vec<Slot> = sources
             .into_iter()
             .filter_map(|source| {
                 let history = Mutex::new(RingBuffer::with_capacity(capacity)?);
@@ -378,7 +428,11 @@ impl Sampler {
         let cpu = CpuPower::open(&*system, Instant::now());
         let cpu_at_start = cpu.status();
         let voltage = Voltage::open(&*system, Instant::now());
+        let ids = slots.iter().map(|slot| slot.source.id.clone()).collect();
         let shared = Arc::new(Shared {
+            gate,
+            ids,
+            counted_ms: config.counted_ms,
             voltage: Mutex::new(voltage),
             slots,
             cpu_status: Mutex::new(cpu.status()),
@@ -585,7 +639,13 @@ impl Drop for Sampler {
 impl SamplerConfig {
     /// A short interval for tests, outside the user-facing range.
     pub(crate) fn fast(interval_ms: u64) -> Self {
-        Self { interval_ms }
+        Self { interval_ms, counted_ms: interval_ms }
+    }
+
+    /// The same, with every pass counted as `counted_ms` of the time a GPU
+    /// has been unused, so that a test of ten seconds takes ten passes.
+    pub(crate) fn counting(self, counted_ms: u64) -> Self {
+        Self { counted_ms, ..self }
     }
 }
 

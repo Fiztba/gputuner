@@ -27,6 +27,7 @@ public sealed partial class PowerViewModel : ObservableObject
     private long _assistSamples;
     private bool _historySeeded;
     private long? _gpuPowerMw;
+    private GpuState _gpuState = GpuState.Awake;
 
     public PowerViewModel() => Reset();
 
@@ -180,10 +181,15 @@ public sealed partial class PowerViewModel : ObservableObject
     public void MarkStale() =>
         StaleNote = "No readings are arriving from the service. The values shown are stale.";
 
-    /// <summary>The selected GPU's latest draw, or null when it reports none.</summary>
-    public void SetGpuPower(long? powerMw)
+    /// <summary>
+    /// The selected GPU's latest draw, or null when it reports none; <paramref name="state"/> is
+    /// its state in the same sample. A GPU that is not awake was not read: its draw is absent,
+    /// never zero, and no sum counts it.
+    /// </summary>
+    public void SetGpuPower(long? powerMw, GpuState state = GpuState.Awake)
     {
-        _gpuPowerMw = powerMw;
+        _gpuState = state;
+        _gpuPowerMw = state == GpuState.Awake ? powerMw : null;
         UpdateGpuShare();
         UpdateCpu();
     }

@@ -38,7 +38,9 @@
 //!
 //! It listens to Windows' notifications about display adapters through
 //! [`adapter_watch`], holding each adapter's display interface open with no
-//! access rights; that changes nothing and never refuses a removal.
+//! access rights; that changes nothing and never refuses a removal. It
+//! reads whether a device is switched on from the configuration manager's
+//! record through [`device_power`] (read-only; the device is not asked).
 //!
 //! Apart from that it writes nothing outside the app's own two folders (see
 //! [`dirs`]), and every read and write under them goes through
@@ -83,6 +85,7 @@ pub mod adapter_watch;
 pub mod battery;
 pub mod battery_voltage;
 pub mod class_key;
+pub mod device_power;
 pub mod devices;
 pub mod dirs;
 pub mod elevation;

@@ -75,6 +75,9 @@ fn status(source: &mut dyn Source, json: bool) -> Result<String, CliError> {
             "notes_error": notes_error,
             "errors": detail.get("errors").cloned().unwrap_or_else(|| json!([])),
             "latest_sample": sample["sample"],
+            // Why the sample has no readings, or what keeps an unused GPU
+            // awake; `null` for a GPU that is simply in use.
+            "latest_sample_note": crate::monitor::state_note(&sample["sample"]),
         }));
     }
     let combined = json!({

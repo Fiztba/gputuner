@@ -59,10 +59,15 @@ public sealed partial class OverrideViewModel
         "The proof is done: it passed, and once it was removed the driver reports the factory " +
         "value again.";
 
-    /// <summary>The GPU's utilisation in the latest reading, when it is not idle or cannot be told; null when idle.</summary>
+    /// <summary>
+    /// The GPU's utilisation in the latest reading, when it is not idle or cannot be told; null when
+    /// idle. A GPU that the service leaves alone (resting, or switched off by Windows) is idle by
+    /// Windows' own counters: its sample has no readings because nothing uses it.
+    /// </summary>
     internal static string? BusyLine(TelemetrySample? sample)
     {
         if (sample is null) return "How busy the GPU is could not be told: no reading of it has arrived.";
+        if (sample.State is GpuState.Resting or GpuState.PoweredDown) return null;
         if (sample.GpuUtilPercent is null) return "How busy the GPU is could not be told: the latest reading does not say.";
         var parts = new List<string>();
         foreach (var (what, percent) in new[]

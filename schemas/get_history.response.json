@@ -8,6 +8,8 @@
       {
         "timestamp_ms": 1762790399000,
         "late": false,
+        "state": "awake",
+        "kept_awake_by": null,
         "power_mw": 109800,
         "power_limit_mw": 115000,
         "temp_limit_mc": 87000,
@@ -49,6 +51,8 @@
       {
         "timestamp_ms": 1762790400000,
         "late": false,
+        "state": "awake",
+        "kept_awake_by": null,
         "power_mw": 112400,
         "power_limit_mw": 115000,
         "temp_limit_mc": 87000,

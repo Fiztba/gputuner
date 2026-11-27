@@ -37,6 +37,13 @@ impl Stat {
 struct GpuStats {
     samples: u64,
     late: u64,
+    /// Samples in which the service left the GPU alone because nothing used
+    /// it (`resting`), which have no readings.
+    resting: u64,
+    /// Samples in which Windows had the GPU switched off (`powered_down`).
+    powered_down: u64,
+    /// Samples of an unused GPU that the service kept awake, by what.
+    kept_awake: BTreeMap<String, u64>,
     power: Stat,
     core_temp: Stat,
     hotspot_temp: Stat,
@@ -88,6 +95,16 @@ impl Monitor {
         let s = self.gpus.entry(gpu.to_owned()).or_default();
         s.samples += 1;
         s.late += u64::from(sample.get("late").and_then(Value::as_bool) == Some(true));
+        // The service's treatment of the GPU in that pass ("The idle GPU");
+        // an older service says nothing, which is awake.
+        match sample.get("state").and_then(Value::as_str) {
+            Some("resting") => s.resting += 1,
+            Some("powered_down") => s.powered_down += 1,
+            _ => {}
+        }
+        if let Some(by) = sample.get("kept_awake_by").and_then(Value::as_str) {
+            *s.kept_awake.entry(by.to_owned()).or_default() += 1;
+        }
         s.power.add(sample, "power_mw");
         s.core_temp.add(sample, "core_temp_mc");
         s.hotspot_temp.add(sample, "hotspot_temp_mc");
@@ -118,6 +135,9 @@ impl Monitor {
             "gpu": id,
             "samples": s.samples,
             "late_samples": s.late,
+            "resting_samples": s.resting,
+            "powered_down_samples": s.powered_down,
+            "kept_awake_samples": s.kept_awake,
             "min_power_mw": s.power.min,
             "avg_power_mw": s.power.avg(),
             "peak_power_mw": s.power.max,
@@ -159,6 +179,67 @@ impl Monitor {
     }
 }
 
+/// What keeps an unused GPU awake, in words, from its wire name.
+pub fn kept_awake_words(by: &str) -> String {
+    match by {
+        "applied" => "a tuning of GPUTuner's that is applied to it (put it back to let the GPU sleep)".into(),
+        "override" => "a power ceiling of GPUTuner's in its driver's key, which is watched while it is there".into(),
+        "start_up_apply" => "what was applied at start, which is still being checked".into(),
+        "budget" => "the adapter budget, which is switched on and steers by every GPU's draw (gputuner budget off lets the GPU sleep)".into(),
+        "calibration" => "a calibration that is under way".into(),
+        other => format!("something this version does not know ({other})"),
+    }
+}
+
+/// What a sample's state says in words, for `status`: `None` for a GPU
+/// that is awake and in use, which needs no note.
+pub fn state_note(sample: &Value) -> Option<String> {
+    match sample.get("state").and_then(Value::as_str) {
+        Some("resting") => Some(
+            "nothing is using this GPU, so the service is not reading it: that lets Windows \
+             switch it off. Its readings come back as soon as something uses it"
+                .into(),
+        ),
+        Some("powered_down") => Some(
+            "Windows has switched this GPU off while nothing uses it. The service reads nothing \
+             from it, so that it stays off"
+                .into(),
+        ),
+        Some("awake") | None => sample.get("kept_awake_by").and_then(Value::as_str).map(|by| {
+            format!("nothing is using this GPU, but GPUTuner keeps it awake: {}", kept_awake_words(by))
+        }),
+        Some(other) => Some(format!(
+            "the service reports a state of this GPU that this version does not know ({other})"
+        )),
+    }
+}
+
+/// The lines of `monitor` about samples that have no readings on purpose,
+/// and about an unused GPU that was kept awake; empty when there were none.
+fn left_alone_lines(g: &Value) -> String {
+    let mut out = String::new();
+    let count = |key: &str| g[key].as_u64().unwrap_or(0);
+    let (resting, off) = (count("resting_samples"), count("powered_down_samples"));
+    if resting > 0 {
+        let _ = writeln!(
+            out,
+            "  not read in {resting} of them: nothing used the GPU, so the service left it alone for \
+             Windows to switch off"
+        );
+    }
+    if off > 0 {
+        let _ = writeln!(out, "  not read in {off} of them: Windows had the GPU switched off");
+    }
+    for (by, samples) in g["kept_awake_samples"].as_object().into_iter().flatten() {
+        let _ = writeln!(
+            out,
+            "  unused but kept awake by GPUTuner in {samples} of them: {}",
+            kept_awake_words(by)
+        );
+    }
+    out
+}
+
 /// Human-readable form of [`Monitor::to_json`].
 pub fn text(summary: &Value) -> String {
     let mut out = String::new();
@@ -166,6 +247,7 @@ pub fn text(summary: &Value) -> String {
     for g in summary["gpus"].as_array().map_or(&[][..], Vec::as_slice) {
         let _ = writeln!(out, "GPU {}", scalar("gpu", &g["gpu"]));
         let _ = writeln!(out, "  samples: {} ({} late)", g["samples"], g["late_samples"]);
+        out.push_str(&left_alone_lines(g));
         let _ = writeln!(
             out,
             "  power: min {} / avg {} / peak {}",
@@ -255,6 +337,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn samples_of_a_gpu_that_was_left_alone_are_counted_and_said_as_what_they_are() {
+        let mut m = Monitor::default();
+        m.add("a", &json!({ "state": "awake", "power_mw": 50_000 }));
+        m.add("a", &json!({ "state": "awake", "kept_awake_by": "budget", "power_mw": 8_000 }));
+        for _ in 0..3 {
+            m.add("a", &json!({ "state": "resting" }));
+        }
+        for _ in 0..5 {
+            m.add("a", &json!({ "state": "powered_down" }));
+        }
+        let v = m.to_json(10, 1000, "service");
+        let g = &v["gpus"][0];
+        assert_eq!(g["samples"], json!(10));
+        assert_eq!((g["resting_samples"].clone(), g["powered_down_samples"].clone()), (json!(3), json!(5)));
+        assert_eq!(g["kept_awake_samples"], json!({ "budget": 1 }));
+        // The power is over the two samples that had one: never a zero for
+        // a GPU that was not read.
+        assert_eq!(g["min_power_mw"], json!(8000.0));
+        let shown = text(&v);
+        for line in [
+            "  not read in 3 of them: nothing used the GPU, so the service left it alone for Windows to switch off\n",
+            "  not read in 5 of them: Windows had the GPU switched off\n",
+            "  unused but kept awake by GPUTuner in 1 of them: the adapter budget, which is switched on and \
+             steers by every GPU's draw (gputuner budget off lets the GPU sleep)\n",
+        ] {
+            assert!(shown.contains(line), "{line:?} missing from:\n{shown}");
+        }
+    }
+
+    #[test]
+    fn the_note_of_a_sample_says_why_it_has_no_readings_or_what_keeps_the_gpu_awake() {
+        assert_eq!(state_note(&json!({ "state": "awake" })), None);
+        // An older service's sample has no state: awake, and no note.
+        assert_eq!(state_note(&json!({ "power_mw": 1 })), None);
+        assert_eq!(state_note(&Value::Null), None);
+        let resting = state_note(&json!({ "state": "resting" })).unwrap();
+        assert!(resting.starts_with("nothing is using this GPU, so the service is not reading it"), "{resting}");
+        let off = state_note(&json!({ "state": "powered_down" })).unwrap();
+        assert!(off.starts_with("Windows has switched this GPU off while nothing uses it"), "{off}");
+        let kept = state_note(&json!({ "state": "awake", "kept_awake_by": "applied" })).unwrap();
+        assert_eq!(
+            kept,
+            "nothing is using this GPU, but GPUTuner keeps it awake: a tuning of GPUTuner's that is \
+             applied to it (put it back to let the GPU sleep)"
+        );
+        // What a newer service may say is said as not known, never hidden.
+        assert!(state_note(&json!({ "state": "napping" })).unwrap().contains("does not know (napping)"));
+        assert!(kept_awake_words("dreaming").contains("does not know (dreaming)"));
+        for by in ["applied", "override", "start_up_apply", "budget", "calibration"] {
+            assert!(!kept_awake_words(by).contains("does not know"), "{by}");
+        }
+    }
+
+    #[test]
     fn summarises_power_and_counts_limiter_reasons() {
         let mut m = Monitor::default();
         m.add("a", &json!({ "power_mw": 50000, "limiter": { "reasons": ["power"], "raw_mask": 1 } }));
@@ -279,6 +415,9 @@ mod tests {
         assert!(shown.contains("    voltage reliability limit (full boost)     1 100% "), "{shown}");
         assert!(shown.contains("    board limit                                1 100% "), "{shown}");
         assert_eq!((g["samples"].as_u64(), g["late_samples"].as_u64()), (Some(3), Some(1)));
+        // None of those samples was left alone, and nothing is said of it.
+        assert_eq!((g["resting_samples"].as_u64(), g["powered_down_samples"].as_u64()), (Some(0), Some(0)));
+        assert!(!text(&v).contains("not read in"), "{}", text(&v));
         let shown = text(&v);
         assert!(shown.contains("power: min 50.0 W / avg 60.0 W / peak 70.0 W"), "{shown}");
         assert!(shown.contains("core n/a"), "{shown}");

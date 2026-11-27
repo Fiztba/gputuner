@@ -54,11 +54,19 @@ public sealed partial class GpuViewModel
             "not treated as factory values.";
     }
 
-    /// <summary>Must be called on the UI thread. A null sample clears every tile to "n/a".</summary>
-    public void ApplySample(TelemetrySample? s)
+    /// <summary>
+    /// Must be called on the UI thread. A null sample clears every tile to "n/a". A sample that is
+    /// not awake has no readings: every tile is cleared as well, so that no number from before
+    /// stays, and the page says why in their place (<see cref="StateText"/>).
+    /// </summary>
+    public void ApplySample(TelemetrySample? sample)
     {
         IsStale = false;
-        LatestSample = s;
+        LatestSample = sample;
+        State = sample?.State ?? GpuState.Awake;
+        KeptAwakeText = sample is { State: GpuState.Awake } ? KeptAwakeTextOf(sample.KeptAwakeBy) : string.Empty;
+        // The contract says such a sample has none; a reading it carried all the same is not shown.
+        var s = sample is { State: GpuState.Awake } ? sample : null;
         PowerMw = s?.PowerMw;
         Power.Value = Format.Watts(s?.PowerMw);
         Power.Detail = "limit " + Format.Watts(s?.PowerLimitMw);
@@ -107,8 +115,9 @@ public sealed partial class GpuViewModel
         }
 
         TempLimitMc = s?.TempLimitMc;
-        SampleNote = s is null
+        SampleNote = sample is null
             ? "No sample available."
+            : s is null ? string.Empty
             : s.Late ? "Latest sample arrived late; readings may be stale." : string.Empty;
     }
 }

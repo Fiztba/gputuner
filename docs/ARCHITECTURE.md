@@ -440,6 +440,20 @@ nothing and a stop cannot be prevented.
 | Clients that may only read can make the service read the hardware and parse the stored image as fast as they ask; whether that can starve the sampler until the watchdog stops the service is a suspicion | no pace for fresh reads | **open**; the limit of four sessions per account lowers it. Settling it needs sixteen looping clients against a real driver |
 | A request of 1 MiB of nested JSON costs many times its size in memory for a moment | parsed into a tree first | fixed: a request longer than 64 KiB from a client that does not hold `override` is answered `too_large` without being read as JSON (with the id 0), and the session carries on. Only the pieces of a firmware image, which need `override`, are longer |
 
+*Seen on the development laptop (2026-11-27).* The owner ran `service stage` from the
+build's folder and then `service install` from the staging folder, from an
+administrator terminal, at 05:20 local time: the first real run of both. Read
+afterwards, at 10:05, without rights: the service runs from the program folder as
+LocalSystem, serves the pipe and owns it as SYSTEM; the program folder, both programs,
+the staging folder and the data folder pass the trust check; the registration is as
+install writes it. From five connections opened by one account, the first four were
+answered and the fifth was answered `busy` with "this account already has 4
+connections open to the service", and the service answered as usual after all five
+were closed. The plan's adapter warning reads in tenths of a watt (24.6 W, 27.8 W,
+237.4 W). Not seen: the service running on without the pipe's name, the slots kept for
+clients that may act, the refusal of a long request (built after that install), and
+`service stage --from` by the installed program, which the next upgrade will be.
+
 Not covered by any reviewer, and so still owed: the engine's locking
 under many readers; the budget's governor and guard as code that a client can drive;
 the vendor interface's writes and the firmware map's encoder; the window's "Restart as
@@ -628,7 +642,175 @@ as `null`, never as zero.
 
 Not yet enforced: the sampler does not check whether a discrete GPU is powered down
 before it polls it, so the promise above about not waking one is a follow-up. It has to
-be measured on a laptop in hybrid graphics mode.
+be measured on a laptop in hybrid graphics mode. (Designed on 2026-11-27: "The idle
+GPU", below.)
+
+### The idle GPU
+
+**Designed 2026-11-27; the owner answered both choices the same day, each as recommended:
+an open window is no reason to keep reading an unused GPU (choice 1 a), and the first
+build is the careful one (choice 2 a). Built the same day against fakes; see "As built"
+at the end of this section. Nothing of it has been seen on a laptop in hybrid mode.**
+On a laptop with hybrid graphics the
+screen is driven by the processor's own graphics, and Windows switches the discrete GPU
+off while nothing uses it. That is where such a laptop's battery life comes from. As
+built, the sampler asks the vendor's libraries about every GPU once a second for as
+long as the service runs, and the watch and the hold ask every five seconds. People
+who measured other programs that poll the same libraries report that such a question
+wakes a GPU that is switched off, and that asking every few seconds keeps it from ever
+being switched off (looked up on 2026-11-27 from such reports; nothing of it has been
+seen on hardware of this project's, and no other program's source was opened). So the
+service as built very probably costs every hybrid laptop its GPU's sleep for as long
+as it is installed, window open or not. For an app meant for many laptops that is the
+most expensive thing it does.
+
+*What can be known without asking the vendor's libraries.*
+
+- *Whether the GPU's device is switched on:* the device's most recent power state as
+  Windows' own device manager keeps it (the device property "power data", read through
+  the configuration manager's documented interface; D0 is on, D3 is off). Reading it
+  asks Windows, not the device. Where it cannot be read, the GPU counts as on, which
+  is what is built today.
+- *Whether anything uses the GPU:* Windows' own performance counters of the GPU's
+  engines, by adapter, which the generic backend reads already. They are the
+  operating system's bookkeeping and ask nothing of the device. Where they cannot be
+  read for an adapter, the GPU counts as in use.
+
+*The states of a GPU, as the service treats it.* Worked out anew at every pass of the
+sampler, for each GPU by itself:
+
+| State | When | What the service does |
+|---|---|---|
+| `powered_down` | Windows says its device is not on | **Nothing of the service asks the vendor's libraries about it:** not the sampler, not the watch, not the hold. Its sample says so and has no readings |
+| `resting` | on, no display attached, unused for ten seconds and not watched (below) | The same: it is left alone, **so that Windows can switch it off**. Its sample says so and has no readings |
+| `awake` | on, and in use, or with a display attached, or watched | Sampled, watched and held as today |
+
+- *In use:* any of its engines at 1 % or more by Windows' counters in the last second.
+- *Watched:* the service has work of its own on that GPU that must not be left: a
+  tuning of this app's is applied to it, an override of this app's is in its driver's
+  key (`written`, `on_trial`, `kept`, `removal_pending`), or a start-up apply on it is
+  still being settled. And for every GPU at once: the adapter budget is switched on,
+  or a calibration is under way. **The first build is careful on purpose:** whatever
+  this app has changed on a GPU is looked after exactly as today, and only a GPU the
+  app has left untouched is let go to sleep. Whether an applied limit survives a GPU's
+  sleep, so that such a GPU could be let go as well, is one of the things to be tried.
+- *A client's own request* that needs the vendor's libraries (reading the controls, a
+  plan, an apply, the power policies) is answered as today and wakes the GPU if it
+  has to: that is the user's act, and the answer says nothing false. Only the
+  service's own periodic work is held back.
+- *Coming back:* a GPU that is `resting` or `powered_down` is `awake` again in the pass
+  in which it is on and in use, or watched; the watch then looks at it at once and
+  does not wait for its five seconds.
+- *A GPU that has a display attached* (dGPU-only mode, an external monitor on its
+  port, a desktop card) **is never rested:** it cannot be switched off, so leaving it
+  alone gains nothing and costs its readings. This is a fact of its own, read from
+  Windows (the adapter's outputs), and not left to the counters: on the development
+  laptop, whose discrete GPU drives the screen, an idle desktop read 0.0 % on every
+  engine for a second (2026-11-27), which by the counters alone would have rested it.
+  Where it cannot be told whether a display is attached, the GPU counts as having
+  one. The outputs are looked at when the adapters are found and seldom after, never
+  in every pass.
+
+*Choice 1: does an open window count as watching?* (a) **No (recommended):** a GPU that
+nothing uses rests whether or not the window is open, and the dashboard says "idle:
+not read, so that Windows can switch it off" in place of its numbers. Opening the
+window on battery then costs nothing. Its price: an idle GPU's temperature and clocks
+are not shown, and its first second of work after a rest is not sampled. (b) Yes, as
+the sentence at the top of this section says today ("unless a client is subscribed"):
+the numbers are always there while the window is open, and the GPU never sleeps while
+it is.
+
+*Choice 2: how careful is the first build?* (a) **As above (recommended):** anything this
+app has applied, any override of its own in the key, the budget switched on, each
+keeps that GPU sampled and watched as today. A user who tunes the discrete GPU of a
+hybrid laptop and leaves the tuning applied keeps it awake, and the clients say so in
+plain words beside what is applied. (b) Let a tuned GPU sleep as well, and look at it
+again when it wakes: better for the battery, and it rests on what a driver does with
+an applied limit across a sleep, which is not known.
+
+*What the clients are told.* Each GPU's sample carries its state (`awake`, `resting`,
+`powered_down`; an older service's samples read as `awake`). A sample that is not
+`awake` has no readings: absent, never zero. The dashboard and `gputuner status` say
+which and why, and, where the GPU is kept awake by something of this app's, what it is
+and how to let it go (put the tuning back, switch the budget off). The adapter budget
+counts a GPU that is `powered_down` at 0 W. History keeps the states, so that a
+stretch without readings is told apart from readings that failed.
+
+*Where it goes.* The power state's read in `gt-platform` beside the device lookups
+that are there; the three states and their rule pure in `gt-core`; one gate in the
+engine that the sampler, the watch and the hold all ask before they call a backend
+for a GPU; the sample's field on the wire; both clients.
+
+*Not known until it is tried on a laptop in hybrid mode,* by a script that only reads,
+run by the owner, before and after the build:
+
+- that Windows' power state for the discrete GPU reads off when it is idle with the
+  service stopped, and on with the service of today running (the fault itself);
+- that with the new build it reads off within seconds of the last use, and how long
+  Windows takes;
+- that a program starting on the GPU shows in Windows' counters at once, so that the
+  sampling comes back with its first second;
+- whether the vendor's libraries being open, without a question asked, keeps the GPU
+  on (then the service has to close them for a GPU that rests, as it does for an
+  adapter's restart);
+- what an applied limit reads after the GPU has slept (choice 2);
+- what the battery gains: the laptop's draw at rest with the old service and the new.
+
+*As built (2026-11-27), against fakes.*
+
+- *The rule* is `gt_core::idle::gpu_state`, pure, with its numbers as named constants
+  (ten seconds unused, 1 % in use). Its order: watched is awake; a device that is off is
+  powered down; a display attached, or not known, is awake; in use, or not known, is
+  awake; unused for ten seconds rests.
+- *What Windows is asked,* by the service, through one seam the engine is given: the
+  device's power state from the configuration manager (`gt-platform`'s
+  `device_power`), and the highest use of the adapter's engines from Windows' own
+  counters (`gt-gpu-generic`'s `EngineUse`), both once a pass; and whether a display is
+  attached, **only when the GPUs are matched to their adapters and at most once a
+  minute after**. The service runs where Windows' graphics interface does not list an
+  adapter's outputs (session 0), so there the monitors in the device tree whose parent
+  is the adapter are counted instead; where neither tells anything, the display is not
+  known, which counts as attached. A GPU that cannot be matched to exactly one adapter
+  has all three facts unknown and stays awake. An engine that was given no seam (the
+  command line's direct mode, and every test from before) knows nothing and behaves
+  as before.
+- *The sampler* asks the backend only for a GPU that is awake. For one that rests or is
+  powered down it still stores and sends a sample in every pass, with the time and the
+  state and nothing else, so that a client's check for samples that stop coming is not
+  set off by a GPU that is left alone on purpose.
+- *The service's other periodic work,* read function by function: the watch of what is
+  applied, the hold, the settling of a start-up apply, the override's ticks and the
+  safeguard ask a backend only for a GPU with something of this app's on it, which is
+  awake by the careful rule. Three things asked every GPU and are now held back for one
+  that is left alone: the half-minute refresh of identities and baselines, the
+  override's decisions at start, and **a repeat of discovery, which waits for as long
+  as any GPU is left alone** (discovery asks every GPU's libraries).
+- *The budget* counts a GPU whose newest sample says powered down at 0 W; one that
+  rests counts as not known.
+- *The log* has one line when a GPU's state changes, with what Windows said of its
+  device, its engines and its display and, where it is kept awake, by what and how to
+  let it go; at most one line for a GPU in ten seconds, the next saying how many
+  changes were held back.
+- *The clients.* The dashboard shows one sentence in place of the readings for a GPU
+  that rests or is powered down, and one quiet line above the readings for an unused
+  GPU that this app keeps awake, with what does and how to let it go. The power card
+  does not count an absent draw as zero, the override page takes such a GPU as idle
+  before a reload, and "stale" is not said of a GPU that shows no values. `gputuner
+  status` has a note for the newest sample in the same words, and `gputuner monitor`
+  counts the samples that were not read and why, and never averages them in as zero.
+- *Tested:* 2,352 Rust tests and 256 and 528 in the window (784). The development
+  laptop's own discrete GPU, which drives its screen, reads on, with a display, and so
+  awake: a read-only test says so. Resting and powered down have only been seen against
+  fakes.
+- *Left open:* everything under "Not known until it is tried" above, and with it
+  whether the reads this build makes itself (the device tree, the adapters' list, the
+  counters) leave a switched-off GPU alone; a repeat of discovery that waits for a
+  sleeping GPU means that a service that started degraded on a hybrid laptop is not
+  put right until the discrete GPU is used; the vendor's libraries stay open for a
+  GPU that rests; a client's own request still wakes a GPU, so opening the window's
+  pages that read the controls or the override does; `get_history` is not shown by
+  the window. The probe for the trial is `local/analysis/idle-gpu/probe_idle_gpu.ps1`,
+  which reads Windows' bookkeeping only.
 
 Each sampling pass also takes one system sample: `timestamp_ms`, `on_ac`,
 `battery_present`, `charging`, `discharging`, `battery_rate_mw` (signed, negative while

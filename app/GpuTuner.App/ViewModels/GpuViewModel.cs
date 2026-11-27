@@ -11,6 +11,8 @@ public sealed partial class GpuViewModel : ObservableObject
     private string _baselineSummary = "Baseline: not loaded yet.";
     private IReadOnlyList<string> _modifications = [];
     private string _sampleNote = "Waiting for the first sample.";
+    private GpuState _state = GpuState.Awake;
+    private string _keptAwakeText = string.Empty;
 
     public GpuViewModel(SystemGpu gpu)
     {
@@ -127,14 +129,55 @@ public sealed partial class GpuViewModel : ObservableObject
     /// <summary>True when telemetry events have stopped arriving while the pipe stays open.</summary>
     public bool IsStale { get => _isStale; private set => Set(ref _isStale, value); }
 
-    /// <summary>Must be called on the UI thread. Flags the tiles' readings as stale.</summary>
+    /// <summary>
+    /// Must be called on the UI thread. Flags the tiles' readings as stale; for a GPU whose newest
+    /// sample was not awake, which shows no readings, it says that what is said of it is from the
+    /// last sample, and calls nothing stale.
+    /// </summary>
     public void MarkStale()
     {
         IsStale = true;
-        SampleNote = "No readings are arriving from the service. The values shown are stale.";
+        SampleNote = IsLeftAlone
+            ? StaleLeftAloneNote
+            : "No readings are arriving from the service. The values shown are stale.";
     }
 
-    /// <summary>Power draw in the latest sample; null when the GPU reports none.</summary>
+    /// <summary>The state of the GPU in the newest sample; awake until one has come, and from an older service.</summary>
+    public GpuState State
+    {
+        get => _state;
+        private set
+        {
+            if (!Set(ref _state, value)) return;
+            Raise(nameof(IsLeftAlone));
+            Raise(nameof(ShowsReadings));
+            Raise(nameof(StateText));
+        }
+    }
+
+    /// <summary>True when the newest sample is not awake: it has no readings, and the page says why instead.</summary>
+    public bool IsLeftAlone => _state != GpuState.Awake;
+
+    /// <summary>True when the tiles are shown: the newest sample is awake, or none has come.</summary>
+    public bool ShowsReadings => !IsLeftAlone;
+
+    /// <summary>What is shown in place of the readings while <see cref="IsLeftAlone"/>; empty otherwise.</summary>
+    public string StateText => StateTextOf(_state);
+
+    /// <summary>The quiet line beside the readings, when the GPU is awake only because of GPUTuner's own work.</summary>
+    public string KeptAwakeText
+    {
+        get => _keptAwakeText;
+        private set
+        {
+            if (!Set(ref _keptAwakeText, value)) return;
+            Raise(nameof(HasKeptAwakeText));
+        }
+    }
+
+    public bool HasKeptAwakeText => _keptAwakeText.Length > 0;
+
+    /// <summary>Power draw in the latest sample; null when the GPU reports none, and when it was not read.</summary>
     public long? PowerMw { get; private set; }
 
     /// <summary>The latest sample as it came, null until one has; the page beyond factory limits names its utilisation.</summary>

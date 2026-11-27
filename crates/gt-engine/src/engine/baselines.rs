@@ -44,6 +44,9 @@ pub(super) struct Lookout<'a> {
     pub boot_session: &'a BootSessionSource,
     /// Whether this engine takes an untrusted baseline again.
     pub retakes: bool,
+    /// Whether the pass may ask the backend of a GPU: a GPU it may not ask
+    /// is passed over, and everything held for it stays as it is.
+    pub may_ask: &'a dyn Fn(&GpuId) -> bool,
 }
 
 /// When a pass is made.
@@ -106,6 +109,9 @@ impl Lookout<'_> {
         let mut built_now: Vec<BaselineKey> = Vec::new();
         let mut looks: Vec<Look> = Vec::new();
         for (index, gpu) in self.gpus.iter().enumerate() {
+            if !(self.may_ask)(&gpu.identity.id) {
+                continue;
+            }
             let identity = &mut live.identities[index];
             let old_key = BaselineKey::from_identity(identity);
             if pass != Pass::Start {
@@ -224,8 +230,9 @@ impl Lookout<'_> {
 }
 
 impl Engine {
-    /// What a pass over the GPUs needs to know about this engine.
-    fn lookout(&self) -> Lookout<'_> {
+    /// What a pass over the GPUs needs to know about this engine, asking
+    /// only the GPUs `may_ask` names.
+    fn lookout<'a>(&'a self, may_ask: &'a dyn Fn(&GpuId) -> bool) -> Lookout<'a> {
         Lookout {
             gpus: &self.gpus,
             journal_note: self.journal.hint.as_ref(),
@@ -233,6 +240,7 @@ impl Engine {
             images: &self.images,
             boot_session: &self.boot_session,
             retakes: self.retakes,
+            may_ask,
         }
     }
 
@@ -269,7 +277,13 @@ impl Engine {
     /// earlier is tried again at the same pace, with the folder judged
     /// afresh each time. A stored baseline is never changed, and a trusted
     /// one is never built again or replaced.
-    fn refresh(&self, live: &mut Live) {
+    ///
+    /// A GPU that the newest sampling pass left alone ("The idle GPU": it
+    /// rests or is powered down) is not asked anything in it, unless it is
+    /// `about`, the GPU the call that led here is about (a client's
+    /// request, or work of this app's on that GPU): what it held is kept,
+    /// and it is looked at again in the first pass after it is awake.
+    fn refresh(&self, live: &mut Live, about: Option<&GpuId>) {
         // A closed engine builds nothing from what its backends answer now.
         if self.is_closed() {
             return;
@@ -283,7 +297,8 @@ impl Engine {
         if again {
             live.rebuilt = Some(Instant::now());
         }
-        let changed = self.lookout().pass(live, Pass::Refresh { again });
+        let may_ask = |gpu: &GpuId| about == Some(gpu) || self.idle.may_ask(gpu);
+        let changed = self.lookout(&may_ask).pass(live, Pass::Refresh { again });
         if changed || again {
             self.store_pending(live);
         }
@@ -304,13 +319,13 @@ impl Engine {
     /// Do not call it from the thread that watches the sampler.
     pub fn refresh_baselines(&self) {
         let mut live = self.live();
-        self.refresh(&mut live);
+        self.refresh(&mut live, None);
     }
 
     /// The identity of a GPU as last re-read.
     pub fn identity(&self, gpu: &GpuId) -> Option<GpuIdentity> {
         let mut live = self.live();
-        self.refresh(&mut live);
+        self.refresh(&mut live, Some(gpu));
         live.identities.iter().find(|i| &i.id == gpu).cloned()
     }
 
@@ -322,7 +337,7 @@ impl Engine {
     /// stands.
     pub fn baseline(&self, gpu: &GpuId) -> Option<Baseline> {
         let mut live = self.live();
-        self.refresh(&mut live);
+        self.refresh(&mut live, Some(gpu));
         let identity = live.identities.iter().find(|i| &i.id == gpu)?;
         live.book.get(&BaselineKey::from_identity(identity)).cloned()
     }

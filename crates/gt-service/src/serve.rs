@@ -101,6 +101,10 @@ impl Service {
                 // busy** while a calibration needs it; only this engine is
                 // given it.
                 engine.use_calibration_load(Arc::new(gt_engine::ThreadLoad::new()));
+                // What Windows says of each GPU without asking it ("The idle
+                // GPU"): a GPU left alone is not asked by the service's own
+                // periodic work. It only reads.
+                engine.use_windows_facts(crate::idle::PlatformFacts::new());
                 Ok(engine)
             }),
             reload_settings: Box::new(slot::reload_machine_settings),
