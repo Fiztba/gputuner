@@ -31,9 +31,10 @@ use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
     GetTokenInformation, IsValidSid, SecurityAnonymous, SecurityDelegation,
     SecurityIdentification, SecurityImpersonation, TokenElevation, TokenGroups,
-    TokenImpersonation, TokenImpersonationLevel, TokenPrimary, TokenType, TokenUser, PSID,
-    SECURITY_IMPERSONATION_LEVEL, SID_AND_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_GROUPS,
-    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_TYPE, TOKEN_USER,
+    TokenImpersonation, TokenImpersonationLevel, TokenIntegrityLevel, TokenPrimary, TokenType,
+    TokenUser, PSID, SECURITY_IMPERSONATION_LEVEL, SID_AND_ATTRIBUTES, TOKEN_ELEVATION,
+    TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_TYPE,
+    TOKEN_USER,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -98,8 +99,28 @@ pub struct TokenFacts {
     /// and not deny-only: the token can actually use administrator rights.
     /// A restricted token that only lists the group does not have this.
     pub administrators_enabled: bool,
-    /// The token is elevated.
+    /// The token is elevated **and its integrity level is high or above**
+    /// ([`is_high_integrity`]), as an elevated administrator's process is.
+    /// An elevated token whose integrity level has been lowered does not
+    /// count: that is how a program running without elevation could try to
+    /// present a copy of an elevated token (found by the security review of
+    /// 2026-11-27, as a suspicion).
     pub is_elevated: bool,
+}
+
+/// The last number of the high integrity level's SID, `S-1-16-12288`.
+pub const HIGH_INTEGRITY_RID: u32 = 0x3000;
+
+/// Whether `label_sid`, the string SID of a token's mandatory label, is
+/// the high integrity level or above it (system, protected process):
+/// `S-1-16-` followed by a number of [`HIGH_INTEGRITY_RID`] or more.
+/// Anything else, a medium level and a SID of another shape included, is
+/// not. Pure.
+pub fn is_high_integrity(label_sid: &str) -> bool {
+    label_sid
+        .strip_prefix("S-1-16-")
+        .and_then(|rid| rid.parse::<u32>().ok())
+        .is_some_and(|rid| rid >= HIGH_INTEGRITY_RID)
 }
 
 /// Whether the local Administrators group appears in `groups`. The attribute
@@ -218,6 +239,22 @@ fn user_sid(token: HANDLE) -> Result<String, TokenError> {
     // SAFETY: Windows stores the SID in the same buffer, and `info` is alive
     // for the whole call.
     unsafe { sid_to_string(user.User.Sid, CALL) }
+}
+
+/// The string SID of the token's mandatory label, its integrity level.
+fn integrity_sid(token: HANDLE) -> Result<String, TokenError> {
+    const CALL: &str = "GetTokenInformation(TokenIntegrityLevel)";
+    let info = token_information(token, TokenIntegrityLevel, CALL)?;
+    if info.len < size_of::<TOKEN_MANDATORY_LABEL>() {
+        return Err(TokenError::Malformed { call: CALL });
+    }
+    // SAFETY: the buffer is 8-byte aligned and Windows filled at least
+    // size_of::<TOKEN_MANDATORY_LABEL>() bytes of it; the structure is
+    // plain data.
+    let label = unsafe { info.words.as_ptr().cast::<TOKEN_MANDATORY_LABEL>().read() };
+    // SAFETY: Windows stores the SID in the same buffer, and `info` is alive
+    // for the whole call.
+    unsafe { sid_to_string(label.Label.Sid, CALL) }
 }
 
 fn groups(token: HANDLE) -> Result<Vec<TokenGroup>, TokenError> {
@@ -343,7 +380,8 @@ pub fn token_facts(token: BorrowedHandle<'_>) -> Result<TokenFacts, TokenError> 
     let token = HANDLE(token.as_raw_handle());
     let user_sid = user_sid(token)?;
     let groups = groups(token)?;
-    let is_elevated = is_elevated(token)?;
+    // Elevated is not enough: the integrity level must be high as well.
+    let is_elevated = is_elevated(token)? && is_high_integrity(&integrity_sid(token)?);
     Ok(token_facts_from_parts(user_sid, &groups, is_elevated))
 }
 
@@ -540,5 +578,39 @@ mod tests {
     fn a_handle_that_is_not_a_token_is_an_error() {
         let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
         assert!(matches!(token_facts(file.as_handle()), Err(TokenError::Api { .. })));
+    }
+
+    #[test]
+    fn only_the_high_integrity_level_and_above_count_as_high() {
+        // High, system and protected process.
+        for sid in ["S-1-16-12288", "S-1-16-16384", "S-1-16-20480"] {
+            assert!(is_high_integrity(sid), "{sid}");
+        }
+        // Untrusted, low, medium and medium plus; and what is no label at all.
+        for sid in ["S-1-16-0", "S-1-16-4096", "S-1-16-8192", "S-1-16-8448", "S-1-16-12287"] {
+            assert!(!is_high_integrity(sid), "{sid}");
+        }
+        for sid in ["", "S-1-16-", "S-1-16-12288-1", "S-1-5-18", "S-1-5-32-544", "S-1-16-high", "s-1-16-12288"] {
+            assert!(!is_high_integrity(sid), "{sid:?}");
+        }
+        assert_eq!(HIGH_INTEGRITY_RID, 12_288);
+    }
+
+    /// Read-only on this machine: this process's own token has an integrity
+    /// level, and it counts as elevated only when that level is high.
+    #[test]
+    fn this_process_is_elevated_only_at_high_integrity() {
+        let mut token = HANDLE::default();
+        // SAFETY: the pseudo-handle is always valid and `token` receives the
+        // opened token.
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.unwrap();
+        // SAFETY: just opened, owned by nothing else, closed once on drop.
+        let owned = unsafe { OwnedHandle::from_raw_handle(token.0) };
+        let label = integrity_sid(HANDLE(owned.as_raw_handle())).unwrap();
+        assert!(label.starts_with("S-1-16-"), "{label}");
+        let facts = token_facts(owned.as_handle()).unwrap();
+        assert!(!facts.is_elevated || is_high_integrity(&label), "{label}");
+        let raw = is_elevated(HANDLE(owned.as_raw_handle())).unwrap();
+        assert_eq!(facts.is_elevated, raw && is_high_integrity(&label));
     }
 }

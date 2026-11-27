@@ -8,7 +8,9 @@
 pub enum ServiceExit {
     /// The engine could not be started.
     EngineNotStarted = 1,
-    /// The pipe name is held by another process.
+    /// The pipe name is held by another process. Only a console run ends
+    /// with it ([`crate::serve::WithoutPipe::Stop`]); the installed service
+    /// runs on without its pipe instead.
     PipeNameHeld = 2,
     /// A panic on the thread that runs the service.
     Panic = 3,

@@ -37,6 +37,7 @@ pub mod report;
 pub mod ring;
 pub mod settings;
 pub mod telemetry;
+pub mod text;
 pub mod thermal_rule;
 pub mod tuning;
 

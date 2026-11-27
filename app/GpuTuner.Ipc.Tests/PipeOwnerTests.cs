@@ -44,6 +44,21 @@ public sealed class PipeOwnerTests
         Assert.NotNull(PipeOwner.Refusal(owner, Me));
     }
 
+    [Fact]
+    public void AnElevatedClientTrustsNoPipeOfItsOwnAccount()
+    {
+        // Not elevated: a service the same user started by hand is trusted.
+        Assert.Equal(Me, PipeOwner.OwnAccount(elevated: false, Me));
+        Assert.True(PipeOwner.IsTrusted(Me, PipeOwner.OwnAccount(elevated: false, Me)));
+        // Elevated: a pipe owned by the same account may be a program without elevation
+        // that took the name. Only SYSTEM and Administrators count.
+        Assert.Null(PipeOwner.OwnAccount(elevated: true, Me));
+        Assert.False(PipeOwner.IsTrusted(Me, PipeOwner.OwnAccount(elevated: true, Me)));
+        Assert.NotNull(PipeOwner.Refusal(Me, PipeOwner.OwnAccount(elevated: true, Me)));
+        Assert.True(PipeOwner.IsTrusted(PipeOwner.SystemSid, PipeOwner.OwnAccount(elevated: true, Me)));
+        Assert.True(PipeOwner.IsTrusted(PipeOwner.AdministratorsSid, PipeOwner.OwnAccount(elevated: true, Me)));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

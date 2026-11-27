@@ -107,9 +107,11 @@ pub fn utc_date_time(unix_s: u64) -> String {
 }
 
 /// One log line without its line feed: the date and time, the program name
-/// and `text`, in which every line break has become a space. Pure.
+/// and `text`, in which every line break has become a space, and so has
+/// every other character that would make it read as more than one line
+/// ([`gt_core::text::one_line`]). Pure.
 pub fn format_line(unix_s: u64, text: &str) -> String {
-    format!("{} {PROGRAM} {}", utc_date_time(unix_s), text.replace(['\r', '\n'], " "))
+    format!("{} {PROGRAM} {}", utc_date_time(unix_s), gt_core::text::one_line(text))
 }
 
 fn unix_now() -> u64 {

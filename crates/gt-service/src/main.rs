@@ -70,7 +70,7 @@ use windows::Win32::System::LibraryLoader::{
 
 use crate::exit::ServiceExit;
 use crate::safe_mode::SafeMode;
-use crate::serve::Service;
+use crate::serve::{Service, WithoutPipe};
 use crate::stop::{Outcome, Stop};
 
 /// The stop state of this process; set by Ctrl+C or a service stop request.
@@ -106,15 +106,18 @@ fn note_dll_search(restricted: &windows::core::Result<()>) {
 }
 
 /// Runs the real service on the calling thread until it stops, and says how
-/// the caller must finish. `on_ready` runs once the service owns its pipe.
-/// A panic on this thread ends the run like any other failure; its message
-/// and location were logged by the panic hook.
-pub fn run_service(on_ready: impl FnOnce()) -> Outcome {
+/// the caller must finish. `on_ready` runs once the claim of the pipe name
+/// has come to something (see [`serve::serve_in`]); `without_pipe` says
+/// whether the run goes on when the name could not be claimed. A panic on
+/// this thread ends the run like any other failure; its message and
+/// location were logged by the panic hook.
+pub fn run_service(on_ready: impl FnOnce(), without_pipe: WithoutPipe) -> Outcome {
     let stop = process_stop();
     // Decided once, at the start of the run: in Safe Mode the service
     // removes the override and applies nothing (`safe_mode`).
     let safe_mode = gt_platform::is_safe_mode().then(SafeMode::real);
-    let run = || serve::serve_in(Service::real(Arc::clone(&stop)), safe_mode, on_ready);
+    let service = || Service { without_pipe, ..Service::real(Arc::clone(&stop)) };
+    let run = || serve::serve_in(service(), safe_mode, on_ready);
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| {
         let outcome = Outcome::after_panic(stop.was_requested());
         let text = format!(
@@ -238,7 +241,11 @@ fn run_console() -> ExitCode {
         "gputuner-service {}: console mode, for development. Press Ctrl+C to stop.",
         env!("CARGO_PKG_VERSION")
     ));
-    let outcome = run_service(|| say(&format!("Listening on {}.", gt_ipc::PIPE_NAME)));
+    // A console run that cannot claim the name stops: the installed service
+    // most likely holds it, and two services must not look after the same
+    // hardware at once.
+    let ready = || say(&format!("Listening on {}.", gt_ipc::PIPE_NAME));
+    let outcome = run_service(ready, WithoutPipe::Stop);
     if outcome.reported() == Some(ServiceExit::PipeNameHeld) {
         let _ = writeln!(std::io::stderr().lock(), "{PIPE_HELD_HELP}");
     }

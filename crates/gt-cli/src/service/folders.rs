@@ -114,8 +114,15 @@ pub fn remove_leftovers(dir: &Path) -> (Vec<String>, Vec<String>) {
 /// and the lock is created anew. A lock that is held cannot be removed:
 /// its holder shares it with nobody.
 pub fn take_lock(env: &Env<'_>, dir: &Path) -> Result<File, String> {
-    let path = dir.join(LOCK_FILE_NAME);
-    let sddl = env.trust.file_sddl(Kind::Program);
+    take_named_lock(env, dir, LOCK_FILE_NAME, Kind::Program)
+}
+
+/// [`take_lock`] for the lock file `name` in a folder of `kind`, which
+/// gives the file its access list. The staging folder has a lock of its
+/// own (`staging::STAGE_LOCK_NAME`).
+pub fn take_named_lock(env: &Env<'_>, dir: &Path, name: &str, kind: Kind) -> Result<File, String> {
+    let path = dir.join(name);
+    let sddl = env.trust.file_sddl(kind);
     let exists =
         |code: u32| matches!(code, winfile::ERROR_FILE_EXISTS | winfile::ERROR_ALREADY_EXISTS);
     let mut taken = winfile::create_lock(&path, &sddl);

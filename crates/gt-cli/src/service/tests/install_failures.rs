@@ -98,11 +98,16 @@ fn a_source_folder_others_can_write_or_a_missing_program_stops_install() {
     Machine::let_users_write(&machine.source_dir);
     let (step, message, _) = failure(install(&machine.env()).unwrap_err());
     assert_eq!(step, "Step 1 (checks)");
-    for part in
-        ["can be written by S-1-5-32-545", "folder that only you can write", "Nothing was changed."]
-    {
+    let stage = text::command_lines(&machine.own_exe, "stage");
+    for part in [
+        "can be written by Users (S-1-5-32-545)",
+        "run 'gputuner service stage' from this folder",
+        &stage[0],
+        "Nothing was changed.",
+    ] {
         assert!(message.contains(part), "{part:?} missing from: {message}");
     }
+    assert!(!message.contains("only you can write"), "{message}");
     assert!(!message.to_lowercase().contains("repair"), "{message}");
     assert!(machine.events().is_empty() && !machine.program_dir.exists());
 
@@ -219,12 +224,12 @@ fn a_pipe_name_still_held_after_the_stop_stops_install_and_puts_the_service_back
     let machine = Machine::new("pipeheld").with_old_install(State::Running);
     let squatter = PipePeer { owner_sid: STRANGER.to_owned(), server_pid: Some(777) };
     *machine.hooks.pipe_once_stopped.borrow_mut() = Some(PipeState::Served(squatter));
-    secure_dir::append_line(
-        &machine.data_dir,
-        SERVICE_LOG_NAME,
-        &machine.trust,
-        256 * 1024,
-        "2026-11-11T10:00:00Z gputuner-service stopping \u{1b}[31m(requested)",
+    // The app's own writer takes a control character out, so the line is
+    // put into the file past it: this is a log something else wrote into.
+    secure_dir::append_line(&machine.data_dir, SERVICE_LOG_NAME, &machine.trust, 256 * 1024, "x").unwrap();
+    std::fs::write(
+        machine.data_dir.join(SERVICE_LOG_NAME),
+        "2026-11-11T10:00:00Z gputuner-service stopping \u{1b}[31m(requested)\n",
     )
     .unwrap();
 

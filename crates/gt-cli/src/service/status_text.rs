@@ -105,6 +105,12 @@ fn pipe_text(out: &mut String, pipe: &PipeView) {
     let server = pipe.server.as_deref().unwrap_or("an unknown process");
     let _ = writeln!(out, "Pipe {PIPE_NAME}: served by {server}");
     let note = match (pipe.owner_trusted, pipe.owner_is_caller) {
+        // The caller's own account, and the caller is elevated: a program
+        // of that account without elevation could have put the pipe there.
+        (Some(false), Some(true)) => {
+            " (your own account) - NOT trusted from an elevated terminal, where only SYSTEM \
+             and Administrators are: this command line refuses the pipe"
+        }
         (Some(false), _) => {
             " - NOT SYSTEM, Administrators or your own account: the clients refuse this pipe"
         }
@@ -203,6 +209,13 @@ pub fn to_text(report: &StatusReport) -> String {
         };
         let _ = writeln!(out, "  {}: {check}", program.name);
     }
+    let folder = &report.staging_folder;
+    let _ = writeln!(
+        out,
+        "Staging folder {}: {}",
+        path_text(&folder.path),
+        judged_text(&folder.check, "none (only 'gputuner service stage' makes one)")
+    );
     let folder = &report.data_folder;
     let _ = writeln!(
         out,

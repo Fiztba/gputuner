@@ -214,7 +214,10 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     report(SERVICE_START_PENDING, 0);
     // Whatever happens in there, a panic included, ends in an outcome and so
     // in a "stopped" report; without one the SCM would wait for ever.
-    let outcome = crate::run_service(|| report(SERVICE_RUNNING, 0));
+    // A pipe name another process holds does not keep the service off: it
+    // runs on without serving clients until it has the name.
+    let without_pipe = crate::serve::WithoutPipe::CarryOn;
+    let outcome = crate::run_service(|| report(SERVICE_RUNNING, 0), without_pipe);
     let exit_code = outcome.exit_code();
     report(SERVICE_STOPPED, exit_code);
     if outcome.abandon {

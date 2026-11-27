@@ -319,6 +319,11 @@ fn what_a_client_sent_cannot_take_over_the_log() {
     // client's own, or move the cursor of whoever reads the log.
     assert_eq!(shown("g0\r\n2026-01-01T00:00:00Z gputuner-service stopped", 64).lines().count(), 1);
     assert_eq!(shown("a\u{1b}[2Jb\tc\0d", 64), "a [2Jb c d");
+    // No control characters, and still a second line in some viewers, or
+    // text reordered or hidden: none of it reaches the log as it is.
+    let forged = shown("g0\u{2028}2026-01-01T00:00:00Z gputuner-service stopped", 64);
+    assert_eq!(forged, "g0 2026-01-01T00:00:00Z gputuner-service stopped");
+    assert_eq!(shown("a\u{2029}b\u{202e}c\u{200b}d\u{2066}e\u{feff}f", 64), "a b c d e f");
     // And it cannot be made long.
     let long = "x".repeat(1_000_000);
     assert_eq!(shown(&long, 64), format!("{}...", "x".repeat(64)));

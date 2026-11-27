@@ -70,6 +70,13 @@ fn assert_name_is_held(name: &str) {
     }
 }
 
+/// The contract's limits, with the limit per account and the slots kept
+/// for clients that may change the tuning taken away, for tests whose
+/// clients are all of this process's account.
+fn one_account_may_fill_every_slot() -> Limits {
+    Limits { per_account: MAX_CLIENTS, read_clients: MAX_CLIENTS, ..Limits::default() }
+}
+
 fn context(limits: Limits) -> Context {
     Context {
         slot: Arc::new(EngineSlot::new()),
@@ -132,7 +139,10 @@ fn every_method_but_hello_answers_starting_until_an_engine_exists() {
 
 #[test]
 fn a_connection_beyond_the_client_limit_is_answered_busy_and_closed() {
-    let server = Server::start("busy", Some(engine(None)), live_identify());
+    // Every client here is this process's account: the limit per account
+    // and the slots kept are the business of `fairness_tests`.
+    let limits = one_account_may_fill_every_slot();
+    let server = Server::start_with("busy", Some(engine(None)), live_identify(), limits);
     let most = Limits::default().max_clients;
     assert_eq!(most, 16);
     let mut clients: Vec<Client> = (0..most)
@@ -202,7 +212,8 @@ fn a_client_that_sends_no_request_in_time_is_dropped() {
 
 #[test]
 fn the_server_still_holds_an_instance_when_every_client_leaves_at_once() {
-    let server = Server::start("held", Some(engine(None)), live_identify());
+    let limits = one_account_may_fill_every_slot();
+    let server = Server::start_with("held", Some(engine(None)), live_identify(), limits);
     let most = Limits::default().max_clients;
     // Wait for the server to own the name.
     drop(server.connect());

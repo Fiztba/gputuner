@@ -6,13 +6,13 @@
 
 use std::path::{Path, PathBuf};
 
-use gt_platform::secure_dir::{self, SecureDirError, Trust};
+use gt_platform::secure_dir::{self, SecureDirError};
 use gt_platform::token::TokenFacts;
 use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, SERVICE_NAME};
 use gt_svcctl::{Registration, State, Status, SvcError};
 
 use super::env::{Env, PipeState};
-use super::{programs, stop, ActionError};
+use super::{programs, staging, stop, text, ActionError};
 
 /// The name of this step in messages.
 pub const STEP: &str = "Step 1 (checks)";
@@ -31,12 +31,11 @@ pub struct Checked {
 pub enum Source {
     /// Install runs from the program folder itself: nothing is copied.
     ProgramFolder,
-    /// Install runs from another folder, which passed the source check.
+    /// Install runs from another folder, which passed the source check
+    /// under the same trust as the program folder (`Env::trust`).
     Folder {
         /// The folder.
         dir: PathBuf,
-        /// Who may own and write it: SYSTEM, Administrators or the caller.
-        trust: Trust,
     },
 }
 
@@ -78,33 +77,71 @@ pub fn folders(env: &Env<'_>) -> Result<Checked, ActionError> {
     Ok(Checked { program_dir, data_dir })
 }
 
-/// What is wrong with the folder install runs from, as the rest of a
-/// sentence that starts with the path.
-fn source_problem(what: &Path, error: &SecureDirError) -> String {
-    let advice = "Move gputuner.exe and gputuner-service.exe to a folder that only you can write \
-                  (for example a new folder in your user profile), and run install from there";
-    // The platform's wording names the machine's owners; here the caller's
-    // own account is acceptable too.
-    let found = match error {
+/// What a failed trust check found, as the rest of a sentence that starts
+/// with the path: the owner, or who can write it, by name where Windows
+/// defines one and marked when it is the caller's own account. Pure.
+fn found_text(error: &SecureDirError, own_sid: &str) -> String {
+    let who = |sid: &str| {
+        let mut name = text::account(sid);
+        if !own_sid.is_empty() && sid == own_sid {
+            name.push_str(", your own account");
+        }
+        name
+    };
+    match error {
         SecureDirError::Owner { sid } => {
-            format!("is owned by {sid}, not by SYSTEM, Administrators or your own account")
+            format!("is owned by {}, not by SYSTEM or Administrators", who(sid))
+        }
+        SecureDirError::Writable { sid, mask } => {
+            format!("can be written by {} (rights {mask:#010x})", who(sid))
         }
         other => other.to_string(),
-    };
+    }
+}
+
+/// What is wrong with the folder install runs from, or with a program in
+/// it: what was found, why that matters, and the `stage` command that puts
+/// the programs where install takes them from. `path` is what failed;
+/// `stage` is the command for this program's `service stage`, one line per
+/// kind of terminal when they differ.
+pub fn source_problem(path: &Path, found: &str, stage: &[String]) -> String {
+    let mut message = format!(
+        "Install takes the programs only from a folder that SYSTEM or Administrators own and \
+         nobody else can write, and {} {found}. Whoever can change these files before install \
+         becomes SYSTEM, and a program running as you without elevation can change files you \
+         own. Nothing was changed. To copy the two programs into a staging folder that only \
+         administrators can change, run 'gputuner service stage' from this folder in this \
+         administrator terminal:",
+        path.display()
+    );
+    for line in stage {
+        message.push_str(&format!("\n  {line}"));
+    }
+    message.push_str("\nIt prints the command that installs from there.");
+    message
+}
+
+/// The refusal of a source that is the staging folder itself and fails the
+/// trust check: staging from it again would not help.
+fn staging_folder_untrusted(dir: &Path, found: &str) -> String {
     format!(
-        "Install copies the programs from the folder it runs from, and {} {found}. Whoever can \
-         change these files would become SYSTEM. {advice}. Nothing was changed.",
-        what.display()
+        "Install runs from the staging folder {}, and it {found}. Whoever can change these files \
+         before install becomes SYSTEM, so they are not installed. Nothing was changed. An \
+         administrator has to remove that folder; then run 'gputuner service stage' again from \
+         the folder the programs were unpacked to.",
+        dir.display()
     )
 }
 
 /// The folder install runs from, compared with the program folder by file
 /// identity, not by the text of the paths. Unless it is the program folder
 /// itself, that folder and both programs in it must be real (not a junction
-/// or symbolic link), owned by SYSTEM, Administrators or the caller, and
-/// writable by no other account. A program there may have a second name (a
-/// hard link), as every build tool's output has: see
-/// `secure_dir::check_source_file`.
+/// or symbolic link), and pass the same trust as the program folder
+/// (`env.trust`: owned by SYSTEM or Administrators and writable by nobody
+/// else, the caller's own account included). A program there may have a
+/// second name (a hard link), as every build tool's output has: see
+/// `secure_dir::check_source_file`. A refusal names `gputuner service stage`,
+/// which puts the programs into such a folder.
 pub fn source(
     env: &Env<'_>,
     token: &TokenFacts,
@@ -131,13 +168,21 @@ pub fn source(
         }
         return Ok(Source::ProgramFolder);
     }
-    let trust = Trust::with_account(&token.user_sid).map_err(|e| {
-        failed(format!("This account could not be read: {e}. Nothing was changed."))
-    })?;
-    secure_dir::check_dir(dir, &trust).map_err(|e| failed(source_problem(dir, &e)))?;
+    let is_staging = staging::staging_dir(program_dir)
+        .is_some_and(|staging| dirs::same_file(dir, &staging).unwrap_or(false));
+    let stage = env.command_for("stage");
+    let refuse = |path: &Path, error: &SecureDirError| {
+        let found = found_text(error, &token.user_sid);
+        failed(if is_staging {
+            staging_folder_untrusted(dir, &found)
+        } else {
+            source_problem(path, &found, &stage)
+        })
+    };
+    secure_dir::check_dir(dir, &env.trust).map_err(|e| refuse(dir, &e))?;
     for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
         let path = dir.join(name);
-        match secure_dir::check_source_file(&path, &trust) {
+        match secure_dir::check_source_file(&path, &env.trust) {
             Ok(_) => {}
             Err(error) if error.is_not_found() => {
                 return Err(failed(format!(
@@ -146,10 +191,10 @@ pub fn source(
                     path.display()
                 )))
             }
-            Err(error) => return Err(failed(source_problem(&path, &error))),
+            Err(error) => return Err(refuse(&path, &error)),
         }
     }
-    Ok(Source::Folder { dir: dir.to_path_buf(), trust })
+    Ok(Source::Folder { dir: dir.to_path_buf() })
 }
 
 /// Opens the service control manager and an existing registration with

@@ -133,7 +133,20 @@ pub struct Timing {
     /// this app asked for an engine with the GPU must have been taken into
     /// use (see [`RELOAD_WAIT`]).
     pub reload_wait: Duration,
+    /// How often a service that runs without its pipe tries to claim the
+    /// name again (see [`PIPE_CLAIM_EVERY`]).
+    pub pipe_claim_every: Duration,
+    /// How often, at most, it says again that the name is still held (see
+    /// [`PIPE_HELD_NOTE_EVERY`]).
+    pub pipe_held_note_every: Duration,
 }
+
+/// How often a service that could not claim its pipe name at start tries
+/// again, for as long as it runs without it: every five seconds.
+pub const PIPE_CLAIM_EVERY: Duration = Duration::from_secs(5);
+/// How often, at most, it logs that the name is still not its own: once a
+/// minute.
+pub const PIPE_HELD_NOTE_EVERY: Duration = Duration::from_secs(60);
 
 /// How long after Windows answered a restart of a display adapter that this
 /// app asked for (the reload of the power-ceiling override) an engine with
@@ -167,6 +180,8 @@ impl Default for Timing {
             notice_wait: NOTICE_WAIT,
             presence_every: PRESENCE_EVERY,
             reload_wait: RELOAD_WAIT,
+            pipe_claim_every: PIPE_CLAIM_EVERY,
+            pipe_held_note_every: PIPE_HELD_NOTE_EVERY,
         }
     }
 }

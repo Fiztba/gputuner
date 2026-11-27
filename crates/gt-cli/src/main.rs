@@ -191,26 +191,29 @@ fn usage(message: impl Into<String>) -> CliError {
 /// Parses what follows `service`.
 fn parse_service(words: &[&str], json: bool, direct: bool) -> Result<service::Action, CliError> {
     use service::Action;
-    const ACTIONS: &str = "status, install, uninstall, start, stop";
+    const ACTIONS: &str = "status, stage, install, uninstall, start, stop";
     if direct {
         return Err(usage("--direct does not apply to 'service': it never reads the hardware"));
     }
     let action = match words {
         [] => return Err(usage(format!("service needs an action: {ACTIONS}"))),
         ["status"] => Action::Status { json },
+        ["stage"] => Action::Stage { json },
         ["install"] => Action::Install,
         ["uninstall"] => Action::Uninstall,
         ["start"] => Action::Start,
         ["stop"] => Action::Stop,
-        [action, ..] if ["status", "install", "uninstall", "start", "stop"].contains(action) => {
+        [action, ..]
+            if ["status", "stage", "install", "uninstall", "start", "stop"].contains(action) =>
+        {
             return Err(usage(format!("too many arguments for 'service {action}'")))
         }
         [other, ..] => {
             return Err(usage(format!("unknown service action '{other}' (use: {ACTIONS})")))
         }
     };
-    if json && !matches!(action, Action::Status { .. }) {
-        return Err(usage("--json is only available for 'service status'"));
+    if json && !matches!(action, Action::Status { .. } | Action::Stage { .. }) {
+        return Err(usage("--json is only available for 'service status' and 'service stage'"));
     }
     Ok(action)
 }

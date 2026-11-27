@@ -1,7 +1,8 @@
 //! `gputuner service uninstall`: stops the service, removes this app's
 //! power-ceiling override values (the offline removal without `all`, once
 //! the service is stopped and before it is deleted), the registration, the
-//! Safe Mode registration and the installed programs. Keeps the data folder:
+//! Safe Mode registration, the installed programs and the staging folder
+//! that `stage` fills (when it is trusted and holds nothing else). Keeps the data folder:
 //! the baseline in it is the record of the machine before anything was
 //! changed. Safe to repeat, also when the registration is already gone.
 //!
@@ -18,7 +19,7 @@ use gt_svcctl::SvcError;
 
 use super::env::Env;
 use super::programs::PROGRAM_NAMES;
-use super::{checks, folders, safe_mode, stop, verify, ActionError, Progress, Report};
+use super::{checks, folders, safe_mode, staging, stop, verify, ActionError, Progress, Report};
 use crate::ceiling::offline::Removal;
 
 /// The names of the stages in messages.
@@ -264,6 +265,9 @@ pub fn uninstall(env: &Env<'_>) -> Result<Report, ActionError> {
             progress.say(line);
         }
     }
+    // The staging folder goes too, when it is trusted and holds nothing but
+    // the two programs; otherwise it is left and said.
+    let staging_left = staging::remove(env, program_dir, &mut progress);
 
     let service = if still_listed {
         "The GPUTuner service is stopped and marked for deletion"
@@ -276,6 +280,9 @@ pub fn uninstall(env: &Env<'_>) -> Result<Report, ActionError> {
         "part of the program folder is still there (see above)"
     };
     progress.say(format!("{service}; {programs}."));
+    if staging_left {
+        progress.say("The staging folder is still there (see above).");
+    }
     if !safe_mode_gone {
         progress.say("The Safe Mode registration is still there (see above).");
     }

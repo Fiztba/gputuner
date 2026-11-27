@@ -51,6 +51,10 @@ fn a_line_is_date_program_and_text_on_one_line() {
         format_line(1_794_405_802, "starting: version 0.1.0"),
         "2026-11-11T14:03:22Z gputuner-service starting: version 0.1.0"
     );
+    // A line separator is no control character and still ends a line in
+    // some viewers; it becomes a space like the breaks.
+    let separated = format_line(0, "first\u{2028}second\u{2029}third\u{202e}fourth");
+    assert!(separated.ends_with("first second third fourth"), "{separated}");
     let broken = format_line(0, "first\r\nsecond\nthird\rfourth");
     assert_eq!(broken, "1970-01-01T00:00:00Z gputuner-service first  second third fourth");
     assert!(!broken.contains(['\r', '\n']));

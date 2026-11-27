@@ -3,8 +3,13 @@
 //! Order of a start ("The service at run time" in `docs/ARCHITECTURE.md`):
 //! the pipe name is claimed, `on_ready` tells the service control manager
 //! "running", and only then does hardware discovery begin, on its own
-//! thread. "Running" therefore means "owns the pipe" and is reached without
-//! touching a driver.
+//! thread. "Running" is reached without touching a driver.
+//!
+//! A name that is still held by another process after the claim's wait, or
+//! that cannot be claimed for another reason, does not end the installed
+//! service ([`without_pipe`]): it reports "running" all the same, finds the
+//! hardware and watches what is applied as usual, serves no client, and
+//! tries to claim the name again every five seconds until it has it.
 //!
 //! Order of a stop: first of all, on a thread of its own, a start-up apply
 //! that is still inside its two minutes is settled as "stopped", and what
@@ -41,6 +46,9 @@ use crate::stop::{Outcome, Stop};
 use crate::supervisor::{StartEngine, Supervisor, Timing};
 use crate::watchdog::Watchdog;
 
+mod without_pipe;
+pub use without_pipe::WithoutPipe;
+
 /// How much longer than an engine's stop limit the supervisor thread gets
 /// to end: it may be stopping an engine it has just replaced.
 const SUPERVISOR_MARGIN: Duration = Duration::from_secs(1);
@@ -70,6 +78,8 @@ pub struct Service {
     /// Where the watch over the display adapters of the engine in use comes
     /// from: Windows for the installed service, a test's own hand in tests.
     pub adapters: Arc<dyn AdapterWatcher>,
+    /// What the run does when the pipe name cannot be claimed at start.
+    pub without_pipe: WithoutPipe,
 }
 
 impl Service {
@@ -98,6 +108,7 @@ impl Service {
             limits: Limits::default(),
             timing: Timing::default(),
             adapters: Arc::new(PlatformWatcher),
+            without_pipe: WithoutPipe::CarryOn,
         }
     }
 }
@@ -415,9 +426,12 @@ pub fn serve(service: Service, on_ready: impl FnOnce()) -> Outcome {
 
 /// Runs the service until it is told to stop or something fails.
 ///
-/// `on_ready` runs once the service owns its pipe, before any hardware is
-/// touched; under the service control manager it reports "running". It is
-/// not called when the pipe name could not be claimed.
+/// `on_ready` runs once the claim of the pipe name has come to something,
+/// before any hardware is touched; under the service control manager it
+/// reports "running". With [`WithoutPipe::CarryOn`] it runs also when the
+/// name could not be claimed, and the run goes on without it; with
+/// [`WithoutPipe::Stop`] it is not called then. It is not called either
+/// when the service was told to stop while it waited for the name.
 ///
 /// `safe_mode` is `Some` when Windows runs in Safe Mode
 /// ([`crate::safe_mode`]): the gate for changes to hardware is then shut
@@ -437,6 +451,7 @@ pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl Fn
         limits,
         timing,
         adapters,
+        without_pipe,
     } = service;
     log_start();
     let adapters = Adapters::new(adapters, timing.adapter_close);
@@ -457,29 +472,63 @@ pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl Fn
             }
         }
     };
-    serve_claimed(claimed, &pipe_name, &ctx, start_engine, adapters, timing, on_ready)
+    let parts = Parts { pipe_name: &pipe_name, start_engine, adapters, timing, without_pipe };
+    serve_claimed(claimed, &ctx, parts, on_ready)
 }
 
-/// The run from the moment the claim of the pipe name has come to
-/// something: with the name, clients are served and the hardware is found
-/// until the service stops; without it, the run ends at once. Either way
-/// the run is wound down and its outcome returned.
-fn serve_claimed(
-    claimed: Result<Listener, ClaimError>,
-    pipe_name: &str,
-    ctx: &Arc<Context>,
+/// What [`serve_claimed`] needs besides the claim and the context.
+struct Parts<'a> {
+    pipe_name: &'a str,
     start_engine: Arc<StartEngine>,
     adapters: Arc<Adapters>,
     timing: Timing,
+    without_pipe: WithoutPipe,
+}
+
+/// The run from the moment the claim of the pipe name has come to
+/// something: the hardware is found and what is applied watched until the
+/// service stops, and clients are served while it owns the name. A name
+/// that could not be claimed is tried again meanwhile; with
+/// [`WithoutPipe::Stop`], or after a stop while the claim waited, the run
+/// ends at once instead. Either way the run is wound down and its outcome
+/// returned.
+fn serve_claimed(
+    claimed: Result<Listener, ClaimError>,
+    ctx: &Arc<Context>,
+    parts: Parts<'_>,
     on_ready: impl FnOnce(),
 ) -> Outcome {
+    let Parts { pipe_name, start_engine, adapters, timing, without_pipe } = parts;
     let stop = &ctx.stop;
     let discovering = Arc::new(AtomicBool::new(false));
     let mut threads = Threads::default();
-    match claimed {
+    // Whether the run goes on, and with the name or without it.
+    let (go_on, listener) = match claimed {
         Ok(listener) => {
             log::line(&format!("owns the pipe {pipe_name}; clients are accepted from now on"));
-            on_ready();
+            (true, Some(listener))
+        }
+        Err(ClaimError::Stopped) => (false, None),
+        Err(error) if without_pipe == WithoutPipe::Stop => {
+            match error {
+                ClaimError::Held { .. } => stop.fail(ServiceExit::PipeNameHeld, error.to_string()),
+                // The first instance could not be created for a reason
+                // other than a name that is held. The table of exit codes
+                // has one code for a pipe instance that cannot be created,
+                // and this is the nearest.
+                other => stop.fail(ServiceExit::PipeInstanceNotCreated, other.to_string()),
+            }
+            (false, None)
+        }
+        // Owning the name is needed to serve clients and for nothing else.
+        Err(error) => {
+            log::line(&without_pipe::carry_on_line(&error, timing.pipe_claim_every));
+            (true, None)
+        }
+    };
+    if go_on {
+        on_ready();
+        {
             let background = Supervisor {
                 slot: Arc::clone(&ctx.slot),
                 stop: Arc::clone(stop),
@@ -530,21 +579,16 @@ fn serve_claimed(
                     stop.fail(ServiceExit::Panic, SUPERVISOR_GONE);
                 }
             };
+            // Without the name, the run waits for it, ticking as the accept
+            // loop does, and serves clients from the moment it has it.
+            let listener = listener.or_else(|| {
+                without_pipe::wait_for_name(pipe_name, ctx, timing, &mut tick)
+            });
             // The loop ends with an error when the server can no longer be
             // sure of an instance of its pipe to listen on.
-            if let Err(error) = listener.run(ctx, &mut tick) {
+            if let Some(Err(error)) = listener.map(|listener| listener.run(ctx, &mut tick)) {
                 stop.fail(ServiceExit::PipeInstanceNotCreated, error.to_string());
             }
-        }
-        Err(ClaimError::Stopped) => {}
-        Err(error @ ClaimError::Held { .. }) => {
-            stop.fail(ServiceExit::PipeNameHeld, error.to_string());
-        }
-        // The first instance could not be created for a reason other than
-        // a name that is held. The table of exit codes has one code for a
-        // pipe instance that cannot be created, and this is the nearest.
-        Err(ClaimError::Failed(error)) => {
-            stop.fail(ServiceExit::PipeInstanceNotCreated, error.to_string());
         }
     }
     finish(ctx, threads, &discovering, timing)
@@ -564,3 +608,5 @@ mod start_up_tests;
 mod tests;
 #[cfg(test)]
 mod tuning_tests;
+#[cfg(test)]
+mod without_pipe_tests;

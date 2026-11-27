@@ -13,6 +13,7 @@ use gt_engine::Engine;
 use gt_ipc::{ErrorCode, FrameError, Method, Request, Response, ServerMessage};
 use serde_json::Value;
 
+use super::fairness::{Admission, Refusal};
 use super::history::message_for;
 use super::image::ImageInMaking;
 use super::pipe::Pipe;
@@ -71,6 +72,10 @@ pub fn identify_client(pipe: &Pipe, identify: &Identify) -> Result<Client, Strin
     }
 }
 
+/// Sessions turned away for their share of the slots: any client can make
+/// that happen as often as it likes, so it is logged sparingly.
+static TURNED_AWAY: Throttle = Throttle::new();
+
 /// A running event stream for one client.
 struct Subscription {
     cancel: Arc<AtomicBool>,
@@ -94,6 +99,9 @@ pub struct Session {
     client: Client,
     /// Whether [`Session::identify`] has run.
     identified: bool,
+    /// This session's place among those of its account and its level
+    /// (`fairness`), from the moment its client was identified.
+    admission: Option<Admission>,
     subscription: Option<Subscription>,
     /// The firmware image this client is sending with `put_firmware_image`,
     /// if any: at most one, in memory, dropped when the connection ends.
@@ -135,6 +143,7 @@ impl Session {
             ctx,
             client: Client::default(),
             identified: false,
+            admission: None,
             subscription: None,
             image: None,
             left: AtomicBool::new(false),
@@ -188,6 +197,14 @@ impl Session {
         }
     }
 
+    /// Takes this session's place among those of its account and its level
+    /// ([`super::fairness`]).
+    fn admit(&self) -> Result<Admission, Refusal> {
+        let read_only = self.level() == gt_ipc::Access::Read;
+        let account = self.client.user_sid.as_deref();
+        self.ctx.sessions.admit(account, read_only, &self.ctx.limits)
+    }
+
     /// Serves requests until the client leaves, is dropped, or the server
     /// stops or tells every session to leave.
     pub fn serve(mut self) {
@@ -216,6 +233,23 @@ impl Session {
             if !self.identified && !self.identify() {
                 break;
             }
+            // Once it is known who the client is: one account, or the
+            // clients that only read, may not take more than their share of
+            // the slots. A session beyond it answers `busy` and ends, which
+            // gives its slot back.
+            if self.admission.is_none() {
+                match self.admit() {
+                    Ok(admission) => self.admission = Some(admission),
+                    Err(refusal) => {
+                        let message = refusal.message();
+                        TURNED_AWAY.line(|| {
+                            format!("a connection of {} was answered `busy`: {message}", self.who())
+                        });
+                        self.respond(Response::error(request_id(&text), ErrorCode::Busy, message));
+                        break;
+                    }
+                }
+            }
             let response = self.answer(&text);
             // It was told to leave before it found the engine: whatever it
             // found is not answered from.
@@ -225,7 +259,13 @@ impl Session {
             if !self.respond(response) {
                 break;
             }
+            // The idle limit counts from the last complete request, or from
+            // its answer when that took long: a client that sends a byte
+            // now and then without ever finishing a request keeps no slot.
+            self.pipe.note_request();
         }
+        // Its place is given back before the connection lingers.
+        self.admission = None;
         if let Some(subscription) = self.subscription.take() {
             subscription.end();
         }

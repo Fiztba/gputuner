@@ -57,10 +57,17 @@
 //! pipe, so the name never becomes free for another process to take: the
 //! next instance is created before a connected one is handed to its
 //! session, and at the client limit the listening instance itself answers
-//! `busy` and listens again.
+//! `busy`, within limits of its own that are much shorter than a session's
+//! ([`Limits::turn_away`]), and listens again.
+//!
+//! The slots are shared fairly (`fairness`): one account has at most
+//! [`PER_ACCOUNT`] sessions, and clients that hold only `read` at most
+//! [`READ_CLIENTS`] of the [`MAX_CLIENTS`] slots together. Both are decided
+//! once the session has identified its client, on its own thread; a session
+//! beyond either is answered `busy` and closed.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -74,6 +81,7 @@ mod budget;
 mod ceiling;
 mod cpu_cap;
 mod dispatch;
+mod fairness;
 mod history;
 mod image;
 mod pipe;
@@ -85,7 +93,7 @@ mod tuning;
 
 #[cfg(test)]
 pub use accept::claim_with;
-pub use accept::{claim, ClaimError, Listener};
+pub use accept::{claim, claim_once, ClaimError, Listener};
 #[cfg(test)]
 pub use pipe::Pipe;
 #[cfg(test)]
@@ -108,6 +116,18 @@ pub const STARTING_MESSAGE: &str = "the service is still finding the hardware; t
 /// `schemas/error.busy.response.json`).
 pub const BUSY_MESSAGE: &str = "every client slot of the service is taken; try again shortly";
 
+/// Clients served at any one time ([`Limits::max_clients`]).
+pub const MAX_CLIENTS: u32 = 16;
+/// Sessions one account may have at a time ([`Limits::per_account`]).
+pub const PER_ACCOUNT: u32 = 4;
+/// Slots that clients holding no more than `read` may take together
+/// ([`Limits::read_clients`]); the rest are kept for clients that hold
+/// `tune` or more.
+pub const READ_CLIENTS: u32 = 12;
+/// How long each step of turning a client away on the accept loop may take
+/// ([`Limits::turn_away`]).
+pub const TURN_AWAY: Duration = Duration::from_millis(500);
+
 /// The limits the server keeps. [`Limits::default`] is the contract; tests
 /// shorten the waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,11 +135,26 @@ pub struct Limits {
     /// Clients served at any one time. A connection beyond it is answered
     /// `busy` and closed.
     pub max_clients: u32,
+    /// Sessions of one account (the user SID of the client's token) at a
+    /// time; clients whose account is not known count as one account. A
+    /// session beyond it is answered `busy` once its client is identified,
+    /// and closed.
+    pub per_account: u32,
+    /// Sessions of clients that hold only `read` at a time. A `read`
+    /// session beyond it is answered `busy` and closed, so that the slots
+    /// beyond it are always left for clients that hold `tune` or more.
+    pub read_clients: u32,
     /// How long a client has to send its first request after connecting.
     pub first_request: Duration,
-    /// How long a client without a subscription may send nothing after
-    /// that.
+    /// How long a client without a subscription may go without a complete
+    /// request after that (counted from its last complete request, or from
+    /// the answer to it).
     pub idle: Duration,
+    /// How long each step of turning away a client that connected while
+    /// every slot was taken may take on the accept loop: its request
+    /// arriving, the `busy` answer being written, and the wait for the
+    /// client to hang up.
+    pub turn_away: Duration,
     /// How long one write may wait for the client to read.
     pub write: Duration,
     /// How long a connection that is being closed waits for the client to
@@ -134,9 +169,12 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_clients: 16,
+            max_clients: MAX_CLIENTS,
+            per_account: PER_ACCOUNT,
+            read_clients: READ_CLIENTS,
             first_request: Duration::from_secs(5),
             idle: Duration::from_secs(120),
+            turn_away: TURN_AWAY,
             write: Duration::from_secs(5),
             linger: Duration::from_secs(1),
             claim_wait: Duration::from_secs(10),
@@ -153,6 +191,9 @@ pub struct Sessions {
     /// Moves on whenever every session is told to leave. A session belongs
     /// to the epoch in which its client connected.
     epoch: AtomicU64,
+    /// The identified sessions, per account and per level (see
+    /// `fairness`).
+    admitted: Mutex<fairness::Admitted>,
 }
 
 impl Sessions {
@@ -281,6 +322,8 @@ mod budget_guard_tests;
 mod budget_tests;
 #[cfg(test)]
 mod cpu_cap_tests;
+#[cfg(test)]
+mod fairness_tests;
 #[cfg(test)]
 mod limit_tests;
 #[cfg(test)]

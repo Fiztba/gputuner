@@ -96,7 +96,7 @@ public sealed partial class ServiceClient : IAsyncDisposable
         string pipeName = Protocol.PipeName,
         CancellationToken cancellationToken = default) =>
         ConnectCheckedAsync(
-            timeout, pipeName, PipeOwner.ReadOwnerSid, PipeOwner.CurrentUserSid, cancellationToken);
+            timeout, pipeName, PipeOwner.ReadOwnerSid, PipeOwner.OwnAccountForPipe, cancellationToken);
 
     /// <summary>
     /// <see cref="ConnectAsync"/> with the two inputs of the owner check supplied by the caller,

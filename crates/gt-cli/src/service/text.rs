@@ -119,20 +119,6 @@ pub fn command_lines(exe: &Path, action: &str) -> Vec<String> {
     ]
 }
 
-/// Whether `c` is not a control character and still changes how a line
-/// looks: it hides text or reorders it (zero-width and bidirectional
-/// formatting characters, line and paragraph separators).
-fn is_invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{ad}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{feff}'
-    )
-}
-
 /// Makes text that comes from outside this program safe to print: every
 /// control character and every invisible formatting character becomes `?`
 /// (a tab becomes a space), so that nothing in it can move the cursor,
@@ -141,7 +127,7 @@ pub fn printable(line: &str) -> String {
     line.chars()
         .map(|c| match c {
             '\t' => ' ',
-            c if c.is_control() || is_invisible(c) => '?',
+            c if gt_core::text::breaks_a_line(c) => '?',
             c => c,
         })
         .collect()

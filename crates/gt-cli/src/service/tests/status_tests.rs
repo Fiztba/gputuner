@@ -40,8 +40,10 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
          Program folder {}: does not exist\n  \
          gputuner-service.exe: not there\n  \
          gputuner.exe: not there\n\
+         Staging folder {}-staged: none (only 'gputuner service stage' makes one)\n\
          Data folder {}: does not exist\n\
          Service log (service.log): none yet\n",
+        machine.program_dir.display(),
         machine.program_dir.display(),
         machine.data_dir.display()
     );
@@ -61,6 +63,11 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
     assert_eq!(json["program_folder"]["exists"], json!(false));
     assert_eq!(json["program_folder"]["path"], machine.program_dir.display().to_string());
     assert_eq!(json["data_folder"]["exists"], json!(false));
+    assert_eq!(json["staging_folder"]["exists"], json!(false));
+    assert_eq!(
+        json["staging_folder"]["path"],
+        format!("{}-staged", machine.program_dir.display())
+    );
     assert_eq!(json["programs"][0]["name"], SERVICE_EXE_NAME);
     assert_eq!(json["programs"][1]["exists"], json!(false));
     assert_eq!(json["log"]["exists"], json!(false));
@@ -84,12 +91,12 @@ fn keys(value: &Value, out: &mut Vec<String>) {
 fn a_finished_install_is_reported_as_running_and_as_install_writes_it() {
     let machine = Machine::new("statusok");
     install(&machine.env()).unwrap();
-    secure_dir::append_line(
-        &machine.data_dir,
-        SERVICE_LOG_NAME,
-        &machine.trust,
-        256 * 1024,
-        "2026-11-11T10:00:00Z gputuner-service started \u{7}(version 9.9.9)",
+    // The app's own writer takes a control character out, so the line is
+    // put into the file past it: this is a log something else wrote into.
+    secure_dir::append_line(&machine.data_dir, SERVICE_LOG_NAME, &machine.trust, 256 * 1024, "x").unwrap();
+    std::fs::write(
+        machine.data_dir.join(SERVICE_LOG_NAME),
+        "2026-11-11T10:00:00Z gputuner-service started \u{7}(version 9.9.9)\n",
     )
     .unwrap();
     machine.events.borrow_mut().clear();
@@ -245,15 +252,33 @@ fn a_pipe_served_by_another_process_is_named_with_its_owner() {
     let me = machine.token.as_ref().unwrap().user_sid.clone();
     let console = PipePeer { owner_sid: me, server_pid: Some(777) };
     *machine.hooks.pipe.borrow_mut() = Some(PipeState::Served(console.clone()));
+    // The machine's caller is an elevated administrator: a pipe of its own
+    // account is one that a program without elevation could have put
+    // there, and is not trusted.
     let report = status(&machine.env());
-    assert_eq!(report.pipe.owner_trusted, Some(true), "this user's own development service");
+    assert_eq!(report.pipe.owner_trusted, Some(false), "an elevated caller trusts no pipe of its own account");
     assert_eq!(report.pipe.owner_is_caller, Some(true));
     assert_eq!(report.pipe.served_by, Some(Server::NotTheService));
     let text = to_text(&report);
     assert!(text.contains("that process is NOT the installed service's process"), "{text}");
     let own = machine.token.as_ref().unwrap().user_sid.clone();
-    assert!(text.contains(&format!("  owner: {own} (your own account)\n")), "{text}");
+    assert!(
+        text.contains(&format!(
+            "  owner: {own} (your own account) - NOT trusted from an elevated terminal, where only \
+             SYSTEM and Administrators are: this command line refuses the pipe\n"
+        )),
+        "{text}"
+    );
     assert_eq!(to_json(&report)["pipe"]["owner_is_this_account"], json!(true));
+    assert_eq!(to_json(&report)["pipe"]["owner_trusted"], json!(false));
+    // The same pipe seen without elevation: this user's own development
+    // service, and trusted.
+    let mut machine = machine;
+    machine.token.as_mut().unwrap().is_elevated = false;
+    let report = status(&machine.env());
+    assert_eq!(report.pipe.owner_trusted, Some(true), "this user's own development service");
+    let text = to_text(&report);
+    assert!(text.contains(&format!("  owner: {own} (your own account)\n")), "{text}");
 
     // While the service is starting Windows does not vouch for its process
     // id, so nothing is claimed either way.

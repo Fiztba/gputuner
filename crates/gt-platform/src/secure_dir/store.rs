@@ -225,7 +225,7 @@ pub fn append_line(
         Err(e) if e.kind() == ErrorKind::NotFound => create_new_file(&path, trust, Kind::Data)?,
         Err(e) => return Err(SecureDirError::Open(e)),
     };
-    let mut text = line.replace(['\r', '\n'], " ");
+    let mut text = gt_core::text::one_line(line);
     text.push('\n');
     let failed = |source| SecureDirError::Io { action: "written", source };
     let written = file.write(text.as_bytes()).map_err(failed)?;

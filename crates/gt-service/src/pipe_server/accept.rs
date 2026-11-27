@@ -150,11 +150,31 @@ pub fn claim_with(
     }
 }
 
+/// One attempt to claim the pipe `name`, with no wait and nothing logged:
+/// for a service that runs without its pipe and tries again at a pace of
+/// its own. [`ServerError::is_name_held`] tells a name another process
+/// holds from another failure.
+pub fn claim_once(name: &str, ctx: &Context) -> Result<Listener, ServerError> {
+    let descriptor = Descriptor::for_pipe()?;
+    let stop = ctx.stop.flag();
+    let listening =
+        Pipe::create(name, true, &descriptor, stop, Arc::clone(&ctx.sessions), ctx.limits)?;
+    Ok(Listener { name: name.to_owned(), descriptor, listening })
+}
+
 /// Answers the one request of a client that connected while every client
 /// place was taken with `busy`, on the listening instance itself, and makes
 /// that instance listen again. No further instance is created for such a
 /// client, and the instance is never closed.
+///
+/// This runs on the accept loop, so every wait in it has the turn-away
+/// limit ([`super::Limits::turn_away`], half a second each) instead of a
+/// session's: a client that sends nothing costs the loop that limit once,
+/// one that sends its request and never hangs up costs it twice, and a
+/// client that behaves, which sends its request at once and reads the
+/// answer, is not held up by it.
 fn turn_away(pipe: &Pipe) {
+    pipe.begin_turn_away();
     if let Ok(text) = gt_ipc::read_frame(&mut &*pipe) {
         pipe.note_request();
         let busy = Response::error(request_id(&text), ErrorCode::Busy, BUSY_MESSAGE);

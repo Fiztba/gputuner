@@ -89,6 +89,7 @@ are labelled as unverified.
 |---|---|---|
 | Machine state: baseline, machine settings, service log (later profiles) | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
 | Installed programs | Program folder: `GPUTuner2` in the Program Files folder | SYSTEM and Administrators write; Users read and run |
+| The programs of a build before it is installed | Staging folder: `GPUTuner2-staged` beside the program folder, made by `service stage` | SYSTEM and Administrators only; Users can see that it is there and judge it, and nothing more |
 | The window's per-user settings (warning acknowledged, layout) | `%LocalAppData%\GPUTuner2\` | That user |
 
 The folder name is one constant in `gt-platform` and one in `GpuTuner.Ipc`. Machine
@@ -161,6 +162,7 @@ in-process engine.
 |---|---|---|
 | `status` | none | Reports the registration, the state, who serves the pipe, and whether the folders and the installed programs pass the trust check. Changes nothing. `--json` for scripts. |
 | `install` | administrator | Copies the programs into the program folder, writes the registration, starts the service and checks that it is the one answering. Also the upgrade and the repair: safe to repeat. |
+| `stage` | administrator | Copies the two programs from the folder it runs from into the staging folder, prints each one's size and SHA-256 and the command that installs from there. Changes nothing else. |
 | `uninstall` | administrator | Stops the service, removes the registration and the installed programs. Keeps the data folder. Safe to repeat. |
 | `start`, `stop` | administrator | Starts or stops the installed service. |
 
@@ -180,13 +182,44 @@ was built or unpacked. Install copies the programs into the program folder and r
 that copy, with the path in quotes and no arguments.
 
 **The folder install is run from** is the root of trust, and nothing in this stage can
-fully protect it; code signing comes later. Install refuses the obvious mistake: unless
-it is the program folder itself, that folder and both programs in it must be real (not a
-junction or symbolic link), owned by SYSTEM, Administrators or the caller, and writable by
-no other account. Otherwise install stops and says to move the files to a folder only the
-caller can write. A program there may have a second name (a hard link), as every build
-tool's output has: that does not let another account change it. The single-name rule of
-the file check applies in the data and program folders.
+fully protect it; code signing comes later. **Install takes its programs only from a
+folder that the machine's owners control** (owner, 2026-11-27, after the security
+review): unless it is the program folder itself, that folder and both programs in it
+must be real (not a junction or symbolic link), owned by SYSTEM or Administrators, and
+writable by nobody else, **the caller's own account included**. Until then the caller's
+own account was accepted, and the refusal advised a folder in the user's profile: a
+program already running as that user without elevation could replace the service
+program there, and the next install would register it as LocalSystem. A program there
+may have a second name (a hard link): that does not let another account change it. The
+single-name rule of the file check applies in the data and program folders.
+
+**`service stage`** is how a build gets into such a folder. From the folder a build was
+unpacked to, in an administrator terminal, it copies `gputuner.exe` and
+`gputuner-service.exe` into the staging folder (the program folder's name with `-staged`
+added), which it creates with Administrators as owner and a protected access list:
+SYSTEM and Administrators in full, Users only the right to see the folder and read its
+security, and nothing inherited by the files. Each program must be a real file, is read
+once and whole (256 MiB at most), written as read, read back and compared by its
+SHA-256. A staging folder that is there already must pass the trust check and hold
+nothing but earlier copies of the two programs; otherwise it is named and left alone.
+Stage then prints each file's size and SHA-256, says that **these are the files install
+will register to run as SYSTEM and that staging checks nothing about where they came
+from**, so that this is the moment to compare the two values with the ones published
+for the release or with a build that is trusted, and prints the command that installs
+from the staging folder. **It does not run install:** a step that copied and installed
+in one go would install whatever lay in the writable folder at that moment, which is
+the fault it is there to close. What it does close is a file being replaced between
+the moment an administrator looked at it and the moment it is installed; what it cannot
+close is a build that was wrong before it was staged, which only a signature or a
+pinned hash can. Uninstall removes the staging folder when it passes the trust check
+and holds nothing but the two programs; `status` has a line for it.
+
+*Built 2026-11-27, against the tests' made-up machine in temporary folders; it has not
+run elevated on a real one.* Left open: install from the staging folder does not take
+stage's lock, so a stage at the very moment of an install could let install read one
+old and one new program; install leaves the staging folder in place afterwards; a
+symbolic link to a file as a source is tested only where the machine lets an ordinary
+user make one.
 
 **Every wait has a limit:** 30 s for a stop and for the service's process to exit, 60 s
 to reach "running", 5 s for an answer on the pipe, 60 s for hardware discovery. When a
@@ -272,11 +305,21 @@ pinned hash of the service program.
 
 **Start.** The service registers its control handler, reports "start pending", restricts
 its DLL search to the system directory, and claims the pipe name. A name held by another
-process is retried for 10 s; then the service logs who holds it and stops with exit
-code 2, and the failure actions try again later. Once it owns the pipe it reports
-"running". That state means "owns the pipe" and is reached without touching any
-hardware, so Windows start-up never waits on a driver. No helper thread reports progress
-on behalf of work that might hang.
+process is retried for 10 s. **If the name is still held then, or cannot be claimed for
+another reason, the service runs on without it** (since the security review of
+2026-11-27; it used to stop with exit code 2): it logs who holds the name, reports
+"running", and does everything it does except serve clients: the hardware is found, the
+override's decisions at start and the boot guard are made, the watch holds a raised
+ceiling down, the safeguard looks, and in Safe Mode the override is removed. It tries
+the name again every 5 s, says at most once a minute that it is still held, and serves
+clients from the moment it owns it. Owning the name is needed to serve clients and for
+nothing else: a program that takes the name while the service is down must not be able
+to switch the service's own work off. "Running" therefore means "the service's work
+goes on", is reached without touching any hardware, so Windows start-up never waits on
+a driver, and no longer means "owns the pipe"; `service status` says who serves the
+pipe. A run in a console (`--console`) still stops with exit code 2 when the name is
+held: the holder is most likely the installed service, and two must not drive the same
+hardware. No helper thread reports progress on behalf of work that might hang.
 
 **Discovery** then runs in the background. Until the first engine exists, every method
 but `hello` answers `starting`. Discovery has 60 s. Past that the service logs the phase,
@@ -310,7 +353,7 @@ process with exit code 6.
 | Exit code | Meaning |
 |---|---|
 | 1 | The engine could not be started |
-| 2 | The pipe name is held by another process |
+| 2 | The pipe name is held by another process (a run in a console only; the installed service runs on without the name) |
 | 3 | Panic |
 | 4 | Hardware discovery did not finish in time |
 | 5 | The sampler stalled |
@@ -331,6 +374,45 @@ same lines also go to standard error. Under the service control manager, the rea
 service stops with an error is also written to the Windows Application event log, so
 that a trace exists when the data folder cannot be used; a `--console` run does not
 write there.
+
+### The security review of the service as built (2026-11-27)
+
+Three reviewers who had not written the code read it, each with one area: install,
+uninstall and the trust check of files and folders; the pipe, the access levels and the
+clients' check of the server; the service's life and what it does with its privilege.
+They read only. Each finding was then checked against the code before it was acted on.
+The attackers they were told to be: a local user without administrator rights; an
+administrator who is not elevated; anyone who only wants to deny service; and a file
+or value planted before the app is installed.
+
+**Nobody found a way to become SYSTEM from an unprivileged account, or to get a higher
+access level's effect outright.** Found sound, among other things: every method is in
+the access table and the level comes from the token alone; frames, sizes and the
+firmware image are bounded before anything is allocated; the registry writes take
+neither key, name nor data raw from a client or a file; only `reload_driver` restarts
+the adapter, and only the journal's GPU; the vendor's libraries are loaded by absolute
+system path and nothing is spawned; file checks are made on the handle that is then
+used; junctions and links are refused and uninstall follows none; a panic wedges
+nothing and a stop cannot be prevented.
+
+| Finding | Was | Now |
+|---|---|---|
+| A program that takes the pipe's name while the service is down kept the whole service off: no engine, no hold on a raised ceiling, no safeguard, no Safe Mode removal | exit code 2 at every start | fixed: the service runs on without the name ("Start") |
+| Any user could hold all 16 client slots, the administrator's included | no limit per account | fixed: "The slots are shared" under "IPC" |
+| `service install` took its programs from a folder the caller's own account can write; a program running as that user without elevation could replace the service program before install | allowed, and advised | fixed as the owner decided: an administrators-only folder, and `service stage` to get there ("Service install") |
+| The `override` level did not look at the token's integrity level (the attack itself a suspicion: a copy of an elevated token with its integrity lowered) | elevated and Administrators enabled were enough | fixed: high integrity or above is required |
+| Both clients accepted a pipe owned by their own account, also when elevated | accepted | fixed: an elevated client accepts SYSTEM and Administrators only |
+| Characters that are no control characters and still end a line in some viewers, reorder text or hide it reached the log from a client's request | only control characters were taken out | fixed: `gt_core::text`, used by the service's log, by every line appended in the data folder and by the command line's display |
+| A user can open the program folder or the service program without sharing and so block an upgrade, or keep a stopped service from starting until the handle closes | Users may read and run everything in the program folder | **open**: denial of service only; closing it means narrower rights for Users on the service program and the folder, which changes what install writes and has to be tried elevated |
+| Clients that may only read can make the service read the hardware and parse the stored image as fast as they ask; whether that can starve the sampler until the watchdog stops the service is a suspicion | no pace for fresh reads | **open**; the limit of four sessions per account lowers it. Settling it needs sixteen looping clients against a real driver |
+| A request of 1 MiB of nested JSON costs many times its size in memory for a moment | parsed into a tree first | **open**, low: bounded by the slots and freed with the request |
+
+Not covered by any reviewer, and so still owed: the programs' own import tables (which
+libraries Windows loads from the program's folder before `main`); the engine's locking
+under many readers; the budget's governor and guard as code that a client can drive;
+the vendor interface's writes and the firmware map's encoder; the window's "Restart as
+administrator". A review is not a proof: these are the things three careful readers
+found in the time they had.
 
 ## Capability model
 
@@ -439,9 +521,9 @@ Access levels. The service decides from the client's token and never trusts the 
 | Level | Who | Methods |
 |---|---|---|
 | `read` | Any authenticated local user | Everything that only reads |
-| `configure` | SYSTEM, the account the service runs as, or a member of the local Administrators group (elevated or not) | Changes to the app's own stored settings that cannot raise a hardware limit: `set_adapter_rating` |
+| `configure` | SYSTEM, the account the service runs as, or a member of the local Administrators group (elevated or not) | Changes to the app's own stored settings that cannot raise a hardware limit: `set_adapter_rating`, and the adapter budget's methods (its numbers, switching it on and off, its calibrations, forgetting a learned limit). Switching the budget on and a calibration write the power plan's cap on the processor's frequency, which only lowers; a calibration also keeps every core busy for its length |
 | `tune` | The same accounts as `configure` (owner's decision, 2026-11-12: no elevation prompt for ordinary tuning) | Changes to hardware that stay within the machine's own limits, and profiles (milestone 2) |
-| `override` | An elevated administrator: the Administrators group enabled in the token (not deny-only) and the token elevated | Changes beyond factory limits (milestone 6) |
+| `override` | An elevated administrator: the Administrators group enabled in the token (not deny-only), the token elevated, **and its integrity level high or above** (since 2026-11-27: an elevated token whose integrity level was lowered does not count) | Changes beyond factory limits (milestone 6) |
 
 The price of `tune` without elevation is that any program running as an administrator
 account can change the tuning. It can do so only within the ranges the hardware reports,
@@ -451,7 +533,9 @@ A token the client offers below the impersonation level (identification or anony
 is treated as unreadable and holds `read` only.
 
 Two error codes any method can return: `starting` (hardware discovery has not finished;
-try again shortly; `hello` never returns it) and `busy` (every client slot is taken).
+try again shortly; `hello` never returns it) and `busy` (every client slot is taken, the
+client's account already has its four connections, or the slots for clients that may
+only read are taken; the message says which).
 
 Pipe security. Local connections only. While it runs, the service always holds one
 listening instance of the pipe, so the name never becomes free: the next instance is
@@ -459,14 +543,33 @@ created before a connected one is handed to its session, and a connection beyond
 client limit (16) is answered `busy` and closed. A client has 5 s to send its first
 request. Running as LocalSystem, the service names SYSTEM as the pipe's owner.
 
+*The slots are shared* (built 2026-11-27, after the security review). **One account may
+have at most 4 sessions at a time,** by the user of its token; clients whose account the
+service cannot read (a token offered below the impersonation level, as the command
+line's reading calls do) count together as one account. **Clients that may only read
+take at most 12 of the 16 slots,** so that 4 are always left for a client that holds
+`tune` or more: the administrator who has to put a limit back or remove an override.
+Both are decided once the session has identified its client, after its first request;
+one beyond a limit is answered `busy` with the reason and closed, and its slot is free
+again at once. **The idle limit of two minutes counts from the last complete request or
+the sending of its answer,** not from the last byte, so that dribbling bytes keeps no
+slot; a session that has subscribed is exempt from it, as before, and is bounded by the
+limit per account. Turning a client away with every slot taken costs the accept loop
+half a second at most, where it could cost eleven. Left open: connections that have not
+sent their first request yet are not counted per account, so a user who keeps opening
+silent connections (each lasts 5 s at most) can still make a `tune` client's connect a
+race; and one user who withholds the token can use up the four connections that all
+such clients share, which turns away other users' reading calls, not anyone's changes.
+
 Both clients check who serves the pipe before they write anything to it: on the
 connected handle, the pipe's owner must be SYSTEM, Administrators or the client's own
-account. Otherwise the client closes the pipe and reports who owns it. The CLI connects
+account (a service the same user started by hand, for development). **An elevated
+client accepts SYSTEM and Administrators only** (since 2026-11-27): a pipe of its own
+account may have been put there by a program of that account without elevation.
+Otherwise the client closes the pipe and reports who owns it. The CLI connects
 at the identification level, which is enough for everything that only reads, and at the
 impersonation level only for a method that needs `configure` or `tune`. The window needs the
-impersonation level for its Save button and relies on the owner check. Limits per
-account, and slots kept for administrators, are a follow-up: until then one local user
-can occupy every client slot.
+impersonation level for its Save button and relies on the owner check.
 
 JSON field names are `snake_case`. Units are in the field name (`power_mw`,
 `temp_mc` for milli-degrees C, `clock_khz`, `voltage_uv`). `schemas/` holds one example
@@ -4684,7 +4787,8 @@ Each milestone leaves something that can be run and judged.
      public release, and before this app ever restarts the adapter itself. (Built and seen
      live on 2026-11-20, for display adapters: see "The first step of part (d) is built".
      Resume from sleep is not covered by it.)
-   - *Pipe fairness.* A limit per account and slots kept for administrators.
+   - *Pipe fairness.* A limit per account and slots kept for administrators. (Built
+     2026-11-27: see "The slots are shared" under "IPC".)
    - *Baseline key.* One source for the driver version in the key on every backend.
    - *Stable ids* for GPUs on the generic backend.
    - *Client verification of the service program* beyond the pipe's owner, a pinned hash
@@ -4692,7 +4796,9 @@ Each milestone leaves something that can be run and judged.
      system directory only (needs the MSVC toolchain).
    - *An independent security review* of the trust check and of the service's start,
      stop and pipe code as built. The design was reviewed before it was written; the
-     code has only been read by its authors. Owed before any public release.
+     code has only been read by its authors. Owed before any public release. (Made on
+     2026-11-27: see "The security review of the service as built" at the end of "The
+     service at run time".)
 2. **Core tuning with crash-safe apply.** Power limit, GPU temperature limit
    (reduce-only), V/F curve editor, memory clock offset, fan control, profiles and the
    boot guard.

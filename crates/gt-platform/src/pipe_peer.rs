@@ -98,7 +98,10 @@ pub fn pipe_peer(handle: BorrowedHandle<'_>) -> Result<PipePeer, PipePeerError> 
 /// Whether a pipe owned by `owner_sid` may be written to by a client that
 /// runs as `own_user_sid`: the owner is SYSTEM, Administrators, or the
 /// client's own account (a service the same user started for development).
-/// Pure.
+/// **An elevated client passes no account of its own** (an empty string):
+/// a program of the same user that is not elevated could otherwise take
+/// the pipe's name while the service is down and answer an elevated
+/// client with whatever it likes (security review, 2026-11-27). Pure.
 pub fn is_trusted_pipe_owner(owner_sid: &str, own_user_sid: &str) -> bool {
     owner_sid == LOCAL_SYSTEM_SID
         || owner_sid == ADMINISTRATORS_GROUP_SID

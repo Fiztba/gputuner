@@ -101,8 +101,14 @@ pub struct Pipe {
     subscribed: AtomicBool,
     /// Set once the client's first request has arrived whole.
     asked: AtomicBool,
+    /// Set while the listening instance turns a client away: every wait
+    /// then has the turn-away limit.
+    turning_away: AtomicBool,
     /// When the client connected.
     connected_at: Mutex<Instant>,
+    /// When the client's last request arrived whole, or its answer was
+    /// sent; the idle limit counts from here.
+    last_request: Mutex<Instant>,
     limits: Limits,
 }
 
@@ -160,7 +166,9 @@ impl Pipe {
             dead: AtomicBool::new(false),
             subscribed: AtomicBool::new(false),
             asked: AtomicBool::new(false),
+            turning_away: AtomicBool::new(false),
             connected_at: Mutex::new(Instant::now()),
+            last_request: Mutex::new(Instant::now()),
             limits,
         })
     }
@@ -184,9 +192,12 @@ impl Pipe {
         self.dead.store(true, Ordering::Relaxed);
     }
 
-    /// Notes that the client's first request has arrived whole; from now on
-    /// the idle limit applies instead of the first-request limit.
+    /// Notes that a request of the client has arrived whole, or that its
+    /// answer has been sent: from now on the idle limit applies instead of
+    /// the first-request limit, and it counts from this moment. Bytes that
+    /// arrive without making a whole request do not count.
     pub fn note_request(&self) {
+        *self.last_request.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
         self.asked.store(true, Ordering::Relaxed);
     }
 
@@ -195,13 +206,30 @@ impl Pipe {
         self.subscribed.store(subscribed, Ordering::Relaxed);
     }
 
-    /// Whether a read that began at `begun` has waited too long.
-    fn request_overdue(&self, begun: Instant) -> bool {
-        if !self.asked.load(Ordering::Relaxed) {
+    /// Gives every wait for the client now connected to this instance the
+    /// turn-away limit ([`Limits::turn_away`]) until [`Pipe::recycle`]: its
+    /// request, the write of the answer, and the wait for it to hang up.
+    pub fn begin_turn_away(&self) {
+        self.turning_away.store(true, Ordering::Relaxed);
+    }
+
+    fn turning_away(&self) -> bool {
+        self.turning_away.load(Ordering::Relaxed)
+    }
+
+    /// Whether the client has waited too long to send a request: its first
+    /// within the first-request limit (the turn-away limit for a client
+    /// being turned away), each one after it within the idle limit of the
+    /// one before, unless it holds a subscription.
+    fn request_overdue(&self) -> bool {
+        if self.turning_away() || !self.asked.load(Ordering::Relaxed) {
             let connected = *self.connected_at.lock().unwrap_or_else(PoisonError::into_inner);
-            return connected.elapsed() >= self.limits.first_request;
+            let limit =
+                if self.turning_away() { self.limits.turn_away } else { self.limits.first_request };
+            return connected.elapsed() >= limit;
         }
-        !self.subscribed.load(Ordering::Relaxed) && begun.elapsed() >= self.limits.idle
+        let last = *self.last_request.lock().unwrap_or_else(PoisonError::into_inner);
+        !self.subscribed.load(Ordering::Relaxed) && last.elapsed() >= self.limits.idle
     }
 
     /// Waits for an overlapped operation that was just started, waking up
@@ -234,7 +262,9 @@ impl Pipe {
                 // Giving up on a client mid-operation leaves the byte stream
                 // in an unknown state, so the client is dropped.
                 Limit::Write(cancel) => {
-                    let overdue = begun.elapsed() >= self.limits.write
+                    let most =
+                        if self.turning_away() { self.limits.turn_away } else { self.limits.write };
+                    let overdue = begun.elapsed() >= most
                         || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
                     if overdue {
                         self.drop_client();
@@ -242,7 +272,7 @@ impl Pipe {
                     overdue || self.gone()
                 }
                 Limit::Request => {
-                    let overdue = self.request_overdue(begun);
+                    let overdue = self.request_overdue();
                     if overdue {
                         self.drop_client();
                     }
@@ -289,7 +319,9 @@ impl Pipe {
             }
         };
         if connected {
-            *self.connected_at.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+            let now = Instant::now();
+            *self.connected_at.lock().unwrap_or_else(PoisonError::into_inner) = now;
+            *self.last_request.lock().unwrap_or_else(PoisonError::into_inner) = now;
             self.epoch.store(self.sessions.epoch(), Ordering::Relaxed);
         }
         Ok(connected)
@@ -339,11 +371,13 @@ impl Pipe {
     /// client still sends is thrown away. Skipped when the server stops or
     /// the client already stopped reading. The wait always ends: unlike
     /// flushing the pipe, it does not depend on the client ever reading.
+    /// A client being turned away gets the turn-away limit instead.
     fn linger(&self) {
         if self.gone() {
             return;
         }
-        let end = Instant::now() + self.limits.linger;
+        let most = if self.turning_away() { self.limits.turn_away } else { self.limits.linger };
+        let end = Instant::now() + most;
         let mut scratch = [0u8; 256];
         while Instant::now() < end {
             match self.read_some(&mut scratch, Limit::Until(end)) {
@@ -368,11 +402,19 @@ impl Pipe {
         self.dead.store(false, Ordering::Relaxed);
         self.asked.store(false, Ordering::Relaxed);
         self.subscribed.store(false, Ordering::Relaxed);
+        self.turning_away.store(false, Ordering::Relaxed);
     }
 }
 
 impl Read for &Pipe {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // Looked at before every read as well, not only while one waits: a
+        // client that sends a byte now and then completes every read before
+        // the wait would look.
+        if self.request_overdue() {
+            self.drop_client();
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         match self.read_some(buf, Limit::Request) {
             // The client closing its end is a clean end of stream.
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(0),

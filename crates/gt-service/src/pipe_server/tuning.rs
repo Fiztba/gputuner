@@ -57,11 +57,13 @@ pub(super) const SHOWN_ID_CHARS: usize = 64;
 pub(super) const SHOWN_TEXT_CHARS: usize = 400;
 
 /// Text that can hold what a client sent, made fit for one log line: every
-/// control character becomes a space, and what goes beyond `most`
+/// control character becomes a space, and so does every character that
+/// is none and still ends a line in some viewers, reorders it or hides
+/// text ([`gt_core::text::breaks_a_line`]); what goes beyond `most`
 /// characters is cut off and marked. Without this a client could write
 /// anything, of any length, into the service's log. Pure.
 pub fn shown(text: &str, most: usize) -> String {
-    let clean = |c: char| if c.is_control() { ' ' } else { c };
+    let clean = |c: char| if gt_core::text::breaks_a_line(c) { ' ' } else { c };
     let mut out: String = text.chars().take(most).map(clean).collect();
     if text.chars().nth(most).is_some() {
         out.push_str("...");

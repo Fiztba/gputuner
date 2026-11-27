@@ -14,6 +14,7 @@ mod folder_tests;
 mod install_failures;
 mod install_tests;
 mod other_actions;
+mod stage_tests;
 mod status_tests;
 mod waits;
 mod ways_out;

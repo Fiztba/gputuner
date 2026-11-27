@@ -12,7 +12,7 @@ use super::*;
 use crate::pipe::tests::{private_pipe, private_pipe_name};
 
 fn hooks_for(name: &str, answer_limit: Duration) -> RealHooks {
-    RealHooks { pipe_name: name.to_owned(), answer_limit }
+    RealHooks { pipe_name: name.to_owned(), answer_limit, print: true }
 }
 
 fn connect(hooks: &RealHooks) -> Box<dyn Session> {

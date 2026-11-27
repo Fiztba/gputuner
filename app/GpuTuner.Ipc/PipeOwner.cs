@@ -98,6 +98,36 @@ public static class PipeOwner
         return owner?.Value ?? throw new IOException("Windows reported no owner for the pipe.");
     }
 
+    /// <summary>
+    /// The account whose own pipe this process may talk to: its user's, or none when the
+    /// process is elevated. A program of the same user that is not elevated could take the
+    /// pipe's name while the service is down; an elevated window must not believe it
+    /// (security review, 2026-11-27). Null when it cannot be read.
+    /// </summary>
+    public static string? OwnAccountForPipe()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            return OwnAccount(IsElevatedOnWindows(), CurrentUserSidOnWindows());
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException
+                                       or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The rule of <see cref="OwnAccountForPipe"/>, pure: an elevated process has no account of its own here.</summary>
+    public static string? OwnAccount(bool elevated, string? ownSid) => elevated ? null : ownSid;
+
+    [SupportedOSPlatform("windows")]
+    private static bool IsElevatedOnWindows()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
     [SupportedOSPlatform("windows")]
     private static string? CurrentUserSidOnWindows()
     {

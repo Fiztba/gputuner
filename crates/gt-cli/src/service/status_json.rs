@@ -171,6 +171,7 @@ pub fn to_json(report: &StatusReport) -> Value {
         },
         "program_folder": folder_json(&report.program_folder),
         "programs": programs,
+        "staging_folder": folder_json(&report.staging_folder),
         "data_folder": folder_json(&report.data_folder),
         "log": {
             "path": log_path,

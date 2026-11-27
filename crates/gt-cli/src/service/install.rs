@@ -96,8 +96,8 @@ fn later_steps(
             "Install runs from the program folder {}, so nothing is copied.",
             program_dir.display()
         )),
-        Source::Folder { dir, trust } => {
-            programs::copy_programs(env, dir, trust, program_dir, progress).map_err(step)?;
+        Source::Folder { dir } => {
+            programs::copy_programs(env, dir, program_dir, progress).map_err(step)?;
         }
     }
     programs::check_installed_service(env, program_dir).map_err(step)?;

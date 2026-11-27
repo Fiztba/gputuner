@@ -79,13 +79,22 @@ pub struct RealHooks {
     pipe_name: String,
     /// How long an answer on the pipe is waited for.
     answer_limit: Duration,
+    /// Whether the lines of progress are printed (not when the action's
+    /// output is one JSON object).
+    print: bool,
 }
 
 impl RealHooks {
     /// The hooks for this machine: the service's own pipe name, and 5 s for
     /// an answer on it.
     pub fn machine() -> Self {
-        Self { pipe_name: gt_ipc::PIPE_NAME.to_owned(), answer_limit: ANSWER_LIMIT }
+        Self { pipe_name: gt_ipc::PIPE_NAME.to_owned(), answer_limit: ANSWER_LIMIT, print: true }
+    }
+
+    /// [`RealHooks::machine`] that prints no lines of progress, for an
+    /// action whose output is one JSON object.
+    pub fn quiet() -> Self {
+        Self { print: false, ..Self::machine() }
     }
 
     /// Opens the pipe at the identification level, which is enough for
@@ -107,7 +116,9 @@ impl Process for ProcessWatch {
 
 impl Hooks for RealHooks {
     fn say(&self, line: &str) {
-        println!("{line}");
+        if self.print {
+            println!("{line}");
+        }
     }
 
     fn unix_ms(&self) -> u64 {

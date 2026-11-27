@@ -4,10 +4,15 @@
 //! `docs/ARCHITECTURE.md`. In short:
 //!
 //! - `status` needs no rights and changes nothing.
-//! - `install`, `uninstall`, `start` and `stop` need administrator rights.
-//!   Without them they refuse before changing anything, print the command
-//!   to run from an administrator terminal, and exit with code 3. This
-//!   program never raises its own rights.
+//! - `stage`, `install`, `uninstall`, `start` and `stop` need administrator
+//!   rights. Without them they refuse before changing anything, print the
+//!   command to run from an administrator terminal, and exit with code 3.
+//!   This program never raises its own rights.
+//! - Install takes its programs only from a folder that SYSTEM or
+//!   Administrators own and nobody else can write (or from the program
+//!   folder itself). `stage` copies them into such a folder, the staging
+//!   folder beside the program folder, and prints their SHA-256 values to
+//!   be compared before install.
 //! - Every wait has a limit, and nothing here ever ends a process.
 //!
 //! Everything that touches the machine goes through [`env::Env`], so each
@@ -17,7 +22,8 @@
 //! `programs` (step 5), `verify` (steps 6 to 8 and the putting back),
 //! `safe_mode` (the registration for Safe Mode, a step of install between 6
 //! and 7, and the removal of this app's override values and of that
-//! registration in uninstall), `install`, `uninstall`, `startstop` and
+//! registration in uninstall), `stage` (with `staging`, the staging
+//! folder's path and contents), `install`, `uninstall`, `startstop` and
 //! `status` (with `status_text` and `status_json`). `text` holds the wording they share. `real` builds the
 //! one real `Env`; `winfile` holds the two file calls that need the Windows
 //! API directly.
@@ -29,6 +35,8 @@ mod install;
 mod programs;
 mod real;
 mod safe_mode;
+mod stage;
+mod staging;
 mod startstop;
 mod status;
 mod status_json;
@@ -51,6 +59,12 @@ use env::Hooks;
 pub enum Action {
     /// Report the registration, the state, the pipe and the folders.
     Status {
+        /// Print one JSON object instead of text.
+        json: bool,
+    },
+    /// Copy the two programs into the staging folder and report their
+    /// SHA-256 values.
+    Stage {
         /// Print one JSON object instead of text.
         json: bool,
     },
@@ -167,7 +181,11 @@ impl<'a> Progress<'a> {
 pub fn run(action: &Action) -> u8 {
     let control = gt_svcctl::Scm::new(gt_platform::SERVICE_NAME);
     let clock = gt_svcctl::SystemClock::new();
-    let hooks = real::RealHooks::machine();
+    // With --json the lines of progress are not printed: the one object is.
+    let hooks = match action {
+        Action::Stage { json: true } => real::RealHooks::quiet(),
+        _ => real::RealHooks::machine(),
+    };
     let ways_out = real::RealWaysOut;
     let env = real::env(&control, &hooks, &ways_out, &clock);
     let result = match action {
@@ -180,6 +198,17 @@ pub fn run(action: &Action) -> u8 {
             }
             return 0;
         }
+        Action::Stage { json } => stage::stage(&env).map(|staged| {
+            if *json {
+                let value = stage::to_json(&staged);
+                // Serialising a `Value` cannot fail; the fallback keeps this
+                // panic-free.
+                let text =
+                    serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+                println!("{text}");
+            }
+            staged.report
+        }),
         Action::Install => install::install(&env),
         Action::Uninstall => uninstall::uninstall(&env),
         Action::Start => startstop::start(&env),

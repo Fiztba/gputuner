@@ -106,6 +106,8 @@ fn service_actions_parse() {
     assert_eq!(service(&["service", "status"]), Action::Status { json: false });
     assert_eq!(service(&["service", "status", "--json"]), Action::Status { json: true });
     assert_eq!(service(&["--json", "service", "status"]), Action::Status { json: true });
+    assert_eq!(service(&["service", "stage"]), Action::Stage { json: false });
+    assert_eq!(service(&["service", "stage", "--json"]), Action::Stage { json: true });
     assert_eq!(service(&["service", "install"]), Action::Install);
     assert_eq!(service(&["service", "uninstall"]), Action::Uninstall);
     assert_eq!(service(&["service", "start"]), Action::Start);
@@ -116,9 +118,10 @@ fn service_actions_parse() {
 #[test]
 fn bad_service_arguments_are_usage_errors() {
     let error = |words: &[&str]| parsed(words).unwrap_err();
-    assert!(error(&["service"]).contains("service needs an action: status, install"));
+    assert!(error(&["service"]).contains("service needs an action: status, stage, install"));
     assert!(error(&["service", "remove"]).contains("unknown service action 'remove'"));
     assert!(error(&["service", "install", "now"]).contains("too many arguments"));
+    assert!(error(&["service", "stage", "now"]).contains("too many arguments"));
     assert!(error(&["service", "status", "x"]).contains("too many arguments"));
     for action in ["install", "uninstall", "start", "stop"] {
         let refused = error(&["service", action, "--json"]);
@@ -134,7 +137,10 @@ fn bad_service_arguments_are_usage_errors() {
 fn the_usage_text_lists_the_service_actions_and_the_exit_codes() {
     for part in [
         "service status",
+        "service stage",
+        "SHA-256",
         "service install",
+        "SYSTEM or Administrators own and nobody else can write",
         "service uninstall",
         "service start",
         "service stop",

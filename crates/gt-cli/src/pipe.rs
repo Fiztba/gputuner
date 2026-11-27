@@ -173,9 +173,11 @@ impl Service {
             ))
         })?;
         // An account that cannot be read is nobody's own: then only SYSTEM
-        // and Administrators count as owners.
+        // and Administrators count as owners. The same holds for an
+        // elevated command line: a pipe of its own account is one that a
+        // program without elevation could have put there.
         let own_sid = gt_platform::token::current_process_token_facts()
-            .map(|facts| facts.user_sid)
+            .map(|facts| if facts.is_elevated { String::new() } else { facts.user_sid })
             .unwrap_or_default();
         // On refusal `pipe` is dropped here, closed without a byte written.
         judge_peer(&peer, &own_sid)?;

@@ -25,9 +25,10 @@ pub const STEP: &str = "Step 5 (programs)";
 /// The two programs, the service first.
 pub const PROGRAM_NAMES: [&str; 2] = [SERVICE_EXE_NAME, CLI_EXE_NAME];
 
-/// A program larger than this is not read. The real ones are a few MiB;
-/// the cap only keeps an absurd file from being pulled into memory.
-const MAX_PROGRAM_BYTES: u64 = 256 * 1024 * 1024;
+/// A program larger than this is not read (by install, nor by `stage`).
+/// The real ones are a few MiB; the cap only keeps an absurd file from
+/// being pulled into memory.
+pub const MAX_PROGRAM_BYTES: u64 = 256 * 1024 * 1024;
 
 /// How often a move is tried again when another program (a virus scanner,
 /// typically) has the file open for a moment.
@@ -40,9 +41,9 @@ pub fn new_name(program: &str) -> String {
 }
 
 /// Reads the program `name` from the folder install runs from, once, on a
-/// handle that passed the source file check under `trust` (SYSTEM,
-/// Administrators or the caller as owner; writable by no other account; not
-/// a junction or symbolic link; a second name is allowed).
+/// handle that passed the source file check under `trust`, the program
+/// folder's own (SYSTEM or Administrators as owner; writable by no other
+/// account; not a junction or symbolic link; a second name is allowed).
 fn read_source(dir: &Path, name: &str, trust: &Trust) -> Result<Vec<u8>, String> {
     let path = dir.join(name);
     let (mut file, size) = match secure_dir::open_source_file(&path, trust) {
@@ -90,7 +91,7 @@ fn write_new(env: &Env<'_>, program_dir: &Path, name: &str, bytes: &[u8]) -> Res
 /// Moves the file `new` over `target`. A sharing violation is tried again
 /// a few times, because it is often another program looking at a file for
 /// a moment. The error is the Windows error code of the last try.
-fn move_with_retries(env: &Env<'_>, new: &Path, target: &Path) -> Result<(), u32> {
+pub fn move_with_retries(env: &Env<'_>, new: &Path, target: &Path) -> Result<(), u32> {
     let mut attempt = 0;
     loop {
         match winfile::move_over(new, target) {
@@ -167,13 +168,12 @@ fn move_into_place(
 pub fn copy_programs(
     env: &Env<'_>,
     source_dir: &Path,
-    source_trust: &Trust,
     program_dir: &Path,
     progress: &mut Progress<'_>,
 ) -> Result<(), String> {
     let mut contents = Vec::new();
     for name in PROGRAM_NAMES {
-        contents.push((name, read_source(source_dir, name, source_trust)?));
+        contents.push((name, read_source(source_dir, name, &env.trust)?));
     }
     // The folder is judged again before anything is written into it.
     secure_dir::check_dir(program_dir, &env.trust).map_err(|e| {
@@ -250,7 +250,8 @@ pub fn check_service_file(env: &Env<'_>, program_dir: &Path) -> Result<(), Strin
         Err(error) => Err(format!(
             "The installed service program {} does not pass the file check: it {error}. Windows \
              would run it as SYSTEM, so it is not registered. An administrator has to remove \
-             that file; then run install again from the folder the programs were unpacked to.",
+             that file; then run 'gputuner service stage' from the folder the programs were \
+             unpacked to, and install as it then says.",
             program.display()
         )),
     }

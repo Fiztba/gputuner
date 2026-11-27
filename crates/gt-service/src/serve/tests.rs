@@ -148,19 +148,24 @@ impl Run {
         watcher: Arc<dyn crate::adapters::AdapterWatcher>,
         start_engine: impl Fn() -> io::Result<Engine> + Send + Sync + 'static,
     ) -> Self {
-        let name = test_pipe_name(tag);
-        let stop = Stop::new();
-        let ready = Arc::new(AtomicBool::new(false));
         let service = Service {
-            pipe_name: name.clone(),
-            stop: Arc::clone(&stop),
+            pipe_name: test_pipe_name(tag),
+            stop: Stop::new(),
             start_engine: Arc::new(start_engine),
             reload_settings: Box::new(|_| {}),
             identify,
             limits,
             timing,
             adapters: watcher,
+            without_pipe: WithoutPipe::CarryOn,
         };
+        Self::of(service)
+    }
+
+    /// A run of `service`, as it is given.
+    pub(super) fn of(service: Service) -> Self {
+        let (name, stop) = (service.pipe_name.clone(), Arc::clone(&service.stop));
+        let ready = Arc::new(AtomicBool::new(false));
         let became_ready = Arc::clone(&ready);
         let thread = thread::spawn(move || {
             serve(service, || became_ready.store(true, Ordering::SeqCst))
@@ -228,7 +233,7 @@ fn clients_are_told_starting_until_discovery_has_finished_and_a_requested_stop_i
 }
 
 #[test]
-fn a_pipe_name_that_stays_held_stops_the_service_with_exit_code_2_before_it_is_ready() {
+fn a_console_run_whose_pipe_name_stays_held_stops_with_exit_code_2_before_it_is_ready() {
     let name = test_pipe_name("serve-held");
     // Another server of that name: a run of the service that came first.
     let other = Run::start("serve-held", Limits::default(), fast(), || Ok(engine_without_gpus()));
@@ -238,9 +243,21 @@ fn a_pipe_name_that_stays_held_stops_the_service_with_exit_code_2_before_it_is_r
     let limits = Limits { claim_wait: Duration::from_millis(400), ..Limits::default() };
     let started = Arc::new(AtomicBool::new(false));
     let touched = Arc::clone(&started);
-    let late = Run::start("serve-held", limits, fast(), move || {
-        touched.store(true, Ordering::SeqCst);
-        Ok(engine_without_gpus())
+    let late = Run::of(Service {
+        pipe_name: name.clone(),
+        stop: Stop::new(),
+        start_engine: Arc::new(move || {
+            touched.store(true, Ordering::SeqCst);
+            Ok(engine_without_gpus())
+        }),
+        reload_settings: Box::new(|_| {}),
+        identify: pipe_server::live_identify(),
+        limits,
+        timing: fast(),
+        adapters: crate::testing::HandWatcher::new(Vec::new()),
+        // A console run, which must not run beside the service that holds
+        // the name.
+        without_pipe: WithoutPipe::Stop,
     });
     let ready = Arc::clone(&late.ready);
     let outcome = late.outcome();
@@ -435,7 +452,9 @@ fn a_pipe_instance_that_cannot_be_created_while_running_stops_the_service_with_e
             let start: Arc<StartEngine> = Arc::new(|| Ok(engine_without_gpus()));
             let on_ready = || ready.store(true, Ordering::SeqCst);
             let adapters = Adapters::new(crate::testing::HandWatcher::new(Vec::new()), fast().adapter_close);
-            serve_claimed(claimed, &name, &ctx, start, adapters, fast(), on_ready)
+            let without_pipe = WithoutPipe::CarryOn;
+            let parts = super::Parts { pipe_name: &name, start_engine: start, adapters, timing: fast(), without_pipe };
+            serve_claimed(claimed, &ctx, parts, on_ready)
         })
     };
     wait_for("the service to own its pipe", || ready.load(Ordering::SeqCst));

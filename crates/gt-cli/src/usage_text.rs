@@ -185,16 +185,22 @@ Commands:
   budget reserve clear
                      forget the stored system reserve (needs the service)
 
-The Windows service (install, uninstall, start and stop need an administrator terminal):
+The Windows service (all but status need an administrator terminal):
   service status     the registration, whether it is registered for Safe Mode, the state,
-                     who serves the pipe, and whether the folders and the installed programs
-                     pass the trust check (--json)
+                     who serves the pipe, whether the folders and the installed programs
+                     pass the trust check, and whether a staging folder is there (--json)
+  service stage      copy gputuner.exe and gputuner-service.exe from the folder this program
+                     is in to the staging folder beside the program folder, which only
+                     administrators can change, and print their SHA-256 values to compare
+                     with the published ones before install (--json)
   service install    copy the programs into the program folder, register the service and
                      register it for Safe Mode, start it and check that it answers; also the
-                     upgrade, safe to repeat
+                     upgrade, safe to repeat. It takes the programs only from a folder that
+                     SYSTEM or Administrators own and nobody else can write: run it from the
+                     staging folder, as stage says
   service uninstall  stop the service, remove GPUTuner's override values, the registration,
-                     the Safe Mode registration and the installed programs; the data folder
-                     is kept
+                     the Safe Mode registration, the installed programs and the staging
+                     folder; the data folder is kept
   service start      start the installed service
   service stop       stop the installed service
 

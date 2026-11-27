@@ -11,6 +11,7 @@ use gt_svcctl::{Registration, State, Status};
 
 use super::env::{desired, wanted_failure_actions, Env, PipeState};
 use super::programs::PROGRAM_NAMES;
+use super::staging;
 use super::text::{self, LogTail};
 
 /// What the service control manager says about the service.
@@ -128,6 +129,9 @@ pub struct StatusReport {
     pub program_folder: FolderView,
     /// The installed programs, the service first.
     pub programs: Vec<ProgramView>,
+    /// The staging folder `gputuner service stage` fills, beside the
+    /// program folder: whether it is there and passes the trust check.
+    pub staging_folder: FolderView,
     /// The data folder.
     pub data_folder: FolderView,
     /// The end of the service log.
@@ -212,9 +216,13 @@ fn pipe_view(env: &Env<'_>, service: &ServiceView) -> PipeView {
         };
     };
     let own_sid = env.token.as_ref().map(|token| token.user_sid.as_str());
+    // An elevated caller trusts no pipe of its own account, as the
+    // connection itself does not (`pipe::Service::connect`).
+    let own_account =
+        env.token.as_ref().filter(|token| !token.is_elevated).map(|token| token.user_sid.as_str());
     PipeView {
         server: Some(text::server(env, peer)),
-        owner_trusted: Some(is_trusted_pipe_owner(&peer.owner_sid, own_sid.unwrap_or(""))),
+        owner_trusted: Some(is_trusted_pipe_owner(&peer.owner_sid, own_account.unwrap_or(""))),
         owner_is_caller: own_sid.map(|own| own == peer.owner_sid),
         served_by: Some(served_by(service, peer.server_pid)),
         state,
@@ -230,6 +238,11 @@ pub fn status(env: &Env<'_>) -> StatusReport {
     let pipe = pipe_view(env, &service);
     let program_folder = folder_view(env, &env.program_dir);
     let data_folder = folder_view(env, &env.data_dir);
+    let staging_path = env.program_dir.as_ref().map_err(Clone::clone).and_then(|dir| {
+        staging::staging_dir(dir)
+            .ok_or_else(|| format!("the program folder {} has no name of its own", dir.display()))
+    });
+    let staging_folder = folder_view(env, &staging_path);
     let programs = PROGRAM_NAMES
         .iter()
         .map(|&name| {
@@ -255,6 +268,7 @@ pub fn status(env: &Env<'_>) -> StatusReport {
         pipe,
         program_folder,
         programs,
+        staging_folder,
         data_folder,
         log,
     }
