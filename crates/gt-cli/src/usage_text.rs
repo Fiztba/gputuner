@@ -189,10 +189,14 @@ The Windows service (all but status need an administrator terminal):
   service status     the registration, whether it is registered for Safe Mode, the state,
                      who serves the pipe, whether the folders and the installed programs
                      pass the trust check, and whether a staging folder is there (--json)
-  service stage      copy gputuner.exe and gputuner-service.exe from the folder this program
-                     is in to the staging folder beside the program folder, which only
-                     administrators can change, and print their SHA-256 values to compare
-                     with the published ones before install (--json)
+  service stage [--from <folder>]
+                     copy gputuner.exe and gputuner-service.exe to the staging folder
+                     beside the program folder, which only administrators can change, and
+                     print their SHA-256 values to compare with the published ones before
+                     install (--json). With --from, from that folder: this is how the
+                     GPUTuner that is installed stages a new build, which it only reads,
+                     so that nothing from the new build's folder runs as administrator.
+                     Without it, from the folder this program is in (a first install)
   service install    copy the programs into the program folder, register the service and
                      register it for Safe Mode, start it and check that it answers; also the
                      upgrade, safe to repeat. It takes the programs only from a folder that

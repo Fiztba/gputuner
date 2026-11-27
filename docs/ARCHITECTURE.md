@@ -214,6 +214,35 @@ close is a build that was wrong before it was staged, which only a signature or 
 pinned hash can. Uninstall removes the staging folder when it passes the trust check
 and holds nothing but the two programs; `status` has a line for it.
 
+**A program cannot vouch for the folder it was itself started from** (found on
+2026-11-27, the day after `stage` was built, by reading both programs' import tables,
+which no reviewer had covered). `gputuner.exe` and `gputuner-service.exe` name libraries
+that Windows does not keep on its list of known DLLs (`dxgi.dll`, `pdh.dll`,
+`powrprof.dll`, `bcrypt.dll`, `bcryptprimitives.dll`, and `cfgmgr32.dll` in the
+service), and Windows looks for those beside the program first, before `main` has run
+and so before the service's own restriction of its search. In the program folder and in
+the staging folder that is harmless: only administrators can put a file there. But
+`service stage` as first built was to be run, with administrator rights, **from the
+build's own folder**, which the user's account can write: a library planted there under
+one of those names, or a replaced `gputuner.exe`, would have run elevated before stage
+checked anything, and could have printed any hashes it liked. So:
+
+- **`service stage --from <folder>`:** the GPUTuner that is *installed* stages a new
+  build. It runs from the program folder, reads the two files in the folder given as
+  data, and runs nothing from there. This is the way of every upgrade, and the refusal
+  of an untrusted source names it first, with the full command, wherever a program
+  folder that passes the trust check holds a `gputuner.exe` (with the older way after
+  it, for an installed build that does not know `stage` yet).
+- **A first install has no trusted program on the machine,** and nothing this app can
+  do changes that: the refusal says to compare both files' SHA-256 with the published
+  values *first*, with Windows' own `Get-FileHash`, and then to run this program's
+  `service stage`. Run that way from a folder that fails the trust check, stage ends
+  with a note that says it cannot vouch for the folder it was started from, and gives
+  the command for next time.
+- What would close it for good is listed under "Build order" already: the programs'
+  own imports taken from the system directory only (a linker setting of the MSVC
+  toolchain), a pinned hash, and code signing.
+
 *Built 2026-11-27, against the tests' made-up machine in temporary folders; it has not
 run elevated on a real one.* Left open: install from the staging folder does not take
 stage's lock, so a stage at the very moment of an install could let install read one
@@ -407,12 +436,13 @@ nothing and a stop cannot be prevented.
 | Clients that may only read can make the service read the hardware and parse the stored image as fast as they ask; whether that can starve the sampler until the watchdog stops the service is a suspicion | no pace for fresh reads | **open**; the limit of four sessions per account lowers it. Settling it needs sixteen looping clients against a real driver |
 | A request of 1 MiB of nested JSON costs many times its size in memory for a moment | parsed into a tree first | **open**, low: bounded by the slots and freed with the request |
 
-Not covered by any reviewer, and so still owed: the programs' own import tables (which
-libraries Windows loads from the program's folder before `main`); the engine's locking
+Not covered by any reviewer, and so still owed: the engine's locking
 under many readers; the budget's governor and guard as code that a client can drive;
 the vendor interface's writes and the firmware map's encoder; the window's "Restart as
 administrator". A review is not a proof: these are the things three careful readers
-found in the time they had.
+found in the time they had. (The programs' own import tables, which no reviewer had
+covered, were read the same day: see "A program cannot vouch for the folder it was
+itself started from" under "Service install".)
 
 ## Capability model
 

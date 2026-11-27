@@ -55,7 +55,7 @@ use std::fmt;
 use env::Hooks;
 
 /// What `gputuner service` should do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Report the registration, the state, the pipe and the folders.
     Status {
@@ -67,6 +67,11 @@ pub enum Action {
     Stage {
         /// Print one JSON object instead of text.
         json: bool,
+        /// The folder that holds the build to stage (`--from`); without
+        /// it, the folder this program is in. With it, a program that is
+        /// already trusted (the installed one) stages a build it only
+        /// reads: nothing from that folder runs.
+        from: Option<std::path::PathBuf>,
     },
     /// Install, upgrade or put right the service.
     Install,
@@ -183,7 +188,7 @@ pub fn run(action: &Action) -> u8 {
     let clock = gt_svcctl::SystemClock::new();
     // With --json the lines of progress are not printed: the one object is.
     let hooks = match action {
-        Action::Stage { json: true } => real::RealHooks::quiet(),
+        Action::Stage { json: true, .. } => real::RealHooks::quiet(),
         _ => real::RealHooks::machine(),
     };
     let ways_out = real::RealWaysOut;
@@ -198,7 +203,7 @@ pub fn run(action: &Action) -> u8 {
             }
             return 0;
         }
-        Action::Stage { json } => stage::stage(&env).map(|staged| {
+        Action::Stage { json, from } => stage::stage_from(&env, from.as_deref()).map(|staged| {
             if *json {
                 let value = stage::to_json(&staged);
                 // Serialising a `Value` cannot fail; the fallback keeps this

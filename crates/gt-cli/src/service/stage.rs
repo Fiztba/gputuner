@@ -266,9 +266,22 @@ fn put_in_place(env: &Env<'_>, dir: &Path, contents: &[(&str, Vec<u8>)]) -> Resu
     Ok(())
 }
 
-/// Stages the two programs. Needs administrator rights, as install does;
-/// without them nothing is touched.
+/// Stages the two programs from the folder this program is in. Needs
+/// administrator rights, as install does; without them nothing is touched.
 pub fn stage(env: &Env<'_>) -> Result<Staged, ActionError> {
+    stage_from(env, None)
+}
+
+/// Stages the two programs from `from`, or from the folder this program is
+/// in when there is none.
+///
+/// With `from`, a program that is already trusted (the GPUTuner that is
+/// installed) stages a build it only reads: nothing from the build's
+/// folder runs. Without it, this program was itself started from the
+/// build's folder, with administrator rights, and cannot vouch for that
+/// folder; when the folder fails the trust check, the report ends by
+/// saying so and naming the other way.
+pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionError> {
     checks::require_rights(env, "stage")?;
     let program_dir = env.program_dir.as_ref().map_err(|reason| {
         failed(format!("The program folder cannot be located: {reason}. Nothing was changed."))
@@ -280,23 +293,46 @@ pub fn stage(env: &Env<'_>) -> Result<Staged, ActionError> {
             program_dir.display()
         ))
     })?;
-    let source_dir = env.source_dir().map_err(|reason| {
-        failed(format!(
-            "The folder stage runs from cannot be found out: {reason}. Nothing was changed."
-        ))
-    })?;
+    let given;
+    let (source_dir, what, instead): (&Path, &str, &str) = match from {
+        Some(folder) => {
+            given = std::path::absolute(folder).map_err(|error| {
+                failed(format!(
+                    "The folder given with --from, {}, could not be made a full path: {error}. \
+                     Nothing was changed.",
+                    folder.display()
+                ))
+            })?;
+            if !given.is_dir() {
+                return Err(failed(format!(
+                    "The folder given with --from, {}, is not a folder that is there. Nothing \
+                     was changed.",
+                    given.display()
+                )));
+            }
+            (given.as_path(), "The folder given with --from is", "Give")
+        }
+        None => {
+            let own = env.source_dir().map_err(|reason| {
+                failed(format!(
+                    "The folder stage runs from cannot be found out: {reason}. Nothing was changed."
+                ))
+            })?;
+            (own, "Stage runs from", "Run stage from")
+        }
+    };
     if dirs::same_file(source_dir, &dir).unwrap_or(false) {
         return Err(failed(format!(
-            "Stage runs from the staging folder {} itself, so there is nothing to copy: the \
-             programs in it are already staged. Run stage from the folder a build was unpacked \
+            "{what} the staging folder {} itself, so there is nothing to copy: the \
+             programs in it are already staged. {instead} the folder a build was unpacked \
              to. Nothing was changed.",
             dir.display()
         )));
     }
     if dirs::same_file(source_dir, program_dir).unwrap_or(false) {
         return Err(failed(format!(
-            "Stage runs from the program folder {}, which holds the installed programs. Run it \
-             from the folder a new build was unpacked to. Nothing was changed.",
+            "{what} the program folder {}, which holds the installed programs. {instead} \
+             the folder a new build was unpacked to. Nothing was changed.",
             program_dir.display()
         )));
     }
@@ -364,6 +400,23 @@ pub fn stage(env: &Env<'_>) -> Result<Staged, ActionError> {
     progress.say(
         "Nothing else was changed: no service, no registry, no program folder and no data folder.",
     );
+    // Started from the build's own folder, and that folder is not one only
+    // administrators can change: this program cannot vouch for it.
+    if from.is_none() && secure_dir::check_dir(source_dir, &env.trust).is_err() {
+        progress.say(format!(
+            "Note: this program was itself started from {}, which is not a folder that only \
+             administrators can change. It ran with your administrator rights, and so did \
+             anything Windows loaded from that folder with it; it cannot check that for you. \
+             For a first install there is no other way, which is why the files' SHA-256 are \
+             to be compared with the published values before anything in that folder is run. \
+             Once GPUTuner is installed, let the installed program stage a new build, which \
+             it only reads:",
+            source_dir.display()
+        ));
+        for line in text::stage_from_lines(&program_dir.join(CLI_EXE_NAME), source_dir) {
+            progress.say(format!("  {line}"));
+        }
+    }
     Ok(Staged {
         dir,
         source_dir: source_dir.to_path_buf(),

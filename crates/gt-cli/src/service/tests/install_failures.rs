@@ -101,7 +101,7 @@ fn a_source_folder_others_can_write_or_a_missing_program_stops_install() {
     let stage = text::command_lines(&machine.own_exe, "stage");
     for part in [
         "can be written by Users (S-1-5-32-545)",
-        "run 'gputuner service stage' from this folder",
+        "with 'gputuner service stage' from this folder",
         &stage[0],
         "Nothing was changed.",
     ] {

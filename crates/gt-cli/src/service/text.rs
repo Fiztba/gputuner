@@ -119,6 +119,23 @@ pub fn command_lines(exe: &Path, action: &str) -> Vec<String> {
     ]
 }
 
+/// The command with which the program at `exe` stages the build in
+/// `folder` (`service stage --from`), to be typed in an administrator
+/// terminal: one line for PowerShell and one for Command Prompt, which
+/// quote differently. Pure.
+pub fn stage_from_lines(exe: &Path, folder: &Path) -> Vec<String> {
+    let (exe, folder) = (exe.display().to_string(), folder.display().to_string());
+    vec![
+        // In single quotes PowerShell expands nothing; a quote is doubled.
+        format!(
+            "PowerShell:      & '{}' service stage --from '{}'",
+            exe.replace('\'', "''"),
+            folder.replace('\'', "''")
+        ),
+        format!("Command Prompt:  \"{exe}\" service stage --from \"{folder}\""),
+    ]
+}
+
 /// Makes text that comes from outside this program safe to print: every
 /// control character and every invisible formatting character becomes `?`
 /// (a tab becomes a space), so that nothing in it can move the cursor,

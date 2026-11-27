@@ -106,8 +106,27 @@ fn service_actions_parse() {
     assert_eq!(service(&["service", "status"]), Action::Status { json: false });
     assert_eq!(service(&["service", "status", "--json"]), Action::Status { json: true });
     assert_eq!(service(&["--json", "service", "status"]), Action::Status { json: true });
-    assert_eq!(service(&["service", "stage"]), Action::Stage { json: false });
-    assert_eq!(service(&["service", "stage", "--json"]), Action::Stage { json: true });
+    assert_eq!(service(&["service", "stage"]), Action::Stage { json: false, from: None });
+    assert_eq!(service(&["service", "stage", "--json"]), Action::Stage { json: true, from: None });
+    let from = || Some(std::path::PathBuf::from(r"C:\Builds\new one"));
+    assert_eq!(
+        service(&["service", "stage", "--from", r"C:\Builds\new one"]),
+        Action::Stage { json: false, from: from() }
+    );
+    assert_eq!(
+        service(&["service", "stage", r"--from=C:\Builds\new one", "--json"]),
+        Action::Stage { json: true, from: from() }
+    );
+    // It belongs to stage alone, and needs its folder.
+    for wrong in [
+        &["service", "install", "--from", "x"][..],
+        &["status", "--from", "x"],
+        &["service", "stage", "--from"],
+        &["service", "stage", "--from="],
+    ] {
+        let args: Vec<String> = wrong.iter().map(|word| (*word).to_owned()).collect();
+        assert!(matches!(parse(&args), Err(CliError::Usage(_))), "{wrong:?}");
+    }
     assert_eq!(service(&["service", "install"]), Action::Install);
     assert_eq!(service(&["service", "uninstall"]), Action::Uninstall);
     assert_eq!(service(&["service", "start"]), Action::Start);

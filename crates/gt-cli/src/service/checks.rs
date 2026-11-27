@@ -99,25 +99,82 @@ fn found_text(error: &SecureDirError, own_sid: &str) -> String {
     }
 }
 
+/// How the programs get into the staging folder, for a refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageAdvice {
+    /// The command with which the GPUTuner that is installed stages the
+    /// build (`service stage --from`), when one is installed in a program
+    /// folder that passes the trust check. It only reads the build, so
+    /// nothing from the build's folder runs as administrator.
+    pub by_installed: Option<Vec<String>>,
+    /// This program's own `service stage`, one line per kind of terminal
+    /// when they differ: the way of a first install.
+    pub by_this: Vec<String>,
+}
+
+/// The advice for the build in `source_dir`: by the installed program
+/// where `program_dir` passes the trust check and holds one, and always
+/// by this program itself. Only reads.
+pub fn stage_advice(env: &Env<'_>, program_dir: &Path, source_dir: &Path) -> StageAdvice {
+    let installed = program_dir.join(CLI_EXE_NAME);
+    let trusted = secure_dir::check_dir(program_dir, &env.trust).is_ok() && installed.is_file();
+    StageAdvice {
+        by_installed: trusted.then(|| text::stage_from_lines(&installed, source_dir)),
+        by_this: env.command_for("stage"),
+    }
+}
+
 /// What is wrong with the folder install runs from, or with a program in
-/// it: what was found, why that matters, and the `stage` command that puts
-/// the programs where install takes them from. `path` is what failed;
-/// `stage` is the command for this program's `service stage`, one line per
-/// kind of terminal when they differ.
-pub fn source_problem(path: &Path, found: &str, stage: &[String]) -> String {
+/// it: what was found, why that matters, and how the programs get to
+/// where install takes them from. `path` is what failed.
+///
+/// A program cannot vouch for the folder it was itself started from: with
+/// administrator rights, whatever lies in that folder under this program's
+/// name, or under the name of a library Windows looks for beside it, has
+/// already run. So the advice sends an upgrade to the GPUTuner that is
+/// installed, which reads the new build as files, and tells a first
+/// install to check the files with Windows' own means first.
+pub fn source_problem(path: &Path, found: &str, advice: &StageAdvice) -> String {
     let mut message = format!(
         "Install takes the programs only from a folder that SYSTEM or Administrators own and \
          nobody else can write, and {} {found}. Whoever can change these files before install \
          becomes SYSTEM, and a program running as you without elevation can change files you \
-         own. Nothing was changed. To copy the two programs into a staging folder that only \
-         administrators can change, run 'gputuner service stage' from this folder in this \
-         administrator terminal:",
+         own. Nothing was changed.",
         path.display()
     );
-    for line in stage {
-        message.push_str(&format!("\n  {line}"));
+    let lines = |message: &mut String, lines: &[String]| {
+        for line in lines {
+            message.push_str(&format!("\n  {line}"));
+        }
+    };
+    match &advice.by_installed {
+        Some(installed) => {
+            message.push_str(
+                " The GPUTuner that is installed can copy the two programs into a staging folder \
+                 that only administrators can change. It reads them as files and runs nothing \
+                 from this folder; in this administrator terminal:",
+            );
+            lines(&mut message, installed);
+            message.push_str(
+                "\nIt prints their SHA-256 values and the command that installs from there. If \
+                 the installed GPUTuner is an older one that does not know 'stage', compare the \
+                 SHA-256 of both files with the published values first, with Windows' own \
+                 Get-FileHash, and then run this program's own:",
+            );
+            lines(&mut message, &advice.by_this);
+        }
+        None => {
+            message.push_str(
+                " No GPUTuner is installed on this machine yet, so no program here can be \
+                 trusted to check these files for you: compare the SHA-256 of both with the \
+                 published values first, with Windows' own Get-FileHash. Then copy them into a \
+                 staging folder that only administrators can change, with 'gputuner service \
+                 stage' from this folder in this administrator terminal:",
+            );
+            lines(&mut message, &advice.by_this);
+            message.push_str("\nIt prints the command that installs from there.");
+        }
     }
-    message.push_str("\nIt prints the command that installs from there.");
     message
 }
 
@@ -170,7 +227,7 @@ pub fn source(
     }
     let is_staging = staging::staging_dir(program_dir)
         .is_some_and(|staging| dirs::same_file(dir, &staging).unwrap_or(false));
-    let stage = env.command_for("stage");
+    let stage = stage_advice(env, program_dir, dir);
     let refuse = |path: &Path, error: &SecureDirError| {
         let found = found_text(error, &token.user_sid);
         failed(if is_staging {

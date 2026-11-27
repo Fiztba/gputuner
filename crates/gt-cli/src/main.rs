@@ -189,7 +189,12 @@ fn usage(message: impl Into<String>) -> CliError {
 }
 
 /// Parses what follows `service`.
-fn parse_service(words: &[&str], json: bool, direct: bool) -> Result<service::Action, CliError> {
+fn parse_service(
+    words: &[&str],
+    json: bool,
+    direct: bool,
+    from: Option<&str>,
+) -> Result<service::Action, CliError> {
     use service::Action;
     const ACTIONS: &str = "status, stage, install, uninstall, start, stop";
     if direct {
@@ -198,7 +203,8 @@ fn parse_service(words: &[&str], json: bool, direct: bool) -> Result<service::Ac
     let action = match words {
         [] => return Err(usage(format!("service needs an action: {ACTIONS}"))),
         ["status"] => Action::Status { json },
-        ["stage"] => Action::Stage { json },
+        ["stage"] => Action::Stage { json, from: from.map(std::path::PathBuf::from) },
+        _ if from.is_some() => return Err(usage(FROM_ONLY_FOR_STAGE)),
         ["install"] => Action::Install,
         ["uninstall"] => Action::Uninstall,
         ["start"] => Action::Start,
@@ -218,10 +224,16 @@ fn parse_service(words: &[&str], json: bool, direct: bool) -> Result<service::Ac
     Ok(action)
 }
 
+/// What `--from` is refused with anywhere but on `service stage`.
+const FROM_ONLY_FOR_STAGE: &str = "--from applies only to 'service stage'";
+
 /// Parses the arguments after the program name.
 fn parse(args: &[String]) -> Result<Invocation, CliError> {
     let (mut json, mut direct) = (false, false);
     let mut gpu: Option<&str> = None;
+    // `service stage --from <folder>` or `--from=<folder>`: the folder that
+    // holds the build to stage.
+    let mut from: Option<&str> = None;
     let mut values = profile::ValueOptions::default();
     let mut plan = ceiling::PlanOptions::default();
     let mut words: Vec<&str> = Vec::new();
@@ -251,6 +263,16 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             flag if flag.starts_with("--gpu=") => {
                 tune::gpu_option(flag.strip_prefix("--gpu="), &mut gpu)?;
             }
+            "--from" => {
+                from = Some(remaining.next().filter(|folder| !folder.is_empty()).ok_or_else(|| {
+                    usage("--from needs the folder that holds the build to stage")
+                })?);
+            }
+            flag if flag.starts_with("--from=") => {
+                from = Some(flag.strip_prefix("--from=").filter(|folder| !folder.is_empty()).ok_or_else(
+                    || usage("--from needs the folder that holds the build to stage"),
+                )?);
+            }
             flag if flag.starts_with('-') => return Err(usage(format!("unknown option '{flag}'"))),
             word => words.push(word),
         }
@@ -264,6 +286,9 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         if let Some(misplaced) = plan.misplaced(None) {
             return Err(usage(misplaced));
         }
+    }
+    if from.is_some() && words.first() != Some(&"service") {
+        return Err(usage(FROM_ONLY_FOR_STAGE));
     }
     let command = match words.as_slice() {
         [] => return Err(usage("no command given")),
@@ -283,7 +308,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         ["cpu-cap", rest @ ..] => Command::CpuCap(cpu_cap::parse(rest)?),
         ["budget", rest @ ..] => Command::Budget(budget::parse(rest, budget_yes)?),
         ["service", rest @ ..] => {
-            return parse_service(rest, json, direct).map(Invocation::Service)
+            return parse_service(rest, json, direct, from).map(Invocation::Service)
         }
         ["status"] => Command::Status,
         ["baseline"] => Command::Baseline,

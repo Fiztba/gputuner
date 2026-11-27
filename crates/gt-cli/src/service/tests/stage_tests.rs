@@ -16,7 +16,8 @@ use serde_json::json;
 
 use super::super::install::install;
 use super::super::programs::MAX_PROGRAM_BYTES;
-use super::super::stage::{read_program, stage, to_json, Staged};
+use super::super::checks::{source_problem, stage_advice, StageAdvice};
+use super::super::stage::{read_program, stage, stage_from, to_json, Staged};
 use super::super::status::{status, Judged};
 use super::super::status_text::to_text;
 use super::super::text;
@@ -90,7 +91,11 @@ fn a_source_the_caller_owns_is_refused_with_the_new_rule_and_the_stage_command()
         "Whoever can change these files before install becomes SYSTEM, and a program running as \
          you without elevation can change files you own.",
         "Nothing was changed.",
-        "run 'gputuner service stage' from this folder in this administrator terminal:",
+        // Nothing is installed on this machine: a first install.
+        "No GPUTuner is installed on this machine yet, so no program here can be trusted to \
+         check these files for you: compare the SHA-256 of both with the published values \
+         first, with Windows' own Get-FileHash.",
+        "with 'gputuner service stage' from this folder in this administrator terminal:",
         "\nIt prints the command that installs from there.",
     ] {
         assert!(message.contains(part), "{part:?} missing from: {message}");
@@ -99,6 +104,97 @@ fn a_source_the_caller_owns_is_refused_with_the_new_rule_and_the_stage_command()
     assert!(machine.events().is_empty());
     assert!(!machine.program_dir.exists() && !machine.data_dir.exists());
     assert!(!staging_of(&machine).exists());
+}
+
+#[test]
+fn an_upgrade_is_sent_to_the_installed_program_which_only_reads_the_build() {
+    // With a GPUTuner installed in a program folder that passes the trust
+    // check, the advice names it first, with the build's folder as --from.
+    let machine = Machine::new("advice").with_old_install(State::Running);
+    let advice = stage_advice(&machine.env(), &machine.program_dir, &machine.source_dir);
+    let installed = machine.program_dir.join(CLI_EXE_NAME);
+    assert_eq!(advice.by_installed, Some(text::stage_from_lines(&installed, &machine.source_dir)));
+    assert_eq!(advice.by_this, text::command_lines(&machine.own_exe, "stage"));
+    let lines = text::stage_from_lines(Path::new(r"C:\Program Files\GPUTuner2\gputuner.exe"), Path::new(r"C:\My Builds\it's new"));
+    assert_eq!(
+        lines,
+        [
+            r"PowerShell:      & 'C:\Program Files\GPUTuner2\gputuner.exe' service stage --from 'C:\My Builds\it''s new'",
+            "Command Prompt:  \"C:\\Program Files\\GPUTuner2\\gputuner.exe\" service stage --from \"C:\\My Builds\\it's new\"",
+        ]
+    );
+    let message = source_problem(Path::new(r"C:\Builds\new"), "is owned by someone", &advice);
+    for part in [
+        "Nothing was changed. The GPUTuner that is installed can copy the two programs into a \
+         staging folder that only administrators can change. It reads them as files and runs \
+         nothing from this folder; in this administrator terminal:",
+        "If the installed GPUTuner is an older one that does not know 'stage', compare the \
+         SHA-256 of both files with the published values first, with Windows' own Get-FileHash, \
+         and then run this program's own:",
+    ] {
+        assert!(message.contains(part), "{part:?} missing from: {message}");
+    }
+    for line in advice.by_installed.iter().flatten().chain(&advice.by_this) {
+        assert!(message.contains(&format!("\n  {line}")), "{line:?} missing from: {message}");
+    }
+    // The installed program's lines come before this program's own.
+    let first = message.find(&advice.by_installed.as_ref().unwrap()[0]).unwrap();
+    assert!(first < message.find(&advice.by_this[0]).unwrap());
+    // Nothing installed, or a program folder that fails the trust check:
+    // only this program's own way is named.
+    let fresh = Machine::new("advicefresh");
+    let none = stage_advice(&fresh.env(), &fresh.program_dir, &fresh.source_dir);
+    assert_eq!(none, StageAdvice { by_installed: None, by_this: text::command_lines(&fresh.own_exe, "stage") });
+    Machine::let_users_write(&machine.program_dir);
+    assert_eq!(stage_advice(&machine.env(), &machine.program_dir, &machine.source_dir).by_installed, None);
+}
+
+#[test]
+fn stage_from_a_folder_copies_that_folders_programs_and_runs_nothing_of_them() {
+    // The program that stages is elsewhere (the installed one, on a real
+    // machine); the build is in the folder given.
+    let mut machine = Machine::new("stagefrom");
+    let build = machine.source_dir.clone();
+    let trusted = elsewhere(&machine, "installed");
+    machine.own_exe = trusted.join(CLI_EXE_NAME);
+    let staged = stage_from(&machine.env(), Some(&build)).unwrap_or_else(|e| panic!("{e}"));
+    let dir = staging_of(&machine);
+    assert_eq!(staged.source_dir, build);
+    assert_eq!(std::fs::read(dir.join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);
+    assert_eq!(std::fs::read(dir.join(CLI_EXE_NAME)).unwrap(), NEW_CLI_BYTES);
+    assert!(staged.report.lines.contains(&format!("Copied from {}:", build.display())));
+    assert!(!staged.report.lines.iter().any(|line| line.starts_with("Note:")), "{:?}", staged.report.lines);
+    // The folder given must be there, and be neither the staging folder
+    // nor the program folder.
+    let missing = build.join("no such folder");
+    let (_, message, _) = failure(stage_from(&machine.env(), Some(&missing)).unwrap_err());
+    assert!(message.contains("is not a folder that is there. Nothing was changed."), "{message}");
+    let (_, message, _) = failure(stage_from(&machine.env(), Some(&dir)).unwrap_err());
+    assert!(message.starts_with("The folder given with --from is the staging folder"), "{message}");
+    assert!(message.contains("Give the folder a build was unpacked to."), "{message}");
+}
+
+#[test]
+fn stage_started_from_a_folder_others_can_change_says_that_it_cannot_vouch_for_it() {
+    let machine = Machine::new("stagenote");
+    Machine::let_users_write(&machine.source_dir);
+    let staged = staged(&machine);
+    let note = staged.report.lines.iter().find(|line| line.starts_with("Note:")).expect("a note");
+    for part in [
+        &format!("this program was itself started from {}, which is not a folder that only administrators can change", machine.source_dir.display()),
+        "It ran with your administrator rights, and so did anything Windows loaded from that folder with it; it cannot check that for you.",
+        "let the installed program stage a new build, which it only reads:",
+    ] {
+        assert!(note.contains(part), "{part:?} missing from: {note}");
+    }
+    let installed = machine.program_dir.join(CLI_EXE_NAME);
+    for line in text::stage_from_lines(&installed, &machine.source_dir) {
+        assert!(staged.report.lines.contains(&format!("  {line}")), "{line:?}");
+    }
+    // From a folder that passes the trust check there is no such note.
+    let trusted = Machine::new("stagenonote");
+    let staged = super::stage_tests::staged(&trusted);
+    assert!(!staged.report.lines.iter().any(|line| line.starts_with("Note:")));
 }
 
 #[test]
