@@ -2129,6 +2129,51 @@ the GPU idle, no load of this app's or anybody's.
   which an idle machine produces; the budget page of the window against this service.
   The samples of the three minutes are in `local/analysis/cpu-cap/guard_live_1845.csv`.
 
+*Five minutes at 300 W beside a GPU load (2026-11-26, 19:10 to 19:17 local time; the
+owner agreed to it and ran FurMark; the service installed is the build of 17:22).* The
+run is `local/analysis/cpu-cap/minutes_run.sh`: checks, budget on, 100 seconds beside
+the GPU's load alone (the guard's settling minute and forty resting readings), then this
+app's work on 32 threads at the lowest priority for 300 seconds, the load stopped, the
+budget off. Read from every column of its four logs:
+
+| | FurMark alone, budget on (86 s) | first minute of load | last minute of load | 17 s after |
+|---|---|---|---|---|
+| GPU draw (median) | 174.5 W | 174.5 W | 174.4 W | 174.5 W |
+| GPU limit, platform's grant | 175.0 W, 175.0 W | the same | the same | the same |
+| GPU use, limiter | 100 %, power | the same | the same | the same |
+| GPU clock (median) | 1650 MHz | 1605 MHz | 1575 MHz | 1575 MHz |
+| GPU core voltage (median) | 735 mV | 720 mV | 715 mV | 715 mV |
+| CPU package (median) | 19.1 W | 82.6 W | 83.7 W | 18.6 W |
+| battery voltage | 16.161 to 16.185 V | 16.138 to 16.161 V | 16.138 to 16.161 V | 16.138 to 16.161 V |
+| on mains, discharging, charge | yes, no, 100 % | the same | the same | the same |
+
+- *The draw.* With the standing cap of 3000 MHz the CPU drew 81.8 to 84.0 W for the
+  five minutes (the curve says 79.4 W there, read as 91.4 W with its margin), and the
+  CPU and the GPU together 255.9 to 258.9 W by the load tool's readings, 257.6 W on
+  average: 14.6 W under the allowance of 272.2 W. With the reserve of 27.8 W that is
+  about 285 W for the machine, by this app's arithmetic; no meter at the wall was read.
+- *The battery did not help.* In all 256 readings of the battery's own log it was on
+  mains, not discharging and not charging, with both rates at 0 and 80,080 mWh
+  remaining throughout. Its voltage moved by one step of the reading (23 mV) and stayed
+  there after the load, so it is not the load's doing; nothing came near the 150 mV of
+  a sag.
+- *The guard* read `watching` in all 85 reads while the budget was on: no sag, nothing
+  learned, nothing set aside as not learned. *The clamp* read `holding` at 3000 MHz in
+  all 85: the governor had nothing to trim, the draw being under the allowance.
+- *The GPU kept its power.* Its draw, its limit and the platform's grant did not move.
+  Its clock fell from 1650 to 1575 MHz, and FurMark's rate from 172 to 164 frames a
+  second, and **neither came back when the CPU's load ended**. FurMark had been started
+  seconds before the run (its busiest thread had 10.75 s of processor time at the
+  load's start), so this reads as a GPU warming up at a fixed power, not as the load
+  taking something from it. No temperature was logged, so that is not shown.
+- *Afterwards:* the budget off, no cap in the plan, no incident, the battery at 100 %
+  and 16.161 V, the stored limit still 300 W.
+- *What it settles:* 300 W as the total draw limit is carried for five minutes beside a
+  fully used GPU without the battery's help. *What it does not:* longer than five
+  minutes; a draw at the limit itself (the standing cap kept the machine about 15 W
+  under it); a higher limit; the governor's trimming and the guard's trim, which a run
+  under the allowance does not call for.
+
 *The battery's part of the safeguard. **Proposed 2026-11-26; the owner agreed the same
 day ("yes, as proposed"); built against fakes, not run on the machine.***
 The override's design leaves it to the adapter budget ("The battery's part of the
