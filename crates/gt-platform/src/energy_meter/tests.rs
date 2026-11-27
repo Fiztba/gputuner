@@ -28,6 +28,25 @@ fn every_package_of_a_two_processor_machine_counts() {
 }
 
 #[test]
+fn a_machine_that_lists_every_core_beside_its_package_counts_the_package_alone() {
+    // The names an AMD processor's meter is reported to list under
+    // Windows 11 (not seen on hardware of this project's): the package in
+    // capitals, and one instance for each core. The cores are part of the
+    // package's draw, so counting them would count that draw twice.
+    let names = [
+        "RAPL_Package0_PKG",
+        "RAPL_Package0_Core0_CORE",
+        "RAPL_Package0_Core1_CORE",
+        "RAPL_Package0_Core15_CORE",
+        "_Total",
+    ];
+    assert_eq!(package_instances(names), ["RAPL_Package0_PKG"]);
+    for core in ["RAPL_Package0_Core0_CORE", "rapl_package0_core3_core"] {
+        assert!(!is_package_instance(core), "{core}");
+    }
+}
+
+#[test]
 fn no_package_among_the_instances_is_none() {
     assert!(package_instances(["rapl_package0_pp0", "rapl_package0_dram", "_Total"]).is_empty());
     assert!(package_instances([]).is_empty());

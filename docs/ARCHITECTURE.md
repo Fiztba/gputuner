@@ -676,6 +676,24 @@ Left open: the rule for which instance is a package comes from this one laptop's
 and a machine that spells them otherwise reads as `unavailable`, with the names in the
 reason; the counter code repeats what the generic GPU backend has for its own counters.
 
+*The meter on other machines (looked up on 2026-11-26, from what people report of their
+own machines; nothing of it was seen on hardware of this project's, and no other
+program's source was opened).*
+
+- *AMD processors under Windows 11* are reported to list the package under the same
+  name, in capitals or not (`RAPL_Package0_PKG`, `rapl_package0_pkg`; desktop and
+  laptop Ryzen parts of several generations), and beside it one instance for each core
+  (`RAPL_Package0_Core3_CORE`). The rule as built takes the first and leaves the cores
+  out, which a test now pins: the cores are part of the package's draw.
+- *Windows 10* is reported not to have the counter set on an ordinary PC; it came with
+  Windows 11's own processor driver. There the capability `cpu_power` reads
+  `unavailable` with its reason, and **the adapter budget cannot be switched on**: it
+  needs the meter. That is a limit of the audience, not a fault, and the clients say
+  it as they say every missing piece; whether the app should say "Windows 11" by name
+  is not decided.
+- *Not known:* an Arm machine's names, and whether any machine lists a package under
+  another word than `package`.
+
 *The cap as a control set by hand* (slice 2; settled 2026-11-25, before it was built).
 
 - *What is written:* the mains value of "Maximum processor frequency" of the active power
