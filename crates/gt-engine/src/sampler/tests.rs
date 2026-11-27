@@ -134,7 +134,17 @@ fn a_stalled_subscriber_holds_a_bounded_queue() {
         assert!(Instant::now() < deadline, "sampler too slow");
         thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(rx.try_iter().count(), SUBSCRIBER_QUEUE);
+    // At least twenty samples more than the queue holds were made, and no
+    // more than the queue holds were waiting. The sampler goes on making one
+    // a millisecond while the waiting ones are counted, and each one taken
+    // makes room for the next, so the count can be a few above the queue's
+    // size; it is never near what was made. (Counted as exactly the queue's
+    // size until 2026-11-27, which failed once in a full run of all tests.)
+    let waiting = rx.try_iter().count();
+    assert!(
+        (SUBSCRIBER_QUEUE..SUBSCRIBER_QUEUE + 20).contains(&waiting),
+        "{waiting} were waiting for a queue of {SUBSCRIBER_QUEUE}"
+    );
     // The subscriber is still registered and receives again once it reads.
     recv(&rx);
 }

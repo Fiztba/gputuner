@@ -99,6 +99,12 @@ fn found_text(error: &SecureDirError, own_sid: &str) -> String {
     }
 }
 
+/// Whether `dir` is the staging folder of `program_dir`, by file identity.
+pub fn is_staging_dir(dir: &Path, program_dir: &Path) -> bool {
+    staging::staging_dir(program_dir)
+        .is_some_and(|staging| dirs::same_file(dir, &staging).unwrap_or(false))
+}
+
 /// How the programs get into the staging folder, for a refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageAdvice {
@@ -225,8 +231,7 @@ pub fn source(
         }
         return Ok(Source::ProgramFolder);
     }
-    let is_staging = staging::staging_dir(program_dir)
-        .is_some_and(|staging| dirs::same_file(dir, &staging).unwrap_or(false));
+    let is_staging = is_staging_dir(dir, program_dir);
     let stage = stage_advice(env, program_dir, dir);
     let refuse = |path: &Path, error: &SecureDirError| {
         let found = found_text(error, &token.user_sid);

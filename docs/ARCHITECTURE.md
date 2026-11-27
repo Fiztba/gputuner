@@ -244,11 +244,15 @@ checked anything, and could have printed any hashes it liked. So:
   toolchain), a pinned hash, and code signing.
 
 *Built 2026-11-27, against the tests' made-up machine in temporary folders; it has not
-run elevated on a real one.* Left open: install from the staging folder does not take
-stage's lock, so a stage at the very moment of an install could let install read one
-old and one new program; install leaves the staging folder in place afterwards; a
-symbolic link to a file as a source is tested only where the machine lets an ordinary
-user make one.
+run elevated on a real one.* Install from the staging folder holds stage's own lock from
+its checks to its end, so that a stage at the same moment cannot replace one of the two
+programs between install's reading of them; a lock that is held stops install before it
+has changed anything. Left open: install leaves the staging folder in place afterwards;
+a symbolic link to a file as a source is tested only where the machine lets an ordinary
+user make one. One test of the service that waits on real time
+(`the_watch_settles_a_start_up_apply_once_its_two_minutes_are_up`) failed once in one
+full run of all tests on 2026-11-27 and passed in the sixteen runs after it; its message
+was not kept, and it is not explained.
 
 **Every wait has a limit:** 30 s for a stop and for the service's process to exit, 60 s
 to reach "running", 5 s for an answer on the pipe, 60 s for hardware discovery. When a

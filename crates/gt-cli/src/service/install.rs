@@ -16,7 +16,7 @@ use gt_svcctl::{Registration, StartType, Status};
 
 use super::checks::{self, Checked, Source};
 use super::env::{Env, HelloInfo};
-use super::{folders, programs, safe_mode, stop, verify, InstallError, Progress, Report};
+use super::{folders, programs, safe_mode, staging, stop, verify, InstallError, Progress, Report};
 
 /// The steps after the checks, in order, as messages name them.
 const LATER_STEPS: [&str; 8] = [
@@ -180,6 +180,19 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
     let token = checks::require_rights(env, "install")?;
     let checked = checks::folders(env)?;
     let source = checks::source(env, token, &checked.program_dir)?;
+    // Install from the staging folder holds stage's own lock from here to
+    // its end, so that a stage at the same moment cannot replace one of
+    // the two programs between install's reading of them. Taken before
+    // anything is changed: a lock that is held stops install here.
+    let _staging_lock = match &source {
+        Source::Folder { dir } if checks::is_staging_dir(dir, &checked.program_dir) => Some(
+            folders::take_named_lock(env, dir, staging::STAGE_LOCK_NAME, staging::STAGING_KIND)
+                .map_err(|held| {
+                    InstallError::failed(checks::STEP, format!("{held} Nothing was changed."))
+                })?,
+        ),
+        _ => None,
+    };
     let existing = checks::registration(env)?;
     checks::pipe_name(env, existing.as_ref())?;
     let mut progress = Progress::new(env.hooks);

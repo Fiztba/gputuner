@@ -488,6 +488,35 @@ fn stage_refuses_to_run_from_the_staging_folder_or_the_program_folder() {
 }
 
 #[test]
+fn install_from_the_staged_folder_waits_for_a_stage_that_is_under_way() {
+    let mut machine = Machine::new("stagedlocked");
+    staged(&machine);
+    let dir = staging_of(&machine);
+    machine.own_exe = dir.join(CLI_EXE_NAME);
+    // A stage holds its lock: install changes nothing and says who is in
+    // the way.
+    let lock = super::super::folders::take_named_lock(
+        &machine.env(),
+        &dir,
+        super::super::staging::STAGE_LOCK_NAME,
+        super::super::staging::STAGING_KIND,
+    )
+    .unwrap();
+    let (step, message, aftermath) = failure(install(&machine.env()).unwrap_err());
+    assert_eq!(step, "Step 1 (checks)");
+    assert!(message.contains("Another 'gputuner service' command is running"), "{message}");
+    assert!(message.ends_with("Nothing was changed."), "{message}");
+    assert!(aftermath.is_empty() && machine.events().is_empty());
+    assert!(!machine.program_dir.exists());
+    // Once the stage is done, install goes through, and its own lock is gone
+    // again afterwards.
+    drop(lock);
+    install(&machine.env()).unwrap();
+    assert_eq!(std::fs::read(machine.program_dir.join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);
+    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+}
+
+#[test]
 fn install_from_the_staged_folder_succeeds_and_uninstall_removes_that_folder() {
     let mut machine = Machine::new("stagedinstall");
     staged(&machine);
