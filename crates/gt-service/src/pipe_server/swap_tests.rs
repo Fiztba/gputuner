@@ -36,7 +36,14 @@ fn gpu_seen(pipe: &mut File, id: u64) -> Option<String> {
 /// The swap as the supervisor makes it: the sessions are told to leave,
 /// then the new engine is put into the slot, and the old one stopped.
 fn swap(server: &Server, gpu: &str) {
+    swap_after(server, gpu, || {});
+}
+
+/// [`swap`], with `between` run after the sessions were told to leave and
+/// before the new engine is in the slot.
+fn swap_after(server: &Server, gpu: &str, between: impl FnOnce()) {
     server.ctx.sessions.disconnect_all();
+    between();
     let (_, old) = server.ctx.slot.install(engine_with_gpus(vec![fake_gpu(gpu, false)]));
     if let Some(old) = old {
         assert!(old.shutdown_within(Duration::from_secs(5)));
@@ -64,6 +71,35 @@ fn a_client_from_before_a_swap_never_reads_the_new_engine_and_one_from_after_is_
         thread::sleep(Duration::from_millis(50));
     }
     drop((before, after));
+    server.stop();
+}
+
+/// The moment the rule above does not cover by itself: a client that
+/// connects after the sessions were told to leave and before the new
+/// engine is in the slot was told nothing, and reads the old engine. Its
+/// next request must not be answered from the new one.
+#[test]
+fn a_client_that_connects_in_the_middle_of_a_swap_reads_one_engine_only() {
+    let (old_gpu, new_gpu) = (unique_gpu("swap-mid-old"), unique_gpu("swap-mid-new"));
+    let server = Server::start(
+        "swap-middle",
+        Some(engine_with_gpus(vec![fake_gpu(&old_gpu, false)])),
+        same_user_only(),
+    );
+    let mut between = None;
+    swap_after(&server, &new_gpu, || {
+        let mut pipe = open_client(&server.name);
+        assert_eq!(gpu_seen(&mut pipe, 1).as_deref(), Some(old_gpu.as_str()));
+        between = Some(pipe);
+    });
+    let mut between = between.unwrap();
+    // Dropped, not answered from the new engine; and a new connection
+    // reads the new engine.
+    assert_eq!(gpu_seen(&mut between, 2), None);
+    let mut after = open_client(&server.name);
+    assert_eq!(gpu_seen(&mut after, 1).as_deref(), Some(new_gpu.as_str()));
+    assert_eq!(gpu_seen(&mut after, 2).as_deref(), Some(new_gpu.as_str()));
+    drop((between, after));
     server.stop();
 }
 

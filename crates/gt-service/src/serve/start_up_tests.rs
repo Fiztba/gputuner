@@ -273,7 +273,10 @@ fn a_stop_inside_the_two_minutes_settles_the_record_as_stopped_and_is_no_crash()
     let state = client.ok::<m::GetTuningState>(folder.params()).state;
     assert_eq!((state.status, state.source), (TuningStatus::Applied, Some(TuningSource::StartUp)));
     assert_eq!(folder.record(), Some((id, TUESDAY, StartPhase::InProgress)));
-    assert_eq!(folder.lines("was applied: the GPU temperature limit of 80.0 C").len(), 2);
+    // The line is written after the state shows the apply: wait for it.
+    crate::testing::wait_for("the line of the second start-up apply", || {
+        folder.lines("was applied: the GPU temperature limit of 80.0 C").len() == 2
+    });
     assert!(folder.lines("the boot guard tripped").is_empty());
     drop(client);
     again.stop.request();

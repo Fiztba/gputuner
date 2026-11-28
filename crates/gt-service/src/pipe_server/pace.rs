@@ -1,7 +1,7 @@
 //! The pace of fresh reads for clients that hold only `read`.
 //!
 //! Most of what a client reads is answered from memory: the samples, the
-//! history, the baselines, the settings, the budget's state. A few methods
+//! history, the baselines, the settings. A few methods
 //! ask the hardware, the driver's key or the power plan afresh, on the
 //! session's own thread ([`reads_afresh`]). Any local user may call them,
 //! and without a pace a looping client makes the service do that work as
@@ -56,6 +56,11 @@ pub fn reads_afresh(method: Method) -> bool {
         Method::GetOverride | Method::PlanOverride => true,
         // The power plan.
         Method::GetCpuCap => true,
+        // While the budget is switched off its state says what would hold
+        // if it were switched on, and reads every GPU's controls for that
+        // (the second review, 2026-11-27: it was taken for an answer from
+        // memory, which it is only while the budget is on).
+        Method::GetBudget => true,
         // From memory.
         Method::Hello
         | Method::GetBaseline
@@ -66,8 +71,7 @@ pub fn reads_afresh(method: Method) -> bool {
         | Method::Unsubscribe
         | Method::GetSettings
         | Method::GetTuningState
-        | Method::ListProfiles
-        | Method::GetBudget => false,
+        | Method::ListProfiles => false,
         // Changes: refused to a client that holds only `read` before the
         // pace is looked at.
         Method::SetAdapterRating

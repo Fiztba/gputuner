@@ -275,6 +275,12 @@ pub struct OverrideJournal {
     /// while it is open ([`ReloadRecord`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reload: Option<ReloadRecord>,
+    /// The SHA-256 of the firmware image the values were planned from, as
+    /// lowercase hexadecimal text; `None` in a journal of an earlier build.
+    /// The proof's outcome is recorded for this image alone
+    /// ([`crate::ceiling::proofs`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_sha256: Option<String>,
 }
 
 /// When an override on trial was kept, and who said so.

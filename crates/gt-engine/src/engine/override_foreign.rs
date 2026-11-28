@@ -340,6 +340,7 @@ impl Engine {
             deleted_after_load: Some(DeletedAfterLoad { in_session: session }),
             kept: None,
             reload: None,
+            image_sha256: None,
         }
     }
 

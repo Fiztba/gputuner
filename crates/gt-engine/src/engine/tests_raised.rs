@@ -300,6 +300,72 @@ fn a_put_back_that_fails_deletes_nothing() {
 }
 
 #[test]
+fn a_raised_apply_whose_way_back_fails_stays_raised_watched_and_revertable() {
+    let mut machine = Machine::new("raised-undo-fails");
+    machine.ceiling_on_trial();
+    let engine = machine.engine();
+    engine.apply(&id(), &power_limit(190_000), Override).unwrap();
+    // The next raise is refused, and so is the way back to 175 W: the
+    // hardware keeps the 190 W of the earlier apply.
+    machine.limit.fail_next_writes(2, GpuError::other("the driver refused the limit"));
+    let error = engine.apply(&id(), &power_limit(195_000), Override).unwrap_err();
+    assert!(matches!(&error, TuningError::ReadbackMismatch(_)), "{error:?}");
+    let text = error.to_string();
+    assert!(text.contains("it stays applied in part, is watched, and putting back what was there before (a revert) can be tried again"), "{text}");
+    assert_eq!(machine.limit.current(), Some(190_000), "above the factory maximum still");
+    // The entry is not closed: it is a raised one still, for the safeguard,
+    // the removal of the override and an orderly stop.
+    let state = engine.tuning_state(&id());
+    assert_eq!(state.status, TuningStatus::Applied);
+    assert_eq!(state.last_incident.map(|incident| incident.kind), Some(gt_core::IncidentKind::PutBackFailed));
+    assert!(engine.holds_raised_limit(&id()));
+    // The watch finds it changed and the safeguard puts it back at once.
+    let (dropped, lines) = engine.check_applied_logged();
+    assert_eq!(dropped.len(), 1);
+    assert!(has(&lines, "was set aside"), "{lines:?}");
+    assert!(has(&lines, "what was applied was put back at once, to 175.0 W"), "{lines:?}");
+    assert_eq!(machine.limit.current(), Some(175_000));
+    assert!(!engine.holds_raised_limit(&id()));
+
+    // The same again on a fresh machine (the control is read-only for the
+    // rest of this run), settled by a revert (what an orderly stop does).
+    drop(machine);
+    let mut machine = Machine::new("raised-undo-fails-revert");
+    machine.ceiling_on_trial();
+    let engine = machine.engine();
+    engine.apply(&id(), &power_limit(190_000), Override).unwrap();
+    machine.limit.fail_next_writes(2, GpuError::other("the driver refused the limit"));
+    engine.apply(&id(), &power_limit(195_000), Override).unwrap_err();
+    assert!(engine.holds_raised_limit(&id()));
+    assert_eq!(engine.revert(&id()).unwrap().restored.power_limit_mw, Some(175_000));
+    assert_eq!(machine.limit.current(), Some(175_000));
+    assert_eq!(engine.tuning_state(&id()).status, TuningStatus::None);
+}
+
+#[test]
+fn without_a_map_a_ceiling_in_force_keeps_its_factory_maximum_from_the_journal() {
+    let mut machine = Machine::new("raised-no-map");
+    machine.ceiling_on_trial();
+    // The image held no longer gives a map: the journal's factory maximum
+    // of 175 W stands, not the 200 W the driver reports under the ceiling.
+    // (This machine's trusted baseline recorded 175 W as well, so this walks
+    // the engine's path; the pure cases without such a baseline, which the
+    // journal alone answers, are in `tuning::view::limits_factory_tests`.)
+    let image = machine.ceiling.handed().last().cloned().unwrap();
+    machine.ceiling.set_map(&image, Err(gt_core::MapError::DoesNotReconcile("another maximum".into())));
+    machine.limit.set_current(200_000);
+    assert_eq!(max_and_ceiling(&machine), (Some(175_000), Some(200_000)));
+    let engine = machine.engine();
+    let writes = machine.limit.writes();
+    let error = engine.apply(&id(), &power_limit(190_000), Tune).unwrap_err();
+    assert!(matches!(&error, TuningError::NeedsOverride(_)), "{error:?}");
+    assert_eq!(machine.limit.writes(), writes, "nothing was written");
+    // With `override` it is applied, and recorded as raised.
+    engine.apply(&id(), &power_limit(190_000), Override).unwrap();
+    assert!(engine.holds_raised_limit(&id()));
+}
+
+#[test]
 fn a_limit_within_the_factory_range_is_left_applied_by_the_removal() {
     let mut machine = Machine::new("raised-remove-within");
     machine.ceiling_on_trial();

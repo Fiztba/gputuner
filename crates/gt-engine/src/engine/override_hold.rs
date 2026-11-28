@@ -134,7 +134,10 @@ impl Engine {
         let raises = entry.as_ref().is_some_and(|e| !e.proof && e.board_max_written().is_some());
         let (status, driver_max_mw) = match &entry {
             Some(open) if raises => {
-                let key = match open.is_written() {
+                // A journal closed as removed externally is judged against
+                // the real key too: a value of it still there as written is
+                // loaded by the driver at every start.
+                let key = match open.is_written() || open.closed_removed_externally() {
                     true => backend.read_override_values(gpu).map_err(|error| error.to_string()),
                     false => Ok(Vec::new()),
                 };
@@ -179,6 +182,18 @@ impl Engine {
         watched.hold_cleared(gpu);
         lines.push(format!("{failure} (failure {count} of {HOLD_FAILURES} in a row)"));
         let Some(entry) = entry else { return lines };
+        if status == OverrideStatus::RemovedExternally && !entry.is_written() {
+            // Closed as removed externally, with values of it still in the
+            // key: the service does not delete them by itself (the owner's
+            // rule for that state); the user's Remove does.
+            lines.push(format!(
+                "{}: what is left of the values GPUTuner wrote is still in the driver key, and the \
+                 driver holds the raise; the service does not delete them by itself in this \
+                 state: Remove the override, then restart Windows or reload the driver",
+                on(gpu)
+            ));
+            return lines;
+        }
         if !entry.is_written() {
             // Removed already: the driver holds the raise until it next
             // loads, and there is nothing left in the key to delete.

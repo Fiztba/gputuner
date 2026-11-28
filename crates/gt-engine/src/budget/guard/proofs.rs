@@ -3,7 +3,8 @@
 //! learned from).
 
 use gt_core::guard::{
-    learned_limit_mw, GuardProof, LearnedLimit, NotLearned, CHARGE_FALL_PERCENT, FLAG_SAMPLES,
+    learned_limit_mw, limit_to_learn_mw, near_limit, GuardProof, LearnedLimit, NotLearned,
+    CHARGE_FALL_PERCENT, FLAG_SAMPLES,
 };
 
 use super::{average, words, Guard, GuardAnswer, GuardReading};
@@ -78,7 +79,14 @@ impl Guard {
                 }
                 self.flag_said |= flag;
                 a.not_learned = Some(NotLearned { at_unix_s, draw_mw, proof });
-                a.lines.push(words::not_learned(proof, why, draw_mw, reserve_mw, limit_mw));
+                // Near the limit, it is the limit it points to that would
+                // leave no allowance beside the reserve.
+                a.lines.push(if near_limit(draw_mw, reserve_mw, limit_mw) {
+                    let mw = limit_to_learn_mw(draw_mw, reserve_mw, limit_mw);
+                    words::no_allowance_left(why, mw, draw_mw, reserve_mw, limit_mw)
+                } else {
+                    words::not_learned(proof, why, draw_mw, reserve_mw, limit_mw)
+                });
             }
         }
     }

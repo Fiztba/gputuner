@@ -147,11 +147,15 @@ impl KeepRig {
             deleted_after_load: None,
             kept: None,
             reload: None,
+            image_sha256: None,
         };
         journal::save(&self.dir, &test_trust(), &entry).unwrap();
         let key = ProofKey::of(gpu.pci.as_ref(), gpu.vbios_version.as_deref(), gpu.driver.branch.as_deref()).unwrap();
+        // The proof is recorded for the image held, as a proof of this
+        // build is.
+        let image = engine.override_state(&GpuId::new(self.gpu.as_str())).unwrap().image;
         let mut all = Proofs::default();
-        all.set(key, proof);
+        all.set(key, proof, image.map(|image| image.sha256));
         proofs::save(&self.dir, &test_trust(), &all).unwrap();
     }
 

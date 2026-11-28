@@ -307,6 +307,71 @@ fn a_recovery_whose_target_put_back_fails_keeps_the_entry_and_the_target_recorde
     assert_eq!(machine.engine().tuning_state(&id()).status, TuningStatus::Applied);
 }
 
+/// A service that died between the target's write and the power limit's,
+/// as recovery at the next start finds it: the target raised to 190 W, the
+/// limit reading `limit_mw`, which is not the 190 W applied.
+fn died_between_the_two_writes(tag: &str, limit_mw: i64) -> (Machine, FakePlatform) {
+    let (mut machine, platform) = laptop(tag);
+    machine.engine().apply(&id(), &power_limit(190_000), Override).unwrap();
+    machine.limit.set_current(limit_mw);
+    machine.restart_with(THURSDAY, vec![machine.whole()]);
+    platform.forget_writes();
+    assert_eq!(platform.target(), Some(190_000));
+    (machine, platform)
+}
+
+#[test]
+fn recovery_writes_the_target_back_whatever_the_limit_reads() {
+    // The limit reads neither what was applied nor what was there before.
+    let (machine, platform) = died_between_the_two_writes("target-recovery-other", 180_000);
+    let lines = machine.engine().recover_tuning_at_start();
+    assert!(has(&lines, "could not be accounted for at start: the power limit reads 180.0 W"), "{lines:?}");
+    assert!(has(&lines, "the platform controller's GPU target, which it had raised, was written back to its value from before (175.0 W) and the journal entry was closed"), "{lines:?}");
+    assert_eq!(platform.order(), [Target(175_000)]);
+    assert_eq!(platform.target(), Some(175_000));
+    assert!(entry_on_disk(&machine).is_none());
+    drop(machine);
+
+    // The limit reads what was there before: gone, and the target too.
+    let (machine, platform) = died_between_the_two_writes("target-recovery-gone", 175_000);
+    let lines = machine.engine().recover_tuning_at_start();
+    assert!(has(&lines, "is gone (the power limit reads 175.0 W)"), "{lines:?}");
+    assert!(has(&lines, "the journal entry was closed as lost and the platform controller's GPU target, which it had raised, was written back to its value from before (175.0 W)"), "{lines:?}");
+    assert_eq!(platform.order(), [Target(175_000)]);
+    assert!(entry_on_disk(&machine).is_none());
+    drop(machine);
+
+    // A target that reads its value from before already is not written.
+    let (machine, platform) = died_between_the_two_writes("target-recovery-back", 175_000);
+    platform.set_target(175_000);
+    let lines = machine.engine().recover_tuning_at_start();
+    assert!(has(&lines, "closed as lost and nothing was written"), "{lines:?}");
+    assert!(platform.writes().is_empty());
+    assert!(entry_on_disk(&machine).is_none());
+}
+
+#[test]
+fn a_recovery_that_cannot_write_the_target_back_keeps_the_entry() {
+    let (machine, platform) = died_between_the_two_writes("target-recovery-stuck", 180_000);
+    platform.fail_next_writes(1, GpuError::other("the controller refused the target"));
+    let lines = machine.engine().recover_tuning_at_start();
+    assert!(
+        has(&lines, "the platform controller's GPU target it had raised could not be put back to 175.0 W: the platform controller's GPU target could not be set to 175.0 W"),
+        "{lines:?}"
+    );
+    assert!(has(&lines, "the journal entry is kept, what was applied may still be in place, and a revert can be tried again"), "{lines:?}");
+    assert_eq!(platform.target(), Some(190_000));
+    let entry = entry_on_disk(&machine).expect("the entry stays");
+    assert_eq!((entry.applied, entry.platform_target_before_mw), (power_limit(190_000), Some(175_000)));
+    let engine = machine.engine();
+    assert_eq!(engine.tuning_state(&id()).status, TuningStatus::Applied);
+    // A revert tries again: the target first, then the policy.
+    platform.forget_writes();
+    assert_eq!(engine.revert(&id()).unwrap().restored, power_limit(175_000));
+    assert_eq!(platform.order(), [Target(175_000), Policy(175_000)]);
+    assert!(entry_on_disk(&machine).is_none());
+}
+
 #[test]
 fn removing_the_override_puts_the_target_back_before_the_policy_and_the_deletion() {
     let (machine, platform) = laptop("target-remove");

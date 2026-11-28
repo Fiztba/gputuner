@@ -157,6 +157,7 @@ fn only_the_methods_that_ask_the_hardware_afresh_are_paced() {
             "get_report",
             "get_controls",
             "get_cpu_cap",
+            "get_budget",
             "get_power_policies",
             "get_override",
             "plan_override",

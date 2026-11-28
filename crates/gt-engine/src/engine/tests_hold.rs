@@ -121,19 +121,37 @@ fn three_failures_in_a_row_remove_the_override_and_a_success_resets_the_count() 
 }
 
 #[test]
-fn without_a_map_the_hold_fails_and_the_override_goes_on_the_third_tick() {
+fn without_a_map_the_hold_holds_at_the_factory_maximum_the_journal_recorded() {
+    // Brief P38, O4: before, a missing map was a failure and the override
+    // went on the third tick.
     let mut machine = Machine::new("hold-no-map");
     machine.ceiling_on_trial();
     let image = machine.ceiling.handed().last().cloned().unwrap();
     machine.ceiling.set_map(&image, Err(MapError::DoesNotReconcile("the driver reports another maximum".into())));
-    machine.limit.drop_own_limit();
-    let lines = machine.hold();
-    assert_eq!(lines, ["override on GPU g0: the power limit cannot be held at the factory maximum: there is no map of the firmware image, so there is no factory maximum to hold it at (the driver reports another maximum); it is tried again at the next tick (failure 1 of 3 in a row)"]);
-    machine.hold();
-    let lines = machine.hold();
-    assert!(has(&lines, "the override journal is closed as unexpected"), "{lines:?}");
-    assert!(machine.ceiling.key_now().is_empty());
+    for _ in 0..3 {
+        machine.limit.drop_own_limit();
+        assert!(has(&machine.hold(), "it was written at 175.0 W and reads back so"));
+    }
+    assert_eq!(machine.ceiling.key_now().len(), 1, "nothing removed");
+    assert_eq!(machine.state().status, OverrideStatus::OnTrial);
     assert_eq!(machine.limit.writes().iter().filter(|&&mw| mw != 175_000).count(), 0, "nothing but the factory maximum was ever written");
+}
+
+#[test]
+fn a_map_whose_maximum_is_not_confirmed_and_raised_does_not_stop_the_hold() {
+    // Brief P38, O4: an image whose bytes already hold the raised 200 W,
+    // which only the image vouches for.
+    let mut machine = Machine::new("hold-unconfirmed");
+    machine.ceiling_on_trial();
+    let image = machine.ceiling.handed().last().cloned().unwrap();
+    let mut raised = crate::testing::fake_map();
+    raised.policies[0].max.factory = 200_000;
+    raised.policies[0].max.confirmed = false;
+    machine.ceiling.set_map(&image, Ok(raised));
+    machine.limit.drop_own_limit();
+    assert_eq!(machine.limit.current(), Some(200_000));
+    assert!(has(&machine.hold(), "it was written at 175.0 W and reads back so"));
+    assert_eq!(machine.limit.current(), Some(175_000));
 }
 
 #[test]

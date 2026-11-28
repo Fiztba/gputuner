@@ -18,7 +18,9 @@
 //!    the hold is tied to what the driver reports, not to the run of
 //!    Windows): there is no override journal, it is the proof's (the proof
 //!    lowers, and needs no hold), the override is not `written`, `on_trial`,
-//!    `kept` or `removal_pending`, the journal wrote no board power
+//!    `kept`, `removal_pending` or `removed_externally` (judged against the
+//!    real key: a value of it still there as written is loaded by the
+//!    driver at every start), the journal wrote no board power
 //!    maximum, or the driver does not report the board power maximum the
 //!    journal wrote. That covers the time between a removal and the next
 //!    driver load, while the driver still holds the raise.
@@ -32,10 +34,14 @@
 //!    watch that looks after it; once the apply is dropped (its value
 //!    changed, a driver reset) or put back, nothing is applied any more and
 //!    the next look holds again.
-//! 5. There is no map, so no factory maximum to hold at: the hold cannot
-//!    run (a failure). So too when the map holds no board power policy in
-//!    milliwatts. A board power maximum the driver reports at or below the
-//!    map's factory maximum needs no hold.
+//! 5. The factory maximum to hold at ([`factory_max`]): the one the
+//!    override's journal recorded for the board power maximum when the
+//!    apply was planned, and the map's only when its field is confirmed
+//!    (an image whose bytes already hold the raised maximum would give the
+//!    raised number); where both answer and differ, the lower. Where
+//!    neither answers in milliwatts, the hold cannot run (a failure), and
+//!    never answers "no ceiling". A board power maximum the driver reports
+//!    at or below that factory maximum needs no hold.
 //! 6. The platform controller's GPU target reads above the factory
 //!    maximum (on a machine whose backend reports one): it is written back
 //!    to the factory maximum and read back, and since that write clears
@@ -133,12 +139,17 @@ pub fn ceiling_in_force(
     if journal.proof {
         return Err("the proof needs no hold: it lowers");
     }
+    // `removed_externally` too: a value of it still in the key as written
+    // is loaded by the driver at every start, and an ordinary removal that
+    // failed part-way leaves the same; the check of the board power maximum
+    // below limits it to a raise the driver reports.
     let own = matches!(
         status,
         OverrideStatus::Written
             | OverrideStatus::OnTrial
             | OverrideStatus::Kept
             | OverrideStatus::RemovalPending
+            | OverrideStatus::RemovedExternally
     );
     if !own {
         return Err("no ceiling of GPUTuner's is in the key or held by the driver");
@@ -180,30 +191,58 @@ pub fn before_map(inputs: &HoldInputs<'_>) -> Option<Hold> {
     None
 }
 
+/// The factory maximum of the board power to hold at, in milliwatts (step
+/// 5), from `journal` and the map built now (`Err` is why there is none):
+/// the factory value the journal recorded for the board power maximum it
+/// wrote (from the map when the apply was planned, which refuses a field
+/// that is not confirmed), and the map's own only when its field is
+/// confirmed; the lower where both answer. `Err` says why there is none.
+/// Pure.
+pub fn factory_max(journal: Option<&OverrideJournal>, map: Result<&PowerMap, String>) -> Result<u32, String> {
+    let recorded = journal.and_then(|journal| {
+        journal.written.iter().find(|value| {
+            value.touches.role == PowerPolicyRole::TotalBoardPower
+                && value.touches.field == gt_core::MapFieldKind::Maximum
+                && value.touches.unit == PowerPolicyUnit::Milliwatt
+        })
+    });
+    let recorded = recorded.map(|value| value.touches.factory);
+    let mapped = match map {
+        Ok(map) => {
+            let board = map.policy_with_role(PowerPolicyRole::TotalBoardPower);
+            match board.filter(|board| board.unit == PowerPolicyUnit::Milliwatt) {
+                Some(board) if board.max.confirmed => Ok(board.max.factory),
+                Some(_) => Err("the map's factory maximum of the total board power is not \
+                     confirmed by the driver (only the image vouches for it)"
+                    .to_owned()),
+                None => Err("the map of the firmware image holds no total board power policy in \
+                     watts"
+                    .to_owned()),
+            }
+        }
+        Err(why) => Err(format!("there is no map of the firmware image ({why})")),
+    };
+    match (recorded, mapped) {
+        (Some(recorded), Ok(mapped)) => Ok(recorded.min(mapped)),
+        (Some(recorded), Err(_)) => Ok(recorded),
+        (None, Ok(mapped)) => Ok(mapped),
+        (None, Err(why)) => Err(format!(
+            "{why}, and the override journal recorded no factory maximum of the board power in \
+             watts, so there is no factory maximum to hold it at"
+        )),
+    }
+}
+
 /// Decides the hold on one GPU from `inputs` and the map built now (`Err`
 /// is why there is none). Pure.
 pub fn decide_hold(inputs: &HoldInputs<'_>, map: Result<&PowerMap, String>) -> Hold {
     if let Some(decided) = before_map(inputs) {
         return decided;
     }
-    let map = match map {
-        Ok(map) => map,
-        Err(why) => {
-            return Hold::Cannot(format!(
-                "there is no map of the firmware image, so there is no factory maximum to hold it \
-                 at ({why})"
-            ))
-        }
+    let factory_mw = match factory_max(inputs.journal, map) {
+        Ok(factory_mw) => factory_mw,
+        Err(why) => return Hold::Cannot(why),
     };
-    let board = map.policy_with_role(PowerPolicyRole::TotalBoardPower);
-    let Some(board) = board.filter(|board| board.unit == PowerPolicyUnit::Milliwatt) else {
-        return Hold::Cannot(
-            "the map of the firmware image holds no total board power policy in watts, so there \
-             is no factory maximum to hold it at"
-                .to_owned(),
-        );
-    };
-    let factory_mw = board.max.factory;
     if inputs.driver_max_mw.is_none_or(|max| max <= factory_mw) {
         return Hold::NoCeiling("the driver reports no board power maximum above the factory one");
     }

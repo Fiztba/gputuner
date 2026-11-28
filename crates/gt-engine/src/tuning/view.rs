@@ -23,7 +23,7 @@ use super::write::error_about;
 
 mod limits;
 
-pub(crate) use limits::{raisable, raised_value, wants_map, Raised};
+pub(crate) use limits::{raisable, raised_factory, raised_value, wants_map, Raised};
 
 /// The note of a control that has a write path and has never been written
 /// and read back on this GPU model and driver branch.
@@ -66,6 +66,11 @@ pub(crate) struct Known<'a> {
     /// Only a limit with a factory maximum that an override raises makes
     /// anything of it (see `limits`).
     pub raised: Option<i64>,
+    /// Beside `raised`: the factory maximum the override journal recorded
+    /// for that policy's field when the apply was planned. While `raised`
+    /// is there, the maximum the driver reports is the raised one, and this
+    /// is what the factory maximum is taken from (see `limits`).
+    pub raised_factory: Option<i64>,
 }
 
 /// The range a control's own rule gives it, for the check of a value that

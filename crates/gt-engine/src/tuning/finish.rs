@@ -5,6 +5,8 @@
 
 use gt_core::{Applied, ControlId, IncidentKind, ProfileEvent, TuningSource, TuningValues};
 
+use super::recover::describe;
+use super::revert::settled_out;
 use super::store::{self, JournalEntry, Phase};
 use super::write::{named, put_back, show, Failure, PutBack};
 use super::{unix_now, Home, Target, Tuning, TuningError};
@@ -43,6 +45,17 @@ fn not_put_back(
     let to = to.unwrap_or_else(|| "what was there before".to_owned());
     let also = left_behind(before, stuck, settled);
     format!("; {subject} could not be put back to {to}: {again}{also}")
+}
+
+/// The end of the sentence about an apply that failed and could not be
+/// undone, after [`not_put_back`]: what stays applied, as the journal entry
+/// still names it, and what to do about it.
+fn still_applied(left: &TuningValues) -> String {
+    format!(
+        "; what was applied may still be in place ({}): it stays applied in part, is watched, and \
+         putting back what was there before (a revert) can be tried again",
+        describe(left)
+    )
 }
 
 impl Tuning {
@@ -145,6 +158,12 @@ impl Tuning {
     /// that failed falls to read-only for this run, and the incident is
     /// recorded. A profile that was on trial here is untested again:
     /// nothing of it stays applied. Returns the error for the client.
+    ///
+    /// When that put-back fails, what was applied may still be in place, and
+    /// the entry is kept as a failed revert keeps it: without the controls
+    /// that are back, marked applied, with what the journal records of its
+    /// values above the factory maximum, so that the watch, the safeguard, a
+    /// revert and an orderly stop act on it; the profile is not moved.
     pub(super) fn undo(
         &self,
         home: &Home<'_>,
@@ -153,6 +172,16 @@ impl Tuning {
         failure: Failure,
     ) -> TuningError {
         let outcome = put_back(target, &entry.before, entry.platform_target_before_mw);
+        // What the entry still stands for when the put-back failed: the
+        // controls that are not back, as a failed revert keeps them.
+        let kept = match &outcome {
+            PutBack::Failed { settled, .. } => {
+                let mut kept = settled_out(entry, settled);
+                kept.phase = Phase::Applied;
+                Some(kept)
+            }
+            PutBack::NotNeeded | PutBack::Done => None,
+        };
         let refused = failure.refused();
         let (ending, kind) = match &outcome {
             // The driver refused and nothing changed.
@@ -168,10 +197,11 @@ impl Tuning {
                 "; it was put back and nothing stays applied".to_owned(),
                 IncidentKind::ApplyFailed,
             ),
-            PutBack::Failed { failure: again, settled } => (
-                not_put_back(&entry.before, failure.control(), again, settled),
-                IncidentKind::PutBackFailed,
-            ),
+            PutBack::Failed { failure: again, settled } => {
+                let still = kept.as_ref().map_or_else(String::new, |kept| still_applied(&kept.applied));
+                let ending = not_put_back(&entry.before, failure.control(), again, settled);
+                (format!("{ending}{still}"), IncidentKind::PutBackFailed)
+            }
         };
         let failed = failure.control();
         let (error, detail) = match failure {
@@ -200,7 +230,13 @@ impl Tuning {
                     format!("{} could not be set to {}", control.label(), show(control, wanted));
                 let detail =
                     format!("{asked}: the driver did not accept the write ({error}){ending}");
-                (TuningError::Backend(error), detail)
+                // When the way back failed too, the client is told what
+                // stays applied, not only what the driver said.
+                if kept.is_some() {
+                    (TuningError::ReadbackMismatch(detail.clone()), detail)
+                } else {
+                    (TuningError::Backend(error), detail)
+                }
             }
             // The controller's GPU target, written for the power limit
             // before the policy's own limit: a read-back mismatch, whether
@@ -213,12 +249,20 @@ impl Tuning {
         };
         self.mark_failed(target.id, failed, &detail);
         // A profile that was applied here before, and was being applied
-        // again, is no longer applied; one that never was is not moved.
-        if let Some(id) = &entry.profile {
+        // again, is no longer applied; one that never was is not moved. While
+        // the entry stays, what it names is still applied in part, and the
+        // profile is left as it is, as a failed revert leaves it.
+        if let Some(id) = entry.profile.as_ref().filter(|_| kept.is_none()) {
             self.profiles.note(home, id, ProfileEvent::PutBack, None, unix_now());
         }
-        self.incident(home, target.id, kind, detail, |journal| {
-            journal.close_entry(target.id);
+        // A put-back that failed keeps the entry for what is not back, with
+        // what the journal records of its values above the factory maximum:
+        // the watch, the safeguard, a revert and an orderly stop act on it.
+        self.incident(home, target.id, kind, detail, |journal| match kept {
+            Some(kept) => journal.set_entry(kept),
+            None => {
+                journal.close_entry(target.id);
+            }
         });
         error
     }

@@ -132,6 +132,10 @@ impl Engine {
                     continue;
                 }
             };
+            if guard_in_progress(&entry, now) && entry.is_kept() {
+                lines.push(self.settle_kept_guard_at_shutdown(dir, trust, gpu, entry));
+                continue;
+            }
             if guard_in_progress(&entry, now) {
                 lines.push(self.settle_guard_at_shutdown(dir, trust, gpu, entry));
                 continue;
@@ -194,6 +198,39 @@ impl Engine {
                 "{}: Windows is shutting down inside the two minutes after the reload of the \
                  graphics driver, and the record could not be settled, so the next start takes it \
                  for a reload that did not end in an orderly way: {error}",
+                on(gpu)
+            ),
+        }
+    }
+
+    /// [`Engine::settle_override_first_runs_at_stop`] for a reload's record
+    /// inside its two minutes whose override the user has kept meanwhile:
+    /// the override is not settled back to `written`. Its check, its first
+    /// run and who kept it stay; only the reload's record is taken out, as
+    /// at the end of its two minutes, because the next start, in another
+    /// process of the service, would otherwise take it for a reload that
+    /// did not end in an orderly way and delete the values. Writes the
+    /// override journal only. Returns the log line.
+    fn settle_kept_guard_at_shutdown(
+        &self,
+        dir: &Path,
+        trust: &Trust,
+        gpu: &GpuId,
+        mut entry: crate::ceiling::OverrideJournal,
+    ) -> String {
+        entry.reload = None;
+        self.tuning.overrides.forget(gpu);
+        match journal::save(dir, trust, &entry) {
+            Ok(()) => format!(
+                "{}: Windows is shutting down inside the two minutes after the reload of the \
+                 graphics driver, and the override was kept meanwhile; it stays kept, with its \
+                 check, and only the reload's record is settled",
+                on(gpu)
+            ),
+            Err(error) => format!(
+                "{}: Windows is shutting down inside the two minutes after the reload of the \
+                 graphics driver, and the record of the reload could not be settled, so the next \
+                 start takes it for a reload that did not end in an orderly way: {error}",
                 on(gpu)
             ),
         }
@@ -317,7 +354,7 @@ impl Engine {
         let mut entry = entry;
         entry.check = Some(check.clone());
         if entry.proof {
-            lines.push(self.record_proof(dir, trust, found, &check));
+            lines.push(self.record_proof(dir, trust, found, &check, entry.image_sha256.clone()));
         }
         match finding.verdict {
             Verdict::Passed => {
@@ -472,13 +509,18 @@ impl Engine {
 
     /// Records the proof's outcome, from `check`, for the model, firmware
     /// version and driver branch of `found` now, in the record of proofs.
-    /// Writes that file and nothing else. Returns the log line.
+    /// It is bound to `image_sha256`, the firmware image the proof's value
+    /// was planned from as its journal recorded it: a passed proof counts
+    /// for that image alone, and for none when the journal (of an earlier
+    /// build) names none. Writes that file and nothing else. Returns the
+    /// log line.
     fn record_proof(
         &self,
         dir: &Path,
         trust: &Trust,
         found: &EngineGpu,
         check: &OverrideCheck,
+        image_sha256: Option<String>,
     ) -> String {
         let gpu = &found.identity.id;
         let outcome = if check.passed { "passed" } else { "failed" };
@@ -491,14 +533,21 @@ impl Engine {
         };
         let (passed, at_unix_s, text) = (check.passed, check.at_unix_s, check.text.clone());
         let record = ProofRecord { passed, at_unix_s, text };
+        let what = match &image_sha256 {
+            Some(sha) => format!(
+                "firmware version {}, driver branch {}, firmware image {sha}",
+                key.firmware_version, key.driver_branch
+            ),
+            None => format!(
+                "firmware version {}, driver branch {} (the override journal names no firmware \
+                 image, so a pass counts for none)",
+                key.firmware_version, key.driver_branch
+            ),
+        };
         let saved = proofs::load(dir, trust).and_then(|mut all| {
-            all.set(key.clone(), record);
+            all.set(key.clone(), record, image_sha256);
             proofs::save(dir, trust, &all)
         });
-        let what = format!(
-            "firmware version {}, driver branch {}",
-            key.firmware_version, key.driver_branch
-        );
         match saved {
             Ok(()) if check.passed => format!(
                 "{}: the proof passed, and that is recorded for this GPU model, {what}",

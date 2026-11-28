@@ -78,6 +78,47 @@ fn a_whole_reserve_leaves_out_fifteen_seconds_of_each_phase_and_stores_the_highe
 }
 
 #[test]
+fn a_wall_clock_set_back_neither_holds_the_load_nor_stretches_the_reserve() {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    // The rig's clock never goes back: it is the one lengths are taken
+    // from. The wall clock beside it is set back an hour at 30 s, as a
+    // time correction or a user would.
+    let mut rig = BudgetRig::new("budget-reserve-wall-back");
+    let wall = Arc::new(AtomicU64::new(START_MS));
+    let read = Arc::clone(&wall);
+    rig.engine.use_calibration_wall_clock(Arc::new(move || read.load(Ordering::SeqCst)));
+    let wall_at = |second: u64| {
+        let back = if second >= 30 { 3_600_000 } else { 0 };
+        START_MS + second * 1_000 - back
+    };
+    rig.pass(0, on_battery(Some(-40_000), Some(16_000), 80));
+    rig.engine.start_calibration(CalibrationStep::Reserve, WHO).unwrap();
+    for second in 0..90 {
+        wall.store(wall_at(second), Ordering::SeqCst);
+        let (rate, cpu) = if second < 45 { (-40_000, 16_000) } else { (-181_000, 150_000) };
+        rig.pass(second, on_battery(Some(rate), Some(cpu), 80));
+        assert_eq!(rig.load.running(), second >= 45, "second {second}");
+    }
+    assert!(rig.engine.calibration_under_way());
+    wall.store(wall_at(90), Ordering::SeqCst);
+    rig.pass(90, on_battery(Some(-40_000), Some(16_000), 80));
+    // It ended at ninety seconds of the clock that does not go back: the
+    // load stopped, the reserve stored.
+    assert!(!rig.load.running());
+    assert!(!rig.engine.calibration_under_way());
+    let state = rig.engine.budget_state();
+    let reserve = state.reserve.expect("a reserve");
+    assert_eq!((reserve.idle_mw, reserve.loaded_mw, reserve.mw), (Some(24_000), Some(31_000), 31_000));
+    // What is stored in seconds since 1970: the reserve, at its start plus
+    // its length; the outcome, as the wall clock says when it ended.
+    assert_eq!(reserve.at_unix_s, START_MS / 1_000 + 90);
+    assert_eq!(state.last_calibration.unwrap().at_unix_s, wall_at(90) / 1_000);
+    rig.finish();
+}
+
+#[test]
 fn too_few_figures_store_nothing() {
     let rig = BudgetRig::new("budget-reserve-few");
     rig.pass(0, on_battery(Some(-40_000), Some(16_000), 80));

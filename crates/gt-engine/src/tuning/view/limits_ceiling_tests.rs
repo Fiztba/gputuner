@@ -96,21 +96,36 @@ fn a_raised_maximum_is_for_the_control_whose_policy_it_names_in_its_unit() {
         role: PowerPolicyRole::TotalBoardPower,
         unit: PowerPolicyUnit::Milliwatt,
         max: 200_000,
+        factory: 175_000,
     };
-    let core =
-        Raised { role: PowerPolicyRole::CoreRail, unit: PowerPolicyUnit::Milliampere, max: 195_000 };
+    let core = Raised {
+        role: PowerPolicyRole::CoreRail,
+        unit: PowerPolicyUnit::Milliampere,
+        max: 195_000,
+        factory: 189_000,
+    };
     let input = Raised {
         role: PowerPolicyRole::BoardInputCurrent,
         unit: PowerPolicyUnit::Milliampere,
         max: 13_500,
+        factory: 12_434,
     };
-    let memory =
-        Raised { role: PowerPolicyRole::MemoryRail, unit: PowerPolicyUnit::Milliampere, max: 40_000 };
+    let memory = Raised {
+        role: PowerPolicyRole::MemoryRail,
+        unit: PowerPolicyUnit::Milliampere,
+        max: 40_000,
+        factory: 30_000,
+    };
     let all = [board, core, input, memory];
     assert_eq!(raised_value(POWER, &all), Some(200_000));
     assert_eq!(raised_value(CORE, &all), Some(195_000));
     assert_eq!(raised_value(INPUT, &all), Some(13_500));
     assert_eq!(raised_value(MEMORY, &all), None, "no override raises it");
+    // The factory maximum the journal recorded comes with it.
+    assert_eq!(raised_factory(POWER, &all), Some(175_000));
+    assert_eq!(raised_factory(CORE, &all), Some(189_000));
+    assert_eq!(raised_factory(INPUT, &all), Some(12_434));
+    assert_eq!(raised_factory(MEMORY, &all), None);
     assert_eq!(raised_value(ControlId::GpuTempLimit, &all), None);
     // A board power policy in another unit says nothing about the power
     // limit.

@@ -126,6 +126,14 @@ pub fn driver_holds(journal: &OverrideJournal, now: Result<&[PowerPolicyEntry], 
         Ok(_) => return DriverHolds::Unread("the driver reported no power policy".to_owned()),
         Err(why) => return DriverHolds::Unread(why),
     };
+    // Nothing to judge by: never "at factory" (an empty list would pass
+    // every test below without one policy read).
+    if journal.written.is_empty() {
+        return DriverHolds::Unread(
+            "the override journal names no value to compare what the driver reports with"
+                .to_owned(),
+        );
+    }
     // A policy the values touch that the driver does not report tells
     // nothing either way.
     let missing = journal.written.iter().find(|value| {
@@ -531,8 +539,7 @@ pub fn decide_removed(journal: &OverrideJournal, pending: bool, driver: &DriverH
         DriverHolds::Factory if pending || record.is_some() => Removed::Settled,
         DriverHolds::Factory => Removed::Nothing(None),
         DriverHolds::Unread(why) => Removed::Nothing(Some(format!(
-            "the power policies could not be read ({why}), so whether the driver still holds \
-             what GPUTuner deleted is not known"
+            "whether the driver still holds what GPUTuner deleted is not known ({why})"
         ))),
         DriverHolds::Planned | DriverHolds::Other(_) => match record {
             Some(record) => Removed::StillHeld(format!(

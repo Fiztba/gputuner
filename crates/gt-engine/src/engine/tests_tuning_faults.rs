@@ -134,20 +134,35 @@ fn a_refused_write_on_top_of_an_apply_puts_the_first_before_back() {
 }
 
 #[test]
-fn a_value_that_cannot_be_put_back_is_said_and_not_claimed_as_applied() {
+fn a_value_that_cannot_be_put_back_is_said_and_kept_in_the_journal() {
     let rig = rig("tune-stuck");
     rig.apply(80_000).unwrap();
     // The driver refuses the new value and the way back as well.
     rig.limit.fail_next_writes(2, refused_by_driver());
     let error = rig.apply(78_000).unwrap_err();
-    assert!(matches!(error, TuningError::Backend(_)), "{error:?}");
+    assert!(matches!(error, TuningError::ReadbackMismatch(_)), "{error:?}");
     assert_eq!(rig.limit.writes(), [80_000, 78_000, 87_000]);
     assert_eq!(rig.limit.current(), Some(80_000), "the hardware kept the earlier value");
     let detail = "the GPU temperature limit could not be set to 78.0 C: the driver did not \
                   accept the write (NVAPI failed with vendor status -5); it could not be put \
                   back to 87.0 C: the driver did not accept the write (NVAPI failed with vendor \
-                  status -5)";
-    nothing_stays_applied(&rig, IncidentKind::PutBackFailed, detail);
+                  status -5); what was applied may still be in place (the GPU temperature limit \
+                  of 78.0 C): it stays applied in part, is watched, and putting back what was \
+                  there before (a revert) can be tried again";
+    assert_eq!(error.to_string(), detail, "the client is told what to do");
+    // The entry is not closed: a value that is not what was there before
+    // stays in the journal, so that a revert has something to put back.
+    let state = rig.state();
+    assert_eq!(state.status, TuningStatus::Applied);
+    let incident = state.last_incident.expect("the failure is recorded");
+    assert_eq!((incident.kind, incident.detail.as_str()), (IncidentKind::PutBackFailed, detail));
+    let entry = rig.journal().entry(&id()).cloned().expect("the entry stays");
+    assert_eq!((entry.applied, entry.before), (limit_mc(78_000), limit_mc(87_000)));
+    assert_eq!(rig.control().state, CapabilityState::ReadOnly);
+    // The revert is tried again and puts back what was there before.
+    assert_eq!(rig.engine.revert(&id()).unwrap().restored, limit_mc(87_000));
+    assert_eq!(rig.limit.current(), Some(87_000));
+    assert!(rig.journal().entries.is_empty());
     rig.finish();
 }
 

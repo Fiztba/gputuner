@@ -19,7 +19,7 @@
 //! neighbours by more than a rise of the curve's highest draw.
 
 use gt_core::budget::{
-    cpu_minimum_result, curve_rise_mw, median, watts_text, CpuMinimum, CurvePoint,
+    cpu_minimum_result, curve_flaw, curve_rise_mw, median, watts_text, CpuMinimum, CurvePoint,
     CURVE_COUNTED_SECONDS, CURVE_FIRST_POINT_SECONDS, CURVE_GPU_IDLE_DIVISOR, CURVE_POINT_SECONDS,
     CURVE_RISE_PER_10000, CURVE_STEP_MHZ,
 };
@@ -158,6 +158,11 @@ impl Run {
                 points.len()
             ));
         }
+        // A curve the numbers' file would refuse when it is read next is
+        // not stored: a meter's glitch must not make the file unusable.
+        if let Some(flaw) = curve_flaw(points, "the curve") {
+            return Err(format!("{how}, but {flaw}, so it cannot be right"));
+        }
         let first = points[0];
         let highest = points.iter().map(|point| point.mw).max().unwrap_or(first.mw);
         let rise = curve_rise_mw(highest);
@@ -173,7 +178,7 @@ impl Run {
             ));
         }
         let mw = cpu_minimum_result(first.mw, highest).map_err(|e| e.to_string())?;
-        let minimum = CpuMinimum { mw, at_unix_s: now_ms / 1_000, cap_mhz: CPU_CAP_FLOOR_MHZ, uncapped_mw: highest };
+        let minimum = CpuMinimum { mw, at_unix_s: self.unix_s_at(now_ms), cap_mhz: CPU_CAP_FLOOR_MHZ, uncapped_mw: highest };
         Ok(Measured::Curve { curve: points.clone(), minimum, how: how.to_owned() })
     }
 }

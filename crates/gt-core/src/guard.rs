@@ -217,16 +217,31 @@ pub fn near_limit(draw_mw: u32, reserve_mw: u32, limit_in_use_mw: u32) -> bool {
 /// The limit to learn from a proof: the pair's draw with the reserve, less
 /// one step, in whole watts; never above the limit in use less one step.
 /// `None` when the draw was not near the limit ([`near_limit`]), so that
-/// nothing is learned, and when nothing would be left.
+/// nothing is learned, and when the limit would leave no allowance (it is
+/// not above the reserve, [`leaves_allowance`]): such a limit would leave
+/// the CPU and the GPUs nothing, so that the budget could not act at all.
 pub fn learned_limit_mw(draw_mw: u32, reserve_mw: u32, limit_in_use_mw: u32) -> Option<u32> {
     if !near_limit(draw_mw, reserve_mw, limit_in_use_mw) {
         return None;
     }
+    let whole_watts = limit_to_learn_mw(draw_mw, reserve_mw, limit_in_use_mw);
+    leaves_allowance(whole_watts, reserve_mw).then_some(whole_watts)
+}
+
+/// The limit a proof at `draw_mw` points to, before it is judged: the
+/// pair's draw with the reserve, less one step, never above the limit in
+/// use less one step, in whole watts. Pure.
+pub fn limit_to_learn_mw(draw_mw: u32, reserve_mw: u32, limit_in_use_mw: u32) -> u32 {
     let step = learn_step_mw(limit_in_use_mw);
     let from_draw = draw_mw.saturating_add(reserve_mw).saturating_sub(step);
     let from_limit = limit_in_use_mw.saturating_sub(step);
-    let whole_watts = from_draw.min(from_limit) / 1_000 * 1_000;
-    (whole_watts > 0).then_some(whole_watts)
+    from_draw.min(from_limit) / 1_000 * 1_000
+}
+
+/// Whether a total draw limit of `limit_mw` leaves an allowance beside the
+/// reserve: it is above it ([`crate::budget::allowance_mw`]).
+pub fn leaves_allowance(limit_mw: u32, reserve_mw: u32) -> bool {
+    crate::budget::allowance_mw(limit_mw, reserve_mw).is_some()
 }
 
 /// `per_10000` ten-thousandths of `resting_mv`, to the nearest millivolt.
@@ -313,6 +328,33 @@ mod tests {
         assert_eq!(learned_limit_mw(60_000, 27_800, 300_000), None);
         // Nothing left to learn: a step is never under 1 W.
         assert_eq!(learned_limit_mw(500, 300, 1_000), None);
+    }
+
+    #[test]
+    fn a_limit_that_would_leave_no_allowance_is_not_learned() {
+        // A 65 W adapter and a reserve of 44 W: an allowance of 21 W. The
+        // pair draws 1.5 W, and with the reserve 45.5 W is two thirds of the
+        // limit or more: near it. One step (1.6 W) under 45.5 W is 43 W in
+        // whole watts, under the reserve: it would leave no allowance, and
+        // the budget could not act at all, so it is not learned.
+        assert!(near_limit(1_500, 44_000, 65_000));
+        assert_eq!(limit_to_learn_mw(1_500, 44_000, 65_000), 43_000);
+        assert!(!leaves_allowance(43_000, 44_000));
+        assert_eq!(learned_limit_mw(1_500, 44_000, 65_000), None);
+        // Exactly the reserve leaves nothing either; a watt above it does.
+        assert_eq!(limit_to_learn_mw(2_000, 44_000, 65_000), 44_000);
+        assert_eq!(learned_limit_mw(2_000, 44_000, 65_000), None);
+        assert_eq!(learned_limit_mw(2_600, 44_000, 65_000), Some(45_000));
+        // Whatever the figures, a limit learned leaves an allowance.
+        for reserve in [2_000u32, 31_000, 44_000, 60_000, 100_000, 150_000] {
+            for limit in [45_000u32, 65_000, 100_000, 160_000, 330_000] {
+                for draw in (0..=200_000u32).step_by(997) {
+                    if let Some(learned) = learned_limit_mw(draw, reserve, limit) {
+                        assert!(learned > reserve, "{draw} + {reserve} at {limit}: {learned}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

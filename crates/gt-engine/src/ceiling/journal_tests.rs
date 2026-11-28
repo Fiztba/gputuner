@@ -63,6 +63,7 @@ pub(crate) fn proof_journal(gpu: &str) -> OverrideJournal {
         deleted_after_load: None,
         kept: None,
         reload: None,
+        image_sha256: None,
     }
 }
 

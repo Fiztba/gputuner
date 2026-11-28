@@ -5,7 +5,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -119,6 +119,11 @@ pub struct Session {
     /// engine for a request ([`Session::engine`]): the request is not
     /// handled and not answered, and the connection is dropped.
     left: AtomicBool,
+    /// The engine this session first found. It answers from that one and
+    /// no other for as long as it lives ([`Session::engine`]). Held weakly:
+    /// a session must not keep a retired engine alive, and the weak
+    /// reference keeps its address from being given to another engine.
+    first_engine: OnceLock<Weak<Engine>>,
 }
 
 /// A failed request: the error code and a message for the client.
@@ -165,6 +170,7 @@ impl Session {
             subscription: None,
             image: None,
             left: AtomicBool::new(false),
+            first_engine: OnceLock::new(),
         }
     }
 
@@ -414,26 +420,44 @@ impl Session {
 
     /// The engine in use, for one request; `None` before the first
     /// discovery, and when this session has been told to leave by the time
-    /// the engine is looked up. In the second case the request is not
-    /// answered and the connection is dropped ([`Session::serve`]). The
-    /// supervisor tells the sessions to leave before it puts a new engine
-    /// into the slot, so a session that finds the new engine always finds
-    /// itself told to leave: no client reads a new engine through a
-    /// connection from before the swap.
+    /// the engine is looked up, or finds another engine in the slot than
+    /// the one it first answered from. In those two cases the request is
+    /// not answered and the connection is dropped ([`Session::serve`]), so
+    /// that no client reads a new engine through a connection that has
+    /// read an older one: it connects again and reads the system afresh.
+    ///
+    /// Being told to leave is not enough by itself. The supervisor tells
+    /// the sessions to leave and then puts the new engine into the slot; a
+    /// client that connects between those two steps was not told, reads
+    /// the old engine first and would read the new one next (seen as a
+    /// test that failed on a loaded machine, 2026-11-27). So every session
+    /// remembers the engine it first found.
     pub(super) fn engine(&self) -> Option<Arc<Engine>> {
         let engine = self.ctx.slot.get()?;
-        if self.pipe.gone() {
+        if self.pipe.gone() || !self.is_its_engine(&engine) {
             self.left.store(true, Ordering::SeqCst);
             return None;
         }
         Some(engine)
     }
 
+    /// Whether `engine` is the one this session first found; the first one
+    /// asked about becomes it.
+    fn is_its_engine(&self, engine: &Arc<Engine>) -> bool {
+        let first = self.first_engine.get_or_init(|| Arc::downgrade(engine));
+        std::ptr::eq(first.as_ptr(), Arc::as_ptr(engine))
+    }
+
     /// [`crate::slot::EngineSlot::change_settings`] for this session, with
     /// the same rule as [`Session::engine`].
     pub(super) fn change_settings<R>(&self, change: impl FnOnce(&Engine) -> R) -> Option<R> {
+        // This session's engine, found (and remembered) as for any request.
+        let mine = self.engine()?;
         self.ctx.slot.change_settings(|engine| {
-            if self.pipe.gone() {
+            // No engine can be replaced while this runs: the one in the
+            // slot now is the one the change is made on, and it must be
+            // this session's.
+            if self.pipe.gone() || !std::ptr::eq(engine, Arc::as_ptr(&mine)) {
                 self.left.store(true, Ordering::SeqCst);
                 return None;
             }

@@ -318,7 +318,8 @@ impl Session {
             Method::PlanOverride => plan_override(engine, params),
             // A fresh read of the power plan, on this session's thread.
             Method::GetCpuCap => get_cpu_cap(engine, params),
-            // From memory.
+            // From memory while the budget is on; while it is off, a fresh
+            // read of every GPU's controls, on this session's thread.
             Method::GetBudget => get_budget(engine, params),
             // Answered by `dispatch` before an engine is looked up.
             Method::Hello

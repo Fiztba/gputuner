@@ -560,3 +560,88 @@ fn a_put_back_for_the_battery_that_fails_is_tried_again_at_every_pass_and_logged
     assert_eq!(machine.limit.writes().len(), writes, "nothing owed: nothing more is written");
     rig.finish();
 }
+
+#[test]
+fn a_cause_that_changes_at_every_try_is_logged_a_few_times_only() {
+    use std::sync::Arc;
+
+    use gt_core::GpuError;
+
+    use super::tests::test_trust;
+    use super::tests_ceiling::id;
+    use super::tests_ceiling_path::Machine;
+    use super::tests_override_after::THURSDAY;
+    use super::tests_raised_start::kept_and_marked;
+    use crate::budget::{file, MOST_CAUSES_SAID};
+    use crate::testing::FakePowerPlan;
+    use crate::ApplyLevel::Override;
+
+    // The machine and the budget of the test before.
+    let mut machine = Machine::new("aside-battery-causes");
+    machine.ceiling_on_trial();
+    let raised = kept_and_marked(&machine);
+    machine.engine().apply_profile(&id(), &raised.id, Override).unwrap();
+    file::save(&machine.dir, &test_trust(), &curve_file()).unwrap();
+    let whole = machine.whole();
+    machine.restart_with(THURSDAY, vec![whole]);
+    let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
+    let clock = Arc::new(AtomicU64::new(START_MS));
+    let busy = FakeBusy::reading(Some(100.0));
+    let mut engine = budget_engine_over(&machine.dir, &plan, &load, &clock, &busy, vec![machine.whole()]);
+    engine.use_settings_dir(machine.dir.clone(), test_trust());
+    engine.set_boot_session_source(Arc::new(|| Some(THURSDAY)));
+    let rig = BudgetRig::over(machine.dir.clone(), plan, load, clock, busy, engine);
+    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    rig.engine.set_total_draw_limit(Some(236_000), WHO).unwrap();
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    for second in 1..=61 {
+        pass(&rig, second, 30_000, GPU, REST, false);
+    }
+    let safeguard = |lines: &[String]| -> Vec<String> {
+        lines.iter().filter(|line| line.starts_with("safeguard")).cloned().collect()
+    };
+    // The proof: the first try sets the limit aside, and its put-back fails.
+    machine.limit.fail_next_writes(1_000, GpuError::other("the driver refused the limit (try 0)"));
+    let mut second = 62;
+    loop {
+        assert!(second < 262, "no proof came");
+        let lines = safeguard(&pass(&rig, second, 30_000, GPU, REST, true));
+        second += 1;
+        if !lines.is_empty() {
+            assert!(lines[0].contains("could not be put back") && lines[0].contains("(try 0)"), "{lines:#?}");
+            break;
+        }
+    }
+    // From now on the driver's answer carries a number that changes at
+    // every try, as a figure read back or a code would.
+    let mut said = Vec::new();
+    for n in 1..=40u64 {
+        let text = format!("the driver refused the limit (try {n})");
+        machine.limit.fail_next_writes(1_000, GpuError::other(&text));
+        said.extend(safeguard(&pass(&rig, second, 30_000, GPU, REST, false)));
+        second += 1;
+    }
+    assert!(rig.engine.holds_raised_limit(&id()), "still tried, still failing");
+    // The first try's cause and the next four are logged, the last of them
+    // followed by the line that says no further cause is; nothing after.
+    assert_eq!(said.len(), MOST_CAUSES_SAID, "{said:#?}");
+    for (n, line) in said[..MOST_CAUSES_SAID - 1].iter().enumerate() {
+        assert!(line.contains("could still not be put back") && line.contains(&format!("(try {})", n + 1)), "{line}");
+    }
+    let last = said.last().unwrap();
+    assert!(last.contains("5 causes of a failed put-back have been logged"), "{last}");
+    assert!(last.contains("further causes are not logged") && last.contains("tried again at every pass"), "{last}");
+    // The note keeps no more causes than that.
+    let owed = rig.engine.tuning.budget.battery_owed().expect("still owed");
+    assert_eq!(owed.said.len(), MOST_CAUSES_SAID);
+    assert!(owed.said[0].contains("(try 0)") && owed.said[4].contains("(try 4)"), "{:?}", owed.said);
+
+    // Once the put-back works, it is said as before.
+    machine.limit.fail_next_writes(0, GpuError::other("none"));
+    let done = safeguard(&pass(&rig, second, 30_000, GPU, REST, false));
+    let [done] = &done[..] else { panic!("{done:#?}") };
+    assert!(done.contains("put back at once") && done.contains("at a later try"), "{done}");
+    assert!(rig.engine.tuning.budget.battery_owed().is_none());
+    rig.finish();
+}

@@ -43,7 +43,8 @@
 //! shared tuning state, so that an engine that replaces another goes on
 //! with a calibration under way.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Instant;
 
 use gt_core::budget::{BudgetState, ClampState, LimitRefusal, ResultRefusal};
 use gt_core::guard::{GuardState, GuardStatus};
@@ -205,11 +206,39 @@ pub(crate) struct BatteryOwed {
     /// Whether it was tried already: a later try is a try again.
     pub tried: bool,
     /// Every cause of a failed put-back already logged for this note
-    /// (`g0: ...`), so that each is logged once, not once per pass.
+    /// (`g0: ...`), so that each is logged once, not once per pass; at most
+    /// [`MOST_CAUSES_SAID`] of them, after which no further cause is
+    /// logged for this note.
     pub said: Vec<String>,
     /// Whether a try of this note set something aside and the state's
     /// record of it is this note's.
     pub recorded: bool,
+}
+
+/// The most causes of a failed put-back kept and logged for one setting
+/// aside ([`BatteryOwed::said`]): a cause whose text changes from try to try
+/// (a figure read back, a code) would otherwise add a string and a line of
+/// the log at every pass of the sampler. This app's choice.
+pub(crate) const MOST_CAUSES_SAID: usize = 5;
+
+/// The line logged once the note has kept [`MOST_CAUSES_SAID`] causes.
+pub(crate) fn causes_full_line(seen: &str) -> String {
+    format!(
+        "safeguard: {MOST_CAUSES_SAID} causes of a failed put-back have been logged for the battery's part of \
+         the safeguard ({seen}); further causes are not logged, and the put-back is still tried again at every \
+         pass of the sampler until it works"
+    )
+}
+
+/// What the note kept of one try's causes ([`Budget::battery_tried`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CausesKept {
+    /// The causes new to the note that it did not keep, because it holds
+    /// [`MOST_CAUSES_SAID`] already: their lines are not logged.
+    pub refused: Vec<String>,
+    /// Whether this try's causes filled the note: the line that says that
+    /// further causes are not logged is due ([`causes_full_line`]).
+    pub filled: bool,
 }
 
 /// Every GPU's limits as read at `at_ms`.
@@ -247,6 +276,22 @@ pub(crate) struct Budget {
     /// One start, pass, cancel, stop or change of the reserve at a time.
     op: Mutex<()>,
     mem: Mutex<Mem>,
+    /// The clock that never goes back, which a calibration takes its
+    /// lengths from: [`steady_now_ms`], unless a test gives its own. It
+    /// belongs here, beside the run, because a run outlives the engine that
+    /// started it.
+    steady: Mutex<SteadyClock>,
+}
+
+/// A clock in milliseconds that never goes back.
+pub(crate) type SteadyClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Milliseconds since the first time this process asked, by
+/// [`Instant`]: a clock that never goes back, whatever the wall clock does.
+pub(crate) fn steady_now_ms() -> u64 {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    let origin = *ORIGIN.get_or_init(Instant::now);
+    u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// What an operation needs to know about the engine it runs in.
@@ -262,8 +307,13 @@ pub(crate) struct Ctx<'a> {
     pub system: &'a dyn crate::SystemSource,
     /// Whether the meter of the CPU package's draw is open, or why not.
     pub meter: Result<(), String>,
-    /// Now, in milliseconds since 1970, from the engine's clock.
+    /// Now, in milliseconds since 1970, from the engine's clock: for what
+    /// is stored and shown.
     pub now_ms: u64,
+    /// Now, in milliseconds of a clock that never goes back
+    /// ([`Budget::steady_ms`]): every length of a calibration is taken from
+    /// it.
+    pub steady_ms: u64,
     /// The adapter rating from the machine's settings.
     pub rating_mw: Option<u32>,
     /// How many GPUs the engine samples.
@@ -304,7 +354,20 @@ impl Budget {
             battery_aside: None,
             battery_set_aside: None,
         };
-        Self { op: Mutex::new(()), mem: Mutex::new(mem) }
+        Self { op: Mutex::new(()), mem: Mutex::new(mem), steady: Mutex::new(Arc::new(steady_now_ms)) }
+    }
+
+    /// Now by the clock that never goes back, in milliseconds.
+    pub(crate) fn steady_ms(&self) -> u64 {
+        let clock = Arc::clone(&self.steady.lock().unwrap_or_else(PoisonError::into_inner));
+        clock()
+    }
+
+    /// Gives the budget the clock that never goes back, in place of
+    /// [`steady_now_ms`]. For tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn use_steady_clock(&self, clock: SteadyClock) {
+        *self.steady.lock().unwrap_or_else(PoisonError::into_inner) = clock;
     }
 
     fn mem(&self) -> MutexGuard<'_, Mem> {
@@ -431,11 +494,15 @@ impl Budget {
     /// among those already logged. `aside` are the GPUs whose raised limit
     /// the try set aside (a first try, or a later one that put it back):
     /// the state's record of the newest setting aside follows, and the
-    /// state is published when that changed it.
-    pub(crate) fn battery_tried(&self, ctx: &Ctx<'_>, owed: bool, causes: &[String], aside: &[GpuId]) {
+    /// state is published when that changed it. The note keeps at most
+    /// [`MOST_CAUSES_SAID`] causes; what it did not keep, and whether this
+    /// try filled it, is returned, so that the caller logs no line for a
+    /// cause it did not keep.
+    pub(crate) fn battery_tried(&self, ctx: &Ctx<'_>, owed: bool, causes: &[String], aside: &[GpuId]) -> CausesKept {
+        let mut kept = CausesKept::default();
         let changed = {
             let mut mem = self.mem();
-            let Some(mut note) = mem.battery_aside.take() else { return };
+            let Some(mut note) = mem.battery_aside.take() else { return kept };
             let before = mem.battery_set_aside.clone();
             match mem.battery_set_aside.as_mut() {
                 // A later try of the same note: what it put back joins the
@@ -462,8 +529,14 @@ impl Budget {
             if owed {
                 note.tried = true;
                 for cause in causes {
-                    if !note.said.contains(cause) {
+                    if note.said.contains(cause) {
+                        continue;
+                    }
+                    if note.said.len() < MOST_CAUSES_SAID {
                         note.said.push(cause.clone());
+                        kept.filled |= note.said.len() == MOST_CAUSES_SAID;
+                    } else {
+                        kept.refused.push(cause.clone());
                     }
                 }
                 mem.battery_aside = Some(note);
@@ -473,6 +546,7 @@ impl Budget {
         if changed {
             let _ = self.publish(ctx);
         }
+        kept
     }
 
     /// Publishes the state as it is now to the engine's listeners.

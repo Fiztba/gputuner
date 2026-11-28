@@ -108,6 +108,10 @@ pub(crate) struct Raised {
     pub unit: PowerPolicyUnit,
     /// The maximum written for it, in that unit.
     pub max: u32,
+    /// The factory maximum the override journal recorded for that field
+    /// when the apply was planned (what the image held there, while the
+    /// field was confirmed), in that unit.
+    pub factory: u32,
 }
 
 /// Whether `id` is a limit whose factory maximum the power-ceiling override
@@ -120,10 +124,28 @@ pub(crate) fn raisable(id: ControlId) -> bool {
 /// a limit that an override raises and one of them is for its policy, in
 /// its unit. `None` for every other control. Pure.
 pub(crate) fn raised_value(id: ControlId, raised: &[Raised]) -> Option<i64> {
-    let limit = FACTORY_LIMITS.iter().find(|limit| limit.id == id && limit.raisable)?;
-    let ours = |one: &&Raised| one.role == limit.role && one.unit == limit.unit;
-    raised.iter().find(ours).map(|one| i64::from(one.max))
+    raised_for(id, raised).map(|one| i64::from(one.max))
 }
+
+/// The factory maximum the override journal recorded for the policy of
+/// `id` among `raised`, as [`raised_value`] finds the maximum written there.
+/// Pure.
+pub(crate) fn raised_factory(id: ControlId, raised: &[Raised]) -> Option<i64> {
+    raised_for(id, raised).map(|one| i64::from(one.factory))
+}
+
+/// The one of `raised` for the policy of `id`, in its unit, when `id` is a
+/// limit that an override raises.
+fn raised_for(id: ControlId, raised: &[Raised]) -> Option<&Raised> {
+    let limit = FACTORY_LIMITS.iter().find(|limit| limit.id == id && limit.raisable)?;
+    raised.iter().find(|one| one.role == limit.role && one.unit == limit.unit)
+}
+
+/// The note of a limit for which a ceiling of this app's is in force and
+/// whose factory maximum nothing vouches for: neither the override journal
+/// nor a confirmed field of the map.
+pub(crate) const NO_FACTORY_NOTE: &str = "a raised maximum of this app's is in force for it and \
+    its factory maximum is not known, so it is not changed here";
 
 /// The power limit: the factory maximum of the board power policy, in whole
 /// watts.
@@ -199,9 +221,25 @@ pub(crate) fn wants_map(read: &Partial<Vec<ControlReading>>) -> bool {
 }
 
 impl FactoryLimit {
-    /// The factory maximum, from the first source that knows it (see the
-    /// module documentation). `reading` has a current value, so the last
-    /// source always answers.
+    /// The factory maximum (see the module documentation), failing closed:
+    ///
+    /// - While a ceiling of this app's is in force for the control
+    ///   (`known.raised`), the maximum the driver reports, and whatever was
+    ///   in force under it, is the raised one. The factory maximum is then
+    ///   the one the override journal recorded for the field when the apply
+    ///   was planned (`known.raised_factory`), and the lower of that and the
+    ///   map's where the map has one. Where the journal records none, a
+    ///   confirmed field of the map answers alone; and where nothing
+    ///   answers, there is no factory maximum (`None`): the control has no
+    ///   range and is read-only, so nothing is applied to it at the `tune`
+    ///   level, and every value of it counts as above the factory maximum.
+    /// - Otherwise the map answers when its field is confirmed (the driver
+    ///   reported that value with no value in the key covering it). A field
+    ///   only the image vouches for may hold a raised number: it is never
+    ///   the answer above the next source, only a bound on it (the lower of
+    ///   the two). The next sources are the reported maximum under a trusted
+    ///   baseline, and what was there before; `reading` has a current value,
+    ///   so the last one always answers.
     fn factory_max(
         &self,
         reading: &ControlReading,
@@ -210,7 +248,8 @@ impl FactoryLimit {
     ) -> Option<i64> {
         let from_map = || {
             let policy = map.filter(|_| reading.writable)?.policy_with_role(self.role)?;
-            (policy.unit == self.unit).then(|| i64::from(policy.max.factory))
+            let field = policy.max;
+            (policy.unit == self.unit).then(|| (i64::from(field.factory), field.confirmed))
         };
         let reported = || {
             let baseline = known.baseline.filter(|baseline| baseline.is_trusted())?;
@@ -219,7 +258,20 @@ impl FactoryLimit {
             Some(recorded.map_or(max, |recorded| max.min(recorded)))
         };
         let there_before = || known.before.or(reading.current);
-        from_map().or_else(reported).or_else(there_before)
+        if self.raisable && known.raised.is_some() {
+            return match (known.raised_factory, from_map()) {
+                (Some(recorded), Some((image, _))) => Some(recorded.min(image)),
+                (Some(recorded), None) => Some(recorded),
+                (None, Some((image, true))) => Some(image),
+                (None, _) => None,
+            };
+        }
+        let next = || reported().or_else(there_before);
+        match from_map() {
+            Some((image, true)) => Some(image),
+            Some((image, false)) => Some(next().map_or(image, |next| next.min(image))),
+            None => next(),
+        }
     }
 
     /// The ceiling of the control: the maximum a ceiling in force wrote for
@@ -305,11 +357,13 @@ impl FactoryLimit {
             ),
             None => String::new(),
         };
-        let wording = Wording {
-            no_range: format!("{NO_RANGE_NOTE}{}", because(failure_about(read, id))),
-            empty_range,
-            no_write_path: NO_WRITE_PATH_NOTE,
+        // `reading` has a current value, so only a ceiling in force without
+        // a known factory maximum leaves none.
+        let no_range = match factory {
+            None if reading.min.is_some() => NO_FACTORY_NOTE.to_owned(),
+            _ => format!("{NO_RANGE_NOTE}{}", because(failure_about(read, id))),
         };
+        let wording = Wording { no_range, empty_range, no_write_path: NO_WRITE_PATH_NOTE };
         let (state, note) = state_of(reading, range, wording, known);
         // Only a control with a range that holds a value has a ceiling.
         let usable = range.filter(|(min, max)| min <= max);
@@ -421,3 +475,7 @@ mod current_tests;
 #[cfg(test)]
 #[path = "limits_ceiling_tests.rs"]
 mod ceiling_tests;
+
+#[cfg(test)]
+#[path = "limits_factory_tests.rs"]
+mod factory_tests;

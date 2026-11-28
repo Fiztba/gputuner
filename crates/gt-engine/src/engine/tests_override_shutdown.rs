@@ -61,6 +61,33 @@ fn a_shutdown_inside_the_two_minutes_settles_the_record_and_the_next_start_begin
 }
 
 #[test]
+fn a_kept_override_inside_the_two_minutes_stays_kept_across_a_shutdown() {
+    // Brief P38, O3: reload, check passed, keep, shutdown, next start.
+    let mut machine = Machine::new("shutdown-reload-kept");
+    machine.ceiling_written();
+    machine.begin().0.unwrap();
+    machine.reloaded_p36(driver_with_max(200_000));
+    assert_eq!(machine.state().status, OverrideStatus::OnTrial);
+    assert!(machine.journal().reload.is_some_and(|record| record.checked_at_unix_s.is_some()));
+    assert!(machine.tick(60).is_empty(), "inside its two minutes");
+    assert_eq!(machine.keep().unwrap().status, OverrideStatus::Kept);
+    let lines = machine.engine().settle_override_first_runs_at_stop();
+    assert_eq!(lines, ["override on GPU g0: Windows is shutting down inside the two minutes after the reload of the graphics driver, and the override was kept meanwhile; it stays kept, with its check, and only the reload's record is settled"]);
+    let entry = machine.journal();
+    assert!(entry.reload.is_none(), "the reload's record is settled");
+    assert!(entry.check.as_ref().is_some_and(|check| check.passed) && entry.kept.is_some(), "its check and the keep stay");
+    assert!(entry.is_kept());
+    assert!(machine.engine().settle_override_first_runs_at_stop().is_empty(), "once");
+    // The next start, in another process of the service and another run of
+    // Windows: still kept, nothing deleted, no first run begun again.
+    let lines = machine.boot(crate::engine::tests_override_after::THURSDAY, 200_000);
+    assert!(has(&lines, "nothing is done: the override is kept"), "{lines:?}");
+    assert!(!has(&lines, "did not end in an orderly way"), "{lines:?}");
+    assert_eq!(machine.ceiling.key_now().len(), 1, "the value stays");
+    assert_eq!(machine.state().status, OverrideStatus::Kept);
+}
+
+#[test]
 fn a_stop_of_the_service_or_a_crash_leaves_the_record_and_the_next_start_deletes_the_values() {
     // Neither a stop of the service alone nor a crash calls the settling
     // (the service calls it at a shutdown of Windows only, as its own tests

@@ -172,7 +172,9 @@ impl Engine {
     ///    that does not read back exactly as written, is undone: what was
     ///    there before is put back for every control, the journal entry is
     ///    closed, nothing stays applied, the control is read-only for the
-    ///    rest of this run, and the error says what happened.
+    ///    rest of this run, and the error says what happened. When that
+    ///    put-back fails too, the entry stays for what is not back, as after
+    ///    a revert that fails, so that it is watched and can be reverted.
     /// 5. On success the entry is marked applied, a control that was
     ///    `unverified` is recorded as confirmed (and listed in
     ///    `first_confirmed`), and a tuning event is published.

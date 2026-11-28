@@ -41,17 +41,17 @@ fn a_target_above_the_factory_maximum_is_written_back_before_the_power_limit_is_
         let above = HoldInputs { target_mw: Some(target), ..inputs(&journal, &applied, 200_000) };
         assert_eq!(decide_hold(&above, Ok(&map)), Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
     }
-    // Never while a power limit is applied, never without a ceiling, and
-    // never without a map.
+    // Never while a power limit is applied, and never without a ceiling;
+    // without a map, at the factory maximum the journal recorded.
     let mut limited = nothing_applied();
     limited.status = TuningStatus::Applied;
     limited.applied = Some(TuningValues { power_limit_mw: Some(180_000), ..TuningValues::default() });
     let applied_now = HoldInputs { target_mw: Some(180_000), ..inputs(&journal, &limited, 180_000) };
     assert_eq!(decide_hold(&applied_now, Ok(&map)), Hold::Waits("GPUTuner has a power limit applied".into()));
-    let gone = HoldInputs { status: OverrideStatus::RemovedExternally, target_mw: Some(180_000), ..inputs(&journal, &applied, 200_000) };
+    let gone = HoldInputs { status: OverrideStatus::None, target_mw: Some(180_000), ..inputs(&journal, &applied, 200_000) };
     assert!(matches!(decide_hold(&gone, Ok(&map)), Hold::NoCeiling(_)));
     let unmapped = HoldInputs { target_mw: Some(180_000), ..inputs(&journal, &applied, 200_000) };
-    assert!(matches!(decide_hold(&unmapped, Err("x".into())), Hold::Cannot(_)));
+    assert_eq!(decide_hold(&unmapped, Err("x".into())), Hold::Target { target_mw: 180_000, factory_mw: 175_000 });
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn a_driver_that_has_not_loaded_the_raise_is_not_held() {
 fn values_not_in_the_key_or_a_closed_journal_or_none_are_not_held() {
     let (journal, applied, map) = (journal(), nothing_applied(), fake_map());
     let not_ours = "no ceiling of GPUTuner's is in the key or held by the driver";
-    for status in [OverrideStatus::RemovedExternally, OverrideStatus::None, OverrideStatus::Unexpected, OverrideStatus::ReloadFailed, OverrideStatus::Unknown] {
+    for status in [OverrideStatus::None, OverrideStatus::Unexpected, OverrideStatus::ReloadFailed, OverrideStatus::Unknown] {
         let other = HoldInputs { status, ..inputs(&journal, &applied, 200_000) };
         assert_eq!(decide_hold(&other, Ok(&map)), Hold::NoCeiling(not_ours), "{status:?}");
     }
@@ -136,18 +136,75 @@ fn a_power_limit_applied_by_this_app_is_left_alone() {
 }
 
 #[test]
-fn without_a_map_the_hold_cannot_run() {
+fn without_a_map_the_hold_runs_at_the_factory_maximum_the_journal_recorded() {
+    // Brief P38, O4: the journal's factory value answers without a map.
     let (journal, applied) = (journal(), nothing_applied());
     let hold = decide_hold(&inputs(&journal, &applied, 200_000), Err("no firmware image has been given for this GPU yet".into()));
-    assert_eq!(hold, Hold::Cannot("there is no map of the firmware image, so there is no factory maximum to hold it at (no firmware image has been given for this GPU yet)".into()));
-    // Also when the reading is at the factory maximum: without the map
-    // nobody can tell.
+    assert_eq!(hold, Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
     let hold = decide_hold(&inputs(&journal, &applied, 175_000), Err("x".into()));
-    assert!(matches!(hold, Hold::Cannot(_)), "{hold:?}");
-    // A map without a board power policy.
+    assert_eq!(hold, Hold::Held { reading_mw: 175_000, factory_mw: 175_000 });
+    // A map without a board power policy: the journal answers too.
     let mut map = fake_map();
     map.policies.retain(|policy| policy.role != gt_core::PowerPolicyRole::TotalBoardPower);
-    assert!(matches!(decide_hold(&inputs(&journal, &applied, 200_000), Ok(&map)), Hold::Cannot(why) if why.contains("holds no total board power policy")));
+    assert_eq!(decide_hold(&inputs(&journal, &applied, 200_000), Ok(&map)), Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
+}
+
+#[test]
+fn where_neither_the_journal_nor_a_confirmed_map_answers_the_hold_cannot_run() {
+    let applied = nothing_applied();
+    // A journal whose board power maximum is recorded in no watts.
+    let mut journal = journal();
+    journal.written[0].touches.unit = gt_core::PowerPolicyUnit::Milliampere;
+    let hold = decide_hold(&inputs(&journal, &applied, 200_000), Err("no firmware image has been given for this GPU yet".into()));
+    assert_eq!(hold, Hold::Cannot("there is no map of the firmware image (no firmware image has been given for this GPU yet), and the override journal recorded no factory maximum of the board power in watts, so there is no factory maximum to hold it at".into()));
+    // Also when the reading is at the map's number: nobody can tell.
+    let mut unconfirmed = fake_map();
+    unconfirmed.policies[0].max.confirmed = false;
+    let hold = decide_hold(&inputs(&journal, &applied, 175_000), Ok(&unconfirmed));
+    assert!(matches!(&hold, Hold::Cannot(why) if why.contains("is not confirmed by the driver")), "{hold:?}");
+    // Never "no ceiling".
+    let mut raised = unconfirmed.clone();
+    raised.policies[0].max.factory = 200_000;
+    assert!(matches!(decide_hold(&inputs(&journal, &applied, 200_000), Ok(&raised)), Hold::Cannot(_)));
+}
+
+#[test]
+fn an_unconfirmed_map_holding_the_raised_maximum_does_not_stop_the_hold() {
+    // An image whose bytes already hold the raised maximum: its "factory"
+    // is 200 W, only the image vouches for it, and the driver reports 200 W.
+    let (journal, applied) = (journal(), nothing_applied());
+    let mut raised = fake_map();
+    raised.policies[0].max.factory = 200_000;
+    raised.policies[0].max.confirmed = false;
+    assert_eq!(decide_hold(&inputs(&journal, &applied, 200_000), Ok(&raised)), Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
+    // Before, it answered "no ceiling" and stopped. Even a confirmed map
+    // above the journal's number does not raise it: the lower holds.
+    raised.policies[0].max.confirmed = true;
+    assert_eq!(decide_hold(&inputs(&journal, &applied, 200_000), Ok(&raised)), Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
+    // A confirmed map below the journal's number: the lower, the map's.
+    let mut lower = fake_map();
+    lower.policies[0].max.factory = 170_000;
+    assert_eq!(decide_hold(&inputs(&journal, &applied, 175_000), Ok(&lower)), Hold::Write { reading_mw: 175_000, factory_mw: 170_000 });
+    // The ordinary case, both 175 W: as before.
+    assert_eq!(decide_hold(&inputs(&journal, &applied, 175_000), Ok(&fake_map())), Hold::Held { reading_mw: 175_000, factory_mw: 175_000 });
+}
+
+#[test]
+fn a_partly_removed_override_the_driver_still_holds_is_held() {
+    // Brief P38, O1: `removed_externally`, with the driver reporting the
+    // board power maximum this app wrote.
+    let (journal, applied, map) = (journal(), nothing_applied(), fake_map());
+    let partly = HoldInputs { status: OverrideStatus::RemovedExternally, ..inputs(&journal, &applied, 200_000) };
+    assert_eq!(decide_hold(&partly, Ok(&map)), Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
+    let mut closed = journal.clone();
+    closed.status = JournalStatus::Closed { closed_at_unix_s: 1, how: Closing::RemovedExternally, detail: "d".into() };
+    let partly = HoldInputs { journal: Some(&closed), status: OverrideStatus::RemovedExternally, ..inputs(&journal, &applied, 200_000) };
+    assert_eq!(decide_hold(&partly, Ok(&map)), Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
+    // Limited, as before, to the board power maximum this app wrote.
+    for driver_max_mw in [Some(175_000), Some(190_000), None] {
+        let other = HoldInputs { driver_max_mw, ..partly.clone() };
+        assert_eq!(decide_hold(&other, Ok(&map)), Hold::NoCeiling("the driver does not report the board power maximum GPUTuner wrote"));
+    }
 }
 
 #[test]

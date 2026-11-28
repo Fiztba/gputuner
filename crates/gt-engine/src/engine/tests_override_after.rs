@@ -306,7 +306,8 @@ fn a_maximum_that_did_not_move_is_ineffective_and_fails_the_proof() {
     let mut rig = After::new("after-ineffective");
     let lines = rig.checked_with(175_000);
     assert!(has(&lines, "found that the override did not take: the maximum of policy 0 (total board power) still reads 175.0 W, where 174.0 W was written"), "{lines:?}");
-    assert!(has(&lines, "the proof failed, and that is recorded for this GPU model, firmware version 1.0, driver branch r1.0: GPUTuner writes no override there from now on"), "{lines:?}");
+    let sha = rig.state().image.map(|image| image.sha256).unwrap();
+    assert!(has(&lines, &format!("the proof failed, and that is recorded for this GPU model, firmware version 1.0, driver branch r1.0, firmware image {sha}: GPUTuner writes no override there from now on")), "{lines:?}");
     assert!(has(&lines, "deleted romOverride00 = 01000000000a10000004b0a70200"), "{lines:?}");
     assert!(rig.ceiling.key_now().is_empty());
     assert_eq!(rig.closed_how(), Some(Closing::Ineffective));
@@ -375,13 +376,45 @@ fn the_record_of_proofs_answers_for_its_gpu_model_firmware_and_driver_and_surviv
     let stored = proofs::load(&rig.dir, &super::tests::test_trust()).unwrap();
     let pci = rig.whole().identity.pci;
     let key = ProofKey::of(pci.as_ref(), Some("1.0"), Some("r1.0")).unwrap();
-    assert!(stored.get(&key).unwrap().passed);
+    let held = rig.engine().override_state(&id()).unwrap().image.map(|image| image.sha256);
+    assert!(held.is_some());
+    assert!(stored.get(&key, held.as_deref()).unwrap().passed);
+    assert_eq!(stored.proofs[0].image_sha256, held, "bound to the image it proved");
     // Another firmware version, another driver: no proof there.
     for (vbios, driver) in [("2.0", "1.0"), ("1.0", "2.0")] {
         rig.restart_with(THURSDAY, vec![g0(&rig.ceiling, BackendHealth::Ready, vbios, driver)]);
         assert_eq!(rig.state().proof, None, "{vbios} {driver}");
         assert_eq!(blockers(&rig)[0], PlanBlockerId::ProofNeeded, "{vbios} {driver}");
     }
+}
+
+#[test]
+fn a_passed_proof_counts_only_for_the_firmware_image_it_proved() {
+    // Brief P38, O5.
+    let mut rig = After::new("after-proof-image");
+    rig.checked_with(174_000);
+    let ceiling = super::tests_ceiling_path::ceiling_request();
+    let first_blocker = |rig: &After| rig.engine().plan_override(&id(), &ceiling).unwrap().blockers[0].id;
+    assert!(rig.state().proof.is_some_and(|proof| proof.passed));
+    assert_eq!(first_blocker(&rig), PlanBlockerId::UnvalidatedNotAllowed);
+    // Another image of the same firmware version, whose table may lie
+    // elsewhere: the proof did not prove it.
+    let other = image(5, 4096);
+    rig.ceiling.set_map(&other, Ok(fake_map()));
+    rig.engine().put_firmware_image(&id(), &other).unwrap();
+    assert_eq!(rig.state().proof, None);
+    assert_eq!(first_blocker(&rig), PlanBlockerId::ProofNeeded);
+    // The image it proved, given again: passed again.
+    rig.engine().put_firmware_image(&id(), &image(3, 4096)).unwrap();
+    assert!(rig.state().proof.is_some_and(|proof| proof.passed));
+    assert_eq!(first_blocker(&rig), PlanBlockerId::UnvalidatedNotAllowed);
+    // A record of an earlier build names no image: its pass counts for none.
+    let trust = super::tests::test_trust();
+    let mut all = proofs::load(&rig.dir, &trust).unwrap();
+    all.proofs[0].image_sha256 = None;
+    proofs::save(&rig.dir, &trust, &all).unwrap();
+    assert_eq!(rig.state().proof, None);
+    assert_eq!(first_blocker(&rig), PlanBlockerId::ProofNeeded);
 }
 
 #[test]

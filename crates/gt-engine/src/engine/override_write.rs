@@ -241,6 +241,9 @@ impl Engine {
             deleted_after_load: None,
             kept: None,
             reload: None,
+            // The image the plan's map was built from: the proof's outcome
+            // is recorded for it alone.
+            image_sha256: view.state.image.as_ref().map(|image| image.sha256.clone()),
         };
         journal::save(dir, trust, &entry).map_err(|error| {
             OverrideError::NotSaved(format!(

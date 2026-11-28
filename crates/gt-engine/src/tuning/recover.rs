@@ -16,6 +16,13 @@
 //!   **kept**, and what is applied to that GPU is `unknown` until a later
 //!   call, on an engine that can look, or a revert settles it.
 //!
+//! Whatever was found, an entry that records the platform controller's GPU
+//! target from before, and whose values are gone or not accounted for, has
+//! the target written back to the recorded value (read back) before it is
+//! closed, unless the target reads that value already: the service may have
+//! ended between the target's write and the power limit's. When that write
+//! fails, the entry is kept, as for any put-back that fails.
+//!
 //! A raised entry (one that holds a value above its control's factory
 //! maximum) is, besides, set aside by the safeguard, whatever recovery did
 //! with the hardware: an orderly stop or shutdown puts such a limit back and
@@ -33,6 +40,7 @@ use super::boot::BootSession;
 use super::revert::settled_out;
 use super::safeguard::{Aside, Done};
 use super::store::{Journal, JournalEntry, Phase, RaisedValue};
+use super::target::{plan_for_put_back, show as target_show, target_now, write_target, TargetFault};
 use super::write::{current_of, named, put_back, show, PutBack};
 use super::{unix_now, Home, Target, Tuning};
 
@@ -147,6 +155,32 @@ fn agreeing_with(values: &TuningValues) -> Agreeing {
     } else {
         Agreeing { is: "is", was: "was", it: "it", they: "it" }
     }
+}
+
+/// What a recovery that writes nothing says it wrote.
+const NOTHING_WRITTEN: &str = "nothing was written";
+
+/// **Writes to the platform controller** when `entry` records its GPU
+/// target from before and the target reads anything else now (or cannot be
+/// read): the target is written back to the recorded value and read back,
+/// with the call a put-back uses. Returns what was written, as the end of a
+/// sentence, or the fault and the recorded value when it could not be done.
+/// Nothing else is written: the target's write clears the policy's own
+/// limit, which leaves it at what the driver holds without one.
+fn target_back(target: &Target<'_>, entry: &JournalEntry) -> Result<String, (TargetFault, u32)> {
+    let Some(recorded) = entry.platform_target_before_mw else {
+        return Ok(NOTHING_WRITTEN.to_owned());
+    };
+    let now = target_now(target.backend, target.id).ok();
+    let Some(wanted) = plan_for_put_back(Some(recorded), now) else {
+        return Ok(NOTHING_WRITTEN.to_owned());
+    };
+    write_target(target.backend, target.id, wanted).map_err(|fault| (fault, recorded))?;
+    Ok(format!(
+        "the platform controller's GPU target, which it had raised, was written back to its value \
+         from before ({})",
+        target_show(wanted)
+    ))
 }
 
 /// Whether Windows has restarted since `entry` was written, as far as the
@@ -276,13 +310,33 @@ impl Tuning {
                 journal.close_entry(gpu);
             })
         };
-        let unresolved = |why: String| {
+        let unresolved_and = |why: String, written: &str| {
             let detail = format!(
-                "{what}, applied earlier, could not be accounted for at start: {why}; nothing was \
-                 written and the journal entry was closed"
+                "{what}, applied earlier, could not be accounted for at start: {why}; {written} \
+                 and the journal entry was closed"
             );
             self.profile_at_start(home, entry, ProfileEvent::ReplacedAtStart, REPLACED_ON_TRIAL);
             close(IncidentKind::UnresolvedAtStart, detail)
+        };
+        let unresolved = |why: String| unresolved_and(why, NOTHING_WRITTEN);
+        // An entry that records the platform controller's GPU target from
+        // before, whose values are not found in place: the service may have
+        // ended between the target's write and the limit's. The target is
+        // written back, read back, before the entry is closed; when that
+        // fails the entry stays, as for any put-back that fails.
+        let target_kept = |found: &str, fault: TargetFault, recorded: u32| {
+            let detail = format!(
+                "{what}, applied earlier, {found}; the platform controller's GPU target it had \
+                 raised could not be put back to {}: {fault}; the journal entry is kept, what was \
+                 applied may still be in place, and a revert can be tried again",
+                target_show(recorded)
+            );
+            let mut kept = entry.clone();
+            kept.phase = Phase::Applied;
+            self.settle(gpu);
+            finish(IncidentKind::PutBackFailed, detail, &|journal: &mut Journal| {
+                journal.set_entry(kept.clone());
+            })
         };
         let unknown = |why: String| {
             let (detail, news) = self.keep_unknown(home, entry, &why);
@@ -306,16 +360,29 @@ impl Tuning {
         let Agreeing { is, was, it, they } = agreeing_with(&entry.applied);
         match classify(&read, entry) {
             Found::Unreadable(why) => unknown(why),
-            Found::Other(why) => unresolved(why),
+            Found::Other(why) => match target_back(target, entry) {
+                Ok(written) => unresolved_and(why, &written),
+                Err((fault, recorded)) => {
+                    self.profile_at_start(home, entry, ProfileEvent::ReplacedAtStart, REPLACED_ON_TRIAL);
+                    let found = format!("could not be accounted for at start: {why}");
+                    target_kept(&found, fault, recorded)
+                }
+            },
             Found::Gone(reads) => {
                 self.profile_at_start(home, entry, ProfileEvent::LostAtStart, LOST_ON_TRIAL);
-                close(
-                    IncidentKind::Lost,
-                    format!(
-                        "{what}, applied earlier, {is} gone ({reads}): Windows or the driver \
-                         restarted; the journal entry was closed as lost and nothing was written"
+                match target_back(target, entry) {
+                    Ok(written) => close(
+                        IncidentKind::Lost,
+                        format!(
+                            "{what}, applied earlier, {is} gone ({reads}): Windows or the driver \
+                             restarted; the journal entry was closed as lost and {written}"
+                        ),
                     ),
-                )
+                    Err((fault, recorded)) => {
+                        let found = format!("{is} gone ({reads})");
+                        target_kept(&found, fault, recorded)
+                    }
+                }
             }
             Found::StillThere => {
                 let before = plain(&entry.before);

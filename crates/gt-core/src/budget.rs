@@ -202,11 +202,45 @@ pub fn curve_draw_mw(curve: &[CurvePoint], cap_mhz: u32) -> Option<u32> {
     }
     let pair = curve.windows(2).find(|pair| cap_mhz <= pair[1].cap_mhz)?;
     let (a, b) = (pair[0], pair[1]);
-    let span = u64::from(b.cap_mhz - a.cap_mhz).max(1);
-    let along = u64::from(cap_mhz - a.cap_mhz);
-    let (low, high) = (i64::from(a.mw), i64::from(b.mw));
-    // Between two points of a measured curve, so it fits.
-    Some((low + (high - low) * along as i64 / span as i64).max(0) as u32)
+    let span = i128::from(b.cap_mhz.saturating_sub(a.cap_mhz)).max(1);
+    let along = i128::from(cap_mhz.saturating_sub(a.cap_mhz)).min(span);
+    let (low, high) = (i128::from(a.mw), i128::from(b.mw));
+    // In `i128` every product of two `u32` differences fits, whatever the
+    // file held; the result lies between the two draws, so it fits a `u32`.
+    let mw = low + (high - low) * along / span;
+    Some(u32::try_from(mw.max(0)).unwrap_or(u32::MAX))
+}
+
+/// The highest draw a point of the CPU's curve, or a draw seen at a cap,
+/// may hold in the numbers' file, in milliwatts: 2 kW. A sanity bound, not
+/// a hardware value: far above what any processor package draws, and far
+/// enough inside the arithmetic that no sum or product of the rule's can
+/// overflow with it.
+pub const CURVE_DRAW_SANITY_MW: u32 = 2_000_000;
+
+/// Why a curve, or the draws seen at each cap, as read from the numbers'
+/// file cannot be used: a cap outside the cap's floor to
+/// [`crate::cpu_cap::CPU_CAP_SANITY_MHZ`], a draw above
+/// [`CURVE_DRAW_SANITY_MW`], or caps not in rising order. `None` when it can.
+/// `what` names it in the sentence. Pure.
+pub fn curve_flaw(points: &[CurvePoint], what: &str) -> Option<String> {
+    let (floor, sanity) = (crate::cpu_cap::CPU_CAP_FLOOR_MHZ, crate::cpu_cap::CPU_CAP_SANITY_MHZ);
+    if let Some(point) = points.iter().find(|point| !(floor..=sanity).contains(&point.cap_mhz)) {
+        return Some(format!(
+            "{what} holds a cap of {} MHz, outside {floor} to {sanity} MHz",
+            point.cap_mhz
+        ));
+    }
+    if let Some(point) = points.iter().find(|point| point.mw > CURVE_DRAW_SANITY_MW) {
+        return Some(format!(
+            "{what} holds a draw of {} mW at {} MHz, above {CURVE_DRAW_SANITY_MW} mW",
+            point.mw, point.cap_mhz
+        ));
+    }
+    if !points.windows(2).all(|pair| pair[0].cap_mhz < pair[1].cap_mhz) {
+        return Some(format!("{what} is not in rising order of cap"));
+    }
+    None
 }
 
 /// The cap at which the curve stops rising: the first point after which no
@@ -268,9 +302,10 @@ pub fn with_curve_margin_mw(mw: u32) -> u32 {
 /// `band_mw` ([`clamp_band_mw`] of the limit in use). A share above everything the curve reaches is held at
 /// the curve's last rise all the same: there the cap costs nothing in the
 /// state the curve was measured in, and it is the only thing that stands if
-/// the machine is in another. `None` for an empty curve.
+/// the machine is in another. `None` for an empty curve. Whatever the curve
+/// holds, no cap above [`crate::cpu_cap::CPU_CAP_SANITY_MHZ`] is looked at.
 pub fn standing_cap(curve: &[CurvePoint], share_mw: u32, band_mw: u32) -> Option<StandingCap> {
-    let top = curve_rise_end_mhz(curve)?;
+    let top = curve_rise_end_mhz(curve)?.min(crate::cpu_cap::CPU_CAP_SANITY_MHZ);
     let floor = crate::cpu_cap::CPU_CAP_FLOOR_MHZ;
     let step = crate::cpu_cap::CPU_CAP_STEP_MHZ;
     let target = share_mw.saturating_sub(band_mw / 2);
@@ -824,6 +859,49 @@ mod tests {
         assert_eq!(curve_headroom_mw(300_000), 15_000);
         assert_eq!(curve_headroom_mw(65_000), 3_200);
         assert_eq!(curve_headroom_mw(20_000), 2_000);
+    }
+
+    #[test]
+    fn a_curve_with_absurd_figures_ends_the_rule_and_cannot_overflow() {
+        // A point at the top of `u32`: the loop used to wrap past it (in a
+        // release build) and never end; it stops at the sanity bound now.
+        let absurd = vec![
+            CurvePoint { cap_mhz: 1_000, mw: 26_000 },
+            CurvePoint { cap_mhz: u32::MAX - 50, mw: 30_000 },
+            CurvePoint { cap_mhz: u32::MAX, mw: u32::MAX },
+        ];
+        assert_eq!(curve_rise_end_mhz(&absurd), Some(u32::MAX));
+        let cap = standing_cap(&absurd, 1_000_000, 7_500);
+        assert_eq!(cap, Some(StandingCap::Cap(crate::cpu_cap::CPU_CAP_SANITY_MHZ)));
+        // The interpolation of the widest span and the widest fall or rise
+        // there is (the product overflowed `i64`) gives a draw between the two.
+        let wide = [CurvePoint { cap_mhz: 0, mw: 0 }, CurvePoint { cap_mhz: u32::MAX, mw: u32::MAX }];
+        assert_eq!(curve_draw_mw(&wide, u32::MAX - 1), Some(u32::MAX - 1));
+        assert_eq!(curve_draw_mw(&wide, u32::MAX / 2), Some(u32::MAX / 2));
+        let falling = [CurvePoint { cap_mhz: 0, mw: u32::MAX }, CurvePoint { cap_mhz: u32::MAX, mw: 0 }];
+        assert_eq!(curve_draw_mw(&falling, u32::MAX - 1), Some(1));
+    }
+
+    #[test]
+    fn a_curve_outside_its_sanity_bounds_or_out_of_order_has_a_flaw() {
+        let at = |cap_mhz: u32, mw: u32| CurvePoint { cap_mhz, mw };
+        let floor = crate::cpu_cap::CPU_CAP_FLOOR_MHZ;
+        let sanity = crate::cpu_cap::CPU_CAP_SANITY_MHZ;
+        assert_eq!(curve_flaw(&[], "the curve"), None);
+        assert_eq!(curve_flaw(&laptop_curve(), "the curve"), None);
+        assert_eq!(curve_flaw(&[at(floor, 1), at(sanity, CURVE_DRAW_SANITY_MW)], "the curve"), None);
+        let above = curve_flaw(&[at(floor, 1), at(sanity + 100, 2)], "the curve").unwrap();
+        assert!(above.contains("20100 MHz") && above.contains("1000 to 20000 MHz"), "{above}");
+        assert!(curve_flaw(&[at(floor - 100, 1)], "the curve").is_some());
+        assert!(curve_flaw(&[at(u32::MAX, 1)], "the curve").is_some());
+        let draw = curve_flaw(&[at(floor, CURVE_DRAW_SANITY_MW + 1)], "the curve").unwrap();
+        assert!(draw.contains("2000001 mW") && draw.contains("above 2000000 mW"), "{draw}");
+        let order = curve_flaw(&[at(2_000, 1), at(2_000, 2)], "the draws seen").unwrap();
+        assert_eq!(order, "the draws seen is not in rising order of cap");
+        // Within the bounds every sum and product of the rule fits: the
+        // margin, the rise and a whole share of the highest draw.
+        assert!(u64::from(CURVE_DRAW_SANITY_MW) * 115 / 100 < u64::from(u32::MAX));
+        assert!(CURVE_DRAW_SANITY_MW.checked_mul(2).is_some());
     }
 
     #[test]

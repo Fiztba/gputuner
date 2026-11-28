@@ -558,7 +558,7 @@ impl Engine {
         let report = |found: &EngineGpu| {
             let backend: &dyn GpuBackend = found.backend.as_ref();
             match backend.read_override_values(&found.identity.id) {
-                Ok(key) => self.driver_report_of(found, &entry.without_theirs(&key)),
+                Ok(key) => self.driver_report_without_theirs(found, entry, &key),
                 Err(_) => self.driver_report_of(found, entry),
             }
         };

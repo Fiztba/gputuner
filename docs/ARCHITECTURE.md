@@ -532,6 +532,77 @@ found in the time they had. (The programs' own import tables, which no reviewer 
 covered, were read the same day: see "A program cannot vouch for the folder it was
 itself started from" under "Service install".)
 
+### The second review (2026-11-27): the budget, the vendor's writes, the firmware image, the newest override code
+
+Four readers who had not written the code, each with one of the areas the first
+review had left: the adapter budget with its governor, guard, calibration and the
+CPU's cap; the vendor interface's writes and the path from `apply` to them; the
+firmware image, its map and the encoder of the override's values; and the override's
+code of the same day. They read only, and this time were asked for safety as well as
+security: a limit left raised, a value written that was not read back, a load or a
+cap that stays, a panic or an endless loop in the service. The main claim of every
+finding was checked against the code before it was acted on; the builders who fixed
+them checked again.
+
+**Nobody found a way for a client below `override` to delete a value in the driver's
+key, restart the adapter, or become SYSTEM.** Found sound, among other things: every
+buffer handed to the vendor's library matches its version word, and every decoding is
+bounds-checked; the libraries are loaded by full system path; all four hardware writes
+are read, modify, write with their refusals; the journal is flushed before a write and
+every write is read back; applies, reverts, recovery, the hold and the safeguard take
+one gate; the walk over a firmware image is bounded at every offset, count and length
+and has no unchecked index; the encoder accepts only the map's exact field offsets,
+and the plan passes it only the maximum it names; every deletion in the key compares
+name and bytes; an owed deletion is set only by a user's Remove or an existing
+decision; the budget's writes cannot interleave, its load never runs without its cap,
+and nothing in the governor or the guard raises anything.
+
+| Finding | Was | Now |
+|---|---|---|
+| With an override in force and no map, or a map whose field only the image vouches for, the "factory maximum" of a raised control was the raised maximum: a `tune` client (an administrator without elevation) could apply up to it, and nothing counted as raised | the map's factory value whatever `confirmed` said, then the maximum reported now | fixed: under a ceiling of this app's the factory maximum is the one the override's journal recorded when it was planned (the lower of it and the map's where both answer); an unconfirmed map field only bounds the next source; with no source the control is read-only |
+| The hold trusted the same unconfirmed value: with an image whose bytes already hold the raised maximum it answered "no ceiling" and stopped | `board.max.factory` | fixed: the hold takes the journal's recorded factory maximum, and the map's only when confirmed. **A missing map no longer makes the hold fail,** so it no longer removes an override for want of one |
+| A failed apply whose put-back failed too closed the journal entry: a value that might still be above the factory maximum had no record, no watch, no revert, nothing put back at a stop | closed | fixed: the entry is kept for what is not back, as a failed revert keeps it; the client is told what stays applied (as `readback_mismatch`, with the sentence) |
+| Recovery at start closed an entry without looking at the platform target it recorded; a service that died between the target's write and the limit's left the target raised | only an entry found "still there" was put back | fixed: a recorded target that reads anything else is written back and read back before the entry is closed; if that fails the entry is kept |
+| A partly removed override that the driver still holds was not held down, at every start for as long as one of its values stayed in the key | `removed_externally` did not count for the hold | fixed: it counts, judged against the real key; after three failed holds nothing is deleted there (the owner's rule), the log says to press Remove |
+| A pending removal could be settled as "the driver reports every maximum at its factory value" without one policy read, when every name it wrote was held by somebody else's value | an empty list counted as "all at factory" | fixed: with nothing left to judge by the answer is "not known", and nothing is settled on it |
+| Keep, then a shutdown of Windows inside a reload's two minutes, cleared the check and so the Keep; the next start could delete the values as not kept | the settling at shutdown took "on trial" to include kept | fixed: a kept override keeps its check; only the reload's record is taken out, as at the end of its two minutes |
+| A passed proof was not bound to the image it proved: another image of the same version with its table elsewhere would be written under it | keyed by PCI ids, firmware version and driver branch | fixed: the proof records the image's SHA-256 and counts as passed for that image only. **A proof recorded by an earlier build names no image and counts for none: it has to be run again** |
+| `get_budget` read every GPU's controls afresh while the budget is off, for any client, unpaced | listed as answered from memory | fixed: paced with the other fresh reads |
+| A curve point at an absurd cap in `budget.json` made the standing cap's rule loop for ever, inside the gate for changes with the budget on and in every `get_budget` with it off | the file was checked for rising order only | fixed: caps outside 1,000 to 20,000 MHz and draws above 2 kW are a flaw of the file, the loop is bounded whatever it is given, the interpolation cannot overflow, and nothing is ever stored that the file's check would refuse |
+| A calibration was timed by the wall clock: a clock set back kept every core busy until it had caught up, the reserve's run on battery | lengths from the Unix clock | fixed: lengths come from a clock that cannot go back, and a run ends as failed one minute after its planned length whatever its steps think (242 s for the curve, 150 s for the reserve) |
+| A learned limit could come out at or below the reserve (a large reserve, a proof at a draw under one band), leaving no allowance: the governor went `unavailable` and left the cap where it stood | learned whenever above zero | fixed: a limit that would leave no allowance is not learned, and the log says why |
+| The list of causes already logged for a setting aside that keeps failing grew with every new error text | unbounded | fixed: five causes at most, the last line saying that further ones are not logged |
+
+*Found by loading the machine, not by a reviewer.* Running six copies of the service's
+tests at once made the test of "no connection reads a newer engine than its first
+answer" fail in about one run in four. It was a real race: the supervisor tells the
+sessions to leave and then puts the new engine into the slot, and a client that
+connected between the two had been told nothing, read the old engine, and read the
+new one at its next request. **Every session now remembers the engine it first found
+and is dropped when it meets another,** with a test that connects at exactly that
+moment; forty-eight loaded runs after it were clean. Three tests were load-sensitive
+themselves and are fixed: one read a log line before it was written; the shared wait
+of five seconds was too short on a loaded machine (thirty now; it returns as soon as
+its condition holds); and an engine test of the reload did not read its event queue,
+which filled with samples before the event it wanted (a listener misses events once
+64 wait, by design; the service's own stream reads without pause). The service's and
+the engine's tests then passed thirty loaded runs each.
+
+*Left open from this review:* the governor, the guard and the clamp still time their
+own waits by the wall clock (only the calibration was moved); the safeguard's own look
+at whether a ceiling is in force still counts `on_trial` and `kept` only; a kept
+override whose GPU degrades inside a reload's two minutes is still deleted; with a
+journal closed as `removed_externally` and a key that cannot be read nothing is held;
+an entry kept after a failed put-back names what was asked, so the watch may next
+close an unraised one as dropped; a foreign removal's entry may replace an older
+closed journal that had failed a reload (a suspicion, not confirmed); whether common
+tools for saving a firmware image save the driver's patched copy, which is what made
+the unconfirmed field matter, is not known. Not covered by any reader: the energy
+meter's and the battery's reads in depth, the V/F curve's buffers, the reload's state
+machine as a whole, the C# clients.
+
+Tests after all of it: 2,470 Rust tests (5 ignored) and 259 and 536 in the window (795); the release programs and the window are built. Nothing of this has run in the installed service or on real hardware.
+
 ## Capability model
 
 Nothing in the UI or CLI assumes a feature exists. Each GPU reports a list of
@@ -5299,8 +5370,9 @@ about one of these, this section is the newer word.
   which; with an older service they keep their old words.
 
 **Not built:** a cap put back at a stop before the first discovery (item 5; minor, see
-there), the independent review (item 7), the two tests that fail now and then under
-load, and the small leftovers the audit called negligible.
+there) and the small leftovers the audit called negligible. The independent review
+(item 7) and the tests that failed now and then were done the same day: see "The
+second review" after "The security review of the service as built".
 
 Tests: 2,437 Rust tests (5 ignored) and 259 and 536 in the window (795), run together after all three builders had finished.
 

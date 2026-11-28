@@ -118,16 +118,24 @@ fn when_the_way_back_fails_too_the_sentence_names_the_control_that_is_stuck() {
     let limit = rig.controls.power_limit();
     rig.controls.budget().on_write(move |_| limit.fail_next_writes(1, refused_by_driver()));
     let error = rig.apply(both(100_000, 200_000)).unwrap_err();
-    assert!(matches!(error, TuningError::Backend(_)), "{error:?}");
+    // Not the driver's refusal alone: what stays applied is the answer.
+    assert!(matches!(error, TuningError::ReadbackMismatch(_)), "{error:?}");
     assert_eq!(rig.controls.writes(), [(LIMIT, 100_000), (BUDGET, 200_000), (LIMIT, 175_000)]);
     assert_eq!(rig.held(), (Some(100_000), Some(305_000)), "the power limit is stuck where it was put");
     let detail = format!(
         "the platform power budget could not be set to 200.0 W: {REFUSED}; the power limit could \
-         not be put back to 175.0 W: {REFUSED}"
+         not be put back to 175.0 W: {REFUSED}; what was applied may still be in place (the \
+         power limit of 100.0 W): it stays applied in part, is watched, and putting back what was \
+         there before (a revert) can be tried again"
     );
-    // Not claimed as applied; the incident says what the hardware holds.
-    nothing_is_claimed(&rig, IncidentKind::PutBackFailed, &detail);
+    assert_eq!(error.to_string(), detail);
+    // The entry stays for the power limit, which is not back; the budget,
+    // which never moved, is no longer named.
+    applied_in_part(&rig, IncidentKind::PutBackFailed, &detail, power(Some(100_000), None), power(Some(175_000), None));
     rig.controls.budget().on_write(|_| {});
+    assert_eq!(rig.engine.revert(&id()).unwrap().restored, power(Some(175_000), None));
+    assert_eq!(rig.held(), (Some(175_000), Some(305_000)));
+    assert!(rig.journal().entries.is_empty());
     rig.finish();
 
     // On top of an earlier apply: the power limit does not read back, and
@@ -144,11 +152,41 @@ fn when_the_way_back_fails_too_the_sentence_names_the_control_that_is_stuck() {
     assert_eq!(rig.held(), (Some(175_000), Some(200_000)));
     let detail = format!(
         "the power limit was written as 120.0 W but reads back as 110.0 W; the platform power \
-         budget could not be put back to 305.0 W: {REFUSED}"
+         budget could not be put back to 305.0 W: {REFUSED}; what was applied may still be in \
+         place (the platform power budget of 200.0 W): it stays applied in part, is watched, and \
+         putting back what was there before (a revert) can be tried again"
     );
-    assert_eq!(error.to_string(), detail);
-    nothing_is_claimed(&rig, IncidentKind::PutBackFailed, &detail);
+    assert_eq!(error.to_string(), detail, "the client's answer says it too");
+    // The entry stays for the budget of the earlier apply; the power limit
+    // is back and no longer named.
+    applied_in_part(&rig, IncidentKind::PutBackFailed, &detail, power(None, Some(200_000)), power(None, Some(305_000)));
+    assert_eq!(rig.engine.revert(&id()).unwrap().restored, power(None, Some(305_000)));
+    assert_eq!(rig.held(), (Some(175_000), Some(305_000)));
     rig.finish();
+}
+
+/// Checks that after a failed apply whose put-back failed too, the entry
+/// stays for what is not back (`applied`, over `before`), in memory and on
+/// disk, with `kind` and `detail` as the newest incident; and that the watch
+/// finds it in place and leaves it.
+fn applied_in_part(
+    rig: &PowerRig,
+    kind: IncidentKind,
+    detail: &str,
+    applied: gt_core::TuningValues,
+    before: gt_core::TuningValues,
+) {
+    let state = rig.state();
+    assert_eq!(state.status, TuningStatus::Applied);
+    assert_eq!((state.applied, state.before), (Some(applied), Some(before)));
+    let incident = state.last_incident.clone().expect("the failure is recorded");
+    assert_eq!((incident.kind, incident.detail.as_str()), (kind, detail));
+    let journal = rig.journal();
+    let entry = journal.entry(&id()).expect("the entry stays");
+    assert_eq!((entry.applied, entry.before), (applied, before));
+    assert_eq!(journal.incident(&id()), Some(&incident));
+    assert!(rig.engine.check_applied().is_empty(), "in place, and watched");
+    assert_eq!(rig.state(), state);
 }
 
 #[test]

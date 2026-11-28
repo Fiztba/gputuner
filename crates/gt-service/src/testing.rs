@@ -499,10 +499,14 @@ pub fn open_client(name: &str) -> File {
     }
 }
 
-/// Waits up to five seconds for `condition` to hold; panics with `what`
-/// when it does not.
+/// Waits up to thirty seconds for `condition` to hold; panics with `what`
+/// when it does not. It returns as soon as the condition holds, so the
+/// limit costs a passing test nothing; it is this long because five
+/// seconds were not enough on a machine loaded with several runs of the
+/// tests at once (a watch that polls every 10 ms did not get its thirty
+/// turns in time, 2026-11-27).
 pub fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !condition() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         thread::sleep(Duration::from_millis(10));

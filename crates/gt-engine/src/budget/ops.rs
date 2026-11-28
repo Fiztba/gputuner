@@ -47,7 +47,7 @@ impl Budget {
         let (under_way, unreadable, newest) = {
             let mem = self.mem();
             let under_way = mem.run.as_ref().map(|running| {
-                let left = running.run.view().ends_at_unix_s.saturating_sub(ctx.now_ms / 1_000);
+                let left = running.run.left_s(ctx.steady_ms);
                 (running.run.step(), left)
             });
             (under_way, mem.file.as_ref().err().cloned(), mem.newest)
@@ -169,9 +169,9 @@ impl Budget {
                 }
                 return Err(BudgetError::NotAvailable(text));
             }
-            Run::curve(ctx.now_ms, limits, allowance)
+            Run::curve(ctx.steady_ms, limits, allowance).begun_at_unix(ctx.now_ms)
         } else {
-            Run::reserve(ctx.now_ms)
+            Run::reserve(ctx.steady_ms).begun_at_unix(ctx.now_ms)
         };
         let seconds = run.seconds();
         let plan = match step {
@@ -265,7 +265,7 @@ impl Budget {
         let step = {
             let mut mem = self.mem();
             let Some(running) = mem.run.as_mut() else { return Vec::new() };
-            running.run.pass(ctx.now_ms, &reading)
+            running.run.pass(ctx.steady_ms, &reading)
         };
         self.follow(ctx, step)
     }
@@ -288,7 +288,7 @@ impl Budget {
         let step = {
             let mem = self.mem();
             let Some(running) = mem.run.as_ref() else { return Vec::new() };
-            running.run.tick(ctx.now_ms)
+            running.run.tick(ctx.steady_ms)
         };
         self.follow(ctx, step)
     }
@@ -340,7 +340,7 @@ impl Budget {
         match ctx.caps.set_guarded(&ctx.cap, mhz, &cap_account(&who), Some(&stop)) {
             Ok(change) => {
                 if let Some(running) = self.mem().run.as_mut() {
-                    running.run.mark_cap_set(ctx.now_ms);
+                    running.run.mark_cap_set(ctx.steady_ms);
                 }
                 let measured = point.map_or(String::new(), |point| {
                     format!(
@@ -363,8 +363,8 @@ impl Budget {
     /// Starts the load for the reserve's second phase. **Keeps every core
     /// busy.**
     fn start_load(&self, ctx: &Ctx<'_>) -> Vec<String> {
-        let Some((load, who, ends)) = self.mem().run.as_ref().map(|running| {
-            (Arc::clone(&running.load), running.who.clone(), running.run.view().ends_at_unix_s)
+        let Some((load, who, left)) = self.mem().run.as_ref().map(|running| {
+            (Arc::clone(&running.load), running.who.clone(), running.run.left_s(ctx.steady_ms))
         }) else {
             return Vec::new();
         };
@@ -378,7 +378,6 @@ impl Budget {
             running.busy_unread = busy_unread;
         }
         self.publish(ctx);
-        let left = ends.saturating_sub(ctx.now_ms / 1_000);
         vec![format!(
             "calibration: the system reserve, for {who}: the idle phase is over, and every \
              logical processor is kept busy for the {left} s that are left"
@@ -437,7 +436,7 @@ impl Budget {
                 (Some(measured), text)
             }
             Close::Judged(Err(refusal)) => (None, refused_text(step, &refusal)),
-            Close::Ended(reason) => (None, ended_text(step, run.elapsed_s(ctx.now_ms), &reason)),
+            Close::Ended(reason) => (None, ended_text(step, run.elapsed_s(ctx.steady_ms), &reason)),
         };
         // A run judged without a single reading of how busy the processors
         // were says that its load could not be checked.

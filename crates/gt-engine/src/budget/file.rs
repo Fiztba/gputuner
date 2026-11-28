@@ -18,7 +18,7 @@
 use std::path::Path;
 
 use gt_core::budget::{
-    CalibrationOutcome, CpuMinimum, CurvePoint, Reserve, RESERVE_MAX_MW, RESERVE_MIN_MW,
+    curve_flaw, CalibrationOutcome, CpuMinimum, CurvePoint, Reserve, RESERVE_MAX_MW, RESERVE_MIN_MW,
 };
 use gt_core::guard::LearnedLimit;
 use gt_platform::secure_dir::Trust;
@@ -87,8 +87,10 @@ impl Versioned for BudgetFile {
         self.version
     }
 
-    /// A reserve outside the bounds, or a CPU minimum that is not below the
-    /// draw without the cap, is refused: neither could have been stored.
+    /// A reserve outside the bounds, a CPU minimum that is not below the
+    /// draw without the cap, or a curve or a draw seen at a cap whose cap or
+    /// draw is outside its sanity bounds or out of order
+    /// ([`curve_flaw`]), is refused: none could have been stored.
     fn flaw(&self) -> Option<String> {
         if let Some(reserve) = &self.reserve {
             if !(RESERVE_MIN_MW..=RESERVE_MAX_MW).contains(&reserve.mw) {
@@ -103,12 +105,11 @@ impl Versioned for BudgetFile {
                 ));
             }
         }
-        let rising = |points: &[CurvePoint]| points.windows(2).all(|pair| pair[0].cap_mhz < pair[1].cap_mhz);
-        if !rising(&self.cpu_curve) {
-            return Some("its CPU curve is not in rising order of cap".to_owned());
+        if let Some(flaw) = curve_flaw(&self.cpu_curve, "its CPU curve") {
+            return Some(flaw);
         }
-        if !rising(&self.curve_draw_seen_mw) {
-            return Some("its draws seen at each cap are not in rising order of cap".to_owned());
+        if let Some(flaw) = curve_flaw(&self.curve_draw_seen_mw, "its draws seen at each cap") {
+            return Some(flaw);
         }
         if self.learned.is_some_and(|learned| learned.mw == 0) {
             return Some("its learned total draw limit is 0 mW".to_owned());

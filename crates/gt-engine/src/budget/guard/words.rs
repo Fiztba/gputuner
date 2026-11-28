@@ -144,6 +144,23 @@ pub(super) fn learned(why: &str, mw: u32, draw_mw: u32, reserve_mw: u32, limit_m
     )
 }
 
+/// A proof near the limit whose limit to learn (`mw`) is not above the
+/// reserve: it would leave no allowance, so it is not learned.
+pub(super) fn no_allowance_left(why: &str, mw: u32, draw_mw: u32, reserve_mw: u32, limit_mw: u32) -> String {
+    format!(
+        "the battery helps on mains: {why}. The CPU and the GPUs drew only {} W, with the reserve of {} \
+         W that is {} W, less one band of {} W, in whole watts {} W: a total draw limit that low would \
+         leave nothing beside the system reserve, so that the budget could not act at all, and it is \
+         not learned. The limit in use stays {} W.",
+        w(draw_mw),
+        w(reserve_mw),
+        w(draw_mw.saturating_add(reserve_mw)),
+        w(learn_step_mw(limit_mw)),
+        w(mw),
+        w(limit_mw)
+    )
+}
+
 pub(super) fn not_learned(proof: GuardProof, why: &str, draw_mw: u32, reserve_mw: u32, limit_mw: u32) -> String {
     let machine = w(draw_mw.saturating_add(reserve_mw));
     match proof {

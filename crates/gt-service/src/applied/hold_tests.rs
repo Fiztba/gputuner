@@ -82,6 +82,7 @@ impl Raised {
             deleted_after_load: None,
             kept: None,
             reload: None,
+            image_sha256: None,
         };
         journal::save(&raised.dir, &test_trust(), &entry).unwrap();
         raised

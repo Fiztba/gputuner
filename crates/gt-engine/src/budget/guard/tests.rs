@@ -231,6 +231,35 @@ fn the_flag_at_a_low_draw_is_said_once_for_the_run_and_not_learned() {
 }
 
 #[test]
+fn a_proof_whose_limit_would_leave_no_allowance_is_not_learned_and_says_why() {
+    // A 65 W adapter and a reserve of 44 W, which leave an allowance of
+    // 21 W. The pair draws 1.5 W: with the reserve, 45.5 W, two thirds of
+    // 65 W or more, so near the limit. One band (1.6 W) under it is 43 W,
+    // under the reserve: learned, it would leave no allowance at all.
+    let mut rig = Rig::new();
+    let small = |rig: &Rig| GuardReading { reserve_mw: Some(44_000), limit_mw: Some(65_000), ..rig.mains(Some(REST), Some(1_500)) };
+    for _ in 0..62 {
+        rig.feed(small(&rig));
+    }
+    for _ in 0..20 {
+        rig.feed(GuardReading { discharging: Some(true), ..small(&rig) });
+    }
+    assert!(rig.learned().is_empty(), "{:?}", rig.learned());
+    let not: Vec<NotLearned> = rig.answers.iter().filter_map(|a| a.not_learned).collect();
+    assert_eq!(not.len(), 1, "said once for the run");
+    assert_eq!((not[0].draw_mw, not[0].proof), (1_500, GuardProof::Discharging));
+    let line = rig.answers.iter().flat_map(|a| &a.lines).find(|l| l.contains("is not learned")).unwrap();
+    for part in [
+        "drew only 1.5 W, with the reserve of 44.0 W that is 45.5 W, less one band of 1.6 W, in whole watts 43.0 W",
+        "would leave nothing beside the system reserve",
+        "The limit in use stays 65.0 W.",
+    ] {
+        assert!(line.contains(part), "{part:?} missing from {line}");
+    }
+    assert_eq!(rig.said("weak charger"), 0, "not the words for a draw far under the limit");
+}
+
+#[test]
 fn the_charge_falling_during_a_sag_is_proof() {
     let mut rig = Rig::settled();
     rig.run(SAG_SAMPLES, SAGGED, 251_000);

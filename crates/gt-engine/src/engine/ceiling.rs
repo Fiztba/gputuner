@@ -75,7 +75,8 @@ impl Engine {
     ///   none, and `key_error` is the backend's sentence.
     /// - `check` is the check after the driver loaded of the journal that is
     ///   there, open or closed; `proof` is the record of the proof for the
-    ///   GPU's model, firmware version and driver branch.
+    ///   GPU's model, firmware version and driver branch; a passed one only
+    ///   while the image held is the one it proved.
     /// - After any deletion of this app's values in a run of Windows in which
     ///   the driver may have loaded them, the status is `removal_pending`
     ///   until Windows starts again: that is how a client learns that a
@@ -118,6 +119,7 @@ impl Engine {
             role: value.touches.role,
             unit: value.touches.unit,
             max: value.value,
+            factory: value.touches.factory,
         };
         entry.written.iter().filter(maximum).map(raised).collect()
     }
@@ -170,6 +172,7 @@ impl Engine {
             Some(_) => None,
             None => journal.as_ref().and_then(|journal| journal.check.clone()),
         };
+        let proof = self.proof_record_for(found, image.as_ref().map(|info| info.sha256.as_str()));
         let state = OverrideState {
             gpu: gpu.clone(),
             status: judged.status,
@@ -180,7 +183,7 @@ impl Engine {
             key_error: key.as_ref().err().cloned(),
             own: judged.own,
             check,
-            proof: self.proof_record(found),
+            proof,
             reload_begun_at_unix_s,
             foreign_removed,
         };
@@ -198,10 +201,36 @@ impl Engine {
         let backend: &dyn GpuBackend = found.backend.as_ref();
         if !journal.is_written() {
             if let Ok(key) = backend.read_override_values(&found.identity.id) {
-                return self.driver_report_of(found, &journal.without_theirs(&key));
+                return self.driver_report_without_theirs(found, journal, &key);
             }
         }
         self.driver_report_of(found, journal)
+    }
+
+    /// [`Engine::driver_report_of`] for `journal` without the values
+    /// somebody else holds under its names in `key` now. When that leaves
+    /// none, the answer is not known ([`DriverHolds::Unread`], with the
+    /// names): what the driver reports of those fields tells nothing about
+    /// what it loaded from this app's values, so nothing may be settled as
+    /// "at factory" on it. While one is left it is judged: the driver loads
+    /// all of a journal's values together. Read-only.
+    pub(super) fn driver_report_without_theirs(
+        &self,
+        found: &EngineGpu,
+        journal: &OverrideJournal,
+        key: &[OverrideValue],
+    ) -> DriverHolds {
+        let ours = journal.without_theirs(key);
+        if ours.written.is_empty() && !journal.written.is_empty() {
+            let names: Vec<&str> = journal.written.iter().map(|value| value.name.as_str()).collect();
+            return DriverHolds::Unread(format!(
+                "somebody else holds a value under every name GPUTuner wrote ({}) now, so what the \
+                 driver reports of those fields does not tell whether it still holds what it \
+                 loaded from GPUTuner's",
+                names.join(", ")
+            ));
+        }
+        self.driver_report_of(found, &ours)
     }
 
     /// [`Engine::driver_report`] for exactly the values `journal` names.
@@ -350,19 +379,36 @@ impl Engine {
     /// driver branch, from the record of proofs in the data folder, read
     /// now. `None` when none was recorded, when the engine has no data
     /// folder, when the identity is not wholly known, and when the record
-    /// cannot be read (a ceiling then stays blocked by `proof_needed`).
-    /// Read-only.
-    pub(super) fn proof_record(&self, found: &EngineGpu) -> Option<ProofRecord> {
+    /// cannot be read (a ceiling then stays blocked by `proof_needed`). A
+    /// passed proof is there only for the firmware image it proved: the one
+    /// held now, whose SHA-256 is `image_sha256` (`None`: none is held;
+    /// [`proofs::Proofs::get`]). Read-only.
+    pub(super) fn proof_record_for(
+        &self,
+        found: &EngineGpu,
+        image_sha256: Option<&str>,
+    ) -> Option<ProofRecord> {
         let (dir, trust) = self.store.as_ref()?;
         let key = self.proof_key(found)?;
-        proofs::load(dir, trust).ok()?.get(&key).cloned()
+        proofs::load(dir, trust).ok()?.get(&key, image_sha256).cloned()
+    }
+
+    /// The SHA-256 of the firmware image held for `found` now, when one is
+    /// held and used. Read-only.
+    pub(super) fn held_image_sha256(&self, found: &EngineGpu) -> Option<String> {
+        match self.images.held(self.store.as_ref(), found.identity.pci.as_ref()) {
+            Held::Image { info, .. } => Some(info.sha256),
+            Held::None | Held::NotUsed(_) => None,
+        }
     }
 
     /// Whether a proof has passed for `gpu`: its model, firmware version and
-    /// driver branch, as the record of proofs says ([`Engine::proof_record`]).
+    /// driver branch, as the record of proofs says, for the firmware image
+    /// held now ([`Engine::proof_record_for`]).
     pub(super) fn proof_passed(&self, gpu: &GpuId) -> bool {
         let Ok(found) = self.ceiling_gpu(gpu) else { return false };
-        self.proof_record(found).is_some_and(|record| record.passed)
+        let image = self.held_image_sha256(found);
+        self.proof_record_for(found, image.as_deref()).is_some_and(|record| record.passed)
     }
 
     /// What a plan of `gpu` asks besides the state, read now: whether a

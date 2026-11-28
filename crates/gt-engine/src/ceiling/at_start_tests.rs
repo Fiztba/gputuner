@@ -223,6 +223,17 @@ fn what_the_driver_holds_is_told_from_the_policies_it_reports() {
 }
 
 #[test]
+fn an_empty_list_of_values_is_never_at_factory() {
+    // Brief P38, O2: `all` over nothing is true; nothing is settled on it.
+    let mut empty = journal();
+    empty.written.clear();
+    let policies = crate::testing::fake_policies().policies;
+    assert_eq!(driver_holds(&empty, Ok(&policies)), DriverHolds::Unread("the override journal names no value to compare what the driver reports with".into()));
+    // So a pending removal is not settled on it.
+    assert!(matches!(decide_removed(&empty, true, &driver_holds(&empty, Ok(&policies))), Removed::Nothing(Some(_))));
+}
+
+#[test]
 fn a_reload_under_way_has_the_check_made_at_once_whatever_the_driver_reports() {
     let mut reloaded = journal();
     reloaded.reload = Some(reload_record(1));

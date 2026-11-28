@@ -364,6 +364,67 @@ fn a_reading_missing_for_ten_seconds_ends_it() {
 }
 
 #[test]
+fn a_run_ends_as_failed_at_its_limit_whatever_its_steps_think() {
+    // A curve whose next cap is never reported set: its point never begins,
+    // and its steps would wait for ever with every core busy.
+    let mut run = curve_run(None);
+    assert_eq!(run.limit_s(), u64::from(run.seconds()) + u64::from(RUN_SPARE_SECONDS));
+    assert_eq!(run.limit_s(), 242);
+    let mut last = Step::Go;
+    let mut ended_at = None;
+    for second in 0..400 {
+        last = run.pass(at(second), &mains(laptop(CPU_CAP_FLOOR_MHZ)));
+        if matches!(last, Step::End(_) | Step::Done(_)) {
+            ended_at = Some(second);
+            break;
+        }
+    }
+    assert_eq!(ended_at, Some(242), "{last:?}");
+    assert_eq!(last, Step::End(EndReason::OverTime { limit_s: 242 }));
+    let text = ended_text(CalibrationStep::CpuMinimum, 242, &EndReason::OverTime { limit_s: 242 });
+    assert!(text.contains("ended after 242 s because it reached its limit of 242 s"), "{text}");
+    assert!(text.ends_with("ended as failed; nothing was stored"), "{text}");
+    // The tick says the same without a pass; the reserve's limit is 150 s.
+    let run = Run::reserve(START);
+    assert_eq!(run.limit_s(), 150);
+    assert_eq!(run.tick(at(9)), Step::Go);
+    assert_eq!(run.tick(at(150)), Step::End(EndReason::OverTime { limit_s: 150 }));
+}
+
+#[test]
+fn lengths_are_taken_from_the_clock_given_and_unix_times_from_the_start() {
+    // The clock that never goes back starts near zero (the process's
+    // start); the wall clock said `START` when the run began.
+    let steady = |second: u64| 5_000 + second * 1_000;
+    let mut run = Run::reserve(steady(0)).begun_at_unix(START);
+    let view = run.view();
+    assert_eq!((view.started_at_unix_s, view.ends_at_unix_s), (START / 1_000, START / 1_000 + 90));
+    assert_eq!(run.left_s(steady(30)), 60);
+    for second in 0..90 {
+        let rate = if second < 45 { -44_000 } else { -190_000 };
+        let cpu = if second < 45 { 16_000 } else { 150_000 };
+        let step = run.pass(steady(second), &battery(rate, cpu, 4_000));
+        assert!(matches!(step, Step::Go | Step::StartLoad), "{second}: {step:?}");
+    }
+    let Step::Done(Ok(Measured::Reserve(reserve))) = run.pass(steady(90), &battery(-1, 1, 0)) else {
+        panic!("a result at ninety seconds of the clock given")
+    };
+    // Stored at the Unix start plus the run's length.
+    assert_eq!(reserve.at_unix_s, START / 1_000 + 90);
+    assert_eq!(run.elapsed_s(steady(90)), 90);
+}
+
+#[test]
+fn a_curve_with_a_draw_the_file_would_refuse_is_not_stored() {
+    // A meter's glitch at the third point: a draw far above any package.
+    let mut run = curve_run(None);
+    let glitch = |cap: u32| if cap == 2_000 { 3_000_000 } else { laptop(cap) };
+    let (step, _, _) = drive(&mut run, glitch, |_| 20_000);
+    let Step::Done(Err(why)) = step else { panic!("{step:?}") };
+    assert!(why.contains("the curve holds a draw of") && why.contains("cannot be right"), "{why}");
+}
+
+#[test]
 fn every_end_has_its_sentence() {
     let cancelled = ended_text(CalibrationStep::Reserve, 20, &EndReason::Cancelled);
     assert_eq!(

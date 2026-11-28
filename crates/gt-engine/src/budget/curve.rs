@@ -23,7 +23,7 @@
 //!   state of the machine proves nothing about another.
 
 use gt_core::budget::{
-    clamp_band_mw, cpu_share_mw, curve_draw_mw, curve_rise_end_mhz, standing_cap, watts_text,
+    clamp_band_mw, cpu_share_mw, curve_draw_mw, curve_flaw, curve_rise_end_mhz, standing_cap, watts_text,
     with_curve_margin_mw, CurvePoint, StandingCap, CURVE_MARGIN_PERCENT,
 };
 use gt_core::cpu_cap::{CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
@@ -70,6 +70,12 @@ pub fn in_use(curve: &[CurvePoint], seen: &[CurvePoint]) -> Vec<CurvePoint> {
 /// it reads the curve in use).
 pub fn note_seen(seen: &mut Vec<CurvePoint>, curve: &[CurvePoint], point: CurvePoint) -> bool {
     let cap_mhz = bucket(point.cap_mhz);
+    // A draw or a cap the numbers' file would refuse when it is read next
+    // (`gt_core::budget::curve_flaw`) is never stored: a meter's glitch
+    // must not make the file unusable.
+    if curve_flaw(&[CurvePoint { cap_mhz, mw: point.mw }], "").is_some() {
+        return false;
+    }
     let known = curve_draw_mw(&in_use(curve, seen), cap_mhz).unwrap_or(0);
     if point.mw < known.saturating_add(SEEN_STORE_STEP_MW) {
         return false;

@@ -9,6 +9,12 @@
 //! the driver branch, and also by the firmware version (as the driver
 //! reports it), because an override's offsets are right for one image only.
 //! A model, version or branch that is not known is never matched.
+//!
+//! A passed proof is also bound to what it proved: the SHA-256 of the
+//! firmware image its value was planned from (two images of one version
+//! may hold the table elsewhere). It counts as passed only while the image
+//! held has that hash; a record of an earlier build, which names no image,
+//! counts as passed for none, and the proof is made again.
 
 use std::path::Path;
 
@@ -58,6 +64,13 @@ pub struct ProofEntry {
     pub key: ProofKey,
     /// The outcome.
     pub record: ProofRecord,
+    /// The SHA-256 of the firmware image whose map the proof's value was
+    /// planned from, as lowercase hexadecimal text: what it proved. A
+    /// passed proof counts only while the image held has this hash. `None`
+    /// in a record of an earlier build, whose passed proof then counts for
+    /// no image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_sha256: Option<String>,
 }
 
 /// The contents of the proofs file.
@@ -82,15 +95,26 @@ impl Versioned for Proofs {
 }
 
 impl Proofs {
-    /// The record for `key`, if there is one. Pure.
-    pub fn get(&self, key: &ProofKey) -> Option<&ProofRecord> {
-        self.proofs.iter().find(|entry| &entry.key == key).map(|entry| &entry.record)
+    /// The record for `key` that counts for the firmware image held now,
+    /// whose SHA-256 is `image_sha256` (`None`: no image is held). A failed
+    /// proof counts for every image of the key (it only stands in the way);
+    /// a passed one only for the image it was planned from, so a record of
+    /// a passed proof without an image, or with another, is not there for
+    /// this image. Pure.
+    pub fn get(&self, key: &ProofKey, image_sha256: Option<&str>) -> Option<&ProofRecord> {
+        let entry = self.proofs.iter().find(|entry| &entry.key == key)?;
+        let same_image = match (entry.image_sha256.as_deref(), image_sha256) {
+            (Some(proved), Some(held)) => proved.eq_ignore_ascii_case(held),
+            _ => false,
+        };
+        (!entry.record.passed || same_image).then_some(&entry.record)
     }
 
-    /// Records `record` for `key`, in place of the one it had. Pure.
-    pub fn set(&mut self, key: ProofKey, record: ProofRecord) {
+    /// Records `record` for `key` and the image with the SHA-256
+    /// `image_sha256`, in place of the one it had. Pure.
+    pub fn set(&mut self, key: ProofKey, record: ProofRecord, image_sha256: Option<String>) {
         self.proofs.retain(|entry| entry.key != key);
-        self.proofs.push(ProofEntry { key, record });
+        self.proofs.push(ProofEntry { key, record, image_sha256 });
     }
 }
 
@@ -132,16 +156,53 @@ mod tests {
         assert_eq!(ProofKey::of(Some(&pci()), Some("1.0"), None), None);
         let key = ProofKey::of(Some(&pci()), Some("1.0"), Some("r1")).unwrap();
         let mut proofs = Proofs::default();
-        proofs.set(key.clone(), record(true));
-        assert_eq!(proofs.get(&key), Some(&record(true)));
+        proofs.set(key.clone(), record(true), Some(IMAGE_A.into()));
+        assert_eq!(proofs.get(&key, Some(IMAGE_A)), Some(&record(true)));
         let other_version = ProofKey { firmware_version: "2.0".into(), ..key.clone() };
         let other_branch = ProofKey { driver_branch: "r2".into(), ..key.clone() };
-        assert_eq!(proofs.get(&other_version), None);
-        assert_eq!(proofs.get(&other_branch), None);
+        assert_eq!(proofs.get(&other_version, Some(IMAGE_A)), None);
+        assert_eq!(proofs.get(&other_branch, Some(IMAGE_A)), None);
         // The newest outcome takes the place of the old one.
-        proofs.set(key.clone(), record(false));
+        proofs.set(key.clone(), record(false), Some(IMAGE_A.into()));
         assert_eq!(proofs.proofs.len(), 1);
-        assert_eq!(proofs.get(&key), Some(&record(false)));
+        assert_eq!(proofs.get(&key, Some(IMAGE_A)), Some(&record(false)));
+    }
+
+    const IMAGE_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const IMAGE_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn a_passed_proof_counts_only_for_the_image_it_proved_and_a_failed_one_for_every_image() {
+        let key = ProofKey::of(Some(&pci()), Some("1.0"), Some("r1")).unwrap();
+        let mut proofs = Proofs::default();
+        proofs.set(key.clone(), record(true), Some(IMAGE_A.into()));
+        assert_eq!(proofs.get(&key, Some(IMAGE_A)), Some(&record(true)));
+        assert_eq!(proofs.get(&key, Some(&IMAGE_A.to_uppercase())), Some(&record(true)), "the same hash in capitals");
+        // Another image of the same version, or none held: not proved.
+        assert_eq!(proofs.get(&key, Some(IMAGE_B)), None);
+        assert_eq!(proofs.get(&key, None), None);
+        // A failed proof stands in the way whatever image is held.
+        proofs.set(key.clone(), record(false), Some(IMAGE_A.into()));
+        assert_eq!(proofs.get(&key, Some(IMAGE_B)), Some(&record(false)));
+        assert_eq!(proofs.get(&key, None), Some(&record(false)));
+    }
+
+    #[test]
+    fn a_record_of_an_earlier_build_counts_as_passed_for_no_image() {
+        // As an earlier build wrote it: no image named.
+        let text = r#"{"version":1,"proofs":[{"pci":{"vendor_id":4318,"device_id":10336,"subsystem_vendor_id":null,"subsystem_device_id":null,"revision_id":null},"firmware_version":"1.0","driver_branch":"r1","record":{"passed":true,"at_unix_s":5,"text":"t"}}]}"#;
+        let mut proofs: Proofs = serde_json::from_str(text).unwrap();
+        let key = ProofKey::of(Some(&pci()), Some("1.0"), Some("r1")).unwrap();
+        assert_eq!(proofs.proofs[0].image_sha256, None);
+        assert_eq!(proofs.get(&key, Some(IMAGE_A)), None);
+        assert_eq!(proofs.get(&key, None), None);
+        // A failed one of an earlier build still stands in the way.
+        proofs.proofs[0].record.passed = false;
+        assert_eq!(proofs.get(&key, Some(IMAGE_A)), Some(&record(false)));
+        // What this build writes names the image.
+        proofs.set(key, record(true), Some(IMAGE_A.into()));
+        let written = serde_json::to_string(&proofs).unwrap();
+        assert!(written.contains(&format!("\"image_sha256\":\"{IMAGE_A}\"")), "{written}");
     }
 
     #[test]
@@ -151,7 +212,7 @@ mod tests {
         let trust = Trust::with_current_user().unwrap();
         assert_eq!(load(&dir, &trust).unwrap(), Proofs::default(), "no folder: no record");
         let mut proofs = Proofs::default();
-        proofs.set(ProofKey::of(Some(&pci()), Some("1.0"), Some("r1")).unwrap(), record(true));
+        proofs.set(ProofKey::of(Some(&pci()), Some("1.0"), Some("r1")).unwrap(), record(true), Some(IMAGE_A.into()));
         save(&dir, &trust, &proofs).unwrap();
         assert_eq!(load(&dir, &trust).unwrap(), proofs);
         let text = std::fs::read_to_string(dir.join(PROOFS_FILE)).unwrap();

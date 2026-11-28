@@ -8,7 +8,7 @@
 
 use std::sync::mpsc::Receiver;
 
-use gt_core::{GpuError, MapError, OverrideRequest, OverrideState, OverrideStatus};
+use gt_core::{GpuError, OverrideRequest, OverrideState, OverrideStatus};
 
 use super::tests_ceiling::{id, image};
 use super::tests_ceiling_path::{ceiling_request, has, Machine};
@@ -155,10 +155,11 @@ fn keep_and_a_removal_by_the_hold_send_the_state() {
     assert_eq!(told(&events), [kept.clone()]);
     assert!(machine.keep().is_err(), "kept already");
     assert_eq!(told(&events), []);
-    // The hold cannot hold three times in a row: the override goes.
-    let image = machine.ceiling.handed().last().cloned().unwrap();
-    machine.ceiling.set_map(&image, Err(MapError::DoesNotReconcile("another maximum".into())));
+    // The hold cannot hold three times in a row: the override goes. (A
+    // missing map no longer makes it fail: the journal's factory maximum
+    // answers, brief P38, O4.)
     machine.limit.drop_own_limit();
+    machine.limit.fail_next_writes(3, GpuError::other("the driver refused the limit"));
     machine.hold();
     machine.hold();
     assert_eq!(told(&events), [], "a hold that only fails changes nothing");

@@ -53,7 +53,22 @@ fn power_limit(mw: u32) -> TuningValues {
 fn a_reload_of_written_values_is_recorded_journal_first_and_the_state_says_when() {
     let machine = Machine::new("reload-begin");
     machine.proof_written();
+    // The override's events, taken from the queue as they come: a listener
+    // that does not read misses events once 64 samples wait in its queue,
+    // which on a loaded machine happened before this test looked (it
+    // failed one run in three with six runs at once, 2026-11-27).
     let events = machine.engine().subscribe_events();
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let collector = {
+        let sent = std::sync::Arc::clone(&sent);
+        std::thread::spawn(move || {
+            for event in events {
+                if let EngineEvent::Override { state } = event {
+                    sent.lock().unwrap().push(state);
+                }
+            }
+        })
+    };
     let (begun, lines) = machine.begin();
     let begun = begun.unwrap();
     assert_eq!((begun.instance_id.as_str(), begun.purpose, begun.attempt), (ADAPTER, ReloadPurpose::Load, 1));
@@ -69,16 +84,21 @@ fn a_reload_of_written_values_is_recorded_journal_first_and_the_state_says_when(
     assert!(begun.state.own.as_ref().is_some_and(|own| own.restart_needed), "the driver has not loaded them yet");
     // Logged with the client's account.
     assert!(has(&lines, &format!("override on GPU g0: {WHO} asked for a reload of the graphics driver to load the values GPUTuner wrote; the override journal records that the reload begins")), "{lines:?}");
-    // The event goes out with the state.
-    let sent = events.try_iter().find_map(|event| match event {
-        EngineEvent::Override { state } => Some(state),
-        _ => None,
-    });
-    assert_eq!(sent.and_then(|state| state.reload_begun_at_unix_s), Some(record.begun_at_unix_s));
+    // The event goes out with the state, before `begin_reload` returns;
+    // the collector only has to have taken it from the queue.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while sent.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let first = sent.lock().unwrap().first().cloned();
+    assert_eq!(first.and_then(|state| state.reload_begun_at_unix_s), Some(record.begun_at_unix_s));
     // Nothing of the registry was touched, and nothing closed.
     assert_eq!(machine.ceiling.writes().len(), 1, "the write of the proof only");
     assert!(machine.ceiling.deletes().is_empty());
     assert!(!machine.engine().is_closed());
+    // The engine goes, its listeners' queues close, and the collector ends.
+    drop(machine);
+    collector.join().unwrap();
 }
 
 #[test]

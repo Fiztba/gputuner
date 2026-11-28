@@ -241,6 +241,69 @@ fn a_removal_that_fails_part_way_is_finished_at_the_next_start_and_is_not_somebo
 }
 
 #[test]
+fn a_partly_removed_override_the_driver_still_holds_is_held_down() {
+    // Brief P38, O1. Open, partly gone, found by the user: held.
+    let mut machine = two_on_trial("partly-held-open");
+    core_gone(&machine);
+    assert_eq!(machine.state().status, OverrideStatus::RemovedExternally);
+    machine.limit.drop_own_limit();
+    assert!(has(&machine.hold(), "it was written at 175.0 W and reads back so"));
+    assert_eq!(machine.limit.current(), Some(175_000));
+
+    // Closed at a start as removed externally, with the board power's value
+    // still in the key as written and the driver loading it: held, at that
+    // start and at every later one while it stays so.
+    let lines = boot_with(&mut machine, FRIDAY, driver(200_000, 189_000));
+    assert_eq!(machine.closed_how(), Some(Closing::RemovedExternally));
+    assert_eq!(machine.state().status, OverrideStatus::RemovedExternally);
+    assert!(has(&lines, "it was written at 175.0 W and reads back so"), "{lines:?}");
+    assert_eq!(machine.limit.current(), Some(175_000));
+    let lines = boot_with(&mut machine, crate::engine::tests_ceiling_path::SATURDAY, driver(200_000, 189_000));
+    assert!(has(&lines, "it was written at 175.0 W and reads back so"), "{lines:?}");
+    // A driver that does not report the board power maximum this app
+    // wrote: nothing held.
+    let lines = boot_with(&mut machine, crate::engine::tests_ceiling_path::SATURDAY + 1, driver(210_000, 189_000));
+    assert!(!has(&lines, "it was written at"), "{lines:?}");
+
+    // An ordinary removal that fails part-way: the rest of the run.
+    let machine = two_on_trial("partly-held-fails");
+    machine.ceiling.set_delete_fault(Some(DeleteFault::Ignored));
+    machine.engine().remove_override(&id(), WHO).unwrap_err();
+    machine.ceiling.set_delete_fault(None);
+    core_gone(&machine);
+    assert_eq!(machine.state().status, OverrideStatus::RemovedExternally);
+    machine.limit.drop_own_limit();
+    assert!(has(&machine.hold(), "it was written at 175.0 W and reads back so"));
+}
+
+#[test]
+fn a_pending_removal_is_not_settled_when_somebody_else_holds_every_name() {
+    // Brief P38, O2: the user's Remove deletes the board power's value; the
+    // core rail's is somebody else's; the driver still holds the raise.
+    let mut machine = two_on_trial("partly-emptied");
+    let board = machine.ceiling.key_now().into_iter().find(|v| v.name == "romOverride00").unwrap();
+    machine.ceiling.set_key_values(vec![board, fake_key_value("romOverride01", 0x104A, 210_000)]);
+    let (state, _) = machine.engine().remove_override(&id(), WHO).unwrap();
+    assert_eq!(state.status, OverrideStatus::RemovalPending);
+    // Somebody else then writes a value under the board power's name too:
+    // nothing of GPUTuner's is left to judge by.
+    let mut key = machine.ceiling.key_now();
+    key.push(fake_key_value("romOverride00", 0x100A, 180_000));
+    machine.ceiling.set_key_values(key);
+    // At the next look the driver reports every touched field at its
+    // factory value; before, that was settled as "the removal is complete".
+    machine.ceiling.set_power(Some(driver(175_000, 189_000)));
+    let lines = machine.engine().override_at_start(false);
+    assert!(has(&lines, "whether the driver still holds what GPUTuner deleted is not known (somebody else holds a value under every name GPUTuner wrote (romOverride00, romOverride01) now"), "{lines:?}");
+    assert!(!has(&lines, "the removal is complete"), "{lines:?}");
+    assert_eq!(machine.state().status, OverrideStatus::RemovalPending, "the session rule decides");
+    assert!(machine.journal().deleted_after_load.is_some());
+    // The next run of Windows ends it, as for every pending removal.
+    boot_with(&mut machine, FRIDAY, driver(175_000, 189_000));
+    assert_eq!(machine.state().status, OverrideStatus::None);
+}
+
+#[test]
 fn nothing_left_as_written_is_closed_and_nothing_is_deleted_as_before() {
     let machine = two_on_trial("partly-nothing-left");
     let theirs = vec![fake_key_value("romOverride00", 0x100A, 210_000)];

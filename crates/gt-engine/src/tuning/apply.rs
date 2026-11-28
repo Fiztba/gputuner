@@ -301,6 +301,7 @@ impl Tuning {
                 blocked: blocked.as_deref(),
                 unrecorded: mem.unrecorded.as_deref(),
                 raised: view::raised_value(id, &raised),
+                raised_factory: view::raised_factory(id, &raised),
             }
         };
         view::all(read, known, map.as_ref())

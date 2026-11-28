@@ -43,9 +43,22 @@ impl Engine {
     }
 
     /// Gives the engine the clock a calibration counts its seconds by, in
-    /// milliseconds since 1970, in place of the machine's. For tests.
+    /// milliseconds since 1970, in place of the machine's: both the wall
+    /// clock (for what is stored and shown) and the clock that never goes
+    /// back (for every length), which this one stands for until
+    /// [`Engine::use_calibration_wall_clock`] parts them. For tests.
     #[cfg(any(test, feature = "testing"))]
     pub fn use_calibration_clock(&mut self, clock: Arc<dyn Fn() -> u64 + Send + Sync>) {
+        self.tuning.budget.use_steady_clock(Arc::clone(&clock));
+        self.calibration_clock = clock;
+    }
+
+    /// Gives the engine a wall clock of its own, in milliseconds since
+    /// 1970, beside the clock [`Engine::use_calibration_clock`] gave: what
+    /// is stored and shown is read from it, no length is. For tests of a
+    /// wall clock that is set back.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn use_calibration_wall_clock(&mut self, clock: Arc<dyn Fn() -> u64 + Send + Sync>) {
         self.calibration_clock = clock;
     }
 
@@ -57,6 +70,7 @@ impl Engine {
             system: self.system_source.as_ref(),
             meter: self.sampler.cpu_power(),
             now_ms: (self.calibration_clock)(),
+            steady_ms: self.tuning.budget.steady_ms(),
             rating_mw: self.settings().adapter_rating_mw,
             gpu_count: self.gpus.len(),
             limits: self,
@@ -172,13 +186,33 @@ impl Engine {
     /// ([`Engine::battery_aside`]), when one is owed. **Puts back a GPU's
     /// limit above its factory maximum**, which writes to hardware. Returns
     /// the lines for the log; with nothing owed it costs one look at memory.
+    ///
+    /// At most [`budget::MOST_CAUSES_SAID`] causes of a failed put-back are
+    /// logged for one setting aside: a later try's line for a cause the note
+    /// did not keep is left out (each such line is the one line of its GPU
+    /// in that try), and the line that fills the note is followed by one
+    /// that says that further causes are not logged.
     fn battery_aside_owed(&self) -> Vec<String> {
         let Some(owed) = self.tuning.budget.battery_owed() else { return Vec::new() };
         let Some(pass) = self.battery_aside(&owed.seen, owed.tried, &owed.said) else {
             return Vec::new();
         };
-        self.tuning.budget.battery_tried(&self.budget_ctx(), pass.owed, &pass.causes, &pass.aside);
-        pass.lines
+        let kept = self.tuning.budget.battery_tried(&self.budget_ctx(), pass.owed, &pass.causes, &pass.aside);
+        let mut lines = pass.lines;
+        if owed.tried {
+            let refused: Vec<String> = self
+                .gpus
+                .iter()
+                .map(|gpu| gpu.identity.id.to_string())
+                .filter(|gpu| kept.refused.iter().any(|cause| cause.starts_with(&format!("{gpu}: "))))
+                .map(|gpu| format!("safeguard for {gpu}: "))
+                .collect();
+            lines.retain(|line| !refused.iter().any(|prefix| line.starts_with(prefix)));
+        }
+        if kept.filled {
+            lines.push(budget::causes_full_line(&owed.seen));
+        }
+        lines
     }
 
     /// One look at a calibration under way, and at the clamp, without a

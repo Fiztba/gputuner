@@ -146,7 +146,10 @@ fn the_factory_maximum_comes_from_the_map_first() {
     let mut generous = fake_map();
     generous.policies[0].max.factory = 180_000;
     assert_eq!(highest(&laptop(), &known, Some(&generous)).0, 180_000);
-    // A field only the image vouches for is still the factory value.
+    // A field only the image vouches for is no answer of its own: it only
+    // bounds the next source, here the lower of 175 W and the 250 W the
+    // trusted baseline vouches for (the cases of an image that holds the
+    // raised number are in `limits_factory_tests`).
     let mut unconfirmed = fake_map();
     unconfirmed.policies[0].max.confirmed = false;
     assert_eq!(highest(&raised, &known, Some(&unconfirmed)).0, 175_000);
