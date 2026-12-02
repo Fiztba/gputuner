@@ -1,5 +1,7 @@
 //! Steps 2 and 3 of install: the program folder with its lock file, and the
-//! data folder, including setting an untrusted one aside.
+//! data folder, including setting an untrusted one aside (which `stage`
+//! does for the staging folder too). What is carried over from a data
+//! folder that was set aside is in `carry`.
 //!
 //! Every folder and file is created, checked, read and written through
 //! `gt_platform::secure_dir`. A folder that fails the trust check is never
@@ -10,14 +12,11 @@
 //! again on the handle it changes and never widens anything).
 
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use gt_engine::baseline_store::{BASELINE_FILE, MAX_BASELINE_BYTES};
-use gt_engine::settings_store::{MAX_SETTINGS_BYTES, SETTINGS_FILE};
 use gt_platform::secure_dir::{self, Kind, SecureDirError};
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
 
+pub use super::carry::carry_over;
 use super::env::{Env, LOCK_FILE_NAME};
 use super::{programs, text, winfile, Progress};
 
@@ -26,8 +25,9 @@ pub const STEP_PROGRAM: &str = "Step 2 (program folder)";
 /// The name of step 3 in messages.
 pub const STEP_DATA: &str = "Step 3 (data folder)";
 
-/// How often an untrusted data folder is set aside before install stops.
-const SET_ASIDE_ATTEMPTS: u32 = 3;
+/// How often an untrusted data or staging folder is set aside before the
+/// action stops.
+pub const SET_ASIDE_ATTEMPTS: u32 = 3;
 
 /// What an entry of the program folder is, judged by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub fn classify(name: &str) -> Entry {
     if name == LOCK_FILE_NAME {
         return Entry::Lock;
     }
-    for program in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    for program in programs::ALL_PROGRAM_NAMES {
         let Some(rest) = name.strip_prefix(program) else {
             continue;
         };
@@ -208,16 +208,18 @@ fn folder_refused(what: &str, dir: &Path, error: &SecureDirError) -> String {
 /// existing one passes the trust check and holds nothing but the two
 /// programs and install's own leftovers. Then takes the lock file, which
 /// the caller holds until the action ends. When install is going to copy
-/// (`copying`: it runs from another folder), it looks whether the installed
-/// programs can be replaced at all (`programs::check_replaceable`), so that
-/// an upgrade another program blocks stops here, before the service is
-/// stopped. Then it narrows the folder's own access list, when an earlier
-/// build wrote a wider one (on the folder only: what is inside keeps its
-/// list), and removes the leftovers.
+/// (it runs from another folder), `replacing` names the installed programs
+/// it will replace, in the order of the moves (the window only when the
+/// build holds one), and it looks whether each can be replaced at all
+/// (`programs::check_replaceable`), so that an upgrade another program
+/// blocks stops here, before the service is stopped. Then it narrows the
+/// folder's own access list, when an earlier build wrote a wider one (on
+/// the folder only: what is inside keeps its list), and removes the
+/// leftovers.
 pub fn prepare_program_folder(
     env: &Env<'_>,
     dir: &Path,
-    copying: bool,
+    replacing: &[&str],
     progress: &mut Progress<'_>,
 ) -> Result<File, String> {
     let created = secure_dir::ensure_dir(dir, &env.trust, Kind::Program)
@@ -226,16 +228,15 @@ pub fn prepare_program_folder(
     if !unexpected.is_empty() {
         return Err(format!(
             "The program folder {} holds what install did not put there: {}. Install uses the \
-             folder only when it holds nothing but its two programs. Remove these entries (or \
+             folder only when it holds nothing but its programs ({}). Remove these entries (or \
              the folder), then run install again.",
             dir.display(),
-            unexpected.join(", ")
+            unexpected.join(", "),
+            programs::names_in_words(&programs::ALL_PROGRAM_NAMES)
         ));
     }
     let lock = take_lock(env, dir)?;
-    if copying {
-        programs::check_replaceable(env, dir)?;
-    }
+    programs::check_replaceable(env, dir, replacing)?;
     let narrowed = secure_dir::narrow_dir(dir, &env.trust, Kind::Program).map_err(|e| {
         format!(
             "The access list of the program folder {} could not be narrowed: it {e}. Its list \
@@ -267,7 +268,7 @@ pub fn prepare_program_folder(
     Ok(lock)
 }
 
-/// The name an untrusted data folder is renamed to: the folder's own name,
+/// The name an untrusted data or staging folder is renamed to: its own name,
 /// the time in seconds, and a part that cannot be predicted, so that the
 /// name cannot be taken in advance.
 fn aside_name(env: &Env<'_>, dir: &Path) -> String {
@@ -276,35 +277,110 @@ fn aside_name(env: &Env<'_>, dir: &Path) -> String {
     format!("{name}.untrusted-{seconds}-{}", secure_dir::random_suffix())
 }
 
-/// Step 3. Creates the data folder protected when it is missing. An entry
-/// of any kind that fails the trust check, or cannot be inspected, is
-/// renamed aside (the entry itself, never through a link, never replacing
-/// anything); a new protected folder is made and checked again. After
-/// three failed attempts install stops and names the entry's owner. From a
-/// folder that was set aside, the baseline and settings files are carried
-/// over under the contract's conditions.
-pub fn prepare_data_folder(
+/// The two folders of this app that ordinary users may not enter, and so
+/// the two that File Explorer offers an administrator to "Continue" into:
+/// what a folder that fails the trust check is set aside for, and what
+/// puts it right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guarded {
+    /// The data folder, which `install` sets aside (step 3).
+    Data,
+    /// The staging folder, which `stage` sets aside.
+    Staging,
+}
+
+impl Guarded {
+    /// The folder's name in messages.
+    pub fn what(self) -> &'static str {
+        match self {
+            Self::Data => "data",
+            Self::Staging => "staging",
+        }
+    }
+
+    /// The action that sets the folder aside, as typed.
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::Data => "install",
+            Self::Staging => "stage",
+        }
+    }
+
+    /// The kind of folder it is, for its access list.
+    fn kind(self) -> Kind {
+        match self {
+            Self::Data => Kind::Data,
+            Self::Staging => super::staging::STAGING_KIND,
+        }
+    }
+
+    /// What is said after the cause, when the cause is File Explorer's
+    /// entry, for a refusal or `status`: the command that puts it right.
+    pub fn remedy(self) -> &'static str {
+        match self {
+            Self::Data => {
+                "'gputuner service install' from an administrator terminal puts it right: it sets \
+                 the folder aside, makes a new one and carries the service's files over"
+            }
+            Self::Staging => {
+                "'gputuner service stage' from an administrator terminal puts it right: it sets \
+                 the folder aside and makes a new one"
+            }
+        }
+    }
+}
+
+/// What [`fresh_folder`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fresh {
+    /// Whether the folder in place now was created by this run.
+    pub created: bool,
+    /// Every entry that was set aside, under its new name, in order.
+    pub set_aside: Vec<PathBuf>,
+}
+
+/// The sentence about File Explorer for a folder that fails the trust check
+/// only through the caller's own account, read again on the entry itself
+/// (no link followed), `None` in every other case. `remedy` follows it.
+fn explorer_cause(env: &Env<'_>, dir: &Path, remedy: &str) -> Option<String> {
+    let caller = env.token.as_ref().map(|token| token.user_sid.as_str());
+    let security = secure_dir::dir_security(dir).ok()?;
+    text::explorer_cause(&security, &env.trust, caller, remedy)
+}
+
+/// Makes sure that `dir`, the data or staging folder, is there and passes
+/// the trust check: created protected when it is missing. An entry of any
+/// kind that fails the check, or cannot be inspected, is renamed aside (the
+/// entry itself, never through a link, never replacing anything) to its
+/// name with `.untrusted-<unix seconds>-<random>`; a new protected folder
+/// is made and checked again. Nothing in what was set aside is read here.
+/// After [`SET_ASIDE_ATTEMPTS`] failed attempts the action stops and names
+/// the entry's owner. Each folder set aside is said as it happens.
+pub fn fresh_folder(
     env: &Env<'_>,
     dir: &Path,
+    folder: Guarded,
     progress: &mut Progress<'_>,
-) -> Result<(), String> {
+) -> Result<Fresh, String> {
+    let (what, action) = (folder.what(), folder.action());
     let mut set_aside: Vec<PathBuf> = Vec::new();
     let mut attempts = 0;
     let mut last_rename_error: Option<SecureDirError> = None;
     loop {
-        let created = secure_dir::create_protected_dir(dir, &env.trust, Kind::Data)
-            .map_err(|e| folder_refused("data", dir, &e))?;
+        let created = secure_dir::create_protected_dir(dir, &env.trust, folder.kind())
+            .map_err(|e| match folder {
+                Guarded::Data => folder_refused("data", dir, &e),
+                Guarded::Staging => {
+                    format!("The staging folder {} could not be created: it {e}.", dir.display())
+                }
+            })?;
         let reason = match secure_dir::check_dir(dir, &env.trust) {
-            Ok(()) => {
-                progress.say(if created {
-                    format!("Created the data folder {}.", dir.display())
-                } else {
-                    format!("The data folder {} passes the trust check.", dir.display())
-                });
-                break;
-            }
+            Ok(()) => return Ok(Fresh { created, set_aside }),
             Err(reason) => reason,
         };
+        let setting_aside = format!("setting the folder aside, as {action} does, puts that right");
+        let cause = explorer_cause(env, dir, &setting_aside);
+        let cause = cause.map_or_else(String::new, |sentence| format!(" {sentence}"));
         // Who owns what is in the way; `None` when it cannot be inspected.
         let owner = secure_dir::dir_security(dir).ok().map(|security| security.owner_sid);
         if attempts == SET_ASIDE_ATTEMPTS {
@@ -314,11 +390,25 @@ pub fn prepare_data_folder(
             );
             let rename = last_rename_error
                 .map_or_else(String::new, |e| format!(" (the last rename failed: it {e})"));
+            let done: Vec<String> =
+                set_aside.iter().map(|path| path.display().to_string()).collect();
+            let aside = match (done.is_empty(), folder) {
+                (true, _) => String::new(),
+                (false, Guarded::Data) => format!(
+                    " Set aside before that, with what it held: {}; nothing was carried over \
+                     from it yet.",
+                    done.join(", ")
+                ),
+                (false, Guarded::Staging) => format!(
+                    " Set aside before that, and safe for an administrator to delete: {}.",
+                    done.join(", ")
+                ),
+            };
             return Err(format!(
-                "The data folder {} is still not trusted (it {reason}) after \
-                 {SET_ASIDE_ATTEMPTS} attempts to set it aside{rename}. {owner}; a process of \
-                 that account may be holding it open or putting it back. End that process or \
-                 remove the folder, then run install again.",
+                "The {what} folder {} is still not trusted (it {reason}) after \
+                 {SET_ASIDE_ATTEMPTS} attempts to set it aside{rename}.{cause} {owner}; a process \
+                 of that account may be holding it open or putting it back. End that process or \
+                 remove the folder, then run {action} again.{aside}",
                 dir.display()
             ));
         }
@@ -327,11 +417,17 @@ pub fn prepare_data_folder(
         match secure_dir::rename_entry_aside(dir, &new_name) {
             Ok(()) => {
                 let aside = dir.with_file_name(&new_name);
-                progress.say(format!(
-                    "Set aside {} as {}: it {reason}.",
+                let mut line = format!(
+                    "Set aside {} as {}: it {reason}.{cause}",
                     dir.display(),
                     aside.display()
-                ));
+                );
+                if folder == Guarded::Staging {
+                    line.push_str(
+                        " Stage reads and uses nothing in it, and an administrator may delete it.",
+                    );
+                }
+                progress.say(line);
                 set_aside.push(aside);
             }
             Err(error) => {
@@ -340,116 +436,26 @@ pub fn prepare_data_folder(
             }
         }
     }
-    let mut carried: Vec<&'static str> = Vec::new();
-    for aside in &set_aside {
-        carry_over(env, aside, dir, &mut carried, progress)?;
-    }
-    Ok(())
 }
 
-/// Writes a carried-over file into the new data folder. The old service is
-/// still running at this point and stores its own files in the same folder
-/// through the same temporary name, so a write that collides with one of
-/// its is tried again, a few times, after a pause.
-fn write_carried(
+/// Step 3. Creates the data folder protected when it is missing, and sets
+/// an untrusted one aside ([`fresh_folder`]). From a folder that was set
+/// aside, every state file the service keeps is carried over under the
+/// contract's conditions ([`carry_over`]).
+pub fn prepare_data_folder(
     env: &Env<'_>,
-    data_dir: &Path,
-    name: &str,
-    bytes: &[u8],
-) -> Result<(), SecureDirError> {
-    const ATTEMPTS: u32 = 3;
-    let mut attempt = 1;
-    loop {
-        match secure_dir::write_file(data_dir, name, &env.trust, Kind::Data, bytes) {
-            Ok(()) => return Ok(()),
-            // Only a collision on the temporary file or a failed write can be
-            // passing; a folder that fails the check will fail it again.
-            Err(
-                SecureDirError::Io { .. }
-                | SecureDirError::Api { .. }
-                | SecureDirError::AlreadyExists,
-            ) if attempt < ATTEMPTS => {
-                attempt += 1;
-                env.clock.sleep(env.limits.poll);
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// Carries `baselines.json` and `settings.json` over from the folder
-/// `aside` (one that was set aside) into the new data folder: only when
-/// that folder is a real directory owned by SYSTEM or Administrators, and
-/// only a file that passes the file check within its size cap. Says what
-/// was and was not carried over.
-pub fn carry_over(
-    env: &Env<'_>,
-    aside: &Path,
-    data_dir: &Path,
-    carried: &mut Vec<&'static str>,
+    dir: &Path,
     progress: &mut Progress<'_>,
 ) -> Result<(), String> {
-    // Read on the entry itself: a link is never followed to look inside.
-    let refusal = match secure_dir::dir_security(aside) {
-        Ok(security) if env.trust.is_trusted(&security.owner_sid) => None,
-        Ok(security) => Some(format!("it is owned by {}", text::account(&security.owner_sid))),
-        Err(error) => Some(format!("it {error}")),
-    };
-    if let Some(refusal) = refusal {
-        progress.say(format!(
-            "Nothing was carried over from {}: {refusal}, and files are carried over only from \
-             a folder owned by SYSTEM or Administrators.",
-            aside.display()
-        ));
-        return Ok(());
-    }
-    for (name, max) in [(BASELINE_FILE, MAX_BASELINE_BYTES), (SETTINGS_FILE, MAX_SETTINGS_BYTES)] {
-        if carried.contains(&name) {
-            continue;
-        }
-        let path = aside.join(name);
-        let not_carried = |why: String| format!("Not carried over: {} ({why}).", path.display());
-        let (file, size) = match secure_dir::open_trusted_file(&path, &env.trust) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                progress.say(not_carried(format!("it cannot be opened: {e}")));
-                continue;
-            }
-            Ok(Err(refused)) => {
-                progress.say(not_carried(format!("it {refused}")));
-                continue;
-            }
-            Ok(Ok(opened)) => opened,
-        };
-        // Judged by the size Windows reports before a byte is read, and
-        // again by what was read, in case the file grew in between.
-        let too_large = || not_carried(format!("it is larger than the {max} bytes accepted"));
-        if size > max {
-            progress.say(too_large());
-            continue;
-        }
-        let mut bytes = Vec::new();
-        let read = file.take(max.saturating_add(1)).read_to_end(&mut bytes);
-        if bytes.len() as u64 > max {
-            progress.say(too_large());
-            continue;
-        }
-        if let Err(e) = read {
-            progress.say(not_carried(format!("it could not be read: {e}")));
-            continue;
-        }
-        write_carried(env, data_dir, name, &bytes).map_err(|e| {
-            format!(
-                "{name} from {} could not be written to the new data folder {}: it {e}. The \
-                 file is still in the folder that was set aside. A later install does not \
-                 carry it over by itself: to keep it, copy it into the data folder from an \
-                 administrator terminal before the service is started again.",
-                aside.display(),
-                data_dir.display()
-            )
-        })?;
-        carried.push(name);
-        progress.say(format!("Carried over {name} from {}.", aside.display()));
+    let fresh = fresh_folder(env, dir, Guarded::Data, progress)?;
+    progress.say(if fresh.created {
+        format!("Created the data folder {}.", dir.display())
+    } else {
+        format!("The data folder {} passes the trust check.", dir.display())
+    });
+    let mut carried: Vec<String> = Vec::new();
+    for aside in &fresh.set_aside {
+        carry_over(env, aside, dir, &mut carried, progress)?;
     }
     Ok(())
 }

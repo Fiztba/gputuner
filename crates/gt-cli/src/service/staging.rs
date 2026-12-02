@@ -16,9 +16,10 @@
 use std::path::{Path, PathBuf};
 
 use gt_platform::secure_dir::{self, Kind};
-use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::dirs;
 
 use super::env::Env;
+use super::programs::ALL_PROGRAM_NAMES;
 use super::{folders, Progress};
 
 /// What is added to the program folder's name to name the staging folder.
@@ -42,7 +43,8 @@ pub fn staging_dir(program_dir: &Path) -> Option<PathBuf> {
 /// What an entry of the staging folder is, judged by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
-    /// An earlier copy of one of the two programs.
+    /// An earlier copy of one of the programs: the two of every build and
+    /// the window, which a build may come without.
     Program,
     /// `<program>.new`, which an interrupted stage leaves.
     New,
@@ -59,7 +61,7 @@ pub fn classify(name: &str) -> Entry {
     if name == STAGE_LOCK_NAME {
         return Entry::Lock;
     }
-    for program in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    for program in ALL_PROGRAM_NAMES {
         if name == program {
             return Entry::Program;
         }
@@ -190,6 +192,10 @@ mod tests {
         assert_eq!(classify("gputuner.exe"), Entry::Program);
         assert_eq!(classify("GPUTuner-Service.EXE"), Entry::Program);
         assert_eq!(classify("gputuner-service.exe.new"), Entry::New);
+        assert_eq!(classify("gputuner-window.exe"), Entry::Program);
+        assert_eq!(classify("GPUTuner-Window.exe.new"), Entry::New);
+        // Install's leftover names are not ones stage leaves.
+        assert_eq!(classify("GPUTuner-window.exe.old.1"), Entry::Unexpected);
         assert_eq!(classify("stage.lock"), Entry::Lock);
         for stranger in ["install.lock", "gputuner.exe.old.123", "gputuner.exe.new2", "a.dll", ""] {
             assert_eq!(classify(stranger), Entry::Unexpected, "{stranger}");

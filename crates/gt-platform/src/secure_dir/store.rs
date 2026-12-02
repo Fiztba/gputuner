@@ -9,6 +9,12 @@
 //!   fails instead of making a copy that would get the destination folder's
 //!   default permissions. A rename acts on a link itself, not on its target.
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw>
+//!   A file that any other handle has open cannot be replaced: the move
+//!   then fails with "access denied" (or a sharing violation), whatever
+//!   sharing that handle asked for. Seen on 2026-11-27, when a reader of
+//!   a state file made its writer's save fail about one time in fifty on
+//!   a loaded machine; [`write_file`] tries such a move again for a
+//!   short while.
 //! - `FlushFileBuffers` (std's `File::sync_all`).
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers>
 //! - `DeleteFileW` (std's `remove_file`) removes a link itself.
@@ -19,7 +25,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows::core::{HRESULT, HSTRING};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
@@ -40,6 +46,36 @@ static APPEND_LOCK: Mutex<()> = Mutex::new(());
 /// saving at once do not remove each other's temporary file.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
+/// How often [`write_file`] tries its move again while another handle has
+/// the file open, and how long it waits between two tries: half a second
+/// in all. A read of a state file takes milliseconds; this app's choice.
+pub const MOVE_RETRIES: u32 = 50;
+/// See [`MOVE_RETRIES`].
+pub const MOVE_RETRY_PAUSE: Duration = Duration::from_millis(10);
+
+/// Whether a failed move says that the file is open elsewhere: Windows'
+/// "access denied" (5) and "sharing violation" (32), as HRESULTs.
+pub(super) fn open_elsewhere(error: &SecureDirError) -> bool {
+    matches!(error, SecureDirError::Api { code, .. } if matches!(*code, 0x8007_0005 | 0x8007_0020))
+}
+
+/// [`move_entry`], tried again up to [`MOVE_RETRIES`] times while the
+/// target is open elsewhere (a reader of this app's, a virus scanner, a
+/// backup). Any other failure, and the last of these, is returned as it
+/// is.
+fn move_when_free(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> Result<(), SecureDirError> {
+    let mut tried = 0;
+    loop {
+        match move_entry(from, to, flags) {
+            Err(error) if open_elsewhere(&error) && tried < MOVE_RETRIES => {
+                tried += 1;
+                std::thread::sleep(MOVE_RETRY_PAUSE);
+            }
+            done => return done,
+        }
+    }
+}
+
 /// `dir\name`, after confirming that `name` is one plain file name: not
 /// empty, not `.` or `..`, and without a path separator, a colon (which
 /// would name a drive or an alternate data stream), a wildcard, a control
@@ -53,7 +89,11 @@ fn entry_path(dir: &Path, name: &str) -> Result<PathBuf, SecureDirError> {
 }
 
 /// Renames `from` to `to` with `MoveFileExW`. Never copies.
-fn move_entry(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> Result<(), SecureDirError> {
+pub(super) fn move_entry(
+    from: &Path,
+    to: &Path,
+    flags: MOVE_FILE_FLAGS,
+) -> Result<(), SecureDirError> {
     let (from, to) = (HSTRING::from(from.as_os_str()), HSTRING::from(to.as_os_str()));
     // SAFETY: both arguments are NUL-terminated strings that outlive the
     // call, which only reads them.
@@ -156,8 +196,10 @@ pub fn read_tail(
 /// its owner and a protected DACL for `kind`; a leftover of that name from
 /// an interrupted write is removed first, the entry itself, no link
 /// followed), are flushed to disk, and the file is then moved over `name`
-/// in one step, never by copying. On failure the temporary file is removed
-/// and the old file is left as it was.
+/// in one step, never by copying. While another handle has the old file
+/// open the move is tried again for half a second ([`MOVE_RETRIES`]). On
+/// failure the temporary file is removed and the old file is left as it
+/// was.
 pub fn write_file(
     dir: &Path,
     name: &str,
@@ -185,7 +227,7 @@ pub fn write_file(
     // The file was opened with no sharing, so it is closed before the move.
     drop(file);
     let moved = written.and_then(|()| {
-        move_entry(&temporary, &target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        move_when_free(&temporary, &target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
     });
     if moved.is_err() {
         let _ = std::fs::remove_file(&temporary);

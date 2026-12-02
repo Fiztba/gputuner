@@ -60,6 +60,9 @@ impl Engine {
     ///   added as well; once that is `check_after`, with the GPU still
     ///   answering, it is settled (taken out of the journal); with the GPU
     ///   gone or degraded the values are deleted (`removed_at_start`).
+    /// - A check after a reload of this app's that could not read the power
+    ///   policies is tried again at every tick until it is made or the
+    ///   journal moves on ([`Engine::check_after_reload`]).
     /// - Every verdict, and every deletion, that changed the override's
     ///   state on a GPU of this engine sends the `override` event to the
     ///   engine's listeners with the state afterwards.
@@ -74,10 +77,15 @@ impl Engine {
         if tick.discovery_had_a_minute && watched.decision_waits() {
             lines.extend(self.override_at_start(true));
         }
-        if watched.len() == 0 && watched.guards() == 0 {
+        let owed = watched.reload_checks();
+        if watched.len() == 0 && watched.guards() == 0 && owed.is_empty() {
             return lines;
         }
         let Ok((dir, trust)) = self.override_home() else { return lines };
+        for gpu in owed {
+            let _one = journal::lock();
+            lines.extend(self.retry_check_after_reload(dir, trust, &gpu));
+        }
         for gpu in watched.advance(tick.waited, tick.check_after) {
             let _one = journal::lock();
             lines.extend(self.check_first_run(dir, trust, &gpu));
@@ -85,7 +93,50 @@ impl Engine {
         for gpu in watched.advance_guards(tick.waited, tick.check_after) {
             let _one = journal::lock();
             lines.extend(self.settle_reload_guard(dir, trust, &gpu));
+            watched.end_guard(&gpu);
         }
+        lines
+    }
+
+    /// The check after a reload of this app's on `gpu` that could not read
+    /// the power policies, tried again on the watch: while the reload's
+    /// record is still under way, with the GPU in this engine and well
+    /// ([`crate::ceiling::at_start::not_well`]), it is made as at the
+    /// adapter's return ([`Engine::check_after_reload`]); a GPU that is
+    /// missing or not well leaves it owed, and the wait after Windows'
+    /// answer decides. A journal that has moved on owes nothing. Called
+    /// with the journal's lock held.
+    fn retry_check_after_reload(&self, dir: &Path, trust: &Trust, gpu: &GpuId) -> Vec<String> {
+        let watched = &self.tuning.overrides;
+        let entry = match journal::load(dir, trust, gpu) {
+            Ok(Some(entry))
+                if entry.is_written()
+                    && entry.reload_under_way().is_some_and(|record| !record.from_another_process()) =>
+            {
+                entry
+            }
+            Ok(_) => {
+                watched.reload_check_done(gpu);
+                return Vec::new();
+            }
+            Err(error) => {
+                watched.reload_check_done(gpu);
+                return vec![format!(
+                    "{}: the check after the reload of the graphics driver is not tried again, \
+                     because the override journal cannot be used: {error}",
+                    on(gpu)
+                )];
+            }
+        };
+        let Some(found) = self.gpus.iter().find(|found| &found.identity.id == gpu) else {
+            return Vec::new();
+        };
+        if crate::ceiling::at_start::not_well(&self.gpu_now(found)).is_some() {
+            return Vec::new();
+        }
+        let before = self.override_view(found).state;
+        let lines = self.check_after_reload(dir, trust, found, entry);
+        self.override_after(found, &before);
         lines
     }
 
@@ -210,7 +261,10 @@ impl Engine {
     /// at the end of its two minutes, because the next start, in another
     /// process of the service, would otherwise take it for a reload that
     /// did not end in an orderly way and delete the values. Writes the
-    /// override journal only. Returns the log line.
+    /// override journal only. Returns the log line. Like the kept branch of
+    /// [`Engine::settle_reload_guard`], no journal this build writes gets
+    /// here, since Keep is refused inside the two minutes; it stays for one
+    /// of an earlier build.
     fn settle_kept_guard_at_shutdown(
         &self,
         dir: &Path,
@@ -423,13 +477,29 @@ impl Engine {
         let gpu = &found.identity.id;
         let backend: &dyn GpuBackend = found.backend.as_ref();
         let power = backend.read_power(gpu);
+        let watched = &self.tuning.overrides;
         if power.value.policies.is_empty() {
+            // After a reload of this app's the check is owed: it is tried
+            // again at the next tick, and until it is made the wait after
+            // Windows' answer does not end ([`Engine::well_for_reload`]),
+            // so that it decides when the check cannot be made at all.
+            if entry.reload_under_way().is_some() {
+                if !watched.reload_check_owed(gpu) {
+                    return Vec::new();
+                }
+                return vec![format!(
+                    "{}: the check after the reload of the graphics driver could not read the \
+                     power policies; it is no verdict, and it is tried again at the next tick",
+                    on(gpu)
+                )];
+            }
             return vec![format!(
                 "{}: the check after the reload of the graphics driver could not read the power \
                  policies; it is made when the service starts next or the adapter comes back",
                 on(gpu)
             )];
         }
+        watched.reload_check_done(gpu);
         if let Some(session) = (self.boot_session)() {
             let began_at_unix_s = unix_now();
             entry.first_run.get_or_insert(crate::ceiling::FirstRun { boot_session: session, began_at_unix_s });
@@ -448,8 +518,19 @@ impl Engine {
     /// Settles the record of a reload on `gpu` whose check passed, once it
     /// has lasted its two minutes: with the GPU answering it is closed;
     /// with the GPU gone or its backend degraded the values are deleted
-    /// (`removed_at_start`), as at the end of a first run. Called with the
-    /// journal's lock held.
+    /// (`removed_at_start`), as at the end of a first run, **unless the
+    /// override has been kept meanwhile**: a kept override is never
+    /// deleted for a GPU that is missing or degraded ("At start" in the
+    /// contract), so its record is settled and its values stay. Settled
+    /// with the GPU answering, the `override` event goes out: the state no
+    /// longer names the seconds until Keep, which is possible from now.
+    /// Called with the journal's lock held.
+    ///
+    /// The kept branch is a last line of defence and no more: Keep is
+    /// refused while this record is in progress ([`Engine::keep_override`],
+    /// owner, 2026-11-27), and a reload is begun only from `written` or
+    /// `removal_pending`, so no journal this build writes is kept with the
+    /// record still there; one of an earlier build could be.
     fn settle_reload_guard(&self, dir: &Path, trust: &Trust, gpu: &GpuId) -> Vec<String> {
         let mut entry = match journal::load(dir, trust, gpu) {
             Ok(Some(entry)) if entry.reload.as_ref().is_some_and(|r| r.checked_at_unix_s.is_some()) => entry,
@@ -469,6 +550,19 @@ impl Engine {
                 || "the GPU was not there any more".to_owned(),
                 |why| format!("its backend was degraded ({why})"),
             );
+            if entry.is_kept() {
+                entry.reload = None;
+                let saved = journal::save(dir, trust, &entry);
+                let ending = match saved {
+                    Ok(()) => "its record is settled".to_owned(),
+                    Err(error) => format!("its record could not be settled: {error}"),
+                };
+                return vec![format!(
+                    "{}: before the record of the reload of the graphics driver had lasted two \
+                     minutes, {why}; the override is kept, so its values stay, and {ending}",
+                    on(gpu)
+                )];
+            }
             let reason = format!(
                 "before the record of the reload of the graphics driver had lasted two minutes, \
                  {why}"
@@ -481,13 +575,19 @@ impl Engine {
             }
             return lines;
         }
+        let before = found.map(|found| self.override_view(found).state);
         entry.reload = None;
         match journal::save(dir, trust, &entry) {
-            Ok(()) => vec![format!(
-                "{}: the record of the reload of the graphics driver has lasted two minutes with \
-                 the GPU answering, and is settled",
-                on(gpu)
-            )],
+            Ok(()) => {
+                if let (Some(found), Some(before)) = (found, before) {
+                    self.override_after(found, &before);
+                }
+                vec![format!(
+                    "{}: the record of the reload of the graphics driver has lasted two minutes \
+                     with the GPU answering, and is settled",
+                    on(gpu)
+                )]
+            }
             Err(error) => vec![format!(
                 "{}: the record of the reload of the graphics driver has lasted two minutes, and \
                  could not be settled: {error}",

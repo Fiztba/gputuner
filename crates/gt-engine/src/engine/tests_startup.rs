@@ -319,6 +319,36 @@ fn an_apply_that_is_still_in_place_after_two_minutes_is_recorded_as_survived() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The record's file is open elsewhere (a reader of this app's, a virus
+/// scanner) for longer than a save waits, so the record cannot be written.
+/// The apply is then not said to be recorded as survived, and it stays owed:
+/// the next settling writes it. Until 2026-11-27 it was forgotten, the log
+/// said "recorded as survived", and the boot guard would have tripped at the
+/// next start of Windows on an apply that had survived.
+#[test]
+fn a_record_that_could_not_be_written_is_not_called_survived_and_is_settled_again() {
+    let (dir, limit, quiet) = kept_and_marked("start-survived-held");
+    let monday = service_run(&dir, &limit, Some(MONDAY));
+    monday.start();
+    let held = std::fs::File::open(dir.join(START_APPLY_FILE)).unwrap();
+    let lines = monday.engine.settle_start_up_apply(Settle::Survived);
+    let [line] = &lines[..] else { panic!("one line: {lines:?}") };
+    assert!(line.contains("are still in place, but the record of start-up applies could not be written"), "{line}");
+    assert!(line.contains("it is written again at the next settling"), "{line}");
+    assert!(!line.contains("is recorded as survived"), "{line}");
+    assert_eq!(monday.engine.start_up_applies_pending(), 1, "still owed a settling");
+    drop(held);
+    assert_eq!(monday.record(), Some((quiet.id.clone(), MONDAY, StartPhase::InProgress)));
+    // The next settling, with the file free again.
+    let lines = monday.engine.settle_start_up_apply(Settle::Survived);
+    let [line] = &lines[..] else { panic!("one line: {lines:?}") };
+    assert!(line.contains("is recorded as survived: its values are still in place"), "{line}");
+    assert_eq!(monday.record(), Some((quiet.id.clone(), MONDAY, StartPhase::Survived)));
+    assert_eq!(monday.engine.start_up_applies_pending(), 0);
+    monday.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_stop_inside_the_two_minutes_is_recorded_as_stopped_and_is_no_crash() {
     let (dir, limit, quiet) = kept_and_marked("start-stopped");

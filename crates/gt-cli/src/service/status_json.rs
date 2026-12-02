@@ -36,6 +36,7 @@ fn folder_json(folder: &FolderView) -> Value {
         "exists": exists,
         "passes_trust_check": passes,
         "problem": problem,
+        "likely_cause": folder.likely_cause,
     })
 }
 
@@ -127,6 +128,9 @@ pub fn to_json(report: &StatusReport) -> Value {
                 "exists": exists,
                 "passes_file_check": passes,
                 "problem": problem,
+                // The window: a build may come without it, and its being
+                // missing is not a fault.
+                "optional": program.optional,
             })
         })
         .collect();

@@ -80,6 +80,7 @@ struct Fake {
     outputs_counted: Mutex<Vec<u32>>,
     monitor_reads: AtomicUsize,
     power_reads: AtomicUsize,
+    use_reads: AtomicUsize,
 }
 
 impl Fake {
@@ -126,6 +127,7 @@ impl WindowsReads for Fake {
     }
 
     fn engine_use(&self, luids: &[Luid]) -> Option<Vec<Option<f64>>> {
+        self.use_reads.fetch_add(1, Ordering::SeqCst);
         let usage = self.usage.lock().unwrap();
         let usage = usage.as_ref()?;
         let of = |luid: &Luid| usage.iter().find(|(low, _)| *low == luid.low).map(|(_, p)| *p);
@@ -189,7 +191,9 @@ fn a_gpu_that_matches_no_single_adapter_is_told_nothing() {
     gpus.push(gpu("ghost", pci(NV, 0x9999), None));
     let facts = PlatformFacts::with_reads(fake, MATCH_EVERY);
     let read = facts.read(&gpus);
-    assert_eq!(read[0], says(Some(true), Some(true), Some(true)));
+    // The one GPU that was matched drives a display, so nothing here could
+    // rest and the engines' counters are not read: its use is not known.
+    assert_eq!(read[0], says(Some(true), None, Some(true)));
     assert_eq!(read[1], WindowsSays::default());
     assert_eq!(read[2], WindowsSays::default());
 }
@@ -242,7 +246,8 @@ fn a_machine_that_shows_no_display_anywhere_tells_nothing_of_displays() {
     let none = |all: &[Option<u32>]| {
         has_display(Some(true), all[0], all, "PCI\\A", &|| Some(Vec::new()))
     };
-    // DXGI counted, and found nothing anywhere: not "no display".
+    // DXGI counted, and found nothing anywhere: not "no display", and the
+    // device tree, which holds no monitor either, does not say so.
     assert_eq!(none(&[Some(0), Some(0)]), None);
     // DXGI cannot tell, and the device tree holds no monitor.
     assert_eq!(none(&[None]), None);
@@ -253,6 +258,55 @@ fn a_machine_that_shows_no_display_anywhere_tells_nothing_of_displays() {
     // The device tree's ids are compared as Windows compares them.
     let tree = || Some(vec!["pci\\a".to_owned()]);
     assert_eq!(has_display(None, None, &[None], "PCI\\A", &tree), Some(true));
+}
+
+/// Session 0, where the service runs: DXGI lists the adapters and not one
+/// output. The monitors in the device tree then say which adapter has a
+/// display, so that a hybrid laptop's discrete GPU can rest and a GPU
+/// that drives the screen never does.
+#[test]
+fn where_dxgi_counts_no_output_anywhere_the_device_tree_says_who_has_a_display() {
+    let none_anywhere = [Some(0), Some(0)];
+    let panel_on_igpu = || Some(vec!["PCI\\IGPU".to_owned()]);
+    assert_eq!(has_display(Some(true), Some(0), &none_anywhere, "PCI\\IGPU", &panel_on_igpu), Some(true));
+    assert_eq!(has_display(Some(true), Some(0), &none_anywhere, "PCI\\DGPU", &panel_on_igpu), Some(false));
+    // Where DXGI found an output somewhere, it decides, and the tree is not asked.
+    let asked = std::cell::Cell::new(0);
+    let tree = || {
+        asked.set(asked.get() + 1);
+        Some(vec!["PCI\\DGPU".to_owned()])
+    };
+    assert_eq!(has_display(Some(true), Some(0), &[Some(1), Some(0)], "PCI\\DGPU", &tree), Some(false));
+    assert_eq!(asked.get(), 0);
+    // The whole seam, as the service sees a hybrid laptop.
+    let (mut fake, gpus) = hybrid();
+    for (_, outputs) in &mut fake.dxgi {
+        *outputs = Some(0);
+    }
+    let facts = PlatformFacts::with_reads(fake, MATCH_EVERY);
+    let read = facts.read(&gpus);
+    assert_eq!((read[0].has_display, read[1].has_display), (Some(true), Some(false)));
+    assert_eq!(facts.reads.monitor_reads.load(Ordering::SeqCst), 1, "the tree is read once for both");
+}
+
+/// The counters of the GPUs' engines are read only where a GPU has no
+/// display and so could rest: on a machine whose every GPU drives a
+/// screen, or tells nothing of that, they are never read.
+#[test]
+fn the_engines_counters_are_read_only_where_a_gpu_could_rest() {
+    let (fake, gpus) = hybrid();
+    let facts = PlatformFacts::with_reads(fake, MATCH_EVERY);
+    facts.read(&gpus);
+    facts.read(&gpus);
+    assert_eq!(facts.reads.use_reads.load(Ordering::SeqCst), 2, "the discrete GPU has no display");
+    // Both drive a screen: nothing could rest, and nothing is read.
+    let (mut fake, gpus) = hybrid();
+    fake.dxgi[1].1 = Some(1);
+    let facts = PlatformFacts::with_reads(fake, MATCH_EVERY);
+    let read = facts.read(&gpus);
+    assert_eq!(facts.reads.use_reads.load(Ordering::SeqCst), 0);
+    assert_eq!((read[0].in_use, read[1].in_use), (None, None), "not known, which counts as in use");
+    assert_eq!((read[0].has_display, read[1].has_display), (Some(true), Some(true)));
 }
 
 #[test]

@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use gt_platform::{SERVICE_EXE_NAME, SERVICE_NAME};
+use gt_platform::{SERVICE_EXE_NAME, SERVICE_NAME, WINDOW_EXE_NAME};
 use gt_svcctl::{Registration, StartType, Status};
 
 use super::checks::{self, Checked, Source};
@@ -96,8 +96,8 @@ fn later_steps(
             "Install runs from the program folder {}, so nothing is copied.",
             program_dir.display()
         )),
-        Source::Folder { dir } => {
-            programs::copy_programs(env, dir, program_dir, progress).map_err(step)?;
+        Source::Folder { dir, window } => {
+            programs::copy_programs(env, dir, program_dir, *window, progress).map_err(step)?;
         }
     }
     programs::check_installed_service(env, program_dir).map_err(step)?;
@@ -156,12 +156,35 @@ fn later_steps(
     Ok(Done { created, verified })
 }
 
+/// The line of the summary that says where the window is, when one is in
+/// the program folder: `None` when there is none. A build without a window
+/// leaves one of an earlier install in place, and that is said again here.
+/// Only reads.
+fn window_line(program_dir: &Path, source: &Source) -> Option<String> {
+    let path = program_dir.join(WINDOW_EXE_NAME);
+    if !programs::is_there(&path) {
+        return None;
+    }
+    Some(match source {
+        Source::Folder { window: false, .. } => format!(
+            "Window: {} (from an earlier install; it may not match the service)",
+            path.display()
+        ),
+        _ => format!("Window: {}", path.display()),
+    })
+}
+
 /// The last lines of a successful install: what is now true, and where the
-/// folders are.
-fn summary(done: &Done, program_dir: &Path, data_dir: &Path) -> [String; 3] {
+/// folders are, with the window after the programs when one is installed.
+fn summary(
+    done: &Done,
+    program_dir: &Path,
+    window: Option<String>,
+    data_dir: &Path,
+) -> Vec<String> {
     let verb =
         if done.created { "installed" } else { "installed (the registration was rewritten)" };
-    [
+    let mut lines = vec![
         format!(
             "The GPUTuner service is {verb} and running ({}, process id {}). It starts with \
              Windows.",
@@ -169,8 +192,10 @@ fn summary(done: &Done, program_dir: &Path, data_dir: &Path) -> [String; 3] {
             done.verified.process_id
         ),
         format!("Programs: {}", program_dir.display()),
-        format!("Data: {}", data_dir.display()),
-    ]
+    ];
+    lines.extend(window);
+    lines.push(format!("Data: {}", data_dir.display()));
+    lines
 }
 
 /// A failure of step 2 or 3, which come before the service is touched.
@@ -194,7 +219,7 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
     // the two programs between install's reading of them. Taken before
     // anything is changed: a lock that is held stops install here.
     let _staging_lock = match &source {
-        Source::Folder { dir } if checks::is_staging_dir(dir, &checked.program_dir) => Some(
+        Source::Folder { dir, .. } if checks::is_staging_dir(dir, &checked.program_dir) => Some(
             folders::take_named_lock(env, dir, staging::STAGE_LOCK_NAME, staging::STAGING_KIND)
                 .map_err(|held| {
                     InstallError::failed(checks::STEP, format!("{held} Nothing was changed."))
@@ -216,8 +241,11 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
     // Step 2: the program folder. The lock is held until install ends. When
     // programs are to be copied, one that another program keeps from being
     // replaced stops install here, before the service is stopped.
-    let copying = matches!(source, Source::Folder { .. });
-    let _lock = folders::prepare_program_folder(env, &checked.program_dir, copying, &mut progress)
+    let replacing = match &source {
+        Source::Folder { window, .. } => programs::move_order(*window),
+        Source::ProgramFolder => Vec::new(),
+    };
+    let _lock = folders::prepare_program_folder(env, &checked.program_dir, &replacing, &mut progress)
         .map_err(|message| early_failure(folders::STEP_PROGRAM, message))?;
 
     // Step 3: the data folder.
@@ -229,7 +257,8 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
         later_steps(env, &checked, &source, existing.as_ref(), &mut made_safe_mode, &mut progress);
     match done {
         Ok(done) => {
-            for line in summary(&done, &checked.program_dir, &checked.data_dir) {
+            let window = window_line(&checked.program_dir, &source);
+            for line in summary(&done, &checked.program_dir, window, &checked.data_dir) {
                 progress.say(line);
             }
             Ok(progress.into_report())

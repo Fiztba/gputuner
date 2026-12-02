@@ -12,7 +12,13 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        Settings = UserSettings.Load();
+        // A window that runs as administrator does not trust the per-user settings file: it
+        // neither reads nor writes it, so it never takes "the warning was acknowledged" from
+        // it and always shows the warning (UserSettings explains why).
+        Settings = UserSettings.ForWindow(Elevation.IsElevated);
+        // An elevated window judges its own program and folder once, here; the dashboard shows
+        // the standing line when they are not protected.
+        _ = Elevation.ElevatedFromUnprotectedPlace;
         CurrentHardwareKey = await HardwareKey.TryQueryAsync();
 
         if (!Settings.IsWarningAcknowledged(UserSettings.CurrentWarningVersion, CurrentHardwareKey))

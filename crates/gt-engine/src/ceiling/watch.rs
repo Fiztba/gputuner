@@ -40,6 +40,12 @@ struct Mem {
     /// The records of reloads whose check passed, each in progress for its
     /// two minutes.
     guards: Vec<Waiting>,
+    /// How long a guard lasts, as the watch said at its last tick; `None`
+    /// before its first.
+    guard_after: Option<Duration>,
+    /// The GPUs whose check after a reload of this app's could not read
+    /// the power policies, to be tried again at the next tick.
+    reload_checks: Vec<Waiting>,
     /// The GPUs whose display adapter an engine decided to restart once
     /// more, which the service has not been told about yet.
     wanted: Vec<GpuId>,
@@ -165,17 +171,62 @@ impl Watched {
         self.mem().guards.len()
     }
 
-    /// Adds `waited` to every such record, and takes out and returns those
-    /// that have waited at least `after`.
+    /// Adds `waited` to every such record, and returns those that have
+    /// waited at least `after`. They stay counted until
+    /// [`Watched::end_guard`], so that the time left never reads as more
+    /// while their record is being settled.
     pub(crate) fn advance_guards(&self, waited: Duration, after: Duration) -> Vec<GpuId> {
         let mut mem = self.mem();
+        mem.guard_after = Some(after);
         for one in &mut mem.guards {
             one.waited = one.waited.saturating_add(waited);
         }
-        let (due, left): (Vec<Waiting>, Vec<Waiting>) =
-            mem.guards.drain(..).partition(|one| one.waited >= after);
-        mem.guards = left;
-        due.into_iter().map(|one| one.gpu).collect()
+        mem.guards.iter().filter(|one| one.waited >= after).map(|one| one.gpu.clone()).collect()
+    }
+
+    /// Stops counting the two minutes of the reload's record on `gpu`.
+    pub(crate) fn end_guard(&self, gpu: &GpuId) {
+        self.mem().guards.retain(|one| &one.gpu != gpu);
+    }
+
+    /// How much of the two minutes of the reload's record on `gpu` is left,
+    /// in the waits counted so far: `None` when they are not counted in
+    /// this process. `after` is the length to assume before the watch's
+    /// first tick has said it. Never zero while counted: a guard that is
+    /// due is settled at the tick that found it due.
+    pub(crate) fn guard_left(&self, gpu: &GpuId, after: Duration) -> Option<Duration> {
+        let mem = self.mem();
+        let one = mem.guards.iter().find(|one| &one.gpu == gpu)?;
+        let after = mem.guard_after.unwrap_or(after);
+        Some(after.saturating_sub(one.waited).max(Duration::from_millis(1)))
+    }
+
+    /// Notes that the check after a reload on `gpu` could not read the
+    /// power policies, so that it is tried again at the next tick; true the
+    /// first time in a row, when it is to be logged.
+    pub(crate) fn reload_check_owed(&self, gpu: &GpuId) -> bool {
+        let mut mem = self.mem();
+        if let Some(one) = mem.reload_checks.iter_mut().find(|one| &one.gpu == gpu) {
+            return !std::mem::replace(&mut one.unread_told, true);
+        }
+        let waiting = Waiting { gpu: gpu.clone(), waited: Duration::ZERO, unread_told: true };
+        mem.reload_checks.push(waiting);
+        true
+    }
+
+    /// Whether a check after a reload on `gpu` is owed.
+    pub(crate) fn reload_check_is_owed(&self, gpu: &GpuId) -> bool {
+        self.mem().reload_checks.iter().any(|one| &one.gpu == gpu)
+    }
+
+    /// The GPUs whose check after a reload is owed.
+    pub(crate) fn reload_checks(&self) -> Vec<GpuId> {
+        self.mem().reload_checks.iter().map(|one| one.gpu.clone()).collect()
+    }
+
+    /// The check after a reload on `gpu` is no longer owed.
+    pub(crate) fn reload_check_done(&self, gpu: &GpuId) {
+        self.mem().reload_checks.retain(|one| &one.gpu != gpu);
     }
 
     /// Notes that the display adapter of `gpu` is to be restarted once
@@ -216,6 +267,40 @@ mod tests {
         assert!(!watched.decision_waits());
         watched.set_decision_waits(true);
         assert!(watched.decision_waits());
+    }
+
+    #[test]
+    fn a_guard_says_what_is_left_and_stays_counted_until_it_is_ended() {
+        let watched = Watched::default();
+        let g0 = GpuId::new("g0");
+        let (minute, two) = (Duration::from_secs(60), Duration::from_secs(120));
+        assert_eq!(watched.guard_left(&g0, two), None, "not counted");
+        watched.guard(&g0);
+        // Before the first tick, the length given.
+        assert_eq!(watched.guard_left(&g0, two), Some(two));
+        assert!(watched.advance_guards(minute, Duration::from_secs(90)).is_empty());
+        // From then on, the length the tick said.
+        assert_eq!(watched.guard_left(&g0, two), Some(Duration::from_secs(30)));
+        assert_eq!(watched.advance_guards(minute, Duration::from_secs(90)), [g0.clone()]);
+        // Due, and still counted until ended: never zero.
+        assert_eq!(watched.guard_left(&g0, two), Some(Duration::from_millis(1)));
+        assert_eq!(watched.guards(), 1);
+        watched.end_guard(&g0);
+        assert_eq!((watched.guards(), watched.guard_left(&g0, two)), (0, None));
+    }
+
+    #[test]
+    fn a_check_after_a_reload_that_is_owed_is_told_once_until_done() {
+        let watched = Watched::default();
+        let g0 = GpuId::new("g0");
+        assert!(!watched.reload_check_is_owed(&g0));
+        assert!(watched.reload_check_owed(&g0), "told the first time");
+        assert!(!watched.reload_check_owed(&g0), "not again");
+        assert!(watched.reload_check_is_owed(&g0));
+        assert_eq!(watched.reload_checks(), [g0.clone()]);
+        watched.reload_check_done(&g0);
+        assert!(!watched.reload_check_is_owed(&g0) && watched.reload_checks().is_empty());
+        assert!(watched.reload_check_owed(&g0), "told again after it was done");
     }
 
     #[test]

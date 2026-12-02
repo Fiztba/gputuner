@@ -67,8 +67,9 @@ pub struct ProofEntry {
     /// The SHA-256 of the firmware image whose map the proof's value was
     /// planned from, as lowercase hexadecimal text: what it proved. A
     /// passed proof counts only while the image held has this hash. `None`
-    /// in a record of an earlier build, whose passed proof then counts for
-    /// no image.
+    /// in a record of an earlier build, which named no image: its passed
+    /// proof counts for the image held now only when that image was taken
+    /// before the proof passed ([`Proofs::get`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_sha256: Option<String>,
 }
@@ -94,18 +95,35 @@ impl Versioned for Proofs {
     }
 }
 
+/// The firmware image held now, as a proof is matched against it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldImage<'a> {
+    /// Its SHA-256, as hexadecimal text.
+    pub sha256: &'a str,
+    /// When the app took it, in seconds since 1970, from the image's record.
+    pub taken_at_unix_s: u64,
+}
+
 impl Proofs {
-    /// The record for `key` that counts for the firmware image held now,
-    /// whose SHA-256 is `image_sha256` (`None`: no image is held). A failed
-    /// proof counts for every image of the key (it only stands in the way);
-    /// a passed one only for the image it was planned from, so a record of
-    /// a passed proof without an image, or with another, is not there for
-    /// this image. Pure.
-    pub fn get(&self, key: &ProofKey, image_sha256: Option<&str>) -> Option<&ProofRecord> {
+    /// The record for `key` that counts for the firmware image held now
+    /// (`None`: no image is held). A failed proof counts for every image
+    /// of the key (it only stands in the way); a passed one only for the
+    /// image it was planned from, so a record of a passed proof with
+    /// another image is not there for this one.
+    ///
+    /// A record of an earlier build names no image. The app holds one
+    /// image for a GPU model and records when it took it, so the image a
+    /// proof was planned from is the one held now exactly when that image
+    /// was taken before the proof passed: then the proof counts. An image
+    /// taken in the same second or after it (another one, or the same one
+    /// taken again) is not known to be the one it proved, and the proof is
+    /// run again. Pure.
+    pub fn get(&self, key: &ProofKey, held: Option<HeldImage<'_>>) -> Option<&ProofRecord> {
         let entry = self.proofs.iter().find(|entry| &entry.key == key)?;
-        let same_image = match (entry.image_sha256.as_deref(), image_sha256) {
-            (Some(proved), Some(held)) => proved.eq_ignore_ascii_case(held),
-            _ => false,
+        let same_image = match (entry.image_sha256.as_deref(), held) {
+            (Some(proved), Some(held)) => proved.eq_ignore_ascii_case(held.sha256),
+            (None, Some(held)) => held.taken_at_unix_s < entry.record.at_unix_s,
+            (_, None) => false,
         };
         (!entry.record.passed || same_image).then_some(&entry.record)
     }
@@ -139,6 +157,11 @@ mod tests {
         ProofRecord { passed, at_unix_s: 5, text: "t".into() }
     }
 
+    /// The image `sha256`, taken before any proof of these tests passed.
+    fn held(sha256: &str) -> Option<HeldImage<'_>> {
+        Some(HeldImage { sha256, taken_at_unix_s: 1 })
+    }
+
     fn pci() -> PciIds {
         PciIds {
             vendor_id: 0x10de,
@@ -157,15 +180,15 @@ mod tests {
         let key = ProofKey::of(Some(&pci()), Some("1.0"), Some("r1")).unwrap();
         let mut proofs = Proofs::default();
         proofs.set(key.clone(), record(true), Some(IMAGE_A.into()));
-        assert_eq!(proofs.get(&key, Some(IMAGE_A)), Some(&record(true)));
+        assert_eq!(proofs.get(&key, held(IMAGE_A)), Some(&record(true)));
         let other_version = ProofKey { firmware_version: "2.0".into(), ..key.clone() };
         let other_branch = ProofKey { driver_branch: "r2".into(), ..key.clone() };
-        assert_eq!(proofs.get(&other_version, Some(IMAGE_A)), None);
-        assert_eq!(proofs.get(&other_branch, Some(IMAGE_A)), None);
+        assert_eq!(proofs.get(&other_version, held(IMAGE_A)), None);
+        assert_eq!(proofs.get(&other_branch, held(IMAGE_A)), None);
         // The newest outcome takes the place of the old one.
         proofs.set(key.clone(), record(false), Some(IMAGE_A.into()));
         assert_eq!(proofs.proofs.len(), 1);
-        assert_eq!(proofs.get(&key, Some(IMAGE_A)), Some(&record(false)));
+        assert_eq!(proofs.get(&key, held(IMAGE_A)), Some(&record(false)));
     }
 
     const IMAGE_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -176,33 +199,43 @@ mod tests {
         let key = ProofKey::of(Some(&pci()), Some("1.0"), Some("r1")).unwrap();
         let mut proofs = Proofs::default();
         proofs.set(key.clone(), record(true), Some(IMAGE_A.into()));
-        assert_eq!(proofs.get(&key, Some(IMAGE_A)), Some(&record(true)));
-        assert_eq!(proofs.get(&key, Some(&IMAGE_A.to_uppercase())), Some(&record(true)), "the same hash in capitals");
+        assert_eq!(proofs.get(&key, held(IMAGE_A)), Some(&record(true)));
+        assert_eq!(proofs.get(&key, held(&IMAGE_A.to_uppercase())), Some(&record(true)), "the same hash in capitals");
         // Another image of the same version, or none held: not proved.
-        assert_eq!(proofs.get(&key, Some(IMAGE_B)), None);
+        assert_eq!(proofs.get(&key, held(IMAGE_B)), None);
         assert_eq!(proofs.get(&key, None), None);
         // A failed proof stands in the way whatever image is held.
         proofs.set(key.clone(), record(false), Some(IMAGE_A.into()));
-        assert_eq!(proofs.get(&key, Some(IMAGE_B)), Some(&record(false)));
+        assert_eq!(proofs.get(&key, held(IMAGE_B)), Some(&record(false)));
         assert_eq!(proofs.get(&key, None), Some(&record(false)));
     }
 
     #[test]
-    fn a_record_of_an_earlier_build_counts_as_passed_for_no_image() {
-        // As an earlier build wrote it: no image named.
+    fn a_record_of_an_earlier_build_counts_for_an_image_taken_before_it_passed() {
+        // As an earlier build wrote it: no image named. It passed at 5.
         let text = r#"{"version":1,"proofs":[{"pci":{"vendor_id":4318,"device_id":10336,"subsystem_vendor_id":null,"subsystem_device_id":null,"revision_id":null},"firmware_version":"1.0","driver_branch":"r1","record":{"passed":true,"at_unix_s":5,"text":"t"}}]}"#;
         let mut proofs: Proofs = serde_json::from_str(text).unwrap();
         let key = ProofKey::of(Some(&pci()), Some("1.0"), Some("r1")).unwrap();
         assert_eq!(proofs.proofs[0].image_sha256, None);
-        assert_eq!(proofs.get(&key, Some(IMAGE_A)), None);
+        // The image held now was held when it passed: it is the one it proved.
+        let taken = |taken_at_unix_s| Some(HeldImage { sha256: IMAGE_A, taken_at_unix_s });
+        assert_eq!(proofs.get(&key, taken(4)), Some(&record(true)));
+        // One taken in that second or afterwards, the same bytes or others,
+        // is not known to be.
+        assert_eq!(proofs.get(&key, taken(5)), None);
+        assert_eq!(proofs.get(&key, taken(6)), None);
         assert_eq!(proofs.get(&key, None), None);
         // A failed one of an earlier build still stands in the way.
         proofs.proofs[0].record.passed = false;
-        assert_eq!(proofs.get(&key, Some(IMAGE_A)), Some(&record(false)));
-        // What this build writes names the image.
-        proofs.set(key, record(true), Some(IMAGE_A.into()));
+        assert_eq!(proofs.get(&key, taken(6)), Some(&record(false)));
+        // What this build writes names the image, and then only the hash counts.
+        proofs.set(key.clone(), record(true), Some(IMAGE_A.into()));
         let written = serde_json::to_string(&proofs).unwrap();
         assert!(written.contains(&format!("\"image_sha256\":\"{IMAGE_A}\"")), "{written}");
+        let later = Some(HeldImage { sha256: IMAGE_A, taken_at_unix_s: 99 });
+        assert_eq!(proofs.get(&key, later), Some(&record(true)));
+        let other = Some(HeldImage { sha256: IMAGE_B, taken_at_unix_s: 1 });
+        assert_eq!(proofs.get(&key, other), None);
     }
 
     #[test]

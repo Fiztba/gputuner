@@ -16,7 +16,8 @@ pub struct RestartFailure {
     /// What went wrong, in a sentence.
     pub text: String,
     /// True when Windows may have restarted the adapter all the same: the
-    /// restart was asked for, and its answer could not be read. The
+    /// restart was asked for, and the call failed or its answer could not
+    /// be read. The
     /// service then treats the adapter as restarting, and lets its return,
     /// or the wait for it, decide.
     pub may_have_restarted: bool,
@@ -24,9 +25,11 @@ pub struct RestartFailure {
 
 impl From<DeviceError> for RestartFailure {
     fn from(error: DeviceError) -> Self {
-        // `Failed` comes after Windows was asked: the restart may have been
-        // made. `NotFound`, `Refused` and `Api` come before it, or from the
-        // call itself, and mean nothing was restarted.
+        // `Failed` comes once Windows was asked: the class installer's call
+        // failed, or its answer could not be read, and the restart may have
+        // been made. `NotFound`, `Refused` and `Api` come before that call
+        // (opening the device, setting the parameters) and mean nothing was
+        // asked, so nothing was restarted.
         let may_have_restarted = matches!(error, DeviceError::Failed(_));
         Self { text: error.to_string(), may_have_restarted }
     }

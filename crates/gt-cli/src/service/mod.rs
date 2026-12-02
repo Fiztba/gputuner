@@ -18,7 +18,8 @@
 //! Everything that touches the machine goes through [`env::Env`], so each
 //! step is a function that tests can drive with a fake service control,
 //! folders under the temp directory and fake hooks. The steps live in their
-//! own files: `checks` (step 1), `folders` (steps 2 and 3), `stop` (step 4),
+//! own files: `checks` (step 1), `folders` (steps 2 and 3, with `carry`,
+//! what is carried over from a data folder set aside), `stop` (step 4),
 //! `programs` (step 5), `verify` (steps 6 to 8 and the putting back),
 //! `safe_mode` (the registration for Safe Mode, a step of install between 6
 //! and 7, and the removal of this app's override values and of that
@@ -28,6 +29,7 @@
 //! one real `Env`; `winfile` holds the two file calls that need the Windows
 //! API directly.
 
+mod carry;
 mod checks;
 mod env;
 mod folders;
@@ -62,8 +64,8 @@ pub enum Action {
         /// Print one JSON object instead of text.
         json: bool,
     },
-    /// Copy the two programs into the staging folder and report their
-    /// SHA-256 values.
+    /// Copy the two programs (and the window, when the build holds one)
+    /// into the staging folder and report their SHA-256 values.
     Stage {
         /// Print one JSON object instead of text.
         json: bool,

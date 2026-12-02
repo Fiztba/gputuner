@@ -57,6 +57,9 @@ impl Engine {
     ///   while this is the run of Windows they were written in.
     /// - `reload_begun_at_unix_s` is when a reload of the graphics driver that this app
     ///   began is under way, from the override journal's record of it.
+    /// - `keep_possible_in_s` is, for an override on trial (not the proof) inside the two
+    ///   minutes after such a reload, how many of them are left as the watch counts them:
+    ///   what `keep_override` waits for, and what the guard settles after.
     /// - `image` is the firmware image held for the GPU's model, or `None`.
     ///   A stored image is read through the trust gate and checked against
     ///   its record (size and SHA-256) now; one that cannot be read, or no
@@ -172,7 +175,17 @@ impl Engine {
             Some(_) => None,
             None => journal.as_ref().and_then(|journal| journal.check.clone()),
         };
-        let proof = self.proof_record_for(found, image.as_ref().map(|info| info.sha256.as_str()));
+        let held = image.as_ref().map(|info| proofs::HeldImage {
+            sha256: info.sha256.as_str(),
+            taken_at_unix_s: info.taken_at_unix_s,
+        });
+        let proof = self.proof_record_for(found, held);
+        // The proof is never kept, so nothing waits for Keep there.
+        let keep_possible_in_s = journal
+            .as_ref()
+            .filter(|entry| judged.status == OverrideStatus::OnTrial && !entry.proof)
+            .and_then(|entry| self.keep_wait(entry))
+            .and_then(|wait| wait.seconds_left());
         let state = OverrideState {
             gpu: gpu.clone(),
             status: judged.status,
@@ -185,6 +198,7 @@ impl Engine {
             check,
             proof,
             reload_begun_at_unix_s,
+            keep_possible_in_s,
             foreign_removed,
         };
         OverrideView { state, journal, key, unknown: judged.unknown }
@@ -381,23 +395,23 @@ impl Engine {
     /// folder, when the identity is not wholly known, and when the record
     /// cannot be read (a ceiling then stays blocked by `proof_needed`). A
     /// passed proof is there only for the firmware image it proved: the one
-    /// held now, whose SHA-256 is `image_sha256` (`None`: none is held;
-    /// [`proofs::Proofs::get`]). Read-only.
+    /// held now, `held` (`None`: none is held; [`proofs::Proofs::get`]).
+    /// Read-only.
     pub(super) fn proof_record_for(
         &self,
         found: &EngineGpu,
-        image_sha256: Option<&str>,
+        held: Option<proofs::HeldImage<'_>>,
     ) -> Option<ProofRecord> {
         let (dir, trust) = self.store.as_ref()?;
         let key = self.proof_key(found)?;
-        proofs::load(dir, trust).ok()?.get(&key, image_sha256).cloned()
+        proofs::load(dir, trust).ok()?.get(&key, held).cloned()
     }
 
-    /// The SHA-256 of the firmware image held for `found` now, when one is
-    /// held and used. Read-only.
-    pub(super) fn held_image_sha256(&self, found: &EngineGpu) -> Option<String> {
+    /// The SHA-256 of the firmware image held for `found` now and when it
+    /// was taken, when one is held and used. Read-only.
+    pub(super) fn held_image(&self, found: &EngineGpu) -> Option<(String, u64)> {
         match self.images.held(self.store.as_ref(), found.identity.pci.as_ref()) {
-            Held::Image { info, .. } => Some(info.sha256),
+            Held::Image { info, .. } => Some((info.sha256, info.taken_at_unix_s)),
             Held::None | Held::NotUsed(_) => None,
         }
     }
@@ -407,8 +421,12 @@ impl Engine {
     /// held now ([`Engine::proof_record_for`]).
     pub(super) fn proof_passed(&self, gpu: &GpuId) -> bool {
         let Ok(found) = self.ceiling_gpu(gpu) else { return false };
-        let image = self.held_image_sha256(found);
-        self.proof_record_for(found, image.as_deref()).is_some_and(|record| record.passed)
+        let image = self.held_image(found);
+        let held = image.as_ref().map(|(sha256, taken_at_unix_s)| proofs::HeldImage {
+            sha256: sha256.as_str(),
+            taken_at_unix_s: *taken_at_unix_s,
+        });
+        self.proof_record_for(found, held).is_some_and(|record| record.passed)
     }
 
     /// What a plan of `gpu` asks besides the state, read now: whether a

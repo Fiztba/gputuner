@@ -19,6 +19,10 @@ use gt_platform::devices::DisplayAdapter;
 /// How long after the counters could not be opened they are tried again.
 pub const COUNTERS_RETRY: Duration = Duration::from_secs(60);
 
+/// The longest one read of the engines' counters may take before it is
+/// treated as failed: a quarter of the sampler's second. This app's choice.
+pub const USE_READ_LIMIT: Duration = Duration::from_millis(250);
+
 /// What the service reads of Windows for the idle GPU. Every call is a
 /// read; none asks a device or a vendor library.
 pub trait WindowsReads: Send + Sync {
@@ -110,7 +114,18 @@ impl WindowsReads for PlatformReads {
             };
         }
         let Counters::Open(open) = &mut *counters else { return None };
-        match open.busiest(luids) {
+        let began = Instant::now();
+        let read = open.busiest(luids);
+        // The list of instances has no bound (one for every process that
+        // uses a GPU), and this runs in every pass of the sampler. A read
+        // that took too long is treated as one that failed: nothing is
+        // known of the engines, which keeps the GPUs awake, and the
+        // counters are left alone for a while.
+        if began.elapsed() > USE_READ_LIMIT {
+            *counters = Counters::Failed(Instant::now());
+            return None;
+        }
+        match read {
             Ok(read) => read,
             // Opened afresh at the next call, which then knows nothing.
             Err(_) => {

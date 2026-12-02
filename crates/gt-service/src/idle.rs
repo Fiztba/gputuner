@@ -80,9 +80,17 @@ fn same_ids(ids: &PciIds, info: &AdapterInfo) -> bool {
 /// Whether a display is attached to `adapter`, which DXGI enumerated as
 /// `outputs` outputs, given every count DXGI gave and the monitors'
 /// adapters (asked for only when DXGI cannot tell). A device that is off
-/// drives no display. A count that says no adapter of the machine has any
-/// output, and a list with no monitor at all, tell nothing (that is what
-/// session 0 and a machine without a screen look like alike). Pure.
+/// drives no display.
+///
+/// DXGI tells only where it found an output on some adapter. Where it
+/// counted and found none on any, or could not count on this one, the
+/// monitors in the device tree decide: that is what the service sees,
+/// which runs in session 0, where DXGI lists the adapters and no output
+/// (until 2026-11-27 a count of none everywhere was taken to tell nothing,
+/// which would have kept every GPU awake in the installed service: found
+/// by the third review, never seen on a machine). A device tree with no
+/// monitor at all, or one that cannot be read, tells nothing: a machine
+/// without a screen. Pure.
 pub fn has_display(
     device_on: Option<bool>,
     outputs: Option<u32>,
@@ -94,10 +102,8 @@ pub fn has_display(
         return Some(false);
     }
     let total: u32 = all_outputs.iter().flatten().sum();
-    match outputs {
-        Some(count) if total > 0 => return Some(count > 0),
-        Some(_) => return None,
-        None => {}
+    if let Some(count) = outputs.filter(|_| total > 0) {
+        return Some(count > 0);
     }
     let parents = monitors()?;
     if parents.is_empty() {
@@ -178,7 +184,12 @@ impl<R: WindowsReads> WindowsGpuFacts for PlatformFacts<R> {
             *matching = self.rematch(gpus);
         }
         let luids: Vec<Luid> = matching.gpus.iter().flatten().map(|m| m.luid).collect();
-        let percents = self.reads.engine_use(&luids);
+        // The counters are read only where their answer can matter: a GPU
+        // with a display, or of which that is not known, is awake whatever
+        // its engines do. Any local user adds instances to those counters
+        // by starting processes, so they are not read for nothing.
+        let could_rest = matching.gpus.iter().flatten().any(|m| m.has_display == Some(false));
+        let percents = if could_rest { self.reads.engine_use(&luids) } else { None };
         let mut next = 0;
         matching
             .gpus

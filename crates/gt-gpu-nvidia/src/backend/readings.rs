@@ -22,7 +22,8 @@ impl NvidiaBackend {
         let mut errors = Vec::new();
         let e = &mut errors;
 
-        s.power_mw = keep(e, C::PowerDraw, via(&dev, |d| d.power_usage_mw()));
+        let power = via(&dev, |d| d.power_usage_mw()).map(super::plausible_board_power_mw);
+        s.power_mw = keep(e, C::PowerDraw, plausible(power, "board power"));
         sample_power(&libs, &dev, &mut s, e);
         s.temp_limit_mc = keep(e, C::ThermalLimit, via(&gpu, |g| g.thermal_policy_limit_mc()));
         let core = via(&gpu, |g| g.core_temperature_mc()).or_else(|_| {

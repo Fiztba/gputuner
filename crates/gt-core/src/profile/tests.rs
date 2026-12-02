@@ -121,6 +121,18 @@ fn a_name_is_1_to_64_characters_after_trimming_without_control_characters() {
         "the name is 65 characters long; a profile's name may have at most 64"
     );
     assert!(ProfileNameError::ControlCharacter.to_string().contains("control characters"));
+    // What cannot be seen, or turns the text round, is refused as well: a
+    // zero-width space, a right-to-left override, a soft hyphen.
+    for hidden in ["Qu\u{200b}iet", "Quiet\u{202e}", "Qui\u{ad}et", "\u{feff}Quiet"] {
+        let refused = validate_profile_name(hidden);
+        assert_eq!(refused, Err(ProfileNameError::InvisibleCharacter), "{hidden:?}");
+    }
+    assert!(ProfileNameError::InvisibleCharacter.to_string().contains("cannot be seen"));
+    // And a name that holds one from before is the same name as the one
+    // without it, so that no look-alike can be stored beside it.
+    assert!(same_profile_name("Qu\u{200b}iet", "quiet"));
+    assert!(same_profile_name("\u{202e}Quiet ", "QUIET"));
+    assert!(!same_profile_name("Quiet", "Quieter"));
 }
 
 #[test]

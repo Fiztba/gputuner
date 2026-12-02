@@ -29,7 +29,7 @@ use gt_platform::secure_dir::Trust;
 
 use super::override_after::on;
 use super::{unix_now, Engine, EngineGpu};
-use crate::ceiling::at_start::not_the_journals;
+use crate::ceiling::at_start::{not_the_journals, not_well};
 use crate::ceiling::journal::{
     self, process_token, Closing, JournalStatus, OverrideJournal, ReloadPurpose, ReloadRecord,
 };
@@ -298,8 +298,11 @@ impl Engine {
     }
 
     /// Whether this engine is one that ends the wait after a reload of
-    /// `gpu`'s driver: not closed, with the GPU, its backend whole (not
-    /// degraded, not on the generic backend), its firmware version and its
+    /// `gpu`'s driver: not closed, with the GPU, the GPU well by the rule
+    /// the decisions at start use ([`not_well`]: its backend whole, not
+    /// degraded and not the generic one, no problem its display adapter's
+    /// device reports to Windows, its firmware version readable), no check
+    /// after the reload still owed because it could not read, and its
     /// power policies readable. Read-only: it reads the power policies.
     pub fn well_for_reload(&self, gpu: &GpuId) -> bool {
         if self.is_closed() {
@@ -308,8 +311,7 @@ impl Engine {
         let Some(found) = self.gpus.iter().find(|found| &found.identity.id == gpu) else {
             return false;
         };
-        let now = self.gpu_now(found);
-        if now.degraded.is_some() || now.firmware_version.is_none() {
+        if not_well(&self.gpu_now(found)).is_some() || self.tuning.overrides.reload_check_is_owed(gpu) {
             return false;
         }
         let backend: &dyn gt_core::GpuBackend = found.backend.as_ref();

@@ -155,6 +155,12 @@ internal sealed class TuningSession : IAsyncDisposable
     /// <summary>What "Restart as administrator" comes to. It never starts anything.</summary>
     public ElevatedRestart RestartOutcome { get; set; } = ElevatedRestart.Declined;
 
+    /// <summary>The program path the card names when its place is not protected.</summary>
+    public string? ProgramPath { get; set; } = @"C:\Users\someone\Downloads\gputuner\GPUTuner.exe";
+
+    /// <summary>The program path of an elevated window whose place failed the trust check; null (none) unless a test says otherwise.</summary>
+    public string? UnprotectedPlace { get; set; }
+
     /// <summary>How often the card asked to be started again as administrator, and how often it shut the window down.</summary>
     public int Restarts { get; private set; }
 
@@ -199,6 +205,9 @@ internal sealed class TuningSession : IAsyncDisposable
                     return session.RestartOutcome;
                 };
                 window.TuningCard.ShutDown = () => session.ShutDowns++;
+                // Nothing here reads the test process's own place.
+                window.TuningCard.ProgramPath = () => session.ProgramPath;
+                window.TuningCard.ElevatedFromUnprotectedPlace = () => session.UnprotectedPlace;
                 window.Start();
                 return window;
             });

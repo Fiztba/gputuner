@@ -8,7 +8,8 @@ namespace GpuTuner.App.ViewModels;
 /// when a GPU is selected, when the connection comes up, when an <c>override</c> event names
 /// the GPU (whose state is shown as it came) and after every call of its own; it polls only
 /// while a reload of the graphics driver that it began is under way, once a second for at
-/// most ninety seconds (OverrideViewModel.Reload.cs).
+/// most ninety seconds (OverrideViewModel.Reload.cs), and reads once more when the two
+/// minutes after a reload that a state names are over (OverrideViewModel.KeepWait.cs).
 /// Everything that needs the <c>override</c> level is off while the window is not elevated,
 /// and nothing is sent that is known to be refused. Every member must be used on the UI thread.
 /// </summary>
@@ -306,7 +307,11 @@ public sealed partial class OverrideViewModel : ObservableObject
 
     public bool ShowKeep => Shown is { Status: OverrideStatus.OnTrial };
 
-    public bool CanKeep => CanChange && ShowKeep && !ProofOnTrial;
+    /// <summary>
+    /// True while "Keep" may be pressed: also not while the state shown names the seconds left of
+    /// the two minutes after a reload (OverrideViewModel.KeepWait.cs).
+    /// </summary>
+    public bool CanKeep => CanChange && ShowKeep && !ProofOnTrial && !KeepWaits;
 
     /// <summary>True while this app has values in the key, or its override is still written or in force.</summary>
     public bool ShowRemove => Shown is { } state
@@ -437,6 +442,7 @@ public sealed partial class OverrideViewModel : ObservableObject
     private void Store(string gpu, OverrideState state, long epoch)
     {
         _states[gpu] = state;
+        NoteKeepWait(gpu, state);
         if (string.Equals(gpu, _gpu, StringComparison.Ordinal))
         {
             foreach (var input in Inputs) input.Refresh(FactoryMax(state.Map, input.Role));

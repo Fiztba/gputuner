@@ -1,17 +1,28 @@
-//! Step 5 of install: putting the two programs into the program folder,
-//! and the look in step 2 at whether they can be replaced at all.
+//! Step 5 of install: putting the programs into the program folder, and
+//! the look in step 2 at whether they can be replaced at all.
+//!
+//! A build holds the two programs every install needs (the service program
+//! and the command line program) and, optionally, the window
+//! (`gputuner-window.exe`). Where the window is there it is treated in
+//! every step exactly as the command line program is: the same source
+//! checks, the same read, the same access list (Users read and run it).
 //!
 //! Each program is read once into memory, through the file check, from the
 //! folder install runs from. It is written to a new file `<name>.new` in the
 //! program folder (created new with its owner and a protected DACL for what
 //! it becomes, see [`program_kind`], and with no sharing), flushed, and read
-//! back. Only when both are written is each moved over the old file, the
-//! command line program first: it is the one an ordinary user can still
-//! hold open, and when that stops the move nothing has been replaced yet. A
-//! failure before the second move leaves the old pair as it was. A file
-//! that is in use is first renamed aside to `<name>.old.<unix ms>`. Nothing
-//! is ever copied by Windows itself, so a file keeps the security it was
+//! back. Only when all are written is each moved over the old file, in
+//! [`MOVE_ORDER`]: the window first, then the command line program, then the
+//! service program. The first two are the ones an ordinary user can still
+//! hold open (the window is the one most likely to be running), and when
+//! one of those stops the move nothing has been replaced yet. A file that
+//! is in use is first renamed aside to `<name>.old.<unix ms>`. Nothing is
+//! ever copied by Windows itself, so a file keeps the security it was
 //! created with.
+//!
+//! A build without a window leaves a window of an earlier install where it
+//! is (install does not delete a program the user starts) and says that it
+//! is from an earlier install and may not match the service.
 //!
 //! Then, whether or not anything was copied, the installed programs' access
 //! lists are narrowed to what a new install writes (`secure_dir::narrow_file`),
@@ -23,7 +34,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME};
 
 use super::env::Env;
 use super::{winfile, Progress};
@@ -31,19 +42,46 @@ use super::{winfile, Progress};
 /// The name of this step in messages.
 pub const STEP: &str = "Step 5 (programs)";
 
-/// The two programs, the service first.
+/// The two programs every build holds, the service first.
 pub const PROGRAM_NAMES: [&str; 2] = [SERVICE_EXE_NAME, CLI_EXE_NAME];
 
-/// The order in which the two programs are moved into place: the command
-/// line program first. An ordinary user may hold it open (Users may read
-/// and run it) and so keep it from being replaced; when that happens the
-/// service program has not been touched yet and the old pair is intact.
-/// The service program, which ordinary users cannot open, comes second.
-const MOVE_ORDER: [&str; 2] = [CLI_EXE_NAME, SERVICE_EXE_NAME];
+/// Every program the program folder may hold: the two of every build and
+/// the window, which a build may come without. The service first.
+pub const ALL_PROGRAM_NAMES: [&str; 3] = [SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_EXE_NAME];
+
+/// The order in which the programs are moved into place: the window first,
+/// then the command line program, then the service program. An ordinary
+/// user may hold the first two open (Users may read and run them; the
+/// window is the one most likely to be running) and so keep them from being
+/// replaced; when that happens the service program has not been touched
+/// yet. The service program, which ordinary users cannot open, comes last.
+pub const MOVE_ORDER: [&str; 3] = [WINDOW_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME];
+
+/// The programs of a build in [`MOVE_ORDER`]: all three when it holds a
+/// window, the two others when it does not. Pure.
+pub fn move_order(window: bool) -> Vec<&'static str> {
+    MOVE_ORDER.into_iter().filter(|name| window || *name != WINDOW_EXE_NAME).collect()
+}
+
+/// The programs of a build, the service first: all three when it holds a
+/// window, the two others when it does not. Pure.
+pub fn build_programs(window: bool) -> Vec<&'static str> {
+    ALL_PROGRAM_NAMES.into_iter().filter(|name| window || *name != WINDOW_EXE_NAME).collect()
+}
+
+/// The program names as a list in words: "a and b", "a, b and c". Pure.
+pub fn names_in_words(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
 
 /// What a program in the program folder is, for its access list: the
-/// service program or the command line program. Its `.new` file takes the
-/// kind of the program it becomes. Pure.
+/// service program, or a program users run (the command line program and
+/// the window). Its `.new` file takes the kind of the program it becomes.
+/// Pure.
 pub fn program_kind(name: &str) -> Kind {
     if name.eq_ignore_ascii_case(SERVICE_EXE_NAME) {
         Kind::ServiceProgram
@@ -145,8 +183,10 @@ fn is_sharing_error(error: &SecureDirError) -> bool {
 }
 
 /// Step 2, before the service is stopped, when install is going to copy:
-/// whether each of the two installed programs that is there can be renamed
-/// or replaced now. Each is opened, the entry itself, for `DELETE` with
+/// whether each installed program that is to be replaced (`names`, in the
+/// order of the moves: the window only when the build holds one) and is
+/// there can be renamed or replaced now. Each is opened, the entry itself,
+/// for `DELETE` with
 /// every kind of sharing and closed again. A sharing violation is tried
 /// again a few times, as [`move_with_retries`] does (a virus scanner looks
 /// at a file for a moment); one that stays stops install here, naming the
@@ -157,8 +197,8 @@ fn is_sharing_error(error: &SecureDirError) -> bool {
 /// so that the ordinary case (a program holding the command line program
 /// open, say) leaves the running service alone, not as a guarantee: step 5
 /// still handles a file that is in use when it gets there.
-pub fn check_replaceable(env: &Env<'_>, program_dir: &Path) -> Result<(), String> {
-    for name in MOVE_ORDER {
+pub fn check_replaceable(env: &Env<'_>, program_dir: &Path, names: &[&str]) -> Result<(), String> {
+    for &name in names {
         let path = program_dir.join(name);
         let mut attempt = 0;
         loop {
@@ -196,13 +236,15 @@ fn narrowed_to(kind: Kind) -> &'static str {
 /// registration is written: narrows the access list of each installed
 /// program that grants other accounts more than a new install writes,
 /// on a handle that passes the file check, and says each one that was
-/// narrowed. A program that is not there is left to the other checks.
+/// narrowed. The window is one of them, whether this build brought it or an
+/// earlier install did. A program that is not there is left to the other
+/// checks.
 pub fn narrow_installed(
     env: &Env<'_>,
     program_dir: &Path,
     progress: &mut Progress<'_>,
 ) -> Result<(), String> {
-    for name in PROGRAM_NAMES {
+    for name in ALL_PROGRAM_NAMES {
         let path = program_dir.join(name);
         let kind = program_kind(name);
         match secure_dir::narrow_file(&path, &env.trust, kind) {
@@ -289,18 +331,54 @@ fn move_into_place(
     Ok(Some(aside))
 }
 
+/// The one line that says a build holds no window, for `stage` and install:
+/// `source_dir` holds no window, and what became of one that is `there`
+/// from earlier (`left_where_it_is`: install keeps it; otherwise stage
+/// removed it). Pure.
+pub fn no_window_line(source_dir: &Path, earlier: Option<(&Path, bool)>) -> String {
+    let mut line = format!(
+        "No window in this build: {} holds no {WINDOW_EXE_NAME}",
+        source_dir.display()
+    );
+    match earlier {
+        None => {}
+        Some((path, true)) => line.push_str(&format!(
+            "; the window {} is from an earlier install and was left where it is, and it may \
+             not match the service",
+            path.display()
+        )),
+        Some((path, false)) => line.push_str(&format!(
+            "; the window an earlier stage put there, {}, was removed",
+            path.display()
+        )),
+    }
+    line.push('.');
+    line
+}
+
+/// Whether the file `path` is there at all, the entry itself (a link is
+/// not followed). Only reads.
+pub fn is_there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 /// Step 5 when install runs from another folder than the program folder.
-/// Both `.new` files are written before either is moved over the old file;
-/// then the command line program is moved first and the service program
-/// second ([`MOVE_ORDER`]).
+/// `window` is whether the build holds a window, as the checks of step 1
+/// found it. Every `.new` file is written before any is moved over the old
+/// file; then they are moved in [`MOVE_ORDER`]: the window, the command
+/// line program, the service program. Without a window in the build, one
+/// that an earlier install put in the program folder is left where it is
+/// and said.
 pub fn copy_programs(
     env: &Env<'_>,
     source_dir: &Path,
     program_dir: &Path,
+    window: bool,
     progress: &mut Progress<'_>,
 ) -> Result<(), String> {
+    let names = build_programs(window);
     let mut contents = Vec::new();
-    for name in PROGRAM_NAMES {
+    for &name in &names {
         contents.push((name, read_source(source_dir, name, &env.trust)?));
     }
     // The folder is judged again before anything is written into it.
@@ -308,7 +386,7 @@ pub fn copy_programs(
         format!("The program folder {} is no longer trusted: it {e}.", program_dir.display())
     })?;
     let remove_new_files = || {
-        for name in PROGRAM_NAMES {
+        for &name in &names {
             let _ = std::fs::remove_file(program_dir.join(new_name(name)));
         }
     };
@@ -320,7 +398,7 @@ pub fn copy_programs(
     }
     let mut moved: Vec<&str> = Vec::new();
     let mut set_aside = Vec::new();
-    for name in MOVE_ORDER {
+    for name in move_order(window) {
         match move_into_place(env, program_dir, name) {
             Ok(aside) => {
                 moved.push(name);
@@ -338,7 +416,8 @@ pub fn copy_programs(
         }
     }
     let mut line = format!(
-        "Copied {SERVICE_EXE_NAME} and {CLI_EXE_NAME} from {} to {}.",
+        "Copied {} from {} to {}.",
+        names_in_words(&names),
         source_dir.display(),
         program_dir.display()
     );
@@ -350,6 +429,11 @@ pub fn copy_programs(
         ));
     }
     progress.say(line);
+    if !window {
+        let installed = program_dir.join(WINDOW_EXE_NAME);
+        let earlier = is_there(&installed).then_some((installed.as_path(), true));
+        progress.say(no_window_line(source_dir, earlier));
+    }
     Ok(())
 }
 

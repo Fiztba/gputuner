@@ -199,28 +199,38 @@ fn written_for(journal: &OverrideJournal) -> &str {
     journal.identity.vbios_version.as_deref().unwrap_or(&journal.identity.firmware_version)
 }
 
-/// Why the GPU of `journal` cannot be asked now, if it cannot: missing,
-/// degraded, its device reporting a problem to Windows, its firmware
-/// version or (unless `driver` is not needed) its power policies unread.
+/// Why a GPU that is there is not well now, if it is not: its backend
+/// degraded (or the generic one), its display adapter's device reporting a
+/// problem to Windows, or its firmware version unread. The one rule for
+/// "this GPU is not well" that the decisions at start ([`decide`]) and the
+/// end of the wait after a reload ([`crate::Engine::well_for_reload`])
+/// both use; the power policies are read by each where it needs them.
 /// Pure.
-fn unwell(gpu: Option<&GpuNow>, driver: &DriverHolds, driver_needed: bool) -> Option<String> {
+pub fn not_well(gpu: &GpuNow) -> Option<String> {
     match gpu {
-        None => Some("the GPU was not found".to_owned()),
-        Some(GpuNow { degraded: Some(why), .. }) => Some(format!("its backend was degraded ({why})")),
-        Some(GpuNow { device_problem: Some(code), .. }) => Some(format!(
+        GpuNow { degraded: Some(why), .. } => Some(format!("its backend was degraded ({why})")),
+        GpuNow { device_problem: Some(code), .. } => Some(format!(
             "its display adapter's device reports a problem to Windows ({})",
             problem_words(*code)
         )),
-        Some(GpuNow { firmware_version: None, .. }) => {
+        GpuNow { firmware_version: None, .. } => {
             Some("the firmware version it runs could not be read".to_owned())
         }
-        Some(_) => match driver {
-            DriverHolds::Unread(why) if driver_needed => {
-                Some(format!("its power policies could not be read ({why})"))
-            }
-            _ => None,
-        },
+        _ => None,
     }
+}
+
+/// Why the GPU of `journal` cannot be asked now, if it cannot: missing,
+/// not well ([`not_well`]), or (unless `driver` is not needed) its power
+/// policies unread. Pure.
+fn unwell(gpu: Option<&GpuNow>, driver: &DriverHolds, driver_needed: bool) -> Option<String> {
+    let Some(gpu) = gpu else { return Some("the GPU was not found".to_owned()) };
+    not_well(gpu).or_else(|| match driver {
+        DriverHolds::Unread(why) if driver_needed => {
+            Some(format!("its power policies could not be read ({why})"))
+        }
+        _ => None,
+    })
 }
 
 /// Decides about `journal`, whose values are in the key as written, from

@@ -190,7 +190,48 @@ fn a_restart_that_failed_is_an_error_and_one_whose_answer_was_lost_is_taken_as_r
     assert_eq!(answer.unwrap().answer, ReloadAnswer::Restarting);
     assert!(rig.record().is_some());
     assert_eq!(rig.adapters.reloads().len(), 1);
-    assert!(has(&lines, "its answer could not be read (the device's install parameters could not be read (a test)); the adapter is taken to be restarting"), "{lines:?}");
+    assert!(has(&lines, "may have restarted it although the call did not end as it should (the device's install parameters could not be read (a test)); the adapter is taken to be restarting"), "{lines:?}");
+    rig.finish();
+}
+
+/// Brief P41-R, R3: the errors the platform gives, through the seam. An
+/// error of `SetupDiCallClassInstaller` itself may come after Windows
+/// stopped the device, so it is answered as one whose answer could not be
+/// read: `restarting`, the record stays and the wait is armed. A failure
+/// before that call (setting the parameters) asked nothing: an error, the
+/// record taken back, "nothing was restarted".
+#[test]
+fn a_failed_class_installer_call_is_restarting_and_a_failure_before_it_is_nothing_restarted() {
+    use gt_platform::adapter_restart::class_installer_failed;
+    use gt_platform::devices::DeviceError;
+    let rig = Rig::written("reload-installer-failed");
+    rig.watcher.answer_restart(Err(RestartFailure::from(class_installer_failed(0x8007_001F))));
+    let (lines, answer) = rig.reload();
+    let result = answer.unwrap_or_else(|failure| panic!("{failure:?}: {lines:?}"));
+    assert_eq!(result.answer, ReloadAnswer::Restarting);
+    let record = rig.record().expect("the record stays");
+    assert_eq!(result.state.reload_begun_at_unix_s, Some(record.begun_at_unix_s));
+    let waiting = rig.adapters.reloads();
+    assert_eq!(waiting.len(), 1, "the wait is armed");
+    assert_eq!((waiting[0].gpu.clone(), waiting[0].attempt), (rig.id(), 1));
+    assert!(has(&lines, "SetupDiCallClassInstaller failed with code 0x8007001f"), "{lines:?}");
+    assert!(has(&lines, "the adapter is taken to be restarting"), "{lines:?}");
+    assert!(!has(&lines, "nothing was restarted"), "{lines:?}");
+    assert!(!rig.woken(), "the adapter's return, or the wait, decides");
+    assert_eq!(rig.ceiling.key_now().len(), 1, "nothing deleted");
+    rig.finish();
+    // A failure before the class installer was called.
+    let rig = Rig::written("reload-params-failed");
+    let before = DeviceError::Api { call: "SetupDiSetClassInstallParamsW", code: 0x8007_0005 };
+    rig.watcher.answer_restart(Err(RestartFailure::from(before)));
+    let (lines, answer) = rig.reload();
+    let (code, message) = answer.unwrap_err();
+    assert_eq!(code, ErrorCode::Internal);
+    assert!(message.contains("SetupDiSetClassInstallParamsW failed") && message.contains("nothing was restarted"), "{message}");
+    assert!(rig.record().is_none(), "taken back");
+    assert!(rig.adapters.reloads().is_empty(), "no wait");
+    assert!(rig.woken());
+    assert!(has(&lines, "not reloaded:"), "{lines:?}");
     rig.finish();
 }
 

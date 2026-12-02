@@ -8,6 +8,14 @@
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="16">
+            <!-- A window started as administrator from a folder that is not protected says so,
+                 once and for as long as it runs; it changes nothing else -->
+            <Border x:Name="UnprotectedPlacePanel" Style="{StaticResource Card}"
+                    BorderBrush="{StaticResource CautionBrush}"
+                    Visibility="{Binding TuningCard.HasUnprotectedPlaceLine, Mode=OneTime, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="{Binding TuningCard.UnprotectedPlaceLine, Mode=OneTime}" TextWrapping="Wrap"
+                           Foreground="{StaticResource CautionBrush}" FontWeight="SemiBold" />
+            </Border>
             <!-- GPU selector -->
             <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
                 <TextBlock Text="GPU" VerticalAlignment="Center" Margin="0,0,10,0"

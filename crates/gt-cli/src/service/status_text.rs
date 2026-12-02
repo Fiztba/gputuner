@@ -11,7 +11,7 @@ use gt_platform::{PIPE_NAME, SERVICE_LOG_NAME, SERVICE_NAME};
 use gt_svcctl::{FailureActions, Registration, Status, TYPE_OWN_PROCESS};
 
 use super::env::PipeState;
-use super::status::{Judged, PipeView, Server, ServiceView, StatusReport};
+use super::status::{FolderView, Judged, PipeView, Server, ServiceView, StatusReport};
 use super::text::{self, printable, LogTail};
 
 fn judged_text(check: &Judged, missing: &str) -> String {
@@ -21,6 +21,14 @@ fn judged_text(check: &Judged, missing: &str) -> String {
         Judged::Fails(reason) => format!("NOT TRUSTED: it {reason}"),
         Judged::NeedsRights => "can be judged only with administrator rights".to_owned(),
         Judged::NotChecked(reason) => format!("not checked ({reason})"),
+    }
+}
+
+/// The line under a folder that fails the check through File Explorer's
+/// entry for this account, if it does.
+fn likely_cause_text(out: &mut String, folder: &FolderView) {
+    if let Some(cause) = &folder.likely_cause {
+        let _ = writeln!(out, "  {cause}");
     }
 }
 
@@ -205,6 +213,9 @@ pub fn to_text(report: &StatusReport) -> String {
     for program in &report.programs {
         let check = match &program.check {
             Judged::Passes => "passes the file check".to_owned(),
+            other if program.optional => {
+                judged_text(other, "no window is installed (not a fault: a build may come without one)")
+            }
             other => judged_text(other, "not there"),
         };
         let _ = writeln!(out, "  {}: {check}", program.name);
@@ -216,6 +227,7 @@ pub fn to_text(report: &StatusReport) -> String {
         path_text(&folder.path),
         judged_text(&folder.check, "none (only 'gputuner service stage' makes one)")
     );
+    likely_cause_text(&mut out, folder);
     let folder = &report.data_folder;
     let _ = writeln!(
         out,
@@ -223,6 +235,7 @@ pub fn to_text(report: &StatusReport) -> String {
         path_text(&folder.path),
         judged_text(&folder.check, "does not exist")
     );
+    likely_cause_text(&mut out, folder);
     match &report.log {
         LogTail::Lines(lines) if lines.is_empty() => {
             let _ = writeln!(out, "Service log ({SERVICE_LOG_NAME}): empty");

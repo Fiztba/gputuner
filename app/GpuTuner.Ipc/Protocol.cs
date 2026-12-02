@@ -18,6 +18,13 @@ public static class Protocol
     /// <summary>Folder name under %LocalAppData% (per-user) and %ProgramData% (service-owned).</summary>
     public const string DataFolderName = "GPUTuner2";
 
+    /// <summary>
+    /// File name of the window once installed in the program folder by <c>service stage</c> and
+    /// <c>service install</c> (beside <c>gputuner.exe</c>, the command line, which Windows'
+    /// case-blind file names would not tell from the window's own <c>GPUTuner.exe</c>).
+    /// </summary>
+    public const string WindowProgramName = "gputuner-window.exe";
+
     /// <summary>Name of the telemetry push event.</summary>
     public const string TelemetryEvent = "telemetry";
 

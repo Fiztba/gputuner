@@ -28,6 +28,7 @@ public sealed class TuningPanelTests
 
         Assert.Equal(
             [
+                "Border|",                              // the line of an elevated window from an unprotected place
                 "StackPanel|",                          // the GPU selector
                 "Border|{Binding PowerCard}",
                 "Border|{Binding TuningCard}",

@@ -355,6 +355,19 @@ public sealed class OverrideClientTests
     }
 
     [Fact]
+    public void TheStateSaysWhenKeepBecomesPossibleInsideTheTwoMinutesAfterAReload()
+    {
+        var guarded = Example("override_reload_guard.event.json")["data"]!.Deserialize<OverrideEvent>(JsonOptions.Wire)!;
+        Assert.Equal(OverrideStatus.OnTrial, guarded.State!.Status);
+        Assert.Equal(115, guarded.State.KeepPossibleInS);
+        var kept = Example("override.event.json")["data"]!.Deserialize<OverrideEvent>(JsonOptions.Wire)!;
+        Assert.Null(kept.State!.KeepPossibleInS);
+        // Left out of the wire while nothing is waited for.
+        Assert.DoesNotContain("keep_possible_in_s", JsonSerializer.Serialize(kept.State, JsonOptions.Wire));
+        Assert.Contains("\"keep_possible_in_s\":115", JsonSerializer.Serialize(guarded.State, JsonOptions.Wire));
+    }
+
+    [Fact]
     public void AStatusAWarningOrABlockerOfANewerServiceReadsAsOther()
     {
         Assert.Equal(OverrideStatus.Other, JsonSerializer.Deserialize<OverrideStatus>("\"newer\"", JsonOptions.Wire));

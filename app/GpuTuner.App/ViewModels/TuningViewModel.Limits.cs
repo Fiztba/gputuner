@@ -39,6 +39,41 @@ public sealed partial class TuningViewModel
     /// <summary>What ends this window once the one started as administrator is running.</summary>
     public Action ShutDown { get; set; } = () => Application.Current?.Shutdown();
 
+    /// <summary>The program this window runs from, for the line that says why it was not restarted. Tests put their own here.</summary>
+    public Func<string?> ProgramPath { get; set; } = () => Elevation.ProgramPath;
+
+    /// <summary>
+    /// For a window started as administrator: the path of its program when that place fails
+    /// the trust check; null otherwise. Tests put their own answer here.
+    /// </summary>
+    public Func<string?> ElevatedFromUnprotectedPlace { get; set; } = () => Elevation.ElevatedFromUnprotectedPlace;
+
+    /// <summary>
+    /// The standing line at the top of the dashboard of a window that runs as administrator
+    /// from a folder that is not protected; empty otherwise. It changes nothing else: the user
+    /// started the window that way.
+    /// </summary>
+    public string UnprotectedPlaceLine
+    {
+        get
+        {
+            try
+            {
+                return ElevatedFromUnprotectedPlace() is { Length: > 0 } path
+                    ? Elevation.ElevatedUnprotectedText(path)
+                    : string.Empty;
+            }
+            // Deliberately broad: a line that cannot be worked out is not shown.
+            catch (Exception)
+            {
+                return string.Empty;
+            }
+        }
+    }
+
+    /// <summary>True while <see cref="UnprotectedPlaceLine"/> has something to say.</summary>
+    public bool HasUnprotectedPlaceLine => UnprotectedPlaceLine.Length > 0;
+
     /// <summary>
     /// The note that a first change is a test, said once for the limits that say it; empty
     /// when the note at the top of the card says it already, or no limit is unverified.
@@ -134,9 +169,26 @@ public sealed partial class TuningViewModel
             case ElevatedRestart.Declined:
                 RestartMessage = Elevation.DeclinedText;
                 break;
+            case ElevatedRestart.NotProtected:
+                RestartMessage = Elevation.NotProtectedText(SafeProgramPath());
+                break;
             default:
                 RestartMessage = Elevation.FailedText;
                 break;
+        }
+    }
+
+    /// <summary>The program's path, or null when the function cannot say.</summary>
+    private string? SafeProgramPath()
+    {
+        try
+        {
+            return ProgramPath();
+        }
+        // Deliberately broad: the line then says that Windows does not name the place.
+        catch (Exception)
+        {
+            return null;
         }
     }
 

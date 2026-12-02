@@ -30,6 +30,7 @@ pub(crate) fn bare() -> OverrideState {
         check: None,
         proof: None,
         reload_begun_at_unix_s: None,
+        keep_possible_in_s: None,
         foreign_removed: None,
     }
 }

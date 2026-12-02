@@ -6,7 +6,10 @@
 use std::path::Path;
 
 use gt_platform::pipe_peer::PipePeer;
-use gt_platform::secure_dir::{self, SecureDirError, USERS_GROUP_SID};
+use gt_platform::secure_dir::{
+    self, SecureDirError, Security, Trust, ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
+    USERS_GROUP_SID, WRITE_RIGHTS,
+};
 use gt_platform::token::{ADMINISTRATORS_GROUP_SID, LOCAL_SYSTEM_SID};
 use gt_platform::{PIPE_NAME, SERVICE_LOG_NAME};
 use gt_svcctl::{exit_code_name, State, Status};
@@ -192,6 +195,45 @@ pub fn is_access_denied(error: &SecureDirError) -> bool {
         SecureDirError::Api { code, .. } => *code == 0x8007_0005,
         _ => false,
     }
+}
+
+/// The likely cause of a folder's failed trust check, in one sentence that
+/// ends with `remedy`, in exactly one case: the folder's owner is trusted,
+/// and every entry of its access list that fails the check is an allow
+/// entry with write rights for the caller's own account (`caller`). That
+/// is what File Explorer adds when an administrator opens a folder they may
+/// not enter and chooses Continue. `None` in every other case, and when the
+/// caller's account is not known: no other cause is guessed at. Pure.
+pub fn explorer_cause(
+    security: &Security,
+    trust: &Trust,
+    caller: Option<&str>,
+    remedy: &str,
+) -> Option<String> {
+    let caller = caller.filter(|sid| !sid.is_empty())?;
+    if !trust.is_trusted(&security.owner_sid) {
+        return None;
+    }
+    let mut failing = Vec::new();
+    for entry in security.dacl.as_ref()? {
+        match entry.ace_type {
+            ACCESS_DENIED_ACE_TYPE => {}
+            ACCESS_ALLOWED_ACE_TYPE => {
+                if entry.mask & WRITE_RIGHTS != 0 && !trust.is_trusted(&entry.sid) {
+                    failing.push(entry.sid.as_str());
+                }
+            }
+            _ => return None,
+        }
+    }
+    if failing.is_empty() || failing.iter().any(|sid| *sid != caller) {
+        return None;
+    }
+    Some(format!(
+        "That entry is for your own account ({}): File Explorer adds one when an administrator \
+         opens the folder and chooses Continue, and {remedy}.",
+        account(caller)
+    ))
 }
 
 /// Reads at most the last 8 KiB of the service log in `data_dir` through

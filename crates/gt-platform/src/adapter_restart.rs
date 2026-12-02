@@ -208,9 +208,24 @@ fn ask_windows(device: &OneDevice) -> Result<RestartOutcome, DeviceError> {
     // SAFETY: the set holds the one device `device.data` names, and the
     // class install parameters set above are those of DIF_PROPERTYCHANGE.
     unsafe { SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, device.set, Some(&device.data)) }
-        .map_err(|e| api_err("SetupDiCallClassInstaller", &e))?;
+        .map_err(|e| class_installer_failed(e.code().0 as u32))?;
 
     read_outcome(device)
+}
+
+/// What an error from `SetupDiCallClassInstaller` itself is: the restart
+/// was asked for, and Windows may have stopped the device before the call
+/// failed (its documentation does not say that it cannot), so it is
+/// [`DeviceError::Failed`], "may have restarted", exactly as an answer
+/// that could not be read. Only a failure before that call (opening the
+/// device, setting the parameters) means that nothing was asked. Pure;
+/// public so that the service's tests feed its seam the very error.
+pub fn class_installer_failed(code: u32) -> DeviceError {
+    DeviceError::Failed(format!(
+        "Windows was asked to restart the display adapter, and the call failed \
+         (SetupDiCallClassInstaller failed with code {code:#010x}); the device may have been \
+         stopped before it failed, so the adapter may be restarting."
+    ))
 }
 
 /// The test build's stand-in: no test ever reaches the class installer.

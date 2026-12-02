@@ -2,14 +2,84 @@
 //! writes the override journal and nothing else: nothing is written to the
 //! registry or to hardware.
 
+use std::time::Duration;
+
 use gt_core::{GpuId, OverrideState, OverrideStatus};
 
+use super::override_after::OVERRIDE_CHECK_AFTER;
 use super::{unix_now, Engine};
 use crate::ceiling::journal::{self, KeptBy};
-use crate::ceiling::OverrideError;
+use crate::ceiling::{OverrideError, OverrideJournal};
 
 /// Why the proof is never kept.
 pub const PROOF_NOT_KEPT: &str = "the proof is not kept: it has done its work; remove it";
+
+/// What Keep waits for on an override on trial whose check was made at once
+/// after a reload of the graphics driver of this app's: the reload's record
+/// is in progress for two minutes, and Keep is refused until it is settled
+/// (owner, 2026-11-27), so that "kept" always means "survived two minutes",
+/// as after a restart of Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeepWait {
+    /// The two minutes are counted in this process, and this much of them
+    /// is left, in the watch's waits ([`crate::ceiling::watch`]): what
+    /// [`Engine::override_tick`] settles the record after.
+    Left(Duration),
+    /// The record is not counted in this process. Written by another
+    /// process of the service, it did not end in an orderly way, and the
+    /// next decision deletes the values ("At start", row 4); written by
+    /// this one, it is counted again once an engine decides on it.
+    NotCounted {
+        /// Whether another process of the service wrote it.
+        another_process: bool,
+    },
+}
+
+impl KeepWait {
+    /// Whole seconds left, rounded up, while they are counted: the value
+    /// of the state's `keep_possible_in_s`.
+    pub(super) fn seconds_left(self) -> Option<u64> {
+        match self {
+            KeepWait::Left(left) => Some(left.as_millis().div_ceil(1000).max(1) as u64),
+            KeepWait::NotCounted { .. } => None,
+        }
+    }
+
+    /// Why Keep is refused now, in a sentence.
+    fn refusal(self) -> String {
+        match (self, self.seconds_left()) {
+            (_, Some(seconds)) => format!(
+                "the override is on trial, and {seconds} s of the two minutes after the reload of \
+                 the graphics driver are left; keep it then"
+            ),
+            (KeepWait::NotCounted { another_process: true }, None) => "the reload of the \
+                graphics driver that loaded the values did not end in an orderly way: the \
+                service's process that began it ended inside its two minutes, so the values are \
+                deleted at the service's next decision, and there is nothing to keep"
+                .to_owned(),
+            _ => "the record of the reload of the graphics driver is not settled, and its two \
+                minutes are not being counted in this run of the service; the override can be \
+                kept once they have passed"
+                .to_owned(),
+        }
+    }
+}
+
+impl Engine {
+    /// What Keep waits for on `entry`, an override on trial: `None` when
+    /// nothing (no reload's record whose check passed). From the journal
+    /// and memory; reads nothing else.
+    pub(super) fn keep_wait(&self, entry: &OverrideJournal) -> Option<KeepWait> {
+        let record = entry.reload.as_ref().filter(|record| record.checked_at_unix_s.is_some())?;
+        if !entry.on_trial() {
+            return None;
+        }
+        match self.tuning.overrides.guard_left(&entry.gpu, OVERRIDE_CHECK_AFTER) {
+            Some(left) if !record.from_another_process() => Some(KeepWait::Left(left)),
+            _ => Some(KeepWait::NotCounted { another_process: record.from_another_process() }),
+        }
+    }
+}
 
 /// Why nothing is kept in `status`, for every status but `on_trial` and
 /// `unknown`; `restart_needed` says, for `written`, whether this is still
@@ -61,6 +131,12 @@ impl Engine {
     ///   A kept override stays when, at a later start, the GPU is missing
     ///   or its backend is degraded; one that is not kept is removed then.
     /// - The proof is never kept ([`PROOF_NOT_KEPT`]).
+    /// - Inside the two minutes after a reload of the graphics driver whose
+    ///   check passed at once (the reload's record not yet settled), Keep is
+    ///   refused with [`OverrideError::NotKept`] and the seconds left
+    ///   ([`KeepWait`]); the state says the same in `keep_possible_in_s`.
+    ///   After a restart of Windows the override is on trial only once its
+    ///   check two minutes into the first run has passed, so nothing waits.
     /// - Every other status is refused with [`OverrideError::NotKept`] and
     ///   a sentence that says why; `unknown` with
     ///   [`OverrideError::StateUnknown`].
@@ -93,6 +169,9 @@ impl Engine {
         let Some(mut entry) = view.journal else {
             return Err(OverrideError::StateUnknown("the override journal is gone".to_owned()));
         };
+        if let Some(wait) = self.keep_wait(&entry) {
+            return Err(OverrideError::NotKept(wait.refusal()));
+        }
         entry.kept = Some(KeptBy { at_unix_s: unix_now(), by: who.to_owned() });
         journal::save(dir, trust, &entry).map_err(|error| {
             OverrideError::NotSaved(format!(
@@ -103,3 +182,7 @@ impl Engine {
         Ok(self.override_after(found, &view.state))
     }
 }
+
+#[cfg(test)]
+#[path = "tests_override_keep_wait.rs"]
+mod tests_keep_wait;

@@ -267,6 +267,9 @@
                                     IsEnabled="{Binding CanRemove}" AutomationProperties.Name="Remove GPUTuner's override"
                                     Visibility="{Binding ShowRemove, Converter={StaticResource BoolToVisibility}}" />
                         </WrapPanel>
+                        <!-- Inside the two minutes after a reload: when Keep becomes available. -->
+                        <TextBlock Text="{Binding KeepWaitLine}" Style="{StaticResource Line}" Margin="0,6,0,0"
+                                   Visibility="{Binding HasKeepWaitLine, Converter={StaticResource BoolToVisibility}}" />
                         <TextBlock Text="{Binding KeepRemoveMessage}" Tag="{Binding KeepRemoveMessageIsError}"
                                    Style="{StaticResource Outcome}"
                                    Visibility="{Binding HasKeepRemoveMessage, Converter={StaticResource BoolToVisibility}}" />

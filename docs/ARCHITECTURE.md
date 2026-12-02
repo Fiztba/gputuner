@@ -88,7 +88,7 @@ are labelled as unverified.
 | What | Where | Who can touch it |
 |---|---|---|
 | Machine state: baseline, machine settings, service log (later profiles) | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
-| Installed programs | Program folder: `GPUTuner2` in the Program Files folder | SYSTEM and Administrators write; Users may list the folder and read and run `gputuner.exe`; of `gputuner-service.exe` they may read the attributes and security and nothing more (since 2026-11-27, see "What ordinary users may do in the program folder") |
+| Installed programs: the service, the command line and, since 2026-11-28, the window (`gputuner-window.exe`, one file) | Program folder: `GPUTuner2` in the Program Files folder | SYSTEM and Administrators write; Users may list the folder and read and run `gputuner.exe` and `gputuner-window.exe`; of `gputuner-service.exe` they may read the attributes and security and nothing more (since 2026-11-27, see "What ordinary users may do in the program folder") |
 | The programs of a build before it is installed | Staging folder: `GPUTuner2-staged` beside the program folder, made by `service stage` | SYSTEM and Administrators only; Users can see that it is there and judge it, and nothing more |
 | The window's per-user settings (warning acknowledged, layout) | `%LocalAppData%\GPUTuner2\` | That user |
 
@@ -261,8 +261,10 @@ added), which it creates with Administrators as owner and a protected access lis
 SYSTEM and Administrators in full, Users only the right to see the folder and read its
 security, and nothing inherited by the files. Each program must be a real file, is read
 once and whole (256 MiB at most), written as read, read back and compared by its
-SHA-256. A staging folder that is there already must pass the trust check and hold
-nothing but earlier copies of the two programs; otherwise it is named and left alone.
+SHA-256. A staging folder that is there already must hold nothing but earlier copies of
+the programs, or it is named and left alone; one that fails the trust check is, since
+2026-11-28, set aside under a name with `.untrusted`, the time and a random part, and a
+fresh one is made ("The third review" says why).
 Stage then prints each file's size and SHA-256, says that **these are the files install
 will register to run as SYSTEM and that staging checks nothing about where they came
 from**, so that this is the moment to compare the two values with the ones published
@@ -342,9 +344,11 @@ process itself.
    link, never replacing anything) to `GPUTuner2.untrusted-<unix seconds>-<random>`. A
    new protected folder is made and checked again. After three failed attempts install
    stops, names the entry's owner, and says that a process of that account may be holding
-   it. From a folder that was set aside, `baselines.json` and `settings.json` are carried
-   over only when that folder was owned by SYSTEM or Administrators and the file itself
-   passes the file check. Install says what it set aside and what it carried over.
+   it. From a folder that was set aside, **every file the service keeps its state in**
+   is carried over (since 2026-11-28; until then only `baselines.json` and
+   `settings.json`), when that folder was owned by SYSTEM or Administrators and the file
+   itself passes the file check within the size the engine reads it with. Install says
+   what it set aside, what it carried over and what it left.
 4. *Stop the old service.* An existing registration is first set to disabled, because a
    restart that Windows has already queued cannot be cancelled any other way, and its
    failure actions are cleared. If it is running, its process is opened before the stop
@@ -400,8 +404,8 @@ anything was changed.
 difference (path, account, type, start mode, failure actions). It always shows the start
 type, names the exit codes, and says which process serves the pipe and who owns it.
 
-**Not in this stage:** a packaged installer (it will run the same steps), installing the
-window, adding anything to PATH, trimming LocalSystem's privileges, code signing, and a
+**Not in this stage:** a packaged installer (it will run the same steps), adding
+anything to PATH, trimming LocalSystem's privileges, code signing, and a
 pinned hash of the service program.
 
 ## The service at run time
@@ -566,7 +570,7 @@ and nothing in the governor or the guard raises anything.
 | A partly removed override that the driver still holds was not held down, at every start for as long as one of its values stayed in the key | `removed_externally` did not count for the hold | fixed: it counts, judged against the real key; after three failed holds nothing is deleted there (the owner's rule), the log says to press Remove |
 | A pending removal could be settled as "the driver reports every maximum at its factory value" without one policy read, when every name it wrote was held by somebody else's value | an empty list counted as "all at factory" | fixed: with nothing left to judge by the answer is "not known", and nothing is settled on it |
 | Keep, then a shutdown of Windows inside a reload's two minutes, cleared the check and so the Keep; the next start could delete the values as not kept | the settling at shutdown took "on trial" to include kept | fixed: a kept override keeps its check; only the reload's record is taken out, as at the end of its two minutes |
-| A passed proof was not bound to the image it proved: another image of the same version with its table elsewhere would be written under it | keyed by PCI ids, firmware version and driver branch | fixed: the proof records the image's SHA-256 and counts as passed for that image only. **A proof recorded by an earlier build names no image and counts for none: it has to be run again** |
+| A passed proof was not bound to the image it proved: another image of the same version with its table elsewhere would be written under it | keyed by PCI ids, firmware version and driver branch | fixed: the proof records the image's SHA-256 and counts as passed for that image only. A proof recorded by an earlier build names no image; since 2026-12-02 it counts for the image held now when that image was taken before the proof passed (the app holds one image for a model, so that is the image it proved), and for none otherwise |
 | `get_budget` read every GPU's controls afresh while the budget is off, for any client, unpaced | listed as answered from memory | fixed: paced with the other fresh reads |
 | A curve point at an absurd cap in `budget.json` made the standing cap's rule loop for ever, inside the gate for changes with the budget on and in every `get_budget` with it off | the file was checked for rising order only | fixed: caps outside 1,000 to 20,000 MHz and draws above 2 kW are a flaw of the file, the loop is bounded whatever it is given, the interpolation cannot overflow, and nothing is ever stored that the file's check would refuse |
 | A calibration was timed by the wall clock: a clock set back kept every core busy until it had caught up, the reserve's run on battery | lengths from the Unix clock | fixed: lengths come from a clock that cannot go back, and a run ends as failed one minute after its planned length whatever its steps think (242 s for the curve, 150 s for the reserve) |
@@ -602,6 +606,97 @@ meter's and the battery's reads in depth, the V/F curve's buffers, the reload's 
 machine as a whole, the C# clients.
 
 Tests after all of it: 2,470 Rust tests (5 ignored) and 259 and 536 in the window (795); the release programs and the window are built. Nothing of this has run in the installed service or on real hardware.
+
+### The third review, an Explorer click, and a save that failed under load (2026-11-28)
+
+Three more readers took what nobody had read: what the service reads from Windows and
+the driver about power, battery and use; the reload of the graphics driver as a whole;
+and the two clients. Again read-only, again for safety as well as security, and again
+every finding was checked against the code before it was acted on. **Nobody found a
+way to gain privilege through the service.** Found sound, among much else: every
+buffer the counters, the battery and the driver fill is sized and bounded, and no
+name a user can influence reaches a parse that can fail; at most two restarts of the
+adapter follow one request, only a client with `override` can cause one, and an
+engine is never left closed for good; both clients judge the pipe's owner before
+they write a byte.
+
+| Finding | Was | Now |
+|---|---|---|
+| "Restart as administrator" started the window's own program elevated from whatever folder it ran in; nothing installed the window, so a program of the same user without elevation could replace its files first and run elevated | any folder | fixed as the owner decided: **the window is installed.** It is published as one file, `service stage` and `service install` carry it into the program folder as `gputuner-window.exe` (optional in a build; treated like the command line program, moved first), and "Restart as administrator" starts nothing unless the file, its folder and the folder above pass the trust check; a window already elevated from an unprotected folder says so in a standing line |
+| The elevated window read and wrote its per-user settings through a folder the same user can redirect, and a huge file ended the window at start | read whole, written always | fixed: an elevated window neither reads nor writes them; any window reads 64 KiB at most and refuses a folder or file that is a link |
+| Keep could be pressed seconds after a reload, inside the two minutes in which a failing GPU still costs the override (and a change of 2026-11-27 would have let Keep end that guard) | accepted on trial at once | fixed as the owner decided: **Keep waits until the two minutes after a reload are over.** The refusal and the state (`keep_possible_in_s`) say how long is left, and both clients show it. "Kept" then always means that the override lasted two minutes, as after a restart of Windows |
+| An adapter that came back from a reload with a problem code while the vendor's library still answered ended the wait as "well": no check, no guard, no second restart, and a state that said a reload was under way for the rest of the run | the wait did not look at the problem code | fixed: one test of "not well" for the decision at start and for the wait. A check after a reload that could not read the power policies is now owed and tried again, where it was dropped |
+| A failure of the call that restarts the adapter was answered "nothing was restarted", although Windows may have stopped the device before the call failed | only an answer that could not be read counted as "may have restarted" | fixed: a failure of that call itself keeps the record and arms the wait |
+| The board power the driver reports was counted by the budget without a check; a zero would read as room and keep the guard from seeing the machine near its limit | taken as read | fixed: zero and anything above 2 kW are no reading, and the budget then counts the GPU's limit in force |
+| The idle GPU's rule took "no output on any adapter" to tell nothing about displays, which is what the service sees in session 0: in the installed service every GPU would have stayed awake | the device tree was asked only when the graphics interface failed | fixed: where no adapter shows an output, the monitors in the device tree decide. The engines' counters are read only where a GPU could rest, and a read that takes over a quarter of a second counts as failed |
+| A profile's name could hold characters that cannot be seen or that reverse text, so two profiles could look alike | only control characters refused | fixed: refused, and names that differ only in such characters are the same name |
+
+*Found on the development laptop, not by a reader.* The staging folder had stopped
+passing the trust check: its access list had gained full control for the owner's own
+account, which is what File Explorer adds when an administrator opens a folder they
+may not enter and chooses "Continue". The two folders of this app that ordinary users
+may not enter, the staging and the data folder, are exactly the ones Explorer asks
+that for. Refusing such a folder is right: with that entry any program of that user
+can add, delete and rename files in it. What followed was not: stage refused until
+the folder was removed by hand, and an install over a data folder in that state kept
+the baselines and the settings and left everything else behind, the record of what
+is applied included. **Decided by the owner:** install carries over every state file
+that passes its own check (the folder is still set aside, never repaired in place; a
+file a program without elevation planted is owned by that user and fails), and stage
+sets an untrusted staging folder aside and makes a fresh one. The refusals and
+`status` name the likely cause when the entry that fails is the caller's own. Twelve
+kinds of file are carried (the journals of tuning, the CPU's cap and the override,
+the profiles and the record of a start-up apply, the budget's numbers, the proofs, the
+firmware image and its record, the confirmed writes, the baselines, the settings);
+the log, temporary files and saved copies of foreign values stay behind.
+
+*Found by loading the machine.* One test in about fifty loaded runs waited for a
+record that was never written. **A save of any state file failed with "access denied"
+whenever another handle had the file open at that moment** (a reader of the service's
+own, a virus scanner, a backup): Windows does not replace an open file by a move,
+whatever sharing the other handle asked for. In the case that was caught, a start-up
+apply that had survived its two minutes was logged as "recorded as survived", its
+record stayed "in progress", and the boot guard would have tripped at the next start
+of Windows. A save now tries its move again for half a second while the file is open
+elsewhere, and a start-up apply is said to be recorded only once the record is on
+disk and stays owed when it is not. After it, the tests that had failed passed 192
+loaded runs, and the service's, the engine's, the command line's and the platform
+crate's tests 24 each.
+
+*What installing the window does not close.* A program that runs elevated can also be
+influenced through the same user's environment: a .NET program finds its runtime
+through a variable, and the runtime loads a profiler that variables name. That is a
+known way around the elevation prompt for any elevated .NET program and is not tested
+here. The window's file and folder being protected closes the plainer way (replacing
+its files) and no more; the one setting that would pin where the runtime is looked
+for needs .NET 9. Doing the elevated work in a small native program instead of an
+elevated window would close it and is not designed.
+
+*Left open:* from the second review, a kept override whose GPU degrades inside a
+reload's two minutes can no longer arise (Keep waits), and the safeguard's own narrow
+look at whether a ceiling is in force is a permission check and right as it is; the
+governor's and the guard's own waits still go by the wall clock. From this one: a
+second restart that a late check decides is made at the end of the thirty seconds'
+wait, not at once; a carried-over file can be a genuine one renamed by a program of
+the user who was given the folder (only the engine's own reading of its contents
+stands behind that); a state file whose reader stays for more than half a second
+still fails its save, and only the start-up apply's settling is known to try again
+by itself. **Nothing of this, and nothing since the build of 2026-11-27 05:20, has
+run in the installed service.**
+
+*Read from the installed service on 2026-12-02, without rights.* It is a build of
+2026-11-28 or just before (it knows `stage --from`, the proof and the reload), and it
+holds a real override: the proof passed on the development laptop on 2026-11-28 at
+08:07 UTC, and ceilings of 250 W and 17 A were written and loaded by a reload at 08:16,
+their check passed, **on trial since**, with nothing applied above the factory
+maximum and the limit enforced at 175 W. The firmware image held was taken on
+2026-11-18, so that proof counts under the rule above and need not be run again. The
+map there reads both raised fields as "not confirmed by the driver", which is the
+case the second review's first finding was about: the factory maximum now comes
+from the override's journal. The staging folder is still the one that fails the
+trust check.
+
+Tests after all of it: 2,516 Rust tests (5 ignored) and 261 and 588 in the window (849), on 2026-12-02; the release programs are built and the window is published as one file beside them.
 
 ## Capability model
 

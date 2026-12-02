@@ -39,6 +39,9 @@ public sealed partial class OverrideViewModel
             case ElevatedRestart.Declined:
                 _adminMessage = (Elevation.DeclinedText, false);
                 break;
+            case ElevatedRestart.NotProtected:
+                _adminMessage = (Elevation.NotProtectedText(Elevation.ProgramPath), true);
+                break;
             default:
                 _adminMessage = (Elevation.FailedText, true);
                 break;

@@ -39,7 +39,9 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
          Pipe \\\\.\\pipe\\GPUTuner2.Service: nothing serves it\n\
          Program folder {}: does not exist\n  \
          gputuner-service.exe: not there\n  \
-         gputuner.exe: not there\n\
+         gputuner.exe: not there\n  \
+         gputuner-window.exe: no window is installed (not a fault: a build may come without \
+         one)\n\
          Staging folder {}-staged: none (only 'gputuner service stage' makes one)\n\
          Data folder {}: does not exist\n\
          Service log (service.log): none yet\n",
@@ -116,7 +118,10 @@ fn a_finished_install_is_reported_as_running_and_as_install_writes_it() {
     assert_eq!(report.pipe.owner_trusted, Some(true));
     assert_eq!(report.program_folder.check, Judged::Passes);
     assert_eq!(report.data_folder.check, Judged::Passes);
-    assert!(report.programs.iter().all(|program| program.check == Judged::Passes));
+    // The two programs pass; this build had no window, which is no fault.
+    assert!(report.programs[..2].iter().all(|program| program.check == Judged::Passes));
+    assert_eq!(report.programs[2].check, Judged::Missing);
+    assert!(report.programs[2].optional);
     assert!(report.administrator_rights);
 
     let text = to_text(&report);
@@ -432,7 +437,8 @@ fn live_status_agrees_with_the_real_service_control_manager_and_changes_nothing(
     assert!(report.data_folder.path.is_ok(), "{:?}", report.data_folder.path);
     let program_dir = report.program_folder.path.as_ref().unwrap();
     assert!(program_dir.ends_with("GPUTuner2"), "{program_dir:?}");
-    assert_eq!(report.programs.len(), 2);
+    assert_eq!(report.programs.len(), 3);
     assert_eq!(report.programs[0].name, SERVICE_EXE_NAME);
     assert_eq!(report.programs[1].name, CLI_EXE_NAME);
+    assert_eq!(report.programs[2].name, gt_platform::WINDOW_EXE_NAME);
 }

@@ -378,7 +378,8 @@ fn the_record_of_proofs_answers_for_its_gpu_model_firmware_and_driver_and_surviv
     let key = ProofKey::of(pci.as_ref(), Some("1.0"), Some("r1.0")).unwrap();
     let held = rig.engine().override_state(&id()).unwrap().image.map(|image| image.sha256);
     assert!(held.is_some());
-    assert!(stored.get(&key, held.as_deref()).unwrap().passed);
+    let held_now = held.as_deref().map(|sha256| proofs::HeldImage { sha256, taken_at_unix_s: 0 });
+    assert!(stored.get(&key, held_now).unwrap().passed);
     assert_eq!(stored.proofs[0].image_sha256, held, "bound to the image it proved");
     // Another firmware version, another driver: no proof there.
     for (vbios, driver) in [("2.0", "1.0"), ("1.0", "2.0")] {
@@ -408,13 +409,22 @@ fn a_passed_proof_counts_only_for_the_firmware_image_it_proved() {
     rig.engine().put_firmware_image(&id(), &image(3, 4096)).unwrap();
     assert!(rig.state().proof.is_some_and(|proof| proof.passed));
     assert_eq!(first_blocker(&rig), PlanBlockerId::UnvalidatedNotAllowed);
-    // A record of an earlier build names no image: its pass counts for none.
+    // A record of an earlier build names no image. The image held now was
+    // taken after that proof passed (it was just given again): the pass
+    // is not known to be for it, and counts for nothing.
     let trust = super::tests::test_trust();
     let mut all = proofs::load(&rig.dir, &trust).unwrap();
     all.proofs[0].image_sha256 = None;
+    all.proofs[0].record.at_unix_s -= 10;
     proofs::save(&rig.dir, &trust, &all).unwrap();
     assert_eq!(rig.state().proof, None);
     assert_eq!(first_blocker(&rig), PlanBlockerId::ProofNeeded);
+    // The same record, passed after the image held now was taken: the app
+    // holds one image for a model, so that is the image it proved.
+    all.proofs[0].record.at_unix_s += 3_600;
+    proofs::save(&rig.dir, &trust, &all).unwrap();
+    assert!(rig.state().proof.is_some_and(|proof| proof.passed));
+    assert_eq!(first_blocker(&rig), PlanBlockerId::UnvalidatedNotAllowed);
 }
 
 #[test]

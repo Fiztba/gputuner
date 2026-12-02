@@ -374,6 +374,12 @@ internal sealed class OverrideSession : IAsyncDisposable
     /// <summary>What "Restart as administrator" comes to; never a real restart.</summary>
     public ElevatedRestart RestartOutcome { get; set; } = ElevatedRestart.Declined;
 
+    /// <summary>
+    /// Every wait the page began before it reads again for Keep, in order, each with what ends it:
+    /// it ends only when a test says so (lock the list to read it).
+    /// </summary>
+    public List<(TimeSpan Delay, TaskCompletionSource Ends)> KeepDelays { get; } = [];
+
     public int Restarts { get; private set; }
 
     public int Shutdowns { get; private set; }
@@ -420,6 +426,12 @@ internal sealed class OverrideSession : IAsyncDisposable
                     return session.Answers.Count == 0 || session.Answers.Dequeue();
                 };
                 page.FileChooser = new FakeChooser(session);
+                page.KeepDelay = delay =>
+                {
+                    var ends = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    lock (session.KeepDelays) session.KeepDelays.Add((delay, ends));
+                    return ends.Task;
+                };
                 var tuning = page.ReadTuningAgain;
                 page.ReadTuningAgain = gpu =>
                 {

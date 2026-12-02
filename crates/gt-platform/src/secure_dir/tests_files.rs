@@ -7,6 +7,7 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
 
 use super::check::{read_security, READ_CONTROL};
 use super::create::create_file_with_sddl;
@@ -20,6 +21,43 @@ fn data_dir(name: &str) -> (Scratch, std::path::PathBuf, Trust, String) {
     let dir = scratch.join("GPUTuner2");
     assert!(ensure_dir(&dir, &trust, Kind::Data).unwrap());
     (scratch, dir, trust, sid)
+}
+
+/// A file that a reader has open cannot be replaced by a move: the save
+/// waits for the reader instead of failing, and gives up, with the old
+/// file intact and no temporary file left, only when the reader stays.
+#[test]
+fn a_save_waits_for_a_reader_of_the_file_and_fails_only_when_the_reader_stays() {
+    let (_scratch, dir, trust, _) = data_dir("write-reader");
+    write_file(&dir, "state.json", &trust, Kind::Data, b"old").unwrap();
+    let path = dir.join("state.json");
+    // The fact this rests on: with the file open, even for reading with
+    // every kind of sharing, one move over it fails as "open elsewhere".
+    let reader = File::open(&path).unwrap();
+    let temporary = dir.join("probe.tmp");
+    fs::write(&temporary, b"probe").unwrap();
+    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    let refused = super::store::move_entry(&temporary, &path, flags).unwrap_err();
+    assert!(super::store::open_elsewhere(&refused), "{refused}");
+    fs::remove_file(&temporary).unwrap();
+    // A reader that goes away after a moment: the save succeeds.
+    let closing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        drop(reader);
+    });
+    write_file(&dir, "state.json", &trust, Kind::Data, b"new").unwrap();
+    closing.join().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    // A reader that stays: the save fails after its half second, the old
+    // file is as it was and no temporary file is left.
+    let reader = File::open(&path).unwrap();
+    let began = std::time::Instant::now();
+    let error = write_file(&dir, "state.json", &trust, Kind::Data, b"newer").unwrap_err();
+    assert!(super::store::open_elsewhere(&error), "{error}");
+    assert!(began.elapsed() >= super::store::MOVE_RETRY_PAUSE * super::store::MOVE_RETRIES);
+    drop(reader);
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert!(!dir.join("state.json.tmp").exists());
 }
 
 /// The owner and DACL of the file at `path`.

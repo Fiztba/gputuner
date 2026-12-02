@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use gt_platform::secure_dir::{self, SecureDirError};
 use gt_platform::token::TokenFacts;
-use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, SERVICE_NAME};
+use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, SERVICE_NAME, WINDOW_EXE_NAME};
 use gt_svcctl::{Registration, State, Status, SvcError};
 
 use super::env::{Env, PipeState};
@@ -36,6 +36,10 @@ pub enum Source {
     Folder {
         /// The folder.
         dir: PathBuf,
+        /// Whether the folder holds the window (`gputuner-window.exe`),
+        /// which passed the same checks as the two programs. A build may
+        /// come without one.
+        window: bool,
     },
 }
 
@@ -198,8 +202,9 @@ fn staging_folder_untrusted(dir: &Path, found: &str) -> String {
 
 /// The folder install runs from, compared with the program folder by file
 /// identity, not by the text of the paths. Unless it is the program folder
-/// itself, that folder and both programs in it must be real (not a junction
-/// or symbolic link), and pass the same trust as the program folder
+/// itself, that folder and both programs in it (and the window, when the
+/// build holds one) must be real (not a junction or symbolic link), and
+/// pass the same trust as the program folder
 /// (`env.trust`: owned by SYSTEM or Administrators and writable by nobody
 /// else, the caller's own account included). A program there may have a
 /// second name (a hard link), as every build tool's output has: see
@@ -242,10 +247,13 @@ pub fn source(
         })
     };
     secure_dir::check_dir(dir, &env.trust).map_err(|e| refuse(dir, &e))?;
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    let mut window = false;
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_EXE_NAME] {
         let path = dir.join(name);
         match secure_dir::check_source_file(&path, &env.trust) {
-            Ok(_) => {}
+            Ok(_) => window |= name == WINDOW_EXE_NAME,
+            // The window is optional in a build.
+            Err(error) if error.is_not_found() && name == WINDOW_EXE_NAME => {}
             Err(error) if error.is_not_found() => {
                 return Err(failed(format!(
                     "{} is missing. Install needs gputuner.exe and gputuner-service.exe side by \
@@ -256,7 +264,7 @@ pub fn source(
             Err(error) => return Err(refuse(&path, &error)),
         }
     }
-    Ok(Source::Folder { dir: dir.to_path_buf() })
+    Ok(Source::Folder { dir: dir.to_path_buf(), window })
 }
 
 /// Opens the service control manager and an existing registration with

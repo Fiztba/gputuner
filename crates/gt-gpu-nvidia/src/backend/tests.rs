@@ -79,6 +79,20 @@ fn bus_match_never_guesses() {
 }
 
 #[test]
+fn a_board_power_of_nothing_or_of_kilowatts_is_no_reading() {
+    assert_eq!(plausible_board_power_mw(0), None);
+    assert_eq!(plausible_board_power_mw(1), Some(1));
+    assert_eq!(plausible_board_power_mw(8_400), Some(8_400), "an idle GPU");
+    assert_eq!(plausible_board_power_mw(BOARD_POWER_SANITY_MW), Some(BOARD_POWER_SANITY_MW));
+    assert_eq!(plausible_board_power_mw(BOARD_POWER_SANITY_MW + 1), None);
+    assert_eq!(plausible_board_power_mw(u32::MAX), None);
+    // What is not plausible is an error for the sample's item, never a zero.
+    let read: Result<u32, GpuError> = Ok(0);
+    let error = plausible(read.map(plausible_board_power_mw), "board power").unwrap_err();
+    assert!(error.to_string().contains("no plausible board power value"), "{error}");
+}
+
+#[test]
 fn failed_fan_count_is_recorded_not_zero() {
     let mut errors = Vec::new();
     let dev: Result<(), GpuError> = Err(GpuError::DeviceNotFound);

@@ -73,6 +73,13 @@ pub const SERVICE_EXE_NAME: &str = "gputuner-service.exe";
 /// File name of the command line client in the program folder.
 pub const CLI_EXE_NAME: &str = "gputuner.exe";
 
+/// File name of the window in the program folder. The window's own build
+/// names its one published file `GPUTuner.exe`, which Windows' file names
+/// do not tell from [`CLI_EXE_NAME`]; whoever prepares a build copies it
+/// under this name into the folder with the other two programs. A build
+/// may come without it.
+pub const WINDOW_EXE_NAME: &str = "gputuner-window.exe";
+
 /// File name of the service log in the data folder.
 pub const SERVICE_LOG_NAME: &str = "service.log";
 

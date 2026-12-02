@@ -63,6 +63,29 @@ fn the_report_says_which_adapters_windows_asks_about_and_which_it_tells_too_late
 }
 
 #[test]
+fn a_failed_call_to_the_class_installer_may_have_restarted_and_a_failure_before_it_did_not() {
+    use gt_platform::adapter_restart::class_installer_failed;
+    use gt_platform::devices::DeviceError;
+    // The call itself failed: Windows may have stopped the device first.
+    let failure = RestartFailure::from(class_installer_failed(0x8007_001F));
+    assert!(failure.may_have_restarted, "{failure:?}");
+    assert!(failure.text.contains("SetupDiCallClassInstaller failed"), "{failure:?}");
+    // The answer could not be read: the same.
+    assert!(RestartFailure::from(DeviceError::Failed("unread".into())).may_have_restarted);
+    // Before that call nothing was asked: nothing was restarted.
+    let before = [
+        DeviceError::Api { call: "SetupDiSetClassInstallParamsW", code: 0x8007_0005 },
+        DeviceError::Api { call: "SetupDiCreateDeviceInfoList", code: 0x8007_0008 },
+        DeviceError::NotFound("gone".into()),
+        DeviceError::Refused("not a display adapter".into()),
+    ];
+    for error in before {
+        let text = format!("{error:?}");
+        assert!(!RestartFailure::from(error).may_have_restarted, "{text}");
+    }
+}
+
+#[test]
 fn a_wake_up_is_taken_once_and_keeps_the_newest_arrival() {
     let adapters = Adapters::new(HandWatcher::new(Vec::new()), CLOSE_LIMIT);
     assert_eq!(adapters.take_wake(Duration::from_millis(10)), None);

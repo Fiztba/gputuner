@@ -42,7 +42,13 @@ impl Supervisor {
                 back.instance_id
             ));
         }
-        for gpu in engine.wanted_reloads() {
+        self.restart_wanted(engine, engine.wanted_reloads());
+    }
+
+    /// Restarts once more the adapters of `wanted`, which `engine` decided
+    /// to restart after a reload that went wrong.
+    fn restart_wanted(&self, engine: &Engine, wanted: Vec<GpuId>) {
+        for gpu in wanted {
             let Some(identity) = engine.system().gpu(&gpu).cloned() else { continue };
             match self.adapters.adapter_of(&identity) {
                 Ok(instance_id) => self.restart_again(engine, &gpu, &instance_id),
@@ -66,6 +72,26 @@ impl Supervisor {
     pub(super) fn not_back(&self, due: &Reloading) {
         let gpu = &due.gpu;
         let Some(engine) = self.slot.get() else { return };
+        // A check after the reload that could not read at first keeps the
+        // wait going (`well_for_reload`) and is tried again on the watch;
+        // what it decided there is carried out now: the one more restart it
+        // wants, or nothing when it settled the reload.
+        let wanted = engine.wanted_reloads();
+        let this_one = wanted.contains(gpu);
+        self.restart_wanted(&engine, wanted);
+        if this_one {
+            return;
+        }
+        if !engine.is_closed() && engine.reload_record(gpu).is_none_or(|record| !record.under_way()) {
+            log::line(&format!(
+                "{}: the reload of the graphics driver was settled within the wait after Windows \
+                 answered restart {} of the display adapter {}, by the check made on the watch",
+                on(gpu),
+                due.attempt,
+                due.instance_id
+            ));
+            return;
+        }
         if due.attempt >= 2 {
             let why = format!(
                 "the display adapter {} did not come back within {} s after the second restart \
@@ -135,7 +161,10 @@ impl Supervisor {
             Ok(unread) => {
                 self.adapters.reload_answered(gpu, instance_id, 2);
                 let answer = unread.map_or_else(String::new, |why| {
-                    format!(" (its answer could not be read: {why}; it is taken to be restarting)")
+                    format!(
+                        " (the call did not end as it should: {why}; it may have restarted it, \
+                         and it is taken to be restarting)"
+                    )
                 });
                 log::line(&format!(
                     "{}: Windows restarted the display adapter {instance_id} once more (restart 2 \

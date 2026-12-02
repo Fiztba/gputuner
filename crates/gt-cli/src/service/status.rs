@@ -10,7 +10,9 @@ use gt_platform::secure_dir::{self, SecureDirError};
 use gt_svcctl::{Registration, State, Status};
 
 use super::env::{desired, wanted_failure_actions, Env, PipeState};
-use super::programs::PROGRAM_NAMES;
+use super::folders::Guarded;
+use super::programs::ALL_PROGRAM_NAMES;
+use gt_platform::WINDOW_EXE_NAME;
 use super::staging;
 use super::text::{self, LogTail};
 
@@ -54,6 +56,10 @@ pub struct FolderView {
     pub path: Result<PathBuf, String>,
     /// What the trust check says.
     pub check: Judged,
+    /// For the data and staging folders, when they fail the check only
+    /// through an entry for this command's own account: the sentence that
+    /// File Explorer adds such an entry, and what puts it right.
+    pub likely_cause: Option<String>,
 }
 
 /// One installed program.
@@ -61,6 +67,9 @@ pub struct FolderView {
 pub struct ProgramView {
     /// The program's file name.
     pub name: &'static str,
+    /// Whether an install may be without it: the window, which a build may
+    /// come without. Its being missing is not a fault.
+    pub optional: bool,
     /// What the file check says.
     pub check: Judged,
 }
@@ -127,7 +136,8 @@ pub struct StatusReport {
     pub pipe: PipeView,
     /// The program folder.
     pub program_folder: FolderView,
-    /// The installed programs, the service first.
+    /// The installed programs: the service, the command line program and
+    /// the window, in that order.
     pub programs: Vec<ProgramView>,
     /// The staging folder `gputuner service stage` fills, beside the
     /// program folder: whether it is there and passes the trust check.
@@ -147,12 +157,30 @@ fn judged<T>(result: Result<T, SecureDirError>) -> Judged {
     }
 }
 
-fn folder_view(env: &Env<'_>, path: &Result<PathBuf, String>) -> FolderView {
+/// How the folder at `path` is judged. For the data and staging folders
+/// (`guarded`), a failure that is File Explorer's entry for this command's
+/// own account is explained; the account is the token's user, since telling
+/// whether another account is an administrator would take Windows calls
+/// this command does not make.
+fn folder_view(
+    env: &Env<'_>,
+    path: &Result<PathBuf, String>,
+    guarded: Option<Guarded>,
+) -> FolderView {
     let check = match path {
         Ok(dir) => judged(secure_dir::check_dir(dir, &env.trust)),
         Err(_) => Judged::NotChecked("its path cannot be worked out".to_owned()),
     };
-    FolderView { path: path.clone(), check }
+    let likely_cause = match (path, &check, guarded) {
+        (Ok(dir), Judged::Fails(_), Some(folder)) => {
+            let caller = env.token.as_ref().map(|token| token.user_sid.as_str());
+            secure_dir::dir_security(dir).ok().and_then(|security| {
+                text::explorer_cause(&security, &env.trust, caller, folder.remedy())
+            })
+        }
+        _ => None,
+    };
+    FolderView { path: path.clone(), check, likely_cause }
 }
 
 /// Why nothing inside the `what` folder was looked at, given how the folder
@@ -236,16 +264,17 @@ fn pipe_view(env: &Env<'_>, service: &ServiceView) -> PipeView {
 pub fn status(env: &Env<'_>) -> StatusReport {
     let service = service_view(env);
     let pipe = pipe_view(env, &service);
-    let program_folder = folder_view(env, &env.program_dir);
-    let data_folder = folder_view(env, &env.data_dir);
+    let program_folder = folder_view(env, &env.program_dir, None);
+    let data_folder = folder_view(env, &env.data_dir, Some(Guarded::Data));
     let staging_path = env.program_dir.as_ref().map_err(Clone::clone).and_then(|dir| {
         staging::staging_dir(dir)
             .ok_or_else(|| format!("the program folder {} has no name of its own", dir.display()))
     });
-    let staging_folder = folder_view(env, &staging_path);
-    let programs = PROGRAM_NAMES
+    let staging_folder = folder_view(env, &staging_path, Some(Guarded::Staging));
+    let programs = ALL_PROGRAM_NAMES
         .iter()
         .map(|&name| {
+            let optional = name == WINDOW_EXE_NAME;
             let check = match (&program_folder.path, &program_folder.check) {
                 (Ok(dir), Judged::Passes) => {
                     judged(secure_dir::check_file(&dir.join(name), &env.trust))
@@ -253,7 +282,7 @@ pub fn status(env: &Env<'_>) -> StatusReport {
                 (_, Judged::Missing) => Judged::Missing,
                 (_, other) => Judged::NotChecked(not_looked_inside("program", other)),
             };
-            ProgramView { name, check }
+            ProgramView { name, optional, check }
         })
         .collect();
     let log = match (&data_folder.path, &data_folder.check) {

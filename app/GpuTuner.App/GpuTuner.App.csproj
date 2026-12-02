@@ -11,7 +11,25 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <LangVersion>latest</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- No code runs before Main from DOTNET_STARTUP_HOOKS, which any program of the user can
+         set for a later elevated window. https://learn.microsoft.com/en-us/dotnet/core/deploying/trimming/trimming-options -->
+    <StartupHookSupport>false</StartupHookSupport>
+    <!-- The single-file warnings during every build, not only in a publish.
+         https://learn.microsoft.com/en-us/dotnet/core/deploying/single-file/overview -->
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
   </PropertyGroup>
+
+  <!--
+    The window as one file, to be installed as gputuner-window.exe in the program folder:
+      dotnet publish app/GpuTuner.App/GpuTuner.App.csproj -p:PublishProfile=Window
+    gives app/GpuTuner.App/bin/Window/GPUTuner.exe (Release, win-x64, framework-dependent).
+    Every managed assembly, the .deps.json and the .runtimeconfig.json are inside the file and
+    are read from it in memory. Nothing is extracted (IncludeNativeLibrariesForSelfExtract and
+    IncludeAllContentForSelfExtract stay false: extraction would go under %TEMP%\.net, which
+    the user can write); WPF's native libraries are not in the app at all but in the
+    Microsoft.WindowsDesktop.App framework of the .NET install. The settings are in
+    Properties/PublishProfiles/Window.pubxml.
+  -->
 
   <ItemGroup>
     <ProjectReference Include="..\GpuTuner.Ipc\GpuTuner.Ipc.csproj" />

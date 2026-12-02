@@ -213,6 +213,23 @@ public sealed class OverridePageTests
     }
 
     [Fact]
+    public async Task ARestartRefusedBecauseTheWindowDoesNotRunFromAProtectedPlaceSaysWhereItRuns()
+    {
+        await using var session = await OverrideSession.StartAsync();
+
+        session.RestartOutcome = ElevatedRestart.NotProtected;
+        await session.Ui.Run(() => session.Page.RestartAsAdministrator());
+        await session.Ui.Run(() =>
+        {
+            Assert.Equal(Elevation.NotProtectedText(Elevation.ProgramPath), session.Page.AdminMessage);
+            Assert.NotEqual(Elevation.FailedText, session.Page.AdminMessage);
+            Assert.True(session.Page.AdminMessageIsError);
+        });
+        Assert.Equal(0, session.Shutdowns);
+        Assert.Equal(1, session.Restarts);
+    }
+
+    [Fact]
     public async Task WritingAsksOncePerWarningThenOnceMoreAndNamesEveryWarningInTheRequest()
     {
         await using var session = await OverrideSession.StartAsync(s => s.Elevated = true);
@@ -519,6 +536,93 @@ public sealed class OverridePageTests
             Assert.True(session.Page.IsKeyEmpty);
         });
         Assert.Equal([Gpu, Gpu], session.TuningReads);
+    }
+
+    /// <summary>
+    /// Brief P41-R, R1: inside the two minutes after a reload the state names the seconds left;
+    /// "Keep" is off with one line saying when it becomes available, and the page reads once more
+    /// at that time (one read, no poll), which brings it back on.
+    /// </summary>
+    [Fact]
+    public async Task InsideTheTwoMinutesAfterAReloadKeepIsOffUntilTheStateNamesNoWait()
+    {
+        await using var session = await OverrideSession.StartAsync(s =>
+        {
+            s.Elevated = true;
+            s.Fake.State(FakeOverride.Example(Methods.KeepOverride));
+            s.Fake.State(state => state["status"] = "on_trial");
+        });
+        Assert.True(await session.Read(p => p.CanKeep));
+        Assert.False(await session.Read(p => p.HasKeepWaitLine));
+        lock (session.KeepDelays) Assert.Empty(session.KeepDelays);
+
+        await session.UseClock();
+        session.Fake.State(state => state["keep_possible_in_s"] = 115);
+        await session.PushEventAsync();
+        await session.Ui.Until(() => session.Page.HasKeepWaitLine, "the wait is shown");
+        await session.Ui.Run(() =>
+        {
+            Assert.True(session.Page.ShowKeep);
+            Assert.False(session.Page.CanKeep);
+            Assert.True(session.Page.CanRemove);
+            Assert.Equal(OverrideViewModel.KeepAvailableText(session.Clock + TimeSpan.FromSeconds(115)), session.Page.KeepWaitLine);
+            Assert.StartsWith("Keep becomes available at ", session.Page.KeepWaitLine);
+            Assert.EndsWith(", once the two minutes after the reload of the graphics driver are over.", session.Page.KeepWaitLine);
+        });
+        (TimeSpan Delay, TaskCompletionSource Ends) first;
+        lock (session.KeepDelays) first = Assert.Single(session.KeepDelays);
+        Assert.Equal(TimeSpan.FromSeconds(116), first.Delay);
+        Assert.Equal(0, session.Fake.Count(Methods.KeepOverride));
+
+        // The two minutes end: the page reads once, and the state names no wait any more.
+        var reads = session.Fake.Count(Methods.GetOverride);
+        session.Fake.State(state => state.Remove("keep_possible_in_s"));
+        first.Ends.SetResult();
+        await session.Ui.Until(() => session.Fake.Count(Methods.GetOverride) == reads + 1, "one read at the end of the wait");
+        await session.Settled();
+        await session.Ui.Run(() =>
+        {
+            Assert.True(session.Page.CanKeep);
+            Assert.False(session.Page.HasKeepWaitLine);
+        });
+        lock (session.KeepDelays) Assert.Single(session.KeepDelays);
+        await session.Press(p => p.KeepAsync());
+        Assert.Single(session.Fake.Requests(Methods.KeepOverride));
+    }
+
+    [Fact]
+    public async Task TheEventThatEndsTheWaitBringsKeepBackAndTheReadForAnOldWaitIsNotMade()
+    {
+        await using var session = await OverrideSession.StartAsync(s =>
+        {
+            s.Elevated = true;
+            s.Fake.State(FakeOverride.Example(Methods.KeepOverride));
+            s.Fake.State(state =>
+            {
+                state["status"] = "on_trial";
+                state["keep_possible_in_s"] = 30;
+            });
+        });
+        await session.Ui.Run(() =>
+        {
+            Assert.False(session.Page.CanKeep);
+            Assert.True(session.Page.HasKeepWaitLine);
+        });
+
+        // The service settles the two minutes and says so in its event.
+        session.Fake.State(state => state.Remove("keep_possible_in_s"));
+        await session.PushEventAsync();
+        await session.Ui.Until(() => session.Page.CanKeep, "Keep is on again");
+        Assert.False(await session.Read(p => p.HasKeepWaitLine));
+
+        var reads = session.Fake.Count(Methods.GetOverride);
+        List<TaskCompletionSource> waits;
+        lock (session.KeepDelays) waits = session.KeepDelays.Select(d => d.Ends).ToList();
+        Assert.NotEmpty(waits);
+        foreach (var ends in waits) ends.SetResult();
+        await Task.Delay(200);
+        await session.Settled();
+        Assert.Equal(reads, session.Fake.Count(Methods.GetOverride));
     }
 
     [Fact]

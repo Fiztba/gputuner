@@ -76,6 +76,8 @@ public sealed class SchemaRoundTripTests
         ["remove_override.request.json"] = typeof(Request<RemoveOverrideParams>),
         ["remove_override.response.json"] = typeof(Response<RemoveOverrideResult>),
         ["override.event.json"] = typeof(EventMessage<OverrideEvent>),
+        // The same event inside the two minutes after a reload: Keep possible in 115 s.
+        ["override_reload_guard.event.json"] = typeof(EventMessage<OverrideEvent>),
         ["remove_foreign_override.request.json"] = typeof(Request<RemoveForeignOverrideParams>),
         ["remove_foreign_override.response.json"] = typeof(Response<RemoveForeignOverrideResult>),
         ["reload_driver.request.json"] = typeof(Request<ReloadDriverParams>),

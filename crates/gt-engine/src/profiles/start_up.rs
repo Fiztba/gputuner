@@ -97,6 +97,12 @@ impl StartUp {
         std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Puts back start-up applies that were taken to be settled and whose
+    /// record could not be written: they are owed a settling still.
+    fn put_back(&self, owed: Vec<Pending>) {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner).extend(owed);
+    }
+
     /// How many start-up applies are waiting to be settled.
     pub(crate) fn len(&self) -> usize {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner).len()

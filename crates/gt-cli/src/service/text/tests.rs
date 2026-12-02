@@ -124,3 +124,82 @@ fn a_path_that_needs_quotes_gives_the_command_for_each_terminal() {
     let lines = command_lines(Path::new(r"C:\Users\O'Brien\gputuner.exe"), "start");
     assert!(lines[0].contains(r"& 'C:\Users\O''Brien\gputuner.exe' service start"), "{lines:?}");
 }
+
+/// A folder's security as install creates it, plus `extra` entries.
+fn folder_with(owner: &str, extra: &[(u8, u32, &str)]) -> Security {
+    use gt_platform::secure_dir::AccessEntry;
+    let entry = |ace_type: u8, mask: u32, sid: &str| AccessEntry {
+        ace_type,
+        flags: 0x03,
+        mask,
+        sid: sid.to_owned(),
+    };
+    let mut dacl = vec![
+        entry(ACCESS_ALLOWED_ACE_TYPE, 0x001f_01ff, LOCAL_SYSTEM_SID),
+        entry(ACCESS_ALLOWED_ACE_TYPE, 0x001f_01ff, ADMINISTRATORS_GROUP_SID),
+        entry(ACCESS_ALLOWED_ACE_TYPE, 0x0012_0080, USERS_GROUP_SID),
+    ];
+    dacl.extend(extra.iter().map(|(ace_type, mask, sid)| entry(*ace_type, *mask, sid)));
+    Security { owner_sid: owner.to_owned(), dacl: Some(dacl) }
+}
+
+#[test]
+fn the_explorer_sentence_is_said_only_for_the_callers_own_write_entry() {
+    const ME: &str = "S-1-5-21-1-2-3-1001";
+    const OTHER: &str = "S-1-5-21-1-2-3-1002";
+    const FULL: u32 = 0x001f_01ff;
+    let trust = Trust::machine();
+    let remedy = "'gputuner service stage' from an administrator terminal puts it right";
+    let cause = |security: &Security, caller: Option<&str>| {
+        explorer_cause(security, &trust, caller, remedy)
+    };
+    let explorer = folder_with(ADMINISTRATORS_GROUP_SID, &[(ACCESS_ALLOWED_ACE_TYPE, FULL, ME)]);
+    let said = cause(&explorer, Some(ME)).unwrap();
+    assert_eq!(
+        said,
+        format!(
+            "That entry is for your own account ({ME}): File Explorer adds one when an \
+             administrator opens the folder and chooses Continue, and {remedy}."
+        )
+    );
+    // A deny entry beside it changes nothing.
+    let with_deny = folder_with(
+        ADMINISTRATORS_GROUP_SID,
+        &[(ACCESS_DENIED_ACE_TYPE, FULL, OTHER), (ACCESS_ALLOWED_ACE_TYPE, 0x0002, ME)],
+    );
+    assert!(cause(&with_deny, Some(ME)).is_some());
+
+    // Every other cause: none is guessed at.
+    for (security, caller) in [
+        // Another account's entry, or the caller's beside another's.
+        (folder_with(ADMINISTRATORS_GROUP_SID, &[(ACCESS_ALLOWED_ACE_TYPE, FULL, OTHER)]), ME),
+        (
+            folder_with(
+                ADMINISTRATORS_GROUP_SID,
+                &[
+                    (ACCESS_ALLOWED_ACE_TYPE, FULL, ME),
+                    (ACCESS_ALLOWED_ACE_TYPE, 0x0002, USERS_GROUP_SID),
+                ],
+            ),
+            ME,
+        ),
+        // The caller may only read: that is not what fails.
+        (folder_with(ADMINISTRATORS_GROUP_SID, &[(ACCESS_ALLOWED_ACE_TYPE, 0x0012_00a9, ME)]), ME),
+        // The owner is the caller: that is a folder the caller made.
+        (folder_with(ME, &[(ACCESS_ALLOWED_ACE_TYPE, FULL, ME)]), ME),
+        // An entry of a kind the check does not understand.
+        (
+            folder_with(ADMINISTRATORS_GROUP_SID, &[(ACCESS_ALLOWED_ACE_TYPE, FULL, ME), (9, 0, "")]),
+            ME,
+        ),
+        // No access list at all.
+        (Security { owner_sid: ADMINISTRATORS_GROUP_SID.to_owned(), dacl: None }, ME),
+        // Nothing fails.
+        (folder_with(ADMINISTRATORS_GROUP_SID, &[]), ME),
+    ] {
+        assert_eq!(cause(&security, Some(caller)), None, "{security:?}");
+    }
+    // The caller's account not known.
+    assert_eq!(cause(&explorer, None), None);
+    assert_eq!(cause(&explorer, Some("")), None);
+}

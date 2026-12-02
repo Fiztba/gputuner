@@ -113,6 +113,17 @@ pub(crate) const TAKE_BACK_IN_FORCE: &str = "To take it back, run 'gputuner over
 pub(crate) const HOW_TO_KEEP: &str = "To keep it, run 'gputuner override keep' from an elevated \
                                       administrator terminal.";
 
+/// When Keep becomes possible, inside the two minutes after a reload of the
+/// graphics driver whose check passed at once: the service refuses it
+/// until they are over (`keep_possible_in_s`, as the state was read).
+pub(crate) fn keep_later(seconds: u64) -> String {
+    format!(
+        "It can be kept in {seconds} s, once the two minutes after the reload of the graphics \
+         driver are over: then run 'gputuner override keep' from an elevated administrator \
+         terminal."
+    )
+}
+
 /// True while the override on trial is the proof, as what was written says.
 /// Where the state does not say what was written, it is not taken for the
 /// proof: ceilings can be written too.
@@ -155,7 +166,14 @@ pub(crate) fn after_write_lines(out: &mut String, state: &OverrideState) {
     match state.status {
         OverrideStatus::OnTrial => {
             let _ = writeln!(out, "  in force: {}, on trial", in_force_kind(state));
-            let _ = writeln!(out, "    {HOW_TO_KEEP} {TAKE_BACK_IN_FORCE}");
+            match state.keep_possible_in_s {
+                Some(seconds) => {
+                    let _ = writeln!(out, "    {} {TAKE_BACK_IN_FORCE}", keep_later(seconds));
+                }
+                None => {
+                    let _ = writeln!(out, "    {HOW_TO_KEEP} {TAKE_BACK_IN_FORCE}");
+                }
+            }
         }
         OverrideStatus::Kept => {
             let _ = writeln!(out, "  in force: {}, kept", in_force_kind(state));

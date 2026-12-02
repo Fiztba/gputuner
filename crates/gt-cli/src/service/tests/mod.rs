@@ -7,8 +7,10 @@
 //! `\ProgramData` or the Program Files folder, except the one live test in
 //! `status_tests.rs`, which only queries.
 
+mod carry_tests;
 mod data_folder;
 mod early_checks;
+mod explorer_tests;
 mod fake_control;
 mod folder_tests;
 mod held_files;
@@ -19,6 +21,7 @@ mod stage_tests;
 mod status_tests;
 mod waits;
 mod ways_out;
+mod window_tests;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -45,6 +48,10 @@ pub const NEW_PID: u32 = 4242;
 pub const OLD_PID: u32 = 1000;
 /// An account that is neither SYSTEM, Administrators nor the tests' own.
 pub const STRANGER: &str = "S-1-5-21-1111111111-2222222222-3333333333-1002";
+/// An account outside the trust that `icacls` can give an entry to on every
+/// machine (it refuses a SID Windows cannot map, such as [`STRANGER`]): the
+/// local Guests group.
+pub const OUTSIDER: &str = "S-1-5-32-546";
 /// What the programs in the folder install runs from hold.
 pub const NEW_SERVICE_BYTES: &[u8] = b"service program, new build";
 pub const NEW_CLI_BYTES: &[u8] = b"command line program, new build";
@@ -454,6 +461,20 @@ impl Machine {
         let done = std::process::Command::new("icacls")
             .arg(dir)
             .args(["/grant", "*S-1-5-32-545:M"])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+    }
+
+    /// Adds the allow entry `grant` (`icacls` syntax with a SID, such as
+    /// `*S-1-5-32-545:M` or `*<sid>:(OI)(CI)F`) to the access list of
+    /// `path`, a file or a folder. An inheritable entry does not reach a
+    /// file inside that has a protected list (one `secure_dir` wrote), as
+    /// File Explorer's does not; a file made the plain way inherits it.
+    pub fn grant(path: &Path, grant: &str) {
+        let done = std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", grant])
             .output()
             .unwrap();
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));

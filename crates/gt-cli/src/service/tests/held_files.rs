@@ -194,7 +194,7 @@ fn step_5_moves_the_command_line_program_first_and_the_service_program_second() 
     let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&service).unwrap();
     let mut progress = Progress::new(env.hooks);
     let message =
-        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, &mut progress)
+        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, false, &mut progress)
             .unwrap_err();
     drop(held);
     for part in [
@@ -221,7 +221,7 @@ fn step_5_moves_the_command_line_program_first_and_the_service_program_second() 
     let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&cli).unwrap();
     let mut progress = Progress::new(env.hooks);
     let message =
-        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, &mut progress)
+        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, false, &mut progress)
             .unwrap_err();
     drop(held);
     assert!(message.ends_with("The installed programs were not changed."), "{message}");
@@ -229,7 +229,7 @@ fn step_5_moves_the_command_line_program_first_and_the_service_program_second() 
     machine.old_build_is_still_installed();
 
     // Free: both are replaced and the line names both.
-    programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, &mut progress)
+    programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, false, &mut progress)
         .unwrap();
     assert_eq!(std::fs::read(&cli).unwrap(), NEW_CLI_BYTES);
     assert_eq!(std::fs::read(machine.program_dir.join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);

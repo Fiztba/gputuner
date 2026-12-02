@@ -17,6 +17,13 @@ impl Tuning {
     /// raised start-up apply that did not survive its two minutes, which the
     /// safeguard sets aside. `targets` are read to see whether the values
     /// are still in place.
+    ///
+    /// A start-up apply is said to be recorded as survived only once the
+    /// record is on disk. When that write fails, those applies stay owed
+    /// and are settled again at the service's next settling (until
+    /// 2026-11-27 they were forgotten, the log said "recorded as survived",
+    /// and the boot guard would have tripped at the next start of Windows
+    /// on an apply that had survived).
     pub(crate) fn settle_start_up(
         &self,
         home: &Home<'_>,
@@ -39,6 +46,9 @@ impl Tuning {
             }
         };
         let mut lines = Vec::new();
+        // The applies found in place, with the line each gets once the
+        // record is written.
+        let mut survived: Vec<(Pending, String)> = Vec::new();
         for one in &pending {
             let gpu = &one.gpu;
             let start = format!("start-up apply for {gpu}: the profile {}", one.profile);
@@ -61,7 +71,10 @@ impl Tuning {
                 ),
                 Settle::Survived => match self.in_place(targets, gpu, &one.values) {
                     Ok(()) if set_phase(&mut records, one, StartPhase::Survived) => {
-                        format!("{start} is recorded as survived: its values are still in place")
+                        let line =
+                            format!("{start} is recorded as survived: its values are still in place");
+                        survived.push((one.clone(), line));
+                        continue;
                     }
                     Ok(()) => format!("{start}: its record is gone, so there is nothing to settle"),
                     Err(why) => format!(
@@ -75,11 +88,21 @@ impl Tuning {
             };
             lines.push(line);
         }
-        if let Err(error) = folder.save(&records) {
-            lines.push(format!(
+        match folder.save(&records) {
+            Ok(()) => lines.extend(survived.into_iter().map(|(_, line)| line)),
+            Err(error) if !survived.is_empty() => {
+                lines.push(format!(
+                    "start-up apply: the values applied at start are still in place, but the \
+                     record of start-up applies could not be written ({error}); it is \
+                     written again at the next settling, and if it never is, the boot guard \
+                     trips at the next start"
+                ));
+                self.start_up.put_back(survived.into_iter().map(|(one, _)| one).collect());
+            }
+            Err(error) => lines.push(format!(
                 "start-up apply: the record of start-up applies could not be written, so the \
                  boot guard trips at the next start: {error}"
-            ));
+            )),
         }
         lines
     }

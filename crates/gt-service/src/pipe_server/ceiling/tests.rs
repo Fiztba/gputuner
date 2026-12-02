@@ -314,6 +314,7 @@ fn every_key_effect_has_its_words() {
         check: None,
         proof: None,
         reload_begun_at_unix_s: None,
+        keep_possible_in_s: None,
         foreign_removed: None,
     };
     let text = super::taken_text(&state);

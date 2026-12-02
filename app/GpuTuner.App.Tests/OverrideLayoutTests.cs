@@ -261,6 +261,38 @@ public sealed class OverrideLayoutTests
         await pressing.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    /// <summary>
+    /// Inside the two minutes after a reload (brief P41-R): "Keep" is there and off, and the line
+    /// that says when it becomes available shows under it, whole, at both sizes.
+    /// </summary>
+    [Fact]
+    public async Task TheWaitForKeepAfterAReloadFitsAtTheSmallestAndTheUsualSize()
+    {
+        await using var session = await OverrideSession.StartAsync(
+            s =>
+            {
+                s.Elevated = true;
+                s.Fake.State(FakeOverride.Example(Methods.KeepOverride));
+                s.Fake.State(state =>
+                {
+                    state["status"] = "on_trial";
+                    state["keep_possible_in_s"] = 115;
+                });
+            },
+            ui: WpfHost.Ui);
+
+        var pages = await ShowAsync(session, tab: 1);
+        var shots = await AtEverySize(session, pages, "keep-wait");
+
+        AssertNothingClipped(shots);
+        Assert.Equal(shots[0].Texts, shots[1].Texts);
+        var line = await session.Read(p => p.KeepWaitLine);
+        Assert.StartsWith("Keep becomes available at ", line);
+        Assert.Contains(line, shots[0].Texts);
+        Assert.Contains(("Keep", false), shots[0].Buttons);
+        Assert.Contains(("Remove...", true), shots[0].Buttons);
+    }
+
     /// <summary>The longest question with three answers the page can ask: three raised ceilings, a busy GPU.</summary>
     private static LoadQuestion LongestQuestion()
     {

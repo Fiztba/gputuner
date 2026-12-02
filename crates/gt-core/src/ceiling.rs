@@ -375,6 +375,17 @@ pub struct OverrideState {
     /// out of the wire form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reload_begun_at_unix_s: Option<u64>,
+    /// While the override is on trial after a reload of the graphics driver
+    /// whose check passed at once, and the two minutes after that reload
+    /// are not over: in how many seconds Keep becomes possible (rounded
+    /// up). `keep_override` is refused until then. Seconds left rather than
+    /// a time of day, because the service counts the two minutes in the
+    /// waits of its watch, not on a clock (a machine that sleeps inside
+    /// them has not run them), and stops counting while the adapter is
+    /// restarting; a client adds them to when it read the state. `None`
+    /// when nothing is waited for, and then left out of the wire form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_possible_in_s: Option<u64>,
     /// The override values this app did not write that it deleted from
     /// the key (`remove_foreign_override`) after the driver may have loaded
     /// them, while that removal is the last thing the override journal
@@ -545,11 +556,23 @@ mod tests {
             check: None,
             proof: None,
             reload_begun_at_unix_s: None,
+            keep_possible_in_s: None,
             foreign_removed: None,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<OverrideState>(&text).unwrap(), state);
         assert!(!text.contains("foreign_removed"), "left out while there is none");
+        assert!(!text.contains("keep_possible_in_s"), "left out while nothing is waited for");
+        // Inside the two minutes after a reload: the seconds until Keep.
+        let mut waiting = state.clone();
+        waiting.status = OverrideStatus::OnTrial;
+        waiting.keep_possible_in_s = Some(115);
+        let text = serde_json::to_string(&waiting).unwrap();
+        assert!(text.contains("\"keep_possible_in_s\":115"), "{text}");
+        assert_eq!(serde_json::from_str::<OverrideState>(&text).unwrap(), waiting);
+        // An answer of an older service has none.
+        let older = serde_json::to_value(&state).unwrap();
+        assert_eq!(serde_json::from_value::<OverrideState>(older).unwrap().keep_possible_in_s, None);
         let mut foreign = state.clone();
         foreign.foreign_removed = Some(ForeignRemoved {
             removed_at_unix_s: 1_794_690_100,

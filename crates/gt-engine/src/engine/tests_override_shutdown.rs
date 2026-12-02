@@ -27,6 +27,17 @@ fn on_trial_by_a_reload(tag: &str) -> Machine {
     machine
 }
 
+/// The override kept inside the reload's two minutes, as an earlier build
+/// let a client do: this build refuses Keep there (brief P41-R, R1), so the
+/// journal is written as that build wrote it.
+fn kept_by_an_earlier_build(machine: &Machine) {
+    assert!(machine.keep().is_err(), "this build refuses Keep inside the two minutes");
+    let mut entry = machine.journal();
+    entry.kept = Some(journal::KeptBy { at_unix_s: 1_794_690_000, by: crate::engine::tests_override::WHO.to_owned() });
+    journal::save(&machine.dir, &test_trust(), &entry).unwrap();
+    assert_eq!(machine.state().status, OverrideStatus::Kept);
+}
+
 /// The next start of the service, in another process of it, after Windows
 /// started again into `marker` with the driver loading the proof's value.
 fn next_start(machine: &mut Machine, marker: u64) -> Vec<String> {
@@ -70,7 +81,7 @@ fn a_kept_override_inside_the_two_minutes_stays_kept_across_a_shutdown() {
     assert_eq!(machine.state().status, OverrideStatus::OnTrial);
     assert!(machine.journal().reload.is_some_and(|record| record.checked_at_unix_s.is_some()));
     assert!(machine.tick(60).is_empty(), "inside its two minutes");
-    assert_eq!(machine.keep().unwrap().status, OverrideStatus::Kept);
+    kept_by_an_earlier_build(&machine);
     let lines = machine.engine().settle_override_first_runs_at_stop();
     assert_eq!(lines, ["override on GPU g0: Windows is shutting down inside the two minutes after the reload of the graphics driver, and the override was kept meanwhile; it stays kept, with its check, and only the reload's record is settled"]);
     let entry = machine.journal();
@@ -85,6 +96,43 @@ fn a_kept_override_inside_the_two_minutes_stays_kept_across_a_shutdown() {
     assert!(!has(&lines, "did not end in an orderly way"), "{lines:?}");
     assert_eq!(machine.ceiling.key_now().len(), 1, "the value stays");
     assert_eq!(machine.state().status, OverrideStatus::Kept);
+}
+
+/// The end of a reload's two minutes with the GPU's backend degraded: an
+/// override that is on trial has its values deleted, as at the end of a
+/// first run; one the user has kept meanwhile keeps them (a kept override
+/// is never deleted for a GPU that is missing or degraded). Since Keep is
+/// refused inside the two minutes (brief P41-R), only a journal an earlier
+/// build wrote is kept there; the branch stays as a last line of defence.
+#[test]
+fn a_gpu_that_degrades_inside_the_two_minutes_costs_a_kept_override_nothing() {
+    for kept in [false, true] {
+        let mut machine = Machine::new(&format!("reload-guard-degraded-{kept}"));
+        machine.ceiling_written();
+        machine.begin().0.unwrap();
+        machine.reloaded_p36(driver_with_max(200_000));
+        assert_eq!(machine.state().status, OverrideStatus::OnTrial);
+        if kept {
+            kept_by_an_earlier_build(&machine);
+        }
+        // A discovery in the same run of Windows finds the backend degraded.
+        let degraded = gt_core::BackendHealth::Degraded("the library did not start".into());
+        let found = machine.gpu_with(degraded);
+        let old = machine.replace_beside(vec![found]);
+        drop(old);
+        let lines = machine.tick(120);
+        let entry = machine.journal();
+        if kept {
+            assert!(has(&lines, "the override is kept, so its values stay, and its record is settled"), "{lines:?}");
+            assert!(has(&lines, "its backend was degraded (the library did not start)"), "{lines:?}");
+            assert_eq!(machine.ceiling.key_now().len(), 1, "the value stays");
+            assert!(entry.is_kept() && entry.reload.is_none());
+            assert!(machine.tick(120).is_empty(), "settled once");
+        } else {
+            assert!(machine.ceiling.key_now().is_empty(), "{lines:?}");
+            assert_eq!(machine.closed_how(), Some(Closing::RemovedAtStart));
+        }
+    }
 }
 
 #[test]

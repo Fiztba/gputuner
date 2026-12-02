@@ -249,11 +249,20 @@ pub enum ProfileNameError {
     /// A control character (a tab, a line break) inside the name.
     #[error("a profile's name may not hold control characters such as tabs or line breaks")]
     ControlCharacter,
+    /// A character that cannot be seen or that changes the order in which
+    /// text is shown ([`crate::text::is_invisible`]): with it, two names
+    /// could look the same and be different, or read as something else.
+    #[error(
+        "a profile's name may not hold characters that cannot be seen or that change the \
+         direction of text"
+    )]
+    InvisibleCharacter,
 }
 
 /// Checks a profile's name and returns it trimmed: 1 to
 /// [`PROFILE_NAME_MAX_CHARS`] characters once the white space around it is
-/// taken off, and no control character inside.
+/// taken off, and neither a control character nor one that hides or
+/// reorders text inside.
 pub fn validate_profile_name(name: &str) -> Result<&str, ProfileNameError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -262,6 +271,9 @@ pub fn validate_profile_name(name: &str) -> Result<&str, ProfileNameError> {
     if trimmed.chars().any(char::is_control) {
         return Err(ProfileNameError::ControlCharacter);
     }
+    if trimmed.chars().any(crate::text::is_invisible) {
+        return Err(ProfileNameError::InvisibleCharacter);
+    }
     let chars = trimmed.chars().count();
     if chars > PROFILE_NAME_MAX_CHARS {
         return Err(ProfileNameError::TooLong { chars });
@@ -269,11 +281,17 @@ pub fn validate_profile_name(name: &str) -> Result<&str, ProfileNameError> {
     Ok(trimmed)
 }
 
-/// Whether two names count as the same name: compared trimmed and without
-/// regard to case, so that two profiles of one GPU model cannot differ in
-/// capitals only.
+/// Whether two names count as the same name: compared trimmed, without
+/// regard to case and without the characters that cannot be seen, so that
+/// two profiles of one GPU model cannot differ in capitals only, nor in
+/// something nobody can see (a name stored before such characters were
+/// refused may still hold one).
 pub fn same_profile_name(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
+    let seen = |name: &str| -> String {
+        let kept: String = name.chars().filter(|c| !crate::text::is_invisible(*c)).collect();
+        kept.trim().to_lowercase()
+    };
+    seen(a) == seen(b)
 }
 
 /// The profile id made from `number`: `p-` and 16 hexadecimal digits.

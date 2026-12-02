@@ -105,6 +105,16 @@ public sealed partial class OverrideViewModel
 
     internal const string KeepLabel = "Keep";
 
+    /// <summary>
+    /// Inside the two minutes after a reload whose check passed at once: when Keep becomes
+    /// available, as the time of day here (the service names the seconds left; the page adds them
+    /// to when it got the state).
+    /// </summary>
+    internal static string KeepAvailableText(DateTimeOffset at) =>
+        "Keep becomes available at " +
+        at.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) +
+        ", once the two minutes after the reload of the graphics driver are over.";
+
     internal const string RemoveLabel = "Remove...";
 
     // Allow unvalidated overrides.

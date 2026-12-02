@@ -2,7 +2,7 @@
 //! `uninstall` and `status`, against the fake machine. Everything happens in
 //! folders under the temp directory.
 
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use gt_platform::hash::sha256_hex;
@@ -328,40 +328,155 @@ fn a_second_stage_replaces_the_copies_and_what_an_interrupted_one_left() {
     assert!(to_json(&staged)["replaced_earlier_copies"] == json!(true));
 }
 
+/// The entries beside the staging folder that it was set aside as, sorted.
+fn set_aside_beside(machine: &Machine) -> Vec<PathBuf> {
+    let dir = staging_of(machine);
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let prefix = format!("{name}.untrusted-{}-", machine.hooks.now_ms.get() / 1000);
+    let parent = dir.parent().unwrap();
+    let found: Vec<PathBuf> = Machine::names_in(parent)
+        .into_iter()
+        .filter(|entry| entry.starts_with(&prefix))
+        .map(|entry| parent.join(entry))
+        .collect();
+    for path in &found {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name.len(), prefix.len() + 16, "sixteen unpredictable digits: {name}");
+    }
+    found
+}
+
+/// Checks that the staging folder now in place passes the check and holds
+/// the two programs of the source folder.
+fn freshly_staged(machine: &Machine, staged: &Staged) {
+    let dir = staging_of(machine);
+    secure_dir::check_dir(&dir, &machine.trust).unwrap();
+    assert!(staged.created && !staged.replaced);
+    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+        let source = std::fs::read(machine.source_dir.join(name)).unwrap();
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), source);
+        secure_dir::check_file(&dir.join(name), &machine.trust).unwrap();
+    }
+}
+
 #[test]
-fn a_staging_folder_that_is_a_junction_fails_the_check_or_holds_a_strangers_file_is_left_alone() {
-    // A junction where the staging folder goes: refused, and nothing is
-    // written where it points.
+fn a_staging_folder_that_is_a_junction_is_set_aside_and_nothing_is_written_where_it_points() {
     let machine = Machine::new("stagejunction");
     let target = elsewhere(&machine, "target");
     std::fs::write(target.join("theirs.txt"), b"not the app's").unwrap();
     let dir = staging_of(&machine);
     junction(&dir, &target);
-    let message = refused(&machine);
-    assert!(
-        message.contains(&format!(
-            "The staging folder {} is not trusted: it is a junction or link, not a real directory.",
-            dir.display()
-        )),
-        "{message}"
-    );
-    assert!(message.contains("An administrator has to remove that folder"), "{message}");
-    assert!(message.ends_with("Nothing was changed."), "{message}");
-    assert_eq!(Machine::names_in(&target), ["theirs.txt"]);
-    // The entry is still the junction itself (a reparse point).
-    let attributes = std::fs::symlink_metadata(&dir).unwrap().file_attributes();
+    let staged = staged(&machine);
+    freshly_staged(&machine, &staged);
+    let aside = set_aside_beside(&machine);
+    assert_eq!(staged.set_aside, aside);
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    // What was set aside is the junction itself (a reparse point), and
+    // nothing was written where it points.
+    let attributes = std::fs::symlink_metadata(&aside[0]).unwrap().file_attributes();
     assert_ne!(attributes & 0x400, 0, "{attributes:#x}");
+    assert_eq!(Machine::names_in(&target), ["theirs.txt"]);
+    let said = machine.said();
+    for part in [
+        format!(
+            "Set aside {} as {}: it is a junction or link, not a real directory.",
+            dir.display(),
+            aside[0].display()
+        ),
+        "Stage reads and uses nothing in it, and an administrator may delete it.".to_owned(),
+        format!("Created the staging folder {}.", dir.display()),
+    ] {
+        assert!(said.contains(&part), "{part:?} missing from:\n{said}");
+    }
+    // No Explorer sentence: this is not an entry for the caller's account.
+    assert!(!said.contains("File Explorer"), "{said}");
+}
 
-    // A folder another account can change: refused, and untouched.
+#[test]
+fn a_staging_folder_another_account_can_change_is_set_aside_unread_and_the_stage_succeeds() {
     let machine = Machine::new("stageuntrusted");
     staged(&machine);
     let dir = staging_of(&machine);
     Machine::let_users_write(&dir);
-    let message = refused(&machine);
-    assert!(message.contains("is not trusted: it can be written by S-1-5-32-545"), "{message}");
-    assert_eq!(std::fs::read(dir.join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);
-    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    // What lies in the untrusted folder is not read or used: a newer build
+    // is staged from the source, and the copies set aside stay as they were.
+    std::fs::write(dir.join("planted.dll"), b"a stranger's file").unwrap();
+    std::fs::write(machine.source_dir.join(SERVICE_EXE_NAME), b"service program, newer").unwrap();
+    std::fs::write(machine.source_dir.join(CLI_EXE_NAME), b"command line program, newer").unwrap();
+    machine.hooks.said.borrow_mut().clear();
 
+    let staged = staged(&machine);
+    freshly_staged(&machine, &staged);
+    let aside = set_aside_beside(&machine);
+    assert_eq!(staged.set_aside, aside);
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(Machine::names_in(&aside[0]), [SERVICE_EXE_NAME, CLI_EXE_NAME, "planted.dll"]);
+    assert_eq!(std::fs::read(aside[0].join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);
+    assert_eq!(std::fs::read(aside[0].join(CLI_EXE_NAME)).unwrap(), NEW_CLI_BYTES);
+    assert_eq!(staged.files[0].sha256, sha256_hex(b"service program, newer").unwrap());
+    let said = machine.said();
+    for part in [
+        format!(
+            "Set aside {} as {}: it can be written by S-1-5-32-545",
+            dir.display(),
+            aside[0].display()
+        ),
+        "Stage reads and uses nothing in it, and an administrator may delete it.".to_owned(),
+        format!("Created the staging folder {}.", dir.display()),
+    ] {
+        assert!(said.contains(&part), "{part:?} missing from:\n{said}");
+    }
+    assert!(!said.contains("File Explorer"), "{said}");
+    assert_eq!(staged.report.lines, *machine.hooks.said.borrow());
+    let value = to_json(&staged);
+    assert_eq!(value["set_aside"], json!([aside[0].display().to_string()]));
+    assert_eq!(value["created"], json!(true));
+    // Nothing but the staging folder was touched.
+    assert!(machine.events().is_empty(), "{:?}", machine.events());
+    assert!(!machine.program_dir.exists() && !machine.data_dir.exists());
+}
+
+#[test]
+fn a_staging_folder_that_cannot_be_set_aside_stops_stage_after_three_attempts() {
+    let machine = Machine::new("stagestuck");
+    staged(&machine);
+    let dir = staging_of(&machine);
+    Machine::let_users_write(&dir);
+    // Whoever made the folder keeps a file in it open: Windows then refuses
+    // to rename the folder.
+    std::fs::write(dir.join("held.txt"), b"x").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join("held.txt"))
+        .unwrap();
+    machine.hooks.said.borrow_mut().clear();
+    let (step, message, aftermath) = failure(stage(&machine.env()).unwrap_err());
+    drop(held);
+    assert_eq!(step, "Stage");
+    assert!(aftermath.is_empty());
+    let me = machine.token.as_ref().unwrap().user_sid.clone();
+    for part in [
+        format!("The staging folder {} is still not trusted (it can be written by", dir.display()),
+        "after 3 attempts to set it aside (the last rename failed: it MoveFileExW failed"
+            .to_owned(),
+        format!("It is owned by {me}"),
+        "a process of that account may be holding it open".to_owned(),
+        "then run stage again.".to_owned(),
+    ] {
+        assert!(message.contains(&part), "{part:?} missing from: {message}");
+    }
+    // Three renames, each after a pause but the first: the attempts are
+    // bounded and nothing waited for long.
+    assert_eq!(gt_svcctl::Clock::now(&machine.clock), std::time::Duration::from_millis(750));
+    assert!(set_aside_beside(&machine).is_empty());
+    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME, "held.txt"]);
+    assert!(machine.said().is_empty(), "{}", machine.said());
+}
+
+#[test]
+fn a_trusted_staging_folder_that_holds_a_strangers_file_is_still_refused() {
     // A stranger's file, and a folder under a program's own name: refused
     // with the list, and the copies are not replaced.
     let machine = Machine::new("stagestranger");

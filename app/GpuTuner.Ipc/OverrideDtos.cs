@@ -134,6 +134,17 @@ public sealed record OverrideState(
     public long? ReloadBegunAtUnixS { get; init; }
 
     /// <summary>
+    /// While the override is on trial after a reload of the graphics driver whose check passed at
+    /// once, and the two minutes after that reload are not over: in how many seconds Keep becomes
+    /// possible (rounded up), as the service counted when it sent this state; <c>keep_override</c>
+    /// is refused until then. Seconds left, not a time of day: the service counts the two minutes in
+    /// the waits of its watch, not on a clock. Null when nothing is waited for, from an older
+    /// service, and then not written to the wire.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? KeepPossibleInS { get; init; }
+
+    /// <summary>
     /// Override values GPUTuner did not write that the service deleted (<c>remove_foreign_override</c>)
     /// after the driver may have loaded them, while that removal is the last thing the override
     /// journal records; null otherwise, from an older service, and then not written to the wire.

@@ -230,6 +230,33 @@ fn a_keep_that_did_not_keep_says_so() {
     assert!(!text.contains("in force:"), "{text}");
 }
 
+/// Brief P41-R, R1: inside the two minutes after a reload the state says in
+/// how many seconds Keep becomes possible, in place of how to keep it now,
+/// and the service's refusal names the seconds left.
+#[test]
+fn inside_the_two_minutes_after_a_reload_the_state_and_the_refusal_say_when_keep_is_possible() {
+    let mut state = example_state();
+    state.status = OverrideStatus::OnTrial;
+    state.keep_possible_in_s = Some(95);
+    let text = kept("service", NVIDIA_LABEL, &state);
+    let later = "\n  in force: raised ceilings, on trial\n    It can be kept in 95 s, once the two \
+                 minutes after the reload of the graphics driver are over: then run 'gputuner \
+                 override keep' from an elevated administrator terminal. ";
+    assert!(text.contains(later), "{text}");
+    assert!(!text.contains("To keep it, run "), "{text}");
+    // Once nothing is waited for, as before.
+    state.keep_possible_in_s = None;
+    assert!(kept("service", NVIDIA_LABEL, &state).contains("on trial\n    To keep it, run "));
+    // The refusal is the service's sentence, with the seconds left.
+    let sentence = "the override is on trial, and 95 s of the two minutes after the reload of the \
+                    graphics driver are left; keep it then";
+    let mut fake = keeping();
+    fake.refuse(Method::KeepOverride, "not_available", sentence);
+    let error = run_override(&mut fake, &keep_command(None), false).unwrap_err();
+    assert_eq!(error.to_string(), sentence);
+    assert_eq!(failure_code(&error), 1);
+}
+
 #[test]
 fn each_refusal_prints_the_services_sentence_and_exits_with_code_1() {
     let sentence = "the proof cannot be kept: remove it, restart Windows, then write a ceiling";

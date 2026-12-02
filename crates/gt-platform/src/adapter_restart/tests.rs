@@ -42,6 +42,18 @@ fn install_flags_map_to_the_outcome() {
 }
 
 #[test]
+fn an_error_of_the_class_installer_itself_is_a_restart_that_may_have_been_made() {
+    // Windows may have stopped the device before the call failed: the same
+    // kind as an answer that could not be read, which the service takes for
+    // "may have restarted"; not `Api`, which it takes for "nothing asked".
+    let error = class_installer_failed(0x8007_001F);
+    assert!(matches!(error, DeviceError::Failed(_)), "{error:?}");
+    let text = error.to_string();
+    assert!(text.contains("SetupDiCallClassInstaller failed with code 0x8007001f"), "{text}");
+    assert!(text.contains("may be restarting"), "{text}");
+}
+
+#[test]
 fn guid_is_written_in_the_registry_form() {
     assert_eq!(guid_text(&DISPLAY_CLASS_GUID), "{4d36e968-e325-11ce-bfc1-08002be10318}");
 }

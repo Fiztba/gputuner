@@ -21,11 +21,11 @@
 //! 5. Windows is asked to restart the adapter, through the watch's seam.
 //!    Restarted: `restarting`. A restart of the computer is needed: the
 //!    record is taken back, discovery is woken, `windows_restart_needed`.
-//!    The call failed before anything was restarted: the same, answered as
-//!    an error. A call whose answer could not be read after Windows was
-//!    asked may have restarted the adapter: it is treated as restarting,
-//!    and the record stays, so that the adapter's return, or the wait for
-//!    it, decides.
+//!    A failure before Windows was asked (opening the device, setting the
+//!    parameters): the same, answered as an error. A call to the class
+//!    installer that failed, or whose answer could not be read, may have
+//!    restarted the adapter: it is treated as restarting, and the record
+//!    stays, so that the adapter's return, or the wait for it, decides.
 //!
 //! Every step is logged with the client's account.
 
@@ -150,8 +150,9 @@ fn reload_in_gate(
         }
         Err(failure) if failure.may_have_restarted => {
             lines.push(format!(
-                "{asked}: Windows was asked to restart the display adapter {}, and its answer could \
-                 not be read ({}); the adapter is taken to be restarting",
+                "{asked}: Windows was asked to restart the display adapter {}, and may have \
+                 restarted it although the call did not end as it should ({}); the adapter is \
+                 taken to be restarting",
                 begun.instance_id, failure.text
             ));
             restarting(lines, adapters, gpu, asked, begun)

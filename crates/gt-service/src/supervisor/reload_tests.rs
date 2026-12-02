@@ -47,6 +47,18 @@ struct Machine {
     /// What the next discovery finds: [`WHOLE`], [`NO_GPU`] or
     /// [`DEGRADED`].
     finds: AtomicU8,
+    /// The problem number Windows reports on the adapter's device, as the
+    /// service's seam gives it to every engine; `None`: none.
+    problem: Arc<std::sync::Mutex<Option<u32>>>,
+}
+
+/// What Windows says of the adapter's device, by hand.
+struct Problems(Arc<std::sync::Mutex<Option<u32>>>);
+
+impl gt_engine::ceiling::at_start::DeviceProblems for Problems {
+    fn problem_of(&self, _gpu: &gt_core::GpuIdentity) -> Option<u32> {
+        *self.0.lock().unwrap()
+    }
 }
 
 /// The GPU whole.
@@ -66,7 +78,9 @@ impl Machine {
         let adapter = format!(r"PCI\VEN_10DE&DEV_1234\{gpu}");
         let watcher = HandWatcher::new(vec![adapter_at(&adapter, 1, identity("x", 0x10de, "1.0").pci)]);
         watcher.stop_on_restart(true);
-        let machine = Self { dir, gpu, adapter, ceiling, registry, watcher, finds: AtomicU8::new(WHOLE) };
+        let problem = Arc::new(std::sync::Mutex::new(None));
+        let finds = AtomicU8::new(WHOLE);
+        let machine = Self { dir, gpu, adapter, ceiling, registry, watcher, finds, problem };
         let engine = machine.engine();
         engine.put_firmware_image(&machine.id(), &image).unwrap();
         engine.apply_override(&machine.id(), &OverrideRequest::proof(), WHO).unwrap();
@@ -103,6 +117,7 @@ impl Machine {
         let mut engine = engine_in(&self.dir, gpus);
         engine.set_boot_session_source(Arc::new(|| Some(MONDAY)));
         engine.use_class_key(self.registry.clone());
+        engine.use_device_status(Arc::new(Problems(Arc::clone(&self.problem))));
         engine
     }
 
@@ -230,7 +245,7 @@ fn an_adapter_that_does_not_come_back_is_handled_through_the_registry_alone_then
 /// A reload whose new engine is not well, as `unwell` makes it, ends as an
 /// adapter that does not come back: `reload_failed` through the registry
 /// alone and exactly one more restart, never a third.
-fn unwell_return_is_reload_failed(tag: &str, unwell: impl FnOnce(&Machine)) {
+fn unwell_return_is_reload_failed(tag: &str, unwell: impl FnOnce(&Machine)) -> String {
     let machine = Arc::new(Machine::new(tag));
     let rig = machine.rig(Timing { reload_wait: Duration::from_millis(400), ..quiet() });
     wait_for("the engine", || machine.status(&rig) == Some(OverrideStatus::Written));
@@ -250,7 +265,9 @@ fn unwell_return_is_reload_failed(tag: &str, unwell: impl FnOnce(&Machine)) {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(machine.watcher.restarts().len(), 2, "exactly one second restart");
     assert_eq!(machine.registry.deleted().len(), 1);
+    let gpu = machine.gpu.clone();
     machine.tidy(rig);
+    gpu
 }
 
 #[test]
@@ -268,6 +285,81 @@ fn a_new_engine_whose_power_policies_cannot_be_read_ends_in_reload_failed() {
     unwell_return_is_reload_failed("sup-reload-unread", |machine| {
         machine.ceiling.fail_power(Some(gt_core::GpuError::other("the driver did not answer (a test)")));
     });
+}
+
+/// Brief P41-R, R2: the adapter comes back with a problem code while the
+/// vendor's library still answers. The decision at start leaves it to the
+/// wait, and the wait no longer finds the engine well: the values are
+/// deleted, the adapter is restarted once more, `reload_failed`.
+#[test]
+fn a_new_engine_whose_device_reports_a_problem_ends_in_reload_failed() {
+    let gpu = unwell_return_is_reload_failed("sup-reload-problem", |machine| {
+        *machine.problem.lock().unwrap() = Some(43);
+    });
+    let lines = log::capture::containing(&gpu);
+    let decided = "its display adapter's device reports a problem to Windows (code 43";
+    let waits = |line: &&String| line.contains(decided) && line.contains("the wait after Windows' answer decides");
+    assert!(lines.iter().any(|line| waits(&line)), "{lines:?}");
+}
+
+/// The narrower point of R2, on the service's side: a check after the
+/// reload that is made after the wait's engine was taken into use (as the
+/// watch's retry of one that could not read makes it; here the engine is
+/// asked to decide again by hand, since the rig has no watch) leaves the
+/// wait running, and the end of the wait carries out what it decided: a
+/// check that passed settles it with nothing deleted, and one that wants
+/// the adapter restarted once more has it restarted, not `reload_failed`.
+#[test]
+fn a_check_made_after_the_engine_was_taken_is_carried_out_at_the_end_of_the_wait() {
+    for (tag, max_mw) in [("sup-reload-late-check-pass", 174_000), ("sup-reload-late-check-wrong", 170_000)] {
+        let machine = Arc::new(Machine::new(tag));
+        let rig = machine.rig(Timing { reload_wait: Duration::from_millis(1_500), ..quiet() });
+        wait_for("the engine", || machine.status(&rig) == Some(OverrideStatus::Written));
+        let first = rig.slot.get().unwrap();
+        machine.reload(&rig);
+        machine.ceiling.fail_power(Some(gt_core::GpuError::other("the driver did not answer (a test)")));
+        machine.back_with(max_mw);
+        wait_for("the new engine", || rig.slot.get().is_some_and(|engine| !Arc::ptr_eq(&engine, &first)));
+        // The supervisor looks at the waits right after it watches the new
+        // engine's adapters: give it that moment before the policies answer.
+        let watching = "adapter watch: watching the display adapters of the engine's GPUs";
+        wait_for("the new engine's watch", || machine.lines(watching).len() == 2);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(rig.adapters.reloads().len(), 1, "{tag}: an engine that cannot read ends no wait");
+        // The policies answer again, and the check is made.
+        machine.ceiling.fail_power(None);
+        let engine = rig.slot.get().unwrap();
+        let lines = engine.override_at_start(true);
+        assert!(lines.iter().any(|line| line.contains("the check after the driver loaded is made at once")), "{tag}: {lines:?}");
+        drop(engine);
+        if max_mw == 174_000 {
+            assert_eq!(machine.status(&rig), Some(OverrideStatus::OnTrial));
+            wait_for("the end of the wait", || rig.adapters.reloads().is_empty());
+            let settled = "was settled within the wait after Windows answered restart 1";
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while machine.lines(settled).is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(machine.lines(settled).len(), 1, "{tag}: {:?}", machine.lines(""));
+            assert_eq!(machine.watcher.restarts().len(), 1, "{tag}: no second restart");
+            assert!(machine.registry.deleted().is_empty(), "{tag}: nothing deleted through the registry");
+            assert_eq!(machine.ceiling.key_now().len(), 1, "{tag}");
+        } else {
+            assert!(machine.ceiling.key_now().is_empty(), "{tag}: the check deleted the values");
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while machine.watcher.restarts().len() < 2 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(machine.watcher.restarts().len(), 2, "{tag}: {lines:?} {:?}", machine.lines(""));
+            assert!(matches!(machine.journal().status, JournalStatus::Closed { how: Closing::Unexpected, .. }), "{tag}");
+            assert!(machine.registry.deleted().is_empty(), "{tag}: not reload_failed");
+            machine.back_with(175_000);
+            wait_for("the driver let go", || machine.status(&rig) == Some(OverrideStatus::Unexpected));
+            std::thread::sleep(Duration::from_millis(1_000));
+            assert_eq!(machine.watcher.restarts().len(), 2, "{tag}: no third restart");
+        }
+        machine.tidy(rig);
+    }
 }
 
 #[test]

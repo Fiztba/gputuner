@@ -242,6 +242,21 @@ impl NvidiaBackend {
     }
 }
 
+/// The largest board power taken for a reading, in milliwatts: a sanity
+/// bound far above any graphics card, not a hardware value.
+pub const BOARD_POWER_SANITY_MW: u32 = 2_000_000;
+
+/// A board power the driver reported, when it can be one: a GPU that
+/// answers draws something, so 0 mW is no reading, and neither is anything
+/// above [`BOARD_POWER_SANITY_MW`]. The adapter budget counts this number
+/// as the GPU's draw: a zero taken at its word would read as room that is
+/// not there and would keep the drain guard from seeing that the machine
+/// is near its limit (the third review, 2026-11-27). With no reading the
+/// budget counts the GPU's limit in force instead. Pure.
+pub fn plausible_board_power_mw(mw: u32) -> Option<u32> {
+    (1..=BOARD_POWER_SANITY_MW).contains(&mw).then_some(mw)
+}
+
 /// Turns "the driver answered, but with nothing plausible" into an error.
 fn plausible<T>(r: Result<Option<T>, GpuError>, what: &str) -> Result<T, GpuError> {
     r?.ok_or_else(|| GpuError::other(format!("no plausible {what} value was returned")))

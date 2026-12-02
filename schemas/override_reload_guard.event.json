@@ -1,0 +1,149 @@
+{
+  "event": "override",
+  "data": {
+    "state": {
+      "gpu": "pci-10de-2860-0100",
+      "status": "on_trial",
+      "image": {
+        "sha256": "5f2c1d0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d",
+        "bytes": 262148,
+        "stored": true,
+        "taken_at_unix_s": 1762790400
+      },
+      "map": {
+        "firmware_version": "95.06.25.00.4A",
+        "table_offset": 566016,
+        "entry_bytes": 91,
+        "entries": 20,
+        "field_position": 2,
+        "policies": [
+          {
+            "index": 2,
+            "role": "total_board_power",
+            "unit": "milliwatt",
+            "min": {
+              "offset": 566252,
+              "factory": 35000,
+              "confirmed": true
+            },
+            "default": {
+              "offset": 566256,
+              "factory": 115000,
+              "confirmed": true
+            },
+            "max": {
+              "offset": 566260,
+              "factory": 140000,
+              "confirmed": false
+            }
+          },
+          {
+            "index": 9,
+            "role": "board_input_current",
+            "unit": "milliampere",
+            "min": {
+              "offset": 566889,
+              "factory": 1000,
+              "confirmed": true
+            },
+            "default": {
+              "offset": 566893,
+              "factory": 9800,
+              "confirmed": true
+            },
+            "max": {
+              "offset": 566897,
+              "factory": 9800,
+              "confirmed": true
+            }
+          },
+          {
+            "index": 13,
+            "role": "core_rail",
+            "unit": "milliampere",
+            "min": {
+              "offset": 567253,
+              "factory": 1,
+              "confirmed": true
+            },
+            "default": {
+              "offset": 567257,
+              "factory": 150000,
+              "confirmed": true
+            },
+            "max": {
+              "offset": 567261,
+              "factory": 150000,
+              "confirmed": true
+            }
+          }
+        ],
+        "key_effect": "in_effect"
+      },
+      "no_map_reason": null,
+      "key_values": [
+        {
+          "name": "romOverride00",
+          "data_hex": "950625004af4a3080004f0490200",
+          "record": {
+            "version_hex": "950625004a",
+            "offset": 566260,
+            "value": 150000
+          },
+          "own": true,
+          "touches": {
+            "policy": 2,
+            "role": "total_board_power",
+            "unit": "milliwatt",
+            "field": "maximum",
+            "factory": 140000
+          }
+        }
+      ],
+      "key_error": null,
+      "own": {
+        "proof": false,
+        "values": [
+          {
+            "name": "romOverride00",
+            "data_hex": "950625004af4a3080004f0490200",
+            "touches": {
+              "policy": 2,
+              "role": "total_board_power",
+              "unit": "milliwatt",
+              "field": "maximum",
+              "factory": 140000
+            },
+            "value": 150000
+          }
+        ],
+        "written_at_unix_s": 1763553600,
+        "restart_needed": false
+      },
+      "check": {
+        "at_unix_s": 1763557320,
+        "passed": true,
+        "text": "The check after the driver loaded passed: the maximum of policy 2 (total board power) reads 150.0 W, as written (140.0 W in the firmware); every other minimum, default and maximum of the 3 policies reads as before, and no policy appeared or went.",
+        "platform_before": {
+          "envelope_mw": 230000,
+          "target_mw": 140000,
+          "target_low_mw": 115000,
+          "target_high_mw": 115000
+        },
+        "platform_after": {
+          "envelope_mw": 230000,
+          "target_mw": 150000,
+          "target_low_mw": 115000,
+          "target_high_mw": 115000
+        },
+        "enforced_limit_mw": 140000
+      },
+      "proof": {
+        "passed": true,
+        "at_unix_s": 1763470920,
+        "text": "The check after the driver loaded passed: the maximum of policy 2 (total board power) reads 139.0 W, as written (140.0 W in the firmware)."
+      },
+      "keep_possible_in_s": 115
+    }
+  }
+}

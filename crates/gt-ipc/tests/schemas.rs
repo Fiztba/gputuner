@@ -331,6 +331,24 @@ fn every_schema_file_round_trips_through_its_type() {
     assert_eq!(event.event, gt_ipc::methods::OVERRIDE_EVENT);
     let data: gt_ipc::methods::OverrideEvent = round_trip(name, &event.data);
     assert_eq!(data.state, kept_override);
+    assert_eq!(kept_override.keep_possible_in_s, None, "nothing waits for a kept override");
+    // Inside the two minutes after a reload whose check passed at once: on
+    // trial, and Keep possible in 115 s; otherwise the state of the keep.
+    let name = "override_reload_guard.event.json";
+    let event: Event = round_trip(name, &load(name));
+    assert_eq!(event.event, gt_ipc::methods::OVERRIDE_EVENT);
+    let guarded: gt_ipc::methods::OverrideEvent = round_trip(name, &event.data);
+    assert_eq!(guarded.state.status, OverrideStatus::OnTrial);
+    assert_eq!(guarded.state.keep_possible_in_s, Some(115));
+    let mut same = guarded.state.clone();
+    same.status = OverrideStatus::Kept;
+    same.keep_possible_in_s = None;
+    assert_eq!(same, kept_override);
+    // An older service's state has no such field, and reads as waiting for nothing.
+    let mut older = event.data["state"].clone();
+    older.as_object_mut().unwrap().remove("keep_possible_in_s");
+    let older: gt_core::OverrideState = serde_json::from_value(older).unwrap();
+    assert_eq!(older.keep_possible_in_s, None);
     // A reload is answered while it is under way: the values are written, a
     // restart of Windows is no longer what they wait for, and the state
     // says when the reload began.
@@ -406,6 +424,7 @@ fn every_schema_file_round_trips_through_its_type() {
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     // The `override` event's example was checked above, beside the state it carries.
     seen.insert("override.event.json".to_owned());
+    seen.insert("override_reload_guard.event.json".to_owned());
     // The `budget` event: a calibration that ended with both numbers stored.
     let name = "budget.event.json";
     let event: Event = round_trip(name, &load(name));

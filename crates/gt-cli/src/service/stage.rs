@@ -1,13 +1,22 @@
 //! `gputuner service stage`: copies `gputuner.exe` and `gputuner-service.exe`
-//! from the folder it runs from into the staging folder beside the program
-//! folder (see `staging`), which only administrators can change, and prints
-//! the size and SHA-256 of each copy. Install takes its programs only from
-//! such a folder.
+//! (and `gputuner-window.exe`, when the build holds one) from the folder it
+//! runs from into the staging folder beside the program folder (see
+//! `staging`), which only administrators can change, and prints the size
+//! and SHA-256 of each copy. Install takes its programs only from such a
+//! folder. A build without a window is staged without one and says so in
+//! one line; the window of an earlier stage is then removed, as stage
+//! replaces the folder's contents.
 //!
 //! Staging checks nothing about where the files came from: that is the
 //! administrator's to compare, between this command and install, which it
 //! does not run itself. Nothing but the staging folder is touched: no
 //! service, no registry, no program or data folder.
+//!
+//! A staging folder that fails the trust check is set aside, as install
+//! does with the data folder (`folders::fresh_folder`): the entry itself is
+//! renamed, a new protected folder is made and checked, and nothing in the
+//! one set aside is read or used. One that passes and holds something
+//! unexpected is still refused.
 //!
 //! Each source file must be a real file (not a junction or link) on a disk.
 //! It is opened once, with nobody allowed to write it while it is open, and
@@ -38,7 +47,7 @@ use std::path::{Path, PathBuf};
 
 use gt_platform::hash::sha256_hex;
 use gt_platform::secure_dir::{self, SecureDirError};
-use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME};
 use serde_json::{json, Value};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
@@ -48,8 +57,12 @@ use windows::Win32::Storage::FileSystem::{
 };
 
 use super::env::Env;
-use super::programs::{move_with_retries, new_name, MAX_PROGRAM_BYTES, PROGRAM_NAMES};
+use super::programs::{
+    is_there, move_order, move_with_retries, names_in_words, new_name,
+    no_window_line, ALL_PROGRAM_NAMES, MAX_PROGRAM_BYTES, PROGRAM_NAMES,
+};
 use super::staging::{self, Entry, STAGE_LOCK_NAME, STAGING_KIND};
+use super::folders::Guarded;
 use super::{checks, folders, text, winfile, ActionError, Progress, Report};
 
 /// The name of this action in messages.
@@ -79,7 +92,15 @@ pub struct Staged {
     pub created: bool,
     /// Whether earlier copies were there and were replaced.
     pub replaced: bool,
-    /// The two programs, the service first.
+    /// Every staging folder that failed the trust check and was set aside,
+    /// under its new name. Nothing in them was read or used; an
+    /// administrator may delete them.
+    pub set_aside: Vec<PathBuf>,
+    /// Whether the build holds the window (`gputuner-window.exe`) and it
+    /// was staged. Without one, a window of an earlier stage was removed.
+    pub window: bool,
+    /// The programs, the service first, then the command line program,
+    /// then the window when the build holds one.
     pub files: Vec<StagedFile>,
     /// The command that installs from the staging folder: one line, or one
     /// line per kind of terminal when the path needs quotes.
@@ -96,6 +117,20 @@ fn failed(message: impl Into<String>) -> ActionError {
 /// a folder, junction or link), not empty and at most [`MAX_PROGRAM_BYTES`]
 /// long. Nobody may write it while it is open. Read-only.
 pub fn read_program(path: &Path) -> Result<Vec<u8>, String> {
+    read_program_if_there(path)?.ok_or_else(|| {
+        format!(
+            "{} is missing. Stage needs gputuner.exe and gputuner-service.exe side by side in \
+             the folder it runs from.",
+            path.display()
+        )
+    })
+}
+
+/// [`read_program`] for a program a build may come without (the window):
+/// `None` when nothing of that name is there. Anything that is there under
+/// the name, a link or a folder included, is judged as [`read_program`]
+/// judges it. Read-only.
+pub fn read_program_if_there(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let shown = path.display();
     let opened = OpenOptions::new()
         .read(true)
@@ -105,12 +140,7 @@ pub fn read_program(path: &Path) -> Result<Vec<u8>, String> {
         .open(path);
     let file = match opened {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!(
-                "{shown} is missing. Stage needs gputuner.exe and gputuner-service.exe side by \
-                 side in the folder it runs from."
-            ))
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{shown} could not be opened: {e}.")),
     };
     // SAFETY: the handle belongs to `file`, which is borrowed for the call.
@@ -146,7 +176,7 @@ pub fn read_program(path: &Path) -> Result<Vec<u8>, String> {
     if bytes.is_empty() {
         return Err(format!("{shown} is empty, which no program is."));
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 /// The SHA-256 of `bytes` for a message about `path`.
@@ -190,19 +220,12 @@ fn read_back(env: &Env<'_>, path: &Path) -> Result<(String, u64), String> {
     Ok((hash(&bytes, path)?, bytes.len() as u64))
 }
 
-/// Creates the staging folder, or checks an existing one, takes its lock and
-/// makes sure it holds nothing but earlier copies. Returns whether it was
-/// created, whether earlier copies are there, and the lock.
-fn prepare(env: &Env<'_>, dir: &Path) -> Result<(bool, bool, File), String> {
+/// Takes the lock of the staging folder `dir`, which has just passed the
+/// trust check ([`folders::fresh_folder`]), and makes sure it holds nothing
+/// but earlier copies. Returns whether earlier copies are there, and the
+/// lock.
+fn prepare(env: &Env<'_>, dir: &Path) -> Result<(bool, File), String> {
     let shown = dir.display();
-    let created = secure_dir::create_protected_dir(dir, &env.trust, STAGING_KIND)
-        .map_err(|e| format!("The staging folder {shown} could not be created: it {e}."))?;
-    secure_dir::check_dir(dir, &env.trust).map_err(|e| {
-        format!(
-            "The staging folder {shown} is not trusted: it {e}. An administrator has to remove \
-             that folder; stage does not use it and does not change it."
-        )
-    })?;
     let lock = folders::take_named_lock(env, dir, STAGE_LOCK_NAME, STAGING_KIND)?;
     let found = staging::entries(dir)
         .map_err(|e| format!("The staging folder {shown} could not be listed: {e}."))?;
@@ -210,7 +233,7 @@ fn prepare(env: &Env<'_>, dir: &Path) -> Result<(bool, bool, File), String> {
     if !strangers.is_empty() {
         return Err(format!(
             "The staging folder {shown} holds what stage did not put there: {}. Stage uses the \
-             folder only when it holds nothing but earlier copies of its two programs, and it \
+             folder only when it holds nothing but earlier copies of its programs, and it \
              changed nothing in it. An administrator has to remove these entries (or the \
              folder); then run stage again.",
             strangers.join(", ")
@@ -224,14 +247,17 @@ fn prepare(env: &Env<'_>, dir: &Path) -> Result<(bool, bool, File), String> {
         }
     }
     let replaced = found.iter().any(|(_, kind)| *kind == Entry::Program);
-    Ok((created, replaced, lock))
+    Ok((replaced, lock))
 }
 
-/// Puts the two programs, already read, into the staging folder: both
-/// `.new` files first, then each moved over the earlier copy.
-fn put_in_place(env: &Env<'_>, dir: &Path, contents: &[(&str, Vec<u8>)]) -> Result<(), String> {
+/// Puts the programs, already read, into the staging folder: every `.new`
+/// file first, then each moved over the earlier copy, in the order install
+/// moves them (the window, when the build holds one, first). Without a
+/// window in the build, the window of an earlier stage is removed last, so
+/// that the folder holds one build; returns whether it was.
+fn put_in_place(env: &Env<'_>, dir: &Path, contents: &[(&str, Vec<u8>)]) -> Result<bool, String> {
     let remove_new_files = || {
-        for name in PROGRAM_NAMES {
+        for name in ALL_PROGRAM_NAMES {
             let _ = std::fs::remove_file(dir.join(new_name(name)));
         }
     };
@@ -241,8 +267,9 @@ fn put_in_place(env: &Env<'_>, dir: &Path, contents: &[(&str, Vec<u8>)]) -> Resu
             return Err(format!("{message} The staging folder holds what it held before."));
         }
     }
+    let window = contents.iter().any(|(name, _)| *name == WINDOW_EXE_NAME);
     let mut moved: Vec<&str> = Vec::new();
-    for (name, _) in contents {
+    for name in move_order(window) {
         let (new, target) = (dir.join(new_name(name)), dir.join(name));
         if let Err(code) = move_with_retries(env, &new, &target) {
             remove_new_files();
@@ -263,7 +290,20 @@ fn put_in_place(env: &Env<'_>, dir: &Path, contents: &[(&str, Vec<u8>)]) -> Resu
         }
         moved.push(name);
     }
-    Ok(())
+    let earlier_window = dir.join(WINDOW_EXE_NAME);
+    let remove_earlier = !window && is_there(&earlier_window);
+    if remove_earlier {
+        std::fs::remove_file(&earlier_window).map_err(|e| {
+            format!(
+                "The window an earlier stage put there, {}, could not be removed: {e}. The \
+                 staging folder now holds the new {} and that older window: do not install from \
+                 it before stage has run again.",
+                earlier_window.display(),
+                names_in_words(&PROGRAM_NAMES)
+            )
+        })?;
+    }
+    Ok(remove_earlier)
 }
 
 /// Stages the two programs from the folder this program is in. Needs
@@ -342,16 +382,39 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     // Each program is read once and whole; that is what is written.
     let mut contents: Vec<(&'static str, Vec<u8>)> = Vec::new();
     let mut hashes = Vec::new();
-    for name in PROGRAM_NAMES {
+    // The window is optional in a build; where it is there, it is read and
+    // judged as the other two are.
+    for name in ALL_PROGRAM_NAMES {
         let path = source_dir.join(name);
-        let bytes = read_program(&path).map_err(|m| failed(format!("{m} Nothing was changed.")))?;
+        let read = if name == WINDOW_EXE_NAME {
+            read_program_if_there(&path)
+        } else {
+            read_program(&path).map(Some)
+        };
+        let Some(bytes) = read.map_err(|m| failed(format!("{m} Nothing was changed.")))? else {
+            continue;
+        };
         hashes.push(hash(&bytes, &path).map_err(|m| failed(format!("{m} Nothing was changed.")))?);
         contents.push((name, bytes));
     }
+    let window = contents.iter().any(|(name, _)| *name == WINDOW_EXE_NAME);
 
-    let (created, replaced, lock) =
-        prepare(env, &dir).map_err(|message| failed(format!("{message} Nothing was changed.")))?;
-    put_in_place(env, &dir, &contents).map_err(failed)?;
+    // A staging folder that fails the trust check is set aside, never used
+    // or changed; each one set aside is said at once, so that it is named
+    // even when stage stops later.
+    let mut progress = Progress::new(env.hooks);
+    let fresh = folders::fresh_folder(env, &dir, Guarded::Staging, &mut progress).map_err(
+        |message| failed(format!("{message} Nothing else was changed.")),
+    )?;
+    let unchanged = if fresh.set_aside.is_empty() {
+        "Nothing was changed."
+    } else {
+        "Apart from setting the folder aside, nothing was changed."
+    };
+    let (replaced, lock) =
+        prepare(env, &dir).map_err(|message| failed(format!("{message} {unchanged}")))?;
+    let created = fresh.created;
+    let removed_window = put_in_place(env, &dir, &contents).map_err(failed)?;
 
     // Read back through the file check: the staged file must be what was read.
     let mut files = Vec::new();
@@ -373,7 +436,6 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     drop(lock);
 
     let install_command = text::command_lines(&dir.join(CLI_EXE_NAME), "install");
-    let mut progress = Progress::new(env.hooks);
     progress.say(if created {
         format!("Created the staging folder {}.", dir.display())
     } else if replaced {
@@ -388,12 +450,11 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     for file in &files {
         progress.say(format!("  {}: {} bytes, SHA-256 {}", file.name, file.size, file.sha256));
     }
-    progress.say(format!(
-        "These two files are what install will register to run as SYSTEM ({SERVICE_EXE_NAME} as \
-         the service). Staging checks nothing about where they came from, so this is the moment \
-         to compare the two SHA-256 values with the ones published for the release, or with a \
-         build you trust."
-    ));
+    if !window {
+        let earlier = dir.join(WINDOW_EXE_NAME);
+        progress.say(no_window_line(source_dir, removed_window.then_some((earlier.as_path(), false))));
+    }
+    progress.say(trust_note(window));
     progress
         .say("When they match, install from the staging folder in this administrator terminal:");
     for line in &install_command {
@@ -424,10 +485,36 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
         source_dir: source_dir.to_path_buf(),
         created,
         replaced,
+        set_aside: fresh.set_aside,
+        window,
         files,
         install_command,
         report: progress.into_report(),
     })
+}
+
+/// What the staged files are and what to compare, for the text and the
+/// JSON: the two programs install registers to run as SYSTEM and, when the
+/// build holds one, the window, which can be started with administrator
+/// rights. Pure.
+fn trust_note(window: bool) -> String {
+    if window {
+        format!(
+            "These three files are what install will put in the program folder: \
+             {SERVICE_EXE_NAME}, which it registers to run as SYSTEM, and {CLI_EXE_NAME} and \
+             {WINDOW_EXE_NAME}, which administrators run with their rights. Staging checks \
+             nothing about where they came from, so \
+             this is the moment to compare the three SHA-256 values with the ones published for \
+             the release, or with a build you trust."
+        )
+    } else {
+        format!(
+            "These two files are what install will register to run as SYSTEM ({SERVICE_EXE_NAME} \
+             as the service). Staging checks nothing about where they came from, so this is the \
+             moment to compare the two SHA-256 values with the ones published for the release, \
+             or with a build you trust."
+        )
+    }
 }
 
 /// What `stage` did as one JSON object with `snake_case` names: the same
@@ -450,11 +537,25 @@ pub fn to_json(staged: &Staged) -> Value {
         "source_folder": staged.source_dir.display().to_string(),
         "created": staged.created,
         "replaced_earlier_copies": staged.replaced,
+        "set_aside": staged
+            .set_aside
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>(),
+        "window_in_build": staged.window,
         "files": files,
         "install_command": staged.install_command,
         "checked_origin": false,
-        "note": "These two files are what install will register to run as SYSTEM. Staging checks \
-                 nothing about where they came from: compare the SHA-256 values with the ones \
-                 published for the release, or with a build you trust, before install.",
+        "note": if staged.window {
+            "These three files are what install will put in the program folder: the service \
+             program, which it registers to run as SYSTEM, and the command line program and the \
+             window, which administrators run with their rights. Staging checks nothing about \
+             where they came from: compare the SHA-256 values with the ones published for the \
+             release, or with a build you trust, before install."
+        } else {
+            "These two files are what install will register to run as SYSTEM. Staging checks \
+             nothing about where they came from: compare the SHA-256 values with the ones \
+             published for the release, or with a build you trust, before install."
+        },
     })
 }
