@@ -64,6 +64,9 @@ pub struct FakeControl {
     /// Something that happens on the machine while the registration is
     /// being deleted (another administrator at work, for example).
     pub during_delete: RefCell<Option<Box<dyn Fn()>>>,
+    /// What the service does on the machine as it is asked to stop (it
+    /// writes what it holds in memory into its data folder, for example).
+    pub during_stop: RefCell<Option<Box<dyn Fn()>>>,
     /// How many times a start of the stopped service is still answered
     /// "already running", as while the process it ran in has not ended.
     pub start_refusals: Cell<u32>,
@@ -81,6 +84,7 @@ impl FakeControl {
             on_stop: Cell::new(OnStop::Stops),
             delete_only_marks: Cell::new(false),
             during_delete: RefCell::new(None),
+            during_stop: RefCell::new(None),
             start_refusals: Cell::new(0),
             pending_looks: Cell::new(0),
         }
@@ -230,6 +234,9 @@ impl ServiceControl for FakeControl {
     fn request_stop(&self) -> Result<(), SvcError> {
         self.note("request_stop");
         self.check("request_stop")?;
+        if let Some(does) = self.during_stop.borrow().as_ref() {
+            does();
+        }
         let on_stop = self.on_stop.get();
         self.change(|_, status| {
             match status.state {

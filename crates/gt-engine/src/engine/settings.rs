@@ -132,6 +132,18 @@ impl Engine {
         // Held across the write so two callers cannot interleave their saves.
         let mut current = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = *current;
+        // The settings in memory are empty when the file could not be read
+        // at start. A change made from them would then be written over
+        // settings that are in the file after all, and erase the other
+        // setting without a word: where the load failed, the change is made
+        // to what the file holds now, when it can be read now.
+        if let SettingsHome::Dir(dir, trust) = &self.settings_home {
+            if !self.settings_failures.is_empty() {
+                if let Ok(Some(stored)) = settings_store::read(dir, trust) {
+                    next = stored;
+                }
+            }
+        }
         change(&mut next)?;
         match &self.settings_home {
             SettingsHome::Memory => {}

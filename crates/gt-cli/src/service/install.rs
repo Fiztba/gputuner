@@ -3,6 +3,16 @@
 //! to repeat.
 //!
 //! A failed step stops the install and says what was and was not done.
+//! One exception to the order: step 3 sets a data folder that fails the
+//! trust check aside and makes a new one, but with a service registered
+//! the service's files are carried over from it only after step 4 has
+//! stopped that service. A running service writes the same files: what
+//! it could not save while the folder was untrusted it writes into the
+//! new one (at its next look, and at its stop), and that is newer than
+//! the copy that was set aside. Carried over before the stop, a file
+//! could replace what the service had just written, or be replaced by
+//! it half a second later. So the folder is new before the stop, the
+//! service flushes into it as it stops, and what it wrote is kept.
 //! Steps 1 to 3 leave the service as it was. When a later step fails,
 //! install puts back what it can and reports what is now true. Between the
 //! registration (step 6) and the start (step 7) the service is registered
@@ -42,6 +52,8 @@ type StepFailure = (&'static str, String);
 /// One line naming the steps install did not get to because `failed` did
 /// not finish; `None` when it was the last one. Pure.
 fn not_reached(failed: &str) -> Option<String> {
+    // The second half of step 3 stands where step 4 stands.
+    let failed = if failed == folders::STEP_DATA_LATE { stop::STEP } else { failed };
     let position = LATER_STEPS.iter().position(|step| *step == failed)?;
     let later: Vec<String> =
         LATER_STEPS[position + 1..].iter().map(|step| step.replacen("Step", "step", 1)).collect();
@@ -56,14 +68,17 @@ fn version_text(hello: &HelloInfo) -> String {
     }
 }
 
-/// Steps 4 to 8, with 6b. The first failure is returned with the name of
-/// its step. `made_safe_mode` is set once step 6b has made a Safe Mode
-/// registration that was not there before, which a later failure undoes.
+/// Steps 4 to 8, with 6b, and after step 4 the second half of step 3 for
+/// the folders in `carry_from` (data folders set aside while a service is
+/// registered). The first failure is returned with the name of its step.
+/// `made_safe_mode` is set once step 6b has made a Safe Mode registration
+/// that was not there before, which a later failure undoes.
 fn later_steps(
     env: &Env<'_>,
     checked: &Checked,
     source: &Source,
     existing: Option<&(Registration, Status)>,
+    carry_from: &[std::path::PathBuf],
     made_safe_mode: &mut bool,
     progress: &mut Progress<'_>,
 ) -> Result<Done, StepFailure> {
@@ -88,6 +103,10 @@ fn later_steps(
         None => format!("{what_was_done}, and nothing serves the pipe {}.", gt_platform::PIPE_NAME),
         Some(_) => format!("{what_was_done}; the pipe name is free."),
     });
+
+    // Step 3, second half: nothing of the old service writes the folder now.
+    folders::carry_into_data_folder(env, carry_from, &checked.data_dir, progress)
+        .map_err(|message| (folders::STEP_DATA_LATE, message))?;
 
     // Step 5: the programs.
     let step = |message: String| (programs::STEP, message);
@@ -248,13 +267,33 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
     let _lock = folders::prepare_program_folder(env, &checked.program_dir, &replacing, &mut progress)
         .map_err(|message| early_failure(folders::STEP_PROGRAM, message))?;
 
-    // Step 3: the data folder.
-    folders::prepare_data_folder(env, &checked.data_dir, &mut progress)
+    // Step 3: the data folder. With a service registered, the files of a
+    // folder that was set aside are carried over after step 4 (the module
+    // says why); without one, now.
+    let mut set_aside = folders::prepare_data_folder(env, &checked.data_dir, &mut progress)
         .map_err(|message| early_failure(folders::STEP_DATA, message))?;
+    if existing.is_none() {
+        folders::carry_into_data_folder(env, &set_aside, &checked.data_dir, &mut progress)
+            .map_err(|message| early_failure(folders::STEP_DATA, message))?;
+        set_aside.clear();
+    } else if !set_aside.is_empty() {
+        progress.say(
+            "The service's files are carried over from what was set aside once the old \
+             service has stopped: until then it may still write them."
+                .to_owned(),
+        );
+    }
 
     let mut made_safe_mode = false;
-    let done =
-        later_steps(env, &checked, &source, existing.as_ref(), &mut made_safe_mode, &mut progress);
+    let done = later_steps(
+        env,
+        &checked,
+        &source,
+        existing.as_ref(),
+        &set_aside,
+        &mut made_safe_mode,
+        &mut progress,
+    );
     match done {
         Ok(done) => {
             let window = window_line(&checked.program_dir, &source);
@@ -296,6 +335,11 @@ mod tests {
             "Install stopped before: step 8 (failure actions)."
         );
         assert_eq!(not_reached(verify::STEP_FAILURE_ACTIONS), None);
+        assert_eq!(
+            not_reached(folders::STEP_DATA_LATE).unwrap(),
+            "Install stopped before: step 5 (programs), step 6 (registration), step 6b (Safe \
+             Mode registration), step 7 (start and verify), step 8 (failure actions)."
+        );
         assert_eq!(not_reached(checks::STEP), None, "the checks say it themselves");
     }
 

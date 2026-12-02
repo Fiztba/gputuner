@@ -24,6 +24,10 @@ use super::{programs, text, winfile, Progress};
 pub const STEP_PROGRAM: &str = "Step 2 (program folder)";
 /// The name of step 3 in messages.
 pub const STEP_DATA: &str = "Step 3 (data folder)";
+/// The second half of step 3, made after step 4 when a service is
+/// registered: the files of a data folder that was set aside are carried
+/// over only once the old service has stopped.
+pub const STEP_DATA_LATE: &str = "Step 3 (data folder: carrying the service's files over)";
 
 /// How often an untrusted data or staging folder is set aside before the
 /// action stops.
@@ -438,23 +442,36 @@ pub fn fresh_folder(
     }
 }
 
-/// Step 3. Creates the data folder protected when it is missing, and sets
-/// an untrusted one aside ([`fresh_folder`]). From a folder that was set
-/// aside, every state file the service keeps is carried over under the
-/// contract's conditions ([`carry_over`]).
+/// Step 3, first half. Creates the data folder protected when it is
+/// missing, and sets an untrusted one aside ([`fresh_folder`]). Returns
+/// the folders that were set aside, in order, for [`carry_into_data_folder`].
 pub fn prepare_data_folder(
     env: &Env<'_>,
     dir: &Path,
     progress: &mut Progress<'_>,
-) -> Result<(), String> {
+) -> Result<Vec<PathBuf>, String> {
     let fresh = fresh_folder(env, dir, Guarded::Data, progress)?;
     progress.say(if fresh.created {
         format!("Created the data folder {}.", dir.display())
     } else {
         format!("The data folder {} passes the trust check.", dir.display())
     });
+    Ok(fresh.set_aside)
+}
+
+/// Step 3, second half. From every folder that was set aside, every state
+/// file the service keeps is carried over into the data folder `dir`
+/// under the contract's conditions ([`carry_over`]). With a service
+/// registered, install makes this half only after that service has
+/// stopped (step 4): a running service writes the same files.
+pub fn carry_into_data_folder(
+    env: &Env<'_>,
+    set_aside: &[PathBuf],
+    dir: &Path,
+    progress: &mut Progress<'_>,
+) -> Result<(), String> {
     let mut carried: Vec<String> = Vec::new();
-    for aside in &fresh.set_aside {
+    for aside in set_aside {
         carry_over(env, aside, dir, &mut carried, progress)?;
     }
     Ok(())

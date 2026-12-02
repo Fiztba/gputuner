@@ -74,6 +74,10 @@ struct Pending {
     /// The values above their control's factory maximum it applied, as the
     /// journal recorded them; empty for an apply at or below it.
     raised: Vec<RaisedValue>,
+    /// Its values were taken away on purpose inside its two minutes, and
+    /// the record could not be settled as stopped then: it is owed that
+    /// settling, as stopped whatever the settling that next comes is for.
+    released: bool,
 }
 
 /// Whether a power ceiling of this app's is `on_trial` or `kept` on a GPU at
@@ -116,8 +120,17 @@ impl StartUp {
 
     fn take(&self, gpu: &GpuId) -> Option<Pending> {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = pending.iter().position(|one| &one.gpu == gpu)?;
+        let index = pending.iter().position(|one| &one.gpu == gpu && !one.released)?;
         Some(pending.remove(index))
+    }
+
+    /// Takes the start-up applies that are owed a settling as stopped
+    /// ([`Pending::released`]).
+    fn take_released(&self) -> Vec<Pending> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let (released, rest) = std::mem::take(&mut *pending).into_iter().partition(|one| one.released);
+        *pending = rest;
+        released
     }
 }
 
@@ -484,6 +497,7 @@ impl Tuning {
                     values: profile.values,
                     boot_session: session,
                     raised,
+                    released: false,
                 });
                 let before = applied.state.before.as_ref().map_or_else(String::new, plain);
                 Some(format!(

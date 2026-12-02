@@ -21,14 +21,28 @@
 //!   journal says it was written. A value with other bytes is left alone and
 //!   reported. A journal that cannot be read is reported, and nothing is
 //!   deleted for it.
+//! - *What a partly removed override left.* A journal closed as
+//!   `removed_externally` (somebody else removed or changed part of what
+//!   this app wrote) whose values are partly still in the key byte for byte
+//!   as it wrote them is treated as the service's `remove_override` treats
+//!   that state: those values are still this app's own and are deleted
+//!   (journal first, key read back), and the journal stays closed as
+//!   `removed_externally`, its record extended with what was deleted, by
+//!   whom, and what was left alone because somebody else changed it. A
+//!   journal of that kind none of whose values is in the key any more is
+//!   left exactly as it is and not reported. Not in the removal after a
+//!   failed reload, which is of an open override.
 //! - *Journal first.* Every journal records that its values are to be
 //!   deleted (`owed`), and is flushed, before the key is touched. When
 //!   every value is gone, read back, it is closed (in the run of Windows the
 //!   values were written in), or `removal_pending` (in a later run, or one
 //!   that cannot be told: the driver may hold them), as `remove_override`
-//!   does; in Safe Mode it is closed as `removed_in_safe_mode`. When a
-//!   deletion fails, the journal stays open with the deletion owed, and the
-//!   service makes it at its next start.
+//!   does; in Safe Mode it is closed as `removed_in_safe_mode`. A journal
+//!   closed as `removed_externally` stays so, and records
+//!   `deleted_after_load` instead of `removal_pending` (offline, in a later
+//!   run or one that cannot be told; never in Safe Mode, where the driver is
+//!   not loaded). When a deletion fails, the journal stays as it was with
+//!   the deletion owed, and the service makes it at its next start.
 //! - *With `all`:* every `romOverride` value of every NVIDIA adapter is
 //!   first saved to a new file in the data folder ([`SAVED_OVERRIDES_PREFIX`]
 //!   and the time), and only once that file is written and flushed is
@@ -215,14 +229,46 @@ impl Removal {
     }
 }
 
-/// An open journal and the file it is in.
+/// A journal whose values are to be deleted, and the file it is in: an
+/// open one, or one closed as `removed_externally` (`partly`).
 struct Open {
     file: String,
     journal: OverrideJournal,
+    /// True for a journal closed as `removed_externally`: somebody else
+    /// removed or changed part of the override before.
+    partly: bool,
     /// The values of it found in the key byte for byte, to be deleted.
     ours: Vec<OfflineValue>,
+    /// The names it wrote that its adapters hold with other bytes: changed
+    /// by somebody else, and left alone without `all`.
+    theirs: Vec<String>,
+    /// The names it wrote that none of its adapters holds any more.
+    gone: Vec<String>,
     /// Whether the journal could record the deletion first.
     recorded: bool,
+}
+
+impl Open {
+    fn new(file: String, journal: OverrideJournal, partly: bool) -> Self {
+        Self {
+            file,
+            journal,
+            partly,
+            ours: Vec::new(),
+            theirs: Vec::new(),
+            gone: Vec::new(),
+            recorded: false,
+        }
+    }
+}
+
+/// What the journal of a partly removed override says was found when it
+/// was closed: its closing's sentence. Pure.
+fn found_text(journal: &OverrideJournal) -> String {
+    match &journal.status {
+        journal::JournalStatus::Closed { detail, .. } => detail.clone(),
+        _ => String::new(),
+    }
 }
 
 /// The lowercase hexadecimal text of `bytes`. Pure.
@@ -278,7 +324,8 @@ fn outcome(file: &str, journal: Option<&OverrideJournal>, what: String) -> Journ
     JournalOutcome { file: file.to_owned(), gpu: journal.map(|j| j.gpu.clone()), what }
 }
 
-/// Reads every override journal in `dir`. The open ones are returned; one
+/// Reads every override journal in `dir`. The open ones are returned, and
+/// (except after a failed reload) those closed as `removed_externally`; one
 /// that cannot be read is put in the report. `Err` is why the folder itself
 /// cannot be used.
 fn open_journals(
@@ -302,50 +349,83 @@ fn open_journals(
                 report.journals.push(outcome(&file, None, what));
             }
             Ok(Some(journal)) if journal.is_written() => {
-                open.push(Open { file, journal, ours: Vec::new(), recorded: false });
+                open.push(Open::new(file, journal, false));
             }
-            // Closed, removal pending, or empty: its values are not meant
-            // to be in any key.
+            // Closed as removed externally: what of it is still in the key
+            // byte for byte is still this app's own, as `remove_override`
+            // holds. The removal after a failed reload is of an open
+            // override only.
+            Ok(Some(journal))
+                if journal.closed_removed_externally() && mode != OfflineMode::ReloadFailed =>
+            {
+                open.push(Open::new(file, journal, true));
+            }
+            // Closed otherwise, removal pending, or empty: its values are
+            // not meant to be in any key.
             Ok(_) => {}
         }
     }
     Ok(open)
 }
 
-/// Finds, for each open journal, its values in the key byte for byte. A
+/// Finds, for each journal, its values in the key byte for byte. An open
 /// journal whose GPU model is not known, or none of whose adapters is under
 /// the class key, is reported and gets nothing to delete; it is left as it
-/// was. Without `all`, every other override value of the adapters looked at
-/// is put in the report as left alone, with why.
+/// was. A journal closed as `removed_externally` none of whose values is in
+/// the key byte for byte any more is dropped without a word: it is left
+/// exactly as it is. Without `all`, every other override value of the
+/// adapters looked at is put in the report as left alone, with why.
 fn find_ours(open: &mut Vec<Open>, adapters: &[ClassKeyAdapter], report: &mut OfflineReport) {
     let mut looked_at: Vec<&ClassKeyAdapter> = Vec::new();
     open.retain_mut(|entry| {
         let journal = &entry.journal;
         let Some(pci) = &journal.identity.pci else {
-            let what = "it does not say which GPU model its values were written for, so they \
-                        cannot be found, and it was left as it was"
-                .to_owned();
-            report.journals.push(outcome(&entry.file, Some(journal), what));
+            if !entry.partly {
+                let what = "it does not say which GPU model its values were written for, so they \
+                            cannot be found, and it was left as it was"
+                    .to_owned();
+                report.journals.push(outcome(&entry.file, Some(journal), what));
+            }
             return false;
         };
         let targets = adapters_of(journal, adapters);
         if targets.is_empty() {
-            let what = format!(
-                "no NVIDIA display adapter with the vendor id {:04x} and the device id {:04x} is \
-                 under the display class key, so nothing was found for it, and it was left as it \
-                 was",
-                pci.vendor_id, pci.device_id
-            );
-            report.journals.push(outcome(&entry.file, Some(journal), what));
+            if !entry.partly {
+                let what = format!(
+                    "no NVIDIA display adapter with the vendor id {:04x} and the device id {:04x} \
+                     is under the display class key, so nothing was found for it, and it was left \
+                     as it was",
+                    pci.vendor_id, pci.device_id
+                );
+                report.journals.push(outcome(&entry.file, Some(journal), what));
+            }
             return false;
         }
-        for adapter in targets {
+        for adapter in &targets {
             for value in &adapter.override_values {
                 let found = value_of(adapter, &value.name, &value.data);
                 if journal.wrote(&found.name, &found.data_hex) {
                     entry.ours.push(found);
                 }
             }
+        }
+        if entry.partly && entry.ours.is_empty() {
+            // Nothing of it is left as this app wrote it.
+            return false;
+        }
+        for written in &journal.written {
+            let held: Vec<_> = targets
+                .iter()
+                .flat_map(|adapter| &adapter.override_values)
+                .filter(|held| held.name.eq_ignore_ascii_case(&written.name))
+                .collect();
+            if held.is_empty() {
+                entry.gone.push(written.name.clone());
+            } else if held.iter().any(|held| !journal.wrote(&held.name, &hex(&held.data))) {
+                entry.theirs.push(written.name.clone());
+            }
+        }
+        for adapter in targets {
             if !looked_at.iter().any(|seen| seen.subkey == adapter.subkey) {
                 looked_at.push(adapter);
             }
@@ -403,12 +483,18 @@ fn remove_own(
         open.retain(|entry| &entry.journal.gpu == gpu);
         report.journals.retain(|outcome| outcome.gpu.as_ref().is_none_or(|of| of == gpu));
     }
-    if open.is_empty() {
+    // Only journals closed as removed externally: whatever finds nothing of
+    // them in the key says what it says when there is none at all.
+    let none_open = open.iter().all(|entry| entry.partly);
+    let no_open_note = |report: &mut OfflineReport| {
         report.notes.push(format!(
             "No open override journal is in {}: GPUTuner has no override values that it knows of \
              to delete.",
             dir.display()
         ));
+    };
+    if open.is_empty() {
+        no_open_note(&mut report);
         return report;
     }
     let adapters = match registry.adapters() {
@@ -420,6 +506,10 @@ fn remove_own(
         }
     };
     find_ours(&mut open, &adapters, &mut report);
+    if none_open && open.is_empty() {
+        no_open_note(&mut report);
+        return report;
+    }
     record_first(dir, trust, &mut open, removal, &mut report);
     let targets: Vec<OfflineValue> =
         open.iter().filter(|e| e.recorded).flat_map(|e| e.ours.iter().cloned()).collect();

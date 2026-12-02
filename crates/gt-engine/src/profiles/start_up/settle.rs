@@ -18,12 +18,12 @@ impl Tuning {
     /// safeguard sets aside. `targets` are read to see whether the values
     /// are still in place.
     ///
-    /// A start-up apply is said to be recorded as survived only once the
-    /// record is on disk. When that write fails, those applies stay owed
-    /// and are settled again at the service's next settling (until
-    /// 2026-11-27 they were forgotten, the log said "recorded as survived",
-    /// and the boot guard would have tripped at the next start of Windows
-    /// on an apply that had survived).
+    /// A start-up apply is said to be recorded, as survived or as stopped,
+    /// only once the record is on disk. When the record cannot be read or
+    /// written, those applies stay owed and are settled again at the
+    /// service's next settling (until 2026-11-27 they were forgotten, the
+    /// log said "recorded as survived", and the boot guard would have
+    /// tripped at the next start of Windows on an apply that had survived).
     pub(crate) fn settle_start_up(
         &self,
         home: &Home<'_>,
@@ -39,19 +39,25 @@ impl Tuning {
         let mut records = match store::load_start_records(dir, trust) {
             Ok(records) => records,
             Err(error) => {
+                self.start_up.put_back(pending);
                 return vec![format!(
                     "start-up apply: the record of start-up applies cannot be read, so it is \
-                     not settled and the boot guard trips at the next start: {error}"
+                     not settled now ({error}); it is tried again at the next settling, and \
+                     if it never is, the boot guard trips at the next start"
                 )]
             }
         };
         let mut lines = Vec::new();
-        // The applies found in place, with the line each gets once the
-        // record is written.
-        let mut survived: Vec<(Pending, String)> = Vec::new();
+        // The applies whose record was changed, with the line each gets
+        // once the record is written, and whether any survived.
+        let mut settled: Vec<(Pending, String)> = Vec::new();
+        let mut any_survived = false;
         for one in &pending {
             let gpu = &one.gpu;
             let start = format!("start-up apply for {gpu}: the profile {}", one.profile);
+            // One whose values were taken away on purpose is settled as
+            // stopped, whatever this settling is for.
+            let how = if one.released { Settle::Stopped } else { how };
             // A raised start-up apply that did not survive its two minutes
             // is set aside by the safeguard.
             if how == Settle::Survived && !one.raised.is_empty() {
@@ -65,15 +71,16 @@ impl Tuning {
                 }
             }
             let line = match how {
-                Settle::Stopped if set_phase(&mut records, one, StartPhase::Stopped) => format!(
-                    "{start} is recorded as stopped: the service stops before its two minutes \
-                     are up, which the boot guard does not take for a crash"
-                ),
+                Settle::Stopped if set_phase(&mut records, one, StartPhase::Stopped) => {
+                    settled.push((one.clone(), stopped_line(&start, one.released)));
+                    continue;
+                }
                 Settle::Survived => match self.in_place(targets, gpu, &one.values) {
                     Ok(()) if set_phase(&mut records, one, StartPhase::Survived) => {
                         let line =
                             format!("{start} is recorded as survived: its values are still in place");
-                        survived.push((one.clone(), line));
+                        settled.push((one.clone(), line));
+                        any_survived = true;
                         continue;
                     }
                     Ok(()) => format!("{start}: its record is gone, so there is nothing to settle"),
@@ -89,15 +96,19 @@ impl Tuning {
             lines.push(line);
         }
         match folder.save(&records) {
-            Ok(()) => lines.extend(survived.into_iter().map(|(_, line)| line)),
-            Err(error) if !survived.is_empty() => {
+            Ok(()) => lines.extend(settled.into_iter().map(|(_, line)| line)),
+            Err(error) if !settled.is_empty() => {
+                let what = if any_survived {
+                    "the values applied at start are still in place, but the record of start-up \
+                     applies could not be written"
+                } else {
+                    "the record of start-up applies could not be written"
+                };
                 lines.push(format!(
-                    "start-up apply: the values applied at start are still in place, but the \
-                     record of start-up applies could not be written ({error}); it is \
-                     written again at the next settling, and if it never is, the boot guard \
-                     trips at the next start"
+                    "start-up apply: {what} ({error}); it is written again at the next \
+                     settling, and if it never is, the boot guard trips at the next start"
                 ));
-                self.start_up.put_back(survived.into_iter().map(|(one, _)| one).collect());
+                self.start_up.put_back(settled.into_iter().map(|(one, _)| one).collect());
             }
             Err(error) => lines.push(format!(
                 "start-up apply: the record of start-up applies could not be written, so the \
@@ -173,14 +184,73 @@ impl Tuning {
     /// purpose (put back, or replaced by another apply) while its two
     /// minutes were still running: the record is settled as stopped. Called
     /// with the operation held.
+    ///
+    /// When the record cannot be read or written now, the apply stays owed
+    /// that settling ([`Tuning::settle_released`], at the service's every
+    /// look and at its stop): until 2026-12-02 it was forgotten without a
+    /// word, the record stayed in progress, and the boot guard tripped at
+    /// the next start of Windows on values the user had taken away.
     pub(crate) fn start_up_released(&self, home: &Home<'_>, gpu: &GpuId) {
-        let Some(pending) = self.start_up.take(gpu) else { return };
+        let Some(mut pending) = self.start_up.take(gpu) else { return };
         let Some((dir, trust)) = home.writable() else { return };
-        let Ok(mut records) = store::load_start_records(dir, trust) else { return };
-        if set_phase(&mut records, &pending, StartPhase::Stopped) {
-            // When this fails the record stays in progress, and the boot
-            // guard errs on the side of not applying.
-            let _ = Folder { dir, trust }.save(&records);
+        pending.released = true;
+        let written = store::load_start_records(dir, trust).and_then(|mut records| {
+            match set_phase(&mut records, &pending, StartPhase::Stopped) {
+                true => Folder { dir, trust }.save(&records),
+                false => Ok(()),
+            }
+        });
+        if written.is_err() {
+            self.start_up.put_back(vec![pending]);
         }
+    }
+
+    /// Settles as stopped the start-up applies whose values were taken
+    /// away on purpose and whose record could not be written then. Writes
+    /// the record of start-up applies only. Returns the lines for the log:
+    /// each apply that is recorded now; `Err` is why the record still
+    /// cannot be written, and they stay owed. Called with the operation
+    /// held.
+    pub(crate) fn settle_released(&self, home: &Home<'_>) -> Result<Vec<String>, String> {
+        let Some((dir, trust)) = home.writable() else { return Ok(Vec::new()) };
+        let released = self.start_up.take_released();
+        if released.is_empty() {
+            return Ok(Vec::new());
+        }
+        let written = store::load_start_records(dir, trust).and_then(|mut records| {
+            let mut lines = Vec::new();
+            for one in &released {
+                if set_phase(&mut records, one, StartPhase::Stopped) {
+                    let start = format!("start-up apply for {}: the profile {}", one.gpu, one.profile);
+                    lines.push(stopped_line(&start, true));
+                }
+            }
+            match lines.is_empty() {
+                true => Ok(lines),
+                false => Folder { dir, trust }.save(&records).map(|()| lines),
+            }
+        });
+        written.map_err(|error| {
+            self.start_up.put_back(released);
+            error.to_string()
+        })
+    }
+}
+
+/// The log line for a start-up apply recorded as stopped; `start` names
+/// it. `released`: its values were taken away on purpose, as opposed to a
+/// stop of the service.
+fn stopped_line(start: &str, released: bool) -> String {
+    if released {
+        format!(
+            "{start} is recorded as stopped: its values were taken away on purpose before \
+             its two minutes were up (the record could not be written at the time), which \
+             the boot guard does not take for a crash"
+        )
+    } else {
+        format!(
+            "{start} is recorded as stopped: the service stops before its two minutes are \
+             up, which the boot guard does not take for a crash"
+        )
     }
 }

@@ -410,6 +410,316 @@ fn in_safe_mode_the_journal_is_closed_as_removed_in_safe_mode() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// What the closing at a start of the service said of the partly removed
+/// override of [`partly`].
+const FOUND: &str = "the values GPUTuner wrote are no longer all in the GPU's driver key as it \
+                     wrote them: romOverride00 is still as GPUTuner wrote it; romOverride01 is \
+                     gone (found by the service, at start)";
+
+/// Bytes somebody else wrote under `romOverride01`.
+const THEIRS: &str = "ffffffffffffffffffffffffffff";
+
+/// The journal of two ceilings on `gpu` (`romOverride00` and
+/// `romOverride01`, both [`OURS`]) written in the run of Windows 7 and
+/// closed at a later start as `removed_externally`.
+fn partly(gpu: &str) -> OverrideJournal {
+    let mut two = journal(gpu);
+    two.written.push(two.written[0].clone());
+    two.written[1].name = "romOverride01".into();
+    two.status = JournalStatus::Closed {
+        closed_at_unix_s: 1_000,
+        how: Closing::RemovedExternally,
+        detail: FOUND.into(),
+    };
+    two
+}
+
+fn detail_of(journal: &OverrideJournal) -> &str {
+    match &journal.status {
+        JournalStatus::Closed { detail, .. } => detail,
+        other => panic!("not closed: {other:?}"),
+    }
+}
+
+/// What the key holds afterwards, as `judge` reads it with the fake's
+/// adapter `0000`.
+fn key_of(fake: &Fake) -> Vec<gt_core::OverrideValue> {
+    let adapters = fake.adapters.borrow();
+    adapters[0]
+        .override_values
+        .iter()
+        .map(|v| gt_core::OverrideValue { name: v.name.clone(), data_hex: hex(&v.data), record: None })
+        .collect()
+}
+
+#[test]
+fn a_partly_removed_override_one_value_gone_loses_the_one_still_as_written() {
+    // The run of the write: the driver never loaded it, nothing is held.
+    let dir = temp_dir("partly-gone-same");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &[("romOverride00", OURS)])], Some(7));
+    let report = remove_overrides_offline_with(&dir, &trust(), false, &fake);
+    assert!(report.is_complete(), "{:?}", report.lines());
+    assert_eq!(*fake.asked.borrow(), ["0000/romOverride00"]);
+    assert!(fake.names("0000").is_empty());
+    assert!(report.left_alone.is_empty(), "{:?}", report.left_alone);
+    assert!(!report.restart_needed);
+    let (read, status) = status_of(&dir, "g0", Some(7));
+    assert!(read.closed_removed_externally(), "the closing stays what it is: {:?}", read.status);
+    assert_eq!((read.owed.clone(), read.deleted_after_load), (None, None));
+    assert_eq!(
+        detail_of(&read),
+        format!(
+            "{FOUND}; then {OFFLINE_WHO} removed the override: deleted romOverride00, what was \
+             still as GPUTuner wrote it"
+        )
+    );
+    assert_eq!(status, OverrideStatus::None);
+    let line = report.lines().into_iter().find(|l| l.starts_with("Override journal ")).unwrap();
+    assert_eq!(
+        line,
+        "Override journal override-g0.json (GPU g0): the override had been partly removed by \
+         somebody else before, so its journal was closed as removed externally; still GPUTuner's \
+         own, because they were byte for byte as it wrote them, and deleted now: romOverride00; \
+         gone already: romOverride01; it stays closed as removed externally, and now records what \
+         was deleted."
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // A later run: the driver may hold what was deleted, as after the
+    // service's `remove_override` in that state.
+    let dir = temp_dir("partly-gone-later");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &[("romOverride00", OURS)])], Some(8));
+    let report = remove_overrides_offline_with(&dir, &trust(), false, &fake);
+    assert!(report.is_complete() && report.restart_needed);
+    let (read, status) = status_of(&dir, "g0", Some(8));
+    assert!(read.closed_removed_externally());
+    assert_eq!(read.deleted_after_load.and_then(|d| d.in_session), Some(8));
+    assert_eq!(status, OverrideStatus::RemovalPending);
+    assert_eq!(status_of(&dir, "g0", Some(9)).1, OverrideStatus::None, "after the next restart");
+    assert!(report.journals[0].what.ends_with(
+        "now records what was deleted, and that the graphics driver may hold the deleted values \
+         until it loads again"
+    ));
+    assert_eq!(
+        report.lines().last().unwrap(),
+        "Restart Windows: the graphics driver may still hold the values it loaded until it loads \
+         again."
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_partly_removed_override_one_value_changed_is_left_alone_and_named() {
+    let dir = temp_dir("partly-changed");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let values = [("romOverride00", OURS), ("romOverride01", THEIRS)];
+    let fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &values)], Some(8));
+    let report = remove_overrides_offline_with(&dir, &trust(), false, &fake);
+    assert!(report.is_complete(), "{:?}", report.lines());
+    assert_eq!(*fake.asked.borrow(), ["0000/romOverride00"]);
+    assert_eq!(fake.names("0000"), ["romOverride01"], "theirs stays");
+    let left: Vec<(&str, &str)> =
+        report.left_alone.iter().map(|l| (l.value.name.as_str(), l.why.as_str())).collect();
+    assert_eq!(
+        left,
+        [("romOverride01", "GPUTuner wrote 01000000000a10000004400d0300 under this name, so somebody else changed it")]
+    );
+    let (read, _) = status_of(&dir, "g0", Some(8));
+    assert!(read.closed_removed_externally());
+    assert!(
+        detail_of(&read).ends_with(
+            "deleted romOverride00, what was still as GPUTuner wrote it; left alone, because \
+             somebody else changed them: romOverride01"
+        ),
+        "{}",
+        detail_of(&read)
+    );
+    // Theirs is not this app's: nothing of it is the app's own now.
+    let judged = judge(&Ok(Some(read.clone())), &Ok(key_of(&fake)), Some(8));
+    assert_eq!(judged.status, OverrideStatus::RemovalPending);
+    assert!(!read.own_left_in(&key_of(&fake)));
+    assert!(report.journals[0].what.contains(
+        "; left alone, because somebody else changed them since GPUTuner wrote them: romOverride01"
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_partly_removed_override_whose_deletion_fails_keeps_it_owed_and_closed_as_it_was() {
+    let dir = temp_dir("partly-fails");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let values = [("romOverride00", OURS), ("romOverride01", THEIRS)];
+    let mut fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &values)], Some(8));
+    fake.fails = Some("romOverride00");
+    let report = remove_overrides_offline_with(&dir, &trust(), false, &fake);
+    assert!(!report.is_complete());
+    assert_eq!(fake.names("0000"), ["romOverride00", "romOverride01"]);
+    assert!(!report.restart_needed, "nothing was deleted");
+    let (read, status) = status_of(&dir, "g0", Some(8));
+    assert!(read.closed_removed_externally());
+    assert_eq!(detail_of(&read), FOUND, "the record of the closing is not changed yet");
+    let owed = read.owed.clone().expect("the deletion is owed, for the service's next start");
+    assert_eq!(owed.how, Closing::RemovedExternally);
+    assert_eq!(
+        owed.reason,
+        format!(
+            "{OFFLINE_WHO} removed the override after somebody else had removed or changed part \
+             of it: {FOUND}"
+        )
+    );
+    assert_eq!(status, OverrideStatus::None, "with the key unread");
+    let judged = judge(&Ok(Some(read)), &Ok(key_of(&fake)), Some(8));
+    assert_eq!(judged.status, OverrideStatus::RemovedExternally, "its value is still its own");
+    assert!(report.journals[0].what.starts_with("the override had been partly removed"));
+    assert!(report.journals[0].what.contains("stays closed as removed externally and records"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_partly_removed_override_with_nothing_left_is_left_as_it_is_and_not_reported() {
+    let dir = temp_dir("partly-nothing");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let path = dir.join("override-g0.json");
+    let before = fs::read(&path).unwrap();
+    // Nothing of it in the key; then only a value somebody else changed.
+    for values in [vec![("romOverride05", "00")], vec![("romOverride00", THEIRS)]] {
+        let fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &values)], Some(8));
+        for safe_mode in [false, true] {
+            let report = match safe_mode {
+                false => remove_overrides_offline_with(&dir, &trust(), false, &fake),
+                true => remove_overrides_in_safe_mode(&dir, &trust(), &fake),
+            };
+            assert!(report.is_complete(), "{:?}", report.lines());
+            assert!(fake.asked.borrow().is_empty());
+            assert!(report.journals.is_empty() && report.left_alone.is_empty(), "{report:?}");
+            assert!(report.notes[0].starts_with("No open override journal is in "));
+            assert_eq!(report.notes.len(), 1);
+            assert_eq!(
+                report.lines().last().unwrap(),
+                "No restart of Windows is needed, because nothing was deleted."
+            );
+            assert_eq!(fs::read(&path).unwrap(), before, "the journal is left exactly as it is");
+        }
+    }
+    // Beside an open journal of another GPU model: only that one's words.
+    let mut other = journal("g1");
+    other.identity.pci.as_mut().unwrap().device_id = 0x2860;
+    journal::save(&dir, &trust(), &other).unwrap();
+    let adapters = vec![
+        adapter("0000", NVIDIA_2757, &[("romOverride00", THEIRS)]),
+        adapter("0001", OTHER_MODEL, &[("romOverride00", OURS)]),
+    ];
+    let fake = Fake::new(adapters, Some(7));
+    let report = remove_overrides_offline_with(&dir, &trust(), false, &fake);
+    assert_eq!(*fake.asked.borrow(), ["0001/romOverride00"]);
+    assert_eq!(report.journals.len(), 1);
+    assert_eq!(report.journals[0].file, "override-g1.json");
+    assert!(report.left_alone.is_empty(), "the adapter of g0 was not looked at: {report:?}");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn in_safe_mode_a_partly_removed_override_loses_its_own_values_and_stays_removed_externally() {
+    // One gone and one as written, in a run of Windows after the write.
+    let dir = temp_dir("partly-safe-gone");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &[("romOverride00", OURS)])], Some(9));
+    let report = remove_overrides_in_safe_mode(&dir, &trust(), &fake);
+    assert!(report.is_complete(), "{:?}", report.lines());
+    assert_eq!(*fake.asked.borrow(), ["0000/romOverride00"]);
+    let (read, status) = status_of(&dir, "g0", Some(9));
+    assert!(read.closed_removed_externally(), "not removed_in_safe_mode: {:?}", read.status);
+    assert_eq!(read.deleted_after_load, None, "the driver is not loaded in Safe Mode");
+    assert_eq!(
+        detail_of(&read),
+        format!(
+            "{FOUND}; then {SAFE_MODE_WHO} removed the override: deleted romOverride00, what was \
+             still as GPUTuner wrote it"
+        )
+    );
+    assert_eq!(status, OverrideStatus::None);
+    assert_eq!(status_of(&dir, "g0", Some(10)).1, OverrideStatus::None);
+    assert_eq!(
+        report.lines().last().unwrap(),
+        "Start Windows normally: the graphics driver is not loaded in Safe Mode, and when it next \
+         loads it no longer finds the values that were deleted."
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // One changed and one as written.
+    let dir = temp_dir("partly-safe-changed");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let values = [("romOverride00", OURS), ("romOverride01", THEIRS)];
+    let fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &values)], Some(9));
+    let report = remove_overrides_in_safe_mode(&dir, &trust(), &fake);
+    assert!(report.is_complete());
+    assert_eq!(fake.names("0000"), ["romOverride01"]);
+    assert_eq!(report.left_alone.len(), 1);
+    let (read, _) = status_of(&dir, "g0", Some(9));
+    assert!(read.closed_removed_externally());
+    assert!(detail_of(&read).ends_with("; left alone, because somebody else changed them: romOverride01"));
+    let _ = fs::remove_dir_all(&dir);
+
+    // A deletion that fails: owed, for the service's next normal start.
+    let dir = temp_dir("partly-safe-fails");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let mut fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &[("romOverride00", OURS)])], Some(9));
+    fake.fails = Some("romOverride00");
+    let report = remove_overrides_in_safe_mode(&dir, &trust(), &fake);
+    assert!(!report.is_complete());
+    let (read, _) = status_of(&dir, "g0", Some(9));
+    assert!(read.closed_removed_externally());
+    let owed = read.owed.expect("owed");
+    assert_eq!(owed.how, Closing::RemovedExternally, "not removed_in_safe_mode");
+    assert!(owed.reason.starts_with(SAFE_MODE_WHO), "{}", owed.reason);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn all_settles_a_partly_removed_override_and_does_not_leave_it_naming_values() {
+    let dir = temp_dir("partly-all");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let values = [("romOverride00", OURS), ("romOverride01", THEIRS)];
+    let mut fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &values)], Some(7));
+    fake.backup_in = Some(dir.clone());
+    let report = remove_overrides_offline_with(&dir, &trust(), true, &fake);
+    assert!(report.is_complete(), "{:?}", report.lines());
+    assert!(fake.names("0000").is_empty(), "everything goes with --all");
+    let (read, status) = status_of(&dir, "g0", Some(7));
+    assert!(read.closed_removed_externally());
+    assert_eq!(read.owed, None);
+    assert!(!read.own_left_in(&key_of(&fake)));
+    assert_eq!(
+        detail_of(&read),
+        format!(
+            "{FOUND}; then {OFFLINE_WHO} removed the override: deleted romOverride00, what was \
+             still as GPUTuner wrote it"
+        )
+    );
+    assert_eq!(status, OverrideStatus::None);
+    assert!(report.journals[0].what.contains(
+        "; changed by somebody else, and deleted as well because of --all: romOverride01"
+    ));
+    // Another tool's value may have been loaded: a restart all the same.
+    assert!(report.restart_needed);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_removal_after_a_failed_reload_leaves_a_partly_removed_override_alone() {
+    let dir = temp_dir("partly-reload-failed");
+    journal::save(&dir, &trust(), &partly("g0")).unwrap();
+    let before = fs::read(dir.join("override-g0.json")).unwrap();
+    let fake = Fake::new(vec![adapter("0000", NVIDIA_2757, &[("romOverride00", OURS)])], Some(8));
+    let report = remove_after_failed_reload(&dir, &trust(), &fake, &gt_core::GpuId::new("g0"));
+    assert!(fake.asked.borrow().is_empty(), "{:?}", report.lines());
+    assert_eq!(fs::read(dir.join("override-g0.json")).unwrap(), before);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn matching_device_ids_are_read_in_any_case_and_only_from_pci() {
     assert_eq!(matching_ids(r"pci\ven_10de&dev_2757&subsys_12345678"), Some((0x10DE, 0x2757)));

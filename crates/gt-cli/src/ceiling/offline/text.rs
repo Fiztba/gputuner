@@ -26,9 +26,10 @@ pub(crate) const ALL_SAYS: &str = "With --all it deletes every romOverride value
 
 /// What it deletes without `--all`.
 pub(crate) const OWN_SAYS: &str = "It deletes only the values GPUTuner wrote: those an open \
-                                   override journal names, where they are still byte for byte as \
-                                   it says they were written. A value with other bytes is left \
-                                   alone.";
+                                   override journal names, or one closed because somebody else \
+                                   removed or changed part of the override, where they are still \
+                                   byte for byte as it says they were written. A value with other \
+                                   bytes is left alone.";
 
 /// Said without `--yes`.
 pub(crate) const NOTHING_CHANGED: &str = "Nothing was changed: without --yes this command only \
@@ -53,15 +54,21 @@ pub(crate) fn names_device(matching: &str, (vendor, device): (u16, u16)) -> bool
     matching.to_ascii_lowercase().contains(&format!("ven_{vendor:04x}&dev_{device:04x}"))
 }
 
-/// The open journal that names `value` on `adapter` byte for byte, if one
-/// does.
+/// Whether the removal deletes what `journal` names, where it is in a key
+/// byte for byte: it is open, or closed as removed externally.
+fn names_own(journal: &JournalSummary) -> bool {
+    matches!(journal.state, JournalState::Open | JournalState::PartlyRemoved)
+}
+
+/// The journal, open or closed as removed externally, that names `value`
+/// on `adapter` byte for byte, if one does.
 fn named_by<'a>(
     journals: &'a [JournalSummary],
     adapter: &AdapterSeen,
     value: &Value,
 ) -> Option<&'a JournalSummary> {
     journals.iter().find(|journal| {
-        journal.state == JournalState::Open
+        names_own(journal)
             && journal.pci.is_some_and(|ids| names_device(&adapter.matching_device_id, ids))
             && journal.values.iter().any(|named| {
                 named.name.eq_ignore_ascii_case(&value.name)
@@ -79,6 +86,18 @@ fn journal_words(journal: &JournalSummary) -> String {
         ),
         JournalState::Open => format!(
             "GPU {}: open (its values may be in a key); it names {}",
+            journal.gpu,
+            count(journal.values.len(), "value")
+        ),
+        JournalState::PartlyRemoved if journal.pci.is_none() => format!(
+            "GPU {}: closed (removed externally), and it names no PCI ids, so no adapter can be \
+             matched to it; nothing is deleted for it",
+            journal.gpu
+        ),
+        JournalState::PartlyRemoved => format!(
+            "GPU {}: closed (removed externally): somebody else removed or changed part of its \
+             override before; what of it is still in a key byte for byte as written is still \
+             GPUTuner's own, and --yes deletes it; it names {}",
             journal.gpu,
             count(journal.values.len(), "value")
         ),
@@ -130,7 +149,7 @@ fn journal_lines(out: &mut String, look: &Look) -> Vec<JournalSummary> {
             }
             Ok(Some(journal)) => {
                 let _ = writeln!(out, "  {}: {}", seen.file, journal_words(journal));
-                if journal.state == JournalState::Open {
+                if names_own(journal) {
                     for value in &journal.values {
                         let _ = writeln!(out, "    {}: bytes {}", value.name, value.data_hex);
                     }
@@ -181,11 +200,20 @@ fn adapter_lines(
                     format!("GPUTuner's (the journal of GPU {}); --yes deletes it", journal.gpu)
                 }
                 (true, None) => "not GPUTuner's; with --all, --yes deletes it too".to_owned(),
+                (false, Some(journal)) if journal.state == JournalState::PartlyRemoved => {
+                    format!(
+                        "GPUTuner's, left of an override somebody else partly removed, as the \
+                         journal of GPU {} says it was written; --yes deletes it",
+                        journal.gpu
+                    )
+                }
                 (false, Some(journal)) => format!(
                     "GPUTuner's, as the journal of GPU {} says it was written; --yes deletes it",
                     journal.gpu
                 ),
-                (false, None) => "no open journal names it with these bytes; it stays".to_owned(),
+                (false, None) => {
+                    "no journal names it as GPUTuner's with these bytes; it stays".to_owned()
+                }
             };
             if all || named.is_some() {
                 deleted += 1;

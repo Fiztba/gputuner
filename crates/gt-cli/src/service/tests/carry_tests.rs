@@ -213,3 +213,43 @@ fn a_per_gpu_file_that_cannot_be_written_to_the_new_folder_stops_install_with_th
     }
     assert_eq!(std::fs::read(aside.join(&name)).unwrap(), b"{\"journal\":1}");
 }
+
+/// With a service registered, a data folder that fails the trust check is
+/// set aside before that service is stopped, and its files are carried
+/// over only after: a running service writes the same files into the new
+/// folder, and what it wrote is newer and is not replaced.
+#[test]
+fn over_a_running_service_the_files_are_carried_over_only_after_the_stop() {
+    let machine = Machine::new("carrylate").with_old_install(State::Running);
+    let dir = machine.data_dir.clone();
+    let journal = contents("tuning-journal.json");
+    for name in ["tuning-journal.json", "profiles.json"] {
+        secure_dir::write_file(&dir, name, &machine.trust, Kind::Data, &contents(name)).unwrap();
+    }
+    Machine::grant(&dir, &format!("*{OUTSIDER}:(OI)(CI)F"));
+    // The old service, as it stops, writes what it holds in memory into
+    // the folder it finds: the new one.
+    let (new_dir, trust) = (dir.clone(), machine.trust.clone());
+    *machine.control.during_stop.borrow_mut() = Some(Box::new(move || {
+        secure_dir::write_file(&new_dir, "profiles.json", &trust, Kind::Data, b"{\"newer\":true}").unwrap();
+    }));
+
+    install(&machine.env()).unwrap();
+
+    let said = machine.hooks.said.borrow().clone();
+    let at = |part: &str| {
+        said.iter().position(|line| line.contains(part)).unwrap_or_else(|| panic!("{part:?} not said: {said:?}"))
+    };
+    let aside = at("Set aside ");
+    let waits = at("The service's files are carried over from what was set aside once the old service has stopped");
+    let stopped = at("Stopped the old service");
+    let carried = at("Carried over tuning-journal.json");
+    assert!(aside < waits && waits < stopped && stopped < carried, "{said:?}");
+    secure_dir::check_dir(&dir, &machine.trust).unwrap();
+    assert_eq!(std::fs::read(dir.join("tuning-journal.json")).unwrap(), journal, "carried over");
+    // What the service wrote as it stopped is newer, and stays.
+    assert_eq!(std::fs::read(dir.join("profiles.json")).unwrap(), b"{\"newer\":true}");
+    let kept = at("the new data folder already holds profiles.json: the service wrote it after the folder was set aside");
+    assert!(stopped < kept, "{said:?}");
+    assert_eq!(machine.control.state(), Some(State::Running));
+}

@@ -46,7 +46,7 @@ use crate::tuning::store::Phase;
 pub const BUDGET_ACCOUNT: &str = "the adapter budget";
 
 /// How often the GPUs' highest limits are read again while the budget is
-/// on, in milliseconds.
+/// on, in milliseconds of the steady clock (`Ctx::steady_ms`).
 pub const LIMITS_REFRESH_MS: u64 = 10_000;
 
 /// How much higher than the stored figure the floor draw seen must be for
@@ -223,12 +223,12 @@ impl Budget {
     pub(super) fn read_limits(&self, ctx: &Ctx<'_>, fresh: bool) -> Vec<GpuLimit> {
         let known = self.mem().limits.clone();
         if let Some(known) = known.filter(|known| {
-            !fresh && ctx.now_ms.saturating_sub(known.at_ms) < LIMITS_REFRESH_MS
+            !fresh && ctx.steady_ms.saturating_sub(known.at_steady_ms) < LIMITS_REFRESH_MS
         }) {
             return known.each;
         }
         let each = ctx.limits.highest_limits();
-        self.mem().limits = Some(Limits { at_ms: ctx.now_ms, each: each.clone() });
+        self.mem().limits = Some(Limits { at_steady_ms: ctx.steady_ms, each: each.clone() });
         each
     }
 
@@ -239,7 +239,7 @@ impl Budget {
             gpus.resize(ctx.gpu_count, GpuDraw { draw_mw: None, limit_mw: None });
         }
         Reading {
-            now_ms: ctx.now_ms,
+            steady_ms: ctx.steady_ms,
             on_ac: sample.and_then(|sample| sample.on_ac),
             cpu_mw: sample.and_then(|sample| sample.cpu_package_power_mw),
             gpus,
@@ -324,7 +324,7 @@ impl Budget {
         let (before, decision) = {
             let mut mem = self.mem();
             let before = mem.governor.state().clone();
-            (before, mem.governor.tick(ctx.now_ms, held))
+            (before, mem.governor.tick(ctx.steady_ms, held))
         };
         self.carry_out(ctx, before, decision)
     }
@@ -350,7 +350,7 @@ impl Budget {
             Action::Set(mhz) => Some(self.move_cap(ctx, mhz, &mut lines)),
         };
         if let Some(done) = done {
-            let said = self.mem().governor.done(ctx.now_ms, done);
+            let said = self.mem().governor.done(ctx.steady_ms, done);
             lines.extend(said.into_iter().map(|line| format!("budget: {line}")));
         }
         let mut stored = self.store_floor_seen(ctx, &mut lines);

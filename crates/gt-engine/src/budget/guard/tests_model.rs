@@ -108,8 +108,13 @@ fn walk(seed: u64, kind: Kind, seconds: u32) -> Vec<(GuardReading, GuardAnswer)>
         missing_left = missing_left.saturating_sub(1);
         let flagged = flag_left > 0;
         flag_left = flag_left.saturating_sub(1);
+        // The wall clock is set back an hour every 700 s and forward again
+        // 700 s later; every check below counts by the steady clock, which
+        // the guard must count by too.
+        let wall_back = if (second / 700) % 2 == 1 { 3_600_000 } else { 0 };
         let reading = GuardReading {
-            now_ms: T0 + u64::from(second) * 1_000,
+            steady_ms: u64::from(second) * 1_000,
+            unix_ms: T0 + u64::from(second) * 1_000 - wall_back,
             on_ac,
             battery_present: Some(!missing),
             discharging: (has_flag && !missing).then_some(flagged || on_ac == Some(false)),
@@ -121,7 +126,7 @@ fn walk(seed: u64, kind: Kind, seconds: u32) -> Vec<(GuardReading, GuardAnswer)>
         };
         let answer = guard.feed(&reading);
         if answer.learn.is_some() && !rng.one_in(4) {
-            guard.learned(reading.now_ms);
+            guard.learned(reading.steady_ms);
         }
         out.push((reading, answer));
     }
@@ -137,7 +142,7 @@ fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
     for (i, (reading, answer)) in history.iter().enumerate() {
         let limit = reading.limit_mw.unwrap();
         if answer.new_sag {
-            sags.push((reading.now_ms, reading.battery_percent));
+            sags.push((reading.steady_ms, reading.battery_percent));
         }
         // A trim only while a sag lasts or its hold does; its status says
         // so, or says why the guard is not watching.
@@ -164,7 +169,7 @@ fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
                     let &(at, from) = sags.last().expect("a sag before the charge's proof");
                     let ended = ends.iter().copied().filter(|&end| end >= at).last();
                     if let Some(end) = ended {
-                        assert!(reading.now_ms <= end + u64::from(CHARGE_AFTER_SAG_SECONDS) * 1_000, "seed {seed}");
+                        assert!(reading.steady_ms <= end + u64::from(CHARGE_AFTER_SAG_SECONDS) * 1_000, "seed {seed}");
                     }
                     let from = from.unwrap_or(100);
                     assert!(reading.battery_percent.unwrap() < from, "seed {seed}: the charge at {i}");
@@ -172,12 +177,12 @@ fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
                 GuardProof::SecondSag => {
                     assert!(answer.new_sag, "seed {seed}");
                     let before = ends.last().copied().expect("a sag that ended before");
-                    assert!(reading.now_ms - before <= u64::from(SECOND_SAG_SECONDS) * 1_000, "seed {seed}");
+                    assert!(reading.steady_ms - before <= u64::from(SECOND_SAG_SECONDS) * 1_000, "seed {seed}");
                 }
             }
         }
         if answer.sag_ended {
-            ends.push(reading.now_ms);
+            ends.push(reading.steady_ms);
         }
     }
     learned

@@ -8,7 +8,9 @@
 //! close the override as `reload_failed`, and restarts the adapter once
 //! more. After the second restart nothing more is done by itself. An
 //! engine that decided after a reload that the driver must let go of what
-//! it loaded has its adapter restarted once more here, once it is in use.
+//! it loaded has its adapter restarted once more here, once it is in use,
+//! and one that decides so later (a check that could not read at first)
+//! at the supervisor's next turn, not at the end of the wait.
 //!
 //! **Restarts a display adapter** through the watch's seam
 //! ([`crate::adapters::AdapterWatcher::restart`]), after the engine in use
@@ -62,8 +64,23 @@ impl Supervisor {
                     for line in engine.take_back_reload(&gpu, &why) {
                         log::line(&line);
                     }
+                    self.adapters.reload_over(&gpu);
                 }
             }
+        }
+    }
+
+    /// Carries out at once what a check made on the watch decided after
+    /// the engine in use was taken: the one more restart it wants is not
+    /// left to the end of the wait after Windows' answer, during which the
+    /// driver would go on holding what the check found wrong. Called at
+    /// every turn of the supervisor's idle loop; it costs one look at a
+    /// list in memory when nothing is wanted.
+    pub(super) fn restart_wanted_now(&self) {
+        let Some(engine) = self.slot.get() else { return };
+        let wanted = engine.wanted_reloads();
+        if !wanted.is_empty() {
+            self.restart_wanted(&engine, wanted);
         }
     }
 
@@ -181,6 +198,7 @@ impl Supervisor {
                 for line in engine.take_back_reload(gpu, &why) {
                     log::line(&line);
                 }
+                self.adapters.reload_over(gpu);
                 self.adapters.wake(None);
             }
         }

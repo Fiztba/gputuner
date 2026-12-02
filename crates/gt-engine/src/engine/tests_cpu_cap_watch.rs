@@ -271,3 +271,38 @@ fn the_stop_puts_the_cap_back_and_says_so() {
     assert_eq!(rig.told().last().map(|state| state.status), Some(CpuCapStatus::None));
     rig.finish();
 }
+
+/// The cap's journal is held by another program, with no sharing, at the
+/// moment the service starts: the read fails. Until 2026-12-02 that left the
+/// cap unusable for the whole run, and the cap a crashed run had left in the
+/// power plan stayed there. Now it is read again at every look, and what a
+/// start does about the entry is done then.
+#[test]
+fn a_journal_that_could_not_be_read_at_start_is_read_at_a_later_look() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = super::tests::temp_dir("cap-left-unread");
+    journal::save(&dir, &test_trust(), &left_by_another_run(3_000)).unwrap();
+    let plan = FakePowerPlan::laptop();
+    plan.set_caps(BALANCED, [3_000; 3]);
+    let file = dir.join(crate::cpu_cap::journal::CPU_CAP_FILE);
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let mut engine = cap_engine(&dir, &plan);
+    let lines = engine.cpu_cap_at_start();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("the cap's journal cannot be used") && lines[0].contains("it is read again at every look"), "{lines:?}");
+    // Still held: nothing is known, and nothing is written.
+    assert!(engine.check_cpu_cap().is_empty());
+    assert_eq!(plan.caps(BALANCED), Some([3_000; 3]));
+    drop(held);
+    let lines = engine.check_cpu_cap();
+    assert!(lines[0].contains("which could not be read when the service started, is read now"), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains("3000 MHz -> no cap")), "{lines:?}");
+    assert_eq!(plan.caps(BALANCED), Some([0, 0, 0]), "the cap a run left behind is put back");
+    let file = journal::load(&dir, &test_trust()).unwrap();
+    assert_eq!(file.entry, None);
+    assert_eq!(file.incident.unwrap().kind, CpuCapIncidentKind::PutBackAtStart);
+    assert!(engine.check_cpu_cap().is_empty(), "once");
+    engine.shutdown();
+    drop(engine);
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -32,7 +32,7 @@ pub(super) fn laptop_curve() -> Vec<CurvePoint> {
 /// follows every action as a cap control that never fails would.
 pub(super) struct Rig {
     pub gov: Governor,
-    pub now_ms: u64,
+    pub steady_ms: u64,
     pub held: Option<u32>,
     pub highest: Option<u32>,
     pub allowance: Result<u32, String>,
@@ -57,7 +57,7 @@ impl Rig {
     pub(super) fn new() -> Self {
         Self {
             gov: Governor::new(),
-            now_ms: T0,
+            steady_ms: T0,
             held: None,
             highest: None,
             allowance: Ok(ALLOWANCE),
@@ -71,12 +71,12 @@ impl Rig {
     }
 
     pub(super) fn second(&self) -> u64 {
-        (self.now_ms - T0) / 1_000
+        (self.steady_ms - T0) / 1_000
     }
 
     fn reading(&self, on_ac: Option<bool>, cpu: Option<u32>, gpus: Vec<GpuDraw>) -> Reading {
         Reading {
-            now_ms: self.now_ms,
+            steady_ms: self.steady_ms,
             on_ac,
             cpu_mw: cpu,
             gpus,
@@ -125,10 +125,10 @@ impl Rig {
         };
         if let Some(done) = done {
             self.actions.push((self.second(), decision.action));
-            let lines = self.gov.done(self.now_ms, done);
+            let lines = self.gov.done(self.steady_ms, done);
             self.lines.extend(lines);
         }
-        self.now_ms += 1_000;
+        self.steady_ms += 1_000;
         decision.action
     }
 
@@ -199,7 +199,7 @@ fn not_on_mains_is_on_battery_at_once_and_nothing_moves() {
     rig.stand();
     // A trim, so that a raise would have somewhere to go: 126 W at 3200
     // MHz beside 175 W is 2 W over.
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     rig.on_mains(126_000, 175_000);
     rig.on_mains(126_000, 175_000);
     assert!(rig.gov.trimmed());
@@ -238,7 +238,7 @@ fn over_on_two_readings_in_a_row_trims_by_the_slope_and_keeps_the_draw_seen() {
     rig.stand();
     // The load draws more than the curve at 3200 MHz: 126 W beside 175 W is
     // 2 W over. One reading over is not enough.
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     assert_eq!(rig.on_mains(126_000, 175_000), Action::Leave);
     assert_eq!(rig.on_mains(110_000, 175_000), Action::Leave);
     assert_eq!(rig.on_mains(126_000, 175_000), Action::Leave);
@@ -254,13 +254,13 @@ fn over_on_two_readings_in_a_row_trims_by_the_slope_and_keeps_the_draw_seen() {
     // 3100 MHz, halfway to it from 87 W, gives 106.5 W, read as 122.475 W,
     // over the target; 3000 MHz's 87 W reads as 100.05 W. The standing cap
     // is 3000 MHz, below the trimmed cap, so the cap goes there.
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     assert_eq!(rig.on_mains(90_000, 175_000), Action::Set(3_000));
     assert_eq!(rig.gov.state().standing_cap_mhz, Some(3_000));
     // A trim far over is at most five steps.
     let mut rig = Rig::new();
     rig.stand();
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     // 335 W against a middle of the band of 295 W: 40 W at 65 W per 1000
     // MHz is about 615 MHz, six steps, held to five.
     rig.on_mains(160_000, 175_000);
@@ -271,7 +271,7 @@ fn over_on_two_readings_in_a_row_trims_by_the_slope_and_keeps_the_draw_seen() {
 fn under_by_more_than_the_band_comes_back_up_a_step_at_a_time_never_above_the_standing_cap() {
     let mut rig = Rig::new();
     rig.stand();
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     rig.on_mains(160_000, 175_000);
     rig.on_mains(160_000, 175_000);
     assert_eq!(rig.held, Some(2_700));
@@ -301,20 +301,20 @@ fn a_change_of_the_share_sets_the_standing_cap_again_and_a_share_above_the_curve
     assert!(rig.lines.last().unwrap().contains("share is 99.0 W"));
     // Lower again: more share, and the cap rises with it at once.
     rig.limits = Ok(GPU_LIMIT);
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     assert_eq!(rig.on_mains(60_000, 100_000), Action::Set(STANDING));
     // A share above everything the curve reaches (199 W, a target of 195 W;
     // 152 W reads as 174.8 W): the cap stands where the curve stops rising,
     // 4000 MHz, and the log says so.
     rig.limits = Ok(100_000);
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     assert_eq!(rig.on_mains(60_000, 100_000), Action::Set(4_000));
     assert_eq!(rig.status(), ClampStatus::Holding);
     assert_eq!(rig.gov.state().standing_cap_mhz, Some(4_000));
     let line = rig.lines.last().unwrap();
     assert!(line.contains("where the curve stops rising") && line.contains("stands all the same"), "{line}");
     // A trim from there, sized by the curve's slope at 4000 MHz ...
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     rig.on_mains(160_000, 145_000);
     assert_eq!(rig.on_mains(160_000, 145_000), Action::Set(3_800));
     // ... comes back up a step at a time, never above the standing cap.
@@ -329,14 +329,14 @@ fn a_change_of_the_share_sets_the_standing_cap_again_and_a_share_above_the_curve
 fn a_rising_standing_cap_leaves_a_trim_where_it_is() {
     let mut rig = Rig::new();
     rig.stand();
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     rig.on_mains(160_000, 175_000);
     rig.on_mains(160_000, 175_000);
     assert_eq!(rig.held, Some(2_700));
     rig.seen.clear();
     rig.limits = Ok(150_000);
     let moves = rig.actions.len();
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     rig.on_mains(120_000, 150_000);
     assert_eq!(rig.actions.len(), moves, "the trim stays");
     assert!(rig.lines.last().unwrap().contains("comes back up by itself"));
@@ -409,7 +409,7 @@ fn no_pass_at_all_for_ten_seconds_lets_go_on_the_tick_and_moves_nothing() {
     let mut rig = Rig::new();
     rig.stand();
     rig.on_mains(100_000, 150_000);
-    let last = rig.now_ms - 1_000;
+    let last = rig.steady_ms - 1_000;
     assert_eq!(rig.gov.tick(last + 9_000, rig.held).action, Action::Leave);
     assert_eq!(rig.status(), ClampStatus::Holding);
     let decision = rig.gov.tick(last + 10_000, rig.held);
@@ -470,9 +470,9 @@ fn a_move_that_failed_is_not_asked_again_for_a_minute_and_a_second_failure_stops
         if let Action::Set(_) = rig.gov.decide(&reading).action {
             failures += 1;
             let failed = Done::Failed { why: "Windows refused".to_owned(), held: None };
-            rig.lines.extend(rig.gov.done(rig.now_ms, failed));
+            rig.lines.extend(rig.gov.done(rig.steady_ms, failed));
         }
-        rig.now_ms += 1_000;
+        rig.steady_ms += 1_000;
     }
     assert_eq!(failures, 2, "{:?}", rig.lines);
     assert_eq!(rig.status(), ClampStatus::LetGo);

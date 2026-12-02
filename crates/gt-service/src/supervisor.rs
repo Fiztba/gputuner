@@ -497,6 +497,8 @@ impl Supervisor {
                     return Idle::Woken(woken);
                 }
             }
+            // The one more restart a check on the watch decided: at once.
+            self.restart_wanted_now();
             // A restart of an adapter this app asked for, with no engine
             // with the GPU back within the wait.
             for due in self.adapters.reloads_due(self.timing.reload_wait) {

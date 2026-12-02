@@ -138,10 +138,11 @@ pub fn state_file_cap(name: &str) -> Option<u64> {
     }
 }
 
-/// Writes a carried-over file into the new data folder. The old service is
-/// still running at this point and stores its own files in the same folder
-/// through the same temporary name, so a write that collides with one of
-/// its is tried again, a few times, after a pause.
+/// Writes a carried-over file into the new data folder. With a service
+/// registered this is done after it has stopped (until 2026-12-02 it was
+/// still running here, storing its own files in the same folder through
+/// the same temporary name); a write that fails in passing is still
+/// tried again, a few times, after a pause.
 fn write_carried(
     env: &Env<'_>,
     data_dir: &Path,
@@ -200,7 +201,10 @@ fn sort_entries(aside: &Path) -> std::io::Result<(Vec<(String, u64)>, Vec<String
 /// aside) into the new data folder: only when that folder is a real
 /// directory owned by SYSTEM or Administrators, and only a file that passes
 /// the file check within its size cap. A file already carried from an
-/// earlier folder (`carried`) is not carried again. Says, line by line,
+/// earlier folder (`carried`) is not carried again, and a file the new
+/// folder already holds is not replaced: the service wrote it after the
+/// folder was set aside (at its next look, or as it stopped), from what it
+/// held in memory, which is newer than the copy set aside. Says, line by line,
 /// what was and was not carried over and what stays behind as not state. A
 /// file that passes and cannot be written to the new folder stops install.
 pub fn carry_over(
@@ -240,6 +244,13 @@ pub fn carry_over(
         }
         let path = aside.join(&name);
         let not_carried = |why: String| format!("Not carried over: {} ({why}).", path.display());
+        if std::fs::symlink_metadata(data_dir.join(&name)).is_ok() {
+            progress.say(not_carried(format!(
+                "the new data folder already holds {name}: the service wrote it after the \
+                 folder was set aside, and what it wrote is newer"
+            )));
+            continue;
+        }
         let (file, size) = match secure_dir::open_trusted_file(&path, &env.trust) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {

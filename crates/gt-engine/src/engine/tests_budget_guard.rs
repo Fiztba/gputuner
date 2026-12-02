@@ -7,15 +7,19 @@
 //! allowance and the standing cap at once and survives a restart;
 //! forgetting puts them back; a new rating forgets; the trim of a sag and
 //! the way back; the trim never lifts the cap above what the governor
-//! holds; a store that fails learns nothing. No real power plan is read or
-//! written.
+//! holds; a store that fails learns nothing; a wall clock set back or
+//! forward an hour neither stretches nor ends the settling or the hold
+//! after a sag, and the stamps still carry Unix time. No real power plan is
+//! read or written.
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gt_core::budget::CalibrationStep;
 use gt_core::guard::{GuardProof, GuardStatus};
 
-use super::tests_budget::{budget_engine_over, curve_file, on_battery, BudgetRig, START_MS, WHO};
+use super::tests_budget::{
+    budget_engine_over, curve_file, on_battery, wall_ms, BudgetRig, HOUR_MS, START_MS, WHO,
+};
 use super::tests_power::controls_gpu;
 use super::*;
 use crate::testing::{FakeBusy, FakeControls, FakeLoad};
@@ -644,4 +648,98 @@ fn a_cause_that_changes_at_every_try_is_logged_a_few_times_only() {
     assert!(done.contains("put back at once") && done.contains("at a later try"), "{done}");
     assert!(rig.engine.tuning.budget.battery_owed().is_none());
     rig.finish();
+}
+
+/// The guard's settling is counted by the clock that never goes back: a
+/// wall clock set back an hour in the middle of it does not keep the guard
+/// settling, and so blind, for an hour; one set forward does not end it, and
+/// a flag in the rest of the minute proves nothing. Its end is shown as Unix
+/// time now plus what is left of it, and the limit learned afterwards is
+/// stamped with Unix time as the wall clock reads it.
+#[test]
+fn a_wall_clock_set_back_or_forward_neither_stretches_nor_ends_the_settling() {
+    for (name, shift) in [("budget-guard-wall-settle-back", -HOUR_MS), ("budget-guard-wall-settle-forward", HOUR_MS)] {
+        let mut rig = BudgetRig::seeded(name, &curve_file(), true);
+        rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+        rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+        rig.engine.set_budget_enabled(true, WHO).unwrap();
+        let wall = rig.part_wall();
+        // The wall clock is set by an hour at second 30.
+        let step = |second: u64, discharging: bool| {
+            wall.store(wall_ms(second, 30, shift), Ordering::SeqCst);
+            pass(&rig, second, CPU, GPU, REST, discharging)
+        };
+        // The first reading on mains, at second 1, begins the minute.
+        for second in 1..40 {
+            step(second, false);
+        }
+        // Three flagged readings near the limit, still in the minute: no
+        // proof. Its end is shown as the wall clock now plus what is left.
+        for second in 40..43 {
+            step(second, true);
+        }
+        let guard = rig.engine.budget_state().guard;
+        assert_eq!(guard.learned, None, "{name}: a flag in the settling proves nothing");
+        let start_s = START_MS / 1_000;
+        let end_shown = start_s.checked_add_signed(61 + shift / 1_000).unwrap();
+        assert_eq!(guard.settling_until_unix_s, Some(end_shown), "{name}");
+        for second in 43..=60 {
+            step(second, false);
+        }
+        assert_eq!(rig.engine.budget_state().guard.settling_until_unix_s, Some(end_shown), "{name}");
+        // At second 61 the minute is over by the clock that never goes back.
+        step(61, false);
+        let guard = rig.engine.budget_state().guard;
+        assert_eq!((guard.status, guard.settling_until_unix_s), (GuardStatus::Watching, None), "{name}");
+        // The flag proves at once; the limit is stamped with the wall clock.
+        let lines: Vec<String> = (62..65).flat_map(|second| step(second, true)).collect();
+        let learned = rig.engine.budget_state().guard.learned.unwrap_or_else(|| panic!("{name}: {lines:#?}"));
+        assert_eq!((learned.mw, learned.proof), (302_000, GuardProof::Discharging), "{name}");
+        assert_eq!(learned.at_unix_s, wall_ms(64, 30, shift) / 1_000, "{name}");
+        rig.finish();
+    }
+}
+
+/// The minute a sag's trim is held after its end is counted by the clock
+/// that never goes back: a wall clock set back an hour during it does not
+/// hold the cap down for an hour more, and one set forward does not end the
+/// hold at once. The sag's start and end are stamped with Unix time.
+#[test]
+fn a_wall_clock_set_back_or_forward_neither_stretches_nor_ends_the_hold_after_a_sag() {
+    for (name, shift) in [("budget-guard-wall-hold-back", -HOUR_MS), ("budget-guard-wall-hold-forward", HOUR_MS)] {
+        let mut rig = settled(name);
+        let wall = rig.part_wall();
+        // The wall clock is set by an hour at second 100, in the hold.
+        let step = |second: u64, cpu: u32, gpu: u32, voltage: u32| {
+            wall.store(wall_ms(second, 100, shift), Ordering::SeqCst);
+            pass(&rig, second, cpu, gpu, voltage, false)
+        };
+        for second in 62..67 {
+            step(second, CPU, GPU, REST - 207);
+        }
+        assert_eq!(rig.cap(), Some(3_000), "{name}");
+        for second in 67..77 {
+            step(second, 40_000, 60_000, REST - 207);
+        }
+        for second in 77..82 {
+            step(second, 40_000, 60_000, REST);
+        }
+        // Recognised at 66, ended at 81: stamped as the wall clock read then.
+        let sag = rig.engine.budget_state().guard.last_sag.unwrap();
+        assert_eq!(sag.at_unix_s, wall_ms(66, 100, shift) / 1_000, "{name}");
+        assert_eq!(sag.ended_at_unix_s, Some(wall_ms(81, 100, shift) / 1_000), "{name}");
+        for second in 82..141 {
+            step(second, 40_000, 60_000, REST);
+            assert_eq!(rig.cap(), Some(3_000), "{name}, second {second}");
+        }
+        assert_eq!(rig.engine.budget_state().guard.status, GuardStatus::Trimming, "{name}");
+        // A minute after the end by the clock that never goes back: over.
+        let lines = step(141, 40_000, 60_000, REST);
+        assert!(lines.iter().any(|line| line.contains("trim ends")), "{name}: {lines:#?}");
+        assert_eq!(rig.engine.budget_state().guard.status, GuardStatus::Watching, "{name}");
+        // The stamps did not move with the wall clock.
+        let after = rig.engine.budget_state().guard.last_sag.unwrap();
+        assert_eq!((after.at_unix_s, after.ended_at_unix_s), (sag.at_unix_s, sag.ended_at_unix_s), "{name}");
+        rig.finish();
+    }
 }

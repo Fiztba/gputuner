@@ -122,7 +122,8 @@ impl Budget {
             return Fed { file, new_sag: false, notable: false };
         }
         let reading = GuardReading {
-            now_ms: ctx.now_ms,
+            steady_ms: ctx.steady_ms,
+            unix_ms: ctx.now_ms,
             on_ac: sample.on_ac,
             battery_present: sample.battery_present,
             discharging: sample.discharging,
@@ -135,11 +136,13 @@ impl Budget {
         let answer = {
             let mut mem = self.mem();
             let before = mem.guard.status();
-            let settling = mem.guard.settling_until_ms();
+            let settling = mem.guard.settling_until_steady_ms();
             let answer = mem.guard.feed(&reading);
             // The settling's start and end are told as a change of status
-            // is: a client then stops saying "settling" on time.
-            let settled = settling != mem.guard.settling_until_ms();
+            // is: a client then stops saying "settling" on time. Compared by
+            // the steady clock, so that a wall clock that is set is no
+            // change.
+            let settled = settling != mem.guard.settling_until_steady_ms();
             if answer.sag.is_some() {
                 mem.last_sag = answer.sag;
             }
@@ -242,7 +245,7 @@ impl Budget {
         let next = BudgetFile { learned: Some(learned), ..file.clone() };
         match self.save_file(ctx, next.clone()) {
             Ok(()) => {
-                self.mem().guard.learned(ctx.now_ms);
+                self.mem().guard.learned(ctx.steady_ms);
                 let limit = limit_in_use(&next, ctx.rating_mw).map_or("none".to_owned(), |mw| format!("{} W", w(mw)));
                 let allowance = allowance(&next, ctx.rating_mw)
                     .map_or_else(|why| format!("none ({why})"), |mw| format!("{} W", w(mw)));
@@ -362,7 +365,7 @@ impl Budget {
         {
             let mut mem = self.mem();
             mem.file = Ok(next);
-            mem.guard.settle(ctx.now_ms);
+            mem.guard.settle(ctx.steady_ms);
         }
         let line = format!(
             "budget: the learned total draw limit of {} W (learned at {} s since 1970 from a draw of {} W, \
@@ -389,7 +392,7 @@ impl Budget {
         let next = BudgetFile { learned: None, ..current };
         match self.save_file(ctx, next.clone()) {
             Ok(()) => {
-                self.mem().guard.settle(ctx.now_ms);
+                self.mem().guard.settle(ctx.steady_ms);
                 let limit = limit_in_use(&next, ctx.rating_mw).map_or("none".to_owned(), |mw| format!("{} W", w(mw)));
                 self.publish(ctx);
                 vec![format!(

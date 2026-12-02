@@ -85,14 +85,46 @@ fn a_driver_that_has_not_loaded_the_raise_is_not_held() {
     // Replaces "the run of Windows of the write is not held": the hold is
     // tied to what the driver reports (brief P18-S, part D).
     let (journal, applied, map) = (journal(), nothing_applied(), fake_map());
-    for driver_max_mw in [Some(175_000), Some(190_000), None] {
-        let unloaded = HoldInputs { driver_max_mw, ..inputs(&journal, &applied, 200_000) };
-        assert_eq!(decide_hold(&unloaded, Ok(&map)), Hold::NoCeiling("the driver does not report the board power maximum GPUTuner wrote"));
+    let at_factory = "the driver reports no board power maximum above the factory one";
+    for driver_max_mw in [175_000, 150_000] {
+        let unloaded = HoldInputs { driver_max_mw: Some(driver_max_mw), ..inputs(&journal, &applied, 200_000) };
+        assert_eq!(decide_hold(&unloaded, Ok(&map)), Hold::NoCeiling(at_factory));
+        // Without a map too: the journal recorded the factory maximum.
+        assert_eq!(decide_hold(&unloaded, Err("x".into())), Hold::NoCeiling(at_factory));
     }
+    let unread = HoldInputs { driver_max_mw: None, ..inputs(&journal, &applied, 200_000) };
+    assert_eq!(decide_hold(&unread, Ok(&map)), Hold::NoCeiling("the board power maximum the driver reports could not be read"));
     // A journal that raised no board power maximum holds nothing.
     let mut rails = journal.clone();
     rails.written[0].touches.role = gt_core::PowerPolicyRole::CoreRail;
     assert_eq!(decide_hold(&inputs(&rails, &applied, 200_000), Ok(&map)), Hold::NoCeiling("the override raises no board power maximum"));
+}
+
+#[test]
+fn a_raise_the_driver_holds_under_another_number_than_the_written_one_is_held() {
+    // 200 W written on a factory 175 W; the driver made 190 W of it, or
+    // more than was written. The key holds this app's values as written
+    // (`written`, `on_trial`, `kept`), or held them until this app deleted
+    // them (`removal_pending`): the raise is this app's.
+    let (journal, applied, map) = (journal(), nothing_applied(), fake_map());
+    let own = [OverrideStatus::Written, OverrideStatus::OnTrial, OverrideStatus::Kept, OverrideStatus::RemovalPending];
+    for status in own {
+        for driver_max_mw in [175_001, 190_000, 210_000] {
+            let other = HoldInputs { status, driver_max_mw: Some(driver_max_mw), ..inputs(&journal, &applied, 190_000) };
+            let hold = decide_hold(&other, Ok(&map));
+            assert_eq!(hold, Hold::Write { reading_mw: 190_000, factory_mw: 175_000 }, "{status:?} {driver_max_mw}");
+            // The journal's factory maximum is enough: no map is needed.
+            assert_eq!(decide_hold(&other, Err("x".into())), hold);
+            let low = HoldInputs { reading_mw: Ok(170_000), ..other };
+            assert_eq!(decide_hold(&low, Ok(&map)), Hold::Held { reading_mw: 170_000, factory_mw: 175_000 });
+        }
+    }
+    // A journal that recorded no factory maximum in milliwatts has nothing
+    // to judge another number by: only the written one counts.
+    let mut unrecorded = journal.clone();
+    unrecorded.written[0].touches.unit = gt_core::PowerPolicyUnit::Milliampere;
+    let other = HoldInputs { driver_max_mw: Some(190_000), ..inputs(&unrecorded, &applied, 190_000) };
+    assert_eq!(decide_hold(&other, Ok(&map)), Hold::NoCeiling("the driver does not report the board power maximum GPUTuner wrote"));
 }
 
 #[test]
@@ -200,11 +232,14 @@ fn a_partly_removed_override_the_driver_still_holds_is_held() {
     closed.status = JournalStatus::Closed { closed_at_unix_s: 1, how: Closing::RemovedExternally, detail: "d".into() };
     let partly = HoldInputs { journal: Some(&closed), status: OverrideStatus::RemovedExternally, ..inputs(&journal, &applied, 200_000) };
     assert_eq!(decide_hold(&partly, Ok(&map)), Hold::Write { reading_mw: 200_000, factory_mw: 175_000 });
-    // Limited, as before, to the board power maximum this app wrote.
-    for driver_max_mw in [Some(175_000), Some(190_000), None] {
-        let other = HoldInputs { driver_max_mw, ..partly.clone() };
+    // Limited here to the board power maximum this app wrote: somebody
+    // else has changed the key, and another raise may be theirs.
+    for driver_max_mw in [175_000, 190_000, 210_000] {
+        let other = HoldInputs { driver_max_mw: Some(driver_max_mw), ..partly.clone() };
         assert_eq!(decide_hold(&other, Ok(&map)), Hold::NoCeiling("the driver does not report the board power maximum GPUTuner wrote"));
     }
+    let unread = HoldInputs { driver_max_mw: None, ..partly.clone() };
+    assert_eq!(decide_hold(&unread, Ok(&map)), Hold::NoCeiling("the board power maximum the driver reports could not be read"));
 }
 
 #[test]

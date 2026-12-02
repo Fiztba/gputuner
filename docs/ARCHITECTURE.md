@@ -348,7 +348,12 @@ process itself.
    is carried over (since 2026-11-28; until then only `baselines.json` and
    `settings.json`), when that folder was owned by SYSTEM or Administrators and the file
    itself passes the file check within the size the engine reads it with. Install says
-   what it set aside, what it carried over and what it left.
+   what it set aside, what it carried over and what it left. **With a service
+   registered, the files are carried over only after step 4 has stopped it** (since
+   2026-12-02; the folder is still set aside and made anew here, before the service
+   is touched): a running service writes the same files, and what it wrote into the
+   new folder since, from what it held in memory, is newer than the copy set aside
+   and is not replaced. See "The fourth round".
 4. *Stop the old service.* An existing registration is first set to disabled, because a
    restart that Windows has already queued cannot be cancelled any other way, and its
    failure actions are cleared. If it is running, its process is opened before the stop
@@ -697,6 +702,116 @@ from the override's journal. The staging folder is still the one that fails the
 trust check.
 
 Tests after all of it: 2,516 Rust tests (5 ignored) and 261 and 588 in the window (849), on 2026-12-02; the release programs are built and the window is published as one file beside them.
+
+### The fourth round (2026-12-02): the open points, and a reader for every save
+
+The owner asked for the open points to be taken on. Each was first checked against the
+code; then two builders and a reader worked beside the lead. Where an earlier section
+of this document says "left open" about one of these, this section is the newer word.
+**All of it is tested against fakes only; none of it has run in the installed service.**
+
+**From the list of open points.**
+
+- *The governor, the guard and the clamp count their waits by a clock that cannot go
+  back.* Every length in them (how long since a complete reading, the wait before a
+  failed cap is tried again, the window in which two interferences count as a fight,
+  the minute of settling, the hold and the watch on the charge after a sag, "a second
+  sag within", how old the GPUs' limits are) was compared with Unix time. A wall clock
+  set back kept the guard settling, the governor from trying again and the limits from
+  being read until the clock had caught up; set forward, every wait ended at once.
+  They now take the steady clock the calibration already used, and Unix time only for
+  what is stamped (`at_unix_s`, `ended_at_unix_s`, a learned limit's time).
+  `settling_until_unix_s` is worked out as now plus what is left, so it moves when the
+  wall clock is set; it is for display. Nothing counted by the steady clock is kept in
+  a file. Tests set the wall clock back and forward by an hour in the middle of each
+  wait. The builder looked for other waits decided by Unix time in the engine and the
+  service and found none: the override's and a start-up apply's two minutes are added
+  up from the watch's waits, everything else is `Instant`. Two comparisons of stored
+  Unix stamps remain and must be Unix time: a tuning entry's run of Windows (for the
+  log only; recovery decides from the hardware) and "an earlier build's proof counts
+  for an image taken before it" (a clock set forward between the two could make an
+  image taken later look older; a clock set back makes the proof run again).
+- *The hold also holds a raise the driver reports under another number.* It held only
+  where the driver reported exactly the board power maximum the journal wrote. A
+  driver that rounds or limits what it loads, or a load this app did not make, could
+  leave another maximum above the factory one in force with nothing held down until
+  the next reload. Now, while the key holds this app's values as written (`written`,
+  `on_trial`, `kept`) or held them until this app deleted them (`removal_pending`),
+  any board power maximum above the factory maximum the journal recorded is held down
+  to it. **Not in `removed_externally`:** there somebody else has changed the key,
+  another raise may be theirs, and theirs is left alone; only the written maximum
+  counts, as before. A journal that recorded no factory maximum in watts keeps the
+  old rule. (The lead's decision, on the safe side: the hold only ever lowers.)
+- *A second restart that a late check decides is made at once.* A check after a reload
+  that could not read at first and then decided that the driver must let go was
+  carried out at the end of the thirty seconds' wait. The supervisor now looks at
+  every turn of its loop; where that restart cannot be made, the wait is ended with
+  it, so that its end does not log a settling that did not happen.
+- *The ways out know a partly removed override.* The offline removal, the service in
+  Safe Mode and uninstall (which uses the offline removal) acted on open journals
+  only. A journal closed as `removed_externally` whose values are partly still in the
+  key, byte for byte as written, is now treated as `remove_override` treats it: the
+  deletion recorded as owed first, only those values deleted, the key read back, the
+  journal still closed as `removed_externally` with what was deleted, by whom, and
+  what was left alone because somebody else changed it. Offline, the driver may still
+  hold them in a later run of Windows (`removal_pending`, the hold); in Safe Mode it
+  does not. A deletion that fails stays owed, and the next start of the service makes
+  it. With `--all` the journal is settled too. Such a journal with nothing left in the
+  key is left byte for byte as it is. **Decided by the lead, for the owner to reverse
+  if wanted:** Safe Mode deletes these by itself, although the owner's rule for an
+  ordinary start is that the service does not; Safe Mode is the way out for a machine
+  that did not come back, and it already deletes every open override's values. Left
+  open: an *open* journal that is partly gone is still closed by these three as
+  `removed` or `removed_in_safe_mode`, where `remove_override` would say
+  `removed_externally`; at a start with the GPU missing, an owed deletion on a closed
+  journal waits until the GPU is found.
+
+**A reader for every save, read and delete of a state file.** Last round's defect (a
+save that failed while another handle had the file open, and a caller that said
+"recorded" all the same) was found by accident. A reader who had written none of it
+went through every place the engine, the service and the command line save, read or
+delete a state file. Sound, among much else: every "journal first" is first on every
+path; no caller takes a read that failed for "there is no file"; no state file is ever
+deleted to say something; no reader of the app's own holds a file open across a
+hardware call. Found, and each checked against the code before it was acted on:
+
+| Finding | Was | Now |
+|---|---|---|
+| A profile the safeguard set aside, whose file could not be written at that moment, was applied again at the next start: memory said suspect and unmarked, the file said kept and marked for start at the `override` level, and nothing wrote it again | "follows with the next change" | fixed: whatever is behind memory is written again at every look of the watch (five seconds) and at the end of a stop, logged once for each cause and once when it succeeds |
+| A put-back whose journal entry could not be closed on disk was never written again and never logged; the next start took the entry for a run that did not end in an orderly way, failed the profile, and set a raised one aside | the same | fixed by the same mechanism |
+| A start-up apply whose values the user took away inside its two minutes, while its record could not be written, was forgotten without a word; the boot guard tripped at the next start of Windows. And a settling that could not *read* the record dropped every apply it was settling | forgotten | fixed: it stays owed a settling as stopped, at the next look, the two minutes or the stop; a failed read puts the applies back |
+| Install carried the files of a data folder it had set aside into the new folder while the old service was still running; each could replace what the other had just written | step 3 whole before step 4 | fixed: the folder is set aside and made anew before the stop as before (a folder that cannot be set aside still stops install with the service untouched), **the files are carried over after the stop**, and a file the service wrote into the new folder since is newer and is not replaced; install says so |
+| The first run of Windows under an override, when its record could not be saved, was given up for the whole run: a crash under the values would not have been found at the next start | "no check is made in this run" | fixed: the decision is made again on the watch until the record is written (from the minute discovery is given, so the record can be missing for up to a minute); logged once |
+| One failed read at the start of the process left the CPU cap's journal, the budget's numbers and the settings unknown for the whole run: a cap a crashed run had left in the power plan stayed there, a budget that was switched on did not clamp, and a later change of one setting erased the other in the file | read once | fixed: the cap's journal is read again at every look and the budget's file every five seconds, and what a start does about them is then done; a change of a setting after a failed load is made to what the file holds now |
+| A firmware image replaced while its record could not be written leaves a pair that does not match | image first, then record | no change: the client is told, the image is not used until it is given again, and the hold has taken its factory maximum from the override's journal since 2026-11-27 |
+| Two processes that save the same file at the same instant (the service and `override remove --offline` run while it is up) share one temporary name; one could move the other's file and report its own save as made (a suspicion, not confirmed; a window of milliseconds) | one fixed `<name>.tmp` | **left open**: install no longer overlaps with the service; a name of its own for every save would close the rest, and many tests use the fixed name to make a save fail |
+
+*Found by the tests of these fixes.* The first version of "write what is behind" took
+the lock on memory and, still holding it, called the function that takes it again: the
+watch thread would have stopped for good at the first file that fell behind. Its test
+hung and it was corrected before anything else used it. And the first version of the
+install fix moved the whole of step 3 behind the stop; a test showed that a data
+folder that cannot be set aside then failed only after the service had been stopped.
+
+*Looked at and left as it is.* A failed apply whose put-back also fails keeps an entry
+that names what was asked, and the watch may next close it as dropped because the
+control reads something else. Every value concerned is within factory limits, a raised
+one is the safeguard's, and both incidents are recorded. An entry for a foreign removal
+replaces an older closed journal of the GPU: only history is lost. A cap put back at a
+stop before the first discovery: the next full start does it.
+
+*Left open after this round:* the temporary name shared between processes (above);
+that an elevated .NET window can be influenced through the user's environment (a
+native helper is not designed); the open journal that the ways out close under
+another name than `remove_override` would; a first run under an override can be
+unrecorded for up to a minute when its first save fails; in the rare case that a
+client applies something in the seconds between install's new data folder and the
+service's stop, on a service that had started without being able to read its journal,
+the journal the service then wrote is kept and the entries of the copy set aside are
+not merged into it. The owner's choices and the runs on the real machine are as
+listed in "What is still open in the override and the adapter budget".
+
+Tests after all of it: 2,545 Rust tests (5 ignored) and 261 and 588 in the window (849), on 2026-12-02. The engine's, the service's, the command line's and the platform crate's tests then passed 24 loaded runs each (six copies at a time; 42 copies at once ran this machine out of memory and proved nothing). The release programs are built; the window is unchanged since its last publishing.
 
 ## Capability model
 
@@ -5015,7 +5130,9 @@ yet,** and no agent ever ran the code that does.
   restarts at most.
 - *The hold* is written wherever the driver reports exactly the board power maximum the
   journal wrote and the state is `written`, `on_trial`, `kept` or `removal_pending`, and
-  it is written before the decisions as well as after them.
+  it is written before the decisions as well as after them. (Since 2026-12-02, in
+  those four states, also wherever the driver reports any other board power maximum
+  above the factory maximum the journal recorded: see "The fourth round".)
 - *Whether the driver still holds deleted values* is read from the driver, also at a
   removal: it decides between `removal_pending` and closed. Where it cannot be read, the
   run of Windows decides as before.

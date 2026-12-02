@@ -306,14 +306,17 @@ fn a_new_engine_whose_device_reports_a_problem_ends_in_reload_failed() {
 /// reload that is made after the wait's engine was taken into use (as the
 /// watch's retry of one that could not read makes it; here the engine is
 /// asked to decide again by hand, since the rig has no watch) leaves the
-/// wait running, and the end of the wait carries out what it decided: a
-/// check that passed settles it with nothing deleted, and one that wants
-/// the adapter restarted once more has it restarted, not `reload_failed`.
+/// wait running, and what it decided is carried out: a check that passed
+/// settles it at the end of the wait with nothing deleted, and one that
+/// wants the adapter restarted once more has it restarted **at once**,
+/// long before the wait is over (here a wait of a minute), and not
+/// `reload_failed`.
 #[test]
-fn a_check_made_after_the_engine_was_taken_is_carried_out_at_the_end_of_the_wait() {
-    for (tag, max_mw) in [("sup-reload-late-check-pass", 174_000), ("sup-reload-late-check-wrong", 170_000)] {
+fn a_check_made_after_the_engine_was_taken_is_carried_out() {
+    let cases = [("sup-reload-late-check-pass", 174_000, 1_500), ("sup-reload-late-check-wrong", 170_000, 60_000)];
+    for (tag, max_mw, wait_ms) in cases {
         let machine = Arc::new(Machine::new(tag));
-        let rig = machine.rig(Timing { reload_wait: Duration::from_millis(1_500), ..quiet() });
+        let rig = machine.rig(Timing { reload_wait: Duration::from_millis(wait_ms), ..quiet() });
         wait_for("the engine", || machine.status(&rig) == Some(OverrideStatus::Written));
         let first = rig.slot.get().unwrap();
         machine.reload(&rig);
@@ -330,6 +333,7 @@ fn a_check_made_after_the_engine_was_taken_is_carried_out_at_the_end_of_the_wait
         machine.ceiling.fail_power(None);
         let engine = rig.slot.get().unwrap();
         let lines = engine.override_at_start(true);
+        let checked = Instant::now();
         assert!(lines.iter().any(|line| line.contains("the check after the driver loaded is made at once")), "{tag}: {lines:?}");
         drop(engine);
         if max_mw == 174_000 {
@@ -351,6 +355,8 @@ fn a_check_made_after_the_engine_was_taken_is_carried_out_at_the_end_of_the_wait
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert_eq!(machine.watcher.restarts().len(), 2, "{tag}: {lines:?} {:?}", machine.lines(""));
+            // At once: the wait of a minute has hardly begun.
+            assert!(checked.elapsed() < Duration::from_secs(30), "{tag}: {:?}", checked.elapsed());
             assert!(matches!(machine.journal().status, JournalStatus::Closed { how: Closing::Unexpected, .. }), "{tag}");
             assert!(machine.registry.deleted().is_empty(), "{tag}: not reload_failed");
             machine.back_with(175_000);

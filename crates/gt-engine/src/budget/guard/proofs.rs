@@ -56,7 +56,7 @@ impl Guard {
             return;
         }
         let flag = proof == GuardProof::Discharging;
-        let at_unix_s = r.now_ms / 1_000;
+        let at_unix_s = r.unix_ms / 1_000;
         let (Some(reserve_mw), Some(limit_mw)) = (r.reserve_mw, r.limit_mw) else {
             if !(flag && self.flag_said) {
                 a.lines.push(words::nothing_to_judge_by(why));

@@ -3,7 +3,9 @@
 //! says what to do with the cap on the processor's frequency. It reads no
 //! clock and touches nothing: the time and the readings are given
 //! ([`Reading`]), what is to be done is returned ([`Decision`]), and whoever
-//! acts says how that went ([`Governor::done`]).
+//! acts says how that went ([`Governor::done`]). The time it is given is the
+//! steady clock's ([`Reading::steady_ms`]), never Unix time: a wall clock
+//! that is set back or forward neither stretches nor ends one of its waits.
 //!
 //! - *The power state comes from the reading itself,* the same sample as the
 //!   draws. Anything but "on mains" (on battery, or a sample that does not
@@ -83,8 +85,13 @@ pub struct GpuDraw {
 /// rule and the cap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
-    /// Now, in milliseconds since 1970.
-    pub now_ms: u64,
+    /// Now, in milliseconds of a clock that never goes back (the budget's
+    /// steady clock, `Ctx::steady_ms`), **not** Unix time: every length the
+    /// governor counts (the answer after a move, the minute after a failed
+    /// one, the ten minutes of a fight, the seconds a reading is missing)
+    /// is counted by it. The governor stamps nothing for the wire, so it
+    /// takes no Unix time at all.
+    pub steady_ms: u64,
     /// Whether the machine runs on mains, from the same sample as the draws;
     /// `None` when that sample does not know, which counts as not on mains.
     pub on_ac: Option<bool>,
@@ -172,6 +179,8 @@ pub struct Governor {
     /// The CPU's draws of the readings over the allowance in a row.
     over_cpu: Vec<u32>,
     under: u32,
+    // Every time below is by the steady clock ([`Reading::steady_ms`]),
+    // which begins at zero in every process; none of it is ever stored.
     settle_until_ms: u64,
     retry_after_ms: u64,
     last_complete_ms: Option<u64>,
@@ -300,7 +309,7 @@ impl Governor {
     /// Takes one second's readings and says what to do with the cap.
     pub fn decide(&mut self, r: &Reading) -> Decision {
         self.pending = None;
-        self.first_ms.get_or_insert(r.now_ms);
+        self.first_ms.get_or_insert(r.steady_ms);
         let mut lines = Vec::new();
         self.limits_mw = limits_total(&r.gpus);
         self.state.set_fitting(r.allowance_mw.as_ref().ok().copied(), self.limits_mw);
@@ -310,7 +319,7 @@ impl Governor {
         // moves nothing.
         if r.on_ac != Some(true) {
             self.clear_counts();
-            self.last_complete_ms = Some(r.now_ms);
+            self.last_complete_ms = Some(r.steady_ms);
             self.state.cpu_mw = r.cpu_mw;
             self.state.gpus_mw = gpus_total(&r.gpus);
             self.set_status(ClampStatus::OnBattery, None);
@@ -328,7 +337,7 @@ impl Governor {
                 return leave(lines);
             }
         };
-        if r.now_ms < self.retry_after_ms {
+        if r.steady_ms < self.retry_after_ms {
             self.update_status(None, Some(rule.standing));
             return leave(lines);
         }
@@ -343,9 +352,9 @@ impl Governor {
         self.judge(r, &rule, lines)
     }
 
-    /// Takes in how the action of the newest decision went. Returns lines
-    /// for the log.
-    pub fn done(&mut self, now_ms: u64, done: Done) -> Vec<String> {
+    /// Takes in how the action of the newest decision went, at `steady_ms`
+    /// of the steady clock. Returns lines for the log.
+    pub fn done(&mut self, steady_ms: u64, done: Done) -> Vec<String> {
         let Some(kind) = self.pending.take() else { return Vec::new() };
         match done {
             Done::Set(mhz) => {
@@ -365,7 +374,7 @@ impl Governor {
                         self.trimmed = top.is_none_or(|top| mhz < top);
                     }
                 }
-                self.settle_until_ms = now_ms.saturating_add(ANSWER_MS);
+                self.settle_until_ms = steady_ms.saturating_add(ANSWER_MS);
                 self.clear_counts();
                 self.refresh_status();
                 Vec::new()
@@ -374,9 +383,9 @@ impl Governor {
                 self.cap = held;
                 self.standing = None;
                 self.clear_counts();
-                self.retry_after_ms = now_ms.saturating_add(RETRY_AFTER_MS);
+                self.retry_after_ms = steady_ms.saturating_add(RETRY_AFTER_MS);
                 let what = format!("the cap could not be changed: {why}");
-                match self.interfered(now_ms, &what) {
+                match self.interfered(steady_ms, &what) {
                     Some(stop) => vec![format!("the clamp lets go: {stop}")],
                     None => {
                         self.refresh_status();

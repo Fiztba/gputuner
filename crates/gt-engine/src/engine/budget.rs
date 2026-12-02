@@ -42,7 +42,8 @@ impl Engine {
         self.calibration_load = Some(load);
     }
 
-    /// Gives the engine the clock a calibration counts its seconds by, in
+    /// Gives the engine the clock the budget (a calibration, the governor,
+    /// the drain guard and the clamp) counts its seconds by, in
     /// milliseconds since 1970, in place of the machine's: both the wall
     /// clock (for what is stored and shown) and the clock that never goes
     /// back (for every length), which this one stands for until
@@ -221,9 +222,12 @@ impl Engine {
     /// set is no longer its own; the clamp lets go, taking its cap away,
     /// when no sample has come for ten seconds. Either may **write the power
     /// plan**. Returns the lines for the log; with none under way and the
-    /// budget off it reads nothing.
+    /// budget off it reads nothing. While the numbers' file could not be
+    /// read (so that the budget is not known to be on or off) it reads the
+    /// file again.
     pub fn calibration_tick(&self) -> Vec<String> {
-        if !self.calibration_under_way() && !self.budget_enabled() {
+        let unread = self.tuning.budget.unread();
+        if !self.calibration_under_way() && !self.budget_enabled() && !unread {
             return Vec::new();
         }
         self.tuning.budget.tick(&self.budget_ctx())

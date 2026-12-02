@@ -75,6 +75,7 @@ use crate::profiles::{Profiles, StartUp};
 
 mod above;
 mod apply;
+mod behind;
 pub mod boot;
 mod finish;
 mod journal;
@@ -312,6 +313,9 @@ pub(crate) struct Tuning {
     pub(crate) profiles: Profiles,
     /// The start-up applies of this run that are not settled yet.
     pub(crate) start_up: StartUp,
+    /// What was last logged about a file that is behind memory
+    /// ([`Tuning::catch_up`]).
+    behind: Mutex<behind::Said>,
     /// The first runs under an override of this folder that wait for their
     /// check, and whether a decision at start waits.
     pub(crate) overrides: crate::ceiling::watch::Watched,
@@ -407,6 +411,7 @@ impl Tuning {
             mem: Mutex::new(mem),
             profiles: Profiles::load(store),
             start_up: StartUp::default(),
+            behind: Mutex::default(),
             overrides: crate::ceiling::watch::Watched::default(),
             brakes: safeguard::Brakes::default(),
             cpu_cap: crate::cpu_cap::CpuCap::load(store),

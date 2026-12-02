@@ -25,8 +25,9 @@ impl Governor {
     /// One look without a reading, for when the sampler's passes stop
     /// coming: after [`CLAMP_MISSING_SECONDS`] without a complete reading on
     /// mains the governor lets go. It moves nothing: the cap stays where it
-    /// is, at or below the standing cap.
-    pub fn tick(&mut self, now_ms: u64, _held_mhz: Option<u32>) -> Decision {
+    /// is, at or below the standing cap. `steady_ms` is now by the steady
+    /// clock, as [`Reading::steady_ms`].
+    pub fn tick(&mut self, steady_ms: u64, _held_mhz: Option<u32>) -> Decision {
         self.pending = None;
         if self.let_go.is_some() || self.stopped.is_some() {
             return leave(Vec::new());
@@ -34,8 +35,8 @@ impl Governor {
         if matches!(self.state.status, ClampStatus::OnBattery | ClampStatus::Unavailable) {
             return leave(Vec::new());
         }
-        let since = self.last_complete_ms.or(self.first_ms).unwrap_or(now_ms);
-        if now_ms.saturating_sub(since) < u64::from(CLAMP_MISSING_SECONDS) * 1_000 {
+        let since = self.last_complete_ms.or(self.first_ms).unwrap_or(steady_ms);
+        if steady_ms.saturating_sub(since) < u64::from(CLAMP_MISSING_SECONDS) * 1_000 {
             return leave(Vec::new());
         }
         let why = format!(
@@ -76,7 +77,7 @@ impl Governor {
         self.standing = None;
         self.trimmed = false;
         self.clear_counts();
-        match self.interfered(r.now_ms, &why) {
+        match self.interfered(r.steady_ms, &why) {
             Some(stop) => lines.push(format!("the clamp lets go: {stop}")),
             None => lines.push(format!("{why}; the clamp sets its standing cap again")),
         }
@@ -84,10 +85,10 @@ impl Governor {
 
     /// Notes a cap lost or a move failed; `Some` with the reason when it is
     /// the second within [`FIGHT_WINDOW_MS`], and the governor stops.
-    pub(super) fn interfered(&mut self, now_ms: u64, why: &str) -> Option<String> {
-        let recent = self.interfered_at_ms.is_some_and(|at| now_ms.saturating_sub(at) < FIGHT_WINDOW_MS);
+    pub(super) fn interfered(&mut self, steady_ms: u64, why: &str) -> Option<String> {
+        let recent = self.interfered_at_ms.is_some_and(|at| steady_ms.saturating_sub(at) < FIGHT_WINDOW_MS);
         if !recent {
-            self.interfered_at_ms = Some(now_ms);
+            self.interfered_at_ms = Some(steady_ms);
             return None;
         }
         let stop = format!(
@@ -171,12 +172,12 @@ impl Governor {
         let (Some(cpu), Some(gpus)) = (r.cpu_mw, gpus) else {
             return self.missing(r, lines, missing_what(r.cpu_mw, gpus));
         };
-        self.last_complete_ms = Some(r.now_ms);
+        self.last_complete_ms = Some(r.steady_ms);
         if self.let_go.take().is_some() {
             lines.push("the readings are back: the clamp steers again".to_owned());
             self.clear_counts();
         }
-        if r.now_ms < self.settle_until_ms {
+        if r.steady_ms < self.settle_until_ms {
             self.update_status(None, Some(rule.standing));
             return leave(lines);
         }
@@ -218,8 +219,8 @@ impl Governor {
         if self.let_go.is_some() {
             return leave(lines);
         }
-        let since = self.last_complete_ms.or(self.first_ms).unwrap_or(r.now_ms);
-        if r.now_ms.saturating_sub(since) < u64::from(CLAMP_MISSING_SECONDS) * 1_000 {
+        let since = self.last_complete_ms.or(self.first_ms).unwrap_or(r.steady_ms);
+        if r.steady_ms.saturating_sub(since) < u64::from(CLAMP_MISSING_SECONDS) * 1_000 {
             return leave(lines);
         }
         let why = format!(

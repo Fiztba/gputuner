@@ -207,11 +207,10 @@ fn a_driver_load_this_app_did_not_make_waits_its_two_minutes() {
 /// the rest of that run, which the reload (an unload) and the hold accept.
 /// This pins that, end to end on the fake backend.
 ///
-/// The hold covers the time until the reload only where the driver reports
-/// the board power maximum this app wrote ([`crate::ceiling::hold`] holds
-/// only then): a foreign load of the written 200 W with another field moved
-/// is held down at the factory maximum; one that left the driver at another
-/// raised maximum (190 W) is not held, as built.
+/// The hold covers the time until the reload ([`crate::ceiling::hold`]): a
+/// foreign load of the written 200 W with another field moved is held down
+/// at the factory maximum, and so is one that left the driver at another
+/// raised maximum (190 W), which until 2026-12-02 was not held.
 #[test]
 fn a_reload_after_a_foreign_load_closed_as_unexpected_is_accepted() {
     // The written maximum loaded, with the default moved as well.
@@ -245,15 +244,17 @@ fn a_reload_after_a_foreign_load_closed_as_unexpected_is_accepted() {
     assert!(machine.hold().is_empty(), "nothing of this app's is in force");
 
     // Another raised maximum than the one written: the reload is accepted
-    // too, and the hold does not cover the time until then.
+    // too, and the hold covers the time until then all the same: what the
+    // driver made of this app's values is this app's raise.
     let mut machine = Machine::new("reload-after-foreign-other-max");
     machine.ceiling_written();
     let lines = machine.reload_to(190_000);
     assert!(has(&lines, "the override journal is closed as unexpected"), "{lines:?}");
     assert_eq!(machine.state().status, OverrideStatus::RemovalPending);
     machine.limit.drop_own_limit();
-    assert!(machine.hold().is_empty(), "as built: no hold of a maximum GPUTuner did not write");
-    assert_ne!(machine.limit.current(), Some(175_000), "not held down");
+    let held = machine.hold();
+    assert!(has(&held, "it was written at 175.0 W and reads back so"), "{held:?}");
+    assert_eq!(machine.limit.current(), Some(175_000), "held down");
     let (begun, lines) = machine.begin();
     assert_eq!(begun.unwrap_or_else(|error| panic!("refused: {error:?} {lines:?}")).purpose, ReloadPurpose::Unload);
     machine.reload_to(175_000);

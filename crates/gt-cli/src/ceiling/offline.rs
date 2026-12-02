@@ -16,7 +16,9 @@
 //! - With `--yes` it calls the engine's `remove_overrides_offline` on the
 //!   data folder, which **WRITES THE REGISTRY**, and prints its report.
 //!   Without `--all` that deletes the values the open journals name, byte
-//!   for byte; with `--all` every `romOverride` value of every NVIDIA
+//!   for byte, and those a journal closed as removed externally (an
+//!   override somebody else partly removed) still names byte for byte;
+//!   with `--all` every `romOverride` value of every NVIDIA
 //!   adapter, another tool's included, after saving them all to a file.
 //!
 //! Everything that touches the machine goes through [`OfflineMachine`], so
@@ -48,6 +50,11 @@ pub enum JournalState {
     /// Its values may be in a key: the removal deletes those it finds there
     /// byte for byte.
     Open,
+    /// Closed as removed externally: somebody else removed or changed part
+    /// of the override before. Its values still in a key byte for byte as
+    /// written are this app's own: the removal deletes those, and the
+    /// journal stays closed so.
+    PartlyRemoved,
     /// Its values were deleted already; the driver may hold them until
     /// Windows is restarted. Nothing is deleted for it.
     RemovalPending,

@@ -36,14 +36,14 @@ fn trimmed(band: Option<u32>) -> Rig {
     // A share of 22 W: with the band of 1.6 W the target is 21.2 W, with
     // 8 W it is 18 W; 4000 MHz (15 W) reads 17.25 W, within both.
     assert_eq!(rig.stand(), Action::Set(4_000));
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     // 24 W beside 33 W is 2 W over: trimmed by the curve's 1 W per 500
     // MHz at 4000 MHz, five steps at the most.
     rig.feed(Some(true), Some(24_000), vec![gpu(GPU_LIMIT, GPU_LIMIT)]);
     assert_eq!(rig.feed(Some(true), Some(24_000), vec![gpu(GPU_LIMIT, GPU_LIMIT)]), Action::Set(3_500));
     assert!(rig.gov.trimmed());
     rig.seen.clear();
-    rig.now_ms += 3_000;
+    rig.steady_ms += 3_000;
     rig
 }
 

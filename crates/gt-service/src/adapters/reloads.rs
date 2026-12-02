@@ -73,6 +73,13 @@ impl Adapters {
         reloads.push(Reloading { gpu, instance_id, attempt, answered });
     }
 
+    /// The restart of the adapter of `gpu` waits no longer: the one more
+    /// restart decided for it was given up, and nothing more is done by
+    /// itself.
+    pub fn reload_over(&self, gpu: &GpuId) {
+        lock(&self.reloads).retain(|reload| &reload.gpu != gpu);
+    }
+
     /// An engine was taken into use: the restarts it answers wait no
     /// longer, those of the GPUs it has and that are well in it
     /// ([`Engine::well_for_reload`]). Returns them. A GPU missing from it,

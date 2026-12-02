@@ -6,7 +6,8 @@
 //!   written and flushed. What an apply does before it touches hardware.
 //! - [`Tuning::record`]: memory whatever happens to the file. For something
 //!   that is already true of the hardware; a file that could not be written
-//!   is behind until the next operation writes it.
+//!   is behind until the next operation writes it, or the service's next
+//!   look or its stop does ([`Tuning::catch_up`]).
 //!
 //! Both also keep track of the entries a previous run left behind: an entry
 //! that is gone is no longer one of them.
@@ -142,7 +143,8 @@ impl Tuning {
     /// Records in the journal something that is already true of the
     /// hardware: memory is changed whatever happens to the file. When the
     /// file cannot be written it is behind until the next operation, which
-    /// writes it before it does anything else.
+    /// writes it before it does anything else, or until the service's next
+    /// look or its stop, which write and log it ([`Tuning::catch_up`]).
     pub(crate) fn record(&self, home: &Home<'_>, change: impl FnOnce(&mut Journal)) {
         let Some(mut next) = self.journal() else { return };
         change(&mut next);

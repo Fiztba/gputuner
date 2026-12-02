@@ -24,10 +24,18 @@ pub(super) const LOW_DRAW: u32 = 60_000;
 /// A sag's voltage: 0.207 V under the resting value.
 pub(super) const SAGGED: u32 = REST - 207;
 
-/// A guard with a clock; every limit it proposes is taken as stored.
+/// Where the steady clock stands when these runs begin: anything but Unix
+/// time, so that a stamp taken from it would show.
+pub(super) const S0: u64 = 7_000;
+
+/// A guard with its two clocks, which move on together unless a test sets
+/// the wall clock; every limit it proposes is taken as stored.
 pub(super) struct Rig {
     pub guard: Guard,
-    pub now_ms: u64,
+    /// The clock that never goes back.
+    pub steady_ms: u64,
+    /// The wall clock, Unix time.
+    pub unix_ms: u64,
     pub answers: Vec<GuardAnswer>,
     /// Whether a limit proposed is stored (and the guard told so).
     pub stores: bool,
@@ -35,7 +43,7 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) fn new() -> Self {
-        Self { guard: Guard::new(), now_ms: T0, answers: Vec::new(), stores: true }
+        Self { guard: Guard::new(), steady_ms: S0, unix_ms: T0, answers: Vec::new(), stores: true }
     }
 
     /// A rig whose guard has settled after its first minute on mains at
@@ -51,7 +59,8 @@ impl Rig {
     /// `voltage`, the pair drawing `draw`.
     pub(super) fn mains(&self, voltage: Option<u32>, draw: Option<u32>) -> GuardReading {
         GuardReading {
-            now_ms: self.now_ms,
+            steady_ms: self.steady_ms,
+            unix_ms: self.unix_ms,
             on_ac: Some(true),
             battery_present: Some(true),
             discharging: Some(false),
@@ -63,14 +72,15 @@ impl Rig {
         }
     }
 
-    /// Feeds `reading` at the rig's clock, which then moves on a second.
+    /// Feeds `reading` at the rig's clocks, which then move on a second.
     pub(super) fn feed(&mut self, reading: GuardReading) -> GuardAnswer {
-        let reading = GuardReading { now_ms: self.now_ms, ..reading };
+        let reading = GuardReading { steady_ms: self.steady_ms, unix_ms: self.unix_ms, ..reading };
         let answer = self.guard.feed(&reading);
         if answer.learn.is_some() && self.stores {
-            self.guard.learned(self.now_ms);
+            self.guard.learned(self.steady_ms);
         }
-        self.now_ms += 1_000;
+        self.steady_ms += 1_000;
+        self.unix_ms += 1_000;
         self.answers.push(answer.clone());
         answer
     }
@@ -320,6 +330,36 @@ fn a_second_sag_within_ten_minutes_is_proof_and_the_lower_draw_is_learned() {
     // At the edge of the ten minutes, still proof.
     let rig = two_sags(SECOND_SAG_SECONDS, 262_000, 262_000);
     assert_eq!(rig.learned().len(), 1);
+}
+
+#[test]
+fn a_wall_clock_set_back_or_forward_changes_no_length_only_the_stamps() {
+    for shift in [-3_600_000i64, 3_600_000] {
+        let mut rig = Rig::settled();
+        let sag = rig.sag(SAG_SAMPLES, 262_000);
+        let ended = sag.last().unwrap();
+        assert!(ended.sag_ended);
+        assert_eq!(ended.sag.unwrap().ended_at_unix_s, Some((rig.unix_ms - 1_000) / 1_000));
+        // Ten seconds into the hold the wall clock is set by an hour: the
+        // hold still ends a minute after the sag, by the steady clock.
+        rig.rest(10);
+        rig.unix_ms = rig.unix_ms.checked_add_signed(shift).unwrap();
+        let hold = rig.rest(HOLD_AFTER_SAG_SECONDS - 10);
+        assert!(hold[..49].iter().all(|a| a.trim), "{shift}");
+        assert!(!hold[49].trim, "{shift}");
+        // A second sag five minutes after the first one's end by the steady
+        // clock (an hour and five minutes, or minus fifty-five, by the wall
+        // clock) is proof, stamped with the wall clock.
+        rig.rest(300 - HOLD_AFTER_SAG_SECONDS - SAG_SAMPLES);
+        let second = rig.run(SAG_SAMPLES, SAGGED, 250_000);
+        let last = second.last().unwrap();
+        assert!(last.new_sag, "{shift}");
+        let learned = last.learn.unwrap_or_else(|| panic!("{shift}: {:?}", last.lines));
+        assert_eq!(learned.proof, GuardProof::SecondSag);
+        let now_s = (rig.unix_ms - 1_000) / 1_000;
+        assert_eq!((learned.at_unix_s, last.sag.unwrap().at_unix_s), (now_s, now_s));
+        assert!(last.lines.iter().any(|line| line.contains("300 s")), "{shift}: {:?}", last.lines);
+    }
 }
 
 #[test]

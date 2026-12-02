@@ -17,7 +17,31 @@ impl CpuCap {
     pub(crate) fn watch(&self, ctx: &Ctx<'_>) -> Vec<String> {
         let Some(_op) = self.try_begin() else { return Vec::new() };
         let mut lines = self.take_unlogged();
+        lines.extend(self.read_again(ctx));
         lines.extend(self.watch_locked(ctx));
+        lines
+    }
+
+    /// Reads the journal again when the read at the start of the process
+    /// failed (the file was held by another program at that moment, or
+    /// the folder did not pass its check then). Until 2026-12-02 one
+    /// failed read left the cap unusable for the whole run, and a cap a
+    /// crashed run had left in the power plan stayed there. Once it can
+    /// be read, what a start does with the entry it finds is done, late
+    /// ([`CpuCap::at_start`]), **which may write the power plan**. With
+    /// the operation held. Costs one look at memory when the journal is
+    /// known.
+    fn read_again(&self, ctx: &Ctx<'_>) -> Vec<String> {
+        if self.mem().file.is_ok() || ctx.safe_mode || ctx.plan.is_none() {
+            return Vec::new();
+        }
+        let Some((dir, trust)) = ctx.home.store else { return Vec::new() };
+        let Ok(file) = super::journal::load(dir, trust) else { return Vec::new() };
+        self.mem().file = Ok(file);
+        let mut lines = vec!["cap: the cap's journal, which could not be read when the service \
+                              started, is read now; what a start does about it is done now"
+            .to_owned()];
+        lines.extend(self.at_start_locked(ctx));
         lines
     }
 
@@ -203,6 +227,11 @@ impl CpuCap {
     /// another) is taken over as it is. Returns the lines for the log.
     pub(crate) fn at_start(&self, ctx: &Ctx<'_>) -> Vec<String> {
         let _op = self.begin();
+        self.at_start_locked(ctx)
+    }
+
+    /// [`CpuCap::at_start`], with the operation already held.
+    fn at_start_locked(&self, ctx: &Ctx<'_>) -> Vec<String> {
         if ctx.safe_mode || ctx.plan.is_none() {
             return Vec::new();
         }
@@ -211,7 +240,7 @@ impl CpuCap {
             Err(why) => {
                 return vec![format!(
                     "cap: the cap's journal cannot be used, so the cap can be neither set nor put \
-                     back: {why}"
+                     back until it can be read: {why}; it is read again at every look"
                 )]
             }
         };

@@ -160,7 +160,9 @@ impl Engine {
     }
 
     /// Decides about the journal of `found` and carries it out. True when
-    /// the decision waits for discovery to have had a minute.
+    /// the decision waits and is made again on the watch: for discovery to
+    /// have had a minute, or for a first run whose record could not be
+    /// saved.
     fn decide_on(
         &self,
         dir: &Path,
@@ -246,20 +248,37 @@ impl Engine {
                 match journal::save(dir, trust, &entry) {
                     Ok(()) => {
                         self.tuning.overrides.watch(gpu);
+                        let late = match self.tuning.overrides.first_run_recorded(gpu) {
+                            true => " (it could not be recorded at first)",
+                            false => "",
+                        };
                         lines.push(format!(
                             "{}: this is the first run of Windows under the values GPUTuner wrote \
-                             ({}), with the GPU answering; it is recorded as in progress, and the \
-                             check that the driver took them is made two minutes from now",
+                             ({}), with the GPU answering; it is recorded as in progress{late}, \
+                             and the check that the driver took them is made two minutes from \
+                             now",
                             on(gpu),
                             names(&entry)
                         ));
                         self.override_after(found, &before);
                     }
-                    Err(error) => lines.push(format!(
-                        "{}: this is the first run of Windows under the values GPUTuner wrote, and \
-                         it could not be recorded, so no check is made in this run: {error}",
-                        on(gpu)
-                    )),
+                    // Without the record a crash under these values would not
+                    // be found at the next start: the decision is made again
+                    // on the watch until the record is written (until
+                    // 2026-12-02 it was given up for the whole run).
+                    Err(error) => {
+                        let why = error.to_string();
+                        if self.tuning.overrides.first_run_unrecorded(gpu, &why) {
+                            lines.push(format!(
+                                "{}: this is the first run of Windows under the values GPUTuner \
+                                 wrote, and it could not be recorded: {why}; it is tried again \
+                                 on the watch, and until it is recorded a crash under these \
+                                 values would not be found at the next start",
+                                on(gpu)
+                            ));
+                        }
+                        return true;
+                    }
                 }
             }
             Decision::CheckOwed => {

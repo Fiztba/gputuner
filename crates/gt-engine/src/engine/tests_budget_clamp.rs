@@ -7,20 +7,22 @@
 //! Here: the standing cap at switching on, at a start and at each change of
 //! the share; a trim and the draw seen; battery and a sample without a power
 //! state; somebody else replacing the value; readings that stop; the floor;
-//! no share; no cap needed. No real power plan is read or written.
+//! no share; no cap needed; a wall clock set back or forward an hour, which
+//! neither stretches nor ends a wait of the governor or the clamp. No real
+//! power plan is read or written.
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gt_core::budget::{ClampStatus, CurvePoint};
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
 
 use super::tests_budget::{
-    budget_engine_over, curve_file, on_battery, on_mains, BudgetRig, START_MS, WHO,
+    budget_engine_over, curve_file, on_battery, on_mains, wall_ms, BudgetRig, HOUR_MS, START_MS, WHO,
 };
 use super::tests_power::controls_gpu;
 use super::*;
 use crate::budget::BUDGET_ACCOUNT;
-use crate::testing::{FakeBusy, FakeControls, FakeLoad, BALANCED};
+use crate::testing::{FakeBusy, FakeControls, FakeLimit, FakeLoad, BALANCED};
 
 /// One pass at `second`: `g0` drawing `gpu_mw`, the package `cpu`, on
 /// mains.
@@ -372,4 +374,108 @@ fn the_third_live_curve_stands_at_3300_mhz_with_the_margin() {
     assert!(line.contains("the CPU's share is 127.2 W"), "{line}");
     assert!(line.contains("where the curve gives 103.1 W, read as 118.6 W with the margin of 15 %"), "{line}");
     rig.finish();
+}
+
+/// The governor counts the seconds a reading is missing by the clock that
+/// never goes back: a wall clock set back an hour does not keep it steering
+/// without readings for an hour, and one set forward an hour does not make
+/// it let go at once. The tick without a pass counts the same way.
+#[test]
+fn a_wall_clock_set_back_or_forward_neither_stretches_nor_ends_the_wait_for_a_missing_reading() {
+    for (name, shift) in [("budget-clamp-wall-missing-back", -HOUR_MS), ("budget-clamp-wall-missing-forward", HOUR_MS)] {
+        let mut rig = on(name);
+        let wall = rig.part_wall();
+        let writes = rig.plan.writes().len();
+        // A complete reading at second 1; then none of the package's draw,
+        // the wall clock set by an hour at second 4.
+        pass(&rig, 1, 100_000, 150_000);
+        for second in 2..=12 {
+            wall.store(wall_ms(second, 4, shift), Ordering::SeqCst);
+            rig.gpu_at(Some(150_000));
+            rig.pass(second, on_mains(None));
+            let status = rig.engine.budget_state().clamp.status;
+            // Ten seconds after the last complete reading, at 11, and not before.
+            assert_eq!(status == ClampStatus::LetGo, second >= 11, "{name}, second {second}: {status:?}");
+        }
+        // Back at 13: steered again. Then no pass at all, the wall clock set
+        // by another hour the same way: let go on the tick at 23, not before.
+        wall.store(wall_ms(13, 4, shift), Ordering::SeqCst);
+        pass(&rig, 13, 100_000, 150_000);
+        assert_eq!(rig.engine.budget_state().clamp.status, ClampStatus::Holding, "{name}");
+        wall.store(wall_ms(22, 0, 2 * shift), Ordering::SeqCst);
+        rig.at(22);
+        assert!(rig.engine.calibration_tick().is_empty(), "{name}");
+        wall.store(wall_ms(23, 0, 2 * shift), Ordering::SeqCst);
+        rig.at(23);
+        let lines = rig.engine.calibration_tick();
+        assert!(lines.iter().any(|line| line.contains("no reading has come")), "{name}: {lines:?}");
+        assert_eq!((rig.plan.writes().len(), rig.cap()), (writes, Some(3_200)), "{name}");
+        rig.finish();
+    }
+}
+
+/// The ten minutes within which a second loss of the cap stops the clamp
+/// are counted by the clock that never goes back: a wall clock set forward
+/// an hour between the two losses does not end them.
+#[test]
+fn a_wall_clock_set_forward_does_not_end_the_ten_minutes_within_which_a_second_loss_stops_the_clamp() {
+    let mut rig = on("budget-clamp-wall-fight");
+    let wall = rig.part_wall();
+    rig.plan.set_caps(BALANCED, [2_500; 3]);
+    rig.engine.check_cpu_cap();
+    let lines = pass(&rig, 5, 100_000, 150_000);
+    assert!(lines.iter().any(|line| line.contains("somebody else") && line.contains("again")), "{lines:?}");
+    // An hour later by the wall clock, a second later by the clock that
+    // never goes back: the second loss.
+    wall.store(wall_ms(6, 6, HOUR_MS), Ordering::SeqCst);
+    rig.plan.set_caps(BALANCED, [3_000; 3]);
+    rig.engine.check_cpu_cap();
+    let writes = rig.plan.writes().len();
+    for second in 6..60 {
+        wall.store(wall_ms(second, 6, HOUR_MS), Ordering::SeqCst);
+        pass(&rig, second, 152_000, 172_000);
+    }
+    assert_eq!(rig.plan.writes().len(), writes);
+    assert_eq!(rig.plan.caps(BALANCED), Some([3_000; 3]));
+    let state = rig.engine.budget_state();
+    assert_eq!(state.clamp.status, ClampStatus::LetGo);
+    assert!(state.clamp.reason.unwrap().contains("rather than fight"));
+    rig.finish();
+}
+
+/// The GPUs' highest limits are read afresh every ten seconds of the clock
+/// that never goes back: a wall clock set back an hour does not stop the
+/// reads for an hour, and one set forward does not make every pass read.
+#[test]
+fn the_gpus_limits_are_read_afresh_by_the_clock_that_never_goes_back() {
+    let mut reads = Vec::new();
+    for (name, shift) in [
+        ("budget-clamp-wall-limits", 0),
+        ("budget-clamp-wall-limits-back", -HOUR_MS),
+        ("budget-clamp-wall-limits-forward", HOUR_MS),
+    ] {
+        let power = FakeLimit::laptop_power();
+        let controls = FakeControls::laptop().with(power.clone());
+        let mut rig = BudgetRig::seeded_over(name, &curve_file(), Some(&controls));
+        rig.engine.set_adapter_rating(Some(330_000)).unwrap();
+        rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
+        rig.engine.set_budget_enabled(true, WHO).unwrap();
+        let wall = rig.part_wall();
+        // The seconds at which the passes read the limits.
+        let mut read_at = Vec::new();
+        for second in 1..=60 {
+            wall.store(wall_ms(second, 15, shift), Ordering::SeqCst);
+            let before = power.reads();
+            pass(&rig, second, 100_000, 150_000);
+            if power.reads() > before {
+                read_at.push(second);
+            }
+        }
+        reads.push(read_at);
+        rig.finish();
+    }
+    // Read at switching on, then every ten seconds from it: at 10, 20, ...
+    // 60, whatever the wall clock did at 15.
+    let every_ten = vec![10, 20, 30, 40, 50, 60];
+    assert_eq!(reads, vec![every_ten.clone(), every_ten.clone(), every_ten]);
 }

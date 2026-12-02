@@ -291,6 +291,19 @@ impl Engine {
         self.check_applied_logged().0
     }
 
+    /// Writes the state files that are behind what this engine holds in
+    /// memory, and returns the lines for the service log: the tuning
+    /// journal after a put-back whose record could not be saved, the
+    /// profiles after a set aside or an event whose save failed, and the
+    /// record of a start-up apply whose values were taken away on purpose.
+    /// Writes files only, never hardware, so a closed engine does it too.
+    /// To be called at every look of the service's watch (`wait` false:
+    /// skipped while an apply or revert runs) and at the end of its stop
+    /// (`wait` true).
+    pub fn write_what_is_behind(&self, wait: bool) -> Vec<String> {
+        self.tuning.catch_up(&self.tuning_home(), wait)
+    }
+
     /// [`Engine::check_applied`], with the lines for the service log of
     /// every limit above the factory maximum that the safeguard set aside in
     /// this call. Such an apply, found changed (a driver reset, or another

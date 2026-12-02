@@ -49,6 +49,10 @@ struct Mem {
     /// The GPUs whose display adapter an engine decided to restart once
     /// more, which the service has not been told about yet.
     wanted: Vec<GpuId>,
+    /// The GPUs whose first run could not be recorded in the journal,
+    /// each with the failure that was logged, so that it is logged once
+    /// for each cause while the decision is tried again.
+    unrecorded: Vec<(GpuId, String)>,
 }
 
 /// The first runs waiting for their check, and whether a decision at start
@@ -97,6 +101,28 @@ impl Watched {
             let waiting = Waiting { gpu: gpu.clone(), waited: Duration::ZERO, unread_told: false };
             mem.first_runs.push(waiting);
         }
+    }
+
+    /// Notes that the first run on `gpu` could not be recorded, because
+    /// of `why`. True when that is news: nothing was said for this GPU
+    /// yet, or another cause.
+    pub(crate) fn first_run_unrecorded(&self, gpu: &GpuId, why: &str) -> bool {
+        let mut mem = self.mem();
+        let said = mem.unrecorded.iter().any(|(one, said)| one == gpu && said == why);
+        if !said {
+            mem.unrecorded.retain(|(one, _)| one != gpu);
+            mem.unrecorded.push((gpu.clone(), why.to_owned()));
+        }
+        !said
+    }
+
+    /// Notes that the first run on `gpu` is recorded. True when a failure
+    /// to record it had been logged before.
+    pub(crate) fn first_run_recorded(&self, gpu: &GpuId) -> bool {
+        let mut mem = self.mem();
+        let before = mem.unrecorded.len();
+        mem.unrecorded.retain(|(one, _)| one != gpu);
+        mem.unrecorded.len() != before
     }
 
     /// Stops counting for `gpu`.

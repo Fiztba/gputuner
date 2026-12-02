@@ -21,9 +21,15 @@
 //!    `kept`, `removal_pending` or `removed_externally` (judged against the
 //!    real key: a value of it still there as written is loaded by the
 //!    driver at every start), the journal wrote no board power
-//!    maximum, or the driver does not report the board power maximum the
-//!    journal wrote. That covers the time between a removal and the next
-//!    driver load, while the driver still holds the raise.
+//!    maximum, or the driver reports no raise of it: neither the board
+//!    power maximum the journal wrote nor, while the key holds this app's
+//!    values as written or held them until this app deleted them, any other
+//!    one above the factory maximum the journal recorded (a driver that
+//!    rounds or limits what it loads holds this app's raise under another
+//!    number). In `removed_externally`, where somebody else has changed the
+//!    key, only the written maximum counts: another raise may be theirs.
+//!    That covers the time between a removal and the next driver load,
+//!    while the driver still holds the raise.
 //! 2. The GPU does not answer: its power limit could not be read. Nothing
 //!    is done now.
 //! 3. What this app has applied to the GPU is not known: the hold cannot
@@ -157,10 +163,41 @@ pub fn ceiling_in_force(
     let Some(written) = journal.board_max_written() else {
         return Err("the override raises no board power maximum");
     };
-    if driver_max_mw != Some(written) {
-        return Err("the driver does not report the board power maximum GPUTuner wrote");
+    let Some(reported) = driver_max_mw else {
+        return Err("the board power maximum the driver reports could not be read");
+    };
+    if reported == written {
+        return Ok(());
     }
-    Ok(())
+    // Another maximum than the one written. Where somebody else has had
+    // their hands on the key, a raise that is not the written one may be
+    // theirs, and theirs is left alone.
+    let not_written = "the driver does not report the board power maximum GPUTuner wrote";
+    if status == OverrideStatus::RemovedExternally {
+        return Err(not_written);
+    }
+    // Otherwise the key holds this app's values as written, or held them
+    // until this app deleted them: what the driver made of them is this
+    // app's raise whatever its number (a driver that rounds or limits what
+    // it loads), and it is held like the written one.
+    match recorded_factory(journal) {
+        Some(factory) if reported > factory => Ok(()),
+        Some(_) => Err("the driver reports no board power maximum above the factory one"),
+        None => Err(not_written),
+    }
+}
+
+/// The factory maximum `journal` recorded for the board power maximum it
+/// wrote, in milliwatts (from the map when the apply was planned, which
+/// refuses a field that is not confirmed); `None` when it wrote none in
+/// milliwatts. Pure.
+fn recorded_factory(journal: &OverrideJournal) -> Option<u32> {
+    let wrote = journal.written.iter().find(|value| {
+        value.touches.role == PowerPolicyRole::TotalBoardPower
+            && value.touches.field == gt_core::MapFieldKind::Maximum
+            && value.touches.unit == PowerPolicyUnit::Milliwatt
+    });
+    wrote.map(|value| value.touches.factory)
 }
 
 /// Steps 1 to 4: what the hold comes to before the map is needed, or
@@ -199,14 +236,7 @@ pub fn before_map(inputs: &HoldInputs<'_>) -> Option<Hold> {
 /// confirmed; the lower where both answer. `Err` says why there is none.
 /// Pure.
 pub fn factory_max(journal: Option<&OverrideJournal>, map: Result<&PowerMap, String>) -> Result<u32, String> {
-    let recorded = journal.and_then(|journal| {
-        journal.written.iter().find(|value| {
-            value.touches.role == PowerPolicyRole::TotalBoardPower
-                && value.touches.field == gt_core::MapFieldKind::Maximum
-                && value.touches.unit == PowerPolicyUnit::Milliwatt
-        })
-    });
-    let recorded = recorded.map(|value| value.touches.factory);
+    let recorded = journal.and_then(recorded_factory);
     let mapped = match map {
         Ok(map) => {
             let board = map.policy_with_role(PowerPolicyRole::TotalBoardPower);

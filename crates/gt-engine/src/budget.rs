@@ -196,6 +196,9 @@ struct Mem {
     /// The newest setting aside the safeguard made for a proof of the
     /// guard's, since the service started, as clients see it.
     battery_set_aside: Option<gt_core::guard::BatteryAside>,
+    /// When a numbers' file that could not be read is next read again, by
+    /// the steady clock.
+    read_again_at_steady_ms: u64,
 }
 
 /// The note that the battery's part of the safeguard owes a setting aside.
@@ -241,10 +244,10 @@ pub(crate) struct CausesKept {
     pub filled: bool,
 }
 
-/// Every GPU's limits as read at `at_ms`.
+/// Every GPU's limits as read at `at_steady_ms` of the steady clock.
 #[derive(Clone)]
 struct Limits {
-    at_ms: u64,
+    at_steady_ms: u64,
     each: Vec<GpuLimit>,
 }
 
@@ -308,11 +311,12 @@ pub(crate) struct Ctx<'a> {
     /// Whether the meter of the CPU package's draw is open, or why not.
     pub meter: Result<(), String>,
     /// Now, in milliseconds since 1970, from the engine's clock: for what
-    /// is stored and shown.
+    /// is stored and shown, and never compared to decide a wait.
     pub now_ms: u64,
     /// Now, in milliseconds of a clock that never goes back
-    /// ([`Budget::steady_ms`]): every length of a calibration is taken from
-    /// it.
+    /// ([`Budget::steady_ms`]): every length of a calibration, of the
+    /// governor, of the drain guard and of the clamp is taken from it. It
+    /// begins anew in every process, so nothing counted by it is stored.
     pub steady_ms: u64,
     /// The adapter rating from the machine's settings.
     pub rating_mw: Option<u32>,
@@ -353,6 +357,7 @@ impl Budget {
             not_learned: None,
             battery_aside: None,
             battery_set_aside: None,
+            read_again_at_steady_ms: 0,
         };
         Self { op: Mutex::new(()), mem: Mutex::new(mem), steady: Mutex::new(Arc::new(steady_now_ms)) }
     }
@@ -418,14 +423,16 @@ impl Budget {
             calibration: mem.run.as_ref().map(|running| running.run.view()),
             last_calibration: file.and_then(|file| file.last_calibration.clone()),
             limit_in_use_mw: file.and_then(|file| clamp::limit_in_use(file, ctx.rating_mw)),
-            guard: self.guard_state(&mem, enabled),
+            guard: self.guard_state(ctx, &mem, enabled),
         }
     }
 
     /// The drain guard as clients see it, from memory: off with the budget,
     /// not watching during a calibration, else as its newest reading said
-    /// (before its first, as the newest sample would make it).
-    fn guard_state(&self, mem: &Mem, enabled: bool) -> GuardState {
+    /// (before its first, as the newest sample would make it). The end of a
+    /// settling is shown as Unix time now plus what is left of it by the
+    /// steady clock.
+    fn guard_state(&self, ctx: &Ctx<'_>, mem: &Mem, enabled: bool) -> GuardState {
         let (status, reason) = if !enabled {
             (GuardStatus::Off, None)
         } else if mem.run.is_some() {
@@ -444,7 +451,7 @@ impl Budget {
             learned: mem.file.as_ref().ok().and_then(|file| file.learned),
             last_sag: mem.last_sag,
             not_learned: mem.not_learned,
-            settling_until_unix_s: mem.guard.settling_until_ms().filter(|_| own).map(|ms| ms.div_ceil(1_000)),
+            settling_until_unix_s: mem.guard.settling_until_unix_s(ctx.steady_ms, ctx.now_ms).filter(|_| own),
             battery_aside: mem.battery_set_aside.clone(),
         }
     }
@@ -554,6 +561,12 @@ impl Budget {
         let state = self.state(ctx);
         ctx.cap.home.events.publish_budget(&state);
         state
+    }
+
+    /// Whether the numbers' file could not be read, so that the budget is
+    /// not known to be on or off: its tick then reads it again.
+    pub(crate) fn unread(&self) -> bool {
+        self.mem().file.is_err()
     }
 
     /// Whether a calibration is under way.

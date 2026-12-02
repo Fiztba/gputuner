@@ -212,10 +212,10 @@ NVIDIA adapters in the display class key:
 values
     romOverride00: bytes {}: GPUTuner's, as the journal of GPU nvidia:2860:0 says it was \
 written; --yes deletes it
-    romOverride05: bytes 0102: no open journal names it with these bytes; it stays
+    romOverride05: bytes 0102: no journal names it as GPUTuner's with these bytes; it stays
   0002 NVIDIA GeForce RTX 4070 Laptop GPU (pci\\ven_10de&dev_2860&subsys_00000000): 1 override \
 value
-    romOverride00: bytes ffff: no open journal names it with these bytes; it stays
+    romOverride00: bytes ffff: no journal names it as GPUTuner's with these bytes; it stays
 
 --yes would delete 1 value, marked so above, and update its journal.
 To delete them, run from this terminal:
@@ -280,6 +280,43 @@ fn an_open_journal_without_pci_ids_matches_no_adapter() {
          be matched to it\n"
     ));
     assert!(text.contains("nothing for --yes to delete now (3 override values found)"), "{text}");
+}
+
+#[test]
+fn a_journal_closed_as_removed_externally_shows_what_yes_deletes_of_it() {
+    // The closed journal of the sample is one somebody else partly removed:
+    // its core rail's value is gone, its board power's is in 0002 as written.
+    let mut machine = FakeMachine::new();
+    if let Ok(journals) = &mut machine.look.journals {
+        if let Ok(Some(journal)) = &mut journals[1].read {
+            journal.state = JournalState::PartlyRemoved;
+            journal.values = vec![value("romOverride00", "ffff"), value("romOverride01", "00")];
+        }
+    }
+    let text = outcome(&machine, false, false).text;
+    for part in [
+        "  override-b.json: GPU nvidia:2860:1: closed (removed externally): somebody else removed \
+         or changed part of its override before; what of it is still in a key byte for byte as \
+         written is still GPUTuner's own, and --yes deletes it; it names 2 values\n    \
+         romOverride00: bytes ffff\n    romOverride01: bytes 00\n",
+        "    romOverride00: bytes ffff: GPUTuner's, left of an override somebody else partly \
+         removed, as the journal of GPU nvidia:2860:1 says it was written; --yes deletes it\n",
+        "--yes would delete 2 values, marked so above, and update their journals.\n",
+    ] {
+        assert!(text.contains(part), "{part:?} missing from:\n{text}");
+    }
+    // Without PCI ids nothing can be matched to it.
+    if let Ok(journals) = &mut machine.look.journals {
+        if let Ok(Some(journal)) = &mut journals[1].read {
+            journal.pci = None;
+        }
+    }
+    let text = outcome(&machine, false, false).text;
+    assert!(text.contains(
+        "  override-b.json: GPU nvidia:2860:1: closed (removed externally), and it names no PCI \
+         ids, so no adapter can be matched to it; nothing is deleted for it\n"
+    ));
+    assert!(text.contains("--yes would delete 1 value,"), "{text}");
 }
 
 #[test]

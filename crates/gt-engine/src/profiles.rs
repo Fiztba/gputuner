@@ -201,6 +201,30 @@ impl Profiles {
         self.mem().saved
     }
 
+    /// Writes the file when it is behind memory (a set aside or an event
+    /// whose save failed). `None` when it is not behind, or nothing is
+    /// stored here; `Err` is why it still could not be written. Called
+    /// with the tuning operation held.
+    pub(crate) fn write_if_behind(&self, home: &Home<'_>) -> Option<Result<(), String>> {
+        let (dir, trust) = home.writable()?;
+        let (list, marks) = {
+            let mem = self.mem();
+            if mem.saved {
+                return None;
+            }
+            (mem.list.as_ref().ok()?.clone(), mem.marks.clone())
+        };
+        let written = store::save_stored(dir, trust, &list, &marks).map_err(|error| error.to_string());
+        if written.is_ok() {
+            let mut mem = self.mem();
+            // Only when memory is still what was written.
+            if mem.list.as_ref().ok() == Some(&list) && mem.marks == marks {
+                mem.saved = true;
+            }
+        }
+        Some(written)
+    }
+
     /// Why the profiles are not known, when the file could not be read.
     pub(crate) fn unreadable(&self) -> Option<ProfilesUnreadable> {
         self.mem().list.as_ref().err().cloned()
@@ -289,7 +313,8 @@ impl Profiles {
     /// with `why` as its reason, and loses its "apply at start" mark, so
     /// that no start applies it again. Memory is changed whatever happens
     /// to the file, because what the safeguard saw has already happened; a
-    /// file that could not be written follows with the next change. The
+    /// file that could not be written follows with the next change, or at
+    /// the service's next look or its stop ([`Tuning::catch_up`]). The
     /// listeners are told when anything changed.
     pub(crate) fn set_aside(&self, home: &Home<'_>, id: &str, why: String) -> Noted {
         let (next, marks) = {

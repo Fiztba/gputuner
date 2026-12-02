@@ -40,6 +40,10 @@ pub(super) fn no_folder(memory_reason: &str) -> String {
     )
 }
 
+/// How often a numbers' file that could not be read is tried again: five
+/// seconds, the pace of the service's other looks.
+const READ_AGAIN_MS: u64 = 5_000;
+
 impl Budget {
     /// Why `step` may not start now, as the error to answer; `None` when it
     /// may. Reads the cap's state for the CPU minimum, nothing else.
@@ -275,8 +279,40 @@ impl Budget {
     /// Returns the lines for the log.
     pub(crate) fn tick(&self, ctx: &Ctx<'_>) -> Vec<String> {
         let _op = self.begin();
-        let mut lines = self.calibration_tick(ctx);
+        let mut lines = self.read_again(ctx);
+        lines.extend(self.calibration_tick(ctx));
         lines.extend(self.clamp_tick(ctx));
+        lines
+    }
+
+    /// Reads the numbers' file again, every [`READ_AGAIN_MS`] at most, when
+    /// the read at the start of the
+    /// process failed (the file was held by another program at that
+    /// moment, or the folder did not pass its check then). Until
+    /// 2026-12-02 one failed read left the budget unavailable for the
+    /// whole run: a budget the user had switched on did not clamp, and a
+    /// learned limit was not in use. Once it can be read, what a start
+    /// says of the budget is said, late, and the listeners are told the
+    /// state. Reads the file only. With the operation held; costs one
+    /// look at memory when the file is known.
+    fn read_again(&self, ctx: &Ctx<'_>) -> Vec<String> {
+        {
+            // The tick comes several times a second: an unreadable file is
+            // tried every five seconds, by the clock that cannot go back.
+            let mut mem = self.mem();
+            if mem.file.is_ok() || ctx.steady_ms < mem.read_again_at_steady_ms {
+                return Vec::new();
+            }
+            mem.read_again_at_steady_ms = ctx.steady_ms.saturating_add(READ_AGAIN_MS);
+        }
+        let Some((dir, trust)) = ctx.cap.home.store else { return Vec::new() };
+        let Ok(file) = super::file::load(dir, trust) else { return Vec::new() };
+        self.mem().file = Ok(file);
+        let mut lines = vec!["budget: the numbers' file, which could not be read when the service \
+                              started, is read now"
+            .to_owned()];
+        lines.extend(self.at_start(ctx));
+        let _ = self.publish(ctx);
         lines
     }
 

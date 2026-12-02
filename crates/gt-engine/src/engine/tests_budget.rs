@@ -54,6 +54,22 @@ pub(super) fn on_battery(rate: Option<i32>, cpu: Option<u32>, percent: u32) -> S
     }
 }
 
+/// An hour, in milliseconds: how far the tests set a wall clock back or
+/// forward.
+pub(super) const HOUR_MS: i64 = 3_600_000;
+
+/// What a wall clock reads at `second` after the start when it was set by
+/// `shift_ms` (back when negative) at second `from`, in milliseconds since
+/// 1970.
+pub(super) fn wall_ms(second: u64, from: u64, shift_ms: i64) -> u64 {
+    let ms = START_MS + second * 1_000;
+    if second >= from {
+        ms.checked_add_signed(shift_ms).expect("a wall clock after 1970")
+    } else {
+        ms
+    }
+}
+
 /// An engine with no GPU over a new data folder, with a power plan, a
 /// load, a meter and a clock in memory, and its events.
 pub(super) struct BudgetRig {
@@ -128,12 +144,19 @@ impl BudgetRig {
     /// one GPU, `g0`, with the development laptop's controls (a power limit
     /// whose highest is 175 W) when `gpu` is true, and none otherwise.
     pub(super) fn seeded(name: &str, file: &BudgetFile, gpu: bool) -> Self {
+        let controls = gpu.then(FakeControls::laptop);
+        Self::seeded_over(name, file, controls.as_ref())
+    }
+
+    /// As [`BudgetRig::seeded`], over one GPU, `g0`, with `controls` (a
+    /// handle the test keeps) when given, and none otherwise.
+    pub(super) fn seeded_over(name: &str, file: &BudgetFile, controls: Option<&FakeControls>) -> Self {
         let dir = temp_dir(name);
         file::save(&dir, &test_trust(), file).unwrap();
         let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
         let clock = Arc::new(AtomicU64::new(START_MS));
         let busy = FakeBusy::reading(Some(100.0));
-        let gpus = if gpu { vec![controls_gpu(&FakeControls::laptop())] } else { Vec::new() };
+        let gpus = controls.map(controls_gpu).into_iter().collect();
         let engine = budget_engine_over(&dir, &plan, &load, &clock, &busy, gpus);
         Self::over(dir, plan, load, clock, busy, engine)
     }
@@ -175,6 +198,18 @@ impl BudgetRig {
     ) -> Self {
         let events = engine.subscribe_events();
         Self { dir, plan, load, clock, busy, engine, events }
+    }
+
+    /// Parts the two clocks: from now on the rig's clock ([`BudgetRig::at`])
+    /// is only the one that never goes back, and the engine reads Unix time
+    /// from the clock returned, which stands where the rig's clock stands
+    /// now and moves only when the test sets it (as a user, a time
+    /// synchronisation or a second system on the machine would).
+    pub(super) fn part_wall(&mut self) -> Arc<AtomicU64> {
+        let wall = Arc::new(AtomicU64::new(self.clock.load(Ordering::SeqCst)));
+        let read = Arc::clone(&wall);
+        self.engine.use_calibration_wall_clock(Arc::new(move || read.load(Ordering::SeqCst)));
+        wall
     }
 
     /// Moves the clock to `second` seconds after the start.

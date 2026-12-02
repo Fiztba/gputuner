@@ -149,6 +149,10 @@ pub fn look(engine: &Engine) -> usize {
     for line in &lines {
         log::line(line);
     }
+    // A state file that could not be written when its change was made (a
+    // put-back's journal, a profile set aside, a start-up apply taken
+    // away) is written now. Files only.
+    write_what_is_behind(engine, false);
     let set_aside = |state: &TuningState| {
         state.last_incident.as_ref().is_some_and(|incident| incident.kind == IncidentKind::SetAside)
     };
@@ -156,6 +160,20 @@ pub fn look(engine: &Engine) -> usize {
         log::line(&dropped_line(state));
     }
     dropped.len()
+}
+
+/// Has `engine` write the state files that are behind what it holds in
+/// memory ([`Engine::write_what_is_behind`]) and logs what it answers: a
+/// failure once for each cause, and the success that follows it. Writes
+/// files only. `wait`: wait for an operation in progress, as the stop
+/// does.
+///
+/// A panic in it is this attempt's loss only; the panic is in the log.
+pub fn write_what_is_behind(engine: &Engine, wait: bool) {
+    let written = catch_unwind(AssertUnwindSafe(|| engine.write_what_is_behind(wait)));
+    for line in written.unwrap_or_default() {
+        log::line(&line);
+    }
 }
 
 /// Counts the two minutes of a start-up apply, and says when the engine is
@@ -487,6 +505,7 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
     cpu_cap::cap_at_stop(&engine, stopping);
     if engine.is_closed() {
         settle_while_closed(&engine, stopping);
+        write_what_is_behind(&engine, true);
         return;
     }
     // Before anything is asked of the driver: a put-back that hangs must
@@ -519,6 +538,10 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
             log::line(&put_back(&engine, state));
         }
     }
+    // The last chance of this run for a file that is behind memory: the
+    // journal of the put-backs just made, a profile's state, the record
+    // of a start-up apply whose values were put back.
+    write_what_is_behind(&engine, true);
     // A put-back that succeeded has settled the record of the start-up
     // apply it undid, as "stopped".
     if stopping == Stopping::Failed && engine.start_up_applies_pending() > 0 {
