@@ -420,6 +420,15 @@ public sealed partial class ServiceClient : IAsyncDisposable
 
                             BudgetChanged?.Invoke(this, budget);
                             break;
+                        case Protocol.CpuCapEvent:
+                            // An event without a state says nothing: counted as unreadable.
+                            if (payload.Deserialize<CpuCapEvent>(JsonOptions.Wire) is not { State: not null } cap)
+                            {
+                                throw new JsonException("The cpu_cap event carries no state.");
+                            }
+
+                            CpuCapChanged?.Invoke(this, cap);
+                            break;
                     }
                 }
             }

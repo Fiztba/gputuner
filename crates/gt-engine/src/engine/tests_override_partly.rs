@@ -260,6 +260,13 @@ fn a_partly_removed_override_the_driver_still_holds_is_held_down() {
     assert_eq!(machine.limit.current(), Some(175_000));
     let lines = boot_with(&mut machine, crate::engine::tests_ceiling_path::SATURDAY, driver(200_000, 189_000));
     assert!(has(&lines, "it was written at 175.0 W and reads back so"), "{lines:?}");
+    // The key cannot be read: what is left in it is not known, and the
+    // driver's report of the written maximum decides alone (until
+    // 2026-12-02 nothing was held then).
+    machine.ceiling.fail_key(gt_core::GpuError::other("the key cannot be opened"));
+    machine.limit.drop_own_limit();
+    assert!(has(&machine.hold(), "it was written at 175.0 W and reads back so"));
+    machine.ceiling.set_key_values(machine.ceiling.key_now());
     // A driver that does not report the board power maximum this app
     // wrote: nothing held.
     let lines = boot_with(&mut machine, crate::engine::tests_ceiling_path::SATURDAY + 1, driver(210_000, 189_000));

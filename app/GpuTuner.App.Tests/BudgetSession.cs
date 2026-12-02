@@ -19,6 +19,34 @@ internal sealed class FakeBudget
     private readonly object _gate = new();
     private readonly List<JsonNode> _requests = [];
     private JsonObject _state = Example(Methods.GetBudget);
+    private JsonObject _cap = CapExample();
+
+    /// <summary>The <c>get_cpu_cap</c> example's state: nothing applied, no cap in the plan Balanced, no incident.</summary>
+    public static JsonObject CapExample() =>
+        FakeService.Example(Methods.GetCpuCap)["result"]!["state"]!.DeepClone().AsObject();
+
+    /// <summary>The state of the <c>cpu_cap</c> event's example: a cap somebody else set, after the incident <c>dropped</c>.</summary>
+    public static JsonObject CapEventExample() =>
+        FakeService.EventExample(Protocol.CpuCapEvent)["data"]!["state"]!.DeepClone().AsObject();
+
+    /// <summary>Replaces the CPU frequency cap's state that <c>get_cpu_cap</c> answers.</summary>
+    public void Cap(JsonObject state)
+    {
+        lock (_gate) _cap = state;
+    }
+
+    /// <summary>The <c>cpu_cap</c> event the service would push for the cap's state as it is.</summary>
+    public JsonNode CapEvent()
+    {
+        lock (_gate)
+        {
+            return new JsonObject
+            {
+                ["event"] = Protocol.CpuCapEvent,
+                ["data"] = new JsonObject { ["state"] = _cap.DeepClone() },
+            };
+        }
+    }
 
     /// <summary>The <c>state</c> of a schema example's answer.</summary>
     public static JsonObject Example(string method) =>
@@ -136,6 +164,10 @@ internal sealed class FakeBudget
             {
                 case Methods.GetBudget:
                     return Ok(_state.DeepClone().AsObject());
+                case Methods.GetCpuCap:
+                    // Only read: the fake has no answer of its own to set_cpu_cap or clear_cpu_cap,
+                    // which the window never sends.
+                    return Ok(_cap.DeepClone().AsObject());
                 case Methods.SetBudgetEnabled:
                     if (parameters!["enabled"]!.GetValue<bool>())
                     {
@@ -227,6 +259,9 @@ internal sealed class BudgetSession : IAsyncDisposable
 
     public BudgetViewModel Page => Window.BudgetCard;
 
+    /// <summary>The page's block "CPU frequency cap".</summary>
+    public CpuCapViewModel Cap => Window.CpuCapCard;
+
     /// <summary>Every question the page asked, in order.</summary>
     public List<BudgetQuestion> Questions { get; } = [];
 
@@ -288,9 +323,10 @@ internal sealed class BudgetSession : IAsyncDisposable
     /// <summary>Waits until the page has nothing of its own in flight.</summary>
     public async Task Settled()
     {
-        await Ui.Until(() => Page.IsIdle, "the page has finished");
+        await Ui.Until(() => Page.IsIdle && Cap.IsIdle, "the page has finished");
         await Ui.RunAsync(() => Page.Busy);
-        await Ui.Until(() => Page.IsIdle, "the page has finished");
+        await Ui.RunAsync(() => Cap.Busy);
+        await Ui.Until(() => Page.IsIdle && Cap.IsIdle, "the page has finished");
     }
 
     /// <summary>Runs one of the page's buttons on the UI thread and waits until it has finished.</summary>
@@ -313,6 +349,19 @@ internal sealed class BudgetSession : IAsyncDisposable
                   && System.Text.Json.JsonSerializer.Serialize(shown, JsonOptions.Wire) is { } now
                   && JsonNode.DeepEquals(JsonNode.Parse(now), JsonNode.Parse(expected)),
             "the event is shown");
+    }
+
+    /// <summary>Pushes the <c>cpu_cap</c> event of <paramref name="state"/> and waits until the block shows it.</summary>
+    public async Task PushCapAsync(JsonObject state)
+    {
+        Fake.Cap(state);
+        var expected = state.ToJsonString();
+        await FakeService.PushAsync(Connection, Fake.CapEvent());
+        await Ui.Until(
+            () => Cap.State is { } shown
+                  && System.Text.Json.JsonSerializer.Serialize(shown, JsonOptions.Wire) is { } now
+                  && JsonNode.DeepEquals(JsonNode.Parse(now), JsonNode.Parse(expected)),
+            "the cpu_cap event is shown");
     }
 
     public async ValueTask DisposeAsync()

@@ -73,6 +73,12 @@ public sealed partial class BudgetViewModel : ObservableObject
     /// </summary>
     public PowerViewModel? Rating { get; set; }
 
+    /// <summary>
+    /// The block "CPU frequency cap" at the top of the page: read-only, with a view model of its
+    /// own. The page tells it the budget's state, from which it says who holds the cap.
+    /// </summary>
+    public CpuCapViewModel? CpuCap { get; set; }
+
     private bool HasStateShown => !_older && _state is not null;
 
     private IReadOnlyList<string> Missing => _state is { } state ? MissingOf(state, _noMeter) : [];
@@ -428,5 +434,9 @@ public sealed partial class BudgetViewModel : ObservableObject
     }
 
     /// <summary>Shows everything again: every property is computed from the state kept.</summary>
-    private void Render() => Raise(string.Empty);
+    private void Render()
+    {
+        Raise(string.Empty);
+        CpuCap?.ObserveBudget(State);
+    }
 }

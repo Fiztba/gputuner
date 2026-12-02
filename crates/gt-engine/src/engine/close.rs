@@ -202,6 +202,38 @@ impl Engine {
         self.closing.close_within(limit)
     }
 
+    /// What a shutdown of Windows settles in the tuning journal while the
+    /// engine has closed its hardware: to be called by the service's stop
+    /// **at a shutdown of Windows only**, while this engine is closed
+    /// (`settle_while_closed` in the service), after the start-up apply's
+    /// record is settled and before the end of the stop writes what is
+    /// behind. Returns the lines for the log.
+    ///
+    /// An open engine puts a limit above its control's factory maximum back
+    /// at a shutdown and closes its entry; a closed one can write nothing.
+    /// But the values do not outlive the shutdown: the adapter's restart and
+    /// the end of this run of Windows both leave the driver's default. So
+    /// the entry of every such limit this run applied is closed all the
+    /// same, with a `dropped` incident that says nothing was put back, and a
+    /// profile that was on trial there is untested again, as after a
+    /// put-back; a kept one stays kept, with its start mark. Without this
+    /// the next start took the entry for a crash and set the profile aside
+    /// (until 2026-12-02). Values at or below the factory maximum are left
+    /// in the journal, as an open engine leaves them at a shutdown. Writes
+    /// files only, never hardware.
+    ///
+    /// Not at a stop of the service alone: the adapter that restarts may be
+    /// another GPU's, and the values may still be in force when the service
+    /// is gone; the entry then stays for the next start's recovery, which
+    /// reads the hardware. On an open engine it does nothing: the stop puts
+    /// back.
+    pub fn settle_tuning_at_shutdown_while_closed(&self) -> Vec<String> {
+        if !self.is_closed() {
+            return Vec::new();
+        }
+        self.tuning.drop_raised_at_shutdown(&self.tuning_home())
+    }
+
     /// Whether [`Engine::close_hardware`] has been called.
     pub fn is_closed(&self) -> bool {
         self.closing.is_closed()

@@ -90,9 +90,51 @@ pub(crate) type CeilingNow<'a> = &'a dyn Fn(&GpuId) -> Result<(), String>;
 #[derive(Default)]
 pub(crate) struct StartUp {
     pending: Mutex<Vec<Pending>>,
+    /// The GPUs and profiles whose raised journal entry the recovery of the
+    /// tuning journal set aside at this start of the service, before the
+    /// boot guard looks: one crash is set aside once.
+    aside_at_start: Mutex<Vec<(GpuId, String)>>,
+    /// The GPUs and profiles whose start-up apply's journal entry the
+    /// recovery of the tuning journal found left behind at this start of
+    /// the service: the run that made the apply ended with its values still
+    /// in its journal.
+    found_at_start: Mutex<Vec<(GpuId, String)>>,
 }
 
 impl StartUp {
+    /// Notes that recovery at this start found the journal entry of a
+    /// start-up apply of `profile` on `gpu` left behind.
+    pub(crate) fn note_found_at_start(&self, gpu: &GpuId, profile: &str) {
+        let mut found = self.found_at_start.lock().unwrap_or_else(PoisonError::into_inner);
+        found.push((gpu.clone(), profile.to_owned()));
+    }
+
+    fn was_found_at_start(&self, gpu: &GpuId, profile: &str) -> bool {
+        let found = self.found_at_start.lock().unwrap_or_else(PoisonError::into_inner);
+        found.iter().any(|(one, id)| one == gpu && id == profile)
+    }
+
+    /// Notes that recovery at this start set aside the raised entry that
+    /// `profile` applied to `gpu`.
+    pub(crate) fn note_aside_at_start(&self, gpu: &GpuId, profile: &str) {
+        let mut aside = self.aside_at_start.lock().unwrap_or_else(PoisonError::into_inner);
+        aside.push((gpu.clone(), profile.to_owned()));
+    }
+
+    /// Whether recovery at this start set aside what `profile` applied to
+    /// `gpu`.
+    fn was_aside_at_start(&self, gpu: &GpuId, profile: &str) -> bool {
+        let aside = self.aside_at_start.lock().unwrap_or_else(PoisonError::into_inner);
+        aside.iter().any(|(one, id)| one == gpu && id == profile)
+    }
+
+    /// Forgets what recovery set aside at this start, once the boot guard
+    /// has looked.
+    fn forget_aside_at_start(&self) {
+        self.aside_at_start.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.found_at_start.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     fn push(&self, pending: Pending) {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner).push(pending);
     }
@@ -205,7 +247,9 @@ impl Tuning {
     /// In order: a record still "in progress" from another run of Windows
     /// trips the boot guard (nothing is applied to that GPU, its profile
     /// becomes `suspect`, the record is cleared); a record from this run, in
-    /// any phase, means the apply was already attempted; otherwise the
+    /// any phase, means the apply was already attempted (one left "in
+    /// progress" by a run of the service that ended inside its two minutes
+    /// is first settled or taken up, [`Tuning::take_up_same_run`]); otherwise the
     /// record is written "in progress" and flushed, and only then is the
     /// profile applied. An apply that fails clears the record and leaves the
     /// profile kept, with the incident recorded.
@@ -242,10 +286,16 @@ impl Tuning {
             }
         };
         let mut lines = Vec::new();
+        if let Some(session) = session {
+            self.take_up_same_run(&folder, &mut records, session, &mut lines);
+        }
         let tripped = match session {
             Some(session) => self.trip_guard(home, &folder, &mut records, session, &mut lines),
             None => Vec::new(),
         };
+        // Set aside by recovery at this start: known to the boot guard
+        // above, and for no later start.
+        self.start_up.forget_aside_at_start();
         if !self.profiles.list().iter().any(|profile| profile.apply_at_start) {
             lines.push("start-up apply: no profile is marked to be applied at start".to_owned());
             return lines;
@@ -256,6 +306,134 @@ impl Tuning {
             lines.extend(line);
         }
         lines
+    }
+
+    /// Records still "in progress" from **this** run of Windows that no
+    /// start-up apply of this run of the service owns: a run of the service
+    /// before this one made the apply and ended inside its two minutes
+    /// without settling it (killed, crashed, ended by a stuck thread).
+    /// Windows ran on, so the machine did not go down under it, and the
+    /// boot guard is not to trip on it at the next start of Windows. What
+    /// becomes of each depends on what the recovery of the tuning journal
+    /// at this start left of its values (it runs before this):
+    ///
+    /// - recovery found the apply's entry left behind and dealt with it (put
+    ///   back as left unwatched, found gone, closed as unaccounted for):
+    ///   the record is settled as "stopped", now. When that cannot be
+    ///   written, the apply is owed that settling, at every look of the
+    ///   watch, as an apply whose values were taken away on purpose is;
+    /// - recovery found no entry of it: its values were gone before the
+    ///   run that made it ended (dropped inside its two minutes, or not in
+    ///   place at their end), which the boot guard is to see at the next
+    ///   start of Windows, as before: the record stays in progress;
+    /// - the journal still holds its values as applied (their put-back
+    ///   failed, or the GPU could not be looked at): it is taken up by this
+    ///   run as if the apply had been made now. Its two minutes are counted
+    ///   from nothing, and it is settled as every start-up apply of this
+    ///   run is: survived when its values are still in place then, stopped
+    ///   at a stop or when they are taken away on purpose, left in progress
+    ///   when they are gone without that;
+    /// - the journal cannot be used: the record stays as it is.
+    ///
+    /// A record from another run of Windows is the boot guard's, and is not
+    /// touched here. Until 2026-12-02 such a record stayed in progress for
+    /// the rest of the run of Windows whatever the user did, and the boot
+    /// guard tripped at the next start of Windows.
+    fn take_up_same_run(
+        &self,
+        folder: &Folder<'_>,
+        records: &mut StartRecords,
+        session: u64,
+        lines: &mut Vec<String>,
+    ) {
+        let left = |record: &&StartRecord| {
+            record.phase == StartPhase::InProgress
+                && record.boot_session == session
+                && !self.start_up.has(&record.gpu)
+        };
+        let left: Vec<StartRecord> = records.records.iter().filter(left).cloned().collect();
+        if left.is_empty() {
+            return;
+        }
+        let journal = self.journal();
+        let mut stopped: Vec<(Pending, String)> = Vec::new();
+        for record in left {
+            let gpu = &record.gpu;
+            let start = format!("start-up apply for {gpu}: the profile {}", record.profile);
+            let ended = "the run of the service that made it ended before its two minutes were up, \
+                         in this same run of Windows";
+            let Some(journal) = &journal else {
+                lines.push(format!(
+                    "{start}: {ended}, and its record stays in progress: whether its values are \
+                     still applied is not known, because the tuning journal cannot be used"
+                ));
+                continue;
+            };
+            let names = |entry: &&crate::tuning::JournalEntry| {
+                entry.source == TuningSource::StartUp
+                    && entry.profile.as_deref() == Some(record.profile.as_str())
+            };
+            let mut pending = Pending {
+                gpu: gpu.clone(),
+                profile: record.profile.clone(),
+                values: TuningValues::default(),
+                boot_session: session,
+                raised: Vec::new(),
+                released: false,
+            };
+            if let Some(entry) = journal.entry(gpu).filter(names) {
+                pending.values = entry.applied;
+                pending.raised = journal.raised_of(gpu);
+                self.start_up.push(pending);
+                lines.push(format!(
+                    "{start} is taken up by this run of the service: its values are still applied \
+                     ({ended}), so its two minutes are counted from now, and it is settled as a \
+                     start-up apply of this run is"
+                ));
+                continue;
+            }
+            // Only an apply whose entry this start's recovery found left
+            // behind ended with its values in place. One whose values were
+            // gone before that run ended (dropped inside its two minutes,
+            // or found gone at its two minutes) stays in progress: that is
+            // the boot guard's matter, as it was before.
+            if !self.start_up.was_found_at_start(gpu, &record.profile) {
+                lines.push(format!(
+                    "{start}: {ended}, and its values were gone before that run ended, so its \
+                     record stays in progress and the boot guard trips at the next start of \
+                     Windows"
+                ));
+                continue;
+            }
+            if set_phase(records, &pending, StartPhase::Stopped) {
+                let line = format!(
+                    "{start} is recorded as stopped: {ended}, which is still running, so the \
+                     machine did not go down under it; its values are no longer applied (the \
+                     recovery of the tuning journal at this start has dealt with them), and the \
+                     boot guard does not take it for a crash"
+                );
+                stopped.push((pending, line));
+            }
+        }
+        if stopped.is_empty() {
+            return;
+        }
+        match folder.save(records) {
+            Ok(()) => lines.extend(stopped.into_iter().map(|(_, line)| line)),
+            Err(error) => {
+                lines.push(format!(
+                    "start-up apply: a record left in progress in this run of Windows could not \
+                     be settled as stopped ({error}); it is written again at the next look, and \
+                     if it never is, the boot guard trips at the next start"
+                ));
+                // Owed a settling as stopped, as a start-up apply whose
+                // values were taken away on purpose is.
+                for (mut pending, _) in stopped {
+                    pending.released = true;
+                    self.start_up.push(pending);
+                }
+            }
+        }
     }
 
     /// The boot guard: every record that is still "in progress" from
@@ -333,6 +511,25 @@ impl Tuning {
         record: &StartRecord,
     ) -> Vec<String> {
         let gpu = &record.gpu;
+        // The crash this record speaks of left the apply's raised journal
+        // entry too, and recovery has set that aside at this start: the
+        // profile is suspect and unmarked, and the incident says so. Set
+        // aside once (until 2026-12-02 it was set aside a second time here,
+        // and this incident written over recovery's).
+        if self.start_up.was_aside_at_start(gpu, &record.profile) {
+            let name = match self.profiles.get(&record.profile) {
+                Some(profile) => named(&profile),
+                None => format!("the profile {} (no longer stored)", record.profile),
+            };
+            let mut lines = vec![format!(
+                "start-up apply for {gpu}: the boot guard tripped on the record of {name}, whose \
+                 start-up apply at an earlier start of Windows did not end in an orderly way; it \
+                 was set aside already at this start, by the recovery of the tuning journal, for \
+                 the same crash, so nothing more is recorded and nothing was applied"
+            )];
+            lines.extend(self.settled_aside(folder, records, record));
+            return lines;
+        }
         let aside = Aside {
             gpu: gpu.clone(),
             raised: Vec::new(),

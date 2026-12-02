@@ -132,6 +132,7 @@ public sealed partial class MainViewModel
         PowerLimitsCard.SetClient(null);
         OverrideCard.SetClient(null);
         BudgetCard.SetClient(null);
+        CpuCapCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
         IsConnected = false;
@@ -151,6 +152,7 @@ public sealed partial class MainViewModel
         PowerLimitsCard.SetClient(null);
         OverrideCard.SetClient(null);
         BudgetCard.SetClient(null);
+        CpuCapCard.SetClient(null);
         Status = reason;
         IsConnected = false;
         WaitingReason = reason;
@@ -190,6 +192,10 @@ public sealed partial class MainViewModel
         // The budget's state comes whole with its event too, the clamp's live figures with it.
         EventHandler<BudgetEvent> onBudget = (_, e) => _postToUi(() => BudgetCard.OnBudgetEvent(e.State));
         client.BudgetChanged += onBudget;
+        // The CPU frequency cap's state comes whole with its event: a cap set from the command
+        // line, or an incident, shows while the page is open.
+        EventHandler<CpuCapEvent> onCpuCap = (_, e) => _postToUi(() => CpuCapCard.OnCpuCapEvent(e.State));
+        client.CpuCapChanged += onCpuCap;
         try
         {
             // Everything is read before any of it is shown: see SessionData.
@@ -213,6 +219,9 @@ public sealed partial class MainViewModel
             // The budget page reads the budget now, and any call of its own that goes
             // unanswered ends the session in the same way.
             BudgetCard.SetClient(client, ex => lost.TrySetResult(ex));
+            // The CPU frequency cap's block reads the cap now; an unanswered read ends the
+            // session in the same way.
+            CpuCapCard.SetClient(client, ex => lost.TrySetResult(ex));
             ServiceVersion = data.Hello.Build is null
                 ? data.Hello.ServiceVersion
                 : $"{data.Hello.ServiceVersion} ({data.Hello.Build})";
@@ -251,12 +260,14 @@ public sealed partial class MainViewModel
             client.ProfilesChanged -= onProfiles;
             client.OverrideChanged -= onOverride;
             client.BudgetChanged -= onBudget;
+            client.CpuCapChanged -= onCpuCap;
             _client = null;
             PowerCard.SetClient(null);
             TuningCard.SetClient(null);
             PowerLimitsCard.SetClient(null);
             OverrideCard.SetClient(null);
             BudgetCard.SetClient(null);
+            CpuCapCard.SetClient(null);
         }
     }
 

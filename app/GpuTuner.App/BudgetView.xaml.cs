@@ -20,7 +20,11 @@ public partial class BudgetView : UserControl
     // Each call reports its own outcome on the page and does not throw.
     private async void OnReadAgain(object sender, RoutedEventArgs e)
     {
-        if (Page is { } page) await page.ReadAgainAsync();
+        if (Page is not { } page) return;
+        // The CPU frequency cap's block is read again with the budget.
+        var cap = page.CpuCap?.ReadAgainAsync() ?? Task.CompletedTask;
+        await page.ReadAgainAsync();
+        await cap;
     }
 
     private async void OnSwitch(object sender, RoutedEventArgs e)

@@ -14,7 +14,15 @@ use crate::log;
 /// the record of a first run under an override, in the override journal
 /// (`settle_first_runs_at_shutdown`); what is applied stays in the
 /// journal, and the next start of the service settles it from what the
-/// hardware then holds.
+/// hardware then holds. **Except, at a shutdown of Windows, a limit above
+/// its control's factory maximum** (since 2026-12-02): its entry is
+/// closed, with an incident that says that nothing was put back, because
+/// the value does not outlive the shutdown and an entry of such a limit
+/// found at the next start is the safeguard's sign of a crash, which set
+/// a kept profile aside for a shutdown the user made
+/// ([`Engine::settle_tuning_at_shutdown_while_closed`]). Not at a stop of
+/// the service alone: the adapter that restarts may be another GPU's,
+/// and the value is then still in force when the service is gone.
 pub(super) fn settle_while_closed(engine: &Engine, stopping: Stopping) {
     if stopping != Stopping::Failed {
         for line in engine.settle_start_up_apply(Settle::Stopped) {
@@ -22,6 +30,11 @@ pub(super) fn settle_while_closed(engine: &Engine, stopping: Stopping) {
         }
     }
     super::settle_first_runs_at_shutdown(engine, stopping);
+    if stopping == Stopping::Shutdown {
+        for line in engine.settle_tuning_at_shutdown_while_closed() {
+            log::line(&line);
+        }
+    }
     let applied = applied_states(engine);
     if applied.is_empty() {
         log::line(

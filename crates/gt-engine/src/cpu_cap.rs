@@ -172,6 +172,10 @@ struct Mem {
     /// (the watch it ran first moved or dropped the cap): the next look of
     /// the watch hands them on, so that no change goes unlogged.
     unlogged: Vec<String>,
+    /// Why the watch could not read the power plan at its last look, once
+    /// it has said so: said once for each cause, and once when the plan
+    /// can be read again.
+    watch_unread: Option<String>,
 }
 
 /// The cap's state of one data folder, shared by every engine of the process
@@ -210,7 +214,7 @@ impl CpuCap {
             Some((dir, trust)) => journal::load(dir, trust).map_err(|error| error.to_string()),
             None => Ok(CapFile::default()),
         };
-        Self { op: Mutex::new(()), mem: Mutex::new(Mem { file, unlogged: Vec::new() }) }
+        Self { op: Mutex::new(()), mem: Mutex::new(Mem { file, unlogged: Vec::new(), watch_unread: None }) }
     }
 
     fn mem(&self) -> MutexGuard<'_, Mem> {

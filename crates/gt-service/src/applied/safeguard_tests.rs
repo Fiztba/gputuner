@@ -182,6 +182,31 @@ fn a_look_logs_the_set_aside_of_a_raised_limit_found_changed_and_not_a_drop() {
     raised.tidy();
 }
 
+/// The engine has closed its hardware for a display adapter's restart. A
+/// stop of the service alone leaves the raised limit's entry for the next
+/// start; a shutdown of Windows closes it without writing to hardware,
+/// so that the next start does not take it for a crash and set the
+/// profile aside (which it did until 2026-12-02).
+#[test]
+fn a_windows_shutdown_while_the_engine_is_closed_closes_a_raised_entry_and_writes_no_hardware() {
+    let raised = Raised::new("shutdown-closed");
+    raised.apply(190_000);
+    let _ = raised.engine.close_hardware(Duration::from_secs(1));
+    assert!(raised.engine.is_closed());
+    let writes = raised.controls.writes();
+    let closed_line = "Windows is shutting down while the engine has closed its hardware";
+
+    settle_at_stop(&raised.slot, Stopping::Requested);
+    assert_eq!(raised.engine.tuning_state(&raised.id()).status, TuningStatus::Applied);
+    assert!(raised.lines(closed_line).is_empty(), "a stop alone leaves the entry");
+
+    settle_at_stop(&raised.slot, Stopping::Shutdown);
+    assert_eq!(raised.controls.writes(), writes, "nothing is written to hardware");
+    assert_eq!(raised.engine.tuning_state(&raised.id()).status, TuningStatus::None);
+    assert_eq!(raised.lines(closed_line).len(), 1);
+    raised.tidy();
+}
+
 #[test]
 fn a_windows_shutdown_puts_a_raised_limit_back_and_leaves_any_other_as_it_is() {
     let raised = Raised::new("shutdown-raised");

@@ -47,7 +47,7 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
 |---|---|---|
 | `gputuner-service.exe` | Rust | Owns all hardware access. Samples telemetry in the background, keeps the baseline, serves clients over a named pipe. Installed, it is a Windows service that runs as LocalSystem and starts with Windows; `--console` runs it in the foreground for development. |
 | `gputuner.exe` | Rust | Command line client. Talks to the service; with `--direct` it runs the same engine in-process for read-only commands when no service is running. `gputuner service ...` installs and manages the service. |
-| `GPUTuner.exe` | C# / WPF / .NET 10 | The window. A pipe client only: no hardware access, runs unelevated. What needs the `override` level is disabled there with the reason and a "Restart as administrator" button, which starts a second, elevated window after Windows has asked the user. |
+| `GPUTuner.exe` (installed as `gputuner-window.exe`) | C# / WPF / .NET 8 (the move to .NET 10 is on the roadmap) | The window. A pipe client only: no hardware access, runs unelevated. What needs the `override` level is disabled there with the reason and a "Restart as administrator" button, which starts a second, elevated window after Windows has asked the user. |
 | overlay hook (later) | Rust | Native code drawn inside games. Reads draw data the service publishes. |
 
 The service is small and native because it runs during games: no runtime to load,
@@ -87,7 +87,7 @@ are labelled as unverified.
 
 | What | Where | Who can touch it |
 |---|---|---|
-| Machine state: baseline, machine settings, service log (later profiles) | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
+| Machine state: the baselines, the machine settings, the service log, the profiles and the record of the start-up apply, the tuning journal, the override's journals, proofs and firmware images, the CPU cap's journal, the budget's numbers, the record of confirmed writes | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
 | Installed programs: the service, the command line and, since 2026-11-28, the window (`gputuner-window.exe`, one file) | Program folder: `GPUTuner2` in the Program Files folder | SYSTEM and Administrators write; Users may list the folder and read and run `gputuner.exe` and `gputuner-window.exe`; of `gputuner-service.exe` they may read the attributes and security and nothing more (since 2026-11-27, see "What ordinary users may do in the program folder") |
 | The programs of a build before it is installed | Staging folder: `GPUTuner2-staged` beside the program folder, made by `service stage` | SYSTEM and Administrators only; Users can see that it is there and judge it, and nothing more |
 | The window's per-user settings (warning acknowledged, layout) | `%LocalAppData%\GPUTuner2\` | That user |
@@ -223,8 +223,8 @@ in-process engine.
 |---|---|---|
 | `status` | none | Reports the registration, the state, who serves the pipe, and whether the folders and the installed programs pass the trust check. Changes nothing. `--json` for scripts. |
 | `install` | administrator | Copies the programs into the program folder, writes the registration, starts the service and checks that it is the one answering. Also the upgrade and the repair: safe to repeat. |
-| `stage` | administrator | Copies the two programs from the folder it runs from into the staging folder, prints each one's size and SHA-256 and the command that installs from there. Changes nothing else. |
-| `uninstall` | administrator | Stops the service, removes the registration and the installed programs. Keeps the data folder. Safe to repeat. |
+| `stage` | administrator | Copies the programs (the command line, the service and, where the build has one, the window) from the folder it runs from, or the one `--from` names, into the staging folder, prints each one's size and SHA-256 and the command that installs from there. Changes nothing else. |
+| `uninstall` | administrator | Stops the service, deletes this app's power-ceiling override values from the driver's key, removes the registration (the one for Safe Mode too) and the installed programs. Keeps the data folder. Safe to repeat. |
 | `start`, `stop` | administrator | Starts or stops the installed service. |
 
 Without the rights an action needs it refuses before changing anything, prints the
@@ -233,7 +233,7 @@ raises its own rights.
 
 | What | Value |
 |---|---|
-| Installed programs | `gputuner-service.exe` and `gputuner.exe` in the program folder |
+| Installed programs | `gputuner-service.exe`, `gputuner.exe` and, since 2026-11-28, `gputuner-window.exe` in the program folder |
 | Registration | Service `GPUTuner2Service`, display name "GPUTuner Service" |
 | Service log | `service.log` in the data folder |
 
@@ -255,8 +255,8 @@ may have a second name (a hard link): that does not let another account change i
 single-name rule of the file check applies in the data and program folders.
 
 **`service stage`** is how a build gets into such a folder. From the folder a build was
-unpacked to, in an administrator terminal, it copies `gputuner.exe` and
-`gputuner-service.exe` into the staging folder (the program folder's name with `-staged`
+unpacked to, in an administrator terminal, it copies `gputuner.exe`,
+`gputuner-service.exe` and, where the build has one, `gputuner-window.exe` into the staging folder (the program folder's name with `-staged`
 added), which it creates with Administrators as owner and a protected access list:
 SYSTEM and Administrators in full, Users only the right to see the folder and read its
 security, and nothing inherited by the files. Each program must be a real file, is read
@@ -362,7 +362,7 @@ process itself.
    that process and the pipe's owner.
 5. *Programs.* Each is read once into memory and written to a new file `<name>.new` in the
    program folder, created new with its owner and a protected DACL and with no sharing,
-   then flushed and read back. Only when both are written is each moved over the old
+   then flushed and read back. Only when all are written (the two, or with the window the three) is each moved over the old
    file, **the command line program first** (since 2026-11-27: it is the one an
    ordinary user can hold open, and when it is, nothing has been replaced yet). A file
    that is in use is first renamed aside to `<name>.old.<unix ms>`. Leftover
@@ -387,6 +387,12 @@ process itself.
    report: restart after 5 s, then after 30 s, then every 5 minutes. The count resets
    after a day without a failure. They also apply when the service stops itself with an
    error; Windows documents that this part takes effect at its next restart.
+
+Not in these steps, and built (corrected 2026-12-02): after the registration, install
+also registers the service for Safe Mode and undoes that when a later step fails;
+uninstall removes that registration, and deletes this app's override values by the
+offline removal's code before the programs go ("If the machine does not come back"
+under "The power-ceiling override").
 
 When a step after step 3 fails, install puts back what it can (automatic start, the
 failure actions, a start of whichever service program is in place) and reports the
@@ -440,8 +446,9 @@ vendor call cannot be cancelled. A result is *degraded* when no GPU was found, w
 fell back to the generic backend, or when a vendor library failed to load or start.
 While degraded, discovery is repeated after 5 s, 15 s and 60 s, and then every 5 minutes.
 A better result replaces the engine, and connected clients are disconnected so that they
-reconnect and read the system again. Repeating discovery on device-change and resume
-notifications is a follow-up.
+reconnect and read the system again. Discovery is also repeated at once when a display
+adapter arrives or the stop of one is cancelled (built 2026-11-20, "The first step of
+part (d)"); repeating it on resume from sleep is still a follow-up.
 
 **Stop.** A stop or shutdown request sets one flag. Sessions get 2 s to leave and the
 engine 5 s to stop its sampler. If that is exceeded the service logs it, reports
@@ -687,7 +694,9 @@ the user who was given the folder (only the engine's own reading of its contents
 stands behind that); a state file whose reader stays for more than half a second
 still fails its save, and only the start-up apply's settling is known to try again
 by itself. **Nothing of this, and nothing since the build of 2026-11-27 05:20, has
-run in the installed service.**
+run in the installed service.** (Written before the service was read: the next
+paragraph found a build of about 2026-11-28 installed, so what was built up to then
+has run there.)
 
 *Read from the installed service on 2026-12-02, without rights.* It is a build of
 2026-11-28 or just before (it knows `stage --from`, the proof and the reload), and it
@@ -812,6 +821,150 @@ not merged into it. The owner's choices and the runs on the real machine are as
 listed in "What is still open in the override and the adapter budget".
 
 Tests after all of it: 2,545 Rust tests (5 ignored) and 261 and 588 in the window (849), on 2026-12-02. The engine's, the service's, the command line's and the platform crate's tests then passed 24 loaded runs each (six copies at a time; 42 copies at once ran this machine out of memory and proved nothing). The release programs are built; the window is unchanged since its last publishing.
+
+### The fifth round (2026-12-02): an audit of the whole contract, and what it found
+
+The owner asked for the work to go on. Three things were done: two points the fourth
+round had left open, an audit of every open statement in this document, and what that
+audit found that could be built without the owner and without the machine. Where an
+earlier section says "left open" about one of these, this section is the newer word.
+**All of it is tested against fakes only; none of it has run in the installed service.**
+
+**Two points the fourth round left open.**
+
+- *A first run under an override is recorded as soon as it can be.* When its record
+  could not be saved at the start of the service, the save was tried again only once
+  discovery had had its minute. It is now tried at every tick of the watch from the
+  start (`Engine::record_first_runs`), and nothing else is decided that early: a
+  journal that no longer comes to "begin the first run" is left to the decision at
+  the minute.
+- *The ways out say what they found of an open override.* The offline removal, Safe
+  Mode and uninstall closed an open journal as `removed`, `removal_pending` or
+  `removed_in_safe_mode` even when the key no longer held every value as written.
+  With somebody else's bytes under one of this app's names, the journal then said the
+  override was gone while a value was still in the key under its name; after a
+  restart the service could report "removal pending" for good. They now do what
+  `remove_override` does when it is the first to find it: what is still byte for byte
+  this app's is deleted, journal first, and the journal is closed as
+  `removed_externally` with what was found (in the words the service uses, and by
+  whom), what was deleted and what was left alone. With every value gone already (a
+  user who deleted them in the registry editor, as Help says can be done) nothing is
+  deleted and the journal is closed with what was found; in a later run of Windows
+  the report still says that a restart is needed, because the driver may hold what
+  somebody else deleted. A deletion that fails leaves the journal open with the
+  deletion and that closing owed, and the next start of the service finishes it the
+  same way. Not in the removal after a failed reload, which closes as `reload_failed`
+  as before. **Decided by the lead, for the owner to reverse if wanted:** in Safe
+  Mode too such a journal is `removed_externally` and not `removed_in_safe_mode`;
+  the latter now means that the override was whole.
+
+**The audit.** A reader who had written none of the code went through every "left
+open", "not built", "not yet", "follows" and the like in this document, about three
+hundred statements, and checked each against the code and the later sections. About
+110 were closed by code that exists. About thirty sentences were wrong today; those
+that describe the present were corrected in place on this date, each after the lead
+had checked the claim against the code (they carry "as built", "since" or the date in
+brackets). The dated accounts of single slices were left as the history they are; of
+those the audit found closed further down: no "restart needed" after a removal of
+somebody else's values (closed by `load_needed`), "nothing seen from an elevated
+window" (an elevated write, its removal and the proof are recorded since),
+`reload_driver` refused after `unexpected` (accepted, and pinned by a test), and
+most of the list "Not known until tried on hardware" (rounding, the version's byte
+order, a maximum alone being enough, what a policy write and a target write do to
+each other, the envelope at a restart, the controller at a start of the service).
+One test that failed once on 2026-11-27 "and is not explained" is probably the save
+that failed under another handle, found in the third review; that could not be
+shown.
+
+**Built from the audit.**
+
+| Finding | Was | Now |
+|---|---|---|
+| The window never showed the CPU's cap: it had the DTOs and nothing else. A cap set from the command line, one the budget holds, and worst a cap that could not be put back (the CPU stays slowed down after the app let go) were invisible to a user who has only the window | "The window gets it with the budget's page" | built: `get_cpu_cap` and the `cpu_cap` event in the client, and a block "CPU frequency cap" at the top of the Budget page. One line when there is no cap and no incident. Otherwise: the megahertz, who holds it, the plan and what it holds, what clearing puts back, the classes Windows has no setting for; `put_back_failed` first and in the caution colour, with the plan the service names, the service's sentence and what to do. **The window sets and clears no cap**, as "What the page never does" says. An older service, no connection and a refused read are one quiet line each |
+| A start-up apply's record left "in progress" by a service that ended inside its two minutes, while Windows ran on, stayed so for the rest of that run whatever the user did; the boot guard tripped at the next start of Windows although the machine never went down | read from the code, not tested | fixed: at the next start of the service in the same run of Windows the record is settled as stopped when that start's recovery found the apply's journal entry and dealt with it; taken up again, with its two minutes counted from nothing, when the journal still holds its values; left in progress, for the boot guard as before, when its values were gone before that run ended. **A record from another run of Windows is not touched** |
+| A change that marked a raised profile for start and changed its values at once unmarked the other profiles of that GPU model and then lost its own mark: nothing was applied at the next start, without a word | "leaves no profile of that model marked" | fixed: the others keep their mark when the new one is lost, and the profile's `state_detail` says why and what to do, on the existing field (the command line now prints it for `untested` too) |
+| A shutdown of Windows while the engine had closed its hardware for an adapter's restart left a raised limit's journal entry; the next start took it for a crash, failed the profile and set a kept one aside | "what is applied stays in the journal" | fixed for a shutdown: the entry is closed with an incident `dropped` that says that nothing was put back and that the value goes with the driver; a profile on trial is untested again, a kept one stays kept with its mark. **Not at a stop of the service alone:** the adapter that restarts may be another GPU's, and the value is then still in force when the service is gone, so the entry stays for the next start's recovery |
+| One crash under a raised start-up apply was set aside twice, by recovery and by the boot guard, with two incidents | left open | fixed: the boot guard sets nothing aside again that this start's recovery set aside for the same apply, and says so in one line |
+| The hold did nothing for as long as the driver's key could not be read: the status was then `unknown` (an open journal) or `none` (one closed as `removed_externally`) | raised in the second review, not carried forward | fixed: with the key unreadable the hold goes by what the driver reports alone, as in `removed_externally`: the power limit is held at factory while the driver reports exactly the board power maximum this app wrote. A hold that then keeps failing deletes nothing (nothing can be deleted from a key that cannot be read) and says so |
+| The CPU cap's watch said nothing while it could not read the power plan: a cap nobody was watching looked watched | left open | fixed: the log says so once for each cause, and once when the plan can be read again |
+
+*Decided in building these, for the owner to reverse if wanted.* Who holds a cap is
+not on the wire (the journal's account stays in the service, and an account's name
+is nothing for every user of the machine to read): the window says "the adapter
+budget holds it" whenever the budget is on, "the measurement under way set it" while
+a calibration holds a cap, and otherwise "set by hand", from the service's own rules
+(while the budget is on it owns the cap, and it is not switched on over a cap set by
+hand). The block stands at the top of the page, outside the budget's cards, so that
+it shows when the budget cannot be read. The page's "Read again" reads the cap too.
+
+*Found by the window's builder and not the window's:* the tuning page's "set aside"
+line stays after the profile is kept again because the service never clears an
+incident; it only replaces one. Left as it is; a test pins that the window follows
+the state.
+
+**Still open after this round, from the audit.** Each was read from the code by the
+auditor; those marked (checked) the lead confirmed.
+
+*Could be built against fakes, without a decision:*
+
+- Discovery is not repeated on resume from sleep (checked: the service accepts stop
+  and shutdown only). Whether a resume leaves stale vendor handles can only be seen on
+  the machine, so it was not built blind.
+- `budget.json` that cannot be read shows as "off, nothing stored" in both clients;
+  the state has no field for it. (Since the fourth round the file is read again every
+  five seconds and the log says so.)
+- The memory clock offset is read by nothing.
+- The generic backend builds its GPU ids from the enumeration index and reports no
+  driver version, so its baselines never get a new key on a driver update; the NVIDIA
+  key mixes two formats of the driver version when it falls back.
+- A second cap that fails part way and whose put-back fails too can leave a class at
+  the first cap (the journal's entry keeps only the newer value).
+- Clients check the pipe's owner and not the service program behind it; LocalSystem's
+  privileges are not trimmed; connections that have not identified themselves are not
+  counted per account.
+- Smaller: a calibration whose process dies leaves no outcome; an owed deletion at a
+  start with the GPU missing waits for the GPU; reports and baselines count a partly
+  removed closed journal's own values as somebody else's; the record of a proof does
+  not say that it went the long way; `override reload --yes` sends again after a lost
+  answer; the thirty seconds' removal sends no `override` event; an unreadable store
+  of proofs counts as no record; the compatibility report has no baseline notes; the
+  window's two copies of the settings go stale until it reconnects; a change of a
+  GPU's limit while the budget is off publishes no event; the window's size limits
+  for a firmware image are not tied to the service's; four wrappers around the
+  performance counters do the same thing.
+- Two reviews are still owed: the engine's locking under many readers, and the
+  buffers of the V/F curve.
+- From the fourth round, unchanged: one temporary name shared by two processes that
+  save the same file (the only overlap left is the offline removal run beside a
+  running service, where the larger question is two writers of one journal, which
+  ends safely: the values are gone and the journal is closed, under one name or the
+  other); the elevated .NET window and the user's environment variables; the journal
+  not merged in a rare case of install.
+
+*Wait for the owner:* whether a control whose write failed may be tried again
+without a restart of the service, and whether the service may set an unreadable
+tuning journal aside (both to be settled before clocks or voltage are applied);
+whether a profile on trial at an orderly shutdown is recorded as that and not as
+failed; what validation (milestone 3) is and what "passed" means; fans; whether
+discovery wakes a resting GPU, keeps waiting, or retries only the GPUs that are
+awake; whether the window holds back its reads for a resting GPU; history graphs on
+the dashboard; whether the window may set or clear the CPU's cap; whether a tuned
+GPU may sleep; whether every device problem code deletes an override that is not yet
+kept; whether install removes the staged copies; and the roadmap (AMD and Intel
+backends, .NET 10 and the MSVC toolchain, code signing and a pinned hash, an
+installer, the overlay). And the two the lead decided in the fourth round: Safe Mode
+deleting what a partly removed override left, and the wider hold.
+
+*Only the machine can tell* (grouped): install's narrowing of the program folder and
+`stage --from` for real; what a restart of Windows, Fast Startup and a resume do to
+the driver, the vendor libraries and the service; the idle GPU in hybrid mode; the
+CPU's cap across a plan change, a killed service and a restart, and on Windows 10
+and other processors; the calibration's and the guard's cases on a real battery; the
+override under combined load, in Safe Mode, across a driver update and with a reload
+that fails; the boot guard tripping; the window's pages in the real window, elevated
+and not.
+
+Tests after all of it: 2,571 Rust tests (5 ignored) and 265 and 609 in the window (874), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): 95 of 96 runs were clean. One run of the platform crate's tests failed in a test this round did not touch, which reads the machine's real power plans: with 384 threads asking at once, Windows answered one `PowerEnumerate` with the error 1702 (an RPC binding error). The code hands such an answer on as an error, and the cap's watch reads again at its next look; nothing was changed for it.
 
 ## Capability model
 
@@ -1027,16 +1180,16 @@ connection, and readings are marked stale when no event arrives for three interv
 The service samples each GPU once a second by default (configurable 250 ms to 5 s)
 whether or not a window is open, into a ring buffer of the last 30 minutes. Sampling
 must stay cheap: no allocation in the steady state where practical, no call that is
-known to wake a sleeping discrete GPU on a hybrid laptop unless a client is subscribed.
+known to wake a sleeping discrete GPU on a hybrid laptop ("The idle GPU", below, is the
+rule as built; it knows no exception for a subscribed client).
 A sample that takes too long is recorded as late rather than blocking the next one.
 Sample timestamps never go backwards: when the clock is set back, a sample is stamped one
 millisecond after the one before it. A counter that has no instance for the adapter reads
 as `null`, never as zero.
 
-Not yet enforced: the sampler does not check whether a discrete GPU is powered down
-before it polls it, so the promise above about not waking one is a follow-up. It has to
-be measured on a laptop in hybrid graphics mode. (Designed on 2026-11-27: "The idle
-GPU", below.)
+Enforced since "The idle GPU" (below) was built: the sampler asks that rule before every
+poll of a GPU. What is still owed is the measurement on a laptop in hybrid graphics
+mode. (Until 2026-12-02 this paragraph still said "not yet enforced".)
 
 ### The idle GPU
 
@@ -1451,7 +1604,8 @@ program's source was opened).*
   sets no cap.
 - *On the wire:* `get_cpu_cap`, `set_cpu_cap` with the megahertz, `clear_cpu_cap`, and the
   event `cpu_cap` at every change. On the command line: `gputuner cpu-cap`, `cpu-cap set
-  <MHz>` and `cpu-cap clear`. The window gets it with the budget's page.
+  <MHz>` and `cpu-cap clear`. The window gets it with the budget's page. (It did not until
+  2026-12-02: see "The fifth round". It shows the cap and never sets or clears one.)
 
 *The second slice is built (2026-11-25): the cap, set by hand.* Tested against fakes (1970
 Rust tests, 596 C# tests). **No power setting has been written by it yet,** and no agent
@@ -1697,9 +1851,14 @@ known. With a cap on frequency steered by the measured draw, it becomes this.
   is raised by a smaller move, and when two raises in a row change nothing, the cap no
   longer binds and is taken away. The times, the band and the step sizes are settings
   with these starting values, to be chosen by testing on the laptop under a real load.
+  (As built they are constants in the code, not settings anybody can change:
+  `ANSWER_MS`, `MOST_STEPS`, `FIGHT_WINDOW_MS`, `RETRY_AFTER_MS`,
+  `CLAMP_BAND_PER_10000`; and a trim makes five steps at most, not ten.)
 - *At the floor and still over:* nothing more is lowered. The state says that the budget
   cannot be met by the CPU alone and by how many watts; the drain guard, when it exists,
-  is what goes further.
+  is what goes further. (As built it does not: the guard steers the same CPU cap and
+  learns nothing once the cap is at its floor. Only the safeguard's battery rule lowers
+  a GPU's limit, and only as far as the factory maximum.)
 - *Choice 3: while the budget is on, it owns the cap.* A cap set by hand is refused then
   (switch the budget off first), and the budget is not switched on over a cap set by
   hand. Every move goes through the cap control, journal first, with the account "the
@@ -1748,7 +1907,9 @@ on on a real machine yet,** and the governor's numbers have met no real load.
 - *Not fighting:* when somebody else replaces the value, the cap control drops it as
   built and the governor starts again from no cap. A second loss within ten minutes, or a
   move that fails, stops the clamp (`let_go`, with the reason) until the budget is
-  switched off and on.
+  switched off and on. (As built: a first move that fails only stops moves for a
+  minute; a failed move counts like a loss, and the second of either within ten
+  minutes lets go.)
 - *Switching on* is refused without a rating, a reserve or a meter, while the cap cannot
   be set, over a cap set by hand, while a calibration runs, and when the limit leaves
   nothing beside the reserve. While it is on, a cap set by hand and a calibration of the
@@ -3210,7 +3371,8 @@ guard; (6) the clients' budget page, with the advice on the sustained limit.
 
 **What Windows itself offers for the CPU on the development laptop** (read on 2026-11-25
 from a terminal that was not elevated; nothing was changed). This is the ground for the
-owner's decision on the privileged component, which is still open:
+owner's decision on the privileged component, which was still open then (decided on
+2026-11-25: none; see "The CPU's lever"):
 
 - *Reading.* Windows' performance counter set "Energy Meter" is there and readable without
   rights: `rapl_package0_pkg` (the CPU package, 43 W at that moment), `rapl_package0_pp0`
@@ -3285,11 +3447,12 @@ current value, and the value this app applied, if any.
 | GPU temperature limit | m°C | From the lowest value the GPU reports up to its factory value; never above (rule 6) | 75 to 87 °C |
 | V/F curve | kHz of offset per curve point | Per point, the offsets the GPU reports as allowed, for the points it marks as adjustable. The curve owns core frequency: there is no separate core clock slider, and a uniform shift is an edit of the curve. | 127 points |
 | Memory clock offset | kHz | As the GPU reports | To be read |
-| Power limit | mW | As the GPU reports | Not settable (laptop) |
+| Power limit | mW | As the GPU reports | Settable through the driver's power policies (built, and applied on the laptop on 2026-11-19; this row said "not settable" until 2026-12-02) |
 | Fans | percent or curve | As the GPU reports | Not exposed (laptop firmware owns them) |
 
 Power limit and fan control are written only when there is hardware to test them on.
-Until then they stay as they are in milestone 1.
+Until then they stay as they are in milestone 1. (The power limit has been written
+since 2026-11-19; this still holds for the fans.)
 
 *Factory value when the baseline is not trusted.* A reported default is then not a
 factory value (rule 2). The upper bound of a reduce-only control is the lowest of the
@@ -3399,7 +3562,8 @@ here), `readback_mismatch`, `gpu_mismatch`.
 2. Profiles, on trial and kept, dropped-value detection, start-up apply and the boot
    guard.
 3. The V/F curve (write path and the editor in the window) and the memory clock offset.
-4. Power limit and fan control, when there is hardware to test them on.
+4. Power limit and fan control, when there is hardware to test them on. (The power limit
+   is built; the fans are not.)
 
 Slice 1 is built (2026-11-12), and its first real writes were made on the development
 laptop the same day, through the upgraded installed service: the GPU temperature limit
@@ -3453,7 +3617,7 @@ Left open, to be settled before slice 3 lets clocks or voltage be applied:
 - A control whose write failed stays `read_only` until the service restarts.
 - A journal file this build cannot read blocks applying until an administrator removes it.
   `get_tuning_state` now says that what is applied is unknown, and why.
-- A record left "in progress" by a service that ended inside the two minutes is not cleared
+- (Fixed on 2026-12-02, see "The fifth round".) A record left "in progress" by a service that ended inside the two minutes is not cleared
   when the profile is applied and kept again in the same run of Windows, so the boot guard
   may trip once more at the next start. Read from the code, not tested.
 
@@ -3583,7 +3747,7 @@ in the platform controller and are gone when Windows or the driver restarts.
 | `power_limit` | mW | NVML, or the `total_board_power` policy | Factory: 5 to 175 W, default 150 W: the firmware image's numbers, and the driver's own since the old override was removed on 2026-11-14 (it reported 250 W under it). |
 | `core_rail_current_limit` | mA | Its policy | Factory: 189 A, default and maximum alike |
 | `input_current_limit` | mA | Its policy | Factory: 12.434 A, default and maximum alike |
-| `memory_rail_current_limit` | mA | Its policy | To be read |
+| `memory_rail_current_limit` | mA | Its policy | The laptop's driver reports no limit for it (read 2026-11-19) |
 | `platform_envelope` | mW | The platform controller | 350 W is the platform's own value, read on 2026-11-18 after a restart of Windows; 305 W before that, left by an earlier write |
 
 - *Range.* From the reported minimum up to the **factory maximum** with `tune`, and up to
@@ -3931,7 +4095,9 @@ maximum. It then deletes this app's values, those that still equal byte for byte
 journal says it wrote (a value somebody else changed is left alone and reported), and reads
 the key back. The driver keeps the raised ceiling in memory until it next loads. Until then
 the state is `removal_pending`, and limits are checked against the factory maximum from the
-map, not against what the driver reports. `service uninstall` performs the same removal.
+map, not against what the driver reports. (Since the second review the hold takes the
+factory maximum the override's journal recorded, and the map's only when its field is
+confirmed, the lower where both answer.) `service uninstall` performs the same removal.
 
 *At start* the service decides from what the key and the driver hold, not from clocks:
 
@@ -3989,7 +4155,8 @@ The clients show these steps before every override is written, and Help always h
 
 *Without a restart of Windows* (owner, 2026-11-20: the finished program reloads only the
 GPU's driver; it must not need a restart of the computer to put an override in force or to
-take it away). **Designed, not built, and not yet tried by this app.** Everything above
+take it away). **Designed here; built since, and first made by the service on
+2026-11-25 ("The first reload the service made").** Everything above
 that says "restart" describes what is built; this paragraph is what replaces it.
 
 - *What a reload is.* The driver reads its key when it loads. Windows can stop the display
@@ -4050,7 +4217,8 @@ that says "restart" describes what is built; this paragraph is what replaces it.
   factory values: `none`. The service looks at this at its start and whenever the adapter
   comes back.
 - *The hold* is tied to the same evidence: whenever the driver reports a
-  `total_board_power` maximum above the map's factory maximum, this app has nothing
+  `total_board_power` maximum above the map's factory maximum (as built: above the one
+  the journal recorded, since the second review), this app has nothing
   applied there, and the journal says the raise is this app's, the limit is held at the
   factory maximum. That also covers the time between a removal and the next driver load,
   which the built hold does not.
@@ -4082,7 +4250,8 @@ that says "restart" describes what is built; this paragraph is what replaces it.
 - *The proof* becomes a matter of a minute: write, reload, check, remove, reload, check
   that the factory value is back. A proof that passes this way also proves the reload on
   that machine; where Windows asks for a restart, the proof goes the long way and the
-  record says so.
+  record says so. (Not built: the record of a proof has no field that says which way
+  it went.)
 - *What stays.* A restart of Windows does everything a reload does. The boot guard, the
   removal in Safe Mode and the offline removal are unchanged: they are what covers a
   machine that does not come back.
@@ -4179,7 +4348,8 @@ ceiling, because the CPU's part did not exist. Now:
 
 *Baseline.* This app's own override is not an external modification: values that equal the
 journal are reported as the app's own. While they are in the key, a baseline records the
-map's factory values for the fields they touch, not what the driver reports. A baseline that
+map's factory values for the fields they touch, not what the driver reports. (Not built
+so: such a baseline is stored as untrusted, with the reason, and records no map values.) A baseline that
 was stored as untrusted is taken again once the machine is shown to be back at factory, and
 the earlier one is kept: the laptop's stored baseline still names the seven values that are
 gone. A clean key is not enough for that, because the driver keeps what it loaded; the rule
@@ -4329,6 +4499,7 @@ Left open by slice 1:
   capability. It has to show an unknown id by its name. Owed before any public release.
   (Done with the window of slice 6: an unknown id is kept and shown by its wire name.)
 - The window shows the kind of an error item where the command line shows its sentence.
+  (Since then the window shows the sentence too.)
 
 Slice 2 is built (2026-11-18), and it writes nothing to the driver, the hardware or the
 registry: the walk through a firmware image and the reconciliation in the NVIDIA backend;
@@ -5265,7 +5436,9 @@ long way; the thirty seconds' removal sends no `override` event; a reload record
 another process keeps the built wait of a minute.
 
 Left open: a shutdown of Windows in the middle of an adapter's restart leaves a raised
-limit's journal entry, which the next start takes for a crash and sets aside; a machine
+limit's journal entry, which the next start takes for a crash and sets aside (fixed on
+2026-12-02 for a shutdown, see "The fifth round"; a stop of the service alone in that
+moment still leaves the entry, on purpose); a machine
 whose interface cannot be opened is only told after the fact. Not seen: a restart of the
 adapter with something applied, with an override in the key, or while a client is in the
 middle of a request.
@@ -5283,7 +5456,9 @@ As built, where the text above does not say:
   profile and leaves it and its mark alone.
 - **A shutdown of Windows puts a raised limit back** and closes its entry, as an orderly
   stop does, although a shutdown writes nothing else: an entry left behind is the
-  safeguard's sign of a run that did not end in an orderly way.
+  safeguard's sign of a run that did not end in an orderly way. (Since 2026-12-02 an
+  engine that has closed its hardware for an adapter's restart closes the entry at a
+  shutdown without putting anything back, and its incident says so.)
 - The brake count is in samples of the sampler, five in a row, one a second by default.
 - When the watch sets a raised limit aside and the put-back fails, it is tried again at
   every look; after a brake, after five more braking samples.
@@ -5292,7 +5467,8 @@ As built, where the text above does not say:
 
 Left open: one crash under a raised start-up apply can be set aside twice, by recovery and
 by the boot guard; a draft that marks a raised profile and changes its values at once
-leaves no profile of that model marked; whether a "Shut down" with Windows' fast start-up
+leaves no profile of that model marked (both fixed on 2026-12-02, see "The fifth
+round"); whether a "Shut down" with Windows' fast start-up
 reaches the service as a shutdown, and counts as a new run of Windows afterwards, has not
 been looked at; `Profile::can_apply_at_start` does not know about raised values.
 
@@ -5300,13 +5476,16 @@ As built, where the text above does not say:
 
 - The service reads the client's level from its token and passes it to the engine's
   apply; the engine does not guess it. The start-up apply always runs with `tune`.
+  (Replaced: it runs with the level its mark was made with, see the list before this
+  one.)
 - A control shows a `ceiling` only when it lies above its `max`. Only the power limit, the
   core rail and the input current can have one.
 - A value above `max` is checked against the range and the step first, then against the
   level: a `tune` client is answered `access_denied`, with both numbers.
 - Storing a profile with a raised value needs only `tune`, while the value lies within the
   ceiling in force; applying it needs `override`. Marking it to be applied at start is
-  refused, and the start-up apply passes over it with a line in the log.
+  refused, and the start-up apply passes over it with a line in the log. (Replaced by
+  the same list: a mark made with `override` on a kept raised profile is accepted.)
 - `remove_override` waits for an apply or revert in progress. When something applied is
   above its factory maximum, or cannot be told to be below it, the whole apply is put back
   first; when that fails nothing is deleted.
@@ -5597,7 +5776,8 @@ Each milestone leaves something that can be run and judged.
    install and the service's life as a LocalSystem service (built; see the list of things
    to check on its first run below), AMD and Intel vendor backends, the move to the
    .NET 10 and MSVC toolchains, and:
-   - *Idle GPU.* The sampler must not keep a powered-down discrete GPU awake when no
+   - *Idle GPU.* (Built: "The idle GPU"; the measurement in hybrid mode is owed.)
+     The sampler must not keep a powered-down discrete GPU awake when no
      client is subscribed. To be built as its own step and measured with the laptop
      switched to hybrid graphics mode.
    - *Discovery on events.* Repeat discovery on device-change and resume notifications,
@@ -5628,7 +5808,11 @@ Each milestone leaves something that can be run and judged.
    frame-time measurement, and results stored on the profile.
 4. **Laptop features.** Platform power budget, CPU power limits and CPU temperature
    limit (reduce-only; both need the privileged component), adapter budget enforcement
-   (clamp and drain guard), and switching profiles on AC versus battery.
+   (clamp and drain guard), and switching profiles on AC versus battery. (As built by
+   2026-12-02: the CPU is limited through the power plan's maximum frequency, which
+   needs no privileged component, and the cap, the clamp and the drain guard are
+   built. The CPU temperature limit stays out of reach. Switching profiles on AC
+   versus battery is not built.)
 5. **Overlay.** Layouts, then drawing inside the game, then the window fallback.
 6. **Beyond factory limits.** The power-ceiling override and raised amperage limits
    (with the adapter-budget warning), the auto-tuner, and XBAR if testing shows a gain.
@@ -5649,7 +5833,7 @@ Open questions that block later milestones:
   "Milestones 4 and 6" above (2026-11-14, from requirements; spec pages 9 to 18 were read
   for behaviour and interface facts only). Its first two slices, which only read, are
   built (2026-11-14 and 2026-11-18); the slices that write follow, each with its own live
-  test.
+  test. (They are built: the override, the CPU's cap, the clamp and the guard all write.)
 
 First run as LocalSystem (2026-11-11, installed from an administrator terminal on the
 laptop while a user was logged in). Checked afterwards from an unelevated terminal:

@@ -7,7 +7,7 @@ namespace GpuTuner.App.ViewModels;
 /// <summary>
 /// Owns the pipe connection. Everything here only reads (hello, get_system, get_baseline,
 /// get_telemetry, get_settings, get_system_history, subscribe, get_controls, get_tuning_state,
-/// list_profiles, get_power_policies, get_report). Two cards make the calls that change something:
+/// list_profiles, get_power_policies, get_report, get_cpu_cap). Two cards make the calls that change something:
 /// <see cref="PowerCard"/> stores the adapter rating (set_adapter_rating, the service's own
 /// settings file only), and <see cref="TuningCard"/> asks the service to apply or put back a
 /// hardware value (apply, revert) and to store, keep or delete a profile (put_profile, keep,
@@ -94,6 +94,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         // The adapter rating is shown and stored on the budget's page, as the Power card kept it;
         // the budget's numbers follow from it, so the page reads them again after a change.
         BudgetCard.Rating = PowerCard;
+        // The CPU frequency cap is shown on the budget's page, which tells it whether the
+        // budget's clamp or a measurement holds the cap.
+        BudgetCard.CpuCap = CpuCapCard;
         PowerCard.RatingStored += (_, _) => BudgetCard.ReadAfterRating();
     }
 
@@ -188,6 +191,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// Power card shows one line of it.
     /// </summary>
     public BudgetViewModel BudgetCard { get; } = new();
+
+    /// <summary>
+    /// The budget page's block "CPU frequency cap": the cap on the processor's frequency as the
+    /// service sees it, from get_cpu_cap and the cpu_cap event. Only reads.
+    /// </summary>
+    public CpuCapViewModel CpuCapCard { get; } = new();
 
     /// <summary>The index of the page the strip shows: 0 the dashboard, 1 "Beyond factory limits", 2 "Adapter budget".</summary>
     public int SelectedPage { get => _selectedPage; set => Set(ref _selectedPage, value); }

@@ -89,6 +89,7 @@ public sealed class ConnectionLoopTests
         await Eventually(() => window.PowerLimitsCard.HasReading, "the power limits are read");
         await Eventually(() => window.OverrideCard.HasState, "the override's state is read");
         await Eventually(() => window.BudgetCard.HasState, "the adapter budget is read");
+        await Eventually(() => window.CpuCapCard.State is not null, "the CPU frequency cap is read");
 
         await window.DisposeAsync();
         Assert.Equal(
@@ -100,8 +101,9 @@ public sealed class ConnectionLoopTests
                 Methods.GetControls, Methods.GetTuningState, Methods.GetControls, Methods.GetTuningState,
                 Methods.ListProfiles,
                 // Once connected, the power limits of the selected GPU, once, the state of its
-                // power-ceiling override, once, and the adapter budget of the machine, once.
-                Methods.GetPowerPolicies, Methods.GetOverride, Methods.GetBudget,
+                // power-ceiling override, once, the adapter budget of the machine, once, and the
+                // CPU frequency cap shown on the budget's page, once.
+                Methods.GetPowerPolicies, Methods.GetOverride, Methods.GetBudget, Methods.GetCpuCap,
             ],
             await serving.WaitAsync(Patience));
     }

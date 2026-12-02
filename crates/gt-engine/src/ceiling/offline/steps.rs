@@ -6,25 +6,24 @@ use std::path::Path;
 
 use gt_platform::secure_dir::Trust;
 
-use super::{
-    found_text, outcome, Open, OfflineMode, OfflineRegistry, OfflineReport, OfflineValue, Removal,
-};
+use super::{outcome, Open, OfflineMode, OfflineRegistry, OfflineReport, OfflineValue, Removal};
 use super::report::NotDeleted;
 use crate::ceiling::journal::{self, Closing, DeletedAfterLoad, JournalStatus, Owed};
 use crate::ceiling::state::same_session;
 use crate::tuning::unix_now;
 
 /// The deletion `entry` records as owed before the key is touched. For a
-/// journal closed as `removed_externally`, what `remove_override` records
-/// in that state: it stays closed so, and the reason keeps what was found
-/// when it was closed, so that the service's next start, which makes a
-/// deletion that is owed, closes it the same way. Pure.
+/// journal closed as `removed_externally`, or an open one this removal
+/// found partly gone, what `remove_override` records in that state: it
+/// stays (or is) closed so, and the reason keeps what was found, so that
+/// the service's next start, which makes a deletion that is owed, closes
+/// it the same way. Pure.
 fn owed_of(entry: &Open, removal: Removal) -> Owed {
     if entry.partly {
         let reason = format!(
             "{} removed the override after somebody else had removed or changed part of it: {}",
             removal.who,
-            found_text(&entry.journal)
+            entry.found()
         );
         return Owed { how: Closing::RemovedExternally, reason };
     }
@@ -147,7 +146,14 @@ pub(super) fn settle(
             if later && !closes && entry.ours.iter().any(is_gone) {
                 report.restart_needed = true;
             }
-            let what = if entry.partly {
+            let what = if entry.found_now.is_some() {
+                format!(
+                    "{FOUND_PARTLY}; not every value of it that was still as GPUTuner wrote it \
+                     could be deleted, so it stays open and records that they are to be \
+                     deleted and that it is then closed as removed externally; the service \
+                     deletes what is left at its next start, or the removal can be run again"
+                )
+            } else if entry.partly {
                 format!(
                     "{PARTLY}; not every value of it that was still as GPUTuner wrote it could be \
                      deleted, so it stays closed as removed externally and records that they are \
@@ -225,6 +231,11 @@ pub(super) fn settle(
 const PARTLY: &str = "the override had been partly removed by somebody else before, so its \
                       journal was closed as removed externally";
 
+/// How it begins about an open journal that this removal found partly
+/// gone.
+const FOUND_PARTLY: &str = "somebody else had removed or changed part of the override before \
+                            this removal";
+
 /// The names of `values`, each once, in order. Pure.
 fn names_once(values: &[OfflineValue]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -236,7 +247,8 @@ fn names_once(values: &[OfflineValue]) -> Vec<String> {
     names
 }
 
-/// Settles `entry`, a journal closed as `removed_externally` every value of
+/// Settles `entry`, a journal closed as `removed_externally`, or an open
+/// one this removal found partly gone, every value of
 /// which that was still as this app wrote it is now deleted, as
 /// `remove_override` does in that state: it stays closed as
 /// `removed_externally`, its record keeps what was found and says what
@@ -245,7 +257,11 @@ fn names_once(values: &[OfflineValue]) -> Vec<String> {
 /// report). Offline, deleted in a later run of Windows than the write, or
 /// one that cannot be told, it records `deleted_after_load`, so that the
 /// state is `removal_pending` until the driver next loads; in Safe Mode the
-/// driver is not loaded, and it records nothing of the kind.
+/// driver is not loaded, and it records nothing of the kind. When nothing
+/// of it was left to delete (an open journal all of whose values were
+/// gone or changed), the record is what was found, as when the service
+/// finds the same at its start; in a later run of Windows the driver may
+/// still hold what somebody else deleted, and the report says so.
 fn settle_partly(
     dir: &Path,
     trust: &Trust,
@@ -255,37 +271,44 @@ fn settle_partly(
     removal: Removal,
     report: &mut OfflineReport,
 ) {
+    let found = entry.found();
+    let found_now = entry.found_now.is_some();
+    let start = if found_now { FOUND_PARTLY } else { PARTLY };
     let Open { file, journal: mut entry_journal, ours, theirs, gone: gone_before, .. } = entry;
     let deleted = names_once(&ours).join(", ");
-    let found = found_text(&entry_journal);
     let all = removal.mode == OfflineMode::All;
     let left = match theirs.is_empty() || all {
         true => String::new(),
         false => format!("; left alone, because somebody else changed them: {}", theirs.join(", ")),
     };
-    let may_hold = later && removal.mode != OfflineMode::SafeMode;
+    let later_run = later && removal.mode != OfflineMode::SafeMode;
+    let may_hold = later_run && !ours.is_empty();
     entry_journal.owed = None;
     entry_journal.reload = None;
     if may_hold {
         entry_journal.deleted_after_load = Some(DeletedAfterLoad { in_session: now });
+    }
+    if later_run {
         report.restart_needed = true;
     }
-    entry_journal.status = JournalStatus::Closed {
-        closed_at_unix_s: unix_now(),
-        how: Closing::RemovedExternally,
-        detail: format!(
+    let detail = match ours.is_empty() {
+        true => found,
+        false => format!(
             "{found}; then {} removed the override: deleted {deleted}, what was still as GPUTuner \
              wrote it{left}",
             removal.who
         ),
     };
-    let what = partly_words(&deleted, &gone_before, &theirs, all, may_hold);
+    let (closed_at_unix_s, how) = (unix_now(), Closing::RemovedExternally);
+    entry_journal.status = JournalStatus::Closed { closed_at_unix_s, how, detail };
+    let what = partly_words(start, &deleted, &gone_before, &theirs, all, may_hold);
     let what = match journal::save(dir, trust, &entry_journal) {
         Ok(()) => what,
         Err(error) => {
             report.journal_failed = true;
+            let deleted = if deleted.is_empty() { "none" } else { deleted.as_str() };
             format!(
-                "{PARTLY}; the values of it that were still as GPUTuner wrote them were deleted \
+                "{start}; the values of it that were still as GPUTuner wrote them were deleted \
                  ({deleted}), but it could not be updated: {error}"
             )
         }
@@ -297,18 +320,25 @@ fn settle_partly(
 /// were still this app's own were deleted (`deleted`): what had been
 /// removed or changed before, what was deleted now and why it was this
 /// app's, what was left alone and why, and that the journal stays closed
-/// so. Pure.
+/// so (or, for an open journal found partly gone, which `start` then
+/// says, is closed so). Pure.
 fn partly_words(
+    start: &str,
     deleted: &str,
     gone_before: &[String],
     theirs: &[String],
     all: bool,
     may_hold: bool,
 ) -> String {
-    let mut what = format!(
-        "{PARTLY}; still GPUTuner's own, because they were byte for byte as it wrote them, and \
-         deleted now: {deleted}"
-    );
+    let mut what = match deleted.is_empty() {
+        true => format!(
+            "{start}; nothing of it was still as GPUTuner wrote it, so nothing was deleted for it"
+        ),
+        false => format!(
+            "{start}; still GPUTuner's own, because they were byte for byte as it wrote them, \
+             and deleted now: {deleted}"
+        ),
+    };
     if !gone_before.is_empty() {
         what.push_str(&format!("; gone already: {}", gone_before.join(", ")));
     }
@@ -325,7 +355,13 @@ fn partly_words(
             ));
         }
     }
-    what.push_str("; it stays closed as removed externally, and now records what was deleted");
+    what.push_str(match start == PARTLY {
+        true => "; it stays closed as removed externally, and now records what was deleted",
+        false => {
+            "; its journal is closed as removed externally, and records what was found and what \
+             was deleted"
+        }
+    });
     if may_hold {
         what.push_str(
             ", and that the graphics driver may hold the deleted values until it loads again",

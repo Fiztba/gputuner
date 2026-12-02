@@ -6,8 +6,11 @@
 //! longer than a save waits, so that the save fails; then lets go. Power
 //! limits live in memory; no hardware and no registry value is touched.
 
+use std::time::Duration;
+
 use gt_core::ProfileState;
 
+use super::override_after::{OverrideTick, OVERRIDE_CHECK_AFTER};
 use super::tests::test_trust;
 use super::tests_ceiling::id as ceiling_id;
 use super::tests_ceiling_path::{Machine, SATURDAY};
@@ -179,6 +182,40 @@ fn a_first_run_under_an_override_that_could_not_be_recorded_is_recorded_on_the_w
     assert_eq!(rig.journal().first_run.map(|first| first.boot_session), Some(OVERRIDE_TUESDAY));
     assert_eq!(rig.engine().override_checks_pending(), 1);
     assert!(rig.tick(1).is_empty(), "decided once");
+}
+
+/// The same, with the file free again before discovery has had its minute:
+/// the record is not kept waiting for that minute (until 2026-12-02 it
+/// was, and a crash inside it would not have been found at the next start).
+/// Nothing else is decided that early.
+#[test]
+fn a_first_run_that_could_not_be_recorded_is_recorded_before_discovery_has_had_its_minute() {
+    let early = |rig: &After| {
+        rig.engine().override_tick(OverrideTick {
+            waited: Duration::from_secs(1),
+            check_after: OVERRIDE_CHECK_AFTER,
+            discovery_had_a_minute: false,
+        })
+    };
+    let mut rig = After::new("behind-first-run-early");
+    rig.ceiling.set_power(Some(driver_with_max(174_000)));
+    let file = rig.dir.join(journal_file_name(&ceiling_id()));
+    rig.restart_with(OVERRIDE_TUESDAY, vec![rig.whole()]);
+    let held = std::fs::File::open(&file).unwrap();
+    assert_eq!(rig.engine().override_at_start(false).len(), 1);
+    assert!(early(&rig).is_empty(), "said once");
+    assert_eq!(rig.journal().first_run, None);
+    drop(held);
+    let lines = early(&rig);
+    let line = one(&lines);
+    assert!(line.contains("it is recorded as in progress (it could not be recorded at first)"), "{line}");
+    assert_eq!(rig.journal().first_run.map(|first| first.boot_session), Some(OVERRIDE_TUESDAY));
+    assert_eq!(rig.engine().override_checks_pending(), 1);
+    assert!(early(&rig).is_empty(), "recorded once");
+    // The decision at start that waited is still made at the minute, and
+    // finds the first run begun.
+    assert!(rig.tick(1).iter().all(|line| !line.contains("recorded as in progress")));
+    assert_eq!(rig.engine().override_checks_pending(), 1);
 }
 
 /// The settings file is held by another program, with no sharing, at the

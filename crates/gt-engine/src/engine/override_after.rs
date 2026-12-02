@@ -19,7 +19,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use gt_core::{GpuBackend, GpuId, OverrideStatus, OverrideValue};
+use gt_core::{GpuBackend, GpuId, OverrideState, OverrideStatus, OverrideValue};
 use gt_platform::secure_dir::Trust;
 
 use super::override_write::values_text;
@@ -229,56 +229,15 @@ impl Engine {
             }
         }
         let Some(journal) = view.journal else { return false };
-        let now = (self.boot_session)();
-        // An override on trial needs nothing of the driver to be decided.
-        let driver = match journal.on_trial() {
-            true => DriverHolds::Unread("not read: the override is on trial".to_owned()),
-            false => self.driver_report(found, &journal),
-        };
-        match decide(&journal, now, Some(&self.gpu_now(found)), had_a_minute, &driver) {
+        match self.decision_for(found, &journal, had_a_minute) {
             Decision::Nothing(why) => lines.push(format!("{}: nothing is done: {why}", on(gpu))),
             Decision::Wait(why) => {
                 lines.push(format!("{}: {why}", on(gpu)));
                 return true;
             }
             Decision::BeginFirstRun(session) => {
-                let mut entry = journal;
-                let began_at_unix_s = unix_now();
-                entry.first_run = Some(FirstRun { boot_session: session, began_at_unix_s });
-                match journal::save(dir, trust, &entry) {
-                    Ok(()) => {
-                        self.tuning.overrides.watch(gpu);
-                        let late = match self.tuning.overrides.first_run_recorded(gpu) {
-                            true => " (it could not be recorded at first)",
-                            false => "",
-                        };
-                        lines.push(format!(
-                            "{}: this is the first run of Windows under the values GPUTuner wrote \
-                             ({}), with the GPU answering; it is recorded as in progress{late}, \
-                             and the check that the driver took them is made two minutes from \
-                             now",
-                            on(gpu),
-                            names(&entry)
-                        ));
-                        self.override_after(found, &before);
-                    }
-                    // Without the record a crash under these values would not
-                    // be found at the next start: the decision is made again
-                    // on the watch until the record is written (until
-                    // 2026-12-02 it was given up for the whole run).
-                    Err(error) => {
-                        let why = error.to_string();
-                        if self.tuning.overrides.first_run_unrecorded(gpu, &why) {
-                            lines.push(format!(
-                                "{}: this is the first run of Windows under the values GPUTuner \
-                                 wrote, and it could not be recorded: {why}; it is tried again \
-                                 on the watch, and until it is recorded a crash under these \
-                                 values would not be found at the next start",
-                                on(gpu)
-                            ));
-                        }
-                        return true;
-                    }
+                if !self.begin_first_run(dir, trust, found, journal, session, &before, lines) {
+                    return true;
                 }
             }
             Decision::CheckOwed => {
@@ -308,6 +267,103 @@ impl Engine {
             }
         }
         false
+    }
+
+    /// What the start comes to for the open `journal` of `found`
+    /// ([`decide`]), from the run of Windows, the GPU and the driver now.
+    fn decision_for(
+        &self,
+        found: &EngineGpu,
+        journal: &OverrideJournal,
+        had_a_minute: bool,
+    ) -> Decision {
+        // An override on trial needs nothing of the driver to be decided.
+        let driver = match journal.on_trial() {
+            true => DriverHolds::Unread("not read: the override is on trial".to_owned()),
+            false => self.driver_report(found, journal),
+        };
+        decide(journal, (self.boot_session)(), Some(&self.gpu_now(found)), had_a_minute, &driver)
+    }
+
+    /// Records in `journal` that this run of Windows is the first under the
+    /// values, and starts counting its two minutes. False when the record
+    /// could not be saved: without it a crash under these values would not
+    /// be found at the next start, so it is tried again on the watch until
+    /// it is written (until 2026-12-02 it was given up for the whole run),
+    /// and the failure is logged once for each cause.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_first_run(
+        &self,
+        dir: &Path,
+        trust: &Trust,
+        found: &EngineGpu,
+        journal: OverrideJournal,
+        session: u64,
+        before: &OverrideState,
+        lines: &mut Vec<String>,
+    ) -> bool {
+        let gpu = &found.identity.id;
+        let mut entry = journal;
+        let began_at_unix_s = unix_now();
+        entry.first_run = Some(FirstRun { boot_session: session, began_at_unix_s });
+        match journal::save(dir, trust, &entry) {
+            Ok(()) => {
+                self.tuning.overrides.watch(gpu);
+                let late = match self.tuning.overrides.first_run_recorded(gpu) {
+                    true => " (it could not be recorded at first)",
+                    false => "",
+                };
+                lines.push(format!(
+                    "{}: this is the first run of Windows under the values GPUTuner wrote ({}), \
+                     with the GPU answering; it is recorded as in progress{late}, and the check \
+                     that the driver took them is made two minutes from now",
+                    on(gpu),
+                    names(&entry)
+                ));
+                self.override_after(found, before);
+                true
+            }
+            Err(error) => {
+                let why = error.to_string();
+                if self.tuning.overrides.first_run_unrecorded(gpu, &why) {
+                    lines.push(format!(
+                        "{}: this is the first run of Windows under the values GPUTuner wrote, \
+                         and it could not be recorded: {why}; it is tried again on the watch, \
+                         and until it is recorded a crash under these values would not be found \
+                         at the next start",
+                        on(gpu)
+                    ));
+                }
+                false
+            }
+        }
+    }
+
+    /// Tries again to record every first run whose record could not be
+    /// saved, without waiting for discovery to have had its minute (the
+    /// whole decision at start is made again only then). Nothing else is
+    /// decided here: a journal that no longer comes to "begin the first
+    /// run" is left to that decision.
+    pub(super) fn record_first_runs(&self) -> Vec<String> {
+        let unrecorded = self.tuning.overrides.unrecorded();
+        if unrecorded.is_empty() {
+            return Vec::new();
+        }
+        let Ok((dir, trust)) = self.override_home() else { return Vec::new() };
+        let mut lines = Vec::new();
+        for found in self.gpus.iter().filter(|found| unrecorded.contains(&found.identity.id)) {
+            let _one = journal::lock();
+            let view = self.override_view(found);
+            let open = matches!(
+                view.state.status,
+                OverrideStatus::Written | OverrideStatus::OnTrial | OverrideStatus::Kept
+            );
+            let Some(journal) = view.journal.filter(|_| open) else { continue };
+            if let Decision::BeginFirstRun(session) = self.decision_for(found, &journal, false) {
+                self.begin_first_run(dir, trust, found, journal, session, &view.state, &mut lines);
+            }
+        }
+        lines
     }
 
     /// Decides about the journal of `found` whose values this app deleted

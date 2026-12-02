@@ -28,6 +28,9 @@
 //!    rounds or limits what it loads holds this app's raise under another
 //!    number). In `removed_externally`, where somebody else has changed the
 //!    key, only the written maximum counts: another raise may be theirs.
+//!    The caller judges a key that cannot be read the same way, for an
+//!    open journal and for one closed as `removed_externally`: what the
+//!    key holds is then not known, and the driver's report decides alone.
 //!    That covers the time between a removal and the next driver load,
 //!    while the driver still holds the raise.
 //! 2. The GPU does not answer: its power limit could not be read. Nothing

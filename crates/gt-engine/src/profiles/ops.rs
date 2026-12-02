@@ -103,6 +103,16 @@ pub(crate) enum RaisedMark {
     Lost,
 }
 
+/// Why a profile that holds a value above its control's factory maximum is
+/// not marked "apply at start" after a draft that asked for the mark and
+/// changed its values in the same save: its `state_detail` in the answer
+/// to `put_profile` and in the list, until its state next changes.
+pub const MARK_LOST_WITH_VALUES: &str = "its values changed, so it is untested again, and it was \
+    not marked to be applied at start: a profile with a limit above the factory maximum is marked \
+    only once it has been applied and kept with those values. Apply it as an elevated \
+    administrator, keep it, and mark it then. Another profile of this GPU model that was marked \
+    keeps its mark";
+
 /// The sentence for a `keep` that has nothing to keep.
 fn nothing_to_keep(gpu: &GpuId, why: &str) -> TuningError {
     TuningError::NotAvailable(format!("there is no profile to keep on GPU {gpu}: {why}"))
@@ -130,7 +140,10 @@ impl Tuning {
     /// `override` ([`ProfileError::NeedsOverride`]) and the profile to be
     /// `kept` ([`ProfileError::Invalid`]); the mark then records that level,
     /// and the start-up apply is made with it. Changed values lose such a
-    /// mark. Whether a value lies above is told while a GPU of the profile's
+    /// mark, even in a draft that asks for it: the other profiles of the
+    /// model then keep theirs (only a mark that stands takes theirs away),
+    /// and the profile's `state_detail` says why it was not marked
+    /// ([`MARK_LOST_WITH_VALUES`]) until its state next changes. Whether a value lies above is told while a GPU of the profile's
     /// model is present; a mark made while none is, or on values known to
     /// lie at or below, is a mark at the `tune` level.
     pub(crate) fn put_profile<'a>(
@@ -165,6 +178,12 @@ impl Tuning {
                 checked.set(Some(above));
                 Ok(())
             };
+            // The start marks before the draft: a mark that does not stand
+            // takes no other profile's mark away.
+            let marks_before: Vec<(String, bool, u64)> = list
+                .iter()
+                .map(|p| (p.id.clone(), p.apply_at_start, p.updated_at_unix_s))
+                .collect();
             let mut put = rules::put(list, draft, gpu, check, new_profile_id, unix_now())?;
             let id = put.profile.id.clone();
             let mut mark = RaisedMark::Tune;
@@ -190,8 +209,23 @@ impl Tuning {
                 RaisedMark::Tune => marks.retain(|marked| marked != &id),
                 RaisedMark::Lost => {
                     marks.retain(|marked| marked != &id);
+                    // The other profiles of the model keep the marks
+                    // `rules::put` took away for this one (until
+                    // 2026-12-02 they lost them, and no profile of the
+                    // model was applied at start, without a word).
+                    for other in list.iter_mut().filter(|other| other.id != id) {
+                        let before = marks_before.iter().find(|(was, ..)| was == &other.id);
+                        if let Some((_, marked, updated)) = before {
+                            if *marked && !other.apply_at_start {
+                                other.apply_at_start = true;
+                                other.updated_at_unix_s = *updated;
+                            }
+                        }
+                    }
                     if let Some(listed) = list.iter_mut().find(|listed| listed.id == id) {
                         listed.apply_at_start = false;
+                        // The answer says why the mark was not given.
+                        listed.state_detail = Some(MARK_LOST_WITH_VALUES.to_owned());
                         put.profile = listed.clone();
                     }
                 }

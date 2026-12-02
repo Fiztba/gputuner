@@ -40,12 +40,16 @@ fn name_of(profile: &Value) -> &str {
 }
 
 /// A profile's state in plain words, with the service's sentence for
-/// `failed` and `suspect`. A state this build does not know keeps its wire
+/// `failed` and `suspect`, and for `untested` when it has one (a start
+/// mark that was not given). A state this build does not know keeps its wire
 /// name, in words.
 pub(super) fn state_words(profile: &Value) -> String {
     let detail = profile["state_detail"].as_str();
     match profile["state"].as_str() {
-        Some("untested") => "untested (never applied, or its values changed since)".to_owned(),
+        Some("untested") => match detail {
+            Some(why) => format!("untested ({why})"),
+            None => "untested (never applied, or its values changed since)".to_owned(),
+        },
         Some("on_trial") => "on trial (applied and not yet kept)".to_owned(),
         Some("kept") => "kept (confirmed after use)".to_owned(),
         Some("failed") => format!(

@@ -187,7 +187,12 @@ impl Engine {
     ///   applied to that GPU, the profile becomes `suspect`, and the record
     ///   is cleared;
     /// - a record from this run of Windows, in any phase, means the apply
-    ///   was already attempted: it is not repeated;
+    ///   was already attempted: it is not repeated. One still "in
+    ///   progress" was left by a service that ended inside the two minutes
+    ///   while Windows ran on: it is settled as stopped when this start's
+    ///   recovery found its journal entry, or taken up again for two
+    ///   minutes when the journal still holds its values, so that the boot
+    ///   guard does not trip on it at the next start of Windows;
     /// - otherwise the record is written "in progress", and the profile is
     ///   applied. An apply that fails clears the record and leaves the
     ///   profile kept; the incident is recorded.

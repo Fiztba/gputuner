@@ -55,23 +55,71 @@ impl CpuCap {
     ///   changed it. The apply is dropped and not repeated; nothing is
     ///   written over their value (`dropped`).
     ///
-    /// A plan that cannot be read decides nothing. Only an applied entry of
-    /// this process is watched; in Safe Mode nothing is.
+    /// A plan that cannot be read decides nothing; the log says so once for
+    /// each cause, and once when it can be read again (until 2026-12-02
+    /// the watch was silent, and a cap nobody was watching looked
+    /// watched). Only an applied entry of this process is watched; in Safe
+    /// Mode nothing is.
     pub(super) fn watch_locked(&self, ctx: &Ctx<'_>) -> Vec<String> {
         let Some(power) = ctx.plan.filter(|_| !ctx.safe_mode) else { return Vec::new() };
         let watched = |entry: &CapEntry| entry.phase == Phase::Applied && entry.is_this_process();
         let Some(entry) = self.entry().filter(watched) else { return Vec::new() };
-        let Ok(active) = power.active_plan() else { return Vec::new() };
+        let active = match power.active_plan() {
+            Ok(active) => active,
+            Err(why) => {
+                return self.plan_unread(&entry, format!("the active power plan cannot be read ({why})"))
+            }
+        };
         if active != entry.plan {
-            return self.plan_changed(ctx, power, &entry, &active);
+            let mut lines = self.plan_read_again();
+            lines.extend(self.plan_changed(ctx, power, &entry, &active));
+            return lines;
         }
         // Only the classes that are there are compared: an absent class is
         // never taken for a change by somebody else.
         match power.mains_caps(&active) {
-            Ok(now) if now != PlanCaps::every(entry.applied_mhz, now.present) => {
-                self.dropped(ctx, power, &entry, now)
+            Ok(now) => {
+                let mut lines = self.plan_read_again();
+                if now != PlanCaps::every(entry.applied_mhz, now.present) {
+                    lines.extend(self.dropped(ctx, power, &entry, now));
+                }
+                lines
             }
-            _ => Vec::new(),
+            Err(why) => self.plan_unread(
+                &entry,
+                format!(
+                    "the maximum processor frequency of the power plan {active} cannot be read \
+                     ({why})"
+                ),
+            ),
+        }
+    }
+
+    /// The watch could not read the plan, because of `why`: nothing is
+    /// decided. The line for the log, when this cause was not said yet.
+    fn plan_unread(&self, entry: &CapEntry, why: String) -> Vec<String> {
+        let mut mem = self.mem();
+        if mem.watch_unread.as_deref() == Some(why.as_str()) {
+            return Vec::new();
+        }
+        let line = format!(
+            "cap: {why}, so the watch over the cap of {} MHz in the power plan {} decides \
+             nothing: a change of the plan or of the cap by somebody else is not seen until \
+             it can be read; it is read again at every look",
+            entry.applied_mhz, entry.plan
+        );
+        mem.watch_unread = Some(why);
+        vec![line]
+    }
+
+    /// The watch read the plan: the line for the log, when it had said
+    /// that it could not.
+    fn plan_read_again(&self) -> Vec<String> {
+        match self.mem().watch_unread.take() {
+            Some(_) => vec!["cap: the power plan can be read again, and the watch over the cap \
+                             goes on"
+                .to_owned()],
+            None => Vec::new(),
         }
     }
 

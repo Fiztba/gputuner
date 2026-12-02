@@ -179,7 +179,9 @@ pub struct Profile {
     pub can_apply_at_start: bool,
     /// How far it has been proven.
     pub state: ProfileState,
-    /// Why it is `failed` or `suspect`, as a plain sentence.
+    /// Why it is `failed` or `suspect`, as a plain sentence; or, while it
+    /// is `untested`, why the start mark a change asked for was not given
+    /// (its raised values changed in the same change).
     pub state_detail: Option<String>,
     /// When it was created, in seconds since the Unix epoch.
     pub created_at_unix_s: u64,

@@ -116,6 +116,11 @@ impl Watched {
         !said
     }
 
+    /// The GPUs whose first run could not be recorded yet.
+    pub(crate) fn unrecorded(&self) -> Vec<GpuId> {
+        self.mem().unrecorded.iter().map(|(gpu, _)| gpu.clone()).collect()
+    }
+
     /// Notes that the first run on `gpu` is recorded. True when a failure
     /// to record it had been logged before.
     pub(crate) fn first_run_recorded(&self, gpu: &GpuId) -> bool {

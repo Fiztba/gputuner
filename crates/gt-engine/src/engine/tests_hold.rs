@@ -58,6 +58,35 @@ fn a_tick_after_a_driver_reset_holds_again_and_a_tick_with_nothing_to_do_does_no
     assert!(machine.hold().is_empty());
 }
 
+/// The key cannot be read (the backend's read fails) while the override
+/// is on trial and the driver reports the maximum this app wrote. Until
+/// 2026-12-02 the status was then `unknown` and nothing was held for as
+/// long as the key could not be read.
+#[test]
+fn a_key_that_cannot_be_read_does_not_stop_the_hold_of_the_written_maximum() {
+    let mut machine = Machine::new("hold-key-unread");
+    machine.ceiling_on_trial();
+    let deletes = machine.ceiling.deletes().len();
+    machine.ceiling.fail_key(GpuError::other("the key cannot be opened"));
+    assert_eq!(machine.state().status, OverrideStatus::Unknown);
+    machine.limit.drop_own_limit();
+    let lines = machine.hold();
+    assert!(has(&lines, "it was written at 175.0 W and reads back so"), "{lines:?}");
+    assert_eq!(machine.limit.current(), Some(175_000));
+    assert!(machine.hold().is_empty());
+    // A hold that keeps failing deletes nothing from a key it cannot
+    // read, and leaves the journal as it is.
+    machine.limit.drop_own_limit();
+    machine.limit.fail_next_writes(3, GpuError::other("refused"));
+    let mut last = Vec::new();
+    for _ in 0..3 {
+        last = machine.hold();
+    }
+    assert!(has(&last, "the driver key cannot be read, so it is not known whether the values GPUTuner wrote are still in it"), "{last:?}");
+    assert_eq!(machine.ceiling.deletes().len(), deletes, "nothing more is deleted");
+    assert!(machine.journal().is_written() && machine.journal().owed.is_none());
+}
+
 #[test]
 fn an_apply_finds_the_factory_maximum_and_a_revert_puts_it_back() {
     let mut machine = Machine::new("hold-apply");

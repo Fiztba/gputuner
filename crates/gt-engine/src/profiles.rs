@@ -51,6 +51,7 @@ pub mod store;
 
 pub(crate) use rules::DraftGpu;
 pub(crate) use start_up::StartUp;
+pub use ops::MARK_LOST_WITH_VALUES;
 pub use start_up::{Settle, BOOT_GUARD_TRIPPED};
 pub use store::{
     StartPhase, StartRecord, StartRecords, StoredProfiles, PROFILES_FILE, START_APPLY_FILE,

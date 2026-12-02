@@ -32,6 +32,17 @@
 //!   journal of that kind none of whose values is in the key any more is
 //!   left exactly as it is and not reported. Not in the removal after a
 //!   failed reload, which is of an open override.
+//! - *An open journal part of which is gone.* When the key no longer holds
+//!   every value of an open journal as it was written (one is gone, or
+//!   holds other bytes), somebody else removed or changed part of the
+//!   override, and this removal is the first to find it. It is then
+//!   treated as `remove_override` treats that: what is still byte for
+//!   byte this app's is deleted, and the journal is closed as
+//!   `removed_externally` with what was found, what was deleted and what
+//!   was left alone, in Safe Mode too (since 2026-12-02; until then as
+//!   `removed` or `removed_in_safe_mode`, which said nothing of a value
+//!   somebody else left under one of this app's names). Not in the
+//!   removal after a failed reload.
 //! - *Journal first.* Every journal records that its values are to be
 //!   deleted (`owed`), and is flushed, before the key is touched. When
 //!   every value is gone, read back, it is closed (in the run of Windows the
@@ -244,6 +255,11 @@ struct Open {
     theirs: Vec<String>,
     /// The names it wrote that none of its adapters holds any more.
     gone: Vec<String>,
+    /// For a journal that was open when this removal read it, and part of
+    /// which somebody else had removed or changed: what was found, in the
+    /// words the service closes such a journal with. `partly` is then
+    /// true as well.
+    found_now: Option<String>,
     /// Whether the journal could record the deletion first.
     recorded: bool,
 }
@@ -257,9 +273,42 @@ impl Open {
             ours: Vec::new(),
             theirs: Vec::new(),
             gone: Vec::new(),
+            found_now: None,
             recorded: false,
         }
     }
+
+    /// What was found of a partly removed override: what this removal
+    /// found itself, or what the journal's closing says.
+    fn found(&self) -> String {
+        self.found_now.clone().unwrap_or_else(|| found_text(&self.journal))
+    }
+}
+
+/// What became of the values `journal` names in the keys of `targets`,
+/// its adapters: which are gone and which hold other bytes, in the
+/// sentence the service writes when it finds the same. Pure.
+fn what_became(journal: &OverrideJournal, targets: &[&ClassKeyAdapter]) -> String {
+    let mut parts = Vec::new();
+    for written in &journal.written {
+        let held: Vec<_> = targets
+            .iter()
+            .flat_map(|adapter| &adapter.override_values)
+            .filter(|held| held.name.eq_ignore_ascii_case(&written.name))
+            .collect();
+        let other = held.iter().find(|held| !journal.wrote(&held.name, &hex(&held.data)));
+        parts.push(match (held.is_empty(), other) {
+            (true, _) => format!("{} is gone", written.name),
+            (false, Some(other)) => {
+                format!("{} holds other bytes ({})", written.name, hex(&other.data))
+            }
+            (false, None) => format!("{} is still as GPUTuner wrote it", written.name),
+        });
+    }
+    format!(
+        "the values GPUTuner wrote are no longer all in the GPU's driver key as it wrote them: {}",
+        parts.join("; ")
+    )
 }
 
 /// What the journal of a partly removed override says was found when it
@@ -373,9 +422,17 @@ fn open_journals(
 /// the class key, is reported and gets nothing to delete; it is left as it
 /// was. A journal closed as `removed_externally` none of whose values is in
 /// the key byte for byte any more is dropped without a word: it is left
-/// exactly as it is. Without `all`, every other override value of the
+/// exactly as it is. An open journal part of which is gone or changed is
+/// marked as partly removed, with what was found (by `who`); not after a
+/// failed reload. Without `all`, every other override value of the
 /// adapters looked at is put in the report as left alone, with why.
-fn find_ours(open: &mut Vec<Open>, adapters: &[ClassKeyAdapter], report: &mut OfflineReport) {
+fn find_ours(
+    open: &mut Vec<Open>,
+    adapters: &[ClassKeyAdapter],
+    who: &str,
+    report: &mut OfflineReport,
+) {
+    let mode = report.mode;
     let mut looked_at: Vec<&ClassKeyAdapter> = Vec::new();
     open.retain_mut(|entry| {
         let journal = &entry.journal;
@@ -424,6 +481,12 @@ fn find_ours(open: &mut Vec<Open>, adapters: &[ClassKeyAdapter], report: &mut Of
             } else if held.iter().any(|held| !journal.wrote(&held.name, &hex(&held.data))) {
                 entry.theirs.push(written.name.clone());
             }
+        }
+        let part_gone = !entry.gone.is_empty() || !entry.theirs.is_empty();
+        if !entry.partly && part_gone && mode != OfflineMode::ReloadFailed {
+            let found = what_became(&entry.journal, &targets);
+            entry.found_now = Some(format!("{found} (found by {who})"));
+            entry.partly = true;
         }
         for adapter in targets {
             if !looked_at.iter().any(|seen| seen.subkey == adapter.subkey) {
@@ -505,7 +568,7 @@ fn remove_own(
             return report;
         }
     };
-    find_ours(&mut open, &adapters, &mut report);
+    find_ours(&mut open, &adapters, removal.who, &mut report);
     if none_open && open.is_empty() {
         no_open_note(&mut report);
         return report;

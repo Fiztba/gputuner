@@ -39,7 +39,8 @@ impl Engine {
     ///
     /// - A decision at start that waited for discovery to have had a minute
     ///   is made again ([`Engine::override_at_start`]) once
-    ///   `discovery_had_a_minute` says it has.
+    ///   `discovery_had_a_minute` says it has. Before that, a first run
+    ///   whose record could not be saved is recorded as soon as it can be.
     /// - Every first run under an override that this run of the service is
     ///   watching has `waited` added to its time. Once that is
     ///   `check_after`, the check is made, with the GPU still answering:
@@ -76,6 +77,8 @@ impl Engine {
         let mut lines = Vec::new();
         if tick.discovery_had_a_minute && watched.decision_waits() {
             lines.extend(self.override_at_start(true));
+        } else if !tick.discovery_had_a_minute {
+            lines.extend(self.record_first_runs());
         }
         let owed = watched.reload_checks();
         if watched.len() == 0 && watched.guards() == 0 && owed.is_empty() {

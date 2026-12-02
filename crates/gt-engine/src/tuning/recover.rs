@@ -33,7 +33,7 @@
 
 use gt_core::{
     ControlId, ControlReading, IncidentKind, Partial, Profile, ProfileEvent, ProfileState,
-    TuningIncident, TuningValues,
+    TuningIncident, TuningSource, TuningValues,
 };
 
 use super::boot::BootSession;
@@ -270,6 +270,10 @@ impl Tuning {
         // The entry names the profile whatever its stored state says; one
         // whose values were changed since is not that profile any more.
         let profile = self.profile_of(entry).map(|profile| profile.id);
+        // The boot guard, which looks next, sets the same crash aside once.
+        if let Some(id) = profile.as_ref().filter(|_| entry.source == TuningSource::StartUp) {
+            self.start_up.note_aside_at_start(&entry.gpu, id);
+        }
         let seen = FOUND_AT_START.to_owned();
         let aside = Aside { gpu: entry.gpu.clone(), raised, profile, seen };
         let done = Done::Already(format!("at the service's start {done}"));
@@ -287,6 +291,12 @@ impl Tuning {
         raised: Vec<RaisedValue>,
     ) -> Vec<String> {
         let gpu = &entry.gpu;
+        // The record of the start-up apply this entry came from, if it is
+        // still in progress, is settled by the start-up apply that follows
+        // (`take_up_same_run`): its run ended with the values in place.
+        if let Some(id) = entry.profile.as_deref().filter(|_| entry.source == TuningSource::StartUp) {
+            self.start_up.note_found_at_start(gpu, id);
+        }
         let what = describe(&entry.applied);
         let since = since_then(entry);
         let line = |detail: &str| format!("tuning recovery for {gpu}: {detail}{since}");

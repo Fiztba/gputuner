@@ -105,7 +105,8 @@ public sealed class BudgetLayoutTests
         await session.Ui.Run(() =>
         {
             var page = session.Page;
-            Assert.Equal([page.Heading, page.PurposeText, "State", page.StateText], texts.Take(4));
+            // The CPU frequency cap's one line comes before the budget's own parts.
+            Assert.Equal([page.Heading, page.PurposeText, CpuCapViewModel.NoCap, "State", page.StateText], texts.Take(5));
             Assert.Contains(page.LimitNoteText, texts);
             Assert.Contains(page.StandingLine, texts);
             foreach (var line in page.CurveWords) Assert.Contains(line, texts);
@@ -203,7 +204,8 @@ public sealed class BudgetLayoutTests
         var shots = await AtEverySize(session, pages, "older-service");
         AssertNothingClipped(shots);
         Assert.Equal(
-            [BudgetViewModel.Title, BudgetViewModel.Purpose, BudgetViewModel.OlderService],
+            // A service that knows the cap but not the budget: the cap's one line still shows.
+            [BudgetViewModel.Title, BudgetViewModel.Purpose, BudgetViewModel.OlderService, CpuCapViewModel.NoCap],
             shots[0].Texts);
         Assert.Equal([("Read again", false)], shots[0].Buttons);
     }

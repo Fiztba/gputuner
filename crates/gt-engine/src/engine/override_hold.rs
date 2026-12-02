@@ -132,6 +132,7 @@ impl Engine {
         // Only a journal of ceilings that raised the board power maximum
         // can be held; the rest is read only for it.
         let raises = entry.as_ref().is_some_and(|e| !e.proof && e.board_max_written().is_some());
+        let mut key_unread = false;
         let (status, driver_max_mw) = match &entry {
             Some(open) if raises => {
                 // A journal closed as removed externally is judged against
@@ -142,7 +143,21 @@ impl Engine {
                     false => Ok(Vec::new()),
                 };
                 let judged = state::judge(&Ok(Some(open.clone())), &key, (self.boot_session)());
-                (judged.status, board_max_now(found))
+                // A key that cannot be read shows neither that this app's
+                // values are there nor that they are gone (the status is
+                // then `unknown`, or `none` for a journal closed as
+                // removed externally). The hold is tied to what the driver
+                // reports: it then goes by that alone, as in
+                // `removed_externally`, where only the maximum this app
+                // wrote counts. Until 2026-12-02 nothing was held for as
+                // long as the key could not be read.
+                let unseen = matches!(judged.status, OverrideStatus::Unknown | OverrideStatus::None);
+                key_unread = key.is_err() && unseen;
+                let status = match key_unread {
+                    true => OverrideStatus::RemovedExternally,
+                    false => judged.status,
+                };
+                (status, board_max_now(found))
             }
             _ => (OverrideStatus::None, None),
         };
@@ -182,6 +197,17 @@ impl Engine {
         watched.hold_cleared(gpu);
         lines.push(format!("{failure} (failure {count} of {HOLD_FAILURES} in a row)"));
         let Some(entry) = entry else { return lines };
+        if key_unread {
+            // Nothing can be deleted from a key that cannot be read, and
+            // what it holds is not known.
+            lines.push(format!(
+                "{}: the driver key cannot be read, so it is not known whether the values \
+                 GPUTuner wrote are still in it, and the driver holds the raise; nothing is \
+                 deleted while that is so, and the hold is tried again at every tick",
+                on(gpu)
+            ));
+            return lines;
+        }
         if status == OverrideStatus::RemovedExternally && !entry.is_written() {
             // Closed as removed externally, with values of it still in the
             // key: the service does not delete them by itself (the owner's

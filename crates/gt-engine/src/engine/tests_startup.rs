@@ -265,7 +265,9 @@ fn a_record_from_this_run_of_windows_means_the_apply_was_already_attempted() {
 
     // In any phase: a record this run of Windows left in progress (the
     // service was ended without a word) is not taken for a crash of the
-    // machine, and the apply is not repeated.
+    // machine, and the apply is not repeated. (One whose journal entry this
+    // start's recovery found left behind is settled as stopped since
+    // 2026-12-02: `tests_startup_same_run`.)
     let in_progress = StartRecord {
         gpu: id(),
         profile: quiet.id.clone(),
@@ -279,9 +281,17 @@ fn a_record_from_this_run_of_windows_means_the_apply_was_already_attempted() {
         records.set(StartRecord { phase, ..in_progress.clone() });
         store::save_start_records(&dir, &test_trust(), &records).unwrap();
         let third = service_run(&dir, &limit, Some(MONDAY));
-        let line = third.start();
+        let lines = third.engine.start_up_apply();
+        let line = lines.last().expect("a line");
         assert!(line.contains("was already made on this GPU in this run of Windows"), "{line}");
         assert_eq!(third.profile(&quiet.id).state, Kept, "{phase:?}");
+        if phase == StartPhase::InProgress {
+            // No journal entry of it was left: its values were gone before
+            // that run ended, and the record stays for the boot guard.
+            assert!(lines[0].contains("its record stays in progress"), "{lines:?}");
+        } else {
+            assert_eq!(lines.len(), 1, "{lines:?}");
+        }
         assert_eq!(third.record(), Some((quiet.id.clone(), MONDAY, phase)));
         assert_eq!(third.limit.current(), Some(87_000));
         third.stop();

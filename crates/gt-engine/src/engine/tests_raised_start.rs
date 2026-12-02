@@ -301,7 +301,9 @@ fn the_override_decisions_come_first_then_the_boot_guard_then_the_apply() {
     assert_eq!(machine.state().status, OverrideStatus::OnTrial);
     let writes = machine.limit.writes();
     let lines = machine.engine().start_up_apply();
-    assert!(has(&lines, "the boot guard found that the start-up apply which brought it"), "{lines:?}");
+    // Set aside once, by recovery (`tests_raised_start_aside`).
+    assert!(has(&lines, "the boot guard tripped on the record of"), "{lines:?}");
+    assert!(has(&lines, "was set aside already at this start"), "{lines:?}");
     assert_eq!(machine.limit.writes(), writes, "nothing was applied");
     let after = machine.profile(&raised.id);
     assert_eq!((after.state, after.apply_at_start), (ProfileState::Suspect, false));

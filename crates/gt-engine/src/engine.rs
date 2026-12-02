@@ -506,6 +506,8 @@ mod tests_ceiling;
 #[cfg(test)]
 mod tests_close;
 #[cfg(test)]
+mod tests_close_shutdown;
+#[cfg(test)]
 mod tests_cpu_cap;
 #[cfg(test)]
 mod tests_cpu_cap_watch;
@@ -566,6 +568,10 @@ mod tests_raised;
 #[cfg(test)]
 mod tests_raised_start;
 #[cfg(test)]
+mod tests_raised_start_aside;
+#[cfg(test)]
+mod tests_raised_start_draft;
+#[cfg(test)]
 mod tests_safeguard;
 #[cfg(test)]
 mod tests_retake;
@@ -573,6 +579,8 @@ mod tests_retake;
 mod tests_retake_rules;
 #[cfg(test)]
 mod tests_startup;
+#[cfg(test)]
+mod tests_startup_same_run;
 #[cfg(test)]
 mod tests_startup_gate;
 #[cfg(test)]

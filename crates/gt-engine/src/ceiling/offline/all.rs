@@ -130,7 +130,7 @@ pub(super) fn remove_all(
             targets.push(value_of(adapter, &value.name, &value.data));
         }
     }
-    find_ours(&mut open, &adapters, &mut report);
+    find_ours(&mut open, &adapters, removal.who, &mut report);
     if targets.is_empty() {
         report.notes.push(
             "No NVIDIA display adapter has a romOverride value: nothing was saved or deleted."

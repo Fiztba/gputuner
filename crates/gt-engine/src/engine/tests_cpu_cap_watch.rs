@@ -32,6 +32,46 @@ fn left_by_another_run(mhz: u32) -> CapFile {
     CapFile { entry: Some(entry), ..CapFile::default() }
 }
 
+/// The watch cannot read the plan: it decides nothing, and says so once
+/// for each cause and once when it reads again. Until 2026-12-02 it said
+/// nothing, and a change by somebody else made meanwhile went unseen
+/// without a word.
+#[test]
+fn a_plan_the_watch_cannot_read_is_said_once_and_again_when_it_reads() {
+    let rig = CapRig::new("cap-watch-unread", FakePowerPlan::laptop());
+    rig.engine.set_cpu_cap(3_000, WHO).unwrap();
+    assert!(rig.engine.check_cpu_cap().is_empty());
+    let writes = rig.plan.writes().len();
+
+    rig.plan.fail_active(Some("access denied"));
+    let lines = rig.engine.check_cpu_cap();
+    let [line] = &lines[..] else { panic!("{lines:?}") };
+    assert!(line.starts_with("cap: the active power plan cannot be read ("), "{line}");
+    assert!(line.contains("access denied"), "{line}");
+    assert!(line.contains("the watch over the cap of 3000 MHz") && line.contains("decides nothing"), "{line}");
+    assert!(rig.engine.check_cpu_cap().is_empty(), "said once");
+
+    // Another cause is said too.
+    rig.plan.fail_active(None);
+    rig.plan.fail_reads(Some("the setting is gone"));
+    let lines = rig.engine.check_cpu_cap();
+    let [line] = &lines[..] else { panic!("{lines:?}") };
+    assert!(line.starts_with("cap: the maximum processor frequency of the power plan "), "{line}");
+    assert!(line.contains("the setting is gone"), "{line}");
+    assert!(rig.engine.check_cpu_cap().is_empty(), "said once");
+    assert_eq!(rig.plan.writes().len(), writes, "nothing is written while it cannot be read");
+    assert_eq!(rig.engine.cpu_cap_state().applied_mhz, Some(3_000), "the cap stays applied");
+
+    // It reads again: said once, and the watch decides again.
+    rig.plan.fail_reads(None);
+    let lines = rig.engine.check_cpu_cap();
+    assert_eq!(lines, ["cap: the power plan can be read again, and the watch over the cap goes on"]);
+    assert!(rig.engine.check_cpu_cap().is_empty());
+    rig.plan.set_caps(BALANCED, [2_600; 3]);
+    let lines = rig.engine.check_cpu_cap();
+    assert!(lines.iter().any(|line| line.contains("dropped")), "{lines:?}");
+}
+
 #[test]
 fn a_value_somebody_else_replaced_drops_the_cap_and_is_not_written_over() {
     let rig = CapRig::new("cap-dropped", FakePowerPlan::laptop());
