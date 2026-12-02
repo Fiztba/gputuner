@@ -176,6 +176,9 @@ pub struct Fake {
     pub held_at: Option<Gate>,
     /// Where closing the backend (dropping it) waits, if anywhere.
     pub closes_at: Option<Gate>,
+    /// Where reading the power side waits, if anywhere: a vendor call that
+    /// hangs.
+    pub power_at: Option<Gate>,
 }
 
 impl Drop for Fake {
@@ -211,6 +214,11 @@ impl GpuBackend for Fake {
         Partial::complete(None)
     }
     fn read_power(&self, _: &GpuId) -> Partial<PowerReading> {
+        if let Some(gate) = &self.power_at {
+            gate.wait();
+            // Policies, so that a GPU whose read returns counts as well.
+            return Partial::complete(gt_engine::testing::fake_policies());
+        }
         Partial::complete(PowerReading::default())
     }
     fn detect_modifications(&self, _: &GpuId) -> Partial<Vec<ExternalModification>> {
@@ -228,13 +236,20 @@ pub fn fake_gpu(id: &str, fell_back: bool) -> DiscoveredGpu {
 /// sampler of an engine that holds it completes no pass until the gate is
 /// opened.
 pub fn stuck_gpu(id: &str, fell_back: bool, gate: &Gate) -> DiscoveredGpu {
-    gpu_on(id, fell_back, Fake { held_at: Some(gate.clone()), closes_at: None })
+    gpu_on(id, fell_back, Fake { held_at: Some(gate.clone()), closes_at: None, power_at: None })
+}
+
+/// As [`fake_gpu`], but reading this GPU's power side waits at `gate`: a
+/// vendor call that hangs. Once the gate is open it reports the engine
+/// crate's fake policies.
+pub fn power_stuck_gpu(id: &str, gate: &Gate) -> DiscoveredGpu {
+    gpu_on(id, false, Fake { held_at: None, closes_at: None, power_at: Some(gate.clone()) })
 }
 
 /// As [`fake_gpu`], but closing this GPU's backend waits at `gate`: a
 /// vendor library that hangs when it is shut down.
 pub fn closing_gpu(id: &str, gate: &Gate) -> DiscoveredGpu {
-    gpu_on(id, false, Fake { held_at: None, closes_at: Some(gate.clone()) })
+    gpu_on(id, false, Fake { held_at: None, closes_at: Some(gate.clone()), power_at: None })
 }
 
 fn gpu_on(id: &str, fell_back: bool, backend: Fake) -> DiscoveredGpu {

@@ -186,6 +186,14 @@ pub(super) fn read_security(handle: HANDLE) -> Result<Security, SecureDirError> 
         if usize::from(header.AceSize) < sid_offset + 8 {
             return Err(SecureDirError::Malformed);
         }
+        // The SID has to end inside its entry: a header of 8 bytes, whose
+        // second byte counts the sub-authorities of 4 bytes each that
+        // follow it.
+        // SAFETY: `AceSize` (checked above) covers the SID's header.
+        let sub_authorities = unsafe { ace.cast::<u8>().add(sid_offset + 1).read() };
+        if usize::from(header.AceSize) < sid_offset + 8 + 4 * usize::from(sub_authorities) {
+            return Err(SecureDirError::Malformed);
+        }
         // SAFETY: allow and deny ACEs share the ACCESS_ALLOWED_ACE layout
         // and `AceSize` (checked above) covers the fixed part read here.
         let mask = unsafe { ace.cast::<ACCESS_ALLOWED_ACE>().read_unaligned() }.Mask;

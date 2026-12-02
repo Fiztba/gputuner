@@ -60,6 +60,10 @@ struct Open {
     /// watch leaves the handle to the worker, which closes it when it is
     /// done, so that no handle is closed while Windows is being given it.
     registering: bool,
+    /// The interface went while the worker was still registering: the
+    /// worker closes the handle and releases the registration when it is
+    /// done, for the same reason.
+    gone: bool,
 }
 
 #[derive(Debug)]
@@ -220,7 +224,14 @@ impl WatchState {
                 };
                 let a = &mut self.adapters[index];
                 let mut steps = Vec::new();
-                if let Some(open) = a.open.as_mut() {
+                if let Some(open) = a.open.as_mut().filter(|open| open.registering) {
+                    // The worker is giving this handle to Windows at this
+                    // moment. Closed here, the registration could be made
+                    // with a closed handle, or with a number that names
+                    // something else by then (until 2026-12-02 it was
+                    // closed here). The worker gives it up when it is done.
+                    open.gone = true;
+                } else if let Some(open) = a.open.as_mut() {
                     // Windows should have said so through the handle; a
                     // handle still open to an interface that has gone is
                     // given up all the same.
@@ -275,22 +286,32 @@ impl WatchState {
         }
         let Some(a) = self.adapters.get_mut(adapter) else { return false };
         a.path = Some(path);
-        a.open = Some(Open { token, handle: Some(handle), registering: true });
+        a.open = Some(Open { token, handle: Some(handle), registering: true, gone: false });
         a.late = None;
         true
     }
 
     /// The registration for `token` is in place. Returns the handle to
-    /// close when the watch ended in the meantime.
+    /// close when the watch ended in the meantime, or the interface went
+    /// ([`WatchState::gone_meanwhile`] then says that the registration is
+    /// to be released too).
     pub(super) fn finish_open(&mut self, adapter: usize, token: u64) -> Option<RawHandle> {
         let ended = self.ended;
         let open = self.adapters.get_mut(adapter)?.open.as_mut().filter(|o| o.token == token)?;
         open.registering = false;
-        if ended {
+        if ended || open.gone {
             open.handle.take()
         } else {
             None
         }
+    }
+
+    /// Whether the interface of `adapter` went while the registration
+    /// `token` was being made: the worker then releases that registration
+    /// once it has closed the handle [`WatchState::finish_open`] gave it.
+    pub(super) fn gone_meanwhile(&self, adapter: usize, token: u64) -> bool {
+        let open = self.adapters.get(adapter).and_then(|a| a.open.as_ref());
+        open.is_some_and(|open| open.token == token && open.gone)
     }
 
     /// The registration for `token` could not be made. Returns the handle

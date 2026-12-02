@@ -199,6 +199,7 @@ fn reload_record(attempt: u32) -> crate::ceiling::journal::ReloadRecord {
         who: r"MACHINE\owner".into(),
         process: crate::ceiling::journal::process_token(),
         checked_at_unix_s: None,
+        restarted: None,
     }
 }
 

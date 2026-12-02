@@ -11,6 +11,9 @@
 //! and the supervisor counts the wait for it
 //! ([`crate::supervisor::RELOAD_WAIT`]):
 //!
+//! 0. Inside the gate, the engine the session found must still be the one
+//!    in use: one that was replaced while the request waited is refused,
+//!    `unavailable`, and nothing is closed or restarted.
 //! 1. to 3. The engine checks, puts back what this app has applied, and
 //!    records that a reload begins, journal first
 //!    ([`gt_engine::Engine::begin_reload`]); the adapter is found among the
@@ -26,6 +29,11 @@
 //!    installer that failed, or whose answer could not be read, may have
 //!    restarted the adapter: it is treated as restarting, and the record
 //!    stays, so that the adapter's return, or the wait for it, decides.
+//!    Whether the restart is known to have happened goes into the record:
+//!    Windows' answer "restarted", or the watch seeing the adapter stop, go
+//!    or arrive once Windows was asked ([`Adapters::arm_restart`]). Without
+//!    it, a driver found at its factory values afterwards is no verdict
+//!    (brief P46-F, finding 1).
 //!
 //! Every step is logged with the client's account.
 
@@ -97,7 +105,7 @@ pub fn reload_driver(
     who: &str,
 ) -> Reloaded {
     let asked = format!("reload_driver by {who} on GPU {}", shown(gpu.as_str(), SHOWN_ID_CHARS));
-    match slot.change_hardware(|| reload_in_gate(adapters, engine, gpu, who, &asked)) {
+    match slot.change_hardware(|| reload_in_gate(slot, adapters, engine, gpu, who, &asked)) {
         Ok(done) => done,
         Err(why) => {
             let (line, failure) = not_made(&asked, why);
@@ -107,15 +115,34 @@ pub fn reload_driver(
     }
 }
 
+/// What the request is refused with when the engine its session found was
+/// replaced while it waited for the gate.
+pub const ENGINE_REPLACED: &str = "the engine in use was replaced while this request waited \
+    (hardware discovery found more, or a display adapter came back), so nothing was restarted; \
+    connect again and ask again";
+
 /// The request, with the gate for changes to hardware held throughout: a
 /// stop that begins meanwhile waits for Windows' answer.
+///
+/// The engine is the one the session found before the gate was had. It
+/// must still be the engine in the slot (brief P46-F, finding 3): otherwise
+/// the close below would leave the engine in use open, sampling and
+/// holding, while Windows restarts the adapter. Inside the gate the slot
+/// keeps its engine: an engine is taken into use by the supervisor only
+/// after its discovery has had the gate for the recovery, or, during a
+/// stop, not at all.
 fn reload_in_gate(
+    slot: &EngineSlot,
     adapters: &Arc<Adapters>,
     engine: &Arc<Engine>,
     gpu: &GpuId,
     who: &str,
     asked: &str,
 ) -> Reloaded {
+    if !slot.get().is_some_and(|in_use| Arc::ptr_eq(&in_use, engine)) {
+        let line = format!("{asked}: not reloaded: {ENGINE_REPLACED} (unavailable)");
+        return (vec![line], Err((gt_ipc::ErrorCode::Unavailable, ENGINE_REPLACED.to_owned())));
+    }
     let find = |identity: &gt_core::GpuIdentity| adapters.adapter_of(identity);
     let (begun, engine_lines) = engine.begin_reload(gpu, who, &find);
     let mut lines: Vec<String> =
@@ -141,12 +168,15 @@ fn reload_in_gate(
             "the graphics driver was not reloaded: {why}; try again in a moment"
         )));
     }
-    // 5. Windows is asked.
+    // 5. Windows is asked. From now on what the watch sees of the adapter
+    // stop, go or arrive is evidence that it restarted.
+    adapters.arm_restart(gpu, &begun.instance_id, begun.begun_at_unix_s);
     lines.push(format!("{asked}: Windows is asked to restart the display adapter {}", begun.instance_id));
     match adapters.restart(&begun.instance_id) {
         Ok(RestartOutcome::Restarted) => {
+            adapters.restart_made(gpu);
             lines.push(format!("{asked}: Windows restarted the display adapter {}", begun.instance_id));
-            restarting(lines, adapters, gpu, asked, begun)
+            restarting(lines, adapters, engine, gpu, asked, begun)
         }
         Err(failure) if failure.may_have_restarted => {
             lines.push(format!(
@@ -155,9 +185,10 @@ fn reload_in_gate(
                  taken to be restarting",
                 begun.instance_id, failure.text
             ));
-            restarting(lines, adapters, gpu, asked, begun)
+            restarting(lines, adapters, engine, gpu, asked, begun)
         }
         Ok(RestartOutcome::WindowsRestartNeeded) => {
+            adapters.disarm(gpu);
             lines.push(format!(
                 "{asked}: Windows could not stop the display adapter {} now and asks for a restart \
                  of the computer; nothing was restarted",
@@ -177,6 +208,7 @@ fn reload_in_gate(
             (lines, Ok(m::ReloadDriverResult { state, answer: ReloadAnswer::WindowsRestartNeeded }))
         }
         Err(failure) => {
+            adapters.disarm(gpu);
             let error = OverrideError::RestartFailed(format!(
                 "the graphics driver was not reloaded: Windows could not restart the display \
                  adapter {} ({}); nothing was restarted, and the override stays as it was",
@@ -187,16 +219,29 @@ fn reload_in_gate(
     }
 }
 
-/// Windows restarted the adapter, or may have: the supervisor counts the
-/// wait for an engine with the GPU from now, and the answer is
-/// `restarting` with the state as the reload began.
+/// Windows restarted the adapter, or may have: what is known of the restart
+/// so far (Windows' answer, or what the watch saw while the call was made)
+/// is written into the record, the supervisor counts the wait for an engine
+/// with the GPU from now, and the answer is `restarting` with the state as
+/// the reload began. Evidence the watch sees later (the adapter's arrival)
+/// is written by the discovery that arrival wakes, before its engine
+/// decides.
 fn restarting(
     mut lines: Vec<String>,
     adapters: &Adapters,
+    engine: &Engine,
     gpu: &GpuId,
     asked: &str,
     begun: ReloadBegun,
 ) -> Reloaded {
+    lines.extend(adapters.record_restarts(engine).into_iter().map(|line| format!("{asked}: {line}")));
+    if adapters.restart_seen(gpu).is_none() {
+        lines.push(format!(
+            "{asked}: nothing says yet that the display adapter {} restarted; a check that finds \
+             the driver at its factory values before anything does makes no verdict",
+            begun.instance_id
+        ));
+    }
     adapters.reload_answered(gpu, &begun.instance_id, begun.attempt);
     lines.push(format!(
         "{asked}: answered restarting; the engine the adapter's return brings decides from what the \
@@ -220,6 +265,7 @@ fn not_restarted(
     error: OverrideError,
 ) -> Reloaded {
     let why = error.to_string();
+    adapters.disarm(gpu);
     lines.extend(engine.take_back_reload(gpu, &why).into_iter().map(|line| format!("{asked}: {line}")));
     wake(&mut lines, adapters, asked);
     refused(lines, asked, &error)

@@ -311,58 +311,106 @@ impl Watch {
         thread::Builder::new().name("gt-applied-watch".into()).spawn(move || self.run())
     }
 
+    /// The watch's loop. Each half of a turn runs inside `catch_unwind`
+    /// (brief P46-F, finding 6): a panic anywhere in it (the samples' feed,
+    /// the lines about the idle GPU, the look's lines, the survival's count)
+    /// is that half's loss only, the panic is in the log, and the watch goes
+    /// on. What could still end the thread is the service's to notice: its
+    /// tick fails the service when this thread has ended with no stop asked
+    /// for.
     fn run(self) {
         let wait = self.poll.min(self.every);
-        let mut next = Instant::now() + self.every;
-        let mut survival = Survival::new(self.settle_after);
-        // Counted in waits, like the two minutes.
-        let mut since_start = Duration::ZERO;
-        let mut samples = Samples::default();
-        let mut calibrating = Samples::default();
+        let mut turn = Turn {
+            next: Instant::now() + self.every,
+            survival: Survival::new(self.settle_after),
+            since_start: Duration::ZERO,
+            samples: Samples::default(),
+            calibrating: Samples::default(),
+            panicked: false,
+        };
         while !self.stop.is_set() {
-            // Every sample the engine took since the last wait, for the
-            // safeguard's count of hardware brakes, and for a calibration
-            // under way.
-            if let Some(engine) = self.slot.get() {
-                feed_brakes(&engine, &self.slot, samples.of(&engine));
-                feed_calibration(&engine, &self.slot, calibrating.of(&engine));
-                // Every change of a GPU's state, one line each.
-                crate::idle::log_idle_lines(&engine);
-            }
-            if Instant::now() >= next {
-                // With nothing applied this is one look at memory. A look
-                // may put back a limit above the factory maximum, so it
-                // passes through the gate for changes, like the hold.
-                if let Some(engine) = self.slot.get() {
-                    let _ = self.slot.change_hardware(|| look(&engine));
-                    // After the look: a power limit that was found dropped
-                    // is no longer applied, and the hold may be needed.
-                    if !self.stop.is_set() {
-                        hold(&engine, &self.slot);
-                    }
-                    // The cap has nothing to do with the GPU: it is looked
-                    // at whatever the engine's hardware does.
-                    if !self.stop.is_set() {
-                        cap_look(&engine, &self.slot);
-                    }
-                }
-                next = Instant::now() + self.every;
-            }
+            let first = catch_unwind(AssertUnwindSafe(|| self.before_wait(&mut turn)));
             thread::sleep(wait);
-            since_start = since_start.saturating_add(wait);
-            // One look at memory. The engines of a run share what they know
-            // of the start-up applies, so the one in use answers for all.
-            let Some(engine) = self.slot.get() else { continue };
-            if survival.due(engine.start_up_applies_pending(), wait) && !self.stop.is_set() {
-                settle_survived(&engine);
+            let second = catch_unwind(AssertUnwindSafe(|| self.after_wait(&mut turn, wait)));
+            let panicked = first.is_err() || second.is_err();
+            // Said once for each stretch of turns that panic, not at every
+            // wait.
+            if panicked && !turn.panicked {
+                log::line(
+                    "applied watch: a turn of the watch over what is applied panicked, which is \
+                     logged above; the watch goes on",
+                );
             }
-            // The same holds for the first runs under an override.
-            if !self.stop.is_set() {
-                let minute = since_start >= self.discovery_minute;
-                override_tick(&engine, &self.slot, wait, self.check_after, minute);
-            }
+            turn.panicked = panicked;
         }
     }
+
+    /// The half of a turn before the wait: the samples, the lines about the
+    /// idle GPU, and at the watch's pace the look, the hold and the cap.
+    fn before_wait(&self, turn: &mut Turn) {
+        // Every sample the engine took since the last wait, for the
+        // safeguard's count of hardware brakes, and for a calibration under
+        // way.
+        if let Some(engine) = self.slot.get() {
+            feed_brakes(&engine, &self.slot, turn.samples.of(&engine));
+            feed_calibration(&engine, &self.slot, turn.calibrating.of(&engine));
+            // Every change of a GPU's state, one line each.
+            crate::idle::log_idle_lines(&engine);
+        }
+        if Instant::now() >= turn.next {
+            // Counted from now should the look below panic, so that a look
+            // that panics is not made again at every wait.
+            turn.next = Instant::now() + self.every;
+            // With nothing applied this is one look at memory. A look may
+            // put back a limit above the factory maximum, so it passes
+            // through the gate for changes, like the hold.
+            if let Some(engine) = self.slot.get() {
+                let _ = self.slot.change_hardware(|| look(&engine));
+                // After the look: a power limit that was found dropped is
+                // no longer applied, and the hold may be needed.
+                if !self.stop.is_set() {
+                    hold(&engine, &self.slot);
+                }
+                // The cap has nothing to do with the GPU: it is looked at
+                // whatever the engine's hardware does.
+                if !self.stop.is_set() {
+                    cap_look(&engine, &self.slot);
+                }
+            }
+            // As before: the pace counts from the end of the look.
+            turn.next = Instant::now() + self.every;
+        }
+    }
+
+    /// The half of a turn after a wait of `wait`: the start-up apply's two
+    /// minutes and the override's tick.
+    fn after_wait(&self, turn: &mut Turn, wait: Duration) {
+        turn.since_start = turn.since_start.saturating_add(wait);
+        // One look at memory. The engines of a run share what they know of
+        // the start-up applies, so the one in use answers for all.
+        let Some(engine) = self.slot.get() else { return };
+        if turn.survival.due(engine.start_up_applies_pending(), wait) && !self.stop.is_set() {
+            settle_survived(&engine);
+        }
+        // The same holds for the first runs under an override.
+        if !self.stop.is_set() {
+            let minute = turn.since_start >= self.discovery_minute;
+            override_tick(&engine, &self.slot, wait, self.check_after, minute);
+        }
+    }
+}
+
+/// What the watch carries from one turn to the next.
+struct Turn {
+    /// When the next look is due.
+    next: Instant,
+    survival: Survival,
+    /// Counted in waits, like the two minutes.
+    since_start: Duration,
+    samples: Samples,
+    calibrating: Samples,
+    /// Whether the last turn panicked.
+    panicked: bool,
 }
 
 /// The tuning state of every GPU of `engine` that has something applied.
@@ -433,39 +481,118 @@ pub const SHUTDOWN_PUTS_BACK_RAISED: &str = "stopping: Windows is shutting down,
     journal entry closed, as an orderly stop does: an entry left behind is the safeguard's sign \
     of a run that did not end in an orderly way";
 
+/// The first run under an override, settled when Windows shuts down and at
+/// no other stop ([`settle_at_stop`] says why). The journal only.
+fn settle_first_runs_at_shutdown(engine: &Engine, stopping: Stopping) {
+    if stopping == Stopping::Shutdown {
+        for line in engine.settle_override_first_runs_at_stop() {
+            log::line(&line);
+        }
+    }
+}
+
+/// The steps of a stop that need neither the gate for changes to hardware
+/// nor the driver (brief P46-F, finding 2), on `engine`, in this order: a
+/// calibration under way is ended and the cap on the processor's frequency
+/// put back, at a stop and at a shutdown alike and also on a closed engine
+/// (both **write the power plan**; neither asks a driver, and neither takes
+/// the gate: the cap's put-back takes the cap's own lock only); then what
+/// needs no hardware is settled: the start-up apply's record (not at a stop
+/// after a failure), the first runs under an override at a shutdown of
+/// Windows, and the files that are behind memory, without waiting for an
+/// operation in progress. A change still inside the gate may do something
+/// meanwhile; [`settle_at_stop`] looks again once it has the gate.
+fn settle_before_the_gate(engine: &Engine, stopping: Stopping) -> Settled {
+    calibration::calibration_at_stop(engine, stopping);
+    cpu_cap::cap_at_stop(engine, stopping);
+    let settled = Settled {
+        calibrating: engine.calibration_under_way(),
+        cap: engine.cpu_cap_entry(),
+    };
+    // Before anything is asked of the driver: a put-back that hangs, or a
+    // change in flight that holds the gate, must not keep the record from
+    // being settled. It waits for an apply or revert of the engine's in
+    // progress, which holds the engine's own turn.
+    if stopping != Stopping::Failed {
+        for line in engine.settle_start_up_apply(Settle::Stopped) {
+            log::line(&line);
+        }
+    }
+    settle_first_runs_at_shutdown(engine, stopping);
+    write_what_is_behind(engine, false);
+    settled
+}
+
+/// What the steps before the gate left: whether a calibration is still
+/// under way, and the cap's journal entry (one that could not be put back,
+/// in Safe Mode for one, stays). From memory.
+struct Settled {
+    calibrating: bool,
+    cap: Option<gt_engine::cpu_cap::journal::CapEntry>,
+}
+
+/// Once the stop has the gate, on the engine it settled before the gate:
+/// what a change that was in flight then may have done since is looked at
+/// again. A calibration it began, or a cap it set, is ended and put back;
+/// a start-up apply it made is settled. Only what differs from what the
+/// steps before the gate left (`settled`) is done again, so that nothing is
+/// said twice when nothing changed.
+fn settle_again_after_the_gate(engine: &Engine, stopping: Stopping, settled: &Settled) {
+    if engine.calibration_under_way() && !settled.calibrating {
+        calibration::calibration_at_stop(engine, stopping);
+    }
+    let cap = engine.cpu_cap_entry();
+    if cap.is_some() && cap != settled.cap {
+        cpu_cap::cap_at_stop(engine, stopping);
+    }
+    if stopping != Stopping::Failed && engine.start_up_applies_pending() > 0 {
+        for line in engine.settle_start_up_apply(Settle::Stopped) {
+            log::line(&line);
+        }
+    }
+}
+
 /// What a stop does about the applied values, on the calling thread.
 ///
-/// First the gate for changes to hardware is closed
-/// ([`EngineSlot::end_tuning`]): that waits for an apply or revert in
-/// flight, and no client changes anything afterwards.
+/// First the stop is marked ([`EngineSlot::begin_stop`]) without waiting
+/// for anything: no change to hardware begins from then on, while one
+/// already inside the gate (a reload of a display adapter, a hold or a look
+/// stuck in a vendor call) goes on. Until 2026-12-02 the stop waited for
+/// that change first, and a change that took longer than the stop's limit
+/// left a cap in the power plan (brief P46-F, finding 2).
 ///
-/// Then, when the service was asked to stop or Windows is shutting down, a
-/// start-up apply that is still inside its two minutes is settled as
-/// "stopped" (`Engine::settle_start_up_apply`), so that the boot guard does
-/// not take an ordinary stop for a crash. That writes the service's own
-/// record and never hardware, so it is done at a shutdown too. A service
-/// that stops by itself because something failed claims no such thing: its
-/// record is settled only by the put-back below, when that succeeds.
-///
-/// At a shutdown of Windows, and only then, the record of a first run
-/// under an override of this run of Windows whose check is not made yet is
-/// settled (`Engine::settle_override_first_runs_at_stop`), which writes the
+/// Then, before the gate, on the engine in use: a calibration under way is
+/// ended, at a stop and at a shutdown alike ([`calibration`]): its load is
+/// stopped and a cap it set taken away, which **writes the power plan**.
+/// The cap on the processor's frequency is put back, at a stop and at a
+/// shutdown alike ([`cpu_cap`]), which **writes the power plan** where it
+/// still holds this app's cap. Then what needs no hardware: when the
+/// service was asked to stop or Windows is shutting down, a start-up apply
+/// that is still inside its two minutes is settled as "stopped"
+/// (`Engine::settle_start_up_apply`), so that the boot guard does not take
+/// an ordinary stop for a crash. That writes the service's own record and
+/// never hardware, so it is done at a shutdown too. A service that stops by
+/// itself because something failed claims no such thing: its record is
+/// settled only by the put-back below, when that succeeds. At a shutdown of
+/// Windows, and only then, the record of a first run under an override of
+/// this run of Windows whose check is not made yet is settled
+/// (`Engine::settle_override_first_runs_at_stop`), which writes the
 /// override journal only: the next start begins that first run again
-/// instead of deleting the values as `removed_at_start`. So is the record of
-/// a reload of this process whose check passed and that is still inside its
-/// two minutes: the same guard's record when a reload loaded the values.
-/// Not at a stop of
-/// the service: unlike what a start-up apply wrote, an override's values
-/// stay in force with the driver when the service stops, so the run of
-/// Windows they are first tried in is not over, and a crash later in it
-/// must still be found at the next start. A service that starts again in
-/// the same run of Windows finds its record and carries on with the check.
+/// instead of deleting the values as `removed_at_start`. So is the record
+/// of a reload of this process whose check passed and that is still inside
+/// its two minutes: the same guard's record when a reload loaded the
+/// values. Not at a stop of the service: unlike what a start-up apply
+/// wrote, an override's values stay in force with the driver when the
+/// service stops, so the run of Windows they are first tried in is not
+/// over, and a crash later in it must still be found at the next start. A
+/// service that starts again in the same run of Windows finds its record
+/// and carries on with the check. The files behind memory are written when
+/// no operation of the engine's is in progress.
 ///
-/// Then a calibration under way is ended, at a stop and at a shutdown
-/// alike ([`calibration`]): its load is stopped and a cap it set taken
-/// away, which **writes the power plan**. Then the cap on the processor's
-/// frequency is put back, at a stop and at a shutdown alike ([`cpu_cap`]),
-/// which **writes the power plan** where it still holds this app's cap.
+/// Then the gate is closed ([`EngineSlot::end_tuning`]), which waits for
+/// the change in flight. What that change may have done meanwhile is
+/// looked at again (a cap it set is put back once more), and an engine it
+/// put into the slot gets the steps above now.
 ///
 /// Then every GPU with something applied is put back to what was there
 /// before this app's first change, read back by the engine, and logged.
@@ -479,17 +606,14 @@ pub const SHUTDOWN_PUTS_BACK_RAISED: &str = "stopping: Windows is shutting down,
 ///
 /// It can take as long as a driver call, so the stop runs it on a thread of
 /// its own ([`spawn_settle`]) and waits for it within a limit.
-/// The first run under an override, settled when Windows shuts down and at
-/// no other stop ([`settle_at_stop`] says why). The journal only.
-fn settle_first_runs_at_shutdown(engine: &Engine, stopping: Stopping) {
-    if stopping == Stopping::Shutdown {
-        for line in engine.settle_override_first_runs_at_stop() {
-            log::line(&line);
-        }
-    }
-}
-
 pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
+    // Nothing new begins from now on, while a change in flight still holds
+    // the gate (a reload of the display adapter, a hold stuck in a vendor
+    // call).
+    slot.begin_stop();
+    let before = slot.get();
+    let settled = before.as_ref().map(|engine| settle_before_the_gate(engine, stopping));
+    // What needs the hardware waits for the change in flight.
     slot.end_tuning();
     let Some(engine) = slot.get() else {
         log::line(
@@ -497,25 +621,21 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
         );
         return;
     };
-    // A calibration under way first, then the cap, at a stop and at a
-    // shutdown alike, and also on a closed engine: neither asks a driver, so
-    // a driver call that hangs below cannot keep the load running or the
-    // cap in the power plan.
-    calibration::calibration_at_stop(&engine, stopping);
-    cpu_cap::cap_at_stop(&engine, stopping);
+    match (&before, &settled) {
+        (Some(before), Some(settled)) if Arc::ptr_eq(before, &engine) => {
+            settle_again_after_the_gate(&engine, stopping, settled);
+        }
+        // The engine a change in flight put into the slot (the first
+        // engine, with its start-up apply): nothing of it was settled yet.
+        _ => {
+            settle_before_the_gate(&engine, stopping);
+        }
+    }
     if engine.is_closed() {
         settle_while_closed(&engine, stopping);
         write_what_is_behind(&engine, true);
         return;
     }
-    // Before anything is asked of the driver: a put-back that hangs must
-    // not keep the record from being settled.
-    if stopping != Stopping::Failed {
-        for line in engine.settle_start_up_apply(Settle::Stopped) {
-            log::line(&line);
-        }
-    }
-    settle_first_runs_at_shutdown(&engine, stopping);
     let applied = applied_states(&engine);
     if applied.is_empty() {
         log::line("stopping: the service has nothing applied, so nothing has to be put back");
@@ -602,5 +722,7 @@ mod power_tests;
 mod safeguard_tests;
 #[cfg(test)]
 mod start_up_tests;
+#[cfg(test)]
+mod stop_gate_tests;
 #[cfg(test)]
 mod tests;

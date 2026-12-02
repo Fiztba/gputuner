@@ -41,7 +41,12 @@
 //!    at factory, deleted (`ineffective`) with no second restart, since the
 //!    driver holds nothing of them; anything else, deleted (`unexpected`)
 //!    and the adapter restarted once more so that the driver lets go of
-//!    what it loaded.
+//!    what it loaded. A reload whose record does not say that the restart
+//!    is known to have happened ([`super::journal::ReloadRecord::restarted`])
+//!    and a driver that reports every touched maximum at factory make no
+//!    verdict: the driver may never have reloaded, so the check records no
+//!    proof and takes the record back, and the override stays `written`
+//!    (brief P46-F; the check decides this, since it reads afresh).
 //! 7. No reload of this app's under way, and the driver reports every
 //!    touched maximum at its factory value: nothing; it still waits for a
 //!    driver load.

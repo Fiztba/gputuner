@@ -64,6 +64,9 @@ pub struct HandWatcher {
     /// Set: a restart tells the newest watch's handler `Stopping` about
     /// the adapter first, on the restarting thread, as Windows does.
     stops_on_restart: AtomicBool,
+    /// Set: every restart tells the handler `Stopping` first, whatever it
+    /// then answers (a call that fails after Windows stopped the device).
+    stops_on_any_restart: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -157,6 +160,12 @@ impl HandWatcher {
     pub fn stop_on_restart(&self, stops: bool) {
         self.stops_on_restart.store(stops, Ordering::SeqCst);
     }
+
+    /// Makes every later restart tell the newest watch's handler that the
+    /// adapter is about to stop, whatever the restart then answers.
+    pub fn stop_on_any_restart(&self, stops: bool) {
+        self.stops_on_any_restart.store(stops, Ordering::SeqCst);
+    }
 }
 
 impl AdapterWatcher for HandWatcher {
@@ -200,7 +209,8 @@ impl AdapterWatcher for HandWatcher {
         lock(&self.restarts).push(instance_id.to_owned());
         let answer = lock(&self.answers).pop_front().unwrap_or(Ok(RestartOutcome::Restarted));
         let restarted = matches!(answer, Ok(RestartOutcome::Restarted));
-        if restarted && self.stops_on_restart.load(Ordering::SeqCst) {
+        let any = self.stops_on_any_restart.load(Ordering::SeqCst);
+        if any || (restarted && self.stops_on_restart.load(Ordering::SeqCst)) {
             self.fire(AdapterEvent::Stopping, Some(instance_id));
         }
         answer

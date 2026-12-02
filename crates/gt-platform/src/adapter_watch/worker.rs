@@ -31,10 +31,24 @@ pub(super) fn open_adapter(shared: &Arc<Shared>, adapter: usize, instance_id: &s
     match os::register(&os::handle_filter(handle), shared, Source::Handle { adapter, token }) {
         Ok(registration) => {
             registry.0.insert(token, registration);
-            if let Some(handle) = shared.lock().finish_open(adapter, token) {
-                // The watch ended while Windows was being given the handle; the
-                // registration goes with the rest at the worker's end.
+            let (handle, gone) = {
+                let mut state = shared.lock();
+                let handle = state.finish_open(adapter, token);
+                (handle, state.gone_meanwhile(adapter, token))
+            };
+            if let Some(handle) = handle {
+                // The watch ended, or the interface went, while Windows was
+                // being given the handle. After an end the registration goes
+                // with the rest at the worker's end.
                 shared.close(handle);
+            }
+            if gone {
+                // An interface that went: its registration is released now,
+                // as the notice's own steps would have had it released.
+                if let Some(registration) = registry.0.remove(&token) {
+                    registration.release();
+                }
+                shared.lock().released(token);
             }
         }
         Err(cr) => {

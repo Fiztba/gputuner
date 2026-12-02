@@ -51,6 +51,10 @@ pub struct ReloadBegun {
     pub purpose: ReloadPurpose,
     /// Which restart of the request this is: 1.
     pub attempt: u32,
+    /// When the record began, in seconds since the Unix epoch: what names
+    /// the record when the service writes that the restart is known to have
+    /// happened ([`Engine::reload_restarted`]).
+    pub begun_at_unix_s: u64,
 }
 
 /// What [`Engine::reload_not_back`] came to.
@@ -129,14 +133,16 @@ impl Engine {
         if let Err(error) = self.put_back_for_reload(found, who, &mut lines) {
             return (Err(error), lines);
         }
+        let begun_at_unix_s = unix_now();
         let record = ReloadRecord {
-            begun_at_unix_s: unix_now(),
+            begun_at_unix_s,
             boot_session: (self.boot_session)(),
             attempt: 1,
             purpose,
             who: who.to_owned(),
             process: process_token(),
             checked_at_unix_s: None,
+            restarted: None,
         };
         entry.reload = Some(record);
         if let Err(error) = journal::save(dir, trust, &entry) {
@@ -155,7 +161,7 @@ impl Engine {
             purpose.words()
         ));
         let state = self.override_after(found, &before);
-        (Ok(ReloadBegun { state, instance_id, purpose, attempt: 1 }), lines)
+        (Ok(ReloadBegun { state, instance_id, purpose, attempt: 1, begun_at_unix_s }), lines)
     }
 
     /// Step 1 of [`Engine::begin_reload`]: the checks, from `view`, read
@@ -297,6 +303,49 @@ impl Engine {
         vec![line]
     }
 
+    /// Records in the record of the reload of `gpu`'s driver that began at
+    /// `begun_at_unix_s` that the restart of the display adapter is known
+    /// to have happened, `how` saying how it is known (Windows answered
+    /// that it restarted the device, or the service's watch saw the device
+    /// stop, go or arrive after Windows was asked). Only a record still
+    /// under way, begun then and not yet so marked, is written; the first
+    /// evidence stays. Writes the override journal and nothing else, and
+    /// reads no hardware, so that a closed engine can do it. Returns the
+    /// line for the service log, `None` when nothing was to be written.
+    ///
+    /// Without it, a check after the reload that finds every touched
+    /// maximum at its factory value makes no verdict
+    /// ([`Engine::override_at_start`]): the driver may never have reloaded.
+    pub fn reload_restarted(&self, gpu: &GpuId, begun_at_unix_s: u64, how: &str) -> Option<String> {
+        let (dir, trust) = self.override_home().ok()?;
+        let _one = journal::lock();
+        let mut entry = match journal::load(dir, trust, gpu) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return None,
+            Err(error) => {
+                return Some(format!(
+                    "{}: the restart of the display adapter is known to have happened ({how}), and \
+                     that could not be recorded, because the override journal cannot be used: \
+                     {error}",
+                    on(gpu)
+                ))
+            }
+        };
+        let record = entry.reload.as_mut().filter(|record| {
+            record.under_way() && record.begun_at_unix_s == begun_at_unix_s && record.restarted.is_none()
+        })?;
+        record.restarted = Some(how.to_owned());
+        Some(match journal::save(dir, trust, &entry) {
+            Ok(()) => format!("{}: the restart of the display adapter is known to have happened: {how}", on(gpu)),
+            Err(error) => format!(
+                "{}: the restart of the display adapter is known to have happened ({how}), and that \
+                 could not be recorded: {error}; a check that finds the driver at its factory values \
+                 makes no verdict",
+                on(gpu)
+            ),
+        })
+    }
+
     /// Whether this engine is one that ends the wait after a reload of
     /// `gpu`'s driver: not closed, with the GPU, the GPU well by the rule
     /// the decisions at start use ([`not_well`]: its backend whole, not
@@ -400,6 +449,7 @@ impl Engine {
             who: record.who,
             process: process_token(),
             checked_at_unix_s: None,
+            restarted: None,
         });
         if let Err(error) = journal::save(dir, trust, &closed) {
             lines.push(format!(
@@ -522,6 +572,7 @@ impl Engine {
             who: who.unwrap_or("the service").to_owned(),
             process: process_token(),
             checked_at_unix_s: None,
+            restarted: None,
         });
         match journal::save(dir, trust, &entry) {
             Ok(()) => {

@@ -124,6 +124,10 @@ pub struct Adapters {
     /// answered, each waiting for an engine with its GPU
     /// ([`Adapters::reload_answered`]).
     reloads: Mutex<Vec<Reloading>>,
+    /// The restarts this app asked Windows for whose evidence the watch
+    /// looks out for ([`Adapters::arm_restart`]): whether the adapter is
+    /// known to have restarted.
+    armed: Mutex<Vec<reloads::Armed>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -144,6 +148,7 @@ impl Adapters {
             watched: Mutex::new(Vec::new()),
             closed_for: Mutex::new((Vec::new(), None)),
             reloads: Mutex::new(Vec::new()),
+            armed: Mutex::new(Vec::new()),
         })
     }
 
@@ -304,6 +309,11 @@ impl Adapters {
     /// What the service does about one event.
     pub fn on_event(&self, slot: &EngineSlot, event: AdapterEvent, id: Option<&str>) {
         let adapter = named(id);
+        // First, and in memory only: evidence that a restart this app asked
+        // for happened.
+        if let Some(id) = id {
+            self.saw(event, id);
+        }
         match event {
             AdapterEvent::Stopping => self.stopping(slot, id, &adapter),
             AdapterEvent::Gone if !self.is_watched(id) => log::line(&format!(
@@ -414,11 +424,20 @@ impl Adapters {
     /// never on the handler's. Every step is logged. A watch that cannot be
     /// started is a line in the log, and the old one is ended all the same:
     /// it watches the adapters of an engine that is gone.
+    ///
+    /// `closes` is how many closes for an adapter there had been
+    /// ([`Adapters::closes`]) before `engine` was put into the slot. What
+    /// the engine before it was closed for is done with, unless an adapter
+    /// was closed for since (a `Stopping` notice that came between, which
+    /// closed this engine too): that is not forgotten, so that the
+    /// supervisor still looks for the adapter's return (brief P46-F,
+    /// finding 4).
     pub fn watch_engine(
         self: &Arc<Self>,
         slot: &Arc<EngineSlot>,
         engine: &Engine,
         running: &mut Option<Box<dyn RunningWatch>>,
+        closes: u64,
     ) {
         let gpus = &engine.system().gpus;
         let ids = match self.watcher.present() {
@@ -448,8 +467,20 @@ impl Adapters {
             }
         };
         // An engine of its own: whatever the one before was closed for is
-        // done with.
-        *lock(&self.closed_for) = (Vec::new(), None);
+        // done with, unless an adapter was closed for since this engine was
+        // taken. A close counts itself before it names its adapter here, so
+        // a close that this does not see adds its adapter afterwards.
+        {
+            let mut closed_for = lock(&self.closed_for);
+            if self.closes() == closes && !engine.is_closed() {
+                *closed_for = (Vec::new(), None);
+            } else {
+                log::line(
+                    "adapter watch: a display adapter was closed for while the engine was taken \
+                     into use; its return is still looked for",
+                );
+            }
+        }
         let started = self.watcher.start(&ids, self.handler(slot));
         let old = running.take();
         match started {

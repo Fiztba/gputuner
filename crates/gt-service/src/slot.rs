@@ -18,7 +18,10 @@
 //! so does every change to the stored profiles. A stop closes the gate
 //! ([`EngineSlot::end_tuning`]) before it puts back what was applied, so
 //! that nothing is applied behind its back and left on the GPU with nobody
-//! watching.
+//! watching. Before that, without waiting, it marks that it has begun
+//! ([`EngineSlot::begin_stop`]): no change begins from then on, and what
+//! needs no gate (the cap on the processor's frequency) is put back while a
+//! change in flight still holds it.
 //!
 //! In Safe Mode the gate for changes to hardware stays shut for the whole
 //! run ([`EngineSlot::change_hardware`] refuses with [`Refused::SafeMode`]):
@@ -27,7 +30,8 @@
 //! ([`EngineSlot::with_safe_mode`]), so that it is tested outside Safe Mode.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gt_engine::settings_store::Trust;
@@ -49,6 +53,10 @@ pub struct EngineSlot {
     /// `true` once the service has begun to stop: no change is made after
     /// that.
     tuning_gate: Mutex<bool>,
+    /// Set, without waiting for the gate, once the service has begun to
+    /// stop ([`EngineSlot::begin_stop`]): no change begins after that, also
+    /// while a change in flight still holds the gate.
+    stopping: AtomicBool,
     /// Set for a run in Safe Mode: no change to hardware is made at all.
     safe_mode: bool,
 }
@@ -159,11 +167,23 @@ impl EngineSlot {
     /// `change` can take as long as a driver call, so this is never called
     /// from the accept loop.
     pub fn tune<R>(&self, change: impl FnOnce() -> R) -> Option<R> {
-        let ended = self.tuning_gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if *ended {
+        let _gate = self.enter()?;
+        Some(change())
+    }
+
+    /// Takes the gate for one change, or `None` once the service has begun
+    /// to stop. A stop that has begun is seen before the gate is waited for
+    /// (a change asked for meanwhile is refused at once, not after the
+    /// change in flight) and again once it is had.
+    fn enter(&self) -> Option<MutexGuard<'_, bool>> {
+        if self.stopping.load(Ordering::SeqCst) {
             return None;
         }
-        Some(change())
+        let ended = self.tuning_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if *ended || self.stopping.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(ended)
     }
 
     /// Runs `change`, which writes to hardware or to the registry, through
@@ -175,10 +195,7 @@ impl EngineSlot {
     /// once the service has begun to stop ([`Refused::Stopping`]) and
     /// throughout a run in Safe Mode ([`Refused::SafeMode`]).
     pub fn change_hardware<R>(&self, change: impl FnOnce() -> R) -> Result<R, Refused> {
-        let ended = self.tuning_gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if *ended {
-            return Err(Refused::Stopping);
-        }
+        let Some(_gate) = self.enter() else { return Err(Refused::Stopping) };
         if self.safe_mode {
             return Err(Refused::SafeMode);
         }
@@ -200,10 +217,7 @@ impl EngineSlot {
         engine: Engine,
         at_start: impl FnOnce(&Engine) -> R,
     ) -> Result<(Arc<Engine>, R), Engine> {
-        let ended = self.tuning_gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if *ended {
-            return Err(engine);
-        }
+        let Some(_gate) = self.enter() else { return Err(engine) };
         let outcome = at_start(&engine);
         let (engine, _) = self.install(engine);
         Ok((engine, outcome))
@@ -214,7 +228,18 @@ impl EngineSlot {
     /// calls it before it puts back what was applied, on a thread that may
     /// wait as long as a driver call.
     pub fn end_tuning(&self) {
+        self.begin_stop();
         *self.tuning_gate.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+
+    /// Marks that the service has begun to stop, without waiting for the
+    /// change in flight: from now on no change begins ([`Refused::Stopping`]),
+    /// while one that is already inside the gate goes on until it ends. The
+    /// stop calls it first of all, so that it can put back what needs no
+    /// gate (the cap on the processor's frequency, a calibration's load)
+    /// before it waits for the gate with [`EngineSlot::end_tuning`].
+    pub fn begin_stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
     }
 }
 

@@ -55,6 +55,22 @@ pub struct ReloadRecord {
     /// stays in progress for two minutes with the GPU answering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at_unix_s: Option<u64>,
+    /// How the restart of the display adapter is known to have happened,
+    /// in a sentence: Windows answered that it restarted the device, or the
+    /// service's watch over the adapters saw that device stop, go or arrive
+    /// after Windows was asked ([`crate::Engine::reload_restarted`]).
+    /// `None` while that is not known: a check that then finds every
+    /// touched maximum at its factory value makes no verdict, because the
+    /// driver may never have reloaded (brief P46-F, finding 1).
+    ///
+    /// A record of an earlier build has no such field and reads `None`,
+    /// "not known": that build recorded no evidence. It changes no decision
+    /// in practice: such a record is always found by another process of the
+    /// service (the one the upgrade started), and a load's record from
+    /// another process has the values deleted at start before any check is
+    /// made (step 4 of [`crate::ceiling::at_start`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted: Option<String>,
 }
 
 impl ReloadRecord {

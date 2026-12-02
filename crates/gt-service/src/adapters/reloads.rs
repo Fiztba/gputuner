@@ -5,13 +5,16 @@
 //! Windows to restart it through the seam ([`super::AdapterWatcher`]), and
 //! keeps each restart that Windows answered until an engine with the GPU
 //! has been taken into use ([`Adapters::reload_answered`]). The supervisor
-//! counts the wait from Windows' answer.
+//! counts the wait from Windows' answer. It also looks out for the evidence
+//! that a restart it asked for happened ([`Adapters::arm_restart`]), which
+//! goes into the reload's record.
 
 use std::time::{Duration, Instant};
 
 use gt_core::{GpuId, GpuIdentity};
 use gt_engine::{CloseReport, Engine};
 use gt_platform::adapter_restart::RestartOutcome;
+use gt_platform::adapter_watch::AdapterEvent;
 
 use super::{adapters_of, lock, Adapters, RestartFailure};
 
@@ -78,28 +81,61 @@ impl Adapters {
     /// itself.
     pub fn reload_over(&self, gpu: &GpuId) {
         lock(&self.reloads).retain(|reload| &reload.gpu != gpu);
+        self.disarm(gpu);
     }
 
     /// An engine was taken into use: the restarts it answers wait no
     /// longer, those of the GPUs it has and that are well in it
     /// ([`Engine::well_for_reload`]). Returns them. A GPU missing from it,
     /// or unwell in it, keeps waiting, so that the wait decides.
+    ///
+    /// `well_for_reload` reads the power side, a vendor call that can hang,
+    /// and a client inside the gate for changes to hardware takes the same
+    /// list to note Windows' answer ([`Adapters::reload_answered`]). So the
+    /// list is copied, judged with no lock held, and only the entries that
+    /// matched and are still there exactly as they were are taken out: one
+    /// answered again meanwhile (a newer restart of the same GPU) waits on,
+    /// and one taken out meanwhile (its wait ran out) is not given back
+    /// (brief P46-F, finding 5).
     pub fn engine_taken(&self, engine: &Engine) -> Vec<Reloading> {
-        let mut reloads = lock(&self.reloads);
-        let (back, waiting): (Vec<Reloading>, Vec<Reloading>) =
-            reloads.drain(..).partition(|reload| engine.well_for_reload(&reload.gpu));
-        *reloads = waiting;
+        let waiting = lock(&self.reloads).clone();
+        let well: Vec<Reloading> =
+            waiting.into_iter().filter(|reload| engine.well_for_reload(&reload.gpu)).collect();
+        if well.is_empty() {
+            return Vec::new();
+        }
+        let back: Vec<Reloading> = {
+            let mut reloads = lock(&self.reloads);
+            well.into_iter()
+                .filter(|reload| match reloads.iter().position(|now| now == reload) {
+                    Some(at) => {
+                        reloads.remove(at);
+                        true
+                    }
+                    None => false,
+                })
+                .collect()
+        };
+        for reload in &back {
+            self.disarm(&reload.gpu);
+        }
         back
     }
 
     /// Takes out and returns the restarts that have waited `wait` since
     /// Windows answered, with no engine with their GPU taken into use.
     pub fn reloads_due(&self, wait: Duration) -> Vec<Reloading> {
-        let mut reloads = lock(&self.reloads);
-        let now = Instant::now();
-        let (due, waiting): (Vec<Reloading>, Vec<Reloading>) =
-            reloads.drain(..).partition(|reload| now.duration_since(reload.answered) >= wait);
-        *reloads = waiting;
+        let due: Vec<Reloading> = {
+            let mut reloads = lock(&self.reloads);
+            let now = Instant::now();
+            let (due, waiting): (Vec<Reloading>, Vec<Reloading>) =
+                reloads.drain(..).partition(|reload| now.duration_since(reload.answered) >= wait);
+            *reloads = waiting;
+            due
+        };
+        for reload in &due {
+            self.disarm(&reload.gpu);
+        }
         due
     }
 
@@ -109,3 +145,93 @@ impl Adapters {
         lock(&self.reloads).clone()
     }
 }
+
+/// A restart of a display adapter that this app is about to ask Windows
+/// for, or has asked for, and the evidence that it happened, once there is
+/// some (brief P46-F, finding 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Armed {
+    gpu: GpuId,
+    instance_id: String,
+    /// When the record of the reload began: it names the record.
+    begun_at_unix_s: u64,
+    /// How the restart is known to have happened, in a sentence.
+    seen: Option<String>,
+}
+
+impl Adapters {
+    /// The restart of `instance_id`, the adapter of `gpu`, is about to be
+    /// asked for, for the record of a reload that began at
+    /// `begun_at_unix_s`: from now on, what the watch sees of that adapter
+    /// stop, go or arrive is evidence that it restarted. In memory only.
+    pub fn arm_restart(&self, gpu: &GpuId, instance_id: &str, begun_at_unix_s: u64) {
+        let mut armed = lock(&self.armed);
+        armed.retain(|entry| &entry.gpu != gpu);
+        let (gpu, instance_id) = (gpu.clone(), instance_id.to_owned());
+        armed.push(Armed { gpu, instance_id, begun_at_unix_s, seen: None });
+    }
+
+    /// Windows answered that it restarted the adapter of `gpu`.
+    pub fn restart_made(&self, gpu: &GpuId) {
+        let mut armed = lock(&self.armed);
+        if let Some(entry) = armed.iter_mut().find(|entry| &entry.gpu == gpu && entry.seen.is_none()) {
+            entry.seen = Some(format!(
+                "Windows answered that it restarted the display adapter {}",
+                entry.instance_id
+            ));
+        }
+    }
+
+    /// The watch saw `event` about the adapter `id`: for a restart that is
+    /// armed, a stop, a removal or an arrival is evidence that it happened;
+    /// a stop Windows cancelled is not. Called first by the handler, on
+    /// Windows' thread: it takes one lock and touches nothing else.
+    pub(super) fn saw(&self, event: AdapterEvent, id: &str) {
+        let verb = match event {
+            AdapterEvent::Stopping => "stop",
+            AdapterEvent::Gone => "go",
+            AdapterEvent::Arrived => "arrive",
+            AdapterEvent::StopCancelled => return,
+        };
+        let mut armed = lock(&self.armed);
+        for entry in armed.iter_mut().filter(|entry| entry.instance_id.eq_ignore_ascii_case(id)) {
+            if entry.seen.is_none() {
+                entry.seen = Some(format!(
+                    "the adapter watch saw the display adapter {id} {verb} after Windows was asked \
+                     to restart it"
+                ));
+            }
+        }
+    }
+
+    /// How the restart of `gpu`'s adapter is known to have happened, if it
+    /// is.
+    pub fn restart_seen(&self, gpu: &GpuId) -> Option<String> {
+        lock(&self.armed).iter().find(|entry| &entry.gpu == gpu).and_then(|entry| entry.seen.clone())
+    }
+
+    /// Writes, through `engine` (closed or not: it writes the override
+    /// journal only), every piece of evidence seen so far into the record
+    /// of its reload ([`Engine::reload_restarted`]). The list is copied and
+    /// the journal written with no lock of this watch held. Returns the
+    /// lines for the log; none when nothing new was written.
+    pub fn record_restarts(&self, engine: &Engine) -> Vec<String> {
+        let seen: Vec<Armed> = lock(&self.armed).iter().filter(|entry| entry.seen.is_some()).cloned().collect();
+        seen.into_iter()
+            .filter_map(|entry| {
+                let how = entry.seen?;
+                engine.reload_restarted(&entry.gpu, entry.begun_at_unix_s, &how)
+            })
+            .collect()
+    }
+
+    /// The restart of `gpu`'s adapter is no longer looked out for: no
+    /// restart was made, or what came of it has been decided.
+    pub fn disarm(&self, gpu: &GpuId) {
+        lock(&self.armed).retain(|entry| &entry.gpu != gpu);
+    }
+}
+
+#[cfg(test)]
+#[path = "reloads_tests.rs"]
+mod tests;

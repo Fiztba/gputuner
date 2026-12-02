@@ -138,8 +138,17 @@ fn raw_names(counter: PDH_HCOUNTER) -> Result<Vec<String>, String> {
         if buf.is_empty() {
             return Ok(Vec::new());
         }
+        // What Windows says it wrote is read from `buf`: it has to fit.
+        let room = buf.len().saturating_mul(8) / std::mem::size_of::<PDH_RAW_COUNTER_ITEM_W>();
+        if usize::try_from(count).map_or(true, |count| count > room) {
+            return Err(format!(
+                "Windows listed {count} instances of its \"{COUNTER_SET}\" performance counters \
+                 into a buffer that holds {room}, so the CPU package's draw cannot be read"
+            ));
+        }
         // SAFETY: PDH succeeded and wrote `count` items at the start of
-        // `buf`, which is aligned and outlives this borrow.
+        // `buf`, which is aligned, holds at least that many (checked
+        // above) and outlives this borrow.
         let items = unsafe {
             std::slice::from_raw_parts(
                 buf.as_ptr().cast::<PDH_RAW_COUNTER_ITEM_W>(),

@@ -503,6 +503,14 @@ impl Engine {
             )];
         }
         watched.reload_check_done(gpu);
+        // A reload not known to have happened, and a driver that reports
+        // every touched maximum at factory: the driver may never have
+        // reloaded, so nothing can be said of the values (brief P46-F,
+        // finding 1). No verdict, no proof; the record is taken back.
+        let unseen = entry.reload_under_way().is_some_and(|record| record.restarted.is_none());
+        if unseen && driver_holds(&entry, Ok(&power.value.policies)) == DriverHolds::Factory {
+            return self.reload_not_made(dir, trust, entry);
+        }
         if let Some(session) = (self.boot_session)() {
             let began_at_unix_s = unix_now();
             entry.first_run.get_or_insert(crate::ceiling::FirstRun { boot_session: session, began_at_unix_s });
@@ -516,6 +524,43 @@ impl Engine {
         let mut lines = vec![format!("{}: {head}", on(gpu))];
         lines.extend(self.carry_out_check(dir, trust, found, entry, &power.value));
         lines
+    }
+
+    /// The check after a reload that is not known to have happened found
+    /// every touched maximum at its factory value: no verdict is made and no
+    /// proof recorded, and the record of the reload is taken back, so that
+    /// the override stays `written` and a later reload is not refused as
+    /// one under way. Writes the override journal and nothing else. Called
+    /// with the journal's lock held. Returns the log lines.
+    fn reload_not_made(
+        &self,
+        dir: &Path,
+        trust: &Trust,
+        mut entry: crate::ceiling::OverrideJournal,
+    ) -> Vec<String> {
+        let gpu = entry.gpu.clone();
+        let head = format!(
+            "{}: the driver reports every maximum the values touched at its factory value, and the \
+             restart of the display adapter GPUTuner asked for is not known to have happened \
+             (Windows did not answer that it restarted it, and the watch did not see it stop or \
+             arrive): the reload was not made, so nothing can be said of the values; the override \
+             stays written, and a restart of Windows or another reload loads it",
+            on(&gpu)
+        );
+        entry.reload = None;
+        let tail = match journal::save(dir, trust, &entry) {
+            Ok(()) => format!(
+                "{}: the record that a reload of the graphics driver began is taken back; no \
+                 verdict was made and no proof was recorded",
+                on(&gpu)
+            ),
+            Err(error) => format!(
+                "{}: no verdict was made and no proof was recorded, and the record that a reload \
+                 began could not be taken back: {error}",
+                on(&gpu)
+            ),
+        };
+        vec![head, tail]
     }
 
     /// Settles the record of a reload on `gpu` whose check passed, once it

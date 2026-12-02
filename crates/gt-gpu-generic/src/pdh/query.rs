@@ -115,6 +115,12 @@ impl Drop for GpuCounters {
     }
 }
 
+/// Whether `count` items of `T` fit a buffer of `words` 8-byte words. Pure.
+pub(super) fn items_fit<T>(count: u32, words: usize) -> bool {
+    let room = words.saturating_mul(8) / std::mem::size_of::<T>().max(1);
+    usize::try_from(count).is_ok_and(|count| count <= room)
+}
+
 /// Reads every instance of a wildcard counter as (instance name, value).
 pub(super) fn read_array(counter: PDH_HCOUNTER, format: PDH_FMT) -> Result<Vec<(String, Value)>, GenericError> {
     const CALL: &str = "PdhGetFormattedCounterArrayW";
@@ -141,9 +147,14 @@ pub(super) fn read_array(counter: PDH_HCOUNTER, format: PDH_FMT) -> Result<Vec<(
         if buf.is_empty() {
             return Ok(Vec::new());
         }
+        // What Windows says it wrote is read from `buf`: it has to fit.
+        if !items_fit::<PDH_FMT_COUNTERVALUE_ITEM_W>(count, buf.len()) {
+            return Err(GenericError::Pdh { call: CALL, status: PDH_MORE_DATA });
+        }
         let mut out = Vec::with_capacity(count as usize);
         // SAFETY: PDH succeeded and wrote `count` items at the start of
-        // `buf`, which is aligned and outlives this borrow.
+        // `buf`, which is aligned, holds at least that many (checked
+        // above) and outlives this borrow.
         let items = unsafe {
             std::slice::from_raw_parts(buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(), count as usize)
         };

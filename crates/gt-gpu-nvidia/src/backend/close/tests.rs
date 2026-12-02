@@ -305,6 +305,43 @@ fn this_machines_libraries_close_in_the_order_of_the_probe_and_open_again() {
     }
 }
 
+/// Two sets of the libraries in one process, as a repeated discovery makes
+/// beside the engine in use (`gt-service`, `supervisor/discover.rs`): the
+/// one that is let go must not take the other's libraries away. Each set
+/// unloads NVAPI and shuts NVML down when it goes; whether the libraries
+/// count their users themselves was read from no document, so it is tried
+/// here, in both orders, on the libraries this machine has. Reads only.
+#[test]
+fn a_set_of_libraries_that_goes_leaves_another_set_of_the_process_in_use() {
+    if let Ok(first) = Nvapi::load() {
+        let before = first.physical_gpus().map(|gpus| gpus.len()).ok();
+        let second = Nvapi::load().expect("NVAPI loads a second time beside the first");
+        assert_eq!(second.physical_gpus().map(|gpus| gpus.len()).ok(), before);
+        // The newer one goes (a discovery whose result is not wanted).
+        drop(second);
+        let after = first.physical_gpus().map(|gpus| gpus.len()).ok();
+        assert_eq!(after, before, "NVAPI still answers after the second set went");
+        // The older one goes (an engine that was replaced).
+        let second = Nvapi::load().expect("NVAPI loads again");
+        drop(first);
+        let after = second.physical_gpus().map(|gpus| gpus.len()).ok();
+        assert_eq!(after, before, "NVAPI still answers after the first set went");
+        eprintln!("two sets of NVAPI: {before:?} GPUs answered throughout");
+    }
+    if let Ok(first) = Nvml::load() {
+        let name = |nvml: &Nvml| nvml.device_by_index(0).and_then(|device| device.name()).ok();
+        let before = name(&first);
+        let second = Nvml::load().expect("NVML loads a second time beside the first");
+        assert_eq!(name(&second), before);
+        drop(second);
+        assert_eq!(name(&first), before, "NVML still answers after the second set went");
+        let second = Nvml::load().expect("NVML loads again");
+        drop(first);
+        assert_eq!(name(&second), before, "NVML still answers after the first set went");
+        eprintln!("two sets of NVML: the first device's name was read throughout: {}", before.is_some());
+    }
+}
+
 /// The client keeps NVAPI loaded: with the `Nvapi` it was opened through
 /// dropped first, it still reads, and it is closed before the library is
 /// unloaded when it goes.

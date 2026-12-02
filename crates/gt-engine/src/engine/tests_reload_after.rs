@@ -107,7 +107,11 @@ fn a_ceiling_loaded_by_a_reload_is_held_before_the_check_and_goes_on_trial_at_on
 fn values_a_reload_did_not_load_are_ineffective_with_no_second_restart() {
     let mut machine = Machine::new("reload-ineffective");
     machine.proof_written();
-    machine.begin().0.unwrap();
+    let begun = machine.begin().0.unwrap();
+    // Windows answered that it restarted the adapter.
+    let line = machine.engine().reload_restarted(&id(), begun.begun_at_unix_s, "Windows answered that it restarted the display adapter (a test)");
+    assert_eq!(line.as_deref(), Some("override on GPU g0: the restart of the display adapter is known to have happened: Windows answered that it restarted the display adapter (a test)"));
+    assert!(machine.engine().reload_restarted(&id(), begun.begun_at_unix_s, "again").is_none(), "the first evidence stays");
     let lines = machine.reload_to(175_000);
     assert!(has(&lines, "found that the override did not take: the maximum of policy 0 (total board power) still reads 175.0 W, where 174.0 W was written"), "{lines:?}");
     assert!(has(&lines, "the proof failed, and that is recorded"), "{lines:?}");
@@ -119,6 +123,73 @@ fn values_a_reload_did_not_load_are_ineffective_with_no_second_restart() {
     assert!(machine.journal().reload.is_none() && machine.journal().deleted_after_load.is_none());
     assert!(machine.engine().wanted_reloads().is_empty());
     assert!(machine.proof_record().is_some_and(|proof| !proof.passed));
+}
+
+/// Brief P46-F, finding 1: a reload whose restart is not known to have
+/// happened (the restart's call failed in a way that may have restarted the
+/// adapter and Windows did not; the record could not be taken back; the
+/// request panicked after the record was written) meets a driver that
+/// reports every touched maximum at factory. Before, that was `ineffective`
+/// and the proof recorded as failed for good. Now it is no verdict: the
+/// override stays written, nothing is deleted, no proof is recorded, and the
+/// record is taken back so that the next reload is not refused.
+#[test]
+fn a_reload_not_known_to_have_happened_with_the_driver_at_factory_is_no_verdict() {
+    let mut machine = Machine::new("reload-unseen");
+    machine.proof_written();
+    machine.begin().0.unwrap();
+    assert!(machine.journal().reload.is_some_and(|record| record.restarted.is_none()));
+    let lines = machine.reload_to(175_000);
+    assert!(has(&lines, "the restart of the display adapter GPUTuner asked for is not known to have happened"), "{lines:?}");
+    assert!(has(&lines, "the reload was not made, so nothing can be said of the values; the override stays written, and a restart of Windows or another reload loads it"), "{lines:?}");
+    assert!(has(&lines, "the record that a reload of the graphics driver began is taken back; no verdict was made and no proof was recorded"), "{lines:?}");
+    assert!(!has(&lines, "The check after the driver loaded"), "{lines:?}");
+    assert!(machine.proof_record().is_none(), "no proof recorded");
+    let journal = machine.journal();
+    assert!(journal.is_written() && journal.reload.is_none() && journal.check.is_none() && journal.first_run.is_none());
+    let state = machine.state();
+    assert_eq!((state.status, state.reload_begun_at_unix_s), (OverrideStatus::Written, None));
+    assert_eq!(machine.ceiling.key_now().len(), 1, "nothing deleted");
+    assert!(machine.engine().wanted_reloads().is_empty());
+    assert!(machine.engine().well_for_reload(&id()), "the wait ends with this engine");
+    // The next reload is begun, and one that is known to have happened and
+    // finds the factory values is `ineffective` as before.
+    let begun = machine.begin().0.expect("not refused as one under way");
+    machine.engine().reload_restarted(&id(), begun.begun_at_unix_s, "the watch saw it stop (a test)").unwrap();
+    // Evidence for another record (an older one) is not written.
+    assert!(machine.engine().reload_restarted(&id(), begun.begun_at_unix_s + 1, "x").is_none());
+    machine.reload_to(175_000);
+    assert_eq!(machine.state().status, OverrideStatus::Ineffective);
+    assert!(machine.proof_record().is_some_and(|proof| !proof.passed));
+}
+
+/// Not known to have happened, and the driver reports the planned values or
+/// something else: the driver did load, so the verdict is made as before.
+#[test]
+fn a_reload_not_known_to_have_happened_keeps_every_verdict_but_factory() {
+    let mut machine = Machine::new("reload-unseen-planned");
+    machine.proof_written();
+    machine.begin().0.unwrap();
+    machine.reload_to(174_000);
+    assert_eq!(machine.state().status, OverrideStatus::OnTrial);
+    assert!(machine.proof_record().is_some_and(|proof| proof.passed));
+    let mut machine = Machine::new("reload-unseen-other");
+    machine.proof_written();
+    machine.begin().0.unwrap();
+    machine.reload_to(170_000);
+    assert_eq!(machine.closed_how(), Some(Closing::Unexpected));
+    assert_eq!(machine.engine().wanted_reloads(), [id()]);
+}
+
+/// A record of an earlier build has no `restarted`, and reads "not known";
+/// it is always found by another process, whose decision comes first.
+#[test]
+fn a_record_without_the_field_reads_not_known() {
+    let text = r#"{"begun_at_unix_s":5,"boot_session":7,"attempt":1,"purpose":"load","who":"w","process":3}"#;
+    let record: journal::ReloadRecord = serde_json::from_str(text).unwrap();
+    assert_eq!(record.restarted, None);
+    let written = serde_json::to_string(&record).unwrap();
+    assert!(!written.contains("restarted"), "{written}");
 }
 
 #[test]

@@ -88,7 +88,12 @@ impl Supervisor {
                     // hangs is caught by the discovery limit.
                     let recovery = if wanted {
                         phase.store(2, Ordering::SeqCst);
-                        recover_tuning(&engine, &slot, &stop)
+                        // What the watch has seen of a restart this app
+                        // asked for goes into its record before this engine
+                        // decides about the override (brief P46-F, 1).
+                        let mut lines = adapters.record_restarts(&engine);
+                        lines.extend(recover_tuning(&engine, &slot, &stop));
+                        lines
                     } else {
                         Vec::new()
                     };

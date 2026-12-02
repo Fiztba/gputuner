@@ -207,6 +207,32 @@ fn a_removal_without_asking_tells_gone_once_whichever_comes_first() {
     assert_eq!(state.report().late, vec![(ID.to_owned(), "access is denied.".to_owned())]);
 }
 
+/// The interface goes while the worker is still giving its handle to
+/// Windows: the handle is not closed under the worker (until 2026-12-02
+/// it was, and the registration could be made with a closed handle or
+/// with a number that named something else by then). The worker closes
+/// it and releases the registration when it is done.
+#[test]
+fn a_removal_while_the_handle_is_being_registered_leaves_the_handle_to_the_worker() {
+    let mut state = WatchState::new(&[ID.to_owned()]);
+    assert!(state.begin_open(0, 5, PATH.to_owned(), 77));
+    assert!(!state.gone_meanwhile(0, 5));
+    // No close and no release now: only the telling.
+    assert_eq!(
+        state.on_class(ClassNotice::Removal(PATH.to_owned())),
+        vec![Step::Tell(AdapterEvent::Gone, id())]
+    );
+    assert_eq!(state.on_class(ClassNotice::Removal(PATH.to_owned())), vec![], "told once");
+    // The worker is done: it gets the handle to close, and is told to
+    // release the registration.
+    assert!(state.gone_meanwhile(0, 5));
+    assert_eq!(state.finish_open(0, 5), Some(77));
+    assert!(state.gone_meanwhile(0, 5));
+    state.released(5);
+    assert!(!state.gone_meanwhile(0, 5), "nothing is held any more");
+    assert_eq!(state.finish_open(0, 5), None);
+}
+
 #[test]
 fn a_stop_that_did_not_happen_is_cancelled_after_the_reopen() {
     let mut state = held(3);

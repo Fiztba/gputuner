@@ -55,6 +55,10 @@ const SUPERVISOR_MARGIN: Duration = Duration::from_secs(1);
 /// Why the service stops when the supervisor's thread has ended by itself.
 const SUPERVISOR_GONE: &str =
     "the thread that finds the hardware ended in a panic, which is logged above";
+/// Why the service stops when the watch over what is applied has ended by
+/// itself.
+const WATCH_GONE: &str = "the thread that watches what is applied ended in a panic, which is \
+    logged above; without it nothing holds a raised power ceiling or makes the override's checks";
 
 /// Everything one run of the service needs. [`Service::real`] is the
 /// installed service; tests use a private pipe name, their own engine and
@@ -575,6 +579,7 @@ fn serve_claimed(
                 ),
             }
             let supervisor = threads.supervisor.as_ref();
+            let watch = threads.watch.as_ref();
             let mut watchdog = Watchdog::new(timing.stall_floor);
             let mut tick = || {
                 watchdog.check(&ctx.slot, stop);
@@ -584,6 +589,15 @@ fn serve_claimed(
                 // clients could be told `starting` for ever.
                 if supervisor.is_some_and(JoinHandle::is_finished) && !stop.is_set() {
                     stop.fail(ServiceExit::Panic, SUPERVISOR_GONE);
+                }
+                // The same for the watch over what is applied: without it
+                // nothing holds a raised ceiling, makes the override's
+                // checks, counts the safeguard's brakes or moves a
+                // calibration on, while clients are still answered. The
+                // service's failure actions start it again, and a start
+                // settles everything (brief P46-F, finding 6).
+                if watch.is_some_and(JoinHandle::is_finished) && !stop.is_set() {
+                    stop.fail(ServiceExit::Panic, WATCH_GONE);
                 }
             };
             // Without the name, the run waits for it, ticking as the accept

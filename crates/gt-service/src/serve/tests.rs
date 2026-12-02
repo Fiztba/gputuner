@@ -417,6 +417,27 @@ fn a_supervisor_that_ends_by_itself_stops_the_service_with_exit_code_3() {
     assert_eq!(outcome.exit_code(), 3);
 }
 
+/// Brief P46-F, finding 6: the watch over what is applied ends by itself
+/// (here it panics as it starts, outside any turn: its pace is too long to
+/// be added to the clock) while no stop is asked for. Nothing would hold a
+/// raised ceiling, make the override's checks or count the brakes from then
+/// on, while clients are still answered; the service's tick notices and
+/// fails the service as for the supervisor, so that Windows restarts it.
+#[test]
+fn a_watch_that_ends_by_itself_stops_the_service_with_exit_code_3() {
+    let timing = Timing { applied_check_every: Duration::MAX, ..fast() };
+    let start = || Ok(engine_without_gpus());
+    let run = Run::start("serve-watch-gone", Limits::default(), timing, start);
+    wait_for("the service to own its pipe", || run.ready.load(Ordering::SeqCst));
+    let outcome = run.outcome_within(Duration::from_secs(10));
+    assert_eq!(outcome, Outcome {
+        requested: false,
+        failure: Some(ServiceExit::Panic),
+        abandon: false,
+    });
+    assert_eq!(outcome.exit_code(), 3);
+}
+
 pub(super) fn context() -> Context {
     Context {
         slot: Arc::new(EngineSlot::new()),

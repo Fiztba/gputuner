@@ -1015,6 +1015,81 @@ owner" and "Only the machine can tell" there.
 
 Tests after all of it: 2,587 Rust tests (5 ignored) and 266 and 610 in the window (876), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): 96 of 96 runs were clean.
 
+### The seventh round (2026-12-02): the two reviews that were still owed
+
+Three reviews had each named what no reviewer had covered. Two readers who had written
+none of the code took those: the engine's and the service's locking under many readers
+with the reload of the display adapter followed as a whole, and every buffer handed to
+the vendor's libraries and to Windows. Neither ran anything. Each finding was then
+shown by a test before code was changed. **All of it is tested against fakes, and the
+one test of the vendor's libraries reads only; none of it has run in the installed
+service.**
+
+**The locking and the reload.** Sound, among much else: no two paths take two locks in
+opposite order (`tuning_gate`, then `settings_gate`, then the slot; `tuning_gate`, then
+the tuning operation, then `journal::lock`, then the engine's `live`; the budget's
+operation, then the cap's); the fourth round's pattern (a guard that lives through a
+statement whose body locks again) is nowhere else; the handler for a stopping adapter
+takes no gate; events are sent without waiting; every guard taken with `try_` leaves
+its work owed for the next look; a lock a panic poisoned is taken all the same, and a
+change writes its file first and swaps memory in one step. Found, each shown by a test
+that failed:
+
+| Finding | Was | Now |
+|---|---|---|
+| **A reload that did not happen was judged as "the override does not work".** The check after a reload could not tell "the driver never reloaded" from "the driver reloaded and ignored the values": where Windows answered an error that may or may not have restarted the adapter, or the record of a reload could not be taken back, the next engine found the maxima at factory, deleted the values, closed the override as `ineffective`, and **for the proof recorded "failed" for that GPU model, firmware version and driver, so that no override was ever written there again** | "the check is made at once" | fixed: the reload's record says how the restart is known to have happened (`restarted`): Windows answered that it restarted the device, or the adapter watch saw that instance stop, go or arrive after the restart was asked for. A check that finds every touched maximum at factory with a restart **not known to have happened** makes no verdict, records no proof, deletes nothing and takes the record back; the override stays `written`, and the log says that a restart of Windows or another reload loads it. A restart known to have happened that finds factory values is `ineffective` as before, and planned values pass whatever is known. A record without the field (an older build's) reads as "not known"; such a record is only ever found by another process, which deletes the values as `removed_at_start` before any check |
+| A stop of the service waited for the gate before it put the CPU's cap back. A reload in the gate (the close and Windows' restart of the adapter) or a write stuck in a vendor call could hold it past the stop's five seconds: the process ended with the cap of a calibration or of the user **still in the power plan**, until the next start, and for good at an uninstall | `end_tuning` first | fixed: the stop first marks tuning as ended without waiting (nothing new starts), then ends a calibration and puts the cap back, then settles what needs no hardware (the start-up apply's record, a first run at a shutdown, what is behind memory), and only then waits for the gate. What a change that was in flight did meanwhile (a cap it set, an engine it put into the slot) is looked at again once the gate is had |
+| A reload request could work on an engine that had just been replaced: it closed the old engine and restarted the adapter while the engine in the slot was open, sampling and holding | not checked | fixed: inside the gate the request is refused when the slot's engine is not the session's ("the engine in use was replaced while this request waited ..., so nothing was restarted; connect again and ask again"), and no engine of a repeated discovery is taken into use while the service is stopping |
+| A fresh engine that was closed after its discovery had read it (a stopping adapter, or a reload's close) could be taken into use on its stale quality; the watch then forgot what the adapter was closed for, and without an arrival notice the service stayed on a closed engine with no hold and no ticks | quality read once | fixed: `adopt` looks again, lets a closed fresh engine go and says why, and what an adapter is closed for is forgotten only when nothing was closed since |
+| `Adapters::engine_taken` made a vendor call while it held the lock a client's reload answer needs: a call that hung blocked the supervisor and that client, with the gate held | under the lock | fixed: the list is copied, judged with no lock held, and only the entries that are still as they were are taken out |
+| Nothing noticed when the thread that watches what is applied died: the hold, the two minutes' checks, the safeguard's count and the calibration's ticks ended while clients were still answered, **a raised ceiling with nothing holding it** | only the supervisor was watched | fixed: the service's tick fails the service when the watch has ended with no stop asked for (the failure actions restart it, and a start settles everything), and both halves of the watch's turn are inside `catch_unwind`, a panic in one logged once |
+
+*Left open by these.* A stuck apply or revert that holds the engine's tuning operation
+still delays the start-up record's settling at a stop (the cap and the calibration are
+done before it). The second restart of an unload records no evidence; its decision
+does not need it. An arrival seen only after the new engine has decided does not undo
+a "no verdict": the user reloads again. **How often Windows answers an error for a
+restart it did make, or did not make, is not known, and neither is whether the adapter
+watch's notices always come: only the machine can tell whether a reload now ends in
+"no verdict" where it used to pass.** Not covered by this reader: the adapter watch's
+own threads, `secure_dir`'s locks, the pipe's read and write locks, the NVIDIA
+backend's own lock under many readers, the idle gate, the budget's clamp and guard
+from the inside.
+
+**The buffers.** Sound: every NVIDIA buffer's size against the version word written
+into it, the highest index read against each buffer, an exact length and version
+required by every decode, the three writes as true read-modify-writes; and on Windows'
+side the battery's and the device's structures, every registry length in bytes or
+characters as its call wants, the token's group count multiplied with a check, and
+the security descriptors' lifetimes. Found:
+
+| Finding | Outcome |
+|---|---|
+| Each set of the vendor's libraries unloads NVAPI and shuts NVML down when it goes, and a repeated discovery has a second set alive beside the engine's: if the libraries did not count their users, the set that goes would take the other's away, or tear it down under a call | **Tried on the development laptop, reading only, and it does not happen there:** with two sets loaded, the one that goes leaves the other answering, in either order, for NVAPI and for NVML (`a_set_of_libraries_that_goes_leaves_another_set_of_the_process_in_use`). Nothing was changed: a count of this app's own would, with libraries that count, leave them initialised when the module is freed. **This rests on the driver's behaviour**, and the test is its pin on whatever driver the tests are run on |
+| A count Windows fills in for an array of performance counters was used to read the buffer without being compared with it (the GPU's counters and the CPU's energy meter) | fixed: more items than the buffer holds is an error |
+| A SID inside an access-control entry was checked for its header, not for ending inside the entry | fixed: an entry whose SID claims more sub-authorities than it holds is malformed |
+| A removal notice could close a handle while the worker was giving it to Windows for a registration | fixed: the worker closes it and releases the registration when it is done, as at the end of the watch |
+
+**What rests on a layout of the vendor's that nobody here can check** (the reader's
+list, kept for the record): every NVAPI function id, signature and status code; the
+V/F curve's field offsets, base, stride and mask, the sensors' offsets and the
+platform packet's, which are pinned only by tests built from the same constants and
+not by bytes captured from a driver (only the thermal limit's buffer has recorded
+bytes; the power policies have the laptop's table re-entered as literals); NVML's
+structure sizes. Not covered by this reader: the crates' examples, most of
+`secure_dir/store.rs` beyond its unsafe calls, `safe_mode.rs` and
+`thread_priority.rs`.
+
+*Looked at and needing nothing:* the window's "two copies of the settings" (above, in
+the fifth and sixth rounds' lists) cannot lose a setting: each setting is written by a
+call of its own, and each page shows only the one it writes. A copy is stale only
+when another program changes a setting while the window is open.
+
+*Still owed after this round:* a review of the C# clients, and of the parts the two
+readers name as not covered. Everything under "Still open" in the sixth round stands.
+
+Tests after all of it: 2,604 Rust tests (5 ignored) and 266 and 610 in the window (876), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): 96 of 96 runs were clean.
+
 ## Capability model
 
 Nothing in the UI or CLI assumes a feature exists. Each GPU reports a list of
@@ -4317,7 +4392,10 @@ that says "restart" describes what is built; this paragraph is what replaces it.
   is made at once, where a driver load this app did not make waits its two minutes as a
   start of Windows does; and a check that fails has the values deleted and the adapter
   restarted once more, where otherwise the values are deleted and the driver keeps what
-  it loaded until it next loads. While a reload is under way the override's state says
+  it loaded until it next loads. (Since 2026-12-02 a third: the record says whether the
+  restart is known to have happened, and a check that finds factory values after a
+  restart not known to have happened makes no verdict; see "The seventh round".)
+  While a reload is under way the override's state says
   when it began (`reload_begun_at_unix_s`), and the clients wait on the state. The
   thirty seconds of step 6 are counted by the supervisor from Windows' answer; when they
   pass without the adapter's interface, the values are deleted through the registry

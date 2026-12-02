@@ -301,6 +301,37 @@ fn every_refusal_restarts_nothing() {
     rig.finish();
 }
 
+/// Brief P46-F, finding 3: the request took the engine in use from its
+/// session and waited for the gate; meanwhile a repeated discovery's engine
+/// was taken into use in its place. The request must not close the old
+/// engine and restart the adapter under the new one, which would go on
+/// sampling and holding while the driver goes: it is refused with a
+/// sentence the client can show, and nothing is closed or restarted.
+#[test]
+fn a_request_whose_engine_was_replaced_meanwhile_restarts_nothing() {
+    let rig = Rig::written("reload-replaced");
+    let old = rig.slot.get().unwrap();
+    let mut next = engine_in(&rig.dir, vec![gpu_of(&rig.gpu, &rig.ceiling, &FakeClose::closing())]);
+    next.set_boot_session_source(Arc::new(|| Some(MONDAY)));
+    let (next, replaced) = rig.slot.install(next);
+    assert!(Arc::ptr_eq(&replaced.unwrap(), &old));
+    let (lines, answer) = reload_driver(&rig.slot, &rig.adapters, &old, &rig.id(), WHO);
+    let (code, message) = answer.unwrap_err();
+    assert_eq!(code, ErrorCode::Unavailable);
+    assert!(message.contains("the engine in use was replaced while this request waited") && message.contains("nothing was restarted"), "{message}");
+    assert!(rig.watcher.restarts().is_empty(), "nothing restarted");
+    assert!(!next.is_closed() && !old.is_closed(), "nothing closed");
+    assert!(rig.record().is_none(), "no record");
+    assert!(has(&lines, "not reloaded: the engine in use was replaced"), "{lines:?}");
+    // On the engine in the slot the request is made as usual.
+    let (_, answer) = reload_driver(&rig.slot, &rig.adapters, &next, &rig.id(), WHO);
+    assert_eq!(answer.unwrap().answer, ReloadAnswer::Restarting);
+    assert!(next.is_closed());
+    assert!(old.shutdown_within(Duration::from_secs(5)));
+    drop(old);
+    rig.finish();
+}
+
 #[test]
 fn the_method_needs_the_override_level_and_answers_over_the_pipe() {
     use super::super::super::wire_tests::Server;

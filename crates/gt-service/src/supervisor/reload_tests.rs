@@ -368,6 +368,99 @@ fn a_check_made_after_the_engine_was_taken_is_carried_out() {
     }
 }
 
+/// Brief P46-F, finding 1 (a): the call that restarts the adapter fails in
+/// a way that may have restarted it, and Windows did not: no notice comes,
+/// the interface is still there, and the supervisor's own look brings a new
+/// engine on a driver that never reloaded. Its check finds every touched
+/// maximum at factory. That is no verdict: the override stays written, no
+/// proof is recorded, and the record is taken back, so that the next
+/// request is not refused as one under way.
+#[test]
+fn a_restart_windows_did_not_make_is_no_verdict_and_records_no_proof() {
+    let machine = Arc::new(Machine::new("sup-reload-unseen"));
+    let timing = Timing {
+        notice_wait: Duration::from_millis(100),
+        presence_every: Duration::from_millis(50),
+        ..quiet()
+    };
+    let rig = machine.rig(timing);
+    wait_for("the engine", || machine.status(&rig) == Some(OverrideStatus::Written));
+    let first = rig.slot.get().unwrap();
+    machine.watcher.answer_restart(Err(crate::adapters::RestartFailure {
+        text: "SetupDiCallClassInstaller failed (a test)".into(),
+        may_have_restarted: true,
+    }));
+    assert_eq!(machine.reload(&rig).answer, gt_core::ceiling::ReloadAnswer::Restarting);
+    assert!(machine.journal().reload.is_some_and(|record| record.restarted.is_none()), "nothing says it restarted");
+    // Windows did not restart it: no notice, and its interface is there.
+    machine.watcher.set_interface(&machine.adapter, true);
+    wait_for("the new engine", || rig.slot.get().is_some_and(|engine| !Arc::ptr_eq(&engine, &first)));
+    let not_made = "the reload was not made, so nothing can be said of the values";
+    wait_for("its decision", || {
+        !machine.lines(not_made).is_empty()
+            || machine.status(&rig).is_some_and(|status| status != OverrideStatus::Written)
+    });
+    assert_eq!(machine.status(&rig), Some(OverrideStatus::Written), "{:?}", machine.lines(""));
+    wait_for("its line", || !machine.lines(not_made).is_empty());
+    let journal = machine.journal();
+    assert!(journal.is_written() && journal.reload.is_none() && journal.check.is_none(), "{journal:?}");
+    assert_eq!(machine.ceiling.key_now().len(), 1, "nothing deleted");
+    let engine = rig.slot.get().unwrap();
+    assert_eq!(engine.override_state(&machine.id()).unwrap().proof, None, "no proof recorded");
+    assert!(machine.lines("the proof failed").is_empty() && machine.lines("closed as ineffective").is_empty());
+    wait_for("the wait to end", || rig.adapters.reloads().is_empty());
+    // The next request is not refused as one under way.
+    drop(engine);
+    assert_eq!(machine.reload(&rig).answer, gt_core::ceiling::ReloadAnswer::Restarting);
+    machine.tidy(rig);
+}
+
+/// The same failed call, where Windows did restart the adapter: the watch
+/// saw it stop while the call was made, so the restart is known, and a
+/// driver that reports the factory values after it is `ineffective` as
+/// before, with the proof recorded as failed.
+#[test]
+fn a_restart_the_watch_saw_keeps_the_verdict() {
+    let machine = Arc::new(Machine::new("sup-reload-seen"));
+    let rig = machine.rig(quiet());
+    wait_for("the engine", || machine.status(&rig) == Some(OverrideStatus::Written));
+    machine.watcher.answer_restart(Err(crate::adapters::RestartFailure {
+        text: "SetupDiCallClassInstaller failed (a test)".into(),
+        may_have_restarted: true,
+    }));
+    machine.watcher.stop_on_any_restart(true);
+    machine.reload(&rig);
+    let record = machine.journal().reload.expect("under way");
+    let seen = record.restarted.expect("known to have happened");
+    assert!(seen.contains("the adapter watch saw the display adapter") && seen.contains("stop"), "{seen}");
+    machine.back_with(175_000);
+    wait_for("the verdict", || machine.status(&rig) == Some(OverrideStatus::Ineffective));
+    wait_for("the proof's line", || machine.lines("the proof failed, and that is recorded").len() == 1);
+    machine.tidy(rig);
+}
+
+/// An arrival the watch sees after a call whose answer was lost is the
+/// evidence too: the discovery it wakes records it before the new engine
+/// decides, and the verdict stands.
+#[test]
+fn an_arrival_after_a_lost_answer_is_evidence_of_the_restart() {
+    let machine = Arc::new(Machine::new("sup-reload-arrived"));
+    let rig = machine.rig(quiet());
+    wait_for("the engine", || machine.status(&rig) == Some(OverrideStatus::Written));
+    machine.watcher.answer_restart(Err(crate::adapters::RestartFailure {
+        text: "the device's install parameters could not be read (a test)".into(),
+        may_have_restarted: true,
+    }));
+    machine.reload(&rig);
+    assert!(machine.journal().reload.is_some_and(|record| record.restarted.is_none()));
+    machine.back_with(175_000);
+    wait_for("the verdict", || machine.status(&rig) == Some(OverrideStatus::Ineffective));
+    let seen = machine.lines("the restart of the display adapter is known to have happened");
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].contains("arrive"), "{seen:?}");
+    machine.tidy(rig);
+}
+
 #[test]
 fn a_well_engine_late_in_the_wait_ends_it() {
     let machine = Arc::new(Machine::new("sup-reload-late"));

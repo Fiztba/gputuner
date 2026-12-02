@@ -293,8 +293,8 @@ impl Supervisor {
             }
             match self.discover(self.current(&notes), arrived.take()) {
                 Ok(Some(found)) => match self.adopt(found, &mut notes) {
-                    Some(engine) => {
-                        self.adapters.watch_engine(&self.slot, &engine, &mut watch);
+                    Some((engine, closes)) => {
+                        self.adapters.watch_engine(&self.slot, &engine, &mut watch, closes);
                         // The reloads it answers, and the restarts it wants.
                         self.reloads_taken(&engine);
                     }
@@ -345,9 +345,20 @@ impl Supervisor {
 
     /// Takes the engine of a finished discovery into use, or drops it when
     /// it is no better than the one in use. Returns the engine when it was
-    /// taken into use.
-    fn adopt(&self, found: Found, notes: &mut Notes) -> Option<Arc<Engine>> {
+    /// taken into use, with how many closes for an adapter there had been
+    /// before it was ([`Adapters::watch_engine`]).
+    ///
+    /// The quality of a fresh engine was read on the discovery's thread, and
+    /// the engine may have been closed since (a `Stopping` notice, or a
+    /// reload's close of the fresh engines): it is looked at again here, and
+    /// a closed fresh engine is let go of, never compared with its stale
+    /// quality and taken into use (brief P46-F, finding 4). Once the service
+    /// is stopping no repeated discovery's engine is taken into use either:
+    /// the stop and a reload still inside the gate work on the engine in
+    /// the slot.
+    fn adopt(&self, found: Found, notes: &mut Notes) -> Option<(Arc<Engine>, u64)> {
         let Found { engine, quality, power, recovery, start_up } = found;
+        let closes = self.adapters.closes();
         let engine = match (notes.current, engine) {
             (None, found) => {
                 let engine = match found {
@@ -369,7 +380,7 @@ impl Supervisor {
                 }
                 notes.current = Some(quality);
                 self.adapters.forget(&engine);
-                return Some(engine);
+                return Some((engine, closes));
             }
             // Only the first discovery of a run puts its engine into use by
             // itself; there is nothing to do with what is in use already.
@@ -377,6 +388,26 @@ impl Supervisor {
             (Some(_), FoundEngine::Fresh(engine)) => engine,
         };
         let current = self.current(notes)?;
+        let why_not = if self.stop.is_set() {
+            Some("the service is stopping".to_owned())
+        } else if engine.is_closed() {
+            Some(
+                "it was closed after its discovery read it, because a display adapter is \
+                 restarting; the adapter's return brings the next discovery"
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        if let Some(why) = why_not {
+            log::line(&format!(
+                "a repeated hardware discovery's engine ({}) is not taken into use: {why}",
+                quality.summary()
+            ));
+            self.adapters.forget(&engine);
+            self.retire(&engine, "the engine of the repeated discovery");
+            return None;
+        }
         if is_better(&current, &quality) {
             // Every session from before the swap is told to leave before the
             // new engine can be read, so that no client reads it through a
@@ -407,7 +438,7 @@ impl Supervisor {
             if let Some(old) = old {
                 self.retire(&old, "the engine that was replaced");
             }
-            Some(engine)
+            Some((engine, closes))
         } else {
             let line = format!(
                 "a repeated hardware discovery found nothing better ({}: {}); the engine in use \
@@ -534,6 +565,8 @@ impl Supervisor {
 
 #[cfg(test)]
 mod adapter_return_tests;
+#[cfg(test)]
+mod adopt_tests;
 #[cfg(test)]
 mod adapter_settle_tests;
 #[cfg(test)]
