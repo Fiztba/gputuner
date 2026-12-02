@@ -179,7 +179,9 @@ impl Engine {
             sha256: info.sha256.as_str(),
             taken_at_unix_s: info.taken_at_unix_s,
         });
-        let proof = self.proof_record_for(found, held);
+        // A record that cannot be read shows no record here (the wire has
+        // no place for why); every plan says why it is blocked.
+        let proof = self.proof_record_for(found, held).ok().flatten();
         // The proof is never kept, so nothing waits for Keep there.
         let keep_possible_in_s = journal
             .as_ref()
@@ -391,20 +393,23 @@ impl Engine {
 
     /// The outcome of the proof on `found`'s model, firmware version and
     /// driver branch, from the record of proofs in the data folder, read
-    /// now. `None` when none was recorded, when the engine has no data
-    /// folder, when the identity is not wholly known, and when the record
-    /// cannot be read (a ceiling then stays blocked by `proof_needed`). A
-    /// passed proof is there only for the firmware image it proved: the one
-    /// held now, `held` (`None`: none is held; [`proofs::Proofs::get`]).
-    /// Read-only.
+    /// now. `Ok(None)` when none was recorded (the file is not there, or
+    /// holds nothing for the key), when the engine has no data folder, and
+    /// when the identity is not wholly known. A record that is there and
+    /// cannot be read is `Err` with why: it may hold a failed proof, so it
+    /// is never taken for "no record" ([`Engine::plan_gates`] blocks every
+    /// plan on it). A passed proof is there only for the firmware image it
+    /// proved: the one held now, `held` (`None`: none is held;
+    /// [`proofs::Proofs::get`]). Read-only.
     pub(super) fn proof_record_for(
         &self,
         found: &EngineGpu,
         held: Option<proofs::HeldImage<'_>>,
-    ) -> Option<ProofRecord> {
-        let (dir, trust) = self.store.as_ref()?;
-        let key = self.proof_key(found)?;
-        proofs::load(dir, trust).ok()?.get(&key, held).cloned()
+    ) -> Result<Option<ProofRecord>, String> {
+        let Some((dir, trust)) = self.store.as_ref() else { return Ok(None) };
+        let Some(key) = self.proof_key(found) else { return Ok(None) };
+        let all = proofs::load(dir, trust).map_err(|error| error.to_string())?;
+        Ok(all.get(&key, held).cloned())
     }
 
     /// The SHA-256 of the firmware image held for `found` now and when it
@@ -418,19 +423,21 @@ impl Engine {
 
     /// Whether a proof has passed for `gpu`: its model, firmware version and
     /// driver branch, as the record of proofs says, for the firmware image
-    /// held now ([`Engine::proof_record_for`]).
-    pub(super) fn proof_passed(&self, gpu: &GpuId) -> bool {
-        let Ok(found) = self.ceiling_gpu(gpu) else { return false };
+    /// held now ([`Engine::proof_record_for`]). `Err` with why when the
+    /// record cannot be read: then nothing is known, neither a pass nor a
+    /// failure.
+    pub(super) fn proof_passed(&self, gpu: &GpuId) -> Result<bool, String> {
+        let Ok(found) = self.ceiling_gpu(gpu) else { return Ok(false) };
         let image = self.held_image(found);
         let held = image.as_ref().map(|(sha256, taken_at_unix_s)| proofs::HeldImage {
             sha256: sha256.as_str(),
             taken_at_unix_s: *taken_at_unix_s,
         });
-        self.proof_record_for(found, held).is_some_and(|record| record.passed)
+        Ok(self.proof_record_for(found, held)?.is_some_and(|record| record.passed))
     }
 
     /// What a plan of `gpu` asks besides the state, read now: whether a
-    /// proof has passed; whether "allow unvalidated overrides" is switched
+    /// proof has passed, or why the record of proofs cannot be read; whether "allow unvalidated overrides" is switched
     /// on for this machine ([`Engine::set_allow_unvalidated_overrides`]; off,
     /// every ceiling is blocked by `unvalidated_not_allowed`, and the proof
     /// needs no switch); and what the soft limit `adapter_rating` is worked
@@ -443,8 +450,10 @@ impl Engine {
         let settings = self.settings();
         let numbers = self.tuning.budget.fit_figures();
         let (other_gpus_mw, other_gpu_unknown) = self.other_gpus_highest(gpu);
+        let proof = self.proof_passed(gpu);
         Gates {
-            proof_passed: self.proof_passed(gpu),
+            proof_passed: proof.as_ref().is_ok_and(|passed| *passed),
+            proof_unread: proof.err(),
             unvalidated_allowed: settings.allow_unvalidated_overrides,
             adapter: plan::AdapterFigures {
                 rating_mw: settings.adapter_rating_mw,

@@ -104,6 +104,22 @@ public sealed partial class BudgetViewModel
 
     internal const string CardPageLabel = "Adapter budget page";
 
+    internal const string CardUnread =
+        "Adapter budget: not known; its numbers could not be read, and the service reads them again by itself.";
+
+    /// <summary>What a line of the numbers says while the numbers' file cannot be read.</summary>
+    internal static string UnreadLine(string what) => $"{what}: not known while the budget's numbers cannot be read.";
+
+    /// <summary>
+    /// The sentence at the top while the service cannot read the budget's numbers' file, with the
+    /// service's reason, in place of "Off": the numbers exist, are not lost, and are read again by
+    /// the service by itself.
+    /// </summary>
+    internal static string UnreadSentence(string why) =>
+        $"Not known: {Format.WithStop(why).TrimEnd('.')}. The numbers stored in the file are not lost: the service " +
+        "reads the file again by itself every few seconds and shows them here once it can. Until then nothing " +
+        "can be switched, entered or measured, so do not enter or measure them again.";
+
     /// <summary>The words for one step of a calibration.</summary>
     internal static string StepWords(CalibrationStep step) => step switch
     {

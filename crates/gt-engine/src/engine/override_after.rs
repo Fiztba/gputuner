@@ -451,8 +451,10 @@ impl Engine {
     }
 
     /// Decides about the journal in the file `name` of a GPU that was not
-    /// found, and carries out what can be: nothing can be deleted without
-    /// the GPU. True when the decision waits.
+    /// found, an open one or one with a deletion owed, and carries out what
+    /// can be: nothing can be deleted without the GPU, so an owed deletion
+    /// is said and stays owed until it is found. True when the decision
+    /// waits.
     fn decide_missing(
         &self,
         dir: &Path,
@@ -470,7 +472,11 @@ impl Engine {
                 ));
                 return false;
             }
-            Ok(Some(journal)) if journal.is_written() => journal,
+            // An open journal, and a closed one with a deletion owed (a
+            // removal of what a partly removed override left that failed
+            // part way): the owed deletion is decided by the same rule
+            // (`decide`: owed first), and waits for the GPU the same way.
+            Ok(Some(journal)) if journal.is_written() || journal.owed.is_some() => journal,
             Ok(_) => return false,
         };
         let gpu = journal.gpu.clone();

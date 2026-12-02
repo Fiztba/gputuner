@@ -39,9 +39,13 @@
 //!
 //! A value is the app's own when an open journal (`written`), or one closed
 //! as `removed_externally`, names it with exactly those bytes. An own value
-//! is not somebody else's: it is not foreign to a plan. Reports and
-//! baselines go by the open journal alone ([`without_own`]), so a value
-//! left of a closed one still counts there as an external modification.
+//! is not somebody else's: it is not foreign to a plan, nor to a report or
+//! a baseline. A report tells the values left of a partly removed override
+//! as the app's own ([`without_own`], [`LEFT_OF_PARTLY_REMOVED`]), and a
+//! baseline taken while they are in the key is judged as one taken under
+//! the open journal's values ([`for_baseline`]). (Until brief P45-O reports
+//! and baselines went by the open journal alone, and such a value counted
+//! there as another tool's.)
 
 use gt_core::{
     ExternalModification, ForeignAfterLoad, ForeignRemoved, GpuError, KeyValue, ModificationKind,
@@ -218,14 +222,21 @@ pub(crate) fn mark_own(key: &mut [KeyValue], journal: Option<&OverrideJournal>) 
     }
 }
 
-/// The values in `key` that are not the app's own: an open `journal` does
-/// not name them with exactly those bytes.
+/// `journal` when values it names are the app's own: it is open, or closed
+/// as `removed_externally` (what is left of a partly removed override).
+fn owning(journal: Option<&OverrideJournal>) -> Option<&OverrideJournal> {
+    journal.filter(|journal| journal.is_written() || journal.closed_removed_externally())
+}
+
+/// The values in `key` that are not the app's own: an open `journal`, or
+/// one closed as `removed_externally`, does not name them with exactly
+/// those bytes (as [`mark_own`] marks them).
 pub(crate) fn foreign<'k>(
     key: &'k [OverrideValue],
     journal: Option<&OverrideJournal>,
 ) -> Vec<&'k OverrideValue> {
-    let open = journal.filter(|journal| journal.is_written());
-    let own = |value: &OverrideValue| open.is_some_and(|j| j.wrote(&value.name, &value.data_hex));
+    let owner = owning(journal);
+    let own = |value: &OverrideValue| owner.is_some_and(|j| j.wrote(&value.name, &value.data_hex));
     key.iter().filter(|value| !own(value)).collect()
 }
 
@@ -235,32 +246,73 @@ fn evidence(names: &[&str]) -> String {
     format!("{} value(s): {}", names.len(), names.join(", "))
 }
 
-/// `found` without the app's own values: a finding of override values in
-/// the key is dropped when every value in the key is the app's own, and
-/// otherwise names only the others. With no open journal, or a key that
-/// cannot be read now, `found` stays as it is (fail closed).
+/// `found` without the app's own values, for a report: a finding of
+/// override values in the key is dropped when every value in the key is the
+/// app's own, and otherwise names only the others. Values left of a partly
+/// removed override (a journal closed as `removed_externally`) are the
+/// app's own too, and the report says so in a finding of their own
+/// ([`LEFT_OF_PARTLY_REMOVED`]), so that nobody reads them as another
+/// tool's. With no open journal or one closed so, or a key that cannot be
+/// read now, `found` stays as it is (fail closed).
 pub(crate) fn without_own(
-    mut found: Partial<Vec<ExternalModification>>,
+    found: Partial<Vec<ExternalModification>>,
     journal: Option<&OverrideJournal>,
     key: impl FnOnce() -> Result<Vec<OverrideValue>, GpuError>,
 ) -> Partial<Vec<ExternalModification>> {
-    let is_values = |m: &ExternalModification| m.kind == ModificationKind::RomOverridePresent;
-    let open = journal.filter(|journal| journal.is_written());
-    if open.is_none() || !found.value.iter().any(is_values) {
-        return found;
+    let (mut found, left) = take_out_own(found, journal, key);
+    if !left.is_empty() {
+        let names: Vec<&str> = left.iter().map(String::as_str).collect();
+        found.value.push(ExternalModification {
+            kind: ModificationKind::Other,
+            description: LEFT_OF_PARTLY_REMOVED.to_owned(),
+            evidence: evidence(&names),
+        });
     }
-    let Ok(key) = key() else { return found };
-    let others = foreign(&key, open);
+    found
+}
+
+/// `found` without the app's own values (as [`without_own`] takes them
+/// out), and the names of those of them that are left of a partly removed
+/// override (a journal closed as `removed_externally`), in the order of the
+/// key; empty for an open journal.
+fn take_out_own(
+    mut found: Partial<Vec<ExternalModification>>,
+    journal: Option<&OverrideJournal>,
+    key: impl FnOnce() -> Result<Vec<OverrideValue>, GpuError>,
+) -> (Partial<Vec<ExternalModification>>, Vec<String>) {
+    let is_values = |m: &ExternalModification| m.kind == ModificationKind::RomOverridePresent;
+    let Some(owner) = owning(journal) else { return (found, Vec::new()) };
+    if !found.value.iter().any(is_values) {
+        return (found, Vec::new());
+    }
+    let Ok(key) = key() else { return (found, Vec::new()) };
+    let left: Vec<String> = match owner.is_written() {
+        true => Vec::new(),
+        false => key
+            .iter()
+            .filter(|value| owner.wrote(&value.name, &value.data_hex))
+            .map(|value| value.name.clone())
+            .collect(),
+    };
+    let others = foreign(&key, Some(owner));
     if others.is_empty() {
         found.value.retain(|m| !is_values(m));
-        return found;
+        return (found, left);
     }
     let names: Vec<&str> = others.iter().map(|value| value.name.as_str()).collect();
     for modification in found.value.iter_mut().filter(|m| is_values(m)) {
         modification.evidence = evidence(&names);
     }
-    found
+    (found, left)
 }
+
+/// The description of the finding a report gets for the values left in the
+/// key of an override of this app's that somebody else partly removed (a
+/// journal closed as `removed_externally`): they are this app's own, not
+/// another tool's.
+pub const LEFT_OF_PARTLY_REMOVED: &str = "Power-ceiling override values left from an override of \
+    GPUTuner's that was partly removed are in this GPU's driver key; they are GPUTuner's own, not \
+    another tool's, and removing the override deletes them.";
 
 /// The description of the finding a baseline gets while the app's own
 /// values are in the key and the driver may have loaded them.
@@ -276,33 +328,52 @@ pub(crate) fn own_in_effect(
     now: Option<u64>,
 ) -> Option<ExternalModification> {
     let open = journal.filter(|journal| journal.is_written())?;
+    let names: Vec<&str> = open.written.iter().map(|value| value.name.as_str()).collect();
+    in_effect(open, now, &names)
+}
+
+/// [`OWN_MAY_BE_IN_EFFECT`] for the values `names` of `journal`, unless
+/// they cannot have been loaded: this is the run of Windows they were
+/// written in, and nothing of this app's loaded them since. Pure.
+fn in_effect(
+    journal: &OverrideJournal,
+    now: Option<u64>,
+    names: &[&str],
+) -> Option<ExternalModification> {
     // A reload of the driver loads them within the run of the write: once
     // one was begun, a first run recorded or a check passed, they may be
     // in effect.
-    let reloaded = open.reload.is_some() || open.first_run.is_some() || open.check.is_some();
-    if same_session(open.boot_session, now) && !reloaded {
+    let reloaded =
+        journal.reload.is_some() || journal.first_run.is_some() || journal.check.is_some();
+    if same_session(journal.boot_session, now) && !reloaded {
         return None;
     }
-    let names: Vec<&str> = open.written.iter().map(|value| value.name.as_str()).collect();
     Some(ExternalModification {
         kind: ModificationKind::Other,
         description: OWN_MAY_BE_IN_EFFECT.to_owned(),
-        evidence: evidence(&names),
+        evidence: evidence(names),
     })
 }
 
 /// What a baseline built now makes of `found`, what the backend found: the
-/// app's own values taken out ([`without_own`]), and, when the driver may
-/// have loaded them, the finding that says so ([`own_in_effect`]), which
-/// keeps such a baseline untrusted.
+/// app's own values taken out (as [`without_own`] takes them out), and,
+/// when the driver may have loaded them, the finding that says so
+/// ([`own_in_effect`]), which keeps such a baseline untrusted. The values
+/// left of a partly removed override (a journal closed as
+/// `removed_externally`) are judged as the open journal's are, by the same
+/// rule, with the names of those left in the key.
 pub(crate) fn for_baseline(
     found: Partial<Vec<ExternalModification>>,
     journal: Option<&OverrideJournal>,
     now: Option<u64>,
     key: impl FnOnce() -> Result<Vec<OverrideValue>, GpuError>,
 ) -> Partial<Vec<ExternalModification>> {
-    let mut found = without_own(found, journal, key);
+    let (mut found, left) = take_out_own(found, journal, key);
     found.value.extend(own_in_effect(journal, now));
+    if let Some(closed) = journal.filter(|_| !left.is_empty()) {
+        let names: Vec<&str> = left.iter().map(String::as_str).collect();
+        found.value.extend(in_effect(closed, now, &names));
+    }
     found
 }
 

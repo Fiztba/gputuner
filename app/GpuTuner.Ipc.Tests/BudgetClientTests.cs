@@ -25,6 +25,34 @@ public sealed class BudgetClientTests
     ];
 
     [Fact]
+    public async Task ANumbersFileThatCouldNotBeReadIsSaidAndAnOlderServiceSendsNothing()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var reply = Example("get_budget.response.json");
+        reply["result"]!["state"]!["file_unread"] =
+            "the budget's numbers' file, budget.json, could not be read: it is held by another program";
+        var call = client.GetBudgetAsync();
+        await AnswerAsync(server, "get_budget.request.json", reply);
+        var state = (await call.WaitAsync(Patience)).State!;
+        Assert.Equal(
+            "the budget's numbers' file, budget.json, could not be read: it is held by another program",
+            state.FileUnread);
+        var written = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(state, JsonOptions.Wire))!;
+        Assert.Equal(reply["result"]!["state"]!["file_unread"]!.GetValue<string>(), written["file_unread"]!.GetValue<string>());
+
+        // The examples carry no such field, as an older service sends none: null, and not written.
+        call = client.GetBudgetAsync();
+        await AnswerAsync(server, "get_budget.request.json", Example("get_budget.response.json"));
+        var older = (await call.WaitAsync(Patience)).State!;
+        Assert.Null(older.FileUnread);
+        var again = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(older, JsonOptions.Wire))!.AsObject();
+        Assert.False(again.ContainsKey("file_unread"));
+    }
+
+    [Fact]
     public async Task GetBudgetSendsNoParamsAndReadsAStateWithNothingStored()
     {
         var (client, server) = await ServiceClientTests.ConnectPair();

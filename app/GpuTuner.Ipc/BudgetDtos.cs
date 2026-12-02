@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace GpuTuner.Ipc;
 
 /// <summary>One of the two things a calibration measures. <see cref="Other"/>: a newer service's.</summary>
@@ -83,7 +85,18 @@ public sealed record BudgetState(
     long CurveMarginPercent = 0,
     long? CurveRiseEndMhz = null,
     long? LimitInUseMw = null,
-    GuardState? Guard = null);
+    GuardState? Guard = null)
+{
+    /// <summary>
+    /// Why the service could not read the budget's numbers' file (budget.json), as its sentence,
+    /// while it cannot: the figures that file holds are then not known, and every field above that
+    /// comes from it reads as if nothing were stored. The service reads the file again by itself
+    /// and writes nothing over it meanwhile. Null when the file was read, from an older service,
+    /// and then not written to the wire.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FileUnread { get; init; }
+}
 
 /// <summary>What the drain guard is doing. <see cref="Other"/>: a newer service's.</summary>
 public enum GuardStatus { Off, NotWatching, Watching, Trimming, Other }

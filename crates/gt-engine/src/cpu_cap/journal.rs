@@ -45,12 +45,34 @@ pub struct CapEntry {
     /// ([`crate::ceiling::process_token`]): an entry another process wrote
     /// was left by a run that did not put it back.
     pub process: u64,
+    /// The caps of this app's that may still be in the plan beside
+    /// `applied_mhz`, in megahertz: those of the caps this one replaces,
+    /// while it is not known to have replaced them in every class (a second
+    /// cap that is pending, or whose write failed part way and whose
+    /// put-back failed too). Every put-back takes a class that holds any of
+    /// them, or `applied_mhz`, for this app's. Empty once the cap has read
+    /// back whole, and in a journal of an older build ("only the one
+    /// value").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_mhz: Vec<u32>,
 }
 
 impl CapEntry {
     /// Whether this entry was written by this process of the service.
     pub fn is_this_process(&self) -> bool {
         self.process == crate::ceiling::process_token()
+    }
+
+    /// Every value of this app's that may be in the entry's plan: the cap
+    /// it applies, and the earlier ones it may not have replaced everywhere.
+    pub fn ours(&self) -> Vec<u32> {
+        let mut ours = vec![self.applied_mhz];
+        for &mhz in &self.earlier_mhz {
+            if !ours.contains(&mhz) {
+                ours.push(mhz);
+            }
+        }
+        ours
     }
 }
 
@@ -87,8 +109,8 @@ impl Versioned for CapFile {
             let before = entry.before_mhz;
             return Some(format!("the values from before, {before:?}, are no frequencies"));
         }
-        if !(CPU_CAP_FLOOR_MHZ..=CPU_CAP_SANITY_MHZ).contains(&entry.applied_mhz) {
-            return Some(format!("the cap {} MHz is not one this app sets", entry.applied_mhz));
+        if let Some(mhz) = entry.ours().into_iter().find(|mhz| !(CPU_CAP_FLOOR_MHZ..=CPU_CAP_SANITY_MHZ).contains(mhz)) {
+            return Some(format!("the cap {mhz} MHz is not one this app sets"));
         }
         None
     }

@@ -61,7 +61,7 @@ pub(crate) fn unfinished(result: Result<String, CliError>) -> (String, String) {
 
 #[test]
 fn the_wait_rides_out_a_disconnect_a_missing_pipe_starting_and_unavailable() {
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     let begun = ceilings_under_way();
     script.answer(Method::ReloadDriver, reload_answer(&begun, "restarting"));
     // The command's own connection first: still under way, then gone.
@@ -78,11 +78,11 @@ fn the_wait_rides_out_a_disconnect_a_missing_pipe_starting_and_unavailable() {
     let on = |n| (n, Method::GetOverride);
     assert_eq!(
         script.methods(),
-        [(0, Method::GetSystem), (0, Method::ReloadDriver), on(0), on(0), on(1), on(1), on(1)]
+        [(0, Method::GetSystem), on(0), (0, Method::ReloadDriver), on(0), on(0), on(1), on(1), on(1)]
     );
     let log = script.0.borrow();
-    assert_eq!(log.calls[1].2, gpu_params(), "reload_driver as the wire example has it");
-    assert!(log.calls[2..].iter().all(|(_, _, params)| *params == gpu_params()));
+    assert_eq!(log.calls[2].2, gpu_params(), "reload_driver as the wire example has it");
+    assert!(log.calls[1..].iter().all(|(_, _, params)| *params == gpu_params()));
     assert_eq!(log.connections, 1);
     // One look a second: two on the first connection, three without a
     // pipe, three on the new one.
@@ -107,7 +107,7 @@ fn the_wait_rides_out_a_disconnect_a_missing_pipe_starting_and_unavailable() {
 /// Runs `override reload --yes` from `begun` to a reload that ends at
 /// `end`, the first look already seeing it.
 fn reload_to(begun: &OverrideState, end: &OverrideState) -> Result<String, CliError> {
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.answer(Method::ReloadDriver, reload_answer(begun, "restarting")).state(end);
     let result = script.run(&reload_yes(), false);
     assert!(script.done());
@@ -220,7 +220,7 @@ fn each_ending_is_said_by_name_with_its_line_and_exit_code() {
 #[test]
 fn ninety_seconds_without_an_end_say_so_and_how_to_look_again() {
     // The state stays under way: ninety looks, one a second.
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.answer(Method::ReloadDriver, reload_result());
     for _ in 0..90 {
         script.state(&under_way());
@@ -240,7 +240,7 @@ fn ninety_seconds_without_an_end_say_so_and_how_to_look_again() {
     drop(log);
 
     // The service never comes back: what was seen last is said.
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.answer(Method::ReloadDriver, reload_result()).disconnect(Method::GetOverride);
     script.no_pipe(89);
     let (text, _) = unfinished(script.run(&reload_yes(), false));
@@ -252,7 +252,7 @@ fn ninety_seconds_without_an_end_say_so_and_how_to_look_again() {
 
 #[test]
 fn windows_restart_needed_is_said_at_once_with_nothing_to_wait_for() {
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     let mut begun = under_way();
     begun.reload_begun_at_unix_s = None;
     script.answer(Method::ReloadDriver, reload_answer(&begun, "windows_restart_needed"));
@@ -273,7 +273,7 @@ fn windows_restart_needed_is_said_at_once_with_nothing_to_wait_for() {
 
 #[test]
 fn a_pipe_served_by_somebody_else_or_another_refusal_stops_the_wait() {
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.answer(Method::ReloadDriver, reload_result()).disconnect(Method::GetOverride);
     script.push(super::script::Step::Connect(Err(CliError::UntrustedPipe {
         owner: "S-1-5-21-1-2-3-1002".into(),
@@ -283,7 +283,7 @@ fn a_pipe_served_by_somebody_else_or_another_refusal_stops_the_wait() {
     assert!(matches!(error, CliError::UntrustedPipe { .. }), "{error:?}");
     assert!(script.done());
 
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.answer(Method::ReloadDriver, reload_result());
     script.refuse(Method::GetOverride, "unknown_method", "unknown method 'get_override'");
     let error = script.run(&reload_yes(), false).unwrap_err();
@@ -292,7 +292,7 @@ fn a_pipe_served_by_somebody_else_or_another_refusal_stops_the_wait() {
 
 #[test]
 fn json_carries_the_answer_the_ending_and_the_state() {
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     let end = ended(OverrideStatus::OnTrial, true);
     script.answer(Method::ReloadDriver, reload_result()).state(&end);
     let printed = script.run(&reload_yes(), true).unwrap();
@@ -305,7 +305,7 @@ fn json_carries_the_answer_the_ending_and_the_state() {
     assert_eq!(steps[0]["result"], reload_result());
     assert_eq!(steps[0]["outcome"], "proof_passed");
     // Not as meant: the same form, and exit code 1.
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.answer(Method::ReloadDriver, reload_result());
     script.state(&ended(OverrideStatus::Unexpected, true));
     let (printed, _) = unfinished(script.run(&reload_yes(), true));
@@ -315,7 +315,7 @@ fn json_carries_the_answer_the_ending_and_the_state() {
 
 #[test]
 fn a_refused_reload_is_the_services_sentence_and_waits_for_nothing() {
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     let sentence = "there is nothing to reload: the override is none";
     script.refuse(Method::ReloadDriver, "not_available", sentence);
     let error = script.run(&reload_yes(), false).unwrap_err();
@@ -323,7 +323,7 @@ fn a_refused_reload_is_the_services_sentence_and_waits_for_nothing() {
     assert_eq!(failure_code(&error), 1);
     assert!(script.0.borrow().slept.is_empty());
     // The connection lost before the answer: whether it began is not known.
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.disconnect(Method::ReloadDriver);
     // It is tried again for 10 s, and the service never comes back.
     script.no_pipe(10);
@@ -334,7 +334,7 @@ fn a_refused_reload_is_the_services_sentence_and_waits_for_nothing() {
         "{text}"
     );
     // An older service.
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.refuse(Method::ReloadDriver, "unknown_method", "unknown method 'reload_driver'");
     let text = script.run(&reload_yes(), false).unwrap_err().to_string();
     assert!(text.contains("does not know 'reload_driver' and cannot reload the graphics driver"));

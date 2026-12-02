@@ -458,6 +458,14 @@ fn every_schema_file_round_trips_through_its_type() {
     let sag = guard.last_sag.expect("the event's example carries a sag");
     assert!(sag.fall_mv >= gt_core::guard::sag_mv(sag.resting_mv) && sag.ended_at_unix_s.is_some());
     assert_eq!(guard.not_learned.map(|not| not.proof), Some(GuardProof::Discharging));
+    // A numbers' file that was read: no `file_unread` in any example, as an
+    // older service sends none. One that could not be read: its reason.
+    assert_eq!(data.state.file_unread, None);
+    assert!(event.data["state"].get("file_unread").is_none());
+    let mut unread = event.data["state"].clone();
+    unread["file_unread"] = "the budget's numbers' file, budget.json, could not be read: it is damaged".into();
+    let unread: gt_core::budget::BudgetState = round_trip(name, &unread);
+    assert!(unread.file_unread.is_some_and(|why| why.contains("budget.json")));
     seen.insert(name.to_owned());
     // The `cpu_cap` event: a cap that somebody else replaced.
     let name = "cpu_cap.event.json";

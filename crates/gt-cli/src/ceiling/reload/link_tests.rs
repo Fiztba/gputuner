@@ -9,7 +9,7 @@ use gt_ipc::Method;
 use serde_json::{json, Value};
 
 use super::link::{RETRY_LIMIT, RETRY_PAUSE};
-use super::script::{reload_answer, reload_result, under_way, Script};
+use super::script::{before_reload, reload_answer, reload_result, under_way, Script};
 use super::wait_tests::{ended, reload_yes, unfinished};
 use crate::ceiling::apply::tests::written_state;
 use crate::ceiling::{Action, Override};
@@ -95,7 +95,7 @@ fn a_new_connection_dropped_before_it_answers_is_tried_again() {
 
 #[test]
 fn a_reload_whose_answer_was_lost_is_not_sent_twice_when_one_is_under_way() {
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.disconnect(Method::ReloadDriver);
     // On the new connection the state says the reload is under way: the
     // first request arrived.
@@ -106,7 +106,7 @@ fn a_reload_whose_answer_was_lost_is_not_sent_twice_when_one_is_under_way() {
     assert_eq!(script.sent(Method::ReloadDriver), [0], "sent once");
     assert!(text.contains("what came of it: the proof passed."), "{text}");
     // --json says that the answer was lost.
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.unsent(Method::ReloadDriver).connects().state(&under_way());
     script.state(&ended(OverrideStatus::OnTrial, true));
     let out: Value = serde_json::from_str(&script.run(&reload_yes(), true).unwrap()).unwrap();
@@ -116,17 +116,15 @@ fn a_reload_whose_answer_was_lost_is_not_sent_twice_when_one_is_under_way() {
 
 #[test]
 fn a_reload_lost_with_none_under_way_is_sent_again_once() {
-    let script = Script::one_gpu();
+    let script = Script::reloading();
     script.disconnect(Method::ReloadDriver);
-    let mut written = written_state();
-    written.reload_begun_at_unix_s = None;
-    script.connects().state(&written);
+    script.connects().state(&before_reload());
     script.answer(Method::ReloadDriver, reload_result());
     script.state(&ended(OverrideStatus::OnTrial, true));
     script.run(&reload_yes(), false).unwrap();
     assert!(script.done());
     assert_eq!(script.sent(Method::ReloadDriver), [0, 1], "sent again once, on the new connection");
-    assert_eq!(script.sent(Method::GetOverride), [1, 1], "the read first, then the wait");
+    assert_eq!(script.sent(Method::GetOverride), [0, 1, 1], "the read before, the read first, then the wait");
 
     // The same for the reload of `override remove --now`, after its removal.
     let script = Script::one_gpu();
@@ -166,6 +164,40 @@ fn a_reload_whose_answer_was_lost_and_that_has_ended_since_is_not_asked_for_agai
 }
 
 #[test]
+fn a_lone_reload_reads_the_state_first_and_is_not_sent_again_after_it_ended() {
+    // Brief P45-O, 2: `override reload --yes` by itself. The reload is
+    // written and its answer lost; by the time a new connection reads, it
+    // has ended with the proof on trial. It is not asked for again.
+    // (Still `written` at that read: it never arrived, and it is sent again
+    // once: `a_reload_lost_with_none_under_way_is_sent_again_once`.)
+    let script = Script::reloading();
+    script.disconnect(Method::ReloadDriver);
+    script.connects().state(&ended(OverrideStatus::OnTrial, true));
+    let text = script.run(&reload_yes(), false).unwrap();
+    assert!(script.done());
+    assert_eq!(script.sent(Method::ReloadDriver), [0], "asked for once");
+    assert_eq!(script.sent(Method::GetOverride), [0, 1], "the read before, and the one after the loss");
+    assert!(text.contains("what came of it: the proof passed."), "{text}");
+    assert!(text.ends_with(
+        "\nWhat came of the reload: the proof passed. The driver loaded the value and reported \
+         exactly the planned change, and nothing else moved (on_trial).\n"
+    ), "{text}");
+    // The same in --json: the answer was lost, and it ended as meant (exit 0).
+    let script = Script::reloading();
+    script.disconnect(Method::ReloadDriver);
+    script.connects().state(&ended(OverrideStatus::OnTrial, true));
+    let out: Value = serde_json::from_str(&script.run(&reload_yes(), true).unwrap()).unwrap();
+    assert!(script.done());
+    assert_eq!(out["steps"][0]["result"]["answer_lost"], true, "{out}");
+    assert_eq!(out["outcome"], "proof_passed", "{out}");
+    // A read before that fails sends nothing.
+    let script = Script::one_gpu();
+    script.refuse(Method::GetOverride, "unknown_method", "unknown method 'get_override'");
+    assert!(script.run(&reload_yes(), false).is_err());
+    assert!(script.done() && script.sent(Method::ReloadDriver).is_empty());
+}
+
+#[test]
 fn a_step_that_never_gets_through_says_it_did_not_reach_the_service() {
     // The removal after the proof passed: no pipe for the whole time.
     let script = Script::one_gpu();
@@ -183,9 +215,9 @@ fn a_step_that_never_gets_through_says_it_did_not_reach_the_service() {
     assert!(!text.contains("is not known"), "{text}");
     assert!(text.contains("To take them away: gputuner override remove --now --yes"), "{text}");
 
-    // The lone reload, unsent and then no pipe: exit code 1, and no state
-    // was read before it.
-    let script = Script::one_gpu();
+    // The lone reload, unsent and then no pipe: exit code 1, and the state
+    // read before it is said.
+    let script = Script::reloading();
     script.unsent(Method::ReloadDriver).no_pipe(tries - 1);
     let error = script.run(&reload_yes(), false).unwrap_err();
     assert!(script.done());
@@ -193,7 +225,7 @@ fn a_step_that_never_gets_through_says_it_did_not_reach_the_service() {
     assert_eq!(failure_code(&error), 1);
     let text = error.to_string();
     assert!(text.starts_with("'reload_driver' did not reach the service"), "{text}");
-    assert!(text.ends_with("No state was read before it."), "{text}");
+    assert!(text.ends_with("At the last read the override was written."), "{text}");
 
     // Sent, and the connection died before its answer, every time: then
     // whether it was carried out is not known, and that is what is said.

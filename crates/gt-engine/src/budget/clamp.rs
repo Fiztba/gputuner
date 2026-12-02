@@ -281,6 +281,69 @@ impl Budget {
         lines
     }
 
+    /// One sampling pass while the budget is off, no calibration is under
+    /// way and the numbers' file was read: the state then says what would
+    /// hold if the budget were switched on now, from the GPUs' limits too,
+    /// and those change behind the budget's back (a profile applied). The
+    /// figures are worked out again, with the GPUs' limits read only when a
+    /// GPU's sample of this pass shows a limit in force other than the one
+    /// read last, and otherwise as they were read last, however long ago
+    /// (a read made because time has passed would keep a resting GPU
+    /// awake on every machine that has the numbers and leaves the budget
+    /// off); when they
+    /// differ from what the clients were last told, the state is published,
+    /// once. The first pass of a process only notes them. Reads the GPUs'
+    /// controls when it reads; writes nothing.
+    pub(crate) fn off_pass(&self, ctx: &Ctx<'_>) {
+        let _op = self.begin();
+        let file = {
+            let mem = self.mem();
+            match &mem.file {
+                Ok(file) if !file.enabled && mem.run.is_none() => file.clone(),
+                _ => return,
+            }
+        };
+        // Never read because time has passed: the budget is off on most
+        // machines for good, and a read of a GPU's controls every ten
+        // seconds would keep a GPU that could rest awake ("The idle GPU").
+        // A sample that shows a limit comes from a GPU that is awake.
+        let limits = match allowance(&file, ctx.rating_mw) {
+            Ok(_) if self.limits_moved() => self.read_limits(ctx, true),
+            Ok(_) => self.mem().limits.as_ref().map(|known| known.each.clone()).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let now = would_hold(&file, ctx.rating_mw, &limits);
+        let changed = {
+            let mut mem = self.mem();
+            match &mem.off_told {
+                Some(told) => *told != now,
+                None => {
+                    mem.off_told = Some(now);
+                    false
+                }
+            }
+        };
+        if changed {
+            self.publish(ctx);
+        }
+    }
+
+    /// Whether a GPU's sample of the newest pass shows a limit in force
+    /// other than the one read last with the GPUs' limits. From memory.
+    /// With no limits read yet, a sample that shows a limit is news too;
+    /// with no sample that shows one (no GPU, or every GPU resting),
+    /// nothing has moved.
+    fn limits_moved(&self) -> bool {
+        let mem = self.mem();
+        mem.newest_gpus.iter().any(|(gpu, draw)| {
+            let known = mem.limits.as_ref();
+            let read = known
+                .and_then(|known| known.each.iter().find(|limit| limit.gpu == *gpu))
+                .and_then(|limit| limit.in_force);
+            draw.limit_mw.is_some_and(|sampled| read != Some(sampled))
+        })
+    }
+
     /// Sets the standing cap at once, whatever the power state: what a
     /// switch-on does. **Writes the power plan**, through the cap control.
     /// Returns the lines for the log. Called with the operation held.
@@ -500,6 +563,14 @@ impl Budget {
     /// that the clamp goes on as it was (one that replaces another after
     /// that). Writes nothing; reads the GPUs' controls.
     pub(crate) fn at_start(&self, ctx: &Ctx<'_>) -> Vec<String> {
+        // A calibration the process before stopped without ending.
+        let mut lines = self.stamp_left(ctx);
+        lines.extend(self.clamp_at_start(ctx));
+        lines
+    }
+
+    /// [`Budget::at_start`] for the clamp.
+    fn clamp_at_start(&self, ctx: &Ctx<'_>) -> Vec<String> {
         let Some(file) = self.mem().file.clone().ok().filter(|file| file.enabled) else {
             return Vec::new();
         };

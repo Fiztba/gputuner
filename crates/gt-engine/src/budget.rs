@@ -199,6 +199,11 @@ struct Mem {
     /// When a numbers' file that could not be read is next read again, by
     /// the steady clock.
     read_again_at_steady_ms: u64,
+    /// While the budget is off: what the clamp's figures would hold if it
+    /// were switched on, as the clients were last told it (or as the first
+    /// pass after the start found it), so that a pass tells them a change
+    /// of it once ([`Budget::off_pass`]).
+    off_told: Option<ClampState>,
 }
 
 /// The note that the battery's part of the safeguard owes a setting aside.
@@ -358,6 +363,7 @@ impl Budget {
             battery_aside: None,
             battery_set_aside: None,
             read_again_at_steady_ms: 0,
+            off_told: None,
         };
         Self { op: Mutex::new(()), mem: Mutex::new(mem), steady: Mutex::new(Arc::new(steady_now_ms)) }
     }
@@ -424,6 +430,7 @@ impl Budget {
             last_calibration: file.and_then(|file| file.last_calibration.clone()),
             limit_in_use_mw: file.and_then(|file| clamp::limit_in_use(file, ctx.rating_mw)),
             guard: self.guard_state(ctx, &mem, enabled),
+            file_unread: mem.file.as_ref().err().map(|why| unread_sentence(why)),
         }
     }
 
@@ -559,6 +566,9 @@ impl Budget {
     /// Publishes the state as it is now to the engine's listeners.
     fn publish(&self, ctx: &Ctx<'_>) -> BudgetState {
         let state = self.state(ctx);
+        // What the clients were told the budget would hold while it is off,
+        // for the passes that tell a change of it ([`Budget::off_pass`]).
+        self.mem().off_told = (!state.enabled).then(|| state.clamp.clone());
         ctx.cap.home.events.publish_budget(&state);
         state
     }
@@ -594,6 +604,12 @@ pub(crate) struct FitFigures {
     pub reserve_mw: Option<u32>,
     /// The CPU's floor draw, once it is measured or was seen.
     pub cpu_floor_mw: Option<u32>,
+}
+
+/// Why the numbers' file could not be read, as the state says it
+/// ([`BudgetState::file_unread`]), from the reason the read gave. Pure.
+fn unread_sentence(why: &str) -> String {
+    format!("the budget's numbers' file, {BUDGET_FILE}, could not be read: {why}")
 }
 
 /// The higher of two figures that may be missing. Pure.

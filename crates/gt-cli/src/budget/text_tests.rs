@@ -239,6 +239,29 @@ fn before_a_start_each_step_says_what_it_does_and_what_to_do_first() {
 }
 
 #[test]
+fn a_numbers_file_that_could_not_be_read_is_said_in_place_of_off_and_not_stored() {
+    let mut state = state_of("get_budget.response.json");
+    state.adapter_rating_mw = Some(330_000);
+    state.file_unread =
+        Some("the budget's numbers' file, budget.json, could not be read: it is held by another program".to_owned());
+    let shown = show("service", &state, BEGAN);
+    let expected = format!(
+        "GPUTuner adapter power budget (source: service)\n\
+         {WHAT_THEY_ARE_FOR}\n  \
+         budget: not known, because the budget's numbers' file, budget.json, could not be read: it \
+         is held by another program; the numbers stored in the file are not lost, and the file is \
+         read again by itself every few seconds; until then nothing can be switched, entered or measured, so do \
+         not enter or measure them again\n  \
+         adapter rating: 330.0 W\n"
+    );
+    assert_eq!(shown, expected);
+    assert!(!shown.contains("not stored") && !shown.contains("budget: off"), "{shown}");
+    // An older service sends no such field: shown as before.
+    state.file_unread = None;
+    assert!(show("service", &state, BEGAN).contains("budget: off"));
+}
+
+#[test]
 fn a_phase_and_its_seconds_left_are_said_in_words() {
     let state = state_of("start_calibration.response.json");
     let run = state.calibration.unwrap();

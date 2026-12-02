@@ -27,8 +27,10 @@ pub struct GenericBackend {
 }
 
 impl GenericBackend {
-    /// Wraps one adapter. `index` is its position in DXGI enumeration order
-    /// and becomes part of the stable id (the LUID changes every boot).
+    /// Wraps one adapter. `index` is its position **among the adapters of
+    /// the same model** (PCI vendor and device id) in DXGI enumeration
+    /// order ([`model_indices`]) and becomes part of the id (the LUID
+    /// changes every boot).
     pub fn new(index: usize, adapter: AdapterInfo) -> Self {
         let id = GpuId::new(format!(
             "generic:{:04x}:{:04x}:{index}",
@@ -40,7 +42,8 @@ impl GenericBackend {
     /// One backend per hardware adapter present.
     pub fn open_all() -> Result<Vec<Self>, GenericError> {
         let adapters = enumerate_adapters()?;
-        Ok(adapters.into_iter().enumerate().map(|(i, a)| Self::new(i, a)).collect())
+        let indices = model_indices(&adapters);
+        Ok(adapters.into_iter().zip(indices).map(|(a, i)| Self::new(i, a)).collect())
     }
 
     pub fn id(&self) -> &GpuId {
@@ -77,6 +80,31 @@ impl GenericBackend {
     fn owns(&self, gpu: &GpuId) -> bool {
         *gpu == self.id
     }
+}
+
+/// For each adapter, in order, how many adapters of the same model (PCI
+/// vendor and device id) come before it. Pure.
+///
+/// DXGI lists the adapter that drives the primary display first (Microsoft
+/// Learn, `IDXGIFactory1::EnumAdapters1`: index 0 is "the adapter with the
+/// output on which the desktop primary is displayed"), so a position in the
+/// whole list changes when the primary display moves to another GPU: on a
+/// laptop with two GPUs, with the graphics mode. Until 2026-12-02 that
+/// position was the id's last part, and a GPU's baseline and settings were
+/// lost with such a change. Counted within its own model, a GPU that is the
+/// only one of its model is always `0`. Two GPUs of the same model still
+/// take their order from DXGI; telling those apart for good needs their bus
+/// addresses, which this backend does not read yet.
+/// <https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgifactory1-enumadapters1>
+pub fn model_indices(adapters: &[AdapterInfo]) -> Vec<usize> {
+    let model = |adapter: &AdapterInfo| (adapter.vendor_id, adapter.device_id);
+    adapters
+        .iter()
+        .enumerate()
+        .map(|(at, adapter)| {
+            adapters[..at].iter().filter(|before| model(before) == model(adapter)).count()
+        })
+        .collect()
 }
 
 /// Copies what the counters measured into `sample`. A reading the counters
@@ -202,6 +230,30 @@ mod tests {
                 dedicated_video_memory_bytes: 8 << 30,
             },
         )
+    }
+
+    /// A GPU's id does not depend on where it stands in the whole list,
+    /// which changes with the primary display: only on how many GPUs of
+    /// its own model come before it.
+    #[test]
+    fn the_id_counts_within_the_model_and_not_in_the_whole_list() {
+        let of = |vendor_id: u16, device_id: u16| AdapterInfo { vendor_id, device_id, ..fake().adapter };
+        let (intel, nvidia) = (of(0x8086, 0xA788), of(0x10DE, 0x2757));
+        let ids = |adapters: Vec<AdapterInfo>| -> Vec<String> {
+            let indices = model_indices(&adapters);
+            let backends = adapters.into_iter().zip(indices).map(|(a, i)| GenericBackend::new(i, a));
+            backends.map(|backend| backend.id().as_str().to_owned()).collect()
+        };
+        // The same two GPUs, whichever drives the primary display.
+        assert_eq!(ids(vec![intel.clone(), nvidia.clone()]), ["generic:8086:a788:0", "generic:10de:2757:0"]);
+        assert_eq!(ids(vec![nvidia.clone(), intel.clone()]), ["generic:10de:2757:0", "generic:8086:a788:0"]);
+        // Two of one model are told apart by their order, and a third GPU
+        // between them does not change that.
+        assert_eq!(
+            ids(vec![nvidia.clone(), intel, nvidia]),
+            ["generic:10de:2757:0", "generic:8086:a788:0", "generic:10de:2757:1"]
+        );
+        assert!(model_indices(&[]).is_empty());
     }
 
     #[test]

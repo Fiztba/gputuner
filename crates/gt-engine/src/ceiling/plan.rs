@@ -23,7 +23,9 @@
 //!    request.
 //! 5. The warnings (soft limits) and the blockers follow. A proof that
 //!    failed on this GPU (the state's `proof`) is the blocker
-//!    `proof_failed` for every plan, the proof's included, and comes first.
+//!    `proof_failed` for every plan, the proof's included, and comes first;
+//!    so is a record of proofs that cannot be read ([`Gates::proof_unread`]),
+//!    which may hold such a failure.
 
 use gt_core::{
     check_ceiling, far_above_factory, format_policy_value, proof_value, proportional_current_ma,
@@ -55,10 +57,16 @@ pub enum PlanError {
 /// What a plan asks besides the state. The engine answers it from the
 /// record of proofs and from the machine settings, both read for each plan;
 /// it is a parameter so that the rules can be tested either way.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Gates {
     /// Whether a proof has passed for this GPU.
     pub proof_passed: bool,
+    /// Why the record of proofs cannot be read now, when it cannot. It is
+    /// then not known whether a proof failed here, and every plan, the
+    /// proof's included, is blocked by `proof_failed` with a sentence that
+    /// says the record cannot be read and why ("no record" is a file that is
+    /// not there, never one that could not be read).
+    pub proof_unread: Option<String>,
     /// Whether "allow unvalidated overrides" is switched on.
     pub unvalidated_allowed: bool,
     /// What the soft limit `adapter_rating` is worked out from. Nothing
@@ -149,13 +157,17 @@ pub(crate) fn plan_encoded(
     request.check_shape().map_err(|error| PlanError::Invalid(error.to_string()))?;
     // A failed proof stands in the way of every plan, the proof's included,
     // and comes first: nothing more is written on that GPU.
-    let failed = proof_failed(state);
+    // A record of proofs that cannot be read may hold a failure: it stands
+    // in the way as one would, until a read succeeds.
+    let unread = gates.proof_unread.as_deref().map(proof_record_unread);
+    let failed = unread.or_else(|| proof_failed(state));
     let foreign = failed.into_iter().chain(foreign_values(state));
     let ceiling_gates = |blockers: &mut Vec<PlanBlocker>| {
         if request.proof {
             return;
         }
-        if !gates.proof_passed {
+        // Not suggested while the record that may hold a failed one is not read.
+        if !gates.proof_passed && gates.proof_unread.is_none() {
             blockers.push(blocker(PlanBlockerId::ProofNeeded, PROOF_NEEDED.to_owned()));
         }
         if !gates.unvalidated_allowed {
@@ -336,6 +348,21 @@ pub const PROOF_FAILED: &str = "a proof failed on this GPU model, firmware versi
 fn proof_failed(state: &OverrideState) -> Option<PlanBlocker> {
     let record = state.proof.as_ref().filter(|record| !record.passed)?;
     Some(blocker(PlanBlockerId::ProofFailed, format!("{PROOF_FAILED}: {}", record.text)))
+}
+
+/// The blocker `proof_failed` while the record of proofs cannot be read
+/// (`why`): a failure it holds is not forgotten for that. The wire has no
+/// blocker of its own for it; `proof_failed` is the one that stops every
+/// plan, the proof's included, and suggests no proof.
+fn proof_record_unread(why: &str) -> PlanBlocker {
+    blocker(
+        PlanBlockerId::ProofFailed,
+        format!(
+            "the record of proofs cannot be read ({why}), so it is not known whether a proof \
+             failed on this GPU model, firmware version and driver; GPUTuner writes no override \
+             here, the proof included, until it can be read"
+        ),
+    )
 }
 
 fn unconfirmed_text(policy: &MapPolicy) -> String {

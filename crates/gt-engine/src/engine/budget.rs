@@ -157,8 +157,12 @@ impl Engine {
     /// applied ([`Engine::battery_aside`]); a put-back of it that fails is
     /// tried again at every system sample until nothing raised is left
     /// applied. Returns the lines for the log; with no calibration under
-    /// way, the budget off and no setting aside owed it only notes the
-    /// sample.
+    /// way, the budget off and no setting aside owed it notes the sample
+    /// and works out again what the budget would hold if it were switched
+    /// on (reading the GPUs' limits only when a GPU's sample shows another
+    /// limit in force than the one read last, never because time has
+    /// passed), and publishes the
+    /// state when that changed ([`crate::EngineEvent::Budget`]).
     pub fn calibration_sample(&self, event: &SampleEvent) -> Vec<String> {
         match event {
             SampleEvent::Gpu { gpu, sample } => {
@@ -171,6 +175,11 @@ impl Engine {
                 // noted, without asking anything of the engine's parts.
                 let mut lines = if !self.calibration_under_way() && !self.budget_enabled() {
                     self.tuning.budget.note_system(sample);
+                    // What the budget would hold, told when it changed
+                    // (a GPU's limit, set by a profile).
+                    if !self.tuning.budget.unread() {
+                        self.tuning.budget.off_pass(&self.budget_ctx());
+                    }
                     Vec::new()
                 } else {
                     self.tuning.budget.system_sample(&self.budget_ctx(), sample)
@@ -296,9 +305,14 @@ impl Engine {
     /// taken into use, after [`Engine::cpu_cap_at_start`]: with the budget
     /// on, the CPU's share and the standing cap that is set as soon as the
     /// first sample on mains has come (or, on an engine that replaces
-    /// another, that the clamp goes on as it was). Writes nothing; reads
-    /// the GPUs' controls for their highest limits. Returns the lines for
-    /// the log; with the budget off there are none.
+    /// another, that the clamp goes on as it was). Before that, a
+    /// calibration the numbers' file says is under way while none is in
+    /// this process (the service stopped without ending it) is recorded as
+    /// ended so, with the time, and its stamp cleared: that **writes the
+    /// numbers' file** and nothing else (its cap is put back by
+    /// [`Engine::cpu_cap_at_start`]). Reads the GPUs' controls for their
+    /// highest limits. Returns the lines for the log; with the budget off
+    /// and no such stamp there are none.
     pub fn budget_at_start(&self) -> Vec<String> {
         self.tuning.budget.at_start(&self.budget_ctx())
     }

@@ -58,7 +58,7 @@ fn run_with(request: &OverrideRequest, adapter: AdapterFigures) -> OverridePlan 
         };
         Ok(changes.iter().enumerate().map(value).collect())
     };
-    let gates = Gates { proof_passed: true, unvalidated_allowed: true, adapter };
+    let gates = Gates { proof_passed: true, proof_unread: None, unvalidated_allowed: true, adapter };
     plan(&state(), request, gates, encode).unwrap()
 }
 

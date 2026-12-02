@@ -966,6 +966,55 @@ and not.
 
 Tests after all of it: 2,571 Rust tests (5 ignored) and 265 and 609 in the window (874), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): 95 of 96 runs were clean. One run of the platform crate's tests failed in a test this round did not touch, which reads the machine's real power plans: with 384 threads asking at once, Windows answered one `PowerEnumerate` with the error 1702 (an RPC binding error). The code hands such an answer on as an error, and the cap's watch reads again at its next look; nothing was changed for it.
 
+### The sixth round (2026-12-02): leftovers from the audit's list
+
+The owner asked for the work to go on after the fifth round was committed and pushed
+(the source is in a private repository on GitHub since this date). This round took
+ten items from the fifth round's list "could be built against fakes, without a
+decision". Each was first shown by a test that failed, by the lead or by one of two
+builders; where the list above still names one of them as open, this section is the
+newer word. **All of it is tested against fakes only; none of it has run in the
+installed service.**
+
+| Item | Was | Now |
+|---|---|---|
+| The record of proofs (`proofs.json`) that could not be read counted as "no record": with the file damaged or held, the plan of the proof had no blocker on a GPU model where the proof had **failed**, so it could have been run again there | "counts as no record" | fixed: while the record cannot be read, every plan, the proof's included, is blocked and an apply is refused, with the sentence "the record of proofs cannot be read (...), so it is not known whether a proof failed on this GPU model, firmware version and driver; GPUTuner writes no override here, the proof included, until it can be read". Every read is fresh, so a later read that succeeds puts it right. A file that is not there is still no record. A verdict was never saved over a record that could not be read (checked, and pinned by a test). The blocker goes out under the id `proof_failed`, because the wire has none of its own and `proof_needed` would make the window suggest the proof; both clients print the service's sentence for it |
+| `gputuner override reload --yes` read no state before it asked, so after a lost answer it asked again: a second restart of the display adapter | "not covered" | fixed: it reads the state first on its own connection (a read that fails sends nothing). After a lost answer: under way, it waits; ended, it says what came of it from the state and asks for nothing; still as before, the request never arrived and is sent once more |
+| The removal after a reload that did not bring the GPU back in time sent no `override` event | left open | fixed where it can be: an engine that is open and has the GPU (it came back, not well) sends the state afterwards, once. A closed engine, or one without the GPU, has no state to send: its clients read afresh when a new engine is taken into use |
+| A deletion owed on a journal closed as `removed_externally`, with the GPU not found at a start, was passed over without a word | "waits until the GPU is found" | fixed: it is decided and logged as for an open journal. Nothing can be deleted without the GPU, so the deletion stays owed and is made when the GPU is found |
+| The compatibility report and the baseline's judgement took what a partly removed override left in the key, byte for byte this app's, for another tool's values | "go by the open journal alone" | fixed: the report says "Power-ceiling override values left from an override of GPUTuner's that was partly removed are in this GPU's driver key; they are GPUTuner's own, not another tool's, and removing the override deletes them", and a baseline taken under them is judged as one taken under this app's own values |
+| `budget.json` that could not be read showed as "off, nothing stored" in both clients | the state had no field for it | fixed: the state carries `file_unread` with the reason (absent when all is well and from an older service). The command line and the window say "not known", that the stored numbers are not lost, that the file is read again by itself, and not to enter or measure them again; the window's switch, measurements and edit boxes are disabled meanwhile. Every change was already refused while the file is unread, and the file's bytes stay as they are (checked, and pinned) |
+| A second cap that failed part way, with its put-back failing too, left a class at the first cap after the next start | the journal's entry kept one value | fixed: the entry keeps the earlier values of this app's until the new cap reads back whole (`earlier_mhz`; an older journal reads as "only the one value"), and every put-back and the watch go by all of them |
+| A GPU's limit changed while the budget is off sent no `budget` event, so the page's "what would hold" figures went stale | left open | fixed: the figures are worked out again when a GPU's sample shows another limit in force than the one read last, and the state is published when they changed, once. **Never because time has passed:** the builder's first version read every GPU's controls every ten seconds while the budget was off, which would have kept a GPU that could rest awake on every machine that has the numbers stored; the lead took that out in review, and a test pins that nothing is read without a change |
+| A calibration whose process died left no outcome | left open | fixed: a run is stamped in `budget.json` before it starts (a stamp that cannot be written refuses the start), and a start of the service that finds a stamp records "ended because the service stopped without ending it", with the time, and clears it. The cap is put back by the cap's own start, as before |
+| On the generic backend (every GPU without a vendor backend: AMD and Intel today) a GPU's id ended in its position in the whole list of adapters, and Windows lists the adapter that drives the primary display first: on a machine with two GPUs the id changed with the graphics mode, and the GPU's baseline and settings were lost with it | "stable ids" on the roadmap | fixed for GPUs of different models: the id's last part counts only the adapters of the same model before it (`model_indices`). Two GPUs of one model are still told apart by their order; that needs their bus addresses, which this backend does not read. **A GPU whose id ended in another number than 0 gets a new id once, and its baseline is taken again** |
+
+*Left open by these.* While `budget.json` cannot be read, "forget what was learned"
+answers "none is learned" (it writes nothing), and a new adapter rating cannot forget
+the limit learned for the old adapter, which is in the unread file (it only ever
+lowers the limit). **There is no way out in the app for a `budget.json` that is
+damaged for good:** somebody has to delete or rename it in the data folder by hand;
+what the app should offer is the owner's to say. The command line's "read again by
+itself" is not exact for the in-process engine, which reads the file again at the
+next command. When the outcome of a run cannot be written, memory forgets the stamp
+and the file keeps it, so the next start records "stopped without ending it" for a
+run that ended. A start in Safe Mode leaves a stamp for a later start. While the
+budget is **on**, the clamp reads every GPU's controls every ten seconds as before;
+whether that keeps a resting GPU awake belongs to the idle GPU's measurement on the
+machine. The window's handling of the two new sentences (the blocker and the report's
+finding) was not looked at in the app: it prints the service's text for both.
+
+*Still open from the fifth round's list, unchanged:* discovery on resume from sleep;
+the memory clock offset; the generic backend's driver version and the two formats in
+the NVIDIA key; clients checking the service program; LocalSystem's privileges;
+unidentified connections; the record of a proof not saying that it went the long way;
+no baseline notes in the compatibility report; the window's two copies of the
+settings; the firmware image's size limits in two places; the four wrappers around
+the performance counters; the two reviews owed; and everything under "Wait for the
+owner" and "Only the machine can tell" there.
+
+Tests after all of it: 2,587 Rust tests (5 ignored) and 266 and 610 in the window (876), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): 96 of 96 runs were clean.
+
 ## Capability model
 
 Nothing in the UI or CLI assumes a feature exists. Each GPU reports a list of
@@ -1661,7 +1710,7 @@ measured that with the same setting).
 
 Left open: a machine on which Windows lacks the setting for one of the classes reads as
 unavailable; a second cap that fails part way and whose put-back fails too can leave a
-class at the first cap; a stop of the service before its first discovery has finished
+class at the first cap (fixed on 2026-12-02, see "The sixth round"); a stop of the service before its first discovery has finished
 puts nothing back until the next start; the watch says nothing while the active plan
 cannot be read.
 
@@ -1821,7 +1870,8 @@ build, a reserve entered by hand.
 Left open: a process that dies in the middle of a run leaves no outcome for it (the cap it
 set is put back at the next start, as for every cap); a change of the machine's clock
 during a run shifts its seconds; the in-process engine shows "not stored" where the
-numbers' file is there and cannot be read.
+numbers' file is there and cannot be read. (The first and the last were fixed on
+2026-12-02, see "The sixth round"; the clock since the second review.)
 
 *The clamp* (slice 4; designed 2026-11-25; the owner agreed to the four choices marked
 below the same day). "Layer 1" above was written before the CPU's lever was
@@ -2556,7 +2606,7 @@ missing, off and ready, on and holding with the curve, a calibration under way, 
 service, and the three dialogs; nothing clipped.
 
 Left open: the page in the real window and against the real service; a change of a
-GPU's highest limit while the budget is off sends no event (the page reads the state
+GPU's highest limit while the budget is off sends no event (fixed on 2026-12-02, see "The sixth round") (the page reads the state
 when it opens and after a saved number); while off, every `get_budget` reads the GPUs'
 controls once an allowance exists, without a cache; the line asking to plug the adapter
 in again after a reserve run clears only on the first sample on mains.
@@ -4791,7 +4841,8 @@ As built, where the text above does not say:
 
 Left open: a shutdown of Windows within the two minutes is not settled as an orderly
 stop, so the next start deletes the values as `removed_at_start`; "its device reports a
-problem" is not looked at; a proof store that cannot be read counts as no record; with
+problem" is not looked at; a proof store that cannot be read counts as no record
+(fixed on 2026-12-02, see "The sixth round"); with
 the proof in force the power limit's range still ends at the map's factory maximum,
 1 W above what the driver now takes.
 
@@ -5131,7 +5182,8 @@ under way, so the request went out a second time. The real service would have re
   again, as before. A request that was never written is sent again, as before.
 - *Not covered:* `gputuner override reload --yes` by itself reads no state before it
   asks, so it has no status to compare with and sends again as before; the service's
-  refusal is then what the user reads.
+  refusal is then what the user reads. (It reads the state first since 2026-12-02,
+  see "The sixth round".)
 - Tested: one case each in the window and on the command line with the answer lost and
   the outcome there at the first read, and the rule by itself. 2,253 Rust tests; 233 and
   504 in the window (737).
@@ -5432,7 +5484,8 @@ Left open by this step: after an override is closed as `unexpected` following a 
 load this app did not make, the driver holds what it loaded until it next loads, and
 `reload_driver` is refused in that state, so only a restart of Windows clears it; a proof
 on a machine where Windows asks for a restart does not say in its record that it went the
-long way; the thirty seconds' removal sends no `override` event; a reload record left by
+long way; the thirty seconds' removal sends no `override` event (it sends one since
+2026-12-02 where the engine is open and has the GPU, see "The sixth round"); a reload record left by
 another process keeps the built wait of a minute.
 
 Left open: a shutdown of Windows in the middle of an adapter's restart leaves a raised
@@ -5792,7 +5845,9 @@ Each milestone leaves something that can be run and judged.
    - *Pipe fairness.* A limit per account and slots kept for administrators. (Built
      2026-11-27: see "The slots are shared" under "IPC".)
    - *Baseline key.* One source for the driver version in the key on every backend.
-   - *Stable ids* for GPUs on the generic backend.
+   - *Stable ids* for GPUs on the generic backend. (Since 2026-12-02 the id no longer
+     depends on which GPU drives the primary display; two GPUs of one model are still
+     told apart by their order. See "The sixth round".)
    - *Client verification of the service program* beyond the pipe's owner, a pinned hash
      of the service program, code signing, and loading the programs' own imports from the
      system directory only (needs the MSVC toolchain).

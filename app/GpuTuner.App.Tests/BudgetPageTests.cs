@@ -59,6 +59,46 @@ public sealed class BudgetPageTests
     }
 
     [Fact]
+    public async Task ANumbersFileTheServiceCouldNotReadIsSaidInPlaceOfOffAndNothingCanBeChanged()
+    {
+        const string why = "the budget's numbers' file, budget.json, could not be read: it is held by another program";
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(state => state["file_unread"] = why));
+
+        await session.Ui.Run(() =>
+        {
+            var page = session.Page;
+            Assert.True(page.HasState);
+            Assert.Equal(
+                "Not known: the budget's numbers' file, budget.json, could not be read: it is held by another " +
+                "program. The numbers stored in the file are not lost: the service reads the file again by itself " +
+                "every few seconds and shows them here once it can. Until then nothing can be switched, entered " +
+                "or measured, so do not enter or measure them again.",
+                page.StateText);
+            Assert.True(page.StateIsCaution);
+            Assert.False(page.HasMissing);
+            Assert.False(page.CanSwitch);
+            Assert.False(page.CanMeasure);
+            Assert.False(page.CanEditReserve);
+            Assert.False(page.CanEditLimit);
+            Assert.Equal("Total draw limit: not known while the budget's numbers cannot be read.", page.LimitLine);
+            Assert.Equal("System reserve: not known while the budget's numbers cannot be read.", page.ReserveLine);
+            Assert.Equal("CPU's curve: not known while the budget's numbers cannot be read.", page.CurveLine);
+            Assert.Equal("Clamp: not known while the budget's numbers cannot be read.", page.ClampStatusLine);
+            Assert.DoesNotContain("not stored", page.ReserveLine);
+            Assert.Equal(BudgetViewModel.CardUnread, page.CardLine);
+        });
+
+        // Pressing anyway sends nothing.
+        await session.Press(p => p.SwitchAsync());
+        Assert.Equal(0, session.Fake.Count(Methods.SetBudgetEnabled));
+
+        // Once the service has read it, its event shows the numbers as before.
+        await session.PushAsync(FakeBudget.Ready());
+        Assert.StartsWith("Off. Switched on, it holds every core to 2400 MHz", await session.Read(p => p.StateText));
+        Assert.True(await session.Read(p => p.CanSwitch));
+    }
+
+    [Fact]
     public async Task AMachineWithoutAMeterForTheCpuSaysSo()
     {
         await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Ready()));

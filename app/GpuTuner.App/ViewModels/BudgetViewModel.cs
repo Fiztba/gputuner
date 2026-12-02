@@ -83,6 +83,15 @@ public sealed partial class BudgetViewModel : ObservableObject
 
     private IReadOnlyList<string> Missing => _state is { } state ? MissingOf(state, _noMeter) : [];
 
+    /// <summary>
+    /// Why the service could not read the budget's numbers' file, while it cannot: the page then says
+    /// so in place of "Off" and of every "not stored", and offers nothing to change. Null when it was
+    /// read, and from an older service, which is shown as before.
+    /// </summary>
+    private string? Unread => HasStateShown ? _state!.FileUnread : null;
+
+    private bool IsUnread => Unread is not null;
+
     // The top of the page.
 
     public string Heading => Title;
@@ -101,11 +110,13 @@ public sealed partial class BudgetViewModel : ObservableObject
     /// <summary>True when the state shown is not from the present connection.</summary>
     public bool IsOld => HasStateShown && !_fresh;
 
-    public string StateText => HasStateShown ? StateSentence(_state!, Missing.Count > 0) : string.Empty;
+    public string StateText => Unread is { } unread
+        ? UnreadSentence(unread)
+        : HasStateShown ? StateSentence(_state!, Missing.Count > 0) : string.Empty;
 
-    public bool StateIsCaution => HasStateShown && _state!.Enabled && IsCautionStatus(_state.Clamp?.Status);
+    public bool StateIsCaution => IsUnread || (HasStateShown && _state!.Enabled && IsCautionStatus(_state.Clamp?.Status));
 
-    public bool HasMissing => HasStateShown && !_state!.Enabled && Missing.Count > 0;
+    public bool HasMissing => HasStateShown && !IsUnread && !_state!.Enabled && Missing.Count > 0;
 
     public string NeedsHeadingText => NeedsHeading;
 
@@ -119,7 +130,7 @@ public sealed partial class BudgetViewModel : ObservableObject
     /// True while the one button at the top may be pressed: "Switch off" whenever the budget is
     /// on, "Switch on" only with nothing missing and no measurement under way.
     /// </summary>
-    public bool CanSwitch => CanCall && (_state!.Enabled || (Missing.Count == 0 && _state.Calibration is null));
+    public bool CanSwitch => CanCall && !IsUnread && (_state!.Enabled || (Missing.Count == 0 && _state.Calibration is null));
 
     public string SwitchMessage => _switchMessage.Text;
 
@@ -129,7 +140,7 @@ public sealed partial class BudgetViewModel : ObservableObject
 
     // The numbers.
 
-    public string LimitLine => HasStateShown ? LimitLineOf(_state!) : string.Empty;
+    public string LimitLine => IsUnread ? UnreadLine("Total draw limit") : HasStateShown ? LimitLineOf(_state!) : string.Empty;
 
     public string LimitNoteText => LimitNote;
 
@@ -144,9 +155,9 @@ public sealed partial class BudgetViewModel : ObservableObject
         }
     }
 
-    public bool CanEditLimit => CanCall;
+    public bool CanEditLimit => CanCall && !IsUnread;
 
-    public bool CanUseRating => CanCall && _state!.TotalDrawLimitMw is not null;
+    public bool CanUseRating => CanCall && !IsUnread && _state!.TotalDrawLimitMw is not null;
 
     public string UseRatingText => UseRatingLabel;
 
@@ -156,7 +167,7 @@ public sealed partial class BudgetViewModel : ObservableObject
 
     public bool HasLimitMessage => _limitMessage.Text.Length > 0;
 
-    public string ReserveLine => HasStateShown ? ReserveLineOf(_state!.Reserve) : string.Empty;
+    public string ReserveLine => IsUnread ? UnreadLine("System reserve") : HasStateShown ? ReserveLineOf(_state!.Reserve) : string.Empty;
 
     public IReadOnlyList<string> ReserveDetailLines => HasStateShown ? ReserveDetailOf(_state!.Reserve) : [];
 
@@ -171,7 +182,7 @@ public sealed partial class BudgetViewModel : ObservableObject
         }
     }
 
-    public bool CanEditReserve => CanCall && _state!.Calibration is null;
+    public bool CanEditReserve => CanCall && !IsUnread && _state!.Calibration is null;
 
     public string ReserveMessage => _reserveMessage.Text;
 
@@ -179,12 +190,12 @@ public sealed partial class BudgetViewModel : ObservableObject
 
     public bool HasReserveMessage => _reserveMessage.Text.Length > 0;
 
-    public string CurveLine => HasStateShown ? CurveLineOf(_state!) : string.Empty;
+    public string CurveLine => IsUnread ? UnreadLine("CPU's curve") : HasStateShown ? CurveLineOf(_state!) : string.Empty;
 
     public string MeasureText => MeasureLabel;
 
     /// <summary>True while a measurement may be started: none is under way, from here or elsewhere.</summary>
-    public bool CanMeasure => CanCall && _state!.Calibration is null;
+    public bool CanMeasure => CanCall && !IsUnread && _state!.Calibration is null;
 
     // The curve, drawn.
 
@@ -269,19 +280,19 @@ public sealed partial class BudgetViewModel : ObservableObject
 
     // The clamp, live.
 
-    public string AllowanceLine => HasStateShown ? AllowanceLineOf(_state!) : string.Empty;
+    public string AllowanceLine => HasStateShown && !IsUnread ? AllowanceLineOf(_state!) : string.Empty;
 
-    public IReadOnlyList<string> ShareLines => HasStateShown ? ShareLinesOf(_state!) : [];
+    public IReadOnlyList<string> ShareLines => HasStateShown && !IsUnread ? ShareLinesOf(_state!) : [];
 
-    public string StandingLine => HasStateShown ? StandingLineOf(_state!) : string.Empty;
+    public string StandingLine => HasStateShown && !IsUnread ? StandingLineOf(_state!) : string.Empty;
 
-    public string ClampStatusLine => HasStateShown ? ClampStatusOf(_state!.Clamp) : string.Empty;
+    public string ClampStatusLine => IsUnread ? UnreadLine("Clamp") : HasStateShown ? ClampStatusOf(_state!.Clamp) : string.Empty;
 
     public bool ClampStatusIsCaution => HasStateShown && IsCautionStatus(_state!.Clamp?.Status);
 
     public IReadOnlyList<string> LiveLines => HasStateShown ? LiveLinesOf(_state!) : [];
 
-    public IReadOnlyList<string> AdviceLines => HasStateShown ? AdviceLinesOf(_state!) : [];
+    public IReadOnlyList<string> AdviceLines => HasStateShown && !IsUnread ? AdviceLinesOf(_state!) : [];
 
     // Measuring.
 
@@ -331,7 +342,7 @@ public sealed partial class BudgetViewModel : ObservableObject
     // The dashboard's line.
 
     /// <summary>The Power card's one line of the budget's state.</summary>
-    public string CardLine => _older ? CardOlder : _state is { } state ? WithLearned(CardSentence(state, Missing.Count > 0), state) : CardUnknown;
+    public string CardLine => _older ? CardOlder : IsUnread ? CardUnread : _state is { } state ? WithLearned(CardSentence(state, Missing.Count > 0), state) : CardUnknown;
 
     public bool CardLineIsCaution => HasStateShown && _state!.Enabled && IsCautionStatus(_state.Clamp?.Status);
 

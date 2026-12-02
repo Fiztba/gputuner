@@ -337,7 +337,31 @@ impl Engine {
     /// deleted, no restart is recorded: the driver would load them again.
     /// For the second restart nothing is done here. Returns the lines for
     /// the service log and whether to restart once more.
+    ///
+    /// An engine that is not closed and has the GPU (it came back, not
+    /// well) sends the `override` event with the state afterwards when it
+    /// changed, as every other change of the override's state does
+    /// ([`Engine::override_after`]). A closed engine, or one without the
+    /// GPU, sends none: the state on the wire is read through the GPU's
+    /// backend (the map, the key, what the driver reports), which a closed
+    /// engine no longer touches and an engine without the GPU does not
+    /// have; the service answers no client from a closed engine, and the
+    /// state is read afresh from the engine that comes next.
     pub fn reload_not_back(&self, gpu: &GpuId) -> NotBack {
+        let found = match self.is_closed() {
+            true => None,
+            false => self.gpus.iter().find(|found| &found.identity.id == gpu),
+        };
+        let before = found.map(|found| self.override_view(found).state);
+        let done = self.reload_not_back_inner(gpu);
+        if let (Some(found), Some(before)) = (found, before) {
+            self.override_after(found, &before);
+        }
+        done
+    }
+
+    /// [`Engine::reload_not_back`] without the event.
+    fn reload_not_back_inner(&self, gpu: &GpuId) -> NotBack {
         let not_again = |lines| NotBack { lines, restart_again: false };
         let Ok((dir, trust)) = self.override_home() else { return not_again(Vec::new()) };
         let _one = journal::lock();

@@ -148,6 +148,8 @@ impl CpuCap {
             (Ok(()), Ok(back)) if *back == wanted => {
                 if let Some(held) = next.entry.as_mut() {
                     held.phase = Phase::Applied;
+                    // Every class reads the new cap: no earlier one is left.
+                    held.earlier_mhz.clear();
                 }
                 let unsaved = self.record(ctx, next).map(|why| {
                     format!(
@@ -296,6 +298,13 @@ impl CpuCap {
         let held = self.entry().filter(in_force);
         let before = held.as_ref().map_or(now, |entry| before_caps(entry, now.present));
         check_cpu_cap(mhz, &before.mhz)?;
+        // The cap this one replaces stays this app's until the new one has
+        // read back whole: a write that fails part way, with a put-back that
+        // fails too, leaves it in some classes, and every put-back, at the
+        // next start too, must take those back as well.
+        let earlier_mhz = held.as_ref().map_or_else(Vec::new, |entry| {
+            entry.ours().into_iter().filter(|&earlier| earlier != mhz).collect()
+        });
         let entry = CapEntry {
             plan: active.clone(),
             before_mhz: before.mhz,
@@ -305,6 +314,7 @@ impl CpuCap {
             boot_session: ctx.boot_session,
             who: who.to_owned(),
             process: crate::ceiling::process_token(),
+            earlier_mhz,
         };
         let outcome = self.write_entry(ctx, entry, now.present, on_failure);
         let state = self.publish(ctx);
@@ -323,7 +333,7 @@ impl CpuCap {
     /// Puts back an entry a run left, or one whose put-back failed, before
     /// a new cap is set. `Err` when it cannot be: nothing new is written.
     fn settle_stale(&self, ctx: &Ctx<'_>, entry: &CapEntry) -> Result<String, CpuCapError> {
-        match self.put_back_entry(ctx, entry, Some(&[entry.applied_mhz])) {
+        match self.put_back_entry(ctx, entry, Some(&entry.ours())) {
             Ok(done) => {
                 let line = format!("cap: {}, before a new cap is set", put_back_words(entry, &done));
                 let unsaved = self.close(ctx, None);
@@ -358,7 +368,7 @@ impl CpuCap {
             return Ok(CpuCapChange { state: self.state(ctx), lines: Vec::new() });
         };
         power(ctx)?;
-        let outcome = self.put_back_entry(ctx, &entry, Some(&[entry.applied_mhz]));
+        let outcome = self.put_back_entry(ctx, &entry, Some(&entry.ours()));
         let lines = match outcome {
             Ok(done) => {
                 let mut lines = vec![format!("cap: {}, for {who}", put_back_words(&entry, &done))];
@@ -404,7 +414,7 @@ impl CpuCap {
                 entry.applied_mhz, entry.plan
             )];
         }
-        let lines = match self.put_back_entry(ctx, &entry, Some(&[entry.applied_mhz])) {
+        let lines = match self.put_back_entry(ctx, &entry, Some(&entry.ours())) {
             Ok(done) => {
                 let mut lines = vec![format!("cap: {}, {why}", put_back_words(&entry, &done))];
                 lines.extend(self.close(ctx, None));

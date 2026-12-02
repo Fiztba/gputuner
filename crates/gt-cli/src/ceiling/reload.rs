@@ -7,8 +7,10 @@
 //!   moment, a program using the GPU may lose its picture or end), the GPU's
 //!   utilisation from the latest telemetry when it is not idle, and how to
 //!   go on.
-//! - With `--yes` it sends `reload_driver`, and then waits for what came of
-//!   it ([`wait`]): the state, and one line that says what came of it.
+//! - With `--yes` it reads the state, sends `reload_driver`, and then waits
+//!   for what came of it ([`wait`]): the state, and one line that says what
+//!   came of it. The state read first is what a lost answer is judged by:
+//!   a reload is sent again only when it never arrived ([`link`]).
 //!   Windows' answer that a restart of Windows is needed is said at once.
 //!
 //! `--now` on `override apply` and `override remove` does the same after the
@@ -351,7 +353,15 @@ pub(crate) fn run(
         return Ok(text::preview(source.name(), asked, &before));
     }
     let name = source.name();
-    let reloaded = reload(&mut link::Link::new(source), world, asked.gpu, None)?;
+    // The state is read before the reload is asked for, so that after an
+    // answer that was lost the command can tell a reload that arrived (one
+    // under way, or a status that has moved on) from one that never did,
+    // and sends it again only then ([`link::Link::deliver`]). Only a read;
+    // when it fails nothing is sent.
+    let reply =
+        source.call(Method::GetOverride, json!({ "gpu": asked.gpu.id })).map_err(explain_read)?;
+    let before = state_of(&reply, &asked.gpu.id)?;
+    let reloaded = reload(&mut link::Link::new(source), world, asked.gpu, Some(&before))?;
     let mut chain = now::Chain::new(RELOAD_COMMAND, name, asked);
     chain.reloaded(&reloaded);
     chain.finish_reload(&reloaded)

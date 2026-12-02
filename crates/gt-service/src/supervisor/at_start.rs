@@ -107,7 +107,10 @@ pub(super) const RECOVERY_LEFT_FOR_LATER: &str = "tuning recovery: the service i
 /// which **writes the power plan**, and an entry of this process (an engine
 /// that replaces another) is taken over as it is. Right after it, with the
 /// adapter power budget on, the log says that the clamp starts with no cap
-/// ([`Engine::budget_at_start`]); it writes nothing.
+/// ([`Engine::budget_at_start`]). That call writes no power plan; since
+/// 2026-12-02 it writes the budget's own file when it finds the stamp of a
+/// calibration that a run of the service left without an outcome, and
+/// records that outcome.
 ///
 /// In Safe Mode none of these is made (the gate refuses them): the lines
 /// say so. The override's values were deleted at the service's start

@@ -13,8 +13,9 @@ use gt_core::{GpuId, SystemSample};
 use super::run::{
     ended_text, refused_text, step_words, stored_text, EndReason, Measured, Reading, Run, Step,
 };
+use super::file::RunStamp;
 use super::{
-    Budget, BudgetChange, BudgetError, Ctx, Running, CALIBRATION_SAFE_MODE,
+    Budget, BudgetChange, BudgetError, BudgetFile, Ctx, Running, CALIBRATION_SAFE_MODE,
     NO_LOAD,
 };
 
@@ -148,20 +149,33 @@ impl Budget {
         };
         let loaded = step == CalibrationStep::CpuMinimum;
         let mut lines = Vec::new();
+        let limits = if loaded { self.gpu_refusal(ctx).map_err(BudgetError::WrongState)? } else { Vec::new() };
+        // The stamp first, as everything here: a service that dies before
+        // the run ends leaves it, and its next start records the end.
+        let stamp = RunStamp { step, started_at_unix_s: ctx.now_ms / 1_000 };
+        self.stamp(ctx, Some(stamp)).map_err(|why| {
+            BudgetError::NotAvailable(format!(
+                "the start of the calibration could not be noted in the budget's numbers' file, so \
+                 nothing is calibrated: {why}"
+            ))
+        })?;
         let run = if loaded {
-            let limits = self.gpu_refusal(ctx).map_err(BudgetError::WrongState)?;
             let allowance = self.mem().file.as_ref().ok().and_then(|file| {
                 let allowance = super::clamp::allowance(file, ctx.rating_mw).ok()?;
                 Some((allowance, super::clamp::limit_in_use(file, ctx.rating_mw)?))
             });
             // The cap first, then the load: no moment has the load running
             // without a cap that was measured.
-            let set = ctx.caps.set(&ctx.cap, CPU_CAP_FLOOR_MHZ, &cap_account(who)).map_err(|error| {
-                BudgetError::NotAvailable(format!(
-                    "the cap on the processor's frequency could not be set to its floor, so nothing \
-                     is calibrated: {error}"
-                ))
-            })?;
+            let set = match ctx.caps.set(&ctx.cap, CPU_CAP_FLOOR_MHZ, &cap_account(who)) {
+                Ok(set) => set,
+                Err(error) => {
+                    let text = format!(
+                        "the cap on the processor's frequency could not be set to its floor, so \
+                         nothing is calibrated: {error}"
+                    );
+                    return Err(BudgetError::NotAvailable(self.unstamp_after(ctx, text)));
+                }
+            };
             lines.extend(set.lines);
             if let Err(why) = load.start() {
                 let mut text = format!("the load could not be started, so nothing is calibrated: {why}");
@@ -171,7 +185,7 @@ impl Budget {
                          of the service puts it back"
                     ));
                 }
-                return Err(BudgetError::NotAvailable(text));
+                return Err(BudgetError::NotAvailable(self.unstamp_after(ctx, text)));
             }
             Run::curve(ctx.steady_ms, limits, allowance).begun_at_unix(ctx.now_ms)
         } else {
@@ -199,6 +213,60 @@ impl Budget {
         );
         lines.insert(0, line);
         Ok(BudgetChange { state, lines })
+    }
+
+    /// Writes `stamp` (a run under way, or none) to the numbers' file and
+    /// memory, the file first. `Err` says why it could not be written; then
+    /// nothing changed.
+    fn stamp(&self, ctx: &Ctx<'_>, stamp: Option<RunStamp>) -> Result<(), String> {
+        let current = self.mem().file.clone().map_err(|why| format!("it cannot be read: {why}"))?;
+        self.save_file(ctx, BudgetFile { under_way: stamp, ..current })
+    }
+
+    /// Takes the stamp of a run that did not start away again, and returns
+    /// `text` with a note when that failed.
+    fn unstamp_after(&self, ctx: &Ctx<'_>, mut text: String) -> String {
+        if let Err(why) = self.stamp(ctx, None) {
+            text.push_str(&format!(
+                "; the note that it had started could not be taken out of the budget's numbers' \
+                 file ({why}), so the next start of the service records it as ended because the \
+                 service stopped"
+            ));
+        }
+        text
+    }
+
+    /// What a start of the service does about a calibration the numbers'
+    /// file says is under way while none is in this process: the process
+    /// that ran it stopped without ending it (it was ended, or Windows
+    /// stopped). Its outcome is recorded, with the time, and the stamp is
+    /// cleared, in the file first; its cap is put back by the cap's own
+    /// start. Nothing for an engine with no data folder it writes, or while
+    /// a run is under way in this process (an engine that replaces another).
+    /// Returns the lines for the log.
+    pub(super) fn stamp_left(&self, ctx: &Ctx<'_>) -> Vec<String> {
+        let found = {
+            let mem = self.mem();
+            if mem.run.is_some() {
+                return Vec::new();
+            }
+            mem.file.as_ref().ok().and_then(|file| file.under_way)
+        };
+        let Some(stamp) = found else { return Vec::new() };
+        if ctx.folder().is_none() {
+            return Vec::new();
+        }
+        let text = stopped_text(stamp);
+        let (next, unsaved) = self.recorded(ctx, stamp.step, None, text.clone(), ctx.now_ms / 1_000);
+        if let Some(next) = next {
+            self.mem().file = Ok(next);
+        }
+        let mut lines = vec![format!("calibration: {}: {text}", step_words(stamp.step))];
+        lines.extend(unsaved.map(|why| {
+            format!("calibration: the budget's numbers' file could not be written: {why}")
+        }));
+        self.publish(ctx);
+        lines
     }
 
     /// Notes one GPU's sample (its draw and its power limit in force), for
@@ -530,6 +598,18 @@ impl Budget {
         }
         self.close(ctx, Close::Ended(EndReason::Stopped(why.to_owned())))
     }
+}
+
+/// The outcome of a run whose service stopped without ending it, with when
+/// it began. Pure.
+pub(super) fn stopped_text(stamp: RunStamp) -> String {
+    format!(
+        "the calibration of {}, begun at {} s since 1970, ended because the service stopped without \
+         ending it (the service was ended, or Windows stopped, while it ran); nothing was stored, \
+         and the cap it may have set is put back by the service's start",
+        step_words(stamp.step),
+        stamp.started_at_unix_s
+    )
 }
 
 /// Opens the meter of how busy the processors are, for a loaded phase:

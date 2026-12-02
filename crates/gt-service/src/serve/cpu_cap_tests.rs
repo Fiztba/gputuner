@@ -90,6 +90,7 @@ fn left_behind(plan: &str, mhz: u32) -> CapFile {
         who: "S-1-5-21-7-7-7-1001".to_owned(),
         // Even: no process of the service has this token.
         process: 2,
+        earlier_mhz: Vec::new(),
     };
     CapFile { entry: Some(entry), ..CapFile::default() }
 }

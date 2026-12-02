@@ -514,6 +514,10 @@ mod tests_cpu_cap_watch;
 #[cfg(test)]
 mod tests_cpu_cap_classes;
 #[cfg(test)]
+mod tests_cpu_cap_second;
+#[cfg(test)]
+mod tests_budget_leftovers;
+#[cfg(test)]
 mod tests_cpu_power;
 #[cfg(test)]
 mod tests_ceiling_path;
@@ -537,6 +541,8 @@ mod tests_override_after;
 mod tests_override_event;
 #[cfg(test)]
 mod tests_override_foreign;
+#[cfg(test)]
+mod tests_override_leftovers;
 #[cfg(test)]
 mod tests_override_remove;
 #[cfg(test)]

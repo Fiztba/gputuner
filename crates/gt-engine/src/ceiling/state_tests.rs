@@ -66,8 +66,63 @@ fn the_values_left_of_a_journal_closed_as_removed_externally_are_own() {
     let mut values: Vec<KeyValue> = [ours(), theirs.clone()].into_iter().map(|v| KeyValue::explain(v, None)).collect();
     mark_own(&mut values, Some(&closed));
     assert_eq!(values.iter().map(|v| v.own).collect::<Vec<_>>(), [true, false]);
-    // Reports and baselines go by the open journal alone.
-    assert_eq!(foreign(&[ours(), theirs], Some(&closed)).len(), 2);
+    // Reports and baselines too (brief P45-O, item 5).
+    assert_eq!(foreign(&[ours(), theirs.clone()], Some(&closed)), [&theirs]);
+}
+
+/// The proof's journal closed as removed externally: its value, where it is
+/// still in the key byte for byte, is left of a partly removed override.
+fn partly_removed() -> OverrideJournal {
+    let mut closed = proof_journal("g0");
+    closed.status = JournalStatus::Closed { closed_at_unix_s: 1, how: Closing::RemovedExternally, detail: "x".into() };
+    closed
+}
+
+#[test]
+fn a_report_tells_the_values_left_of_a_partly_removed_override_as_the_apps_own() {
+    // Brief P45-O, item 5.
+    let closed = partly_removed();
+    let left = without_own(found_values("1 value(s): romOverride00"), Some(&closed), || Ok(vec![ours()]));
+    assert_eq!(left.value.len(), 1, "{left:?}");
+    assert_eq!(left.value[0].kind, ModificationKind::Other);
+    assert_eq!(left.value[0].description, LEFT_OF_PARTLY_REMOVED);
+    assert_eq!(left.value[0].evidence, "1 value(s): romOverride00");
+    // Beside somebody else's: theirs is somebody else's, ours is ours.
+    let theirs = fake_key_value("romOverride01", 0x7000, 1);
+    let found = found_values("2 value(s): romOverride00, romOverride01");
+    let left = without_own(found, Some(&closed), || Ok(vec![ours(), theirs]));
+    let told: Vec<(ModificationKind, &str)> = left.value.iter().map(|m| (m.kind, m.evidence.as_str())).collect();
+    assert_eq!(told, [(ModificationKind::RomOverridePresent, "1 value(s): romOverride01"), (ModificationKind::Other, "1 value(s): romOverride00")]);
+    // Nothing of it left in the key: as it was found.
+    let found = found_values("1 value(s): romOverride01");
+    assert_eq!(without_own(found.clone(), Some(&closed), || Ok(vec![fake_key_value("romOverride01", 0x7000, 1)])), found);
+    // Another closing names nothing as the app's own.
+    let mut removed = proof_journal("g0");
+    removed.status = JournalStatus::Closed { closed_at_unix_s: 1, how: Closing::Removed, detail: "x".into() };
+    let found = found_values("1 value(s): romOverride00");
+    assert_eq!(without_own(found.clone(), Some(&removed), || Ok(vec![ours()])), found);
+}
+
+#[test]
+fn a_baseline_under_the_values_left_of_a_partly_removed_override_is_judged_as_under_the_apps_own() {
+    // Brief P45-O, item 5: as `a_baseline_is_told_when_the_driver_may_hold_the_apps_own_values`.
+    let closed = partly_removed();
+    let built = |now| for_baseline(found_values("1 value(s): romOverride00"), Some(&closed), now, || Ok(vec![ours()]));
+    assert!(built(Some(7)).value.is_empty(), "the run of the write, nothing loaded: trusted");
+    for now in [Some(8), None] {
+        let found = built(now).value;
+        assert_eq!(found.len(), 1, "{now:?}: {found:?}");
+        assert_eq!(found[0].kind, ModificationKind::Other);
+        assert_eq!(found[0].description, OWN_MAY_BE_IN_EFFECT);
+        assert_eq!(found[0].evidence, "1 value(s): romOverride00");
+    }
+    // Nothing of it left in the key: nothing of the app's may be in effect.
+    let found = for_baseline(Partial::complete(Vec::new()), Some(&closed), Some(8), || Ok(Vec::new()));
+    assert!(found.value.is_empty(), "{found:?}");
+    // A key that cannot be read: what was found stays (fail closed).
+    let failed = || Err(GpuError::other("access denied"));
+    let found = for_baseline(found_values("1 value(s): romOverride00"), Some(&closed), Some(8), failed);
+    assert_eq!(found.value[0].kind, ModificationKind::RomOverridePresent);
 }
 
 #[test]

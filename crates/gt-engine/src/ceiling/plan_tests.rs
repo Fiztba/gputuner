@@ -40,6 +40,7 @@ fn state() -> OverrideState {
 
 const OPEN: Gates = Gates {
     proof_passed: true,
+    proof_unread: None,
     unvalidated_allowed: true,
     adapter: super::AdapterFigures {
         rating_mw: None,

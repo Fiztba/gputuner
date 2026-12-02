@@ -57,6 +57,15 @@ impl Script {
         script
     }
 
+    /// A script of `override reload --yes` on a machine with one GPU: after
+    /// `get_system`, the read of the state before the reload is asked for
+    /// gets [`before_reload`].
+    pub(crate) fn reloading() -> Self {
+        let script = Self::one_gpu();
+        script.state(&before_reload());
+        script
+    }
+
     /// Adds a step.
     pub(crate) fn push(&self, step: Step) -> &Self {
         self.0.borrow_mut().steps.push_back(step);
@@ -212,6 +221,14 @@ pub(crate) fn reload_result() -> Value {
 /// The state of the wire example's `reload_driver` result.
 pub(crate) fn under_way() -> OverrideState {
     serde_json::from_value(reload_result()["state"].clone()).unwrap()
+}
+
+/// The state `override reload --yes` reads before it asks: the proof
+/// written, no reload under way.
+pub(crate) fn before_reload() -> OverrideState {
+    let mut written = crate::ceiling::apply::tests::written_state();
+    written.reload_begun_at_unix_s = None;
+    written
 }
 
 /// [`reload_result`] with `state`, and Windows' `answer`.

@@ -64,6 +64,8 @@ impl Budget {
             return (None, Some("it could not be read when the service started".to_owned()));
         };
         let mut next = current.clone();
+        // The run has ended: its stamp goes with its outcome.
+        next.under_way = None;
         let stored = measured.is_some();
         match measured {
             Some(Measured::Curve { curve, minimum, .. }) => {
@@ -84,6 +86,9 @@ impl Budget {
             Err(why) => {
                 // Nothing stored: memory keeps the numbers it had.
                 let mut kept = current;
+                // Memory knows the run has ended; the stamp left in the file
+                // goes with the next write, or is recorded at the next start.
+                kept.under_way = None;
                 let text = if stored {
                     format!("{text}; but it could not be stored: {why}")
                 } else {

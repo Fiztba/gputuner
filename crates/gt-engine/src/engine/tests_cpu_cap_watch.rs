@@ -28,6 +28,7 @@ fn left_by_another_run(mhz: u32) -> CapFile {
         who: WHO.to_owned(),
         // Even: no process of the service has this token.
         process: 2,
+        earlier_mhz: Vec::new(),
     };
     CapFile { entry: Some(entry), ..CapFile::default() }
 }

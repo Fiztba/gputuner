@@ -589,6 +589,15 @@ pub struct BudgetState {
     /// From an older service: off, with nothing learned.
     #[serde(default)]
     pub guard: crate::guard::GuardState,
+    /// Why the numbers' file (`budget.json`) could not be read, as a plain
+    /// sentence, while it cannot: the figures it holds (whether the budget
+    /// is on, the user's own limit, the reserve, the CPU's curve, the learned
+    /// limit, the newest calibration) are then not known, and every field
+    /// above that comes from it reads as if nothing were stored. The service
+    /// reads the file again by itself, and nothing is written over it
+    /// meanwhile. Absent when the file was read, and from an older service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_unread: Option<String>,
 }
 
 /// One second's figure for the reserve, in milliwatts: the battery's
@@ -998,6 +1007,7 @@ mod tests {
                 status: crate::guard::GuardStatus::Watching,
                 ..Default::default()
             },
+            file_unread: None,
         };
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["guard"]["status"], "watching");
@@ -1006,7 +1016,14 @@ mod tests {
         assert_eq!(json["calibration"]["step"], "reserve");
         assert_eq!(json["clamp"]["status"], "holding");
         assert_eq!(json["clamp"]["allowance_mw"], 299_000);
+        // A file that was read: no such field on the wire at all.
+        assert!(json.get("file_unread").is_none(), "{json}");
         assert_eq!(serde_json::from_value::<BudgetState>(json).unwrap(), state);
+        // A file that could not be read: the reason, and back.
+        let unread = BudgetState { file_unread: Some("it is held by another program".to_owned()), ..state };
+        let json = serde_json::to_value(&unread).unwrap();
+        assert_eq!(json["file_unread"], "it is held by another program");
+        assert_eq!(serde_json::from_value::<BudgetState>(json).unwrap(), unread);
     }
 
     #[test]

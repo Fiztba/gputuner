@@ -71,6 +71,7 @@ fn entry() -> CapEntry {
         who: "S-1-5-21-1-2-3-1001".into(),
         // Even: a process token is always odd, so no process of the service has it.
         process: 2,
+        earlier_mhz: Vec::new(),
     }
 }
 
@@ -115,6 +116,22 @@ fn the_journal_names_every_field_and_refuses_what_no_cap_could_be() {
     assert!(flawed(|e| e.before_mhz = [0, 99_999, 0]).unwrap().contains("no frequencies"));
     assert!(flawed(|e| e.applied_mhz = 500).unwrap().contains("500 MHz"));
     assert!(flawed(|e| e.applied_mhz = 30_000).unwrap().contains("30000 MHz"));
+    assert!(flawed(|e| e.earlier_mhz = vec![3_000, 500]).unwrap().contains("500 MHz"));
+    // The earlier caps are written only when there are any.
+    assert!(json_has_no_earlier());
+}
+
+/// An entry with no earlier caps has no such field in the file; one with
+/// them names them, and reads back.
+fn json_has_no_earlier() -> bool {
+    let json = serde_json::to_value(entry()).unwrap();
+    let mut second = entry();
+    second.earlier_mhz = vec![3_500];
+    let named = serde_json::to_value(&second).unwrap();
+    json.get("earlier_mhz").is_none()
+        && named["earlier_mhz"] == serde_json::json!([3_500])
+        && serde_json::from_value::<CapEntry>(named).unwrap() == second
+        && second.ours() == vec![3_000, 3_500]
 }
 
 #[test]

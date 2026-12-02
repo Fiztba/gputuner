@@ -18,7 +18,7 @@
 use std::path::Path;
 
 use gt_core::budget::{
-    curve_flaw, CalibrationOutcome, CpuMinimum, CurvePoint, Reserve, RESERVE_MAX_MW, RESERVE_MIN_MW,
+    curve_flaw, CalibrationOutcome, CalibrationStep, CpuMinimum, CurvePoint, Reserve, RESERVE_MAX_MW, RESERVE_MIN_MW,
 };
 use gt_core::guard::LearnedLimit;
 use gt_platform::secure_dir::Trust;
@@ -63,6 +63,21 @@ pub struct BudgetFile {
     /// or a new adapter rating is stored; kept while the budget is off.
     #[serde(default)]
     pub learned: Option<LearnedLimit>,
+    /// The calibration under way, stamped before it starts (the file
+    /// first) and cleared when it ends: a start of the service that finds
+    /// it records that the run ended because the service stopped without
+    /// ending it. None in a file of an older build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under_way: Option<RunStamp>,
+}
+
+/// A calibration under way, as the numbers' file stamps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStamp {
+    /// What it measures.
+    pub step: CalibrationStep,
+    /// When it began, in seconds since 1970.
+    pub started_at_unix_s: u64,
 }
 
 impl Default for BudgetFile {
@@ -78,6 +93,7 @@ impl Default for BudgetFile {
             cpu_curve: Vec::new(),
             curve_draw_seen_mw: Vec::new(),
             learned: None,
+            under_way: None,
         }
     }
 }

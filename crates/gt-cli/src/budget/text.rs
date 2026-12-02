@@ -185,6 +185,10 @@ pub(crate) fn outcome_lines(out: &mut String, outcome: &CalibrationOutcome, now_
 
 /// The lines of a state, under whatever heading the command gave.
 pub(crate) fn state_lines(out: &mut String, state: &BudgetState, now_unix_s: u64) {
+    if let Some(why) = &state.file_unread {
+        unread_lines(out, state, why);
+        return;
+    }
     clamp_text::switch_line(out, state);
     match state.adapter_rating_mw {
         Some(mw) => {
@@ -215,6 +219,27 @@ pub(crate) fn state_lines(out: &mut String, state: &BudgetState, now_unix_s: u64
         Some(outcome) => outcome_lines(out, outcome, now_unix_s),
         None => {
             let _ = writeln!(out, "  newest calibration: none has run");
+        }
+    }
+}
+
+/// The lines of a state whose numbers' file could not be read: one sentence
+/// in place of "off" and of every "not stored", then the adapter rating,
+/// which is kept elsewhere. An older service sends no such field and is
+/// shown as before.
+fn unread_lines(out: &mut String, state: &BudgetState, why: &str) {
+    let _ = writeln!(
+        out,
+        "  budget: not known, because {why}; the numbers stored in the file are not lost, and the \
+         file is read again by itself every few seconds; until then nothing can be switched, entered or measured, \
+         so do not enter or measure them again"
+    );
+    match state.adapter_rating_mw {
+        Some(mw) => {
+            let _ = writeln!(out, "  adapter rating: {}", watts(mw));
+        }
+        None => {
+            let _ = writeln!(out, "  adapter rating: not stored (store it with: {SET_RATING})");
         }
     }
 }

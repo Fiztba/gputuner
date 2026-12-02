@@ -135,7 +135,7 @@ impl CpuCap {
         now: PlanCaps,
     ) -> Vec<String> {
         let (plan, mhz) = (&entry.plan, entry.applied_mhz);
-        let to = put_back_target(&now, &[mhz], &entry.before_mhz);
+        let to = put_back_target(&now, &entry.ours(), &entry.before_mhz);
         let tail = if to == now {
             String::new()
         } else {
@@ -179,7 +179,7 @@ impl CpuCap {
         active: &str,
     ) -> Vec<String> {
         let (left, mhz) = (&entry.plan, entry.applied_mhz);
-        let put_back = match self.put_back_entry(ctx, entry, Some(&[mhz])) {
+        let put_back = match self.put_back_entry(ctx, entry, Some(&entry.ours())) {
             Ok(done) => done,
             Err(why) => {
                 let detail = format!(
@@ -243,6 +243,7 @@ impl CpuCap {
             boot_session: ctx.boot_session,
             who: entry.who.clone(),
             process: crate::ceiling::process_token(),
+            earlier_mhz: Vec::new(),
         };
         match self.write_entry(ctx, next, caps.present, None) {
             Ok(unsaved) => {
@@ -301,7 +302,7 @@ impl CpuCap {
                 entry.applied_mhz, entry.plan, entry.who
             )];
         }
-        let lines = match self.put_back_entry(ctx, &entry, Some(&[entry.applied_mhz])) {
+        let lines = match self.put_back_entry(ctx, &entry, Some(&entry.ours())) {
             Ok(done) => {
                 let detail = match &done {
                     PutBack::Done { .. } => format!(
