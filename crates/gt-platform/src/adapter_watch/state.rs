@@ -78,6 +78,12 @@ struct Adapter {
     stopping_told: bool,
     /// [`AdapterEvent::Gone`] was told for the removal now under way.
     gone_told: bool,
+    /// How many times the class said the interface had gone. The worker is
+    /// given the count when it comes to open the interface, and the handle
+    /// it opened is refused when the count has moved by the time it is
+    /// recorded ([`WatchState::begin_open`]): the interface went while it
+    /// was being opened, when no handle was held for the removal to mark.
+    removals: u64,
 }
 
 impl Adapter {
@@ -93,8 +99,9 @@ pub(super) enum Reopen {
     /// The interface is held already.
     Held,
     /// It is to be opened for this instance id; the stale registration with
-    /// the token in `old`, if any, is to be released first.
-    Open { instance_id: String, old: Option<u64> },
+    /// the token in `old`, if any, is to be released first. `removals` is
+    /// handed back to [`WatchState::begin_open`].
+    Open { instance_id: String, old: Option<u64>, removals: u64 },
 }
 
 /// Reason given while an adapter is between a stop and its return.
@@ -146,6 +153,7 @@ impl WatchState {
                 late: None,
                 stopping_told: false,
                 gone_told: false,
+                removals: 0,
             });
         }
         Self { adapters, ended: false, in_handler: 0 }
@@ -223,6 +231,9 @@ impl WatchState {
                     return vec![Step::Tell(AdapterEvent::Gone, None)];
                 };
                 let a = &mut self.adapters[index];
+                // A handle the worker has opened and not recorded yet is
+                // refused for this (brief P47-P, finding 10).
+                a.removals = a.removals.wrapping_add(1);
                 let mut steps = Vec::new();
                 if let Some(open) = a.open.as_mut().filter(|open| open.registering) {
                     // The worker is giving this handle to Windows at this
@@ -274,17 +285,37 @@ impl WatchState {
             return Some(Reopen::Held);
         }
         let old = a.open.take().map(|o| o.token);
-        Some(Reopen::Open { instance_id: a.instance_id.clone(), old })
+        Some(Reopen::Open { instance_id: a.instance_id.clone(), old, removals: a.removals })
+    }
+
+    /// How many times the interface of `adapter` has gone so far, for a
+    /// first opening that does not go through [`WatchState::prepare_reopen`].
+    pub(super) fn removals(&self, adapter: usize) -> u64 {
+        self.adapters.get(adapter).map_or(0, |a| a.removals)
     }
 
     /// The interface of `adapter` has been opened at `path`, and the worker
-    /// is about to register for the handle with `token`. False once the
-    /// watch has ended: the caller then closes the handle itself.
-    pub(super) fn begin_open(&mut self, adapter: usize, token: u64, path: String, handle: RawHandle) -> bool {
+    /// is about to register for the handle with `token`. `removals` is the
+    /// count the worker was given before it looked for the interface. False
+    /// once the watch has ended, or when the interface has gone since then
+    /// (the handle may name the interface that went): the caller then closes
+    /// the handle itself, and the adapter is not held, so that its next
+    /// arrival opens it again.
+    pub(super) fn begin_open(
+        &mut self,
+        adapter: usize,
+        token: u64,
+        path: String,
+        handle: RawHandle,
+        removals: u64,
+    ) -> bool {
         if self.ended {
             return false;
         }
         let Some(a) = self.adapters.get_mut(adapter) else { return false };
+        if a.removals != removals {
+            return false;
+        }
         a.path = Some(path);
         a.open = Some(Open { token, handle: Some(handle), registering: true, gone: false });
         a.late = None;

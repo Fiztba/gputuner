@@ -99,6 +99,154 @@ fn the_engine_is_closed_whatever_the_backends_answer_and_closing_again_is_harmle
     assert!(engine.shutdown_within(Duration::from_secs(5)));
 }
 
+/// A backend that answers as [`Fake`] does, counts every read of the
+/// hardware a client's fresh read could reach, and whose close takes
+/// `close_takes` before it answers that it closed. Nothing touches
+/// hardware.
+struct Counting {
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    close_takes: Duration,
+    closes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Counting {
+    fn read(&self) -> Fake {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Fake { name: "counting", ..Fake::default() }
+    }
+}
+
+impl GpuBackend for Counting {
+    fn describe(&self) -> gt_core::BackendDescription {
+        self.read().describe()
+    }
+    fn capabilities(&self, gpu: &GpuId) -> gt_core::Partial<gt_core::CapabilitySet> {
+        self.read().capabilities(gpu)
+    }
+    fn sample(&self, gpu: &GpuId, at: u64) -> gt_core::Partial<TelemetrySample> {
+        Fake::default().sample(gpu, at)
+    }
+    fn read_limits(&self, gpu: &GpuId) -> gt_core::Partial<gt_core::GpuLimits> {
+        self.read().read_limits(gpu)
+    }
+    fn read_curve(&self, gpu: &GpuId) -> gt_core::Partial<Option<gt_core::VfCurve>> {
+        self.read().read_curve(gpu)
+    }
+    fn read_power(&self, gpu: &GpuId) -> gt_core::Partial<gt_core::PowerReading> {
+        self.read().read_power(gpu)
+    }
+    fn detect_modifications(&self, gpu: &GpuId) -> gt_core::Partial<Vec<ExternalModification>> {
+        self.read().detect_modifications(gpu)
+    }
+    fn read_override_values(&self, gpu: &GpuId) -> Result<Vec<gt_core::OverrideValue>, GpuError> {
+        self.read().read_override_values(gpu)
+    }
+    fn close_within(&self, _: Duration) -> bool {
+        self.closes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        thread::sleep(self.close_takes);
+        true
+    }
+}
+
+/// An engine over one [`Counting`] backend `g0`: the engine, its count of
+/// reads and its count of closes.
+fn counting_engine(
+    close_takes: Duration,
+) -> (Engine, std::sync::Arc<std::sync::atomic::AtomicUsize>, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let closes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let backend = Counting { reads: reads.clone(), close_takes, closes: closes.clone() };
+    let mut found = gpu("g0", Fake::default());
+    found.backend = Guarded::new(Box::new(backend));
+    let engine = start(vec![found], BaselineStore::Memory, JournalFinding::default());
+    (engine, reads, closes)
+}
+
+/// Brief P47-C, finding 2: a close that left a backend open is not the
+/// end. The engine says so, and closing again asks that backend.
+#[test]
+fn the_engine_says_whether_every_backend_closed_not_only_whether_a_close_was_asked() {
+    let refusing = FakeClose::refusing();
+    let gpus = vec![gpu("g0", Fake { name: "slow", close: Some(refusing.clone()), ..Fake::default() })];
+    let engine = start(gpus, BaselineStore::Memory, JournalFinding::default());
+    let closer = engine.closer();
+    assert!(!engine.every_backend_closed() && !closer.every_backend_closed());
+    let report = engine.close_hardware(LIMIT);
+    assert!(!report.complete());
+    // Asked to close, but not closed: there is something left to do.
+    assert!(engine.is_closed() && !engine.every_backend_closed());
+    assert!(!closer.every_backend_closed());
+    refusing.refuse(false);
+    assert!(closer.close_within(LIMIT).complete());
+    assert!(engine.every_backend_closed() && closer.every_backend_closed());
+    assert_eq!(refusing.calls().len(), 2);
+    assert!(engine.shutdown_within(Duration::from_secs(5)));
+}
+
+/// Brief P47-C, finding 2: the fresh reads for clients ask no backend on a
+/// closed engine, and say that the adapter is restarting.
+#[test]
+fn the_fresh_reads_for_clients_ask_no_backend_on_a_closed_engine() {
+    let (engine, reads, _) = counting_engine(Duration::ZERO);
+    let g0 = GpuId::new("g0");
+    // Open: both reach the backend.
+    let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(engine.power(&g0).unwrap().errors.is_empty());
+    let report = engine.report("test");
+    assert_eq!(report.gpus[0].backend.as_deref(), Some("counting"));
+    assert!(reads.load(std::sync::atomic::Ordering::SeqCst) > before);
+
+    engine.close_hardware(LIMIT);
+    let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+    let power = engine.power(&g0).expect("a GPU the engine knows");
+    assert_eq!(power.value, gt_core::PowerReading::default());
+    assert_eq!(power.errors.len(), 1);
+    assert_eq!(power.errors[0].error.to_string(), close::ADAPTER_RESTARTING_READ);
+    assert!(engine.power(&GpuId::new("nope")).is_none(), "an unknown GPU is still unknown");
+
+    let report = engine.report("test");
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), before, "a backend was asked");
+    let gpu = &report.gpus[0];
+    assert_eq!(gpu.identity.id, g0);
+    assert_eq!(gpu.backend.as_deref(), Some("counting"), "the name read at start");
+    let said = gpu.errors.iter().map(|e| e.error.to_string()).collect::<Vec<_>>();
+    assert!(said.iter().any(|e| e == close::ADAPTER_RESTARTING_READ), "{said:?}");
+    assert_eq!(report.backends.len(), 1);
+    assert_eq!(report.backends[0].name, "counting");
+    assert!(!report.backends[0].is_available());
+    assert!(engine.shutdown_within(Duration::from_secs(5)));
+}
+
+/// Brief P47-C, finding 7: a second close while the first one is under
+/// way waits for it within its own limit only; it then answers "not in
+/// time" without asking the backend, and the engine does not count as
+/// closed until the first one has closed it.
+#[test]
+fn a_second_close_waits_for_the_first_only_within_its_own_limit() {
+    let (engine, _, closes) = counting_engine(Duration::from_millis(800));
+    let first_closer = engine.closer();
+    let first = thread::spawn(move || first_closer.close_within(LIMIT));
+    let begun = Instant::now();
+    while closes.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        assert!(begun.elapsed() < Duration::from_secs(5), "the first close never began");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let asked = Instant::now();
+    let second = engine.close_hardware(Duration::from_millis(150));
+    let took = asked.elapsed();
+    assert!(took < Duration::from_millis(500), "the second close took {took:?}");
+    assert!(second.behind_another && !second.complete() && !second.already, "{second:?}");
+    assert_eq!(second.not_in_time, [(GpuId::new("g0"), "counting".to_owned())]);
+    let summary = second.summary();
+    assert!(summary.contains("another close of this engine was under way"), "{summary}");
+    assert!(!engine.every_backend_closed());
+    // The first one closes what it began with.
+    assert!(first.join().unwrap().complete());
+    assert!(engine.every_backend_closed());
+    assert_eq!(closes.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(engine.shutdown_within(Duration::from_secs(5)));
+}
+
 #[test]
 fn a_backend_that_panics_while_it_closes_did_not_close() {
     struct Panicking;

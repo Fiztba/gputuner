@@ -24,8 +24,8 @@ use std::fs::File;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::core::{HRESULT, HSTRING};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
@@ -39,12 +39,45 @@ use super::file::{check_open_file, open_for_append, open_trusted_file};
 use super::{api_err, Kind, SecureDirError, Trust};
 
 /// Serialises [`append_line`] inside this process, so that two threads
-/// logging at once neither both create the file nor rotate it twice.
-static APPEND_LOCK: Mutex<()> = Mutex::new(());
+/// logging at once neither both create the file nor rotate it twice. It
+/// holds the file whose rotation failed last and when: see
+/// [`ROTATION_BACKOFF`].
+static APPEND_LOCK: Mutex<Option<(PathBuf, Instant)>> = Mutex::new(None);
 
-/// Serialises [`write_file`] inside this process, so that two threads
-/// saving at once do not remove each other's temporary file.
-static WRITE_LOCK: Mutex<()> = Mutex::new(());
+/// One lock per name for [`write_file`] inside this process, so that two
+/// threads saving the same file at once do not remove each other's
+/// temporary file, while saves of different names do not wait for each
+/// other (brief P47-P, finding 13: one lock for every save made each one
+/// wait for every other, through up to half a second of moves). Keyed by
+/// the target's path in upper case, as Windows compares names; the map
+/// holds one small entry for each name ever saved, and the app saves a
+/// handful.
+static WRITE_LOCKS: Mutex<Vec<(String, Arc<Mutex<()>>)>> = Mutex::new(Vec::new());
+
+/// The lock of [`WRITE_LOCKS`] for the file at `target`.
+fn write_lock(target: &Path) -> Arc<Mutex<()>> {
+    let key = target.to_string_lossy().to_uppercase();
+    let mut locks = WRITE_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, lock)) = locks.iter().find(|(known, _)| *known == key) {
+        return Arc::clone(lock);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.push((key, Arc::clone(&lock)));
+    lock
+}
+
+/// How long after a rotation of the same file failed [`append_line`] tries
+/// the next one once only instead of waiting for the file to be free, so
+/// that a reader that keeps `<name>.1` open does not cost every line half a
+/// second. This app's choice.
+pub const ROTATION_BACKOFF: Duration = Duration::from_secs(60);
+
+/// How far past `max_bytes` [`append_line`] lets a file grow while it cannot
+/// be set aside: up to twice that. Lines beyond it are refused. This app's
+/// choice: growing on is better than losing lines, without bound it is not.
+fn growth_bound(max_bytes: u64) -> u64 {
+    max_bytes.saturating_mul(2)
+}
 
 /// How often [`write_file`] tries its move again while another handle has
 /// the file open, and how long it waits between two tries: half a second
@@ -209,7 +242,8 @@ pub fn write_file(
 ) -> Result<(), SecureDirError> {
     let target = entry_path(dir, name)?;
     let temporary = entry_path(dir, &format!("{name}.tmp"))?;
-    let _serial = WRITE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lock = write_lock(&target);
+    let _serial = lock.lock().unwrap_or_else(PoisonError::into_inner);
     check_dir(dir, trust)?;
     match std::fs::remove_file(&temporary) {
         Ok(()) => {}
@@ -243,6 +277,14 @@ pub fn write_file(
 /// created with [`create_new_file`] for [`Kind::Data`]. When the file is
 /// larger than `max_bytes` it is first closed and renamed to `<name>.1`
 /// (replacing an older one), and a new file is started.
+///
+/// The rename waits for a `<name>.1` that another program has open, as a
+/// save does ([`MOVE_RETRIES`]); within [`ROTATION_BACKOFF`] of a rename of
+/// the same file that failed, it is tried once only. A rename that still
+/// fails loses no line: the line goes into the file as it is, which grows on
+/// past `max_bytes`, after a line that says so (at most once per
+/// [`ROTATION_BACKOFF`]); only a file already past twice `max_bytes` refuses
+/// the line, with the rename's error.
 pub fn append_line(
     dir: &Path,
     name: &str,
@@ -251,15 +293,36 @@ pub fn append_line(
     line: &str,
 ) -> Result<(), SecureDirError> {
     let path = entry_path(dir, name)?;
-    let older = entry_path(dir, &format!("{name}.1"))?;
-    let _serial = APPEND_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let older_name = format!("{name}.1");
+    let older = entry_path(dir, &older_name)?;
+    let mut last_failure = APPEND_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     check_dir(dir, trust)?;
+    let mut note = None;
     let mut file = match open_for_append(&path) {
         Ok(file) => {
-            if check_open_file(&file, trust)? > max_bytes {
+            let size = check_open_file(&file, trust)?;
+            if size > max_bytes {
                 drop(file);
-                move_entry(&path, &older, MOVEFILE_REPLACE_EXISTING)?;
-                create_new_file(&path, trust, Kind::Data)?
+                match rotate(&path, &older, &mut last_failure) {
+                    Ok(()) => create_new_file(&path, trust, Kind::Data)?,
+                    Err(failed) => {
+                        let bound = growth_bound(max_bytes);
+                        if size > bound {
+                            return Err(failed.error);
+                        }
+                        let file = open_for_append(&path).map_err(SecureDirError::Open)?;
+                        check_open_file(&file, trust)?;
+                        if failed.waited {
+                            note = Some(format!(
+                                "this log is past its size of {max_bytes} bytes and could not be \
+                                 set aside as {older_name} ({}); it grows on, up to {bound} \
+                                 bytes, and is set aside as soon as it can be",
+                                failed.error
+                            ));
+                        }
+                        file
+                    }
+                }
             } else {
                 file
             }
@@ -267,7 +330,12 @@ pub fn append_line(
         Err(e) if e.kind() == ErrorKind::NotFound => create_new_file(&path, trust, Kind::Data)?,
         Err(e) => return Err(SecureDirError::Open(e)),
     };
-    let mut text = gt_core::text::one_line(line);
+    let mut text = String::new();
+    if let Some(note) = note {
+        text.push_str(&gt_core::text::one_line(&note));
+        text.push('\n');
+    }
+    text.push_str(&gt_core::text::one_line(line));
     text.push('\n');
     let failed = |source| SecureDirError::Io { action: "written", source };
     let written = file.write(text.as_bytes()).map_err(failed)?;
@@ -275,6 +343,48 @@ pub fn append_line(
         return Err(failed(std::io::Error::new(ErrorKind::WriteZero, "the line was cut short")));
     }
     Ok(())
+}
+
+/// A rotation that failed: the error, and whether it was waited for (a try
+/// outside [`ROTATION_BACKOFF`]) rather than tried once.
+struct RotationFailed {
+    error: SecureDirError,
+    waited: bool,
+}
+
+/// Renames the log at `path` to `older`, replacing it: waiting while it is
+/// open elsewhere, unless a rotation of the same file failed within
+/// [`ROTATION_BACKOFF`], when it is tried once. `last_failure` is the
+/// state behind [`APPEND_LOCK`].
+fn rotate(
+    path: &Path,
+    older: &Path,
+    last_failure: &mut Option<(PathBuf, Instant)>,
+) -> Result<(), RotationFailed> {
+    let recent = last_failure
+        .as_ref()
+        .is_some_and(|(failed, at)| failed == path && at.elapsed() < ROTATION_BACKOFF);
+    let moved = if recent {
+        move_entry(path, older, MOVEFILE_REPLACE_EXISTING)
+    } else {
+        move_when_free(path, older, MOVEFILE_REPLACE_EXISTING)
+    };
+    match moved {
+        Ok(()) => {
+            if last_failure.as_ref().is_some_and(|(failed, _)| failed == path) {
+                *last_failure = None;
+            }
+            Ok(())
+        }
+        Err(error) => {
+            // The time of the failure that was waited for is kept, so that
+            // the rename is waited for again once the backoff has passed.
+            if !recent {
+                *last_failure = Some((path.to_owned(), Instant::now()));
+            }
+            Err(RotationFailed { error, waited: !recent })
+        }
+    }
 }
 
 /// Renames the entry at `path` (a file, a folder, or a link itself, never

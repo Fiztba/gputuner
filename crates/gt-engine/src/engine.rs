@@ -496,6 +496,10 @@ mod tests_budget_guard;
 #[cfg(test)]
 mod tests_budget_load;
 #[cfg(test)]
+mod tests_budget_lock;
+#[cfg(test)]
+mod tests_budget_resting;
+#[cfg(test)]
 mod tests_budget_reserve;
 #[cfg(test)]
 mod tests_budget_shares;

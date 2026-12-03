@@ -9,11 +9,14 @@ use super::run::Measured;
 use super::{file, Budget, Ctx};
 
 impl Budget {
-    /// Every GPU's highest limit, read now, when each can be read and every
-    /// GPU drew no more than a third of it in the newest pass; otherwise the
-    /// sentence that says what to do. Reads the GPUs' controls.
+    /// Every GPU's highest limit, as read for this start just before the
+    /// operation was taken ([`Budget::start`]), when each could be read and
+    /// every GPU drew no more than a third of it in the newest pass;
+    /// otherwise the sentence that says what to do. Memory only.
     pub(super) fn gpu_refusal(&self, ctx: &Ctx<'_>) -> Result<Vec<(GpuId, u32)>, String> {
-        let limits = self.gpu_limits(ctx, true);
+        let limits = self.gpu_limits(ctx).map_err(|why| {
+            format!("the GPUs' highest power limits are not known ({why}), so the curve cannot be measured safely beside them")
+        })?;
         let newest = self.mem().newest_gpus.clone();
         let w = |mw: u32| watts_text(i64::from(mw));
         let mut known = Vec::new();

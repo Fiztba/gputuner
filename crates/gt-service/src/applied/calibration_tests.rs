@@ -12,12 +12,12 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use gt_core::budget::CalibrationStep;
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
 use gt_core::SystemSample;
-use gt_engine::testing::{FakeLoad, FakePowerPlan};
+use gt_engine::testing::{FakeControls, FakeLoad, FakePowerPlan};
 use gt_engine::SampleEvent;
 
 use super::calibration::calibration_left_line;
 use super::*;
-use crate::testing::{budget_engine, cap_plan, temp_dir, unique_plan};
+use crate::testing::{budget_engine, budget_engine_over, cap_plan, controls_gpu, temp_dir, unique_plan};
 
 /// When the runs of these tests begin, in seconds since 1970.
 const START_S: u64 = 1_764_050_000;
@@ -173,4 +173,25 @@ fn a_run_ended_without_winding_down_says_what_is_left() {
     assert!(line.contains("cpu_minimum") && line.contains("not ended"), "{line}");
     rig.engine().cancel_calibration("S-1-5-21-9-9-9-4001");
     rig.finish();
+}
+
+/// The line is worked out when the service abandons its threads because one
+/// is stuck in a driver call: it reads memory only, never a GPU's controls,
+/// also with the budget off and a rating and a reserve stored (where the
+/// budget's state reads the GPUs' limits).
+#[test]
+fn the_line_about_a_run_left_reads_no_gpu() {
+    const WHO: &str = "S-1-5-21-9-9-9-4002";
+    let dir = temp_dir("calibration-left-reads");
+    let plan = cap_plan(&unique_plan(), &unique_plan());
+    let (load, clock) = (FakeLoad::new(), Arc::new(AtomicU64::new(START_S * 1_000)));
+    let controls = FakeControls::laptop();
+    let engine = budget_engine_over(&dir, &plan, &load, &clock, vec![controls_gpu("g0", &controls)]);
+    engine.set_adapter_rating(Some(330_000)).unwrap();
+    engine.set_system_reserve(Some(31_000), WHO).unwrap();
+    let reads = controls.power_limit().reads();
+    assert_eq!(calibration_left_line(&engine), None);
+    assert_eq!(controls.power_limit().reads(), reads, "the line read the GPU's controls");
+    assert!(engine.shutdown_within(Duration::from_secs(5)));
+    let _ = fs::remove_dir_all(&dir);
 }

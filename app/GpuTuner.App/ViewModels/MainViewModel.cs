@@ -223,11 +223,31 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Starts the connect/retry loop. Call once, on the UI thread.</summary>
     public void Start() => _loop ??= RunAsync(_cts.Token);
 
-    /// <summary>Fetches the compatibility report as indented wire-format JSON.</summary>
+    /// <summary>The longest the compatibility report may take: the service gathers it from every part of the machine.</summary>
+    internal static readonly TimeSpan DefaultReportTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>Longest wait for the compatibility report; anything but the default is for tests.</summary>
+    internal TimeSpan ReportTimeout { get; set; } = DefaultReportTimeout;
+
+    /// <summary>
+    /// Fetches the compatibility report as indented wire-format JSON. A service that does not
+    /// answer within <see cref="ReportTimeout"/> throws <see cref="TimeoutException"/> and has
+    /// the connection dropped, as every unanswered call of the window does.
+    /// </summary>
     public async Task<string> GetReportJsonAsync()
     {
         var client = _client ?? throw new InvalidOperationException(_notRunningReason);
-        var result = await client.GetReportAsync(_cts.Token);
+        GetReportResult result;
+        try
+        {
+            result = await WithTimeoutAsync(t => client.GetReportAsync(t), Methods.GetReport, ReportTimeout, _cts.Token);
+        }
+        catch (TimeoutException ex)
+        {
+            if (ReferenceEquals(_client, client)) _dropSession?.Invoke(ex);
+            throw;
+        }
+
         var options = new JsonSerializerOptions(JsonOptions.Wire) { WriteIndented = true };
         return JsonSerializer.Serialize(result, options);
     }

@@ -28,6 +28,18 @@
             <TextBlock Text="{Binding Status}" Foreground="{StaticResource MutedTextBrush}"
                        TextTrimming="CharacterEllipsis" />
         </Border>
+        <!-- Something went wrong that nothing expected: one line, until it is closed -->
+        <Border x:Name="ProblemArea" DockPanel.Dock="Bottom"
+                Visibility="{Binding HasProblemLine, Converter={StaticResource BoolToVisibility}}"
+                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CautionBrush}"
+                BorderThickness="0,1,0,0" Padding="12,6">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="{Binding DismissProblemText}" Click="OnDismissProblem"
+                        Margin="12,0,0,0" Padding="10,2" VerticalAlignment="Center" />
+                <TextBlock x:Name="ProblemText" Text="{Binding ProblemLine}" TextWrapping="Wrap"
+                           Foreground="{StaticResource CautionBrush}" VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
         <Grid x:Name="ContentArea">
             <!-- Service not running -->
             <Border Visibility="{Binding IsNotRunning, Converter={StaticResource BoolToVisibility}}"

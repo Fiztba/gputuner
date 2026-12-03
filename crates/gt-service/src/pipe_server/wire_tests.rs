@@ -131,6 +131,23 @@ impl Server {
         self.ctx.stop.request();
         self.join();
     }
+
+    /// Whether the accept loop is still running.
+    pub(crate) fn is_running(&self) -> bool {
+        !self.thread.is_finished()
+    }
+
+    /// Waits for the accept loop to end by itself and returns how it ended;
+    /// the service is then told to stop, and the rest tidied up.
+    pub(crate) fn outcome(self) -> Result<(), ServerError> {
+        let ended = self.thread.join().unwrap();
+        self.ctx.stop.request();
+        assert!(self.ctx.sessions.wait_until_empty(Duration::from_secs(5)), "sessions linger");
+        if let Some(engine) = self.ctx.slot.take() {
+            assert!(engine.shutdown_within(Duration::from_secs(5)));
+        }
+        ended
+    }
 }
 
 pub(crate) struct Client {

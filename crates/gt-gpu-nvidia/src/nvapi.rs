@@ -290,6 +290,35 @@ pub struct PhysicalGpu<'a> {
     raw: RawGpu,
 }
 
+/// A [`PhysicalGpu`] kept between two holds of the lock of the libraries,
+/// without a share of its library: the library still goes when it is
+/// closed. It is used again only through [`Nvapi::gpu_again`], on the very
+/// library it came from, which the caller has seen not to be closed under
+/// the lock it holds then. It holds the handle and the library's address,
+/// and calls nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct KeptGpu {
+    library: *const Library,
+    raw: RawGpu,
+}
+
+impl PhysicalGpu<'_> {
+    /// This handle, to be used again after the lock was let go of.
+    pub(crate) fn keep(&self) -> KeptGpu {
+        KeptGpu { library: Arc::as_ptr(&self.api.library), raw: self.raw }
+    }
+}
+
+impl Nvapi {
+    /// The GPU `kept` names, when it came from this very library; `None`
+    /// otherwise. Calls nothing: the handle is the one the library gave,
+    /// and it is valid while the library is loaded, which it is as long as
+    /// this `Nvapi` is.
+    pub(crate) fn gpu_again(&self, kept: KeptGpu) -> Option<PhysicalGpu<'_>> {
+        (Arc::as_ptr(&self.library) == kept.library).then_some(PhysicalGpu { api: self, raw: kept.raw })
+    }
+}
+
 impl Nvapi {
     /// Loads `nvapi64.dll` from System32 and initialises it.
     ///

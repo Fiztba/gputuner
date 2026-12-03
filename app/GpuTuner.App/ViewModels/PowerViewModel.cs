@@ -168,9 +168,13 @@ public sealed partial class PowerViewModel : ObservableObject
             : string.Empty;
     }
 
-    /// <summary>A pushed sample: shown, and counted toward the share when its state is known.</summary>
-    public void ApplyEvent(SystemSample sample)
+    /// <summary>
+    /// A pushed sample: shown, and counted toward the share when its state is known. An event
+    /// without a sample says nothing: what is shown stays.
+    /// </summary>
+    public void ApplyEvent(SystemSample? sample)
     {
+        if (sample is null) return;
         ShowSample(sample);
         if (sample.BatteryAssist is not { } assist) return;
         _knownSamples++;
@@ -199,7 +203,8 @@ public sealed partial class PowerViewModel : ObservableObject
         millivolts is { } mv ? ", " + (mv / 1000m).ToString("0.000", Inv) + " V" : string.Empty;
 
     private static string Rate(long? rateMw) =>
-        rateMw is null ? "rate " + Format.NotAvailable : Format.Watts(Math.Abs(rateMw.Value));
+        // The lowest long has no positive of its own: it is taken as the highest.
+        rateMw is null ? "rate " + Format.NotAvailable : Format.Watts(Math.Abs(Math.Max(rateMw.Value, -long.MaxValue)));
 
     private static string DescribeBattery(SystemSample? s)
     {

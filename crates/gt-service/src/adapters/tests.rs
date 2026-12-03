@@ -122,6 +122,44 @@ fn with_no_engine_in_use_the_events_close_nothing_and_still_say_so() {
     assert!(adapters.take_wake(Duration::ZERO).is_some_and(|woken| woken.arrived.is_some()));
 }
 
+/// Brief P47-C, finding 2: a stop whose close left a backend open (a call
+/// in flight did not end in time) is followed by the adapter's going: the
+/// backend that did not close is asked again then, as the engine's own
+/// close promises, and the log says so.
+#[test]
+fn a_backend_that_did_not_close_at_the_stop_is_closed_again_when_the_adapter_is_gone() {
+    use gt_engine::discovery::{DiscoveredGpu, Guarded};
+    use gt_engine::testing::{identity, Fake, FakeClose};
+    let id = unique_gpu("gone-again");
+    let close = FakeClose::refusing();
+    let backend = Fake { name: "fake", close: Some(close.clone()), ..Fake::default() };
+    let found = DiscoveredGpu {
+        identity: identity(&id, 0x10de, "1.0"),
+        backend: Guarded::new(Box::new(backend)),
+        fallback_reason: None,
+        identity_errors: Vec::new(),
+    };
+    let slot = EngineSlot::new();
+    let (engine, _) = slot.install(crate::testing::engine_with_gpus(vec![found]));
+    let adapters = Adapters::new(HandWatcher::new(Vec::new()), Duration::from_millis(300));
+    adapters.on_event(&slot, AdapterEvent::Stopping, Some(&id));
+    assert!(engine.is_closed() && !engine.every_backend_closed());
+    assert_eq!(close.calls().len(), 1);
+    // The call in flight has ended by the time the adapter is gone.
+    close.refuse(false);
+    adapters.on_event(&slot, AdapterEvent::Gone, Some(&id));
+    assert_eq!(close.calls().len(), 2, "the backend that did not close was not asked again");
+    assert!(engine.every_backend_closed());
+    let lines = log::capture::containing(&id);
+    let again = lines.iter().filter(|line| line.contains("so it was closed again now")).count();
+    assert_eq!(again, 1, "{lines:?}");
+    // Everything closed: a later notice asks nothing.
+    adapters.on_event(&slot, AdapterEvent::Gone, Some(&id));
+    assert_eq!(close.calls().len(), 2);
+    let before = log::capture::containing(&id);
+    assert!(before.iter().any(|line| line.contains("the engine in use was closed before it went")), "{before:?}");
+}
+
 #[test]
 fn a_stop_waits_for_an_engine_being_started_within_its_limit_and_not_for_one_that_never_will() {
     let adapters = Adapters::new(HandWatcher::new(Vec::new()), Duration::from_millis(300));

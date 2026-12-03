@@ -168,7 +168,13 @@ fn baseline(source: &mut dyn Source, json: bool) -> Result<String, CliError> {
             continue;
         }
         if baseline["trusted"].as_bool() == Some(false) {
-            let _ = writeln!(out, "  MODIFIED: another tool changed this machine; these are not factory values.");
+            // Who changed it is for the findings to say: one of them is this
+            // app's own override in the driver's key, which until 2026-12-02
+            // was headed "another tool changed this machine" like the rest.
+            let _ = writeln!(
+                out,
+                "  MODIFIED: these are not factory values; \"modifications\" below says what was found."
+            );
         }
         fields(&mut out, 1, baseline);
     }

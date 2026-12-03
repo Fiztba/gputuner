@@ -21,6 +21,7 @@
 //! (`nvapi::platform`), a lock that holds nothing of a library: the client's
 //! close and NVAPI's unload both take it.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -129,7 +130,21 @@ impl NvidiaBackend {
     /// The lock every call takes, waited for at most `limit`. `None` when
     /// it was not free in time. A lock poisoned by a panic is taken all the
     /// same: what it guards is replaced whole by a close.
+    ///
+    /// The lock is tried, not queued for, so that the wait can end at the
+    /// limit. While it waits, every ordinary call steps back before it
+    /// takes the lock ([`NvidiaBackend::lock`]): only the call in flight
+    /// and those already queued go before the close.
     pub(super) fn lock_within(&self, limit: Duration) -> Option<MutexGuard<'_, Libs>> {
+        /// Counts one waiting close for as long as it lives.
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.libs.closing.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(&self.libs.closing);
         // A limit too large for the clock is no limit.
         let deadline = Instant::now().checked_add(limit);
         loop {

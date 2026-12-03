@@ -12,8 +12,16 @@ use super::state::Reopen;
 
 /// Opens the display interface of `adapter` and registers for its handle.
 /// What cannot be done goes into the state as the reason the adapter is
-/// watched only after the fact.
-pub(super) fn open_adapter(shared: &Arc<Shared>, adapter: usize, instance_id: &str, registry: &mut Registry) {
+/// watched only after the fact. `removals` is the state's count of the
+/// interface's removals, read before the interface is looked for: a handle
+/// opened while the interface went is closed instead of held.
+pub(super) fn open_adapter(
+    shared: &Arc<Shared>,
+    adapter: usize,
+    instance_id: &str,
+    removals: u64,
+    registry: &mut Registry,
+) {
     let path = match os::interface_path(instance_id) {
         Ok(path) => path,
         Err(reason) => return shared.lock().not_opened(adapter, reason),
@@ -23,8 +31,9 @@ pub(super) fn open_adapter(shared: &Arc<Shared>, adapter: usize, instance_id: &s
         Err(reason) => return shared.lock().not_opened(adapter, reason),
     };
     let token = shared.next_token();
-    if !shared.lock().begin_open(adapter, token, path, handle) {
-        // The watch has ended while the interface was being opened.
+    if !shared.lock().begin_open(adapter, token, path, handle, removals) {
+        // The watch has ended while the interface was being opened, or the
+        // interface went meanwhile: its next arrival opens it again.
         shared.close(handle);
         return;
     }
@@ -79,11 +88,11 @@ pub(super) fn run(shared: Arc<Shared>, jobs: Receiver<Work>, mut registry: Regis
                 match prepared {
                     None => continue,
                     Some(Reopen::Held) => {}
-                    Some(Reopen::Open { instance_id, old }) => {
+                    Some(Reopen::Open { instance_id, old, removals }) => {
                         if let Some(registration) = old.and_then(|token| registry.0.remove(&token)) {
                             registration.release();
                         }
-                        open_adapter(&shared, adapter, &instance_id, &mut registry);
+                        open_adapter(&shared, adapter, &instance_id, removals, &mut registry);
                     }
                 }
                 if cancelled {

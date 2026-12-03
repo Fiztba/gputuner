@@ -83,20 +83,22 @@ public sealed partial class GpuViewModel
         MemoryUse.Value = Format.Mebibytes(s?.MemoryUsedBytes);
         MemoryUse.Detail = "of " + Format.Mebibytes(s?.MemoryTotalBytes);
 
-        if (s?.Fans is null)
+        // A fan entry that came as null is no fan: it is left out, and costs nothing else.
+        var fans = s?.Fans?.Where(f => f is not null).ToList();
+        if (fans is null)
         {
             Fans.Value = Format.NotAvailable;
             Fans.Detail = string.Empty;
         }
-        else if (s.Fans.Count == 0)
+        else if (fans.Count == 0)
         {
             Fans.Value = "No fans reported";
             Fans.Detail = string.Empty;
         }
         else
         {
-            Fans.Value = string.Join("  |  ", s.Fans.Select(f => Format.Rpm(f.SpeedRpm)));
-            Fans.Detail = "duty " + string.Join("  |  ", s.Fans.Select(f => Format.Percent(f.DutyPercent)));
+            Fans.Value = string.Join("  |  ", fans.Select(f => Format.Rpm(f.SpeedRpm)));
+            Fans.Detail = "duty " + string.Join("  |  ", fans.Select(f => Format.Percent(f.DutyPercent)));
         }
 
         if (s?.Limiter is null)

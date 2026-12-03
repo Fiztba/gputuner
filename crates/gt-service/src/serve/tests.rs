@@ -467,7 +467,12 @@ fn a_pipe_instance_that_cannot_be_created_while_running_stops_the_service_with_e
     let run = {
         let (name, ready) = (name.clone(), Arc::clone(&ready));
         thread::spawn(move || {
-            let ctx = Arc::new(context());
+            // The creation is tried again after a pause, up to the accept
+            // loop's limit of failures in a row (brief P47-P, finding 5);
+            // the pause is short here, so that the limit comes soon.
+            let mut ctx = context();
+            ctx.limits.instance_retry = Duration::from_millis(5);
+            let ctx = Arc::new(ctx);
             let descriptor = Descriptor::from_sddl(&pipe_sddl(None)).unwrap();
             let claimed = pipe_server::claim_with(&name, &ctx, descriptor);
             let start: Arc<StartEngine> = Arc::new(|| Ok(engine_without_gpus()));
@@ -480,7 +485,8 @@ fn a_pipe_instance_that_cannot_be_created_while_running_stops_the_service_with_e
     };
     wait_for("the service to own its pipe", || ready.load(Ordering::SeqCst));
     // The first client connects; the instance for the one after it cannot
-    // be created, and the server is not left without one silently.
+    // be created, however often it is tried, and the server is not left
+    // without one silently.
     let client = open_client(&name);
     let outcome = run.join().unwrap();
     assert_eq!(outcome, Outcome {
@@ -489,7 +495,9 @@ fn a_pipe_instance_that_cannot_be_created_while_running_stops_the_service_with_e
         abandon: false,
     });
     assert_eq!(outcome.exit_code(), 7);
-    let logged = log::capture::containing(&format!("could not create an instance of pipe {name}"));
+    let logged = log::capture::containing(&format!("could not create the next instance of pipe {name}"));
+    // The first failure is logged as it happens, the last with the stop.
+    assert!(logged.iter().any(|line| line.contains("tried again every 5 ms")), "{logged:?}");
     assert!(logged.iter().any(|line| line.contains("stopping with exit code 7")), "{logged:?}");
     drop(client);
 }

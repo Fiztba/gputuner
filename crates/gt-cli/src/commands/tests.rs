@@ -346,7 +346,9 @@ fn position(text: &str, part: &str) -> usize {
 #[test]
 fn baseline_shows_the_notes_under_the_modifications() {
     let text = run(&mut WithBaseline::example(), &Command::Baseline, false).unwrap();
-    assert!(text.contains("  MODIFIED: another tool changed this machine"), "{text}");
+    // The heading does not say who changed it: a finding may be this app's own.
+    assert!(text.contains("  MODIFIED: these are not factory values; \"modifications\" below says what was found."), "{text}");
+    assert!(!text.contains("another tool changed this machine"), "{text}");
     let modifications = position(&text, "\n  modifications:\n");
     let notes = position(&text, "\n  notes:\n");
     assert!(modifications < notes, "{text}");

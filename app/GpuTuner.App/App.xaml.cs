@@ -11,6 +11,9 @@ public partial class App : Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        // The last line of defence: an exception on the UI thread that nothing caught costs
+        // what was being done, not the window and every line the user was reading.
+        DispatcherUnhandledException += OnUnhandledException;
         base.OnStartup(e);
         // A window that runs as administrator does not trust the per-user settings file: it
         // neither reads nor writes it, so it never takes "the warning was acknowledged" from
@@ -30,6 +33,32 @@ public partial class App : Application
         MainWindow = main;
         ShutdownMode = ShutdownMode.OnMainWindowClose;
         main.Show();
+    }
+
+    /// <summary>
+    /// An exception on the UI thread that nothing caught. It is marked handled and said in one
+    /// line above the main window's status bar (<see cref="ViewModels.MainViewModel.ReportProblem"/>);
+    /// before the main window is there, in a message box. The window goes on.
+    /// </summary>
+    private void OnUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
+    {
+        e.Handled = true;
+        try
+        {
+            if (MainWindow?.DataContext is ViewModels.MainViewModel window)
+            {
+                window.ReportProblem(e.Exception);
+                return;
+            }
+
+            MessageBox.Show(
+                ViewModels.MainViewModel.WindowProblemText + " (Details: " + e.Exception.Message.Trim().TrimEnd('.') + ".)",
+                "GPU Tuner", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        // Deliberately broad: saying it went wrong must not itself end the window.
+        catch (Exception)
+        {
+        }
     }
 
     /// <summary>

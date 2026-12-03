@@ -29,8 +29,9 @@ use crate::log::{self, Throttle};
 
 /// How long to wait between two attempts to claim a name that is held.
 const CLAIM_RETRY: Duration = Duration::from_millis(250);
-/// How many failed waits for a client in a row end the server.
-const ACCEPT_FAILURE_LIMIT: u32 = 25;
+/// How many failed waits for a client in a row end the server, and how many
+/// failed creations of the next instance in a row.
+pub(super) const ACCEPT_FAILURE_LIMIT: u32 = 25;
 
 /// Why the pipe name could not be claimed.
 #[derive(Debug, thiserror::Error)]
@@ -184,6 +185,57 @@ fn turn_away(pipe: &Pipe) {
 }
 
 impl Listener {
+    /// Creates the next listening instance, for the client now connected
+    /// to the listening one. A passing failure (a quota, the instance count
+    /// at its maximum for a moment) must not end the service (brief P47-P,
+    /// finding 5): the failure is logged (sparingly), the client waits on
+    /// the listening instance, the sessions already running go on, `tick`
+    /// keeps running, and the creation is tried again after
+    /// [`super::Limits::instance_retry`]. Only [`ACCEPT_FAILURE_LIMIT`]
+    /// failures in a row end the loop, with [`ServerError::NextInstance`].
+    /// `Ok(None)` when the service is told to stop meanwhile.
+    fn create_next(
+        &self,
+        ctx: &Arc<Context>,
+        tick: &mut dyn FnMut(),
+        no_instance: &Throttle,
+    ) -> Result<Option<Pipe>, ServerError> {
+        let mut failures = 0u32;
+        loop {
+            let created = Pipe::create(
+                &self.name,
+                false,
+                &self.descriptor,
+                ctx.stop.flag(),
+                Arc::clone(&ctx.sessions),
+                ctx.limits,
+            );
+            let source = match created {
+                Ok(next) => return Ok(Some(next)),
+                Err(ServerError::CreatePipe { source, .. }) => source,
+                Err(other) => return Err(other),
+            };
+            failures += 1;
+            if failures >= ACCEPT_FAILURE_LIMIT {
+                return Err(ServerError::NextInstance { name: self.name.clone(), failures, source });
+            }
+            no_instance.line(|| {
+                format!(
+                    "could not create the next instance of pipe {}: {source}; the client that \
+                     connected waits, the clients already connected are served on, and the \
+                     creation is tried again every {} ms, up to {ACCEPT_FAILURE_LIMIT} times",
+                    self.name,
+                    ctx.limits.instance_retry.as_millis()
+                )
+            });
+            thread::sleep(ctx.limits.instance_retry);
+            tick();
+            if ctx.stop.is_set() {
+                return Ok(None);
+            }
+        }
+    }
+
     /// Accepts clients until the service is told to stop. `tick` runs about
     /// every [`POLL_MS`] milliseconds while the loop waits for a client, and
     /// once for every client, so that clients that keep the loop busy cannot
@@ -191,13 +243,16 @@ impl Listener {
     /// client never affects the others or the loop.
     ///
     /// An error means the server can no longer be sure of holding a usable
-    /// instance of its pipe; the service then stops (exit code 7).
+    /// instance of its pipe, or could not create the next instance
+    /// [`ACCEPT_FAILURE_LIMIT`] times in a row ([`Listener::create_next`]);
+    /// the service then stops (exit code 7).
     pub fn run(mut self, ctx: &Arc<Context>, tick: &mut dyn FnMut()) -> Result<(), ServerError> {
         let poll = Duration::from_millis(u64::from(POLL_MS));
         let mut accept_failures = 0u32;
         // What clients can make happen as often as they like is logged
         // sparingly.
         let (busy, failing, no_thread) = (Throttle::new(), Throttle::new(), Throttle::new());
+        let no_instance = Throttle::new();
         while !ctx.stop.is_set() {
             tick();
             match self.listening.connect(tick) {
@@ -241,14 +296,7 @@ impl Listener {
             // The next listening instance exists before the connected one is
             // handed over, so the server is never without an instance and
             // this one does not need the first-instance flag.
-            let next = Pipe::create(
-                &self.name,
-                false,
-                &self.descriptor,
-                ctx.stop.flag(),
-                Arc::clone(&ctx.sessions),
-                ctx.limits,
-            )?;
+            let Some(next) = self.create_next(ctx, tick, &no_instance)? else { break };
             let connected = std::mem::replace(&mut self.listening, next);
             // Counted from here until the session and its pipe handle are
             // gone, also when the thread cannot be started or panics.

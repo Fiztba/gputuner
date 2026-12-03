@@ -14,10 +14,12 @@
 //!   empties the resting window and ends the watch on the charge.
 //! - *Settling:* for [`SETTLE_SECONDS`] after the machine comes onto mains
 //!   (a new guard's first reading on mains included) and after a limit was
-//!   learned ([`Guard::learned`]) or forgotten ([`Guard::settle`]), no sag is
+//!   learned ([`Guard::learned`]) or forgotten ([`Guard::forget`]), no sag is
 //!   recognised and no flag is counted; the resting window is emptied and
 //!   gathered anew meanwhile, so that it is full once the settling is over.
-//!   A sag under way goes on to its end.
+//!   A sag under way goes on to its end. A forget also forgets the evidence:
+//!   the sag before, the watch on the charge, and the pairing of a sag under
+//!   way with a later one.
 //! - *The resting value* is [`resting_mv`] over the window: the voltages of
 //!   the last [`RESTING_SAMPLES`] readings that were no part of a sag nor of
 //!   the hold after one. Readings counted as low are kept out of it; a sag
@@ -124,6 +126,9 @@ struct SagRun {
     back: u32,
     /// The newest reading on mains with a voltage, by the steady clock.
     last_read_ms: u64,
+    /// Whether it was under way at a forget ([`Guard::forget`]): its trim
+    /// goes on to its end, and its end is no sag a later one is paired with.
+    forgotten: bool,
 }
 
 /// The watch on the charge from a sag's recognition.
@@ -235,6 +240,42 @@ impl Guard {
         self.flagged = 0;
         self.flag_said = false;
         self.flag_proposed = false;
+    }
+
+    /// What a forget of the learned limit, or a new adapter rating, does
+    /// (at `steady_ms` of the steady clock): it settles again
+    /// ([`Guard::settle`]), and forgets the evidence ([`Guard::forget_evidence`]).
+    /// Until 2026-12-02 a forget only settled: a sag from before it, or
+    /// under the adapter before, could prove a limit within seconds of the
+    /// settling's end. Returns whether there was evidence.
+    pub fn forget(&mut self, steady_ms: u64) -> bool {
+        let seen = self.forget_evidence(steady_ms);
+        self.settle(steady_ms);
+        seen
+    }
+
+    /// Forgets every piece of evidence a later reading could use as proof,
+    /// without settling again: the sag before (which a second sag is paired
+    /// with), the watch on the charge after a sag, and the flagged run. A
+    /// sag under way goes on, with its trim and its hold, to its end, which
+    /// is then no sag a later one is paired with. What "forget what was
+    /// learned" does with nothing learned: no limit changes, so the guard
+    /// does not settle again and its state does not change. Returns whether
+    /// there was such evidence (as of `steady_ms`).
+    pub fn forget_evidence(&mut self, steady_ms: u64) -> bool {
+        let pairing = self.sag.is_some_and(|run| !run.forgotten);
+        let previous = self.previous.is_some_and(|ended| steady_ms.saturating_sub(ended.end_ms) <= ms(SECOND_SAG_SECONDS));
+        let charge = self.charge.is_some_and(|watch| watch.until_ms.is_none_or(|until| steady_ms <= until));
+        let seen = previous || charge || self.flagged > 0 || pairing;
+        self.flagged = 0;
+        self.flag_said = false;
+        self.flag_proposed = false;
+        self.previous = None;
+        self.charge = None;
+        if let Some(run) = self.sag.as_mut() {
+            run.forgotten = true;
+        }
+        seen
     }
 
     /// Notes the cap a sag's trim lowered to (`None`: none), on the sag
@@ -404,7 +445,7 @@ impl Guard {
             trimmed_to_mhz: None,
             ended_at_unix_s: None,
         };
-        self.sag = Some(SagRun { sag, back: 0, last_read_ms: r.steady_ms });
+        self.sag = Some(SagRun { sag, back: 0, last_read_ms: r.steady_ms, forgotten: false });
         self.last_sag = Some(sag);
         a.new_sag = true;
         a.lines.push(words::sag_recognised(&sag, r));
@@ -427,7 +468,8 @@ impl Guard {
         self.last_sag = Some(sag);
         let steady_ms = r.steady_ms;
         self.hold_until_ms = Some(steady_ms.saturating_add(ms(HOLD_AFTER_SAG_SECONDS)));
-        self.previous = Some(Ended { end_ms: steady_ms, draw_mw: sag.draw_mw });
+        // A sag from before a forget proves nothing with a later one.
+        self.previous = (!run.forgotten).then_some(Ended { end_ms: steady_ms, draw_mw: sag.draw_mw });
         if let Some(watch) = self.charge.as_mut() {
             watch.until_ms = Some(steady_ms.saturating_add(ms(CHARGE_AFTER_SAG_SECONDS)));
         }

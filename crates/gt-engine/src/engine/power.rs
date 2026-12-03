@@ -6,6 +6,7 @@
 
 use gt_core::{GpuBackend, GpuId, Partial, PowerReading};
 
+use super::close::restarting_read;
 use super::Engine;
 
 impl Engine {
@@ -16,9 +17,15 @@ impl Engine {
     /// Read-only.
     ///
     /// A piece that could not be read stays empty and is explained in the
-    /// errors. `None` for a GPU the engine does not know.
+    /// errors. `None` for a GPU the engine does not know. On an engine that
+    /// has been asked to close its hardware ([`Engine::close_hardware`]) no
+    /// backend is asked: the reading is empty, and its one error says that
+    /// the graphics adapter is restarting.
     pub fn power(&self, gpu: &GpuId) -> Option<Partial<PowerReading>> {
         let found = self.gpus.iter().find(|candidate| &candidate.identity.id == gpu)?;
+        if self.is_closed() {
+            return Some(Partial::failed("power", restarting_read()));
+        }
         Some(found.backend.read_power(gpu))
     }
 }

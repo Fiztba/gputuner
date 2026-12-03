@@ -446,9 +446,28 @@ public sealed partial class ServiceClient : IAsyncDisposable
             return; // The caller gave up waiting; nothing to deliver to.
         }
 
-        if (root.GetProperty("ok").GetBoolean())
+        // The request is out of the pending list from here on: whatever is wrong with its reply
+        // must complete it, or its caller would wait for ever. One reply that cannot be read
+        // costs that request only; the connection and every other request go on.
+        if (!root.TryGetProperty("ok", out var ok) || ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
         {
-            call.Completion.TrySetResult(root.GetProperty("result").Clone());
+            call.Completion.TrySetException(new ServiceDisconnectedException(
+                $"The service answered '{call.Method}' without saying whether it succeeded.",
+                new JsonException("The reply has no \"ok\" of true or false.")));
+            return;
+        }
+
+        if (ok.GetBoolean())
+        {
+            if (!root.TryGetProperty("result", out var result))
+            {
+                call.Completion.TrySetException(new ServiceDisconnectedException(
+                    $"The service answered '{call.Method}' without a result.",
+                    new JsonException("The reply says \"ok\" and has no \"result\".")));
+                return;
+            }
+
+            call.Completion.TrySetResult(result.Clone());
             return;
         }
 
@@ -459,10 +478,11 @@ public sealed partial class ServiceClient : IAsyncDisposable
             call.Completion.TrySetException(
                 ServiceErrorException.Create(call.Method, error.Code, error.Message));
         }
-        catch (Exception ex) when (ex is JsonException or KeyNotFoundException)
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {
             call.Completion.TrySetException(new ServiceDisconnectedException(
-                $"The service refused '{call.Method}' with an error this version cannot read.", ex));
+                $"The service refused '{call.Method}' with an error this version cannot read.",
+                ex as JsonException ?? new JsonException(ex.Message, ex)));
         }
     }
 

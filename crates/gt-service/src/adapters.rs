@@ -13,7 +13,9 @@
 //!   longer, and the removal is never refused.
 //! - [`AdapterEvent::Gone`] with the engine not yet closed (no warning
 //!   came, because the adapter's interface could not be held open): it is
-//!   closed now, and the log says it was told too late.
+//!   closed now, and the log says it was told too late. With the engine
+//!   closed at the warning but a backend left open (a call in flight did
+//!   not end in time), that backend is asked again now.
 //! - [`AdapterEvent::Arrived`] and [`AdapterEvent::StopCancelled`]: the
 //!   supervisor is woken to run discovery at once ([`Adapters::take_wake`]).
 //!   After an arrival, what the new engine decides from the platform
@@ -239,7 +241,8 @@ impl Adapters {
                 .unwrap_or_else(PoisonError::into_inner);
             fresh.closers.clone()
         };
-        let open = closers.into_iter().filter(|closer| !closer.is_closed());
+        // An engine whose close left a backend open is closed again.
+        let open = closers.into_iter().filter(|closer| !closer.every_backend_closed());
         open.map(|closer| closer.close_within(limit.saturating_sub(begun.elapsed()))).collect()
     }
 
@@ -380,7 +383,8 @@ impl Adapters {
     }
 
     /// An adapter has gone. With no warning before, the engine is closed
-    /// now: too late to be sure.
+    /// now: too late to be sure. After a warning whose close left a backend
+    /// open (not in time), that backend is asked again now.
     fn gone(&self, slot: &EngineSlot, id: Option<&str>, adapter: &str) {
         let begun = Instant::now();
         let in_use = slot.get().map(|engine| engine.closer());
@@ -392,6 +396,16 @@ impl Adapters {
                     "adapter watch: {adapter} has gone, and Windows did not warn the service \
                      before: the engine in use was closed only now, too late to be sure that no \
                      vendor call was made while the driver went ({})",
+                    report.summary()
+                ));
+                self.close_the_fresh(begun);
+            }
+            Some(closer) if !closer.every_backend_closed() => {
+                let report = closer.close_within(self.close_limit);
+                log::line(&format!(
+                    "adapter watch: {adapter} has gone; the engine in use was asked to close \
+                     before it went, but not everything had closed, so it was closed again now \
+                     ({})",
                     report.summary()
                 ));
                 self.close_the_fresh(begun);

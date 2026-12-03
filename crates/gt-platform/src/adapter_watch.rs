@@ -97,7 +97,8 @@ impl AdapterWatch {
         registry.0.insert(CLASS_TOKEN, class);
         let ids = shared.lock().instance_ids();
         for (adapter, instance_id) in ids.iter().enumerate() {
-            worker::open_adapter(&shared, adapter, instance_id, &mut registry);
+            let removals = shared.lock().removals(adapter);
+            worker::open_adapter(&shared, adapter, instance_id, removals, &mut registry);
         }
         // Jobs queued by callbacks while the interfaces were being opened wait
         // in the channel for the worker.

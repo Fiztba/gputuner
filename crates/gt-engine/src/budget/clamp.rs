@@ -10,6 +10,14 @@
 //!   GPUs' highest limits from the engine's controls (read again at most
 //!   every [`LIMITS_REFRESH_MS`], and at once when the budget is switched
 //!   on); the curve in use from the numbers' file ([`super::curve::in_use`]).
+//!   The GPUs' limits are read **before** the budget's operation is taken
+//!   and only stored under it ([`Budget::fetch`], [`Budget::keep`]): a read
+//!   is a vendor call, and one that hangs must not hold up a stop, a
+//!   switch-off or any request. A GPU that rests ("The idle GPU") is not
+//!   read by the budget's own work: what was read of it last stands, and
+//!   it is "not known" where nothing was; a switch-on and the start of the
+//!   calibration of the CPU minimum, which a client asks on purpose, read
+//!   it.
 //! - *What the governor is told about the cap* is what the cap control's
 //!   journal holds for the budget ([`budget_cap`]): when somebody else
 //!   replaces the value, the control drops the cap as built, and the
@@ -37,7 +45,7 @@ use gt_core::{GpuId, SystemSample};
 
 use super::curve;
 use super::governor::{self, Action, Decision, Done, GpuDraw, Reading};
-use super::{file, Budget, BudgetFile, Ctx, GpuLimit, Limits};
+use super::{file, Budget, BudgetFile, Ctx, Fetched, GpuLimit, LimitRead, Limits};
 use crate::cpu_cap::CapEntry;
 use crate::tuning::store::Phase;
 
@@ -117,11 +125,16 @@ pub(super) fn in_force_sum(each: &[GpuLimit]) -> Option<u32> {
 /// would hold if it were switched on now, as far as the numbers are known.
 /// No allowance (no rating or no reserve): nothing after it. A GPU whose
 /// highest limit is not known: none of the share's figures. No curve: no
-/// standing cap. The cap held and the draws stay empty. Pure.
-pub(super) fn would_hold(file: &BudgetFile, rating_mw: Option<u32>, limits: &[GpuLimit]) -> ClampState {
+/// standing cap. The GPUs' limits not read yet (`Err`): none of the
+/// figures beside the GPUs. The cap held and the draws stay empty. Pure.
+pub(super) fn would_hold(file: &BudgetFile, rating_mw: Option<u32>, limits: &Result<Vec<GpuLimit>, String>) -> ClampState {
     let mut state = ClampState::off();
     let Ok(allowance) = allowance(file, rating_mw) else { return state };
     state.allowance_mw = Some(allowance);
+    let Ok(limits) = limits else {
+        state.set_fitting(Some(allowance), None);
+        return state;
+    };
     state.set_fitting(Some(allowance), in_force_sum(limits));
     let Ok(highest) = limits_sum(&highest_of(limits)) else { return state };
     state.gpu_limits_mw = Some(highest);
@@ -212,28 +225,113 @@ fn notable(before: &ClampState, after: &ClampState) -> bool {
 }
 
 impl Budget {
-    /// Every GPU's highest limit, read through the engine's controls when
-    /// `fresh` or when the last read is [`LIMITS_REFRESH_MS`] old, else as
-    /// read last. Reads the GPUs' controls (read-only) when it reads.
-    pub(super) fn gpu_limits(&self, ctx: &Ctx<'_>, fresh: bool) -> Vec<(GpuId, Result<u32, String>)> {
-        highest_of(&self.read_limits(ctx, fresh))
+    /// Reads every GPU's limits through the engine's controls: **a vendor
+    /// call for each GPU read**, so never with the operation held (that
+    /// would make a stop, a switch-off and every request wait behind a
+    /// driver call that hangs). A GPU that rests is not read unless `wake`.
+    /// The read is stored by [`Budget::keep`], once the operation is held
+    /// where the caller takes it.
+    pub(crate) fn fetch(&self, ctx: &Ctx<'_>, wake: bool) -> Fetched {
+        debug_assert!(!super::holding_op(), "the GPUs' limits are read with the budget's operation held");
+        let ticket = {
+            let mut mem = self.mem();
+            mem.limits_asked = mem.limits_asked.saturating_add(1);
+            mem.limits_asked
+        };
+        let at_steady_ms = self.steady_ms();
+        let read = ctx.limits.highest_limits(wake);
+        Fetched { ticket, at_steady_ms, read }
     }
 
-    /// As [`Budget::gpu_limits`], with each GPU's limit in force too.
-    pub(super) fn read_limits(&self, ctx: &Ctx<'_>, fresh: bool) -> Vec<GpuLimit> {
-        let known = self.mem().limits.clone();
-        if let Some(known) = known.filter(|known| {
-            !fresh && ctx.steady_ms.saturating_sub(known.at_steady_ms) < LIMITS_REFRESH_MS
-        }) {
-            return known.each;
+    /// Stores a read made by [`Budget::fetch`], unless a read that began
+    /// later is stored already. A GPU that rests keeps what was read of it
+    /// last, or is "not known" ([`super::RESTING_UNREAD`]) where nothing
+    /// was. Memory only.
+    pub(crate) fn keep(&self, fetched: Fetched) {
+        let mut mem = self.mem();
+        if mem.limits.as_ref().is_some_and(|known| known.ticket > fetched.ticket) {
+            return;
         }
-        let each = ctx.limits.highest_limits();
-        self.mem().limits = Some(Limits { at_steady_ms: ctx.steady_ms, each: each.clone() });
-        each
+        let before = mem.limits.as_ref().map(|known| known.each.as_slice()).unwrap_or_default();
+        let each = fetched
+            .read
+            .into_iter()
+            .map(|read| match read {
+                LimitRead::Read(limit) => limit,
+                LimitRead::Resting(gpu) => before.iter().find(|limit| limit.gpu == gpu).cloned().unwrap_or(GpuLimit {
+                    gpu,
+                    highest: Err(super::RESTING_UNREAD.to_owned()),
+                    in_force: None,
+                }),
+            })
+            .collect();
+        mem.limits = Some(Limits { at_steady_ms: fetched.at_steady_ms, ticket: fetched.ticket, each });
+    }
+
+    /// For a client's request that changes the numbers and publishes the
+    /// state (the reserve, the user's own limit, a forget, a new rating):
+    /// with the budget off, the GPUs' limits are read first, before the
+    /// operation is taken (not those of a GPU that rests), so that what the
+    /// state says would hold is worked out from limits as they are. Nothing
+    /// with the budget on, where the clamp's passes keep them.
+    pub(super) fn fetch_for_request(&self, ctx: &Ctx<'_>) -> Option<Fetched> {
+        let off = self.mem().file.as_ref().is_ok_and(|file| !file.enabled);
+        self.fetch_if(ctx, off, false)
+    }
+
+    /// [`Budget::fetch`] when `due`, else nothing.
+    pub(super) fn fetch_if(&self, ctx: &Ctx<'_>, due: bool, wake: bool) -> Option<Fetched> {
+        due.then(|| self.fetch(ctx, wake))
+    }
+
+    /// [`Budget::keep`] of a read, when one was made.
+    pub(super) fn keep_if(&self, fetched: Option<Fetched>) {
+        if let Some(fetched) = fetched {
+            self.keep(fetched);
+        }
+    }
+
+    /// The GPUs' limits as read last; why they are not known before the
+    /// first read on an engine with GPUs. Memory only.
+    pub(super) fn known_limits(&self, ctx: &Ctx<'_>) -> Result<Vec<GpuLimit>, String> {
+        super::known_limits(&self.mem(), ctx.gpu_count)
+    }
+
+    /// Every GPU's highest limit as read last, or why they are not known.
+    /// Memory only.
+    pub(super) fn gpu_limits(&self, ctx: &Ctx<'_>) -> Result<Vec<(GpuId, Result<u32, String>)>, String> {
+        self.known_limits(ctx).map(|limits| highest_of(&limits))
+    }
+
+    /// The GPUs' highest limits together as read last, or why it is not
+    /// known. Memory only.
+    pub(super) fn limits_total(&self, ctx: &Ctx<'_>) -> Result<u32, String> {
+        self.gpu_limits(ctx).and_then(|each| limits_sum(&each))
+    }
+
+    /// Whether the clamp's pass is to read the GPUs' limits before it takes
+    /// the operation: with the budget on, when they were never read, when
+    /// the last read is [`LIMITS_REFRESH_MS`] old, or when a GPU that was
+    /// resting when last read (and so is not known) shows a sample of its
+    /// limit in this pass: it is awake now. Memory only.
+    pub(super) fn clamp_read_due(&self, ctx: &Ctx<'_>) -> bool {
+        let mem = self.mem();
+        if !mem.file.as_ref().is_ok_and(|file| file.enabled) {
+            return false;
+        }
+        let Some(known) = &mem.limits else { return true };
+        if ctx.steady_ms.saturating_sub(known.at_steady_ms) >= LIMITS_REFRESH_MS {
+            return true;
+        }
+        let unread = |gpu: &GpuId| {
+            known.each.iter().any(|limit| limit.gpu == *gpu && limit.highest.as_ref().err().is_some_and(|why| why == super::RESTING_UNREAD))
+        };
+        mem.gpus.iter().any(|(gpu, draw)| draw.limit_mw.is_some() && unread(gpu))
     }
 
     /// The reading for the governor from `sample` and the GPUs of its pass.
-    pub(super) fn reading(&self, ctx: &Ctx<'_>, file: &BudgetFile, sample: Option<&SystemSample>, mut gpus: Vec<GpuDraw>, fresh: bool) -> Reading {
+    /// The GPUs' limits as read last. Memory and the cap's journal only.
+    pub(super) fn reading(&self, ctx: &Ctx<'_>, file: &BudgetFile, sample: Option<&SystemSample>, mut gpus: Vec<GpuDraw>) -> Reading {
         let held = budget_cap(ctx);
         if gpus.len() < ctx.gpu_count {
             gpus.resize(ctx.gpu_count, GpuDraw { draw_mw: None, limit_mw: None });
@@ -245,7 +343,7 @@ impl Budget {
             gpus,
             allowance_mw: allowance(file, ctx.rating_mw),
             band_mw: band(file, ctx.rating_mw),
-            gpu_limits_mw: limits_sum(&self.gpu_limits(ctx, fresh)),
+            gpu_limits_mw: self.limits_total(ctx),
             curve: curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw),
             held_mhz: held.as_ref().map(|entry| entry.applied_mhz),
             highest_mhz: held.as_ref().and_then(|entry| lowest_cap(&entry.before_mhz)),
@@ -265,7 +363,7 @@ impl Budget {
         // pass's decision.
         let mut lines = Vec::new();
         let fed = self.guard_pass(ctx, file, sample, &gpus, &mut lines);
-        let reading = self.reading(ctx, &fed.file, Some(sample), gpus, false);
+        let reading = self.reading(ctx, &fed.file, Some(sample), gpus);
         let trim = self.place_ceiling(&fed, &reading, &mut lines);
         let (before, decision) = {
             let mut mem = self.mem();
@@ -293,9 +391,24 @@ impl Budget {
     /// off); when they
     /// differ from what the clients were last told, the state is published,
     /// once. The first pass of a process only notes them. Reads the GPUs'
-    /// controls when it reads; writes nothing.
+    /// controls when it reads, before the operation is taken, and not those
+    /// of a GPU that rests; writes nothing.
     pub(crate) fn off_pass(&self, ctx: &Ctx<'_>) {
-        let _op = self.begin();
+        // Never read because time has passed: the budget is off on most
+        // machines for good, and a read of a GPU's controls every ten
+        // seconds would keep a GPU that could rest awake ("The idle GPU").
+        // A sample that shows a limit comes from a GPU that is awake.
+        let due = {
+            let mem = self.mem();
+            let off = mem.file.as_ref().ok().filter(|file| !file.enabled && mem.run.is_none());
+            off.is_some_and(|file| allowance(file, ctx.rating_mw).is_ok())
+        } && self.limits_moved();
+        let fetched = self.fetch_if(ctx, due, false);
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
+        self.keep_if(fetched);
+        // Looked at again under the operation: a switch-on or a calibration
+        // that came in between wins.
         let file = {
             let mem = self.mem();
             match &mem.file {
@@ -303,14 +416,9 @@ impl Budget {
                 _ => return,
             }
         };
-        // Never read because time has passed: the budget is off on most
-        // machines for good, and a read of a GPU's controls every ten
-        // seconds would keep a GPU that could rest awake ("The idle GPU").
-        // A sample that shows a limit comes from a GPU that is awake.
         let limits = match allowance(&file, ctx.rating_mw) {
-            Ok(_) if self.limits_moved() => self.read_limits(ctx, true),
-            Ok(_) => self.mem().limits.as_ref().map(|known| known.each.clone()).unwrap_or_default(),
-            Err(_) => Vec::new(),
+            Ok(_) => self.known_limits(ctx),
+            Err(_) => Ok(Vec::new()),
         };
         let now = would_hold(&file, ctx.rating_mw, &limits);
         let changed = {
@@ -346,15 +454,18 @@ impl Budget {
 
     /// Sets the standing cap at once, whatever the power state: what a
     /// switch-on does. **Writes the power plan**, through the cap control.
-    /// Returns the lines for the log. Called with the operation held.
+    /// Returns the lines for the log. Called with the operation held, with
+    /// the GPUs' limits read just before it was taken
+    /// ([`Budget::set_enabled`]).
     pub(super) fn clamp_stand(&self, ctx: &Ctx<'_>) -> Vec<String> {
         let Some(file) = self.mem().file.clone().ok().filter(|file| file.enabled) else {
             return Vec::new();
         };
-        // Each GPU as the newest pass read it, and its limit in force read
-        // now where that pass did not have it: so that the answer to the
-        // switch-on already says what sustained limit fits.
-        let limits = self.read_limits(ctx, true);
+        // Each GPU as the newest pass read it, and its limit in force as
+        // read for the switch-on where that pass did not have it: so that
+        // the answer to the switch-on already says what sustained limit
+        // fits.
+        let limits = self.known_limits(ctx).unwrap_or_default();
         let newest_gpus = self.mem().newest_gpus.clone();
         let gpus = limits
             .iter()
@@ -367,7 +478,7 @@ impl Budget {
             })
             .collect();
         let newest = self.mem().newest;
-        let reading = self.reading(ctx, &file, newest.as_ref(), gpus, false);
+        let reading = self.reading(ctx, &file, newest.as_ref(), gpus);
         let (before, decision) = {
             let mut mem = self.mem();
             let before = mem.governor.state().clone();
@@ -542,12 +653,13 @@ impl Budget {
     }
 
     /// The share and the standing cap with why, from the numbers as they are
-    /// now, in the words of the log; or why there is none.
-    pub(super) fn rule_line(&self, ctx: &Ctx<'_>, fresh: bool) -> String {
+    /// now, in the words of the log; or why there is none. The GPUs' limits
+    /// as read last.
+    pub(super) fn rule_line(&self, ctx: &Ctx<'_>) -> String {
         let Ok(file) = self.mem().file.clone() else {
             return "the budget's numbers' file cannot be used".to_owned();
         };
-        let limits = limits_sum(&self.gpu_limits(ctx, fresh));
+        let limits = self.limits_total(ctx);
         let used = curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw);
         match curve::rule(&used, &allowance(&file, ctx.rating_mw), &limits, band(&file, ctx.rating_mw)) {
             Ok(rule) => curve::rule_words(&rule),
@@ -561,8 +673,18 @@ impl Budget {
     /// engine of the process, and every engine taken into use before the
     /// budget has had a sample: discovery may build two in one start), or
     /// that the clamp goes on as it was (one that replaces another after
-    /// that). Writes nothing; reads the GPUs' controls.
+    /// that). Writes nothing; with the budget on it reads the GPUs'
+    /// controls first (not those of a GPU that rests), with nothing locked.
     pub(crate) fn at_start(&self, ctx: &Ctx<'_>) -> Vec<String> {
+        let fetched = self.fetch_if(ctx, self.enabled(), false);
+        self.keep_if(fetched);
+        self.started(ctx)
+    }
+
+    /// [`Budget::at_start`] with the GPUs' limits as read last: also what a
+    /// numbers' file read late says ([`Budget::tick`], with the operation
+    /// held).
+    pub(super) fn started(&self, ctx: &Ctx<'_>) -> Vec<String> {
         // A calibration the process before stopped without ending.
         let mut lines = self.stamp_left(ctx);
         lines.extend(self.clamp_at_start(ctx));
@@ -578,7 +700,7 @@ impl Budget {
             Ok(mw) => format!("an allowance of {} W", w(mw)),
             Err(why) => format!("no allowance yet ({why})"),
         };
-        let rule = self.rule_line(ctx, true);
+        let rule = self.rule_line(ctx);
         let mut mem = self.mem();
         // Only a clamp that has had a sample has anything to go on with.
         if mem.announced && mem.newest.is_some() {

@@ -27,6 +27,9 @@ public sealed partial class OverrideViewModel
     /// <summary>How long after the time the service named the page reads again.</summary>
     internal static readonly TimeSpan KeepReadMargin = TimeSpan.FromSeconds(1);
 
+    /// <summary>The longest wait a state's seconds are taken for; anything above it counts as this.</summary>
+    internal static readonly TimeSpan LongestKeepWait = TimeSpan.FromHours(1);
+
     /// <summary>True while the state shown says that Keep is refused for some seconds yet.</summary>
     private bool KeepWaits => Shown is { Status: OverrideStatus.OnTrial, KeepPossibleInS: not null };
 
@@ -48,9 +51,13 @@ public sealed partial class OverrideViewModel
             return;
         }
 
-        var left = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        // Bounded before it becomes a time: a figure far beyond what the service means (two
+        // minutes) is taken as the longest wait, after which the page reads again and the
+        // service says how long is left then. Keep stays off for as long as a state names a wait.
+        var left = TimeSpan.FromSeconds(Math.Clamp(seconds, 0, (long)LongestKeepWait.TotalSeconds));
         var wait = ++_keepWaits;
-        _keepAt[gpu] = (Now() + left, wait);
+        var now = Now();
+        _keepAt[gpu] = (now <= DateTimeOffset.MaxValue - left ? now + left : DateTimeOffset.MaxValue, wait);
         _ = ReadWhenKeepPossibleAsync(gpu, wait, left + KeepReadMargin);
     }
 

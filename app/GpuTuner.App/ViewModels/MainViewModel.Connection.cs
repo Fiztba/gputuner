@@ -162,39 +162,37 @@ public sealed partial class MainViewModel
     {
         var lost = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         EventHandler<Exception> onLost = (_, ex) => lost.TrySetResult(ex);
+        // Every event is shown on the UI thread through PostEvent: one that cannot be shown
+        // costs that event and nothing else (MainViewModel.Problems.cs).
         EventHandler<TelemetryEvent> onTelemetry = (_, e) =>
         {
             Interlocked.Exchange(ref _lastEventTicks, Environment.TickCount64);
-            _postToUi(() => OnTelemetry(e));
+            PostEvent(() => OnTelemetry(e));
         };
-        EventHandler<SystemTelemetryEvent> onSystemTelemetry = (_, e) => _postToUi(() =>
-        {
-            PowerCard.ApplyEvent(e.Sample);
-            BudgetCard.ObservePowerSource(e.Sample?.OnAc);
-        });
+        EventHandler<SystemTelemetryEvent> onSystemTelemetry = (_, e) => PostEvent(() => OnSystemTelemetry(e));
         // Attached before the session is read, so that a change made while it is being read
         // is not missed: the card notes it and reads that GPU again once it has the connection.
         EventHandler<TuningEvent> onTuning = (_, e) =>
-            _postToUi(() => TuningCard.OnTuningEvent(e.State));
+            PostEvent(() => TuningCard.OnTuningEvent(e.State));
         // The same for the stored profiles. The card is told which connection the list came
         // from: it shows a list only from the connection it holds, and asks again otherwise.
         EventHandler<ProfilesEvent> onProfiles = (_, e) =>
-            _postToUi(() => TuningCard.OnProfilesEvent(client, e.Profiles));
+            PostEvent(() => TuningCard.OnProfilesEvent(client, e.Profiles));
         client.Disconnected += onLost;
         client.TelemetryReceived += onTelemetry;
         client.SystemTelemetryReceived += onSystemTelemetry;
         client.TuningChanged += onTuning;
         // The override's state comes whole with its event, and is shown as it came.
         EventHandler<OverrideEvent> onOverride = (_, e) =>
-            _postToUi(() => OverrideCard.OnOverrideEvent(e.State));
+            PostEvent(() => OverrideCard.OnOverrideEvent(e.State));
         client.ProfilesChanged += onProfiles;
         client.OverrideChanged += onOverride;
         // The budget's state comes whole with its event too, the clamp's live figures with it.
-        EventHandler<BudgetEvent> onBudget = (_, e) => _postToUi(() => BudgetCard.OnBudgetEvent(e.State));
+        EventHandler<BudgetEvent> onBudget = (_, e) => PostEvent(() => BudgetCard.OnBudgetEvent(e.State));
         client.BudgetChanged += onBudget;
         // The CPU frequency cap's state comes whole with its event: a cap set from the command
         // line, or an incident, shows while the page is open.
-        EventHandler<CpuCapEvent> onCpuCap = (_, e) => _postToUi(() => CpuCapCard.OnCpuCapEvent(e.State));
+        EventHandler<CpuCapEvent> onCpuCap = (_, e) => PostEvent(() => CpuCapCard.OnCpuCapEvent(e.State));
         client.CpuCapChanged += onCpuCap;
         try
         {
@@ -222,6 +220,8 @@ public sealed partial class MainViewModel
             // The CPU frequency cap's block reads the cap now; an unanswered read ends the
             // session in the same way.
             CpuCapCard.SetClient(client, ex => lost.TrySetResult(ex));
+            // The window's own calls (the compatibility report) end the session in the same way.
+            _dropSession = ex => lost.TrySetResult(ex);
             ServiceVersion = data.Hello.Build is null
                 ? data.Hello.ServiceVersion
                 : $"{data.Hello.ServiceVersion} ({data.Hello.Build})";
@@ -262,6 +262,7 @@ public sealed partial class MainViewModel
             client.BudgetChanged -= onBudget;
             client.CpuCapChanged -= onCpuCap;
             _client = null;
+            _dropSession = null;
             PowerCard.SetClient(null);
             TuningCard.SetClient(null);
             PowerLimitsCard.SetClient(null);
@@ -271,8 +272,18 @@ public sealed partial class MainViewModel
         }
     }
 
-    private void OnTelemetry(TelemetryEvent e)
+    /// <summary>A pushed system sample. One without a sample says nothing and changes nothing.</summary>
+    internal void OnSystemTelemetry(SystemTelemetryEvent e)
     {
+        if (e?.Sample is not { } sample) return;
+        PowerCard.ApplyEvent(sample);
+        BudgetCard.ObservePowerSource(sample.OnAc);
+    }
+
+    /// <summary>A pushed GPU sample, for the GPU it names.</summary>
+    internal void OnTelemetry(TelemetryEvent e)
+    {
+        if (e?.Gpu is null) return;
         foreach (var gpu in Gpus)
         {
             if (gpu.Id != e.Gpu) continue;

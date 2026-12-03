@@ -83,6 +83,66 @@ fn a_log_past_its_limit_is_set_aside_and_started_afresh() {
     assert_eq!(fs::metadata(dir.join(LOG)).unwrap().len(), 42);
 }
 
+/// A log at `dir` set aside once, so that `service.log.1` is there, and
+/// then past its limit of 100 bytes again (three lines of 40 bytes).
+fn rotated_and_full(dir: &std::path::Path, trust: &Trust) {
+    let line = |n: u32| format!("{n:039}");
+    for n in 0..6 {
+        append_line(dir, LOG, trust, 100, &line(n)).unwrap();
+    }
+    assert!(dir.join("service.log.1").exists());
+    assert_eq!(fs::metadata(dir.join(LOG)).unwrap().len(), 120);
+}
+
+/// Brief P47-P, finding 13: the rotation had no retry, so a reader that
+/// held `service.log.1` open for a moment made it fail, and the log's
+/// caller dropped the lines that were waiting. It now waits for the reader
+/// as a save does.
+#[test]
+fn a_rotation_waits_for_a_reader_of_the_older_log() {
+    let (_scratch, dir, trust) = log_dir("rotate-reader");
+    rotated_and_full(&dir, &trust);
+    let reader = fs::File::open(dir.join("service.log.1")).unwrap();
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(reader);
+    });
+    append_line(&dir, LOG, &trust, 100, "after the reader").unwrap();
+    releasing.join().unwrap();
+    assert_eq!(fs::read_to_string(dir.join(LOG)).unwrap(), "after the reader\n");
+    assert!(fs::read_to_string(dir.join("service.log.1")).unwrap().starts_with(&format!("{:039}\n", 3)));
+}
+
+/// A rotation that still cannot be made loses no line: the log grows on
+/// past its size, says so once, and is bounded at twice its size; it is set
+/// aside as soon as it can be.
+#[test]
+fn a_rotation_that_cannot_be_made_loses_no_line_and_the_growth_is_bounded() {
+    let (_scratch, dir, trust) = log_dir("rotate-held");
+    rotated_and_full(&dir, &trust);
+    let reader = fs::File::open(dir.join("service.log.1")).unwrap();
+    append_line(&dir, LOG, &trust, 100, "kept one").unwrap();
+    let text = fs::read_to_string(dir.join(LOG)).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 5, "{text}");
+    assert!(lines[3].contains("could not be set aside as service.log.1"), "{}", lines[3]);
+    assert!(lines[3].contains("up to 200 bytes"), "{}", lines[3]);
+    assert_eq!(lines[4], "kept one");
+    // Past twice its size: the line is refused, the file left as it is.
+    let before = fs::metadata(dir.join(LOG)).unwrap().len();
+    assert!(before > 200);
+    let begun = std::time::Instant::now();
+    assert!(append_line(&dir, LOG, &trust, 100, "refused").is_err());
+    // Tried once, not waited for again so soon after the last failure.
+    assert!(begun.elapsed() < super::store::MOVE_RETRY_PAUSE * super::store::MOVE_RETRIES);
+    assert_eq!(fs::metadata(dir.join(LOG)).unwrap().len(), before);
+    // The reader is gone: the next line sets the log aside.
+    drop(reader);
+    append_line(&dir, LOG, &trust, 100, "after").unwrap();
+    assert_eq!(fs::read_to_string(dir.join(LOG)).unwrap(), "after\n");
+    assert!(fs::read_to_string(dir.join("service.log.1")).unwrap().contains("kept one\n"));
+}
+
 #[test]
 fn threads_logging_at_once_lose_no_line() {
     let (_scratch, dir, trust) = log_dir("threads");

@@ -19,7 +19,10 @@
 //! - *Forgetting:* by the client ([`Budget::forget_learned`]), and when a
 //!   new adapter rating is stored ([`Budget::forget_for_rating`]). Both
 //!   write the numbers' file and nothing else; the standing cap follows at
-//!   the next pass, as for a change of the user's own limit.
+//!   the next pass, as for a change of the user's own limit. Both make the
+//!   guard forget its evidence too (the sag a second one would be paired
+//!   with, the watch on the charge), also when nothing is learned yet
+//!   ([`super::guard::Guard::forget`]).
 
 use gt_core::budget::watts_text;
 use gt_core::cpu_cap::{CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
@@ -216,7 +219,7 @@ impl Budget {
     /// reason (a GPU's highest limit is not known) a limit is learned all
     /// the same and holds once the rule is back.
     fn nothing_to_gain(&self, ctx: &Ctx<'_>, file: &BudgetFile, sample: &SystemSample, gpus: &[GpuDraw]) -> Option<(String, bool)> {
-        let reading = self.reading(ctx, file, Some(sample), gpus.to_vec(), false);
+        let reading = self.reading(ctx, file, Some(sample), gpus.to_vec());
         if reading.allowance_mw.is_err() {
             let why = "nothing is left for the CPU and the GPUs beside the system reserve as it is";
             return Some((why.to_owned(), false));
@@ -336,13 +339,28 @@ impl Budget {
         true
     }
 
-    /// Forgets the learned limit for the client `who`, and begins the
-    /// guard's settling again. Writes the numbers' file and nothing else;
-    /// the standing cap follows the limit in use at the next pass. With
-    /// nothing learned it changes nothing. Refused while a calibration is
-    /// under way.
+    /// Makes the guard forget what it has seen (the sag before, the watch
+    /// on the charge, the flagged run, the pairing of a sag under way) and
+    /// settle again from now: what a forget does, with a limit learned or
+    /// not ([`guard::Guard::forget`]). Returns whether the guard had
+    /// evidence that a later reading could have used as proof. Memory only.
+    fn forget_evidence(&self, ctx: &Ctx<'_>) -> bool {
+        self.mem().guard.forget(ctx.steady_ms)
+    }
+
+    /// Forgets the learned limit for the client `who`, and with it what the
+    /// guard had seen before (a sag a later one would be paired with, the
+    /// watch on the charge after one), and begins the guard's settling
+    /// again. Writes the numbers' file and nothing else; the standing cap
+    /// follows the limit in use at the next pass. With nothing learned the
+    /// file is not changed, and the guard forgets what it had seen all the
+    /// same (without settling again: no limit changed, and the state stays
+    /// as it was). Refused while a calibration is under way.
     pub(crate) fn forget_learned(&self, ctx: &Ctx<'_>, who: &str) -> Result<BudgetChange, BudgetError> {
-        let _op = self.begin();
+        let fetched = self.fetch_for_request(ctx);
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
+        self.keep_if(fetched);
         if self.under_way() {
             return Err(BudgetError::Underway(
                 "a calibration is under way: the learned limit can be forgotten once it has ended".to_owned(),
@@ -350,10 +368,16 @@ impl Budget {
         }
         let learned = self.mem().file.as_ref().ok().and_then(|file| file.learned);
         let Some(learned) = learned else {
-            let line = format!(
-                "budget: forgetting the learned limit was asked by {who}, and none is learned, so nothing \
-                 was changed"
+            // No limit changes, so the guard does not settle again and the
+            // state stays as it was: only what it had seen is forgotten.
+            let seen = self.mem().guard.forget_evidence(ctx.steady_ms);
+            let mut line = format!(
+                "budget: forgetting the learned limit was asked by {who}, and none is learned, so the budget's \
+                 numbers were not changed"
             );
+            if seen {
+                line.push_str("; what the drain guard had seen so far is forgotten, so that it proves nothing");
+            }
             return Ok(BudgetChange { state: self.state(ctx), lines: vec![line] });
         };
         let (current, (dir, trust)) = self.writable(ctx)?;
@@ -362,15 +386,13 @@ impl Budget {
         let limit = limit_in_use(&next, ctx.rating_mw).map_or("none".to_owned(), |mw| format!("{} W", w(mw)));
         let allowance = allowance(&next, ctx.rating_mw)
             .map_or_else(|why| format!("none ({why})"), |mw| format!("{} W", w(mw)));
-        {
-            let mut mem = self.mem();
-            mem.file = Ok(next);
-            mem.guard.settle(ctx.steady_ms);
-        }
+        self.mem().file = Ok(next);
+        self.forget_evidence(ctx);
         let line = format!(
             "budget: the learned total draw limit of {} W (learned at {} s since 1970 from a draw of {} W, \
              proved by {}) was forgotten by {who}: the limit in use is {limit} and the allowance \
-             {allowance}, the standing cap follows, and the drain guard settles for {SETTLE_SECONDS} s.",
+             {allowance}, the standing cap follows, and the drain guard forgets what it had seen and \
+             settles for {SETTLE_SECONDS} s.",
             w(learned.mw),
             learned.at_unix_s,
             w(learned.draw_mw),
@@ -381,30 +403,48 @@ impl Budget {
 
     /// Forgets the learned limit because a new adapter rating was stored
     /// (`before` was the rating until now): it was learned for the adapter
-    /// before. Writes the numbers' file and nothing else. Returns the lines
-    /// for the log; none when nothing is learned.
+    /// before. Writes the numbers' file and nothing else. What the drain
+    /// guard had seen under the adapter before (a sag a later one would be
+    /// paired with, the watch on the charge after one) is forgotten too,
+    /// also when nothing is learned, and also when the file cannot be
+    /// written. Returns the lines for the log; none when nothing is learned
+    /// and the guard had seen nothing.
     pub(crate) fn forget_for_rating(&self, ctx: &Ctx<'_>, before: Option<u32>) -> Vec<String> {
-        let _op = self.begin();
-        let Ok(current) = self.mem().file.clone() else { return Vec::new() };
-        let Some(learned) = current.learned else { return Vec::new() };
+        let fetched = self.fetch_for_request(ctx);
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
+        self.keep_if(fetched);
         let rating = |mw: Option<u32>| mw.map_or("none".to_owned(), |mw| format!("{} W", w(mw)));
         let (was, now) = (rating(before), rating(ctx.rating_mw));
+        let seen = self.forget_evidence(ctx);
+        let Ok(current) = self.mem().file.clone() else { return Vec::new() };
+        let Some(learned) = current.learned else {
+            if !seen {
+                return Vec::new();
+            }
+            self.publish(ctx);
+            return vec![format!(
+                "budget: the adapter rating is now {now} (it was {was}): no total draw limit was learned, and \
+                 what the drain guard had seen under the adapter before is forgotten, so that it proves nothing; \
+                 it settles for {SETTLE_SECONDS} s."
+            )];
+        };
         let next = BudgetFile { learned: None, ..current };
         match self.save_file(ctx, next.clone()) {
             Ok(()) => {
-                self.mem().guard.settle(ctx.steady_ms);
                 let limit = limit_in_use(&next, ctx.rating_mw).map_or("none".to_owned(), |mw| format!("{} W", w(mw)));
                 self.publish(ctx);
                 vec![format!(
                     "budget: the adapter rating is now {now} (it was {was}), so the learned total draw limit \
-                     of {} W, learned for the adapter before, is forgotten: the limit in use is {limit}.",
+                     of {} W, learned for the adapter before, is forgotten, with what the drain guard had seen \
+                     under that adapter: the limit in use is {limit}, and the guard settles for {SETTLE_SECONDS} s.",
                     w(learned.mw)
                 )]
             }
             Err(why) => vec![format!(
                 "budget: the adapter rating is now {now} (it was {was}), but the learned total draw limit \
                  of {} W could not be forgotten ({why}): it stays in use, which only lowers the limit, \
-                 until it is forgotten.",
+                 until it is forgotten; what the drain guard had seen under the adapter before is forgotten.",
                 w(learned.mw)
             )],
         }

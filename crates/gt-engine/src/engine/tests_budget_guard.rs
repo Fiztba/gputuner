@@ -743,3 +743,77 @@ fn a_wall_clock_set_back_or_forward_neither_stretches_nor_ends_the_hold_after_a_
         rig.finish();
     }
 }
+
+/// A new adapter rating, with nothing learned yet, forgets a sag seen under
+/// the adapter before: a sag after it is a first sag, not a second, and
+/// proves nothing.
+#[test]
+fn a_new_rating_forgets_a_sag_seen_under_the_adapter_before_also_with_nothing_learned() {
+    let rig = settled("budget-guard-rating-evidence");
+    // A sag recognised at 66, back from 67: it ends at 71.
+    for second in 62..67 {
+        pass(&rig, second, CPU, GPU, REST - 207, false);
+    }
+    for second in 67..72 {
+        pass(&rig, second, CPU, GPU, REST, false);
+    }
+    let state = rig.engine.budget_state();
+    assert!(state.guard.last_sag.is_some_and(|sag| sag.ended_at_unix_s.is_some()));
+    assert_eq!(state.guard.learned, None);
+    // Another adapter, of 340 W, at second 100.
+    rig.at(100);
+    rig.engine.store_adapter_rating(Some(340_000)).unwrap();
+    // The hold and the settling over, a sag of the same kind 99 s after the
+    // first one's end, well within ten minutes.
+    for second in 100..170 {
+        pass(&rig, second, CPU, GPU, REST, false);
+    }
+    let mut lines = Vec::new();
+    for second in 170..175 {
+        lines.extend(pass(&rig, second, CPU, GPU, REST - 207, false));
+    }
+    assert!(lines.iter().any(|line| line.contains("fell by 0.207 V")), "a sag is recognised: {lines:#?}");
+    assert_eq!(rig.engine.budget_state().guard.learned, None, "{lines:#?}");
+    assert_eq!(rig.file().learned, None);
+    assert!(!lines.iter().any(|line| line.contains("second sag")), "{lines:#?}");
+    rig.finish();
+}
+
+/// "Forget what was learned" forgets the watch on the charge of a sag under
+/// way: the charge falling after it proves nothing.
+#[test]
+fn forgetting_forgets_the_watch_on_the_charge_of_a_sag_under_way() {
+    let rig = settled("budget-guard-forget-charge");
+    flagged(&rig, 62);
+    assert!(rig.engine.budget_state().guard.learned.is_some());
+    // The settling after the learning over (at 124), a sag recognised at
+    // 134, near the learned limit of 302 W.
+    for second in 65..130 {
+        pass(&rig, second, CPU, GPU, REST, false);
+    }
+    let mut lines = Vec::new();
+    for second in 130..135 {
+        lines.extend(pass(&rig, second, CPU, GPU, REST - 207, false));
+    }
+    assert!(lines.iter().any(|line| line.contains("fell by 0.207 V")), "{lines:#?}");
+    // Forgotten while the sag lasts.
+    rig.at(135);
+    rig.engine.forget_learned_limit(WHO).unwrap();
+    assert_eq!(rig.file().learned, None);
+    // The sag ends, and within two minutes of its end the charge falls by
+    // a percent.
+    let mut lines = Vec::new();
+    for second in 135..140 {
+        lines.extend(pass(&rig, second, CPU, GPU, REST, false));
+    }
+    for second in 140..150 {
+        rig.gpu_at(Some(GPU));
+        lines.extend(rig.pass(second, battery(CPU, REST, false, 99)));
+    }
+    // Nothing proved: neither learned nor said (the standing cap may be at
+    // its floor by the draws seen, where a proof is said, not learned).
+    assert!(!lines.iter().any(|line| line.contains("charge fell from")), "{lines:#?}");
+    assert_eq!(rig.engine.budget_state().guard.learned, None, "{lines:#?}");
+    assert_eq!(rig.file().learned, None);
+    rig.finish();
+}

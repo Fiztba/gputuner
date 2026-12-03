@@ -4,7 +4,7 @@
 //! an NVIDIA GPU; the tests that ask this machine hold whatever is fitted.
 
 use std::cell::Cell;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gt_core::backend::GpuBackend;
 use gt_core::ceiling::KeyEffect;
@@ -205,7 +205,7 @@ pub(super) fn without_libraries() -> NvidiaBackend {
         nvml: Err(NvmlError::LibraryUnavailable),
         nvapi: Err(NvapiError::LibraryUnavailable),
     };
-    NvidiaBackend::new(Arc::new(Mutex::new(libs)), 0, None)
+    NvidiaBackend::new(Arc::new(crate::backend::Shared::new(libs)), 0, None)
 }
 
 #[test]

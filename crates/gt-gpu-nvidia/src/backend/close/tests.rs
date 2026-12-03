@@ -5,7 +5,7 @@
 //! them, on its real ones, through the same loading the existing tests use;
 //! nothing is set anywhere.
 
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use gt_core::backend::{BackendHealth, GpuBackend, ItemError};
@@ -23,7 +23,7 @@ use crate::nvapi::Nvapi;
 use crate::nvml::Nvml;
 
 fn backend_of(libs: Libs) -> NvidiaBackend {
-    NvidiaBackend::new(Arc::new(Mutex::new(libs)), 0, None)
+    NvidiaBackend::new(Arc::new(crate::backend::Shared::new(libs)), 0, None)
 }
 
 /// A backend whose libraries did not load (and were never opened): it

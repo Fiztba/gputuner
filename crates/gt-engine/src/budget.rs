@@ -172,6 +172,8 @@ struct Mem {
     newest_gpus: Vec<(GpuId, governor::GpuDraw)>,
     /// The GPUs' highest limits as read last.
     limits: Option<Limits>,
+    /// How many reads of the GPUs' limits have begun ([`Budget::fetch`]).
+    limits_asked: u64,
     /// The clamp's governor; a new one whenever the budget is switched on
     /// or off, and for every new process.
     governor: governor::Governor,
@@ -249,11 +251,41 @@ pub(crate) struct CausesKept {
     pub filled: bool,
 }
 
-/// Every GPU's limits as read at `at_steady_ms` of the steady clock.
+/// Every GPU's limits as read at `at_steady_ms` of the steady clock, by the
+/// read that drew `ticket` ([`Budget::fetch`]): a read that began earlier
+/// never replaces one that began later.
 #[derive(Clone)]
 struct Limits {
     at_steady_ms: u64,
+    ticket: u64,
     each: Vec<GpuLimit>,
+}
+
+/// Why a GPU's highest limit is not known when it rests and has not been
+/// read since the service started: it is not woken to be read.
+pub(crate) const RESTING_UNREAD: &str =
+    "it rests, as Windows has let it, and has not been read since the service started; it is not woken to be read";
+
+/// Why the GPUs' highest limits are not known before their first read.
+pub(crate) const NOT_READ_YET: &str = "the GPUs' power limits have not been read yet";
+
+/// What one read of the GPUs' limits came to for one GPU
+/// ([`HighestLimits::highest_limits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LimitRead {
+    /// It was read.
+    Read(GpuLimit),
+    /// It rests ("The idle GPU"), so it was not read: what was read of it
+    /// last stands.
+    Resting(GpuId),
+}
+
+/// A read of the GPUs' limits made before the operation was taken, to be
+/// stored under it ([`Budget::keep`]).
+pub(crate) struct Fetched {
+    ticket: u64,
+    at_steady_ms: u64,
+    read: Vec<LimitRead>,
 }
 
 /// One GPU's power limit as the budget needs it.
@@ -272,10 +304,47 @@ pub(crate) struct GpuLimit {
 /// range, as the engine works it out for its controls (the factory maximum,
 /// or the ceiling while an override's ceiling is in force), and the limit in
 /// force, from the same read. A trait so that the budget does not reach
-/// into the engine. Only reads.
+/// into the engine. Only reads; **each read is a vendor call**, so it is
+/// never made with the budget's operation held ([`Budget::fetch`]).
 pub(crate) trait HighestLimits {
-    /// Every GPU with its limits.
-    fn highest_limits(&self) -> Vec<GpuLimit>;
+    /// Every GPU with its limits. A GPU that the idle GPU's rule says rests
+    /// is not read ([`LimitRead::Resting`]) unless `wake`: what a client's
+    /// request made on purpose asks.
+    fn highest_limits(&self, wake: bool) -> Vec<LimitRead>;
+}
+
+/// The figures a decision of the budget is made from that can change while
+/// a request waits for the operation: they are read again once it is held
+/// ([`Budget::begin`]). Each is a look at memory.
+pub(crate) trait Figures {
+    /// Now, in milliseconds since 1970, from the engine's clock.
+    fn wall_ms(&self) -> u64;
+    /// The adapter rating from the machine's settings.
+    fn rating_mw(&self) -> Option<u32>;
+    /// Whether the meter of the CPU package's draw is open, or why not.
+    fn meter(&self) -> Result<(), String>;
+}
+
+thread_local! {
+    /// How many budget operations this thread holds: a read of the GPUs'
+    /// limits is never made while it holds one.
+    static HOLDING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether this thread holds a budget's operation.
+fn holding_op() -> bool {
+    HOLDING.with(|holding| holding.get() > 0)
+}
+
+/// The budget's operation, held ([`Budget::begin`]).
+pub(crate) struct Op<'a> {
+    _held: MutexGuard<'a, ()>,
+}
+
+impl Drop for Op<'_> {
+    fn drop(&mut self) {
+        HOLDING.with(|holding| holding.set(holding.get().saturating_sub(1)));
+    }
 }
 
 /// The budget's numbers and calibration of one data folder, shared by every
@@ -316,7 +385,9 @@ pub(crate) struct Ctx<'a> {
     /// Whether the meter of the CPU package's draw is open, or why not.
     pub meter: Result<(), String>,
     /// Now, in milliseconds since 1970, from the engine's clock: for what
-    /// is stored and shown, and never compared to decide a wait.
+    /// is stored and shown, and never compared to decide a wait. Read again,
+    /// with the steady clock, the rating and the meter, once the operation
+    /// is held ([`Budget::begin`]).
     pub now_ms: u64,
     /// Now, in milliseconds of a clock that never goes back
     /// ([`Budget::steady_ms`]): every length of a calibration, of the
@@ -329,12 +400,44 @@ pub(crate) struct Ctx<'a> {
     pub gpu_count: usize,
     /// Where the GPUs' highest limits are read.
     pub limits: &'a dyn HighestLimits,
+    /// Where the figures above are read again once the operation is held.
+    pub figures: &'a dyn Figures,
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
     /// The data folder the file may be written to, when there is one.
     fn folder(&self) -> Option<(&std::path::Path, &Trust)> {
         self.cap.home.writable()
+    }
+
+    /// This context with the figures that can change while a request waits
+    /// read again: the two clocks (`steady_ms` given), the rating and the
+    /// meter. Each a look at memory.
+    fn renewed(&self, steady_ms: u64) -> Ctx<'a> {
+        let home = &self.cap.home;
+        Ctx {
+            cap: crate::cpu_cap::Ctx {
+                home: crate::tuning::Home {
+                    store: home.store,
+                    writes: home.writes,
+                    memory_reason: home.memory_reason,
+                    events: home.events,
+                },
+                plan: self.cap.plan,
+                safe_mode: self.cap.safe_mode,
+                boot_session: self.cap.boot_session,
+            },
+            caps: self.caps,
+            load: self.load,
+            system: self.system,
+            meter: self.figures.meter(),
+            now_ms: self.figures.wall_ms(),
+            steady_ms,
+            rating_mw: self.figures.rating_mw(),
+            gpu_count: self.gpu_count,
+            limits: self.limits,
+            figures: self.figures,
+        }
     }
 }
 
@@ -353,6 +456,7 @@ impl Budget {
             newest: None,
             newest_gpus: Vec::new(),
             limits: None,
+            limits_asked: 0,
             governor: governor::Governor::new(),
             announced: false,
             guard: guard::Guard::new(),
@@ -385,32 +489,34 @@ impl Budget {
         self.mem.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for the operation in progress, if any, and holds the next.
-    fn begin(&self) -> MutexGuard<'_, ()> {
-        self.op.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Waits for the operation in progress, if any, and holds the next;
+    /// with it, `ctx` with the figures that may have changed meanwhile read
+    /// again ([`Ctx::renewed`]): the clocks, the rating and the meter, so
+    /// that a request queued behind another decides on them as they are
+    /// once it holds the operation. No vendor call is made while it is held
+    /// ([`Budget::fetch`]).
+    fn begin<'a>(&self, ctx: &Ctx<'a>) -> (Op<'_>, Ctx<'a>) {
+        let held = self.op.lock().unwrap_or_else(PoisonError::into_inner);
+        HOLDING.with(|holding| holding.set(holding.get().saturating_add(1)));
+        (Op { _held: held }, ctx.renewed(self.steady_ms()))
     }
 
-    /// The state as clients see it, from memory. Reads nothing.
+    /// The state as clients see it, from memory: reads no GPU, no file and
+    /// no power plan, so that it can be asked with the operation held, and
+    /// at a stop that abandons its threads.
     ///
     /// While the budget is off, the clamp says what would hold if it were
-    /// switched on now ([`clamp::would_hold`]): for that the GPUs' controls
-    /// are read (read-only), as the state is asked for.
+    /// switched on now ([`clamp::would_hold`]), from the GPUs' limits as
+    /// they were read last ([`Budget::state_read`] reads them first, for a
+    /// client's `get_budget`).
     pub(crate) fn state(&self, ctx: &Ctx<'_>) -> BudgetState {
-        let off = self.mem().file.as_ref().ok().filter(|file| !file.enabled).cloned();
-        // The GPUs are read only when an allowance makes their figures mean
-        // anything: with no rating or no reserve nothing after it is given.
-        let off_limits = match &off {
-            Some(file) if clamp::allowance(file, ctx.rating_mw).is_ok() => Some(self.read_limits(ctx, true)),
-            Some(_) => Some(Vec::new()),
-            None => None,
-        };
         let mem = self.mem();
         let file = mem.file.as_ref().ok();
         let enabled = file.is_some_and(|file| file.enabled);
-        let clamp = match (file.filter(|_| enabled), &off, &off_limits) {
-            (Some(file), _, _) => clamp::view(&mem.governor, clamp::allowance(file, ctx.rating_mw)),
-            (None, Some(off), Some(limits)) => clamp::would_hold(off, ctx.rating_mw, limits),
-            _ => ClampState::off(),
+        let clamp = match file {
+            Some(file) if enabled => clamp::view(&mem.governor, clamp::allowance(file, ctx.rating_mw)),
+            Some(file) => clamp::would_hold(file, ctx.rating_mw, &known_limits(&mem, ctx.gpu_count)),
+            None => ClampState::off(),
         };
         let in_use = file.map(|file| curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw));
         let rise_end = in_use.as_deref().and_then(gt_core::budget::curve_rise_end_mhz);
@@ -584,6 +690,30 @@ impl Budget {
         self.mem().run.is_some()
     }
 
+    /// The step of the calibration under way, if any. One look at memory:
+    /// it cannot reach a backend.
+    pub(crate) fn running_step(&self) -> Option<gt_core::budget::CalibrationStep> {
+        self.mem().run.as_ref().map(|running| running.run.step())
+    }
+
+    /// The state for a client's `get_budget`: with the budget off and an
+    /// allowance, the GPUs' limits are read first (before anything is
+    /// locked, and not those of a GPU that rests: an open window asks every
+    /// few seconds, which is not a request to wake a GPU), then
+    /// [`Budget::state`].
+    pub(crate) fn state_read(&self, ctx: &Ctx<'_>) -> BudgetState {
+        let wanted = {
+            let mem = self.mem();
+            let off = mem.file.as_ref().ok().filter(|file| !file.enabled);
+            off.is_some_and(|file| clamp::allowance(file, ctx.rating_mw).is_ok())
+        };
+        if wanted {
+            let fetched = self.fetch(ctx, false);
+            self.keep(fetched);
+        }
+        self.state(ctx)
+    }
+
     /// Whether the budget is switched on, from memory.
     pub(crate) fn enabled(&self) -> bool {
         self.mem().file.as_ref().is_ok_and(|file| file.enabled)
@@ -610,6 +740,17 @@ pub(crate) struct FitFigures {
 /// ([`BudgetState::file_unread`]), from the reason the read gave. Pure.
 fn unread_sentence(why: &str) -> String {
     format!("the budget's numbers' file, {BUDGET_FILE}, could not be read: {why}")
+}
+
+/// The GPUs' limits as memory holds them: as read last, or, before the
+/// first read, nothing for an engine with no GPU and why they are not known
+/// for one with GPUs. Reads nothing.
+fn known_limits(mem: &Mem, gpu_count: usize) -> Result<Vec<GpuLimit>, String> {
+    match &mem.limits {
+        Some(known) => Ok(known.each.clone()),
+        None if gpu_count == 0 => Ok(Vec::new()),
+        None => Err(NOT_READ_YET.to_owned()),
+    }
 }
 
 /// The higher of two figures that may be missing. Pure.

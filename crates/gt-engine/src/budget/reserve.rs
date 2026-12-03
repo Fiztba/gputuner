@@ -21,7 +21,10 @@ impl Budget {
         mw: Option<u32>,
         who: &str,
     ) -> Result<BudgetChange, BudgetError> {
-        let _op = self.begin();
+        let fetched = self.fetch_for_request(ctx);
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
+        self.keep_if(fetched);
         if self.under_way() {
             return Err(BudgetError::Underway(
                 "a calibration is under way: a reserve can be entered once it has ended".to_owned(),

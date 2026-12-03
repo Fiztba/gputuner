@@ -28,7 +28,9 @@
 //! restart; every later call then answers without touching a library, in
 //! words that say the adapter is restarting (see the `close` submodule).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use gt_core::backend::{BackendDescription, BackendHealth, GpuBackend, ItemError, Partial};
 use gt_core::baseline::{ExternalModification, ModificationKind};
@@ -110,6 +112,35 @@ fn library_health(nvml: Option<&NvmlError>, nvapi: Option<&NvapiError>) -> Backe
     }
 }
 
+/// What every backend of one discovery shares: the libraries behind their
+/// lock, and how many closes are waiting for that lock now. Every ordinary
+/// call ([`NvidiaBackend::lock`]) looks at that count first and steps back
+/// while it is not zero, so that a waiting close, which only tries the lock
+/// (it must give up at its limit), is not kept from it by callers that ask
+/// again and again (see the `close` submodule).
+struct Shared {
+    libs: Mutex<Libs>,
+    closing: AtomicUsize,
+}
+
+impl Shared {
+    fn new(libs: Libs) -> Self {
+        Self { libs: Mutex::new(libs), closing: AtomicUsize::new(0) }
+    }
+}
+
+impl std::ops::Deref for Shared {
+    type Target = Mutex<Libs>;
+
+    fn deref(&self) -> &Mutex<Libs> {
+        &self.libs
+    }
+}
+
+/// How long an ordinary call that found a close waiting steps back before
+/// it looks again.
+const STEP_BACK: Duration = Duration::from_millis(1);
+
 // SAFETY: `Libs` holds a module handle (NVML), resolved function pointers
 // (NVAPI's query entry point, and those the platform controller's client
 // keeps), and through that client one use of the library's
@@ -171,7 +202,7 @@ fn keep<T>(errors: &mut Vec<ItemError>, item: CapabilityId, r: Result<T, GpuErro
 /// target. To the registry it writes the override values in its own GPU's
 /// driver key alone, through the trait's two override writes.
 pub struct NvidiaBackend {
-    libs: Arc<Mutex<Libs>>,
+    libs: Arc<Shared>,
     id: GpuId,
     /// Position among the NVIDIA adapters; used when no bus location matches.
     index: u32,
@@ -209,12 +240,12 @@ impl NvidiaBackend {
             return Vec::new();
         }
         let platform = power::open_platform(&nvapi, adapters.len());
-        let libs = Arc::new(Mutex::new(Libs { platform, nvml, nvapi }));
+        let libs = Arc::new(Shared::new(Libs { platform, nvml, nvapi }));
         let backends = adapters.into_iter().enumerate();
         backends.map(|(i, a)| Self::new(Arc::clone(&libs), i as u32, a)).collect()
     }
 
-    fn new(libs: Arc<Mutex<Libs>>, index: u32, adapter: Option<DisplayAdapter>) -> Self {
+    fn new(libs: Arc<Shared>, index: u32, adapter: Option<DisplayAdapter>) -> Self {
         let device_id = adapter.as_ref().and_then(|a| a.pci).map_or(0, |p| p.device_id);
         let id = GpuId::new(format!("nvidia:{device_id:04x}:{index}"));
         Self { libs, id, index, adapter }
@@ -229,7 +260,15 @@ impl NvidiaBackend {
         self.adapter.as_ref().and_then(|a| a.bus)
     }
 
+    /// The lock every call of the libraries takes. While a close waits for
+    /// it, this steps back until that close has had it (or gave up at its
+    /// limit): a waiting close goes before every call asked for after it.
+    /// Calls already queued for the lock when the close began are not held
+    /// back.
     fn lock(&self) -> MutexGuard<'_, Libs> {
+        while self.libs.closing.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(STEP_BACK);
+        }
         self.libs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

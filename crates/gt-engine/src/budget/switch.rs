@@ -19,7 +19,7 @@
 use gt_core::budget::{check_total_draw_limit, watts_text};
 use gt_core::cpu_cap::CpuCapStatus;
 
-use super::clamp::{allowance, budget_cap, limits_sum, BUDGET_ACCOUNT};
+use super::clamp::{allowance, budget_cap, BUDGET_ACCOUNT};
 use super::governor::Governor;
 use super::ops::no_folder;
 use super::{file, higher, Budget, BudgetChange, BudgetError, BudgetFile, Ctx};
@@ -55,7 +55,13 @@ impl Budget {
         on: bool,
         who: &str,
     ) -> Result<BudgetChange, BudgetError> {
-        let _op = self.begin();
+        // A switch-on reads every GPU's limits, a resting one too (a client
+        // asks on purpose): before the operation is taken, so that no vendor
+        // call is made with it held.
+        let fetched = self.fetch_if(ctx, on, true);
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
+        self.keep_if(fetched);
         let (current, (dir, trust)) = self.writable(ctx)?;
         let words = if on { "on" } else { "off" };
         if current.enabled == on {
@@ -158,7 +164,8 @@ impl Budget {
                     .to_owned(),
             );
         }
-        if let Err(why) = limits_sum(&self.gpu_limits(ctx, true)) {
+        // As read for this switch-on, just before the operation was taken.
+        if let Err(why) = self.limits_total(ctx) {
             return not_available(format!("{why}: switch the budget on once it can be read"));
         }
         None
@@ -191,7 +198,10 @@ impl Budget {
         mw: Option<u32>,
         who: &str,
     ) -> Result<BudgetChange, BudgetError> {
-        let _op = self.begin();
+        let fetched = self.fetch_for_request(ctx);
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
+        self.keep_if(fetched);
         let (current, (dir, trust)) = self.writable(ctx)?;
         if let Some(mw) = mw {
             let reserve = current.reserve.map(|reserve| reserve.mw);

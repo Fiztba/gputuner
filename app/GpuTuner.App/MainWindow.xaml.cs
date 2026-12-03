@@ -54,6 +54,8 @@ public partial class MainWindow : Window
 
     private void OnExit(object sender, RoutedEventArgs e) => Close();
 
+    private void OnDismissProblem(object sender, RoutedEventArgs e) => _viewModel.DismissProblem();
+
     private async void OnExportReport(object sender, RoutedEventArgs e)
     {
         try
@@ -74,7 +76,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                        or ServiceErrorException or InvalidOperationException
-                                       or OperationCanceledException or System.Text.Json.JsonException)
+                                       or OperationCanceledException or System.Text.Json.JsonException
+                                       or TimeoutException)
         {
             MessageBox.Show(this, "The compatibility report could not be exported.\n\n" + ex.Message,
                 "Export compatibility report", MessageBoxButton.OK, MessageBoxImage.Warning);

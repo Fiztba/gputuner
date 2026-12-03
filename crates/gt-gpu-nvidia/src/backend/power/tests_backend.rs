@@ -15,7 +15,7 @@ fn without_libraries(platform: PlatformUnavailable) -> NvidiaBackend {
         nvml: Err(crate::nvml::NvmlError::LibraryUnavailable),
         nvapi: Err(NvapiError::LibraryUnavailable),
     };
-    NvidiaBackend::new(std::sync::Arc::new(std::sync::Mutex::new(libs)), 0, None)
+    NvidiaBackend::new(std::sync::Arc::new(crate::backend::Shared::new(libs)), 0, None)
 }
 
 #[test]

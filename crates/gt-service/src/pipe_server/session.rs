@@ -85,16 +85,30 @@ static PACED: Throttle = Throttle::new();
 /// between two looks at whether it is still wanted.
 const TURN_POLL: Duration = Duration::from_millis(25);
 
-/// A running event stream for one client.
+/// Event streams that ended by themselves: logged sparingly, since a client
+/// that cannot keep up can make it happen again and again.
+static STREAM_ENDED: Throttle = Throttle::new();
+
+/// A running event stream for one client. It ends, and its thread is waited
+/// for, when it is dropped, also while a panic unwinds the session's thread
+/// (brief P47-P, finding 8).
 struct Subscription {
     cancel: Arc<AtomicBool>,
-    thread: JoinHandle<()>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Subscription {
     fn end(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        let _ = self.thread.join();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -290,13 +304,33 @@ impl Session {
             // now and then without ever finishing a request keeps no slot.
             self.pipe.note_request();
         }
+        // The session is dropped here: see `Drop for Session`.
+    }
+}
+
+/// The end of [`Session::serve`], on every way out of it, a panic included
+/// (brief P47-P, finding 8): the place is given back, the event stream ended
+/// and the connection dropped. Before this, a panic outside the
+/// `catch_unwind` around `dispatch` left the stream thread sending events
+/// to a client whose requests nobody read, on a pipe instance that stayed
+/// open after its place was given back.
+impl Drop for Session {
+    fn drop(&mut self) {
+        // After a panic there is no last answer to let the client take.
+        if thread::panicking() {
+            self.pipe.drop_client();
+        }
         // Its place is given back before the connection lingers.
         self.admission = None;
         if let Some(subscription) = self.subscription.take() {
             subscription.end();
         }
+        self.pipe.set_subscribed(false);
         self.pipe.disconnect();
     }
+}
+
+impl Session {
 
     /// Sends a response; `false` means the client is gone.
     ///
@@ -497,35 +531,65 @@ impl Session {
         let pipe = Arc::clone(&self.pipe);
         let cancelled = Arc::clone(&cancel);
         let poll = Duration::from_millis(u64::from(POLL_MS));
-        let stream = move || loop {
-            if cancelled.load(Ordering::Relaxed) || pipe.gone() {
-                break;
-            }
-            // The engine's queue for this subscriber is bounded: a client
-            // that reads too slowly misses events, samples, tuning changes
-            // and profile lists alike, and asks for the tuning state and
-            // the profiles to catch up.
-            let published = match events.recv_timeout(poll) {
-                Ok(published) => published,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => break,
+        let who = self.who().to_owned();
+        let stream = move || {
+            // Why the stream ended without being cancelled, when it did.
+            let ended: Option<String> = loop {
+                if cancelled.load(Ordering::Relaxed) || pipe.gone() {
+                    break None;
+                }
+                // The engine's queue for this subscriber is bounded: a
+                // client that reads too slowly misses events, samples,
+                // tuning changes and profile lists alike, and asks for the
+                // tuning state and the profiles to catch up.
+                let published = match events.recv_timeout(poll) {
+                    Ok(published) => published,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        break Some("the engine that fed it is gone".to_owned());
+                    }
+                };
+                // Per-GPU `telemetry` events, then the pass's
+                // `system_telemetry`; a `tuning` or `profiles` event wherever
+                // the change happened between them (`profiles` before the
+                // `tuning` of one change).
+                let Some(event) = message_for(published, filter.as_deref()) else { continue };
+                // A write the client does not take within the deadline, or
+                // one still pending when the stream is cancelled, drops the
+                // client; its session thread notices through `Pipe::gone`.
+                match send(&pipe, &ServerMessage::Event(event), Some(&cancelled)) {
+                    Ok(()) => {}
+                    Err(error @ FrameError::Oversize { .. }) => {
+                        break Some(format!("an event did not fit one frame: {error}"));
+                    }
+                    Err(_) => break None,
+                }
             };
-            // Per-GPU `telemetry` events, then the pass's `system_telemetry`;
-            // a `tuning` or `profiles` event wherever the change happened
-            // between them (`profiles` before the `tuning` of one change).
-            let Some(event) = message_for(published, filter.as_deref()) else { continue };
-            // A write the client does not take within the deadline, or one
-            // still pending when the stream is cancelled, drops the client;
-            // its session thread notices through `Pipe::gone`.
-            if send(&pipe, &ServerMessage::Event(event), Some(&cancelled)).is_err() {
-                break;
+            // A stream that ended by itself must not leave the client
+            // waiting for events that never come, exempt from the idle
+            // limit and holding its place for good: the client is dropped,
+            // so that it connects again and subscribes afresh (brief P47-P,
+            // finding 9). A stream that was cancelled, or a client already
+            // being dropped, needs nothing more.
+            if cancelled.load(Ordering::Relaxed) {
+                return;
+            }
+            pipe.set_subscribed(false);
+            pipe.drop_client();
+            if let Some(why) = ended {
+                STREAM_ENDED.line(|| {
+                    format!(
+                        "the event stream of {who} ended by itself ({why}); the client is dropped \
+                         so that it connects again"
+                    )
+                });
             }
         };
         let thread = thread::Builder::new()
             .name("gt-pipe-stream".into())
             .spawn(stream)
             .map_err(|e| (ErrorCode::Internal, format!("could not start the stream: {e}")))?;
-        self.subscription = Some(Subscription { cancel, thread });
+        self.subscription = Some(Subscription { cancel, thread: Some(thread) });
         self.pipe.set_subscribed(true);
         Ok(())
     }

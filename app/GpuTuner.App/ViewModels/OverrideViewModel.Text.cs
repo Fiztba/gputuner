@@ -97,6 +97,22 @@ public sealed partial class OverrideViewModel
 
     internal const string Declined = "Nothing was written: you chose not to go on.";
 
+    /// <summary>Every question was answered, and the state they were about had changed meanwhile.</summary>
+    internal const string ChangedWhileAskedWrite =
+        "Nothing was written: the connection to the GPUTuner service, the GPU shown or the plan changed " +
+        "while the questions were open. Check the request again.";
+
+    internal const string ChangedWhileAskedRemove =
+        "Nothing was removed: the connection to the GPUTuner service, the GPU shown or the override's " +
+        "state changed while the question was open.";
+
+    internal const string ChangedWhileAskedForeign =
+        "Nothing was removed: the connection to the GPUTuner service, the GPU shown or the values in the " +
+        "driver's settings changed while the question was open.";
+
+    internal const string ChangedWhileAskedAllow =
+        "Not changed: the connection to the GPUTuner service changed while the question was open.";
+
     internal const string PlanChanged =
         "The plan changed since it was checked: the service named a warning that was not " +
         "confirmed. The new plan is shown above. Nothing was written.";

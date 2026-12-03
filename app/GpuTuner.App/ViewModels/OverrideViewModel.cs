@@ -31,8 +31,6 @@ public sealed partial class OverrideViewModel : ObservableObject
     private bool _foreignOlder;
     private bool _permissionRefused;
     private MachineSettings? _settings;
-    private OverridePlan? _plan;
-    private OverrideRequest? _planRequest;
     private (string Text, bool IsError) _adminMessage = (string.Empty, false);
     private (string Text, bool IsError) _foreignMessage = (string.Empty, false);
     private (string Text, bool IsError) _planMessage = (string.Empty, false);
@@ -95,7 +93,9 @@ public sealed partial class OverrideViewModel : ObservableObject
     /// <summary>The state shown: the selected GPU's, unless the service is older than this window.</summary>
     private OverrideState? Shown => !_older && _gpu is { } gpu && _states.TryGetValue(gpu, out var state) ? state : null;
 
-    private OverridePlan? ShownPlan => Shown is null ? null : _plan;
+    /// <summary>The plan shown: only one for the GPU the page shows now (OverrideViewModel.Plan.cs).</summary>
+    private OverridePlan? ShownPlan =>
+        Shown is not null && _plan is { } plan && IsFor(plan, _gpu) ? plan : null;
 
     private bool Elevated
     {
@@ -407,8 +407,7 @@ public sealed partial class OverrideViewModel : ObservableObject
         if (string.Equals(_gpu, gpu, StringComparison.Ordinal)) return;
         _gpu = gpu;
         // What was planned and said was about the GPU selected before.
-        _plan = null;
-        _planRequest = null;
+        ForgetPlan();
         _foreignMessage = _planMessage = _keepRemoveMessage = _reloadMessage = _imageMessage = (string.Empty, false);
         // A line about a reload of this GPU that was said while another was selected, or that
         // belongs to a reload still being carried out, is shown again.
@@ -457,8 +456,7 @@ public sealed partial class OverrideViewModel : ObservableObject
     /// <summary>A box changed: the plan shown was for what was typed before.</summary>
     private void InputChanged()
     {
-        _plan = null;
-        _planRequest = null;
+        ForgetPlan();
         _planMessage = (string.Empty, false);
         Render();
     }

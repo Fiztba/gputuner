@@ -13,6 +13,9 @@ namespace GpuTuner.App.ViewModels;
 public sealed class CeilingInput : ObservableObject
 {
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    /// <summary>Above this many watts or amperes a ceiling is far too large to be sent at all.</summary>
+    private static readonly decimal FarTooLarge = (long.MaxValue / 2) / 1000m;
     private readonly Action _changed;
     private string _text = string.Empty;
     private long? _factoryMax;
@@ -101,13 +104,17 @@ public sealed class CeilingInput : ObservableObject
         var what = IsPower ? "The power ceiling" : Label;
         if (!decimal.TryParse(text, NumberStyles.AllowDecimalPoint, Inv, out var number))
         {
+            // Digits that decimal cannot hold at all are a number all the same: far too large.
+            if (IsPlainNumber(text)) return (null, what + " is far too large.");
+
             return (null, IsPower
                 ? "Not a number: give the power ceiling in whole watts, for example 200."
                 : $"Not a number: give the {Label.ToLowerInvariant()} in amperes, for example 160.5.");
         }
 
+        // Compared before it is multiplied: a number of 26 digits or more would overflow decimal.
+        if (number > FarTooLarge) return (null, what + " is far too large.");
         var thousandths = number * 1000m;
-        if (thousandths > long.MaxValue / 2) return (null, what + " is far too large.");
         if (IsPower ? number != decimal.Truncate(number) : thousandths % 100m != 0m)
         {
             return (null, IsPower
@@ -124,4 +131,8 @@ public sealed class CeilingInput : ObservableObject
 
         return (value, string.Empty);
     }
+
+    /// <summary>True for digits with at most one decimal point among them: what the box takes as a number.</summary>
+    private static bool IsPlainNumber(string text) =>
+        text.Any(char.IsAsciiDigit) && text.All(c => char.IsAsciiDigit(c) || c == '.') && text.Count(c => c == '.') <= 1;
 }

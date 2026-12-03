@@ -181,6 +181,10 @@ pub struct Limits {
     pub claim_wait: Duration,
     /// How long sessions get to leave when the service stops.
     pub sessions_leave: Duration,
+    /// How long the accept loop waits before it tries again to create the
+    /// next instance of the pipe after a failure, while the client that
+    /// connected waits (brief P47-P, finding 5).
+    pub instance_retry: Duration,
 }
 
 impl Default for Limits {
@@ -199,6 +203,7 @@ impl Default for Limits {
             linger: Duration::from_secs(1),
             claim_wait: Duration::from_secs(10),
             sessions_leave: Duration::from_secs(2),
+            instance_retry: Duration::from_millis(POLL_MS as u64),
         }
     }
 }
@@ -308,6 +313,18 @@ pub enum ServerError {
         /// The pipe name.
         name: String,
         /// The OS error.
+        #[source]
+        source: windows::core::Error,
+    },
+    /// The next instance of the pipe could not be created, the limit's
+    /// number of times in a row.
+    #[error("could not create the next instance of pipe {name} {failures} times in a row: {source}")]
+    NextInstance {
+        /// The pipe name.
+        name: String,
+        /// How many times in a row.
+        failures: u32,
+        /// The newest OS error.
         #[source]
         source: windows::core::Error,
     },

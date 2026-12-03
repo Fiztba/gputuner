@@ -187,3 +187,137 @@ fn serves_clients_one_after_another_and_side_by_side() {
     drop((two, three));
     server.stop();
 }
+
+/// Sends `hello` and returns the answer, whatever it is.
+fn hello_answer(client: &mut File, id: u64) -> Response {
+    let params = serde_json::json!({ "protocol_version": gt_ipc::PROTOCOL_VERSION });
+    let request = Request::new(id, m::Hello::NAME, params);
+    gt_ipc::write_frame(client, &serde_json::to_string(&request).unwrap()).unwrap();
+    let text = gt_ipc::read_frame(client).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// One more server instance of `name`, made by the test and not by the
+/// server: it takes one of the instances `nMaxInstances` allows.
+fn extra_instance(server: &Server) -> Pipe {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let descriptor = Descriptor::for_pipe().unwrap();
+    Pipe::create(&server.name, false, &descriptor, stop, Arc::new(Sessions::new()), server.ctx.limits)
+        .expect("the test's own instance of the pipe")
+}
+
+/// A server with one client place: two instances of its pipe at most, the
+/// one that listens and the one of the client. After one client has come
+/// and gone, so that the server is known to own the name and holds only its
+/// listening instance, the test takes the other instance itself.
+fn server_with_no_instance_left(tag: &str) -> (Server, Pipe) {
+    let instance_retry = Duration::from_millis(10);
+    let limits = Limits { max_clients: 1, instance_retry, ..Limits::default() };
+    let server = Server::start_with(tag, Some(engine(None)), live_identify(), limits);
+    let mut first = open_client(&server.name);
+    hello(&mut first, 1);
+    drop(first);
+    assert!(server.ctx.sessions.wait_until_empty(Duration::from_secs(10)));
+    let blocker = extra_instance(&server);
+    (server, blocker)
+}
+
+/// Brief P47-P, finding 5: one failed creation of the next instance of the
+/// pipe ended the accept loop, and with it the whole service (exit code 7,
+/// and the user's tuning put back). Now the failure is logged, the client
+/// that connected waits while the creation is tried again after a pause,
+/// and it is served once an instance can be created again.
+#[test]
+fn a_failed_creation_of_the_next_instance_is_tried_again_and_the_client_served() {
+    let (server, blocker) = server_with_no_instance_left("next-instance");
+    let mut waiting = open_client(&server.name);
+    // Windows lets the server create an instance again after a moment,
+    // fewer failures than the limit at the pause of 10 ms.
+    let freeing = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(80));
+        drop(blocker);
+    });
+    hello(&mut waiting, 2);
+    freeing.join().unwrap();
+    assert!(server.is_running(), "the accept loop ended");
+    assert!(!server.ctx.stop.is_set());
+    let logged = crate::log::capture::containing("could not create the next instance of pipe");
+    assert!(logged.iter().any(|line| line.contains(&server.name)), "{logged:?}");
+    drop(waiting);
+    // And the clients after it as before.
+    let mut next = open_client(&server.name);
+    let _ = hello_answer(&mut next, 3);
+    drop(next);
+    server.stop();
+}
+
+/// Only failures in a row up to the limit the accept loop has for its
+/// other failures are borne; past it the loop ends with the error that
+/// stops the service.
+#[test]
+fn creations_of_the_next_instance_that_keep_failing_end_the_server() {
+    let (server, blocker) = server_with_no_instance_left("next-instance-limit");
+    let waiting = open_client(&server.name);
+    let error = server.outcome().expect_err("the loop ends with an error");
+    let limit = super::accept::ACCEPT_FAILURE_LIMIT;
+    assert!(error.to_string().contains(&format!("{limit} times in a row")), "{error}");
+    drop((waiting, blocker));
+}
+
+/// Whether the server closes the connection `client` has within `limit`.
+/// Everything it is sent until then is read and thrown away, on a thread of
+/// its own, which a connection that stays open leaves behind.
+fn closed_within(client: &File, limit: Duration) -> bool {
+    let mut reader = client.try_clone().unwrap();
+    let (closed, done) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        while gt_ipc::read_frame(&mut reader).is_ok() {}
+        let _ = closed.send(());
+    });
+    done.recv_timeout(limit).is_ok()
+}
+
+/// Brief P47-P, finding 8: a panic in a session's thread outside the
+/// `catch_unwind` around `dispatch` left the event stream running with no
+/// session behind it: the client kept getting events, was never answered,
+/// and its place was given back while its pipe instance stayed open. Now
+/// what the end of `serve` does happens on every way out. The panic is made
+/// here by a pace no clock can count (`fresh_read_every` of
+/// `Duration::MAX`): working out the next turn overflows the clock, in the
+/// session's own thread before the request reaches `dispatch`.
+#[test]
+fn a_panic_in_a_session_outside_dispatch_still_ends_its_stream_and_its_connection() {
+    let limits = Limits { fresh_read_every: Duration::MAX, ..Limits::default() };
+    let withheld: Arc<Identify> = Arc::new(|_: &Pipe| crate::access::Identification::Withheld);
+    let server = Server::start_with("panic-outside", Some(engine(None)), withheld, limits);
+    let mut client = server.connect();
+    client.ok::<m::Subscribe>(serde_json::json!({}));
+    // A fresh read by a client that holds only `read`: its pace panics.
+    let request = Request::new(99, m::GetSystem::NAME, serde_json::json!({}));
+    gt_ipc::write_frame(&mut client.pipe, &serde_json::to_string(&request).unwrap()).unwrap();
+    assert!(closed_within(&client.pipe, Duration::from_secs(10)), "the connection stayed open");
+    assert!(server.ctx.sessions.wait_until_empty(Duration::from_secs(5)));
+    drop(client);
+    server.stop();
+}
+
+/// Brief P47-P, finding 9: a stream that ended by itself (here because the
+/// engine that fed it is gone) left its session marked subscribed: the
+/// client got no more events, was never told, and, exempt from the idle
+/// limit, kept its place for good. Now the client is dropped, so that it
+/// connects again, and that is logged.
+#[test]
+fn a_stream_that_ends_by_itself_drops_its_client() {
+    let server = Server::start("stream-ends", Some(engine(None)), live_identify());
+    let mut client = server.connect();
+    client.ok::<m::Subscribe>(serde_json::json!({}));
+    let engine = server.ctx.slot.take().expect("the engine in use");
+    assert!(engine.shutdown_within(Duration::from_secs(5)));
+    drop(engine);
+    assert!(closed_within(&client.pipe, Duration::from_secs(10)), "the connection stayed open");
+    assert!(server.ctx.sessions.wait_until_empty(Duration::from_secs(5)));
+    let logged = crate::log::capture::containing("ended by itself");
+    assert!(logged.iter().any(|line| line.contains("connects again")), "{logged:?}");
+    drop(client);
+    server.stop();
+}

@@ -80,10 +80,14 @@ pub(super) fn calibration_at_stop(engine: &Engine, stopping: Stopping) {
 }
 
 /// The line about a calibration under way when a run ends without winding
-/// down; `None` when none is. From memory: reads nothing.
+/// down; `None` when none is. One look at memory
+/// ([`Engine::calibration_step_under_way`]): it cannot reach a backend, so
+/// it cannot hang on the driver a thread is stuck in. (Until 2026-12-02 it
+/// asked for the budget's whole state, which with the budget off reads the
+/// GPUs' controls.)
 pub(super) fn calibration_left_line(engine: &Engine) -> Option<String> {
-    let run = engine.budget_state().calibration?;
-    let step = serde_json::to_value(run.step).ok();
+    let step = engine.calibration_step_under_way()?;
+    let step = serde_json::to_value(step).ok();
     let step = step.as_ref().and_then(serde_json::Value::as_str).unwrap_or("?").to_owned();
     Some(format!(
         "stopping: the calibration ({step}) under way is not ended, because the process is ended \

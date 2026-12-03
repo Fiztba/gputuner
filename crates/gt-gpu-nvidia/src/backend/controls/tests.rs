@@ -8,7 +8,7 @@
 //! need a policy table are tried from pure inputs in `backend::lever`.
 
 use std::cell::Cell;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gt_core::backend::GpuBackend;
 use gt_core::capability::CapabilityId;
@@ -32,7 +32,7 @@ fn without_libraries(platform: PlatformUnavailable) -> NvidiaBackend {
         nvml: Err(NvmlError::LibraryUnavailable),
         nvapi: Err(NvapiError::LibraryUnavailable),
     };
-    NvidiaBackend::new(Arc::new(Mutex::new(libs)), 0, None)
+    NvidiaBackend::new(Arc::new(crate::backend::Shared::new(libs)), 0, None)
 }
 
 fn power_limit(power_limit_mw: u32) -> TuningValues {

@@ -477,12 +477,13 @@ process with exit code 6.
 | 4 | Hardware discovery did not finish in time |
 | 5 | The sampler stalled |
 | 6 | Could not stop acting as a client |
-| 7 | A pipe instance could not be created while running |
+| 7 | A pipe instance could not be created while running (since 2026-12-02: 25 times in a row, about five seconds; one failure is tried again) |
 
 **Log.** `service.log` in the data folder, written through the trust check; when the
 folder is not trusted, nothing is written there. One line per event, written in one
 call, with a UTC date and time. At 256 KiB the file is renamed to `service.log.1` and a
-new one is started. Logged: start (version, process id, account, the data folder's
+new one is started (since 2026-12-02, while another program holds the older file open,
+the log grows on, to twice that at most, and says so; see "The eighth round"). Logged: start (version, process id, account, the data folder's
 state), each discovery (per GPU: id, backend, fallback reason, errors; what happened to
 the baseline), settings and baseline failures, who holds a pipe name the service wanted,
 panics (thread, message, location), every apply and revert (the client's account, the
@@ -1089,6 +1090,95 @@ when another program changes a setting while the window is open.
 readers name as not covered. Everything under "Still open" in the sixth round stands.
 
 Tests after all of it: 2,604 Rust tests (5 ignored) and 266 and 610 in the window (876), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): 96 of 96 runs were clean.
+
+### The eighth round (2026-12-02): the window, the remaining threads, and a driver update that really happened
+
+**What had really run.** Every round's section of this date says "none of it has run in
+the installed service". **That was wrong from the fourth round on.** Windows' System log
+shows the service installed again on 2026-12-02 at 04:13, 11:42, 12:53, 13:23 and
+14:19: the owner installed each round's build soon after it was built, and at 14:19
+the programs in the program folder were byte for byte the seventh round's. The lead
+had not read the installed state before writing those sentences. What follows is
+what the installed service could be seen to do, read without rights on 2026-12-02
+at about 15:35 (`sc query`, `gputuner service status`, `status`, `override`, `tune`,
+`baseline`, `monitor 5`, and Windows' event logs); the service's log needs
+administrator rights and was not read.
+
+**The first driver update under the app (2026-12-02 14:47:41).** Windows installed
+NVIDIA's driver 621.47 while the seventh round's service was running with the
+override of 250 W and 17 A on trial. Seen afterwards: the service was still the
+process started at 14:19:08 (no crash, no restart by the failure actions); Windows'
+logs hold no error of the service's and none of the driver's; the baseline for the
+new driver was recorded at about 14:48:00, some twenty seconds after the install; the
+backend was `nvidia` with no errors and sampling every second; the override was still
+`on_trial`, both values in the key byte for byte and in effect (the driver reported a
+board power maximum of 250.0 W); the power limit read 175.0 W with nothing applied,
+which is the hold; every control was `unverified` again, as for any new driver; the
+baseline was not trusted, with this app's own values in the key as the reason. So
+the adapter watch's close, the adapter's return, the new engine and the hold have
+now happened once for real, across a driver update. **Not seen:** what the log says
+of the close (whether it was in time), and a driver update with something applied
+or with the budget on. Seen wrong: `gputuner baseline` headed that baseline "another
+tool changed this machine" although its only finding was this app's own override;
+the heading now says that the values are not factory values and that the findings
+say what was found.
+
+**The two reviews this round.** Two readers who had written none of the code read the
+C# window with its client library, which nobody had reviewed, and the threading of
+the parts the seventh round's reader had named as not covered. Neither ran anything.
+Every finding was shown by a test that failed before code was changed, by four
+builders in separate files. **These fixes are tested against fakes; whether they
+have run in the installed service is to be read from the installed state, not from
+this sentence.**
+
+**The window.** Sound: the pipe's owner is checked on the connected handle before
+anything is sent or believed, and an elevated window trusts only SYSTEM and
+Administrators; frames are bounded; no request is sent twice and an unanswered write
+is never sent again; every warning of a plan is asked one at a time and acknowledged
+by its id; the last question names the values and what to do if Windows does not
+come back; Keep stays off while the state names a wait. Found:
+
+| Finding | Now |
+|---|---|
+| **A plan checked for one GPU could be shown, and written, for another:** with the answer still under way, selecting another GPU left the first one's plan under the second one's name with "Write" enabled; the request then carried the first GPU's values and acknowledged warnings to the second (the service plans again before it writes, so on a machine with one NVIDIA GPU the harm was a false display) | a plan is kept and shown only for the GPU the page shows, wherever it is set or read, and a request is built only from the plan shown |
+| An event the window could not use ended the window: a system sample without its sample, a wait until Keep too large to be a time, and (found by a test that pushed 1,404 damaged events through the pipe) a battery rate whose absolute value overflows | an event that cannot be used costs that event; every handler runs inside a guard; an exception on the UI thread shows one caution line above the status bar and the window goes on |
+| A number of 26 digits in a ceiling box overflowed before the "far too large" check | the size is checked first |
+| A reply without `ok` or `result` left its request waiting for ever, and "Export compatibility report" had no limit | the request fails by itself; the export has fifteen seconds |
+| Answering every question of a write could end without a word when the connection or the plan had changed meanwhile | the page says that nothing was written (or removed, or changed) and why |
+
+**The threads.** Sound: the adapter watch frees a context only after its
+unregistration succeeded, never unregisters inside a callback, calls Windows with no
+lock held and closes no handle twice; the idle gate can keep a GPU awake by mistake
+but never resting; a client that stops reading costs only its own connection, for
+five seconds; every change and every pass of the budget takes its operation, file
+first and memory after. Found:
+
+| Finding | Now |
+|---|---|
+| **A write of the platform's power target held the libraries' lock through its wait of one to two seconds**, and a close does not queue for that lock: a stop of the adapter announced during it could find the libraries still open after the close's three seconds, which is the crash the adapter watch exists to prevent | the lock is let go after the set call and taken again for each look only; a look that finds the libraries closed ends the wait; and while a close waits, every other caller steps back, so that a close is not starved by readers. A close asked for in the middle of the wait took 1.9 s on the old code and returns at once now. **The calls made, their order and what is written are unchanged; only the machine can tell that the write behaves as before** |
+| A close that was not in time was never asked again when the adapter had gone, against `close_hardware`'s own words; and reads for clients reached the libraries of a driver being torn down | the engine says whether every backend closed; `gone()` and the close of fresh engines close again while one has not; `power` and `report` ask no backend on an engine that was asked to close. **Left open:** `get_controls` and `get_override` still reach a backend that did not close, because the clients' wait during a reload reads the override's state from a closed engine |
+| A second close of an engine waited for the first without a limit | it has the same deadline, and answers "not in time" |
+| **A vendor call was made with the budget's operation held**, and the stop took that operation before it looked whether a calibration was under way: a read that hung kept the stop from putting the CPU's cap back (the seventh round's finding, by another way) | the GPUs' limits are read before the operation is taken and only stored under it, on every path; the stop's first step is one look at memory |
+| The stop that abandons its threads called a backend through the budget's state, although it says it reads memory only: a stuck driver could keep the process from ever exiting | it reads memory only |
+| "Forget what was learned" and a new adapter rating kept the guard's evidence (the sag a second one is paired with, the watch on the charge): a limit could be learned again within seconds, from before the forget | a forget forgets the evidence too; settling starts again only when a limit changed |
+| The budget's own work read the controls of every GPU, a resting one included | a GPU the idle rule says is resting is not read by `get_budget`, a publish or a pass; what was read last stands, or "not known"; only a switch-on and the start of the CPU's calibration wake one |
+| One failed creation of the next pipe instance stopped the service | the connected client is held, the others are served on, and the creation is tried again; 25 failures in a row end the service as before |
+| A panic in a session outside its guard, or an event stream that ended by itself, left a client connected and never answered or never told | the client is dropped on every way out and connects again |
+| The adapter watch could keep a handle to an interface that had gone, if the removal fell between the worker's opening and its recording (suspected by the reader; shown on the state alone) | removals are counted per adapter, and an opening made across one is refused; the next arrival opens again |
+| The log's rotation dropped waiting lines while another program held the older log open; every save in the process waited for every other | the rotation waits as a save does, and failing that the log grows on, bounded; saves are serialised per file name |
+
+*Not built, on purpose:* running the libraries' unload on a helper thread with a
+limit. It changes how the real libraries are called, and bears on two sets of them
+being alive at once; it needs the machine. *Left as it is:* `pace::decide` overflows
+on a pace of `Duration::MAX`, which no setting can produce; the test of a session's
+panic uses it.
+
+*Still owed:* the reader of the window did not reach the budget's, the CPU cap's
+and the power limits' texts in depth, the profile calls beyond a first look, or the
+XAML beyond the override page. The reader of the threads did not reach the budget's
+`run.rs` and `curve.rs`, or real timings on hardware.
+
+Tests after all of it: 2,625 Rust tests (5 ignored) and 271 and 638 in the window (909), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): 96 of 96 runs were clean.
 
 ## Capability model
 
@@ -2683,6 +2773,8 @@ service, and the three dialogs; nothing clipped.
 Left open: the page in the real window and against the real service; a change of a
 GPU's highest limit while the budget is off sends no event (fixed on 2026-12-02, see "The sixth round") (the page reads the state
 when it opens and after a saved number); while off, every `get_budget` reads the GPUs'
+controls (since 2026-12-02 never those of a resting GPU, and never under the budget's
+lock; see "The eighth round"): as first written, the GPUs'
 controls once an allowance exists, without a cache; the line asking to plug the adapter
 in again after a reserve run clears only on the first sample on mains.
 

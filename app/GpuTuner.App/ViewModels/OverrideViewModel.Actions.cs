@@ -59,19 +59,24 @@ public sealed partial class OverrideViewModel
         InputCurrentCeilingMa = BoardInput.IsOffered ? BoardInput.Value : null,
     };
 
-    /// <summary>A plan_override that shows its answer as the page's plan.</summary>
-    private PageCall PlanCall(string gpu, OverrideRequest request, string done) => new(
-        Methods.PlanOverride, Part.Plan, "Not checked. ", "the request could not be checked", Writes: false,
-        async (service, ct) =>
-        {
-            var plan = (await service.PlanOverrideAsync(gpu, request, ct)).Plan;
-            if (plan is null) return (UnreadableResult, true);
-            if (!string.Equals(plan.Gpu, gpu, StringComparison.Ordinal)) return (WrongGpu, true);
-            if (!ReferenceEquals(_client, service)) return (string.Empty, false);
-            _plan = plan;
-            _planRequest = request;
-            return (done, false);
-        });
+    /// <summary>
+    /// A plan_override that shows its answer as the page's plan, if the page still shows
+    /// <paramref name="gpu"/> and nothing typed changed meanwhile; otherwise the answer is left.
+    /// </summary>
+    private PageCall PlanCall(string gpu, OverrideRequest request, string done)
+    {
+        var generation = _planGeneration;
+        return new PageCall(
+            Methods.PlanOverride, Part.Plan, "Not checked. ", "the request could not be checked", Writes: false,
+            async (service, ct) =>
+            {
+                var plan = (await service.PlanOverrideAsync(gpu, request, ct)).Plan;
+                if (plan is null) return (UnreadableResult, true);
+                if (!IsFor(plan, gpu)) return (WrongGpu, true);
+                if (!ReferenceEquals(_client, service) || !KeepPlan(gpu, plan, request, generation)) return (string.Empty, false);
+                return (done, false);
+            });
+    }
 
     /// <summary>"Check this request": asks the service what the boxes would write. Never throws.</summary>
     public Task CheckAsync()
@@ -89,7 +94,9 @@ public sealed partial class OverrideViewModel
     /// </summary>
     public Task WriteAsync()
     {
-        if (!CanWrite || _plan is not { } plan || _planRequest is not { } request || _gpu is not { } gpu)
+        // Only the plan shown, which is the plan of the GPU shown, is ever written.
+        if (!CanWrite || _gpu is not { } gpu || ShownPlan is not { } plan || !IsFor(plan, gpu)
+            || _planRequest is not { } request)
         {
             return Task.CompletedTask;
         }
@@ -111,19 +118,23 @@ public sealed partial class OverrideViewModel
             return Task.CompletedTask;
         }
 
-        // The questions may have stood open for a while: the plan must still be the one asked about.
-        if (!CanWrite || !ReferenceEquals(_plan, plan) || _client is not { } client
-            || !string.Equals(_gpu, gpu, StringComparison.Ordinal))
+        // The questions may have stood open for a while: the GPU shown, the plan shown and the
+        // connection must still be the ones asked about. Otherwise one line says that nothing was written.
+        if (!CanWrite || !string.Equals(_gpu, gpu, StringComparison.Ordinal) || !ReferenceEquals(ShownPlan, plan)
+            || !ReferenceEquals(_planRequest, request) || _client is not { } client)
         {
+            Report(Part.Plan, ChangedWhileAskedWrite, isError: true);
+            Render();
             return Task.CompletedTask;
         }
 
         var acknowledged = warnings.Select(w => w.Id).Distinct().ToList();
         var asked = request with { Proof = false, Acknowledged = acknowledged.Count > 0 ? acknowledged : null };
-        if (choice == LoadChoice.AtRestart) return Start(client, gpu, ApplyCall(gpu, asked, request));
+        var generation = _planGeneration;
+        if (choice == LoadChoice.AtRestart) return Start(client, gpu, ApplyCall(gpu, asked, request, generation));
         var run = CarryAsync(async () =>
         {
-            if (await Start(client, gpu, ApplyCall(gpu, asked, request))) await ReloadAfterWriteAsync(gpu);
+            if (await Start(client, gpu, ApplyCall(gpu, asked, request, generation))) await ReloadAfterWriteAsync(gpu);
         });
         Busy = run;
         return run;
@@ -132,9 +143,10 @@ public sealed partial class OverrideViewModel
     /// <summary>
     /// apply_override with <paramref name="request"/>. When the service answers
     /// <c>unacknowledged_warning</c> all the same, the plan changed in between: the new plan
-    /// of <paramref name="planned"/> is shown, and nothing is asked again by itself.
+    /// of <paramref name="planned"/> is shown, if the page still shows <paramref name="gpu"/> and
+    /// its plan was not taken away since <paramref name="generation"/>; nothing is asked again by itself.
     /// </summary>
-    private PageCall ApplyCall(string gpu, OverrideRequest request, OverrideRequest planned) => new(
+    private PageCall ApplyCall(string gpu, OverrideRequest request, OverrideRequest planned, long generation) => new(
         Methods.ApplyOverride, Part.Plan, "Not written. ", "the values were written to the driver's settings",
         Writes: true,
         async (service, ct) =>
@@ -153,14 +165,11 @@ public sealed partial class OverrideViewModel
                 var plan = (await MainViewModel.WithTimeoutAsync(
                     t => service.PlanOverrideAsync(gpu, planned, t), Methods.PlanOverride, CallTimeout,
                     CancellationToken.None)).Plan;
-                if (plan is null || !string.Equals(plan.Gpu, gpu, StringComparison.Ordinal)
-                    || !ReferenceEquals(_client, service))
+                if (plan is null || !ReferenceEquals(_client, service) || !KeepPlan(gpu, plan, planned, generation))
                 {
                     return null;
                 }
 
-                _plan = plan;
-                _planRequest = planned;
                 return PlanChanged;
             }
             // Deliberately broad: the plan could not be read again, so the service's own
@@ -185,7 +194,7 @@ public sealed partial class OverrideViewModel
         var request = new OverrideRequest { Proof = true };
         await Start(client, gpu, PlanCall(gpu, request, string.Empty));
         if (!ReferenceEquals(_client, client) || !string.Equals(_gpu, gpu, StringComparison.Ordinal)) return;
-        if (_plan is not { Proof: true } plan || !ReferenceEquals(_planRequest, request))
+        if (ShownPlan is not { Proof: true } plan || !IsFor(plan, gpu) || !ReferenceEquals(_planRequest, request))
         {
             return; // The plan was not read; its line says why.
         }
@@ -205,10 +214,18 @@ public sealed partial class OverrideViewModel
             return;
         }
 
-        if (!CanRunProof || !ReferenceEquals(_plan, plan) || !ReferenceEquals(_client, client)) return;
+        if (!CanRunProof || !string.Equals(_gpu, gpu, StringComparison.Ordinal) || !ReferenceEquals(ShownPlan, plan)
+            || !ReferenceEquals(_client, client))
+        {
+            Report(Part.Plan, ChangedWhileAskedWrite, isError: true);
+            Render();
+            return;
+        }
+
+        var generation = _planGeneration;
         if (choice == LoadChoice.AtRestart)
         {
-            await Start(client, gpu, ApplyCall(gpu, request, request));
+            await Start(client, gpu, ApplyCall(gpu, request, request, generation));
             return;
         }
 
@@ -216,7 +233,7 @@ public sealed partial class OverrideViewModel
         {
             _steps.Clear();
             _stepsGpu = gpu;
-            if (await Start(client, gpu, ApplyCall(gpu, request, request))) await ProofChainAsync(gpu);
+            if (await Start(client, gpu, ApplyCall(gpu, request, request, generation))) await ProofChainAsync(gpu);
         });
         Busy = run;
         await run;
@@ -249,6 +266,8 @@ public sealed partial class OverrideViewModel
         if (choice == LoadChoice.Cancel) return Task.CompletedTask;
         if (!CanRemove || _client is not { } client || !string.Equals(_gpu, gpu, StringComparison.Ordinal))
         {
+            Report(Part.KeepRemove, ChangedWhileAskedRemove, isError: true);
+            Render();
             return Task.CompletedTask;
         }
 
@@ -287,6 +306,8 @@ public sealed partial class OverrideViewModel
         if (!Ask(ForeignQuestion(Foreign))) return Task.CompletedTask;
         if (!CanRemoveForeign || _client is not { } client || !string.Equals(_gpu, gpu, StringComparison.Ordinal))
         {
+            Report(Part.Foreign, ChangedWhileAskedForeign, isError: true);
+            Render();
             return Task.CompletedTask;
         }
 
@@ -327,6 +348,7 @@ public sealed partial class OverrideViewModel
 
         if (!CanToggleAllow || !ReferenceEquals(_client, client))
         {
+            Report(Part.Allow, ChangedWhileAskedAllow, isError: true);
             Render();
             return Task.CompletedTask;
         }

@@ -3,10 +3,7 @@
 
 use std::sync::Arc;
 
-use gt_core::budget::{
-    watts_text, CalibrationStep, CURVE_STEP_MHZ,
-    RESERVE_PHASE_SECONDS,
-};
+use gt_core::budget::{watts_text, CalibrationStep, CURVE_STEP_MHZ, RESERVE_PHASE_SECONDS};
 use gt_core::cpu_cap::{CpuCapStatus, CPU_CAP_FLOOR_MHZ};
 use gt_core::{GpuId, SystemSample};
 
@@ -139,7 +136,13 @@ impl Budget {
         step: CalibrationStep,
         who: &str,
     ) -> Result<BudgetChange, BudgetError> {
-        let _op = self.begin();
+        // The CPU minimum is refused beside a GPU that draws, or whose
+        // highest limit is not known: every GPU is read first, before the
+        // operation is taken, a resting one too (a client asks on purpose).
+        let fetched = self.fetch_if(ctx, step == CalibrationStep::CpuMinimum, true);
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
+        self.keep_if(fetched);
         if let Some(refusal) = self.refusal(ctx, step) {
             return Err(refusal);
         }
@@ -290,8 +293,19 @@ impl Budget {
     /// the load**, or end the run. With the budget on, the same pass feeds
     /// the clamp, which may **write the power plan** too. Returns the lines
     /// for the log.
+    ///
+    /// The GPUs' limits the clamp needs are read first, before the operation
+    /// is taken ([`Budget::clamp_read_due`]), and only stored under it: no
+    /// vendor call is made with the operation held, so a stop, a switch-off
+    /// and every request never wait behind a driver call. What the pass
+    /// decides is decided under the operation, from the numbers' file as it
+    /// is then: a switch-off that landed in between wins, and no cap is
+    /// written after it.
     pub(crate) fn system_sample(&self, ctx: &Ctx<'_>, sample: &SystemSample) -> Vec<String> {
-        let _op = self.begin();
+        let fetched = self.fetch_if(ctx, self.clamp_read_due(ctx), false);
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
+        self.keep_if(fetched);
         let gpus = {
             let mut mem = self.mem();
             mem.newest = Some(*sample);
@@ -346,7 +360,8 @@ impl Budget {
     /// for ten seconds (no pass came at all), or whose cap was taken away.
     /// Returns the lines for the log.
     pub(crate) fn tick(&self, ctx: &Ctx<'_>) -> Vec<String> {
-        let _op = self.begin();
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
         let mut lines = self.read_again(ctx);
         lines.extend(self.calibration_tick(ctx));
         lines.extend(self.clamp_tick(ctx));
@@ -379,7 +394,9 @@ impl Budget {
         let mut lines = vec!["budget: the numbers' file, which could not be read when the service \
                               started, is read now"
             .to_owned()];
-        lines.extend(self.at_start(ctx));
+        // With the operation held: the GPUs' limits as read last (the
+        // clamp's next pass reads them where they are due).
+        lines.extend(self.started(ctx));
         let _ = self.publish(ctx);
         lines
     }
@@ -577,7 +594,8 @@ impl Budget {
     /// stopped, the cap taken away (**which writes the power plan**),
     /// nothing stored. With none under way it changes nothing.
     pub(crate) fn cancel(&self, ctx: &Ctx<'_>, who: &str) -> BudgetChange {
-        let _op = self.begin();
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
         if !self.under_way() {
             return BudgetChange { state: self.state(ctx), lines: Vec::new() };
         }
@@ -591,10 +609,23 @@ impl Budget {
     /// the load stopped and the cap taken away (**which writes the power
     /// plan**), before the cap's own put-back. Returns the lines for the
     /// log.
+    ///
+    /// With none under way it costs one look at memory: it does not wait
+    /// for the operation, which the stop cannot afford (the cap's own
+    /// put-back comes next on the same thread, within the stop's seconds).
+    /// A run that a start in flight sets going after this look is ended by
+    /// the stop's second look, once it has the gate for changes (the
+    /// service's `settle_again_after_the_gate`).
     pub(crate) fn end_for_stop(&self, ctx: &Ctx<'_>, why: &str) -> Vec<String> {
-        let _op = self.begin();
+        let none = || vec![format!("calibration: none is under way, so none is ended {why}")];
         if !self.under_way() {
-            return vec![format!("calibration: none is under way, so none is ended {why}")];
+            return none();
+        }
+        let (_op, ctx) = self.begin(ctx);
+        let ctx = &ctx;
+        // A pass may have ended it while this waited.
+        if !self.under_way() {
+            return none();
         }
         self.close(ctx, Close::Ended(EndReason::Stopped(why.to_owned())))
     }

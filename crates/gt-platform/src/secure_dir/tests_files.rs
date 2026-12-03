@@ -60,6 +60,48 @@ fn a_save_waits_for_a_reader_of_the_file_and_fails_only_when_the_reader_stays() 
     assert!(!dir.join("state.json.tmp").exists());
 }
 
+/// Brief P47-P, finding 13: one lock served every save in the process, held
+/// across the folder's check, the flush and up to half a second of moves,
+/// so that a save waiting for a reader of one file held up the saves of
+/// every other. The lock is there so that two saves do not remove each
+/// other's temporary file, which is per name: now it is a lock per name.
+#[test]
+fn saves_of_different_names_do_not_wait_for_each_other() {
+    let (_scratch, dir, trust, _) = data_dir("write-names");
+    write_file(&dir, "slow.json", &trust, Kind::Data, b"old").unwrap();
+    let reader = File::open(dir.join("slow.json")).unwrap();
+    // This save waits for the reader for its whole half second, and fails.
+    let slow = {
+        let (dir, trust) = (dir.clone(), trust.clone());
+        std::thread::spawn(move || write_file(&dir, "slow.json", &trust, Kind::Data, b"new"))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let began = std::time::Instant::now();
+    write_file(&dir, "quick.json", &trust, Kind::Data, b"quick").unwrap();
+    let took = began.elapsed();
+    assert!(!slow.is_finished(), "the save of another name waited for this one ({took:?})");
+    assert!(slow.join().unwrap().is_err());
+    drop(reader);
+    assert_eq!(fs::read(dir.join("quick.json")).unwrap(), b"quick");
+    assert_eq!(fs::read(dir.join("slow.json")).unwrap(), b"old");
+    // Two saves of the same name still take turns: neither loses its file.
+    let savers: Vec<_> = (0..4u8)
+        .map(|n| {
+            let (dir, trust) = (dir.clone(), trust.clone());
+            std::thread::spawn(move || {
+                for _ in 0..10 {
+                    write_file(&dir, "same.json", &trust, Kind::Data, &[b'0' + n; 64]).unwrap();
+                }
+            })
+        })
+        .collect();
+    for saver in savers {
+        saver.join().unwrap();
+    }
+    assert_eq!(fs::read(dir.join("same.json")).unwrap().len(), 64);
+    assert!(!dir.join("same.json.tmp").exists());
+}
+
 /// The owner and DACL of the file at `path`.
 fn file_security(path: &Path) -> Security {
     let file = OpenOptions::new().access_mode(READ_CONTROL).open(path).unwrap();

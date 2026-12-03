@@ -10,6 +10,7 @@
 //! the `total_board_power` policy reports at that moment (checked here).
 //! Whether it lies above the value applied is the engine's to judge.
 
+use std::sync::MutexGuard;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -21,8 +22,9 @@ use gt_core::power_policy::{PowerPolicyEntry, PowerPolicyUnit};
 use super::controls::{failed_write, writable_client};
 use super::lever::{board_policy, table_failure};
 use super::power::{read_policies, PlatformUnavailable};
-use super::NvidiaBackend;
+use super::{restarting, Libs, NvidiaBackend};
 use crate::nvapi::power::PolicyMask;
+use crate::nvapi::{KeptGpu, PhysicalGpu};
 
 /// What the target is called when a write of it fails.
 pub(super) const TARGET: &str = "the platform controller's GPU target";
@@ -113,6 +115,8 @@ impl NvidiaBackend {
     /// engine wrote before that moment would be cleared with it. That was
     /// seen on the development laptop on 2026-11-19: a limit written right
     /// after the target read back, and was gone a fraction of a second later.
+    /// The lock is not held through that wait ([`NvidiaBackend::after_the_set`]);
+    /// libraries closed during it end it, with the answer of a closed backend.
     pub(super) fn write_target(&self, target_mw: u32) -> Result<(), GpuError> {
         let libs = self.lock();
         let gpu = self.nvapi_gpu(&libs);
@@ -125,18 +129,64 @@ impl NvidiaBackend {
             target_mw,
         )?;
         client.write_target(target_mw).map_err(|error| failed_write(TARGET, error))?;
-        let holds_a_limit = |index: u32| {
-            let asked = PolicyMask::naming([index]);
-            let limits = gpu.as_ref().ok()?.power_policy_limits(&asked).ok()?;
-            Some(limits.limit_of(index)?.limit.is_some())
+        let held = match board {
+            Some((index, Some(_))) => Some(index),
+            _ => None,
         };
-        match board {
-            Some((index, Some(_))) => wait_for_the_clear(true, || holds_a_limit(index), sleep),
-            _ => wait_for_the_clear(false, || None, sleep),
-        }
-        Ok(())
+        let kept = gpu.as_ref().ok().map(PhysicalGpu::keep);
+        self.after_the_set(libs, kept, held, sleep)
+    }
+
+    /// The wait after the set call ([`wait_for_the_clear`]). `libs` is the
+    /// lock the write held, `held` the index of the board power policy when
+    /// it held a limit of its own before the write, `kept` the GPU's handle
+    /// the write used.
+    ///
+    /// The lock is let go of here, and taken again for each look only: the
+    /// sampler, the clients and a close are not kept waiting through the
+    /// wait (brief P47-C, finding 1). A look that finds the libraries closed
+    /// ends the wait at once, and the write answers as a closed backend
+    /// reads: the graphics adapter is restarting. The handle is used again
+    /// only on the library it came from, while that is not closed.
+    fn after_the_set(
+        &self,
+        libs: MutexGuard<'_, Libs>,
+        kept: Option<KeptGpu>,
+        held: Option<u32>,
+        pause: impl FnMut(Duration),
+    ) -> Result<(), GpuError> {
+        drop(libs);
+        let look = || {
+            let libs = self.lock();
+            if libs.is_closed() {
+                return Look::Closed;
+            }
+            let Some(index) = held else { return Look::Limit(None) };
+            let gpu = kept.and_then(|kept| libs.nvapi.as_ref().ok()?.gpu_again(kept));
+            let asked = PolicyMask::naming([index]);
+            let holds = || {
+                let limits = gpu?.power_policy_limits(&asked).ok()?;
+                Some(limits.limit_of(index)?.limit.is_some())
+            };
+            Look::Limit(holds())
+        };
+        wait_for_the_clear(held.is_some(), look, pause).map_err(|Closed| restarting())
     }
 }
+
+/// What one look during the wait after the set call found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// The libraries have been closed meanwhile: the wait ends at once.
+    Closed,
+    /// Whether the board power policy still holds a limit of its own;
+    /// `None` when that could not be read, or is not looked at.
+    Limit(Option<bool>),
+}
+
+/// The wait ended because the libraries were closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Closed;
 
 /// The longest the controller is waited for after it took a target, while
 /// the board power policy still holds the limit it held before.
@@ -154,27 +204,29 @@ const UNSEEN_CLEAR_WAIT: Duration = Duration::from_millis(1_000);
 /// limit is looked at every [`CLEAR_POLL`] until it is gone, for at most
 /// [`CLEAR_WAIT`]; a look that cannot read counts as "still there". When it
 /// held none, the clearing cannot be seen, and [`UNSEEN_CLEAR_WAIT`] is
-/// waited instead. It is never an error: a controller that clears nothing
-/// only costs the wait, and the engine's read-back and watch judge the rest.
-/// `holds_a_limit` and `pause` are passed in so that this is tested without
-/// a driver and without waiting.
+/// waited instead, in steps of [`CLEAR_POLL`] with a look before each that
+/// reads nothing. A controller that clears nothing only costs the wait,
+/// and the engine's read-back and watch judge the rest. The one answer
+/// besides "done" is [`Closed`]: a look found the libraries closed, and the
+/// wait ended there. `look` and `pause` are passed in so that this is
+/// tested without a driver and without waiting.
 fn wait_for_the_clear(
     held_a_limit: bool,
-    mut holds_a_limit: impl FnMut() -> Option<bool>,
+    mut look: impl FnMut() -> Look,
     mut pause: impl FnMut(Duration),
-) {
-    if !held_a_limit {
-        pause(UNSEEN_CLEAR_WAIT);
-        return;
-    }
+) -> Result<(), Closed> {
+    let limit = if held_a_limit { CLEAR_WAIT } else { UNSEEN_CLEAR_WAIT };
     let mut waited = Duration::ZERO;
-    while waited < CLEAR_WAIT {
-        if holds_a_limit() == Some(false) {
-            return;
+    while waited < limit {
+        match look() {
+            Look::Closed => return Err(Closed),
+            Look::Limit(Some(false)) if held_a_limit => return Ok(()),
+            Look::Limit(_) => {}
         }
         pause(CLEAR_POLL);
         waited += CLEAR_POLL;
     }
+    Ok(())
 }
 
 #[cfg(test)]

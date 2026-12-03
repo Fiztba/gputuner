@@ -28,7 +28,7 @@ fn id() -> Option<String> {
 /// A state with [`ID`] held open through registration `token` with handle 77.
 fn held(token: u64) -> WatchState {
     let mut state = WatchState::new(&[ID.to_owned()]);
-    assert!(state.begin_open(0, token, PATH.to_owned(), 77));
+    assert!(state.begin_open(0, token, PATH.to_owned(), 77, 0));
     assert_eq!(state.finish_open(0, token), None);
     state
 }
@@ -130,7 +130,7 @@ fn a_path_is_matched_to_its_instance_id_without_regard_to_case() {
     assert_eq!(state.find(OTHER_PATH), Some(1));
     assert_eq!(state.find(r"\\?\PCI#VEN_1002&DEV_73DF#1#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"), None);
     // By the known path, whatever its form.
-    assert!(state.begin_open(0, 5, r"\\?\SOMETHING#ELSE".to_owned(), 1));
+    assert!(state.begin_open(0, 5, r"\\?\SOMETHING#ELSE".to_owned(), 1, 0));
     assert_eq!(state.find(r"\\?\something#else"), Some(0));
 }
 
@@ -167,8 +167,10 @@ fn a_stop_that_is_asked_first_tells_stopping_then_gone_once() {
         state.on_class(ClassNotice::Arrival(PATH.to_ascii_uppercase())),
         vec![Step::Tell(AdapterEvent::Arrived, id()), Step::Reopen { adapter: 0, cancelled: false }]
     );
-    assert_eq!(state.prepare_reopen(0), Some(Reopen::Open { instance_id: ID.to_owned(), old: None }));
-    assert!(state.begin_open(0, 4, PATH.to_owned(), 78));
+    // Two removals were said, the second only counted.
+    let open = Reopen::Open { instance_id: ID.to_owned(), old: None, removals: 2 };
+    assert_eq!(state.prepare_reopen(0), Some(open));
+    assert!(state.begin_open(0, 4, PATH.to_owned(), 78, 2));
     assert_eq!(state.finish_open(0, 4), None);
     // A notice of the old registration is passed over.
     assert_eq!(state.on_handle(0, 3, HandleNotice::QueryRemove), vec![]);
@@ -215,7 +217,7 @@ fn a_removal_without_asking_tells_gone_once_whichever_comes_first() {
 #[test]
 fn a_removal_while_the_handle_is_being_registered_leaves_the_handle_to_the_worker() {
     let mut state = WatchState::new(&[ID.to_owned()]);
-    assert!(state.begin_open(0, 5, PATH.to_owned(), 77));
+    assert!(state.begin_open(0, 5, PATH.to_owned(), 77, 0));
     assert!(!state.gone_meanwhile(0, 5));
     // No close and no release now: only the telling.
     assert_eq!(
@@ -233,6 +235,47 @@ fn a_removal_while_the_handle_is_being_registered_leaves_the_handle_to_the_worke
     assert_eq!(state.finish_open(0, 5), None);
 }
 
+/// Brief P47-P, finding 10: the interface goes after the worker opened it
+/// and before the worker recorded the handle. No handle was held at that
+/// moment, so nothing marked the adapter; the worker then installed a
+/// handle to the interface that had gone, the next arrival found the
+/// adapter held and opened nothing, and the next stop was never announced.
+#[test]
+fn a_removal_while_the_interface_is_being_opened_makes_the_next_arrival_open_it_again() {
+    let mut state = WatchState::new(&[ID.to_owned()]);
+    assert_eq!(state.removals(0), 0);
+    let prepared = state.prepare_reopen(0);
+    assert_eq!(prepared, Some(Reopen::Open { instance_id: ID.to_owned(), old: None, removals: 0 }));
+    // The worker has opened the interface; Windows says it has gone.
+    assert_eq!(
+        state.on_class(ClassNotice::Removal(PATH.to_owned())),
+        vec![Step::Tell(AdapterEvent::Gone, id())]
+    );
+    assert_eq!(state.removals(0), 1);
+    // The worker comes to record its handle: refused, and it closes it.
+    assert!(!state.begin_open(0, 5, PATH.to_owned(), 77, 0));
+    assert_eq!(state.finish_open(0, 5), None, "nothing was recorded");
+    assert!(state.report().warned.is_empty());
+    assert_eq!(state.report().late, vec![(ID.to_owned(), AWAY_REASON.to_owned())]);
+    // Back: the interface is opened again, and this time held.
+    assert_eq!(
+        state.on_class(ClassNotice::Arrival(PATH.to_owned())),
+        vec![Step::Tell(AdapterEvent::Arrived, id()), Step::Reopen { adapter: 0, cancelled: false }]
+    );
+    assert_eq!(
+        state.prepare_reopen(0),
+        Some(Reopen::Open { instance_id: ID.to_owned(), old: None, removals: 1 })
+    );
+    assert!(state.begin_open(0, 6, PATH.to_owned(), 78, 1));
+    assert_eq!(state.finish_open(0, 6), None);
+    assert_eq!(state.report().warned, vec![ID.to_owned()]);
+    // So the next stop is announced.
+    assert_eq!(
+        state.on_handle(0, 6, HandleNotice::QueryRemove),
+        vec![Step::Tell(AdapterEvent::Stopping, id()), Step::Close(78)]
+    );
+}
+
 #[test]
 fn a_stop_that_did_not_happen_is_cancelled_after_the_reopen() {
     let mut state = held(3);
@@ -242,8 +285,9 @@ fn a_stop_that_did_not_happen_is_cancelled_after_the_reopen() {
         vec![Step::Reopen { adapter: 0, cancelled: true }]
     );
     // The worker releases the old registration and opens a new one.
-    assert_eq!(state.prepare_reopen(0), Some(Reopen::Open { instance_id: ID.to_owned(), old: Some(3) }));
-    assert!(state.begin_open(0, 9, PATH.to_owned(), 80));
+    let open = Reopen::Open { instance_id: ID.to_owned(), old: Some(3), removals: 0 };
+    assert_eq!(state.prepare_reopen(0), Some(open));
+    assert!(state.begin_open(0, 9, PATH.to_owned(), 80, 0));
     assert_eq!(state.finish_open(0, 9), None);
     assert_eq!(state.cancelled(0), vec![Step::Tell(AdapterEvent::StopCancelled, id())]);
     assert_eq!(state.report().warned, vec![ID.to_owned()]);
@@ -270,7 +314,7 @@ fn adapters_the_watch_does_not_know_are_told_without_an_id() {
 #[test]
 fn a_failed_registration_closes_the_handle_and_says_why() {
     let mut state = WatchState::new(&[ID.to_owned()]);
-    assert!(state.begin_open(0, 2, PATH.to_owned(), 77));
+    assert!(state.begin_open(0, 2, PATH.to_owned(), 77, 0));
     assert_eq!(state.open_failed(0, 2, "no registration.".to_owned()), Some(77));
     assert_eq!(state.report().late, vec![(ID.to_owned(), "no registration.".to_owned())]);
 }
@@ -278,15 +322,15 @@ fn a_failed_registration_closes_the_handle_and_says_why() {
 #[test]
 fn the_end_closes_every_handle_but_one_being_registered() {
     let mut state = WatchState::new(&[ID.to_owned(), "B".to_owned(), "C".to_owned()]);
-    assert!(state.begin_open(0, 1, PATH.to_owned(), 10));
+    assert!(state.begin_open(0, 1, PATH.to_owned(), 10, 0));
     assert_eq!(state.finish_open(0, 1), None);
-    assert!(state.begin_open(1, 2, "b".to_owned(), 20));
+    assert!(state.begin_open(1, 2, "b".to_owned(), 20, 0));
     assert!(state.enter_handler());
     let (handles, in_handler) = state.end();
     assert_eq!((handles, in_handler), (vec![10], 1));
     // The worker finishes the registration and closes that handle itself.
     assert_eq!(state.finish_open(1, 2), Some(20));
-    assert!(!state.begin_open(2, 3, "c".to_owned(), 30));
+    assert!(!state.begin_open(2, 3, "c".to_owned(), 30, 0));
     assert!(!state.enter_handler());
     assert_eq!(state.prepare_reopen(0), None);
     state.leave_handler();

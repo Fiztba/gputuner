@@ -11,18 +11,25 @@
 //! hold, the override's tick and the safeguard's samples return at once,
 //! so that a hold that cannot be written while the adapter restarts counts
 //! no failure and a read that fails is not taken for values that dropped.
-//! Every call that would write is refused with [`ADAPTER_RESTARTING`]; a
-//! read answers what the closed backends answer.
+//! Every call that would write is refused with [`ADAPTER_RESTARTING`]. The
+//! power reading ([`Engine::power`]) and the compatibility report
+//! ([`Engine::report`]) ask no backend and say [`ADAPTER_RESTARTING_READ`]
+//! instead; the other reads answer what the closed backends answer.
+//!
+//! A close that did not get every backend closed in time is not the end:
+//! [`Engine::every_backend_closed`] says so, and closing again asks those
+//! that did not close. One close runs at a time, and a close waits for one
+//! under way only within its own limit.
 //!
 //! The closing is reachable without the engine itself ([`EngineCloser`]),
 //! so that an engine a discovery has just built, and that nobody has taken
 //! into use yet, can be closed as well.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
-use gt_core::{GpuBackend, GpuId};
+use gt_core::{GpuBackend, GpuError, GpuId};
 
 use super::Engine;
 use crate::discovery::Guarded;
@@ -30,6 +37,20 @@ use crate::discovery::Guarded;
 /// What a request that would write is answered while the engine is closed.
 pub const ADAPTER_RESTARTING: &str = "the graphics adapter is restarting, so nothing was \
     changed; try again in a moment";
+
+/// What a fresh read of the hardware is answered while the engine is
+/// closed: no backend is asked.
+pub const ADAPTER_RESTARTING_READ: &str = "the graphics adapter is restarting, so the hardware \
+    is not read until it is back; try again in a moment";
+
+/// The error of a fresh read of the hardware on a closed engine.
+pub(super) fn restarting_read() -> GpuError {
+    GpuError::other(ADAPTER_RESTARTING_READ)
+}
+
+/// How long a close that waits for another close of the same engine
+/// sleeps between two tries.
+const ONE_RETRY: Duration = Duration::from_millis(2);
 
 /// What one call of [`Engine::close_hardware`] came to, for the log.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +65,10 @@ pub struct CloseReport {
     /// True when every backend had already closed before this call: the
     /// engine was closed already, and nothing was asked of a backend.
     pub already: bool,
+    /// True when another close of the same engine was under way and did
+    /// not end within the limit: nothing was asked of a backend, and those
+    /// in `not_in_time` are asked by the next close.
+    pub behind_another: bool,
     /// How long this call took.
     pub took: Duration,
 }
@@ -73,10 +98,12 @@ impl CloseReport {
             _ => parts.push(format!("closed: {}", named(&self.closed))),
         }
         if !self.not_in_time.is_empty() {
-            parts.push(format!(
-                "did not close in time (a call in flight did not end): {}",
-                named(&self.not_in_time)
-            ));
+            let why = if self.behind_another {
+                "another close of this engine was under way and did not end"
+            } else {
+                "a call in flight did not end"
+            };
+            parts.push(format!("did not close in time ({why}): {}", named(&self.not_in_time)));
         }
         format!("{}; it took {took}", parts.join("; "))
     }
@@ -126,13 +153,59 @@ impl Closing {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// Whether a close was asked for and every backend has answered that it
+    /// closed (a backend that is gone has nothing left to close).
+    fn every_backend_closed(&self) -> bool {
+        self.is_closed()
+            && self.backends.iter().all(|one| {
+                one.closed.load(Ordering::SeqCst) || one.backend.strong_count() == 0
+            })
+    }
+
+    /// The lock that lets one close run at a time, waited for at most until
+    /// `deadline`. `None` when another close held it all that time.
+    fn one_within(&self, deadline: Option<Instant>) -> Option<MutexGuard<'_, ()>> {
+        loop {
+            match self.one.try_lock() {
+                Ok(one) => return Some(one),
+                Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            let pause = match deadline {
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    left.min(ONE_RETRY)
+                }
+                None => ONE_RETRY,
+            };
+            std::thread::sleep(pause);
+        }
+    }
+
     /// Marks the engine closed, then asks every backend that has not closed
-    /// yet to close, each with what is left of `limit`.
+    /// yet to close, each with what is left of `limit`. Another close that
+    /// is under way is waited for within the same limit; when it does not
+    /// end in time, every backend that has not closed yet is reported as
+    /// not in time, unasked, and is asked again by the next close.
     fn close_within(&self, limit: Duration) -> CloseReport {
         let begun = Instant::now();
         // From here on the sampler and every tick return at once.
         let was_closed = self.flag.swap(true, Ordering::SeqCst);
-        let _one = self.one.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(_one) = self.one_within(begun.checked_add(limit)) else {
+            let mut report = CloseReport { behind_another: true, ..CloseReport::default() };
+            for one in &self.backends {
+                let entry = (one.gpu.clone(), one.name.clone());
+                match one.closed.load(Ordering::SeqCst) {
+                    true => report.closed.push(entry),
+                    false => report.not_in_time.push(entry),
+                }
+            }
+            report.took = begun.elapsed();
+            return report;
+        };
         let mut report = CloseReport::default();
         let mut asked = false;
         for one in &self.backends {
@@ -178,6 +251,11 @@ impl EngineCloser {
         self.closing.is_closed()
     }
 
+    /// As [`Engine::every_backend_closed`].
+    pub fn every_backend_closed(&self) -> bool {
+        self.closing.every_backend_closed()
+    }
+
     /// Whether this closes `engine`.
     pub fn closes(&self, engine: &Engine) -> bool {
         Arc::ptr_eq(&self.closing, &engine.closing)
@@ -192,7 +270,10 @@ impl Engine {
     /// The answer says which closed and which did not in time, for the log.
     ///
     /// Closing again is harmless: a backend that closed is not asked again,
-    /// one that did not close in time is asked once more.
+    /// one that did not close in time is asked once more. A close of the
+    /// same engine under way on another thread is waited for within
+    /// `limit`; when it does not end in time this asks nothing and reports
+    /// every backend not closed yet as not in time (`behind_another`).
     ///
     /// From then on the engine does nothing to hardware and decides nothing
     /// from it (see the module documentation), its shutdown writes nothing,
@@ -234,9 +315,18 @@ impl Engine {
         self.tuning.drop_raised_at_shutdown(&self.tuning_home())
     }
 
-    /// Whether [`Engine::close_hardware`] has been called.
+    /// Whether [`Engine::close_hardware`] has been called. Not whether it
+    /// closed everything: see [`Engine::every_backend_closed`].
     pub fn is_closed(&self) -> bool {
         self.closing.is_closed()
+    }
+
+    /// Whether [`Engine::close_hardware`] has been called and every backend
+    /// has answered that it closed. False while one did not close in time,
+    /// or while another handler's close of it is still under way: closing
+    /// again then has something to do.
+    pub fn every_backend_closed(&self) -> bool {
+        self.closing.every_backend_closed()
     }
 
     /// The way to close this engine's hardware from another thread, without
