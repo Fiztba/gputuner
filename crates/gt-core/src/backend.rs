@@ -279,7 +279,11 @@ pub trait GpuBackend: Send + Sync {
     /// [`BackendHealth::Degraded`].
     ///
     /// Returns false when the call in flight did not end in time; the
-    /// backend is then not closed. The default is for a backend that holds
+    /// backend is then not closed yet. A close that was asked for stays
+    /// owed: a backend must not let a call asked for after it reach a
+    /// library (the NVIDIA backend closes at the next call that has its
+    /// lock), and asking again answers true once that has happened. The
+    /// default is for a backend that holds
     /// nothing a restart of the adapter could invalidate: it has nothing to
     /// close and answers true.
     fn close_within(&self, limit: std::time::Duration) -> bool {

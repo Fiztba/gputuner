@@ -2,10 +2,13 @@
 //! tick, and every way it ends.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gt_core::budget::{watts_text, CalibrationStep, CURVE_STEP_MHZ, RESERVE_PHASE_SECONDS};
-use gt_core::cpu_cap::{CpuCapStatus, CPU_CAP_FLOOR_MHZ};
+use gt_core::cpu_cap::{CpuCapRefusal, CpuCapStatus, CPU_CAP_FLOOR_MHZ};
 use gt_core::{GpuId, SystemSample};
+
+use crate::cpu_cap::CpuCapError;
 
 use super::run::{
     ended_text, refused_text, step_words, stored_text, EndReason, Measured, Reading, Run, Step,
@@ -117,6 +120,17 @@ impl Budget {
             )));
         }
         if let Some(entry) = ctx.caps.entry() {
+            // A cap an earlier run could not put back is not the user's:
+            // said as what it is.
+            if entry.who.starts_with(&cap_account("")) {
+                return Some(BudgetError::CapApplied(format!(
+                    "a cap of {} MHz on the processor's frequency that an earlier calibration set \
+                     could not be put back yet: clear the cap on the processor's frequency (it puts \
+                     back what the plan held before), or restart the service, then start the \
+                     calibration again",
+                    entry.applied_mhz
+                )));
+            }
             return Some(BudgetError::CapApplied(format!(
                 "a cap of {} MHz on the processor's frequency is applied by hand: clear it first, \
                  then start the calibration again",
@@ -180,17 +194,17 @@ impl Budget {
                 }
             };
             lines.extend(set.lines);
-            if let Err(why) = load.start() {
+            let run = Run::curve(ctx.steady_ms, limits, allowance).begun_at_unix(ctx.now_ms);
+            // The load is told its own end: it stops by itself then, even
+            // while nothing watches the run.
+            if let Err(why) = load.start(Duration::from_millis(run.load_limit_ms(ctx.steady_ms))) {
                 let mut text = format!("the load could not be started, so nothing is calibrated: {why}");
                 if let Err(error) = ctx.caps.clear(&ctx.cap, &cap_account(who)) {
-                    text.push_str(&format!(
-                        "; the cap set for it could not be taken away ({error}), and the next start \
-                         of the service puts it back"
-                    ));
+                    text.push_str(&format!("; {}", cap_left_text(CPU_CAP_FLOOR_MHZ, &error.to_string())));
                 }
                 return Err(BudgetError::NotAvailable(self.unstamp_after(ctx, text)));
             }
-            Run::curve(ctx.steady_ms, limits, allowance).begun_at_unix(ctx.now_ms)
+            run
         } else {
             Run::reserve(ctx.steady_ms).begun_at_unix(ctx.now_ms)
         };
@@ -407,8 +421,8 @@ impl Budget {
             return lines;
         }
         let step = {
-            let mem = self.mem();
-            let Some(running) = mem.run.as_ref() else { return Vec::new() };
+            let mut mem = self.mem();
+            let Some(running) = mem.run.as_mut() else { return Vec::new() };
             running.run.tick(ctx.steady_ms)
         };
         self.follow(ctx, step)
@@ -477,6 +491,24 @@ impl Budget {
                 lines.extend(change.lines);
                 lines
             }
+            // The plan's own cap is below the next point: nothing was
+            // written, and above it the plan's cap binds. The curve ends
+            // there, judged with what was measured (its cap is put back by
+            // the end as on every way out).
+            Err(CpuCapError::Refused(CpuCapRefusal::WouldRaise { asked, existing })) => {
+                let ends = self
+                    .mem()
+                    .run
+                    .as_mut()
+                    .and_then(|running| running.run.plan_cap_binds(ctx.steady_ms, asked, existing));
+                match ends {
+                    Some(step) => self.follow(ctx, step),
+                    None => {
+                        let refusal = CpuCapRefusal::WouldRaise { asked, existing };
+                        self.close(ctx, Close::Ended(EndReason::CapFailed(refusal.to_string())))
+                    }
+                }
+            }
             Err(error) => self.close(ctx, Close::Ended(EndReason::CapFailed(error.to_string()))),
         }
     }
@@ -484,16 +516,20 @@ impl Budget {
     /// Starts the load for the reserve's second phase. **Keeps every core
     /// busy.**
     fn start_load(&self, ctx: &Ctx<'_>) -> Vec<String> {
-        let Some((load, who, left)) = self.mem().run.as_ref().map(|running| {
-            (Arc::clone(&running.load), running.who.clone(), running.run.left_s(ctx.steady_ms))
+        let Some((load, who, left, limit_ms)) = self.mem().run.as_ref().map(|running| {
+            let run = &running.run;
+            let limit_ms = run.load_limit_ms(ctx.steady_ms);
+            (Arc::clone(&running.load), running.who.clone(), run.left_s(ctx.steady_ms), limit_ms)
         }) else {
             return Vec::new();
         };
-        if let Err(why) = load.start() {
+        // Told what is left until the run's load ends by itself.
+        if let Err(why) = load.start(Duration::from_millis(limit_ms)) {
             return self.close(ctx, Close::Ended(EndReason::LoadFailed(why)));
         }
         let (busy, busy_unread) = open_busy(ctx);
         if let Some(running) = self.mem().run.as_mut() {
+            running.run.mark_load_started(ctx.steady_ms);
             running.loaded = true;
             running.busy = busy;
             running.busy_unread = busy_unread;
@@ -521,7 +557,14 @@ impl Budget {
         });
         let Some((run, load, loaded, who, unchecked)) = parts else { return Vec::new() };
         let mut lines = Vec::new();
-        let mut ours = run.cap_set() && cap_is_ours(ctx, &who, run.cap_mhz());
+        // Whether the journal holds a cap of this run's is told by its
+        // account alone: a raise refused before its write (the plan's own
+        // lower cap, a plan or journal that cannot be read) leaves the
+        // entry at the cap before, whatever the run asked for last, and
+        // that cap is the run's to put back. (Until 2026-12-02 the cap was
+        // the run's only at the megahertz it asked for last, and such a
+        // cap stayed in the plan.)
+        let mut ours = run.cap_set() && cap_held(ctx, &who).is_some();
         // Near the allowance, or with a GPU awake: the cap goes back to the
         // floor before the load stops.
         if ours && run.floor_first() && run.cap_mhz() > CPU_CAP_FLOOR_MHZ {
@@ -530,7 +573,7 @@ impl Budget {
             let stop = || load.stop();
             match ctx.caps.set_guarded(&ctx.cap, CPU_CAP_FLOOR_MHZ, &cap_account(&who), Some(&stop)) {
                 Ok(change) => lines.extend(change.lines),
-                Err(_) => ours = cap_is_ours(ctx, &who, run.cap_mhz()),
+                Err(_) => ours = cap_held(ctx, &who).is_some(),
             }
         }
         // The load always stops before the cap is cleared.
@@ -538,15 +581,10 @@ impl Budget {
             load.stop();
         }
         let mut cap_note = None;
-        if ours {
+        if let Some(mhz) = cap_held(ctx, &who).filter(|_| ours) {
             match ctx.caps.clear(&ctx.cap, &cap_account(&who)) {
                 Ok(change) => lines.extend(change.lines),
-                Err(error) => {
-                    cap_note = Some(format!(
-                        "the cap it set could not be taken away ({error}); the next start of the \
-                         service puts it back"
-                    ));
-                }
+                Err(error) => cap_note = Some(cap_left_text(mhz, &error.to_string())),
             }
         }
         let step = run.step();
@@ -659,10 +697,25 @@ fn to_permille(percent: f64) -> u32 {
 }
 
 /// Whether the cap's journal holds the cap of `mhz` a calibration for
-/// `client` set.
+/// `client` set: what a run under way checks at each look, where the cap it
+/// set last and the journal's always agree unless somebody else changed it.
 fn cap_is_ours(ctx: &Ctx<'_>, client: &str, mhz: u32) -> bool {
-    let ours = |entry: &crate::cpu_cap::CapEntry| {
-        entry.who == cap_account(client) && entry.applied_mhz == mhz
-    };
-    ctx.caps.entry().is_some_and(|entry| ours(&entry))
+    cap_held(ctx, client) == Some(mhz)
+}
+
+/// The cap, in megahertz, the cap's journal holds under the account of a
+/// calibration for `client`, whatever its megahertz; `None` without one.
+fn cap_held(ctx: &Ctx<'_>, client: &str) -> Option<u32> {
+    ctx.caps.entry().filter(|entry| entry.who == cap_account(client)).map(|entry| entry.applied_mhz)
+}
+
+/// What an outcome says when the cap of `mhz` a run set could not be put
+/// back at its end, for `error`: that it stays, what the user can do now,
+/// and what puts it back by itself. Pure.
+pub(super) fn cap_left_text(mhz: u32, error: &str) -> String {
+    format!(
+        "the cap of {mhz} MHz it set on the processor's frequency could not be put back ({error}), \
+         so it stays in the power plan for now: clear the cap on the processor's frequency to put \
+         back what the plan held before, or the stop of the service and its next start put it back"
+    )
 }

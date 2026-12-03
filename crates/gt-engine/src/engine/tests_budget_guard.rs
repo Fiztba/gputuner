@@ -779,6 +779,62 @@ fn a_new_rating_forgets_a_sag_seen_under_the_adapter_before_also_with_nothing_le
     rig.finish();
 }
 
+/// The reviewer's case through the engine (brief P48-G): a sag ends at 80 %,
+/// the machine sleeps three hours within the two minutes of the watch on the
+/// charge (the clock that never goes back counts a suspend on Windows), and
+/// the first pass after it reads 70 % on mains. Nothing is learned or
+/// stored; the log says why; the guard settles. A limit stored before the
+/// gap is left as it was.
+#[test]
+fn a_charge_lower_after_hours_of_sleep_stores_no_limit_and_a_stored_one_stays() {
+    let rig = settled("budget-guard-sleep");
+    let at_80 = |second: u64, voltage: u32| {
+        rig.gpu_at(Some(GPU));
+        rig.pass(second, battery(CPU, voltage, false, 80))
+    };
+    for second in 62..67 {
+        at_80(second, REST - 207);
+    }
+    for second in 67..72 {
+        at_80(second, REST);
+    }
+    assert!(rig.engine.budget_state().guard.last_sag.is_some_and(|sag| sag.ended_at_unix_s.is_some()));
+    for second in 72..80 {
+        at_80(second, REST);
+    }
+    // Three hours later, woken at 70 % on mains.
+    let woke = 80 + 3 * 3_600;
+    rig.gpu_at(Some(GPU));
+    let lines = rig.pass(woke, battery(CPU, REST - 120, false, 70));
+    assert!(!lines.iter().any(|line| line.contains("charge fell")), "{lines:#?}");
+    // The log says why, once, and that the hold's trim ends with it; the
+    // state shows the guard settling from the pass after the gap.
+    let gap = "budget: no readings came for 3 h 1 s (more than 20 s: the machine slept, the service was held \
+               up, or a calibration ran), so what the drain guard watched before is not counted: the trim after the sag before ends;";
+    assert_eq!(lines.iter().filter(|line| line.starts_with(gap)).count(), 1, "{lines:#?}");
+    assert!(lines.iter().any(|line| line.starts_with("budget: with that gap in its readings the drain guard's trim ends")), "{lines:#?}");
+    let guard = rig.engine.budget_state().guard;
+    assert_eq!((guard.status, guard.settling_until_unix_s), (GuardStatus::Watching, Some(START_MS / 1_000 + woke + 60)));
+    let mut after = Vec::new();
+    for second in woke + 1..woke + 200 {
+        rig.gpu_at(Some(GPU));
+        after.extend(rig.pass(second, battery(CPU, REST - 120, false, 70)));
+    }
+    assert!(!after.iter().any(|line| line.contains("charge fell")), "{after:#?}");
+    assert_eq!(rig.engine.budget_state().guard.learned, None, "{lines:#?}");
+    assert_eq!(rig.file().learned, None);
+    // A limit learned and stored, then another sleep: it stays, in the
+    // state and in the file.
+    flagged(&rig, woke + 200);
+    let learned = rig.file().learned.expect("learned from the flag");
+    let again = woke + 203 + 2 * 3_600;
+    let lines = pass(&rig, again, CPU, GPU, REST, false);
+    assert_eq!(rig.engine.budget_state().guard.learned, Some(learned), "{lines:#?}");
+    assert_eq!(rig.engine.budget_state().limit_in_use_mw, Some(learned.mw));
+    assert_eq!(rig.file().learned, Some(learned));
+    rig.finish();
+}
+
 /// "Forget what was learned" forgets the watch on the charge of a sag under
 /// way: the charge falling after it proves nothing.
 #[test]

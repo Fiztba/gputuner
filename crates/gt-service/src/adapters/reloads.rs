@@ -5,14 +5,17 @@
 //! Windows to restart it through the seam ([`super::AdapterWatcher`]), and
 //! keeps each restart that Windows answered until an engine with the GPU
 //! has been taken into use ([`Adapters::reload_answered`]). The supervisor
-//! counts the wait from Windows' answer. It also looks out for the evidence
-//! that a restart it asked for happened ([`Adapters::arm_restart`]), which
-//! goes into the reload's record.
+//! counts the wait from Windows' answer, on the clock that only runs while
+//! the machine is awake ([`AwakeMoment`]): a lid closed inside the wait
+//! does not end it at the wake, before discovery has had its turn (brief
+//! P48-V, finding 1). It also looks out for the evidence that a restart it
+//! asked for happened ([`Adapters::arm_restart`]), which goes into the
+//! reload's record.
 
 use std::time::{Duration, Instant};
 
 use gt_core::{GpuId, GpuIdentity};
-use gt_engine::{CloseReport, Engine};
+use gt_engine::{AwakeMoment, CloseReport, Engine};
 use gt_platform::adapter_restart::RestartOutcome;
 use gt_platform::adapter_watch::AdapterEvent;
 
@@ -28,8 +31,18 @@ pub struct Reloading {
     pub instance_id: String,
     /// Which restart of the request it is: 1, or 2 for the one more.
     pub attempt: u32,
-    /// When Windows answered.
-    pub answered: Instant,
+    /// When Windows answered, on the clock that stands still while the
+    /// machine sleeps.
+    pub answered: AwakeMoment,
+}
+
+impl Reloading {
+    /// Whether the restart has waited `wait` of awake time at `now` since
+    /// Windows answered. Pure: the clock comes from outside, so that a test
+    /// can move it.
+    pub fn is_due(&self, now: AwakeMoment, wait: Duration) -> bool {
+        now.since(self.answered) >= wait
+    }
 }
 
 impl Adapters {
@@ -71,7 +84,7 @@ impl Adapters {
     pub fn reload_answered(&self, gpu: &GpuId, instance_id: &str, attempt: u32) {
         let mut reloads = lock(&self.reloads);
         reloads.retain(|reload| &reload.gpu != gpu);
-        let answered = Instant::now();
+        let answered = AwakeMoment::now();
         let (gpu, instance_id) = (gpu.clone(), instance_id.to_owned());
         reloads.push(Reloading { gpu, instance_id, attempt, answered });
     }
@@ -123,13 +136,18 @@ impl Adapters {
     }
 
     /// Takes out and returns the restarts that have waited `wait` since
-    /// Windows answered, with no engine with their GPU taken into use.
+    /// Windows answered, with no engine with their GPU taken into use. The
+    /// wait counts only time the machine was awake.
     pub fn reloads_due(&self, wait: Duration) -> Vec<Reloading> {
+        self.reloads_due_at(wait, AwakeMoment::now())
+    }
+
+    /// [`Adapters::reloads_due`] at the moment `now` of the awake clock.
+    pub(crate) fn reloads_due_at(&self, wait: Duration, now: AwakeMoment) -> Vec<Reloading> {
         let due: Vec<Reloading> = {
             let mut reloads = lock(&self.reloads);
-            let now = Instant::now();
             let (due, waiting): (Vec<Reloading>, Vec<Reloading>) =
-                reloads.drain(..).partition(|reload| now.duration_since(reload.answered) >= wait);
+                reloads.drain(..).partition(|reload| reload.is_due(now, wait));
             *reloads = waiting;
             due
         };

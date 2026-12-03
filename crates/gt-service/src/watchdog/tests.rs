@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use super::*;
 use crate::testing::{
     engine_with_gpus, engine_with_system, engine_without_gpus, stuck_gpu, wait_for, Gate,
@@ -23,10 +25,120 @@ fn the_sampler_counts_as_stalled_after_30_seconds_or_ten_intervals() {
     assert_eq!(stall_limit(250, Duration::from_millis(100)), Duration::from_millis(2_500));
 }
 
-/// Makes the watchdog look now, although it looked less than a second ago.
+/// Makes the watchdog look now, although it looked less than a second ago:
+/// at least a second after its last look on the awake clock, never more,
+/// so that it never counts as held off itself.
 fn look(watchdog: &mut Watchdog, slot: &EngineSlot, stop: &Stop) {
-    watchdog.checked = Instant::now() - WATCH_EVERY;
-    watchdog.check(slot, stop);
+    let now = AwakeMoment::now().max(watchdog.checked.after(WATCH_EVERY));
+    watchdog.check_at(now, slot, stop, Engine::last_pass_age);
+}
+
+/// One look at `now` on the clock the test moves, with a sampler whose last
+/// pass completed at `last_pass` on the same clock.
+fn look_at(watchdog: &mut Watchdog, slot: &EngineSlot, stop: &Stop, now: AwakeMoment, last_pass: AwakeMoment) {
+    watchdog.check_at(now, slot, stop, |_| Some(now.since(last_pass)));
+}
+
+fn secs(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+/// Brief P48-V, finding 2: under Modern Standby the process is held off for
+/// 40 s while the awake clock runs on. Before, the watchdog's first tick
+/// after it saw a last pass 40 s old and failed the service, although the
+/// sampler, held off just as long, had had no chance to make its next pass.
+/// Now that tick gives the sampler a fresh allowance and judges nothing,
+/// and says so once; a sampler that makes no pass from then on is found 30
+/// s after the resume, as a hang is.
+#[test]
+fn a_watchdog_that_was_held_off_itself_gives_the_sampler_a_fresh_allowance() {
+    let slot = EngineSlot::new();
+    let stop = Stop::new();
+    let (engine, _) = slot.install(engine_without_gpus());
+    let mut watchdog = Watchdog::new(STALL_FLOOR);
+    let limit = stall_limit(engine.sampler_config().interval_ms(), STALL_FLOOR);
+    assert_eq!(limit, secs(30));
+    let start = watchdog.checked;
+    // The sampler's last pass and the watchdog's last look before the
+    // stretch, a second apart, both ticking as they should.
+    let last_pass = start.after(secs(1));
+    look_at(&mut watchdog, &slot, &stop, start.after(secs(1)), last_pass);
+    // The stretch: 41 s on the awake clock with neither running. The age
+    // the first tick after it sees is past the limit: the old rule stopped
+    // the service here.
+    let resume = start.after(secs(42));
+    assert!(is_stalled(resume.since(last_pass), 250, STALL_FLOOR), "the old rule failed here");
+    look_at(&mut watchdog, &slot, &stop, resume, last_pass);
+    assert!(!stop.is_set(), "{:?}", stop.failures());
+    let said = "the watchdog had not run for 41 s, so the sampler's allowance of 30 s starts again from now";
+    assert_eq!(log::capture::containing(said).len(), 1);
+    // From then on it ticks every second; the sampler makes no pass.
+    for second in 1..=30 {
+        look_at(&mut watchdog, &slot, &stop, resume.after(secs(second)), last_pass);
+        assert!(!stop.is_set(), "{second} s after the resume: {:?}", stop.failures());
+    }
+    look_at(&mut watchdog, &slot, &stop, resume.after(secs(31)), last_pass);
+    let failures = stop.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].exit, ServiceExit::SamplerStalled);
+    assert!(
+        failures[0].reason.contains("no sampling pass has completed for 31 s (the limit is 30 s)"),
+        "{}",
+        failures[0].reason
+    );
+    // Said once for the stretch, not at every tick after it.
+    assert_eq!(log::capture::containing(said).len(), 1);
+    stop_engine(&engine);
+}
+
+/// After a fresh allowance a sampler that completes a pass is judged by
+/// that pass again: hanging two seconds after the resume, it is found 30 s
+/// after its pass, not 30 s after the resume.
+#[test]
+fn after_a_fresh_allowance_the_sampler_is_judged_by_its_own_passes_again() {
+    let slot = EngineSlot::new();
+    let stop = Stop::new();
+    let (engine, _) = slot.install(engine_without_gpus());
+    let mut watchdog = Watchdog::new(STALL_FLOOR);
+    let start = watchdog.checked;
+    let resume = start.after(secs(43));
+    look_at(&mut watchdog, &slot, &stop, resume, start);
+    assert!(!stop.is_set(), "{:?}", stop.failures());
+    let pass = resume.after(secs(2));
+    for second in 1..=32 {
+        look_at(&mut watchdog, &slot, &stop, resume.after(secs(second)), if second < 2 { start } else { pass });
+        assert!(!stop.is_set(), "{second} s after the resume: {:?}", stop.failures());
+    }
+    look_at(&mut watchdog, &slot, &stop, resume.after(secs(33)), pass);
+    assert_eq!(stop.failures().len(), 1, "31 s after its pass");
+    stop_engine(&engine);
+}
+
+/// Only the sampler's thread is starved, or hangs, while the watchdog's
+/// ticks: found as before, in the same 30 s. A watchdog that is late by up
+/// to its five ticks on a busy machine judges as before too, at its first
+/// tick past the limit.
+#[test]
+fn a_sampler_that_hangs_while_the_watchdog_ticks_is_found_in_the_same_30_seconds() {
+    assert_eq!(HELD_OFF_AFTER, secs(5));
+    for every in [1, 2, 5] {
+        let slot = EngineSlot::new();
+        let stop = Stop::new();
+        let (engine, _) = slot.install(engine_without_gpus());
+        let mut watchdog = Watchdog::new(STALL_FLOOR);
+        let last_pass = watchdog.checked;
+        let mut second = 0;
+        while !stop.is_set() {
+            second += every;
+            assert!(second <= 60, "never found, ticking every {every} s");
+            look_at(&mut watchdog, &slot, &stop, last_pass.after(secs(second)), last_pass);
+        }
+        // The first tick past 30 s of no pass.
+        assert_eq!(second, (30 / every + 1) * every, "ticking every {every} s");
+        assert!(watchdog.allowance_from.is_none(), "never held off");
+        assert_eq!(stop.failures()[0].exit, ServiceExit::SamplerStalled);
+        stop_engine(&engine);
+    }
 }
 
 fn stop_engine(engine: &gt_engine::Engine) {

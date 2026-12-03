@@ -4,15 +4,19 @@
 //! [`CURVE_FIRST_POINT_SECONDS`], each later one, [`CURVE_STEP_MHZ`] higher,
 //! for [`CURVE_POINT_SECONDS`]; a point's figure is the median of the
 //! readings of its last [`CURVE_COUNTED_SECONDS`], counted only from passes
-//! after its cap was really set.
+//! after its cap was really set, and only once they are at least
+//! [`CURVE_MIN_READINGS`].
 //!
 //! It ends well when two points in a row each rose by less than a rise
 //! ([`curve_rise_mw`] of the highest draw measured so far) above the point
 //! before them (the last of them is the curve's end); when the package's
 //! draw and the GPUs' together come within the headroom
 //! ([`gt_core::budget::curve_headroom_mw`] of the total draw limit in use)
-//! of the allowance on any reading (the curve ends at the point before); or
-//! after [`CURVE_MOST_POINTS`]. It ends at once when a GPU's draw rises
+//! of the allowance on any reading (the curve ends at the point before);
+//! after [`CURVE_MOST_POINTS`]; or when the power plan's own maximum
+//! processor frequency refuses the raise to the next point (the curve ends
+//! at the last point, which the plan's cap does not reach below:
+//! [`Run::plan_cap_binds`]). It ends at once when a GPU's draw rises
 //! above its highest limit divided by [`CURVE_GPU_IDLE_DIVISOR`]. In both of
 //! the last cases the cap goes back to the floor before the load stops. A
 //! curve does not hold together where the draw falls between two
@@ -25,7 +29,7 @@ use gt_core::budget::{
 };
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
 
-use super::{ms, to_mw, EndReason, Measured, Reading, Run, Step, CURVE_MOST_POINTS};
+use super::{ms, to_mw, EndReason, Measured, Reading, Run, Step, CURVE_MIN_READINGS, CURVE_MOST_POINTS};
 
 fn w(mw: u32) -> String {
     watts_text(i64::from(mw))
@@ -98,9 +102,13 @@ impl Run {
         let from = now_ms.saturating_sub(ms(CURVE_COUNTED_SECONDS));
         let counted: Vec<(i64, Option<u32>)> =
             self.readings.iter().filter(|(at, _, _)| *at > from).map(|(_, mw, busy)| (*mw, *busy)).collect();
+        // With fewer readings in its last seconds than they hold at a
+        // reading a second, the point goes on; a draw missing for ten
+        // seconds ends the run.
+        if counted.len() < CURVE_MIN_READINGS {
+            return Step::Go;
+        }
         let figures: Vec<i64> = counted.iter().map(|(mw, _)| *mw).collect();
-        // With no reading in its last seconds the point goes on; a draw
-        // missing for ten seconds ends the run.
         let Some(figure) = median(&figures) else { return Step::Go };
         for (_, busy) in counted {
             self.count_busy(busy);
@@ -116,6 +124,31 @@ impl Run {
         self.cap_set = false;
         self.readings.clear();
         Step::SetCap(self.cap_mhz)
+    }
+
+    /// The raise to the next point, `asked` MHz, was refused before anything
+    /// was written because the power plan already holds a cap of `plan_mhz`
+    /// on mains, below it: above that the plan's own cap binds, not the
+    /// calibration's, so the curve ends at its last point, judged as any
+    /// curve is at `now_ms` (three points at least, and the rest). `None`
+    /// when the plan's cap is below the last point measured (the plan
+    /// changed under the run): those points are not the plan's to explain,
+    /// and the run ends as a cap that could not be set.
+    pub fn plan_cap_binds(&mut self, now_ms: u64, asked: u32, plan_mhz: u32) -> Option<Step> {
+        let last = self.points.last().copied()?;
+        if plan_mhz < last.cap_mhz {
+            return None;
+        }
+        // The cap the run holds is the last point's, as written.
+        self.cap_mhz = last.cap_mhz;
+        self.cap_set = true;
+        let how = format!(
+            "the power plan's own maximum processor frequency, {plan_mhz} MHz, is below the next \
+             point's {asked} MHz: above it the plan's cap binds, not the calibration's, so the \
+             curve ends at {} MHz",
+            last.cap_mhz
+        );
+        Some(Step::Done(self.judge_curve(now_ms, &how)))
     }
 
     /// The first GPU whose draw is above its idle bound, in words.

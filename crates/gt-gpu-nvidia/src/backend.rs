@@ -28,7 +28,7 @@
 //! restart; every later call then answers without touching a library, in
 //! words that say the adapter is restarting (see the `close` submodule).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -118,14 +118,25 @@ fn library_health(nvml: Option<&NvmlError>, nvapi: Option<&NvapiError>) -> Backe
 /// while it is not zero, so that a waiting close, which only tries the lock
 /// (it must give up at its limit), is not kept from it by callers that ask
 /// again and again (see the `close` submodule).
+///
+/// `owed` is set by the first close that is asked for and never cleared:
+/// the adapter is stopping whether or not that close had the lock in time.
+/// From then on whoever has the lock first closes the libraries, be it the
+/// close itself or an ordinary call, so that no call asked for after a
+/// close reaches a library.
 struct Shared {
     libs: Mutex<Libs>,
     closing: AtomicUsize,
+    owed: AtomicBool,
 }
 
 impl Shared {
     fn new(libs: Libs) -> Self {
-        Self { libs: Mutex::new(libs), closing: AtomicUsize::new(0) }
+        Self {
+            libs: Mutex::new(libs),
+            closing: AtomicUsize::new(0),
+            owed: AtomicBool::new(false),
+        }
     }
 }
 
@@ -265,11 +276,21 @@ impl NvidiaBackend {
     /// limit): a waiting close goes before every call asked for after it.
     /// Calls already queued for the lock when the close began are not held
     /// back.
+    ///
+    /// Once a close was asked for, the libraries are closed before the
+    /// lock is handed out, if they are not yet: by a call that was queued
+    /// before the close, or by the first call after a close that gave up
+    /// at its limit. Either finds them closed and answers "the graphics
+    /// adapter is restarting" without touching a library.
     fn lock(&self) -> MutexGuard<'_, Libs> {
         while self.libs.closing.load(Ordering::SeqCst) > 0 {
             std::thread::sleep(STEP_BACK);
         }
-        self.libs.lock().unwrap_or_else(PoisonError::into_inner)
+        let mut libs = self.libs.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.libs.owed.load(Ordering::SeqCst) && !libs.is_closed() {
+            libs.close();
+        }
+        libs
     }
 
     fn check(&self, gpu: &GpuId) -> Result<(), GpuError> {
@@ -513,8 +534,9 @@ impl GpuBackend for NvidiaBackend {
 
     /// Closes NVML, the platform controller's client and NVAPI, in that
     /// order, with the lock every call takes held; waits at most `limit`
-    /// for a call in flight, and answers false with nothing changed when it
-    /// did not end in time. Every backend of the same discovery shares
+    /// for a call in flight, and answers false when it did not end in time:
+    /// nothing is closed under that call, and the next call that has the
+    /// lock closes them. Every backend of the same discovery shares
     /// these libraries, so all of them are closed. Closing again closes
     /// nothing and answers true (see the `close` submodule).
     fn close_within(&self, limit: std::time::Duration) -> bool {

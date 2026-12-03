@@ -243,6 +243,8 @@ public sealed partial class TuningViewModel
         Raise(nameof(CanApply));
         Raise(nameof(CanNameProfile));
         Raise(nameof(CanSaveProfile));
+        Raise(nameof(SaveProfileNote));
+        Raise(nameof(HasSaveProfileNote));
         ShowElevationLine();
     }
 

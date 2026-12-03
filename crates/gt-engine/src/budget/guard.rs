@@ -40,6 +40,17 @@
 //!   the same flagged run or the same sags, whether or not it is stored.
 //! - *It never raises anything:* it answers with a trim, a limit to learn
 //!   (always under the limit in use), or nothing.
+//! - *A gap:* two readings further apart than [`GAP_SECONDS`] by the steady
+//!   clock are not one series (on Windows that clock counts the time a
+//!   machine is suspended, so it jumps by hours across a sleep, during
+//!   which the adapter may have been pulled and put back unseen). A reading
+//!   earlier than the one before is taken the same way. The guard then
+//!   forgets its evidence as a forget does ([`Guard::forget_evidence`]),
+//!   ends a sag under way unjudged, without a trim and with nothing learned
+//!   from it, ends the hold after one, empties the resting window and the
+//!   draws, and settles as after the machine comes onto mains; the gap is
+//!   said once. What is learned and stored is not the guard's and is not
+//!   touched.
 
 use std::collections::VecDeque;
 
@@ -58,6 +69,17 @@ pub use words::{volts_text, CALIBRATION, NEITHER, NO_BATTERY, ON_BATTERY, POWER_
 fn ms(seconds: u32) -> u64 {
     u64::from(seconds) * 1_000
 }
+
+/// The longest time between two readings, by the steady clock, that the
+/// guard still takes as one series, in seconds; a longer one is a gap
+/// ([`Guard::feed`]). Twice [`SAG_UNREAD_SECONDS`], the guard's shortest
+/// length: four of the sampler's slowest intervals (5 s), twenty of its
+/// usual one (1 s), so a pass a few seconds late is no gap; a third of
+/// [`SETTLE_SECONDS`] and of the hold after a sag, a sixth of
+/// [`CHARGE_AFTER_SAG_SECONDS`], so a sleep of a minute is one. A sampler
+/// held up for the watchdog's 30 s is a gap. It belongs beside the rule's
+/// other numbers in `gt_core::guard`, which this build could not edit.
+pub const GAP_SECONDS: u32 = 2 * SAG_UNREAD_SECONDS;
 
 /// One second's readings for the guard.
 ///
@@ -109,6 +131,10 @@ pub struct GuardAnswer {
     pub new_sag: bool,
     /// Whether a sag ended with this reading.
     pub sag_ended: bool,
+    /// Whether this reading came after a gap ([`GAP_SECONDS`]), or earlier
+    /// than the reading before: nothing watched before it counts, a trim
+    /// ends, and the guard settles.
+    pub broken: bool,
     /// What the guard is doing.
     pub status: GuardStatus,
     /// Why it cannot watch, for `not_watching`.
@@ -140,6 +166,22 @@ struct ChargeWatch {
     draw_mw: u32,
     /// The end of the watch, once the sag has ended, by the steady clock.
     until_ms: Option<u64>,
+}
+
+impl ChargeWatch {
+    /// Whether the watch still runs at `steady_ms`: until its end,
+    /// inclusive. The one test of its end, which every use goes through.
+    fn runs_at(&self, steady_ms: u64) -> bool {
+        self.until_ms.is_none_or(|until| steady_ms <= until)
+    }
+}
+
+/// How the readings broke: a gap of so many milliseconds, or a reading so
+/// many milliseconds earlier than the one before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Break {
+    Gap(u64),
+    Back(u64),
 }
 
 /// A sag that ended, for a second one.
@@ -185,6 +227,9 @@ pub struct Guard {
     status: Option<(GuardStatus, Option<String>)>,
     /// When the newest reading was taken.
     read_at_ms: u64,
+    /// The newest reading's two clocks (steady, Unix), for the gap; `None`
+    /// before the first.
+    before: Option<(u64, u64)>,
 }
 
 impl Guard {
@@ -265,7 +310,7 @@ impl Guard {
     pub fn forget_evidence(&mut self, steady_ms: u64) -> bool {
         let pairing = self.sag.is_some_and(|run| !run.forgotten);
         let previous = self.previous.is_some_and(|ended| steady_ms.saturating_sub(ended.end_ms) <= ms(SECOND_SAG_SECONDS));
-        let charge = self.charge.is_some_and(|watch| watch.until_ms.is_none_or(|until| steady_ms <= until));
+        let charge = self.charge.is_some_and(|watch| watch.runs_at(steady_ms));
         let seen = previous || charge || self.flagged > 0 || pairing;
         self.flagged = 0;
         self.flag_said = false;
@@ -298,10 +343,21 @@ impl Guard {
             sag: None,
             new_sag: false,
             sag_ended: false,
+            broken: false,
             status: GuardStatus::Watching,
             reason: None,
             lines: Vec::new(),
         };
+        // The gap first, before anything of this reading is judged, so that
+        // every length counted below starts after it.
+        if let Some((before_ms, before_unix_ms)) = self.before {
+            match r.steady_ms.checked_sub(before_ms) {
+                Some(since) if since <= ms(GAP_SECONDS) => {}
+                Some(since) => self.broke(r, Break::Gap(since), before_unix_ms, &mut a),
+                None => self.broke(r, Break::Back(before_ms - r.steady_ms), before_unix_ms, &mut a),
+            }
+        }
+        self.before = Some((r.steady_ms, r.unix_ms));
         self.read_at_ms = r.steady_ms;
         self.draws.push_back(r.draw_mw);
         while self.draws.len() > DRAW_SAMPLES as usize {
@@ -329,9 +385,7 @@ impl Guard {
         if self.sag.is_some_and(|run| r.steady_ms.saturating_sub(run.last_read_ms) >= ms(SAG_UNREAD_SECONDS)) {
             self.end_sag(r, EndHow::Unread, &mut a);
         }
-        if self.charge.is_some_and(|watch| watch.until_ms.is_some_and(|until| r.steady_ms > until)) {
-            self.charge = None;
-        }
+        self.charge_watch(r.steady_ms);
         let holding = self.hold_until_ms.is_some_and(|until| r.steady_ms < until);
         if !holding {
             self.hold_until_ms = None;
@@ -342,6 +396,43 @@ impl Guard {
         a.sag = self.last_sag;
         self.status = Some((a.status, a.reason.clone()));
         a
+    }
+
+    /// The watch on the charge while it runs at `steady_ms`; one whose end
+    /// has passed is dropped here, so that no step, in whatever order,
+    /// counts it.
+    fn charge_watch(&mut self, steady_ms: u64) -> Option<&mut ChargeWatch> {
+        if self.charge.is_some_and(|watch| !watch.runs_at(steady_ms)) {
+            self.charge = None;
+        }
+        self.charge.as_mut()
+    }
+
+    /// The readings broke before `r` (a gap, or `r` earlier than the
+    /// reading before, which was taken at `before_unix_ms` of Unix time):
+    /// the evidence is forgotten as a forget does, a sag under way ends
+    /// unjudged (stamped when it was last seen), its trim and the hold
+    /// after a sag end, the draws and the resting window are emptied, and
+    /// the guard settles as after the machine comes onto mains (from the
+    /// next reading on mains, this one included). Said once.
+    fn broke(&mut self, r: &GuardReading, how: Break, before_unix_ms: u64, a: &mut GuardAnswer) {
+        a.broken = true;
+        self.forget_evidence(r.steady_ms);
+        let sag = self.sag.take().map(|run| {
+            let mut sag = run.sag;
+            sag.ended_at_unix_s = Some(before_unix_ms / 1_000);
+            sag
+        });
+        if let Some(sag) = sag {
+            self.last_sag = Some(sag);
+            a.sag_ended = true;
+        }
+        let trimmed = sag.is_some() || self.hold_until_ms.is_some();
+        self.hold_until_ms = None;
+        self.draws.clear();
+        self.settle(r.steady_ms);
+        self.on_mains = false;
+        a.lines.push(words::broke(how, sag.as_ref(), trimmed));
     }
 
     /// A reading known to be on battery: a sag ends at once, the resting
@@ -518,5 +609,7 @@ fn average(values: impl Iterator<Item = u32>) -> u32 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_gap;
 #[cfg(test)]
 mod tests_model;

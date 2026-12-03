@@ -9,7 +9,7 @@ use gt_core::guard::{
     SETTLE_SECONDS,
 };
 
-use super::{EndHow, GuardReading};
+use super::{Break, EndHow, GuardReading, GAP_SECONDS};
 
 /// Why the guard cannot watch on battery.
 pub const ON_BATTERY: &str =
@@ -87,6 +87,50 @@ pub(super) fn sag_ended(sag: &Sag, how: EndHow) -> String {
         volts_text(sag.fall_mv),
         volts_text(sag.resting_mv),
         w(sag.draw_mw)
+    )
+}
+
+/// A length in milliseconds for the log: tenths of a second under two
+/// minutes ("20.5 s"), whole hours, minutes and seconds above ("3 h 5 s").
+pub(super) fn length_text(ms: u64) -> String {
+    let seconds = ms / 1_000;
+    if seconds < 120 {
+        return format!("{seconds}.{} s", ms % 1_000 / 100);
+    }
+    let parts = [(seconds / 3_600, "h"), (seconds % 3_600 / 60, "min"), (seconds % 60, "s")];
+    let said: Vec<String> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, unit)| format!("{n} {unit}")).collect();
+    said.join(" ")
+}
+
+/// The readings broke: why, and what ends with it.
+pub(super) fn broke(how: Break, sag: Option<&Sag>, trimmed: bool) -> String {
+    let what = match how {
+        Break::Gap(ms) => format!(
+            "no readings came for {} (more than {GAP_SECONDS} s: the machine slept, the service was \
+             held up, or a calibration ran), so what the drain guard watched before is not counted",
+            length_text(ms)
+        ),
+        Break::Back(ms) => format!(
+            "a reading came {} earlier, by the clock that never goes back, than the reading before \
+             it, which should not happen, so what the drain guard watched before is not counted",
+            length_text(ms)
+        ),
+    };
+    let trim = match sag {
+        Some(sag) => format!(
+            "the sag under way (a fall of {} under {} at a draw of {} W) ends unjudged and its trim \
+             ends; ",
+            volts_text(sag.fall_mv),
+            volts_text(sag.resting_mv),
+            w(sag.draw_mw)
+        ),
+        None if trimmed => "the trim after the sag before ends; ".to_owned(),
+        None => String::new(),
+    };
+    format!(
+        "{what}: {trim}the sag before, the watch on the charge after a sag, the readings flagged as \
+         discharging and the battery's resting voltage are forgotten, and nothing is learned from \
+         them."
     )
 }
 
@@ -197,5 +241,17 @@ mod tests {
         assert_eq!(volts_text(207), "0.207 V");
         assert_eq!(volts_text(75), "0.075 V");
         assert_eq!(volts_text(16_005), "16.005 V");
+    }
+
+    #[test]
+    fn lengths_are_tenths_under_two_minutes_and_whole_units_above() {
+        assert_eq!(length_text(0), "0.0 s");
+        assert_eq!(length_text(20_001), "20.0 s");
+        assert_eq!(length_text(20_500), "20.5 s");
+        assert_eq!(length_text(119_999), "119.9 s");
+        assert_eq!(length_text(120_000), "2 min");
+        assert_eq!(length_text(3 * 3_600_000 + 5_000), "3 h 5 s");
+        assert_eq!(length_text(8 * 3_600_000 + 61_000), "8 h 1 min 1 s");
+        assert!(!length_text(u64::MAX).is_empty());
     }
 }

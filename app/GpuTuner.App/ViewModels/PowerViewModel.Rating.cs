@@ -35,7 +35,8 @@ public sealed partial class PowerViewModel
 
     /// <summary>
     /// Raised on the UI thread after the service has stored or cleared the rating through this
-    /// card: the adapter budget's numbers follow from it.
+    /// card, or answered such a change in a way this version cannot read: the adapter budget's
+    /// numbers, and the rating among them, are read again.
     /// </summary>
     public event EventHandler? RatingStored;
 
@@ -106,11 +107,20 @@ public sealed partial class PowerViewModel
         UpdateRating();
     }
 
+    /// <summary>Said beside the rating's box for what cannot be sent.</summary>
+    internal const string RatingInputError =
+        "Enter the adapter's rating in watts, from 20 to 1000, with \".\" as the decimal point (for example 230 or 65.5).";
+
+    /// <summary>Said when the service answered a change of the rating in a way this version cannot read.</summary>
+    internal const string UnreadableAnswer =
+        "The GPUTuner service answered in a way this version cannot read, so it is not known whether the " +
+        "adapter rating was changed. What the service has stored is read again.";
+
     public Task SaveRatingAsync()
     {
         if (!TryParseRating(RatingText, out var ratingMw))
         {
-            Report("Enter the adapter's rating in watts, from 20 to 1000 (for example 230).", isError: true);
+            Report(RatingInputError, isError: true);
             return Task.CompletedTask;
         }
 
@@ -119,17 +129,13 @@ public sealed partial class PowerViewModel
 
     public Task ClearRatingAsync() => SendAsync(null);
 
-    /// <summary>Whole or decimal watts with a "." separator, 20 W to 1000 W inclusive.</summary>
-    internal static bool TryParseRating(string? text, out long ratingMw)
-    {
-        ratingMw = 0;
-        const NumberStyles styles =
-            NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite | NumberStyles.AllowDecimalPoint;
-        if (!decimal.TryParse(text, styles, Inv, out var watts)) return false;
-        if (watts < MinRatingMw / 1000m || watts > MaxRatingMw / 1000m) return false;
-        ratingMw = (long)Math.Round(watts * 1000m, MidpointRounding.AwayFromZero);
-        return true;
-    }
+    /// <summary>
+    /// Whole or decimal watts with a "." as the decimal point, from 20 W to 1000 W once rounded to
+    /// the milliwatt: the service's bounds (<c>ADAPTER_RATING_MIN_MW</c> and
+    /// <c>ADAPTER_RATING_MAX_MW</c> in <c>crates/gt-core/src/settings.rs</c>).
+    /// </summary>
+    internal static bool TryParseRating(string? text, out long ratingMw) =>
+        BudgetViewModel.TryParseWatts(text, MinRatingMw, MaxRatingMw, out ratingMw);
 
     private async Task SendAsync(long? ratingMw)
     {
@@ -172,6 +178,13 @@ public sealed partial class PowerViewModel
         catch (ServiceErrorException ex)
         {
             Report("The service refused the adapter rating: " + ex.Message + " Nothing was changed.", isError: true);
+        }
+        catch (ServiceDisconnectedException ex) when (TuningViewModel.IsUnreadableAnswer(ex, client))
+        {
+            // Answered (a reply without its settings among them), so the rating may have changed:
+            // the budget, which carries the rating, is read again, as after a change.
+            Report(UnreadableAnswer, isError: true);
+            RatingStored?.Invoke(this, EventArgs.Empty);
         }
         catch (TimeoutException ex)
         {

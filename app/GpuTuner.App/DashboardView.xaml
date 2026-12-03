@@ -400,6 +400,10 @@
                                 <Button Content="Save as profile" Click="OnSaveProfile" IsDefault="False"
                                         IsEnabled="{Binding CanSaveProfile}" Margin="0,0,0,6" />
                             </WrapPanel>
+                            <!-- Why "Save as profile" is off while there is nothing to store -->
+                            <TextBlock Text="{Binding SaveProfileNote}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                       Foreground="{StaticResource MutedTextBrush}"
+                                       Visibility="{Binding HasSaveProfileNote, Converter={StaticResource BoolToVisibility}}" />
                             <!-- What the last request about a profile came to -->
                             <TextBlock Text="{Binding ProfileMessage}" TextWrapping="Wrap" Margin="0,2,0,0"
                                        Visibility="{Binding HasProfileMessage, Converter={StaticResource BoolToVisibility}}">

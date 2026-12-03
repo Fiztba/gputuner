@@ -77,7 +77,8 @@ internal sealed class FakeService : IAsyncDisposable
     /// values) or to take its time: <paramref name="answer"/> gets the request and may wait
     /// before it returns its answer, or null for the example. <paramref name="closeWhen"/> is
     /// asked after each answer, with the methods asked so far, whether the fake should close
-    /// the connection now.
+    /// the connection now; it is asked too when an answer could not be written because the
+    /// connection had already ended (its answer does not matter then: the connection is over).
     /// </summary>
     public static async Task<List<string>> ServeRequestsAsync(
         NamedPipeServerStream connection,
@@ -115,7 +116,11 @@ internal sealed class FakeService : IAsyncDisposable
                 }
                 catch (Exception ex) when (ex is IOException or ObjectDisposedException)
                 {
-                    break; // The connection was closed before the answer was written.
+                    // The connection was closed before the answer was written. What the request
+                    // did stands, as at the service, and the connection is over: a fake that ends
+                    // something when it drops the connection after an answer is told now.
+                    closeWhen?.Invoke(asked);
+                    break;
                 }
 
                 if (method == closeAfter || closeWhen?.Invoke(asked) == true)

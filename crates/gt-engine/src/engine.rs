@@ -490,6 +490,10 @@ mod tests_budget_clamp;
 #[cfg(test)]
 mod tests_budget_curve;
 #[cfg(test)]
+mod tests_budget_cap_left;
+#[cfg(test)]
+mod tests_budget_unwatched;
+#[cfg(test)]
 mod tests_budget_ends;
 #[cfg(test)]
 mod tests_budget_guard;

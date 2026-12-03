@@ -109,7 +109,7 @@ public sealed class CeilingInput : ObservableObject
 
             return (null, IsPower
                 ? "Not a number: give the power ceiling in whole watts, for example 200."
-                : $"Not a number: give the {Label.ToLowerInvariant()} in amperes, for example 160.5.");
+                : $"Not a number: give the {Label.ToLowerInvariant()} in amperes, with \".\" as the decimal point, for example 160.5.");
         }
 
         // Compared before it is multiplied: a number of 26 digits or more would overflow decimal.

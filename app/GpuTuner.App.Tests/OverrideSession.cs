@@ -57,6 +57,13 @@ internal sealed class FakeOverride
     /// <summary>Methods whose next request is carried out, and then the connection is dropped before the answer.</summary>
     public HashSet<string> LoseAnswerOnce { get; } = [];
 
+    /// <summary>
+    /// When set, a reload_driver is carried out at once and its answer is written only once this
+    /// task has completed: a test can end the connection in between, as a client that gave up
+    /// or a connection that broke would.
+    /// </summary>
+    public Task? ReloadAnswerHeld { get; set; }
+
     /// <summary>When the fake last dropped a connection after a reload, on <see cref="System.Diagnostics.Stopwatch"/>'s clock.</summary>
     public long DroppedAt { get; private set; }
 
@@ -153,7 +160,9 @@ internal sealed class FakeOverride
     /// Asked after each answer on a connection: true once, after a reload answered
     /// <c>restarting</c>, so that the connection is dropped, as the service drops every client
     /// when the adapter is back. The reload's outcome shows from then on, after
-    /// <see cref="ReadsUnderWay"/> reads.
+    /// <see cref="ReadsUnderWay"/> reads. Asked too when the reload's answer could not be
+    /// written because the connection had ended first: the service's reload ends whether or
+    /// not its answer reached the client, and so does the fake's.
     /// </summary>
     public bool CloseNow(IReadOnlyList<string> asked)
     {
@@ -217,6 +226,7 @@ internal sealed class FakeOverride
 
         if (Respond is { } respond && await respond(request) is { } own) return loseAnswer ? FakeService.Hangup : own;
         var answer = Answer(method, request);
+        if (method == Methods.ReloadDriver && ReloadAnswerHeld is { } held) await held;
         if (!loseAnswer) return answer;
         lock (_gate)
         {
@@ -510,19 +520,63 @@ internal sealed class OverrideSession : IAsyncDisposable
     public static TimeSpan Between(long from, long to) =>
         TimeSpan.FromSeconds((to - from) / (double)System.Diagnostics.Stopwatch.Frequency);
 
+    /// <summary>
+    /// The longest a button of the page may take in a test. A reload's end is waited for up to
+    /// <see cref="OverrideViewModel.ReloadLimit"/> on the page's clock; a test must not sit on
+    /// that in real time, so a press still running after this is ended (see <see cref="WithinPatience"/>).
+    /// </summary>
+    private static readonly TimeSpan PressPatience = TimeSpan.FromSeconds(30);
+
     /// <summary>Waits until the page has nothing of its own in flight.</summary>
     public async Task Settled()
     {
         await Ui.Until(() => Page.IsIdle, "the page has finished");
-        await Ui.RunAsync(() => Page.Busy);
+        await WithinPatience(Ui.RunAsync(() => Page.Busy));
         await Ui.Until(() => Page.IsIdle, "the page has finished");
     }
 
     /// <summary>Runs one of the page's buttons on the UI thread and waits until it has finished.</summary>
     public async Task Press(Func<OverrideViewModel, Task> button)
     {
-        await Ui.RunAsync(() => button(Page));
+        await WithinPatience(Ui.RunAsync(() => button(Page)));
         await Settled();
+    }
+
+    /// <summary>
+    /// Waits for <paramref name="pressed"/> for up to <see cref="PressPatience"/>. Past that the
+    /// page is waiting on its own limits (the ninety seconds of a reload, the ten of a step):
+    /// its clock is moved past both, so that it gives up at its next look instead of ninety real
+    /// seconds later, and the test fails with what the fake was asked.
+    /// </summary>
+    private async Task WithinPatience(Task pressed)
+    {
+        if (await Task.WhenAny(pressed, Task.Delay(PressPatience)) == pressed)
+        {
+            await pressed;
+            return;
+        }
+
+        await Ui.Run(() =>
+        {
+            var now = Page.Now;
+            var past = OverrideViewModel.ReloadLimit + OverrideViewModel.StepRetryLimit;
+            Page.Now = () => now() + past;
+        });
+        try
+        {
+            await pressed.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        catch (TimeoutException)
+        {
+            // Said below either way.
+        }
+
+        var said = await Read(p => string.Join(" | ", p.StepLines) + " | " + p.PlanMessage + " | " + p.ReloadMessage);
+        // The override's requests and each new connection, in order.
+        var asked = Fake.Asked().Where(m => m == Methods.Hello || m == Methods.ReloadDriver || m.Contains("override", StringComparison.Ordinal));
+        Xunit.Assert.Fail(
+            $"The page was still busy after {PressPatience.TotalSeconds:0} seconds. Connections: {Connections}. " +
+            $"Asked: {string.Join(", ", asked)}. Said: {said}");
     }
 
     public Task<T> Read<T>(Func<OverrideViewModel, T> read) => Ui.Run(() => read(Page));

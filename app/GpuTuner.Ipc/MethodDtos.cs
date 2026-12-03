@@ -38,6 +38,24 @@ public sealed record GetSettingsResult(MachineSettings Settings);
 /// <summary><see cref="RatingMw"/> null clears the stored rating; the field is always sent.</summary>
 public sealed record SetAdapterRatingParams(long? RatingMw);
 
-public sealed record SetAdapterRatingResult(MachineSettings Settings);
+/// <summary>
+/// The settings as stored after the change. An answer without them (<c>{}</c>, or
+/// <c>"settings": null</c>) fails its request as one this version cannot read: what was stored
+/// is then not known.
+/// </summary>
+public sealed record SetAdapterRatingResult(MachineSettings Settings) : IRequiredMembers
+{
+    string? IRequiredMembers.Missing => Settings is null ? "settings" : null;
+}
+
+/// <summary>
+/// A result that is no answer without some of its members: <see cref="ServiceClient.CallAsync"/>
+/// fails its request, as for a reply without <c>ok</c> or <c>result</c>, when one is missing.
+/// </summary>
+internal interface IRequiredMembers
+{
+    /// <summary>The wire name of the first required member that is missing or null; null when none is.</summary>
+    string? Missing { get; }
+}
 
 public sealed record ErrorBody(ErrorCode Code, string Message);

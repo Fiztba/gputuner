@@ -463,7 +463,9 @@ shutdown first settles a start-up apply that is still inside its two minutes as 
 
 **Watchdog.** A sampling pass that panics is caught, logged once per streak and tried
 again. If no pass completes for 30 s (or ten intervals, whichever is longer) the service
-logs "sampler stalled" and stops with exit code 5, so that Windows restarts it.
+logs "sampler stalled" and stops with exit code 5, so that Windows restarts it. (Since
+2026-12-02 the watchdog counts only time in which it ran itself: when its own last look
+is more than 5 s old, the sampler's allowance starts again; see "The ninth round".)
 
 **Acting as a client.** The service takes on a client's identity only for the one call
 that reads the client's token. If it cannot return to its own identity it ends its own
@@ -1173,12 +1175,191 @@ being alive at once; it needs the machine. *Left as it is:* `pace::decide` overf
 on a pace of `Duration::MAX`, which no setting can produce; the test of a session's
 panic uses it.
 
-*Still owed:* the reader of the window did not reach the budget's, the CPU cap's
+*(Read in the ninth round, below.)* *Still owed:* the reader of the window did not reach the budget's, the CPU cap's
 and the power limits' texts in depth, the profile calls beyond a first look, or the
 XAML beyond the override page. The reader of the threads did not reach the budget's
 `run.rs` and `curve.rs`, or real timings on hardware.
 
 Tests after all of it: 2,625 Rust tests (5 ignored) and 271 and 638 in the window (909), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): 96 of 96 runs were clean.
+
+### The ninth round (2026-12-02): what a sleep does, the window's other pages, and the calibration's runs
+
+**What had really run.** Read without rights before this round began: the owner
+installed the eighth round's build on 2026-12-02 at 19:12 (the command line and the
+window in the program folder are byte for byte that build; the service's program has
+its size and cannot be read while it runs). The service was running, the override
+still on trial with both values in effect.
+
+**What this laptop has been through, from Windows' own log** (read, nothing changed).
+It is a Modern Standby machine: S0 low-power idle, hibernate and Fast Startup; no S3.
+Since 2026-11-18 every start of Windows was a cold boot except one resume from
+hibernate (2026-11-25), and the machine slept once, for fifteen seconds, on the same
+day: before the override was written (2026-11-28). **So nothing of this app has yet
+been through a suspend with an override on trial, a profile applied or the budget
+on,** and every sentence below about a suspend is from reading and from tests on
+clocks a test moves.
+
+**Three reviews.** Three readers who had written none of the code, and ran nothing:
+what a suspend and a changed clock do to everything that counts time or keeps a
+handle (asked by nobody before); the window's pages the eighth round's reader had
+not reached; the calibration's runs and the files no reader had opened. Each finding
+that was built was first shown by a test that failed, by four builders in separate
+files and by the lead.
+
+**The clocks, as Microsoft documents them** (learn.microsoft.com, "Acquiring
+high-resolution time stamps"): `QueryPerformanceCounter`, which is Rust's `Instant`
+on Windows, counts the time a machine spends in standby, hibernate and connected
+standby. `QueryUnbiasedInterruptTime` (this app's `AwakeInstant`) leaves out "sleep
+or hibernation"; its page does not speak of Modern Standby. Most of the service's
+waits are added up from their own nominal waits (the two minutes of a start-up
+apply and of the override's check, the wait until Keep, the discovery's minute), so
+a sleep can only lengthen them; the idle gate counts passes; the watchdog already
+used the awake clock. Sound as well: no stored time decides anything by being
+compared with now (a clock set back or years forward changes sentences, not
+outcomes), nothing unwraps a difference of wall-clock times, and the mark of a run
+of Windows is the System process's creation time, which neither a changed clock nor
+(by "Distinguishing Fast Startup from Wake-from-Hibernation") a Fast Startup moves,
+so that a shutdown with Fast Startup rightly does not count as a load of the driver.
+
+| Finding (a suspend) | Now |
+|---|---|
+| **The drain guard made a proof of readings from both sides of a sleep, and stored it.** A sag ends, the lid closes inside the two minutes' watch on the charge, the laptop is carried unplugged and woken on mains at a lower charge (or its charge drifted down on mains overnight under a charge limit): the first reading counted as "the charge fell", and a lower total draw limit was written to the numbers' file, where it held the machine down until forgotten by hand. The resting voltage from before the sleep likewise made a false sag of the first load after it; a sag under way carried on across the sleep; two sags, one on each side, paired | two readings more than 20 seconds apart are not one series: the guard forgets what it watched, ends a sag under way unjudged with its trim, learns nothing, says so once ("no readings came for ... so what the drain guard watched before is not counted ...") and settles as after coming onto mains. A reading earlier than the one before is treated the same. The watch on the charge can no longer be counted after its end, whatever the order of the steps. A stored limit is not touched. A model test with random sleeps, stalls and a clock stepping back pins that no proof spans a gap |
+| A calibration of the CPU across a few seconds of sleep could complete a point from one reading taken after waking, averaged by the meter over the time asleep, and store the curve | a run that nothing looked at for more than three seconds ends with nothing stored ("no reading came for N s (the machine may have slept, or the service was held up) ... Start it again"), the cap put back; a point is never completed from fewer than three readings; the reserve's measurement has the same rule. **The price:** a change that holds the service for more than three seconds during a calibration ends the calibration |
+| The thirty seconds a GPU is given after a restart of the adapter ran on the clock that counts sleep: a lid closed inside them had the override's values deleted at waking, or the adapter restarted a second time, before discovery had run | counted in time awake |
+| Suspected, and only a Modern Standby machine can show it: the watchdog's first look after the process was held off for long could find the sampler's last pass older than thirty seconds and fail the service | the watchdog judges the sampler only against time in which it ran itself: when its own last look is more than five seconds old the allowance starts again, logged once. A sampler that hangs while the watchdog looks is found in the same thirty seconds |
+
+**Not built, because each rests on what a driver does across a suspend, which nobody
+has seen:**
+
+- If the driver comes back from a suspend without the values this app applied, the
+  first look afterwards judges it as values that dropped: a profile on trial becomes
+  `failed`, a raised one is set aside and marked `suspect`, a start-up apply inside
+  its two minutes stays "in progress" and trips the boot guard at the next real
+  restart, and a kept profile is not applied again until Windows boots for real,
+  which with Fast Startup may be never. Telling a suspend apart afterwards needs no
+  notification (the difference of the two interrupt times grows by exactly the time
+  suspended); what to do then (record "lost to a suspend", apply again) is the
+  owner's, with "whether a tuned GPU may sleep".
+- The hold removes an override after three looks in a row in which the power limit
+  cannot be written or read back: about fifteen seconds. Whether a driver refuses
+  writes that long after a resume is not known.
+- Whether Windows stops and starts services at a shutdown with Fast Startup is not
+  documented. If it does, the service is told "shutdown" and writes nothing ("the
+  values go with the driver"), the driver keeps them, and the next start in the same
+  run of Windows finds them, puts them back and marks the profile `suspect`.
+- A sleep inside a two minutes' window followed by a battery that runs flat reads at
+  the next cold boot as a crash under the values (a profile `suspect`, a first-run
+  override deleted). It errs to the safe side; only a power notification before the
+  suspend could tell it apart, and the service accepts none.
+- Smaller, left: the three seconds' settle after an adapter's arrival and the limits
+  of a stop are on the clock that counts sleep (a sleep inside one shortens it;
+  nothing is deleted by that); the governor's window and its "no reading for 10 s"
+  mix readings from both sides of a sleep into one trim or one letting go, which the
+  next readings correct; a client's connection is dropped at waking when its idle
+  or write limit ran out asleep.
+
+**What would settle the first three on a real machine** is in the owner's hands and
+is asked of them: a few minutes of sleep with the override on trial, and one shutdown
+with Fast Startup, each followed by a read of the service's state.
+
+**The window's other pages.** Sound: the tuning calls (what is sent is what was on
+screen at the click; answers for another GPU or connection are dropped), the
+sliders' grid against the service's, the questions before going above factory, the
+profiles' re-checks, every number formatted and parsed with the invariant culture,
+and every binding path in the XAML. Found:
+
+| Finding | Now |
+|---|---|
+| **In the real window the budget page could not switch the budget on, start a measurement or forget a learned limit.** The question those four buttons ask was never given to the page by the main window, and a question nobody can ask read as the user's "no": each click said "Not switched on. Nothing was sent." Every test passed, because the tests gave the page its question themselves. In the product since the page was built | the main window gives the page its question; a test builds the real main window and fails when any question, file chooser or callback a page leaves to the window is unset (14 named members reached); and a question that cannot be asked says "the window could not ask its question, so nothing was sent" |
+| "Save as profile" did nothing and said nothing when there was nothing to store (a GPU whose temperature limit cannot be changed, nothing applied, no slider moved) | the button is off and a line under the box says why |
+| An answer to "read again" could be shown over a newer event (the end of a measurement), leaving the page at "Measuring..." with Measure and Switch on disabled until the next event | an answer an event overtook is not shown; after a change the budget is read once more |
+| The window took a system reserve up to 1000 W and said so; the service takes 2 to 150 W. No input error said that "." is the decimal point, so "65,5" was refused without a reason on a Windows that writes a comma | the window's bounds are the service's, pinned by a test that reads the service's constants; the errors name the decimal point |
+| A reply to "save the rating" without its settings threw out of the button's handler | it is an answer that could not be read: the page says the outcome is not known and reads again |
+| "Switch on" sent its request although the figures its question named had changed while the question stood open | nothing is sent, and the page says the figures changed |
+
+**The calibration's runs and the unread files.** Sound: two starts at once; every
+other way out of a run (cancel, a stop, a change of power, a missing reading, a cap
+by hand, over time, a waking GPU) stops the load and clears the cap; the curve's
+arithmetic (medians, clamped interpolation, no NaN past the meter); the stored
+falling curve is read flattened; a save writes a temporary file, flushes it and
+renames it over the old one, so one of the two is always there; Safe Mode's removal
+deletes only values an open journal of this app's recorded byte for byte; none of
+the examples writes anything. Found:
+
+| Finding | Now |
+|---|---|
+| **A raise that was refused before its write left the calibration's cap in the power plan.** With the user's own maximum processor frequency in the plan (say 3000 MHz), the step to 3500 was refused, the run ended, and its cap of 3000 MHz stayed in every class, one that had none before included; every later calibration and the switch-on were then refused for "a cap applied by hand" that the user had never set. The same by any other refusal before the write, then with a low cap left | whether the cap is the calibration's is decided by its journal entry's account alone, so every way out puts it back; where the put-back itself fails the outcome says so and what puts it back. A raise above the plan's own cap ends the curve there, well: above it the plan binds, and what was measured is stored if it has three points |
+| The load ended only when the service's watch thread said so; behind a gate held by a call that hangs, every core stayed busy with nothing checked | each load thread also stops by itself ten seconds after the run's limit, and the next look ends the run saying it was not being watched |
+
+*Read and left, with the reason.* On a machine with more than 64 logical processors
+the load covers one processor group only and every curve is refused as too light a
+load: no machine with a battery has that many, and the budget is for machines with
+one. Safe Mode is told by one Windows call whose failure would read as "not Safe
+Mode"; that call does not fail in practice, and a second sign was not added blind.
+**For the owner:** nothing ties the stored curve, reserve and CPU minimum to the
+machine they were measured on, so a disk image copied to another model carries them
+along; whether to stamp them with the machine's and the processor's names, and
+treat a mismatch as "not measured", is theirs to say.
+
+**The lead's own change: a close that was not in time stays owed.** The eighth round
+left open that `get_controls` and `get_override` reach a backend that did not close
+within its limit. Refusing them would break the clients' wait during a reload. So
+the NVIDIA backend now remembers that a close was asked for: whoever next has the
+libraries' lock, the close itself or an ordinary call, closes them before anything
+else, and answers "the graphics adapter is restarting". The one call that can still
+be inside a library after a close was asked for is the one that was in flight. The
+order of closing and what is called are unchanged; **an unload can now run on a
+caller's thread, and only the machine can tell that this is as good as on the
+closing thread.** Still without a limit: the unload itself.
+
+**The owner's judgement of the window (2026-12-02), recorded as work of its own.**
+After using it: "it definitely felt like 'AI Slop'", meant of "the aesthetic. The
+way information was presented, felt very convoluted", not of bugs or features; the
+app should be "easier to use, and easier on the eyes", and this "doesn't need to be
+a top priority for now". Nothing of this round answers it. No reviewer so far was
+asked how a page reads to a person; every round added sentences.
+
+**What the repeated runs of this round showed about the tests themselves.** Run more
+often and on a busier machine than in the rounds before, the suites were not clean
+at first, and none of it was the product's:
+
+- Three runs of the 96 under load (with the window's tests looping beside them) each
+  failed one test, a different one each time, all of one kind: the test waits for a
+  state and then expects a line in the log that another thread writes just after
+  that state is set (the engine a discovery had just started and that was closed for
+  a stopping adapter; the idle GPU's line; the evidence of a restart). In each the
+  lead followed the code: the state is right and the line comes. The three tests now
+  wait for their line. **The same pattern is likely elsewhere in the tests** and was
+  not swept for. A fourth set, with nothing beside it, failed one helper of the
+  reload's tests three times: it gave the reload 400 ms of real time and asserted
+  that the wait was still going after a new engine had come, which on a busy machine
+  came later than that. This round's change of that wait's clock was looked at for
+  it: the arithmetic is as before. The helper has 1.5 s now and asserts only while
+  the wait cannot be over.
+- The window's suites, run 22 times: once a layout test of the override page sat on
+  the page's real ninety seconds and failed, and once the test host ended with an
+  access violation. The first could not be repeated in 100 runs; reading every await
+  found no way for the real page to miss the end of a reload while it is connected,
+  and found the test's fake service keeping a reload "under way" for ever when the
+  connection ended before its answer was written, which the real service does not
+  do. The fake is corrected, and no test of that page can wait on the page's real
+  limit any more. The access violation did not come again in 15 runs with crash
+  capture; nothing of this app's code is unsafe or calls Windows except
+  `ProgramPlace.cs`, which was read and is right. **Its cause is not known.**
+- Found on the way and left for the owner: after a lost answer, a reload that ends
+  with the removal still pending looks to both clients like a request that never
+  arrived (the status is as before), so it is sent once more: one more restart of the
+  display adapter than was asked for. The rule is this contract's ("The rule now, in
+  the window and on the command line"); telling the two apart needs the state to say
+  when the last reload ended.
+
+*Still owed:* the window's reader did not compare the budget's, the clamp's and the
+guard's sentences with the command line's word for word; the suspend's reader did
+not reach the command line's own waits, the NVIDIA backend's close timing or the
+window; the calibration's reader did not reach the energy meter's query, the cap's
+put-back at a start or the offline removal's deletion.
+
+Tests after all of it: 2,663 Rust tests (5 ignored) and 273 and 652 in the window (925), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): the fifth set of 96 runs was clean, after the four test races named above were corrected; the four sets before it had 95, 95, 95 and 92 clean runs, one of the failures being Windows' error 1702 for a read of the power plan with 384 threads asking at once, as in the fifth round.
 
 ## Capability model
 
@@ -1912,7 +2093,8 @@ machine can give.
   afterwards.
 - *What is refused, with nothing stored:* a step in the wrong power state; a battery
   whose rate cannot be read or does not move; no energy meter; a cap this app has
-  applied by hand (clear it first); a battery below 30 %; a result that does not add up
+  applied by hand (clear it first; a cap that an earlier calibration could not put
+  back is named as that since 2026-12-02); a battery below 30 %; a result that does not add up
   (a reserve below 2 W or above 150 W, a CPU minimum that is not below the draw without
   the cap). A GPU whose draw cannot be read is counted into the reserve, which errs on
   the high side, and the result says so.
@@ -1948,7 +2130,10 @@ has run on a real machine yet,** and no agent ran one.
   reading it needs (the power state included) is missing for ten seconds, on cancel, at a
   stop of the service and at a shutdown of Windows, each with its sentence, the load
   stopped and the cap cleared. It also ends, leaving the other value alone, when somebody
-  sets a cap by hand during it or replaces the one it set.
+  sets a cap by hand during it or replaces the one it set. Since 2026-12-02 it also
+  ends when nothing looked at it for more than three seconds (a sleep, or a service
+  held up), and the load stops by itself ten seconds after the run's limit; see
+  "The ninth round".
 - *The numbers* are in `budget.json` in the data folder. The in-process engine reads that
   file and stores nothing.
 - *The service:* `get_budget`, `start_calibration`, `cancel_calibration`,
@@ -2238,6 +2423,9 @@ choice 1 of "The clamp" and what the governor was for; choices 2, 3 and 4 stand.
   seconds each, and the draw read at each, until two steps in a row no longer raise it
   (the cap has stopped binding) or the package and the GPUs together come within 15 W of
   the allowance, where it stops. So the calibration itself can never take the pair over.
+  (Since 2026-12-02 it also stops, and is stored if it has three points, at the power
+  plan's own maximum processor frequency, above which the plan binds and not the
+  calibration.)
   It is refused while a GPU draws more than a third of its highest limit: close what uses
   the GPU first. Its first point is the CPU minimum.
 - *The load is made heavier,* since the plain loop drew 103 W where another load drew
@@ -2289,7 +2477,8 @@ rule now):
   set,* which follows at the next pass.
 - *In the curve's calibration:* an end by the headroom puts the cap back to the floor
   before the load stops, as an end by a waking GPU does; a point with no reading in its
-  counted seconds is passed over and the ten-second rule ends the run; a GPU whose draw
+  counted seconds (since 2026-12-02: with fewer than three) is passed over and the
+  ten-second rule ends the run; a GPU whose draw
   cannot be read counts as a missing reading; a cap set by hand during the run ends it;
   the end shown to the clients is the latest possible, 182 seconds (8 and 29 times 6).
   **The load never runs without a cap this run has set:** if a write of the cap fails,
@@ -3176,6 +3365,11 @@ named constant):
 - *Off mains:* a reading known to be on battery ends a sag at once; a reading whose
   power state is not known only breaks the runs, and ends the watch on the charge.
   The minute's hold after a sag runs on by the clock.
+- *A gap* (since 2026-12-02): two readings more than 20 seconds apart are not one
+  series. The guard forgets what it watched (a sag under way ends unjudged and its
+  trim with it, the watch on the charge, the flagged readings, the resting voltage),
+  learns nothing from it, says so once and settles as after coming onto mains. A
+  limit already learned and stored is not touched. See "The ninth round".
 - **With the cap at its floor nothing more is learned.** A proof then says so in the
   log, once for the run, with the draw and by how much the CPU's floor draw is over
   its share: a lower limit would change nothing, since the guard steers the CPU's cap
@@ -4489,7 +4683,8 @@ that says "restart" describes what is built; this paragraph is what replaces it.
   restart not known to have happened makes no verdict; see "The seventh round".)
   While a reload is under way the override's state says
   when it began (`reload_begun_at_unix_s`), and the clients wait on the state. The
-  thirty seconds of step 6 are counted by the supervisor from Windows' answer; when they
+  thirty seconds of step 6 are counted by the supervisor from Windows' answer (since
+  2026-12-02 on a clock that does not run while the machine sleeps); when they
   pass without the adapter's interface, the values are deleted through the registry
   alone, as the offline removal does it, and the adapter is restarted once more.
 - *First, an experiment* on the development laptop, which raises nothing: with the proof's
@@ -5515,7 +5710,7 @@ yet,** and no agent ever ran the code that does.
   else, a change in part included, is deleted and the adapter restarted once more.
   Without a reload record a driver that loaded the planned values is the first run under
   the override, with its check after two minutes, as at a start of Windows.
-- *The thirty seconds* run from Windows' answer until an engine is in use that has the
+- *The thirty seconds* (of time awake, since 2026-12-02) run from Windows' answer until an engine is in use that has the
   journal's GPU and is well: not on the generic backend, not degraded, its firmware
   version and power policies readable. If they pass, the values are deleted through the
   registry alone, the override is closed as `reload_failed`, and the adapter is restarted

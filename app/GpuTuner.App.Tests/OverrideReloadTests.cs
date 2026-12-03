@@ -512,6 +512,41 @@ public sealed class OverrideReloadTests
         Assert.False(await session.Read(p => p.ReloadMessageIsError));
     }
 
+    /// <summary>
+    /// Brief P48-X: the reload is carried out, and the connection ends before its answer can be
+    /// written. The service's reload ends all the same; the fake's did not (it ended a reload
+    /// only when it dropped the connection after a written answer), so the page read "under
+    /// way" for ninety seconds. The page's clock stands still here: only an end ends the wait.
+    /// </summary>
+    [Fact]
+    public async Task AReloadWhoseConnectionEndsBeforeItsAnswerIsWrittenStillEnds()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var session = await Start(s =>
+        {
+            s.Fake.State(Ceilings("written", loaded: false));
+            s.Fake.Outcomes.Enqueue(Ceilings("on_trial"));
+            s.Fake.ReloadAnswerHeld = release.Task;
+        });
+        await session.UseClock();
+        var first = session.Connection;
+
+        var pressing = session.Ui.RunAsync(() => session.Page.ReloadAsync());
+        await session.Ui.Until(
+            () => session.Fake.Event()["data"]!["state"]!["reload_begun_at_unix_s"] is not null,
+            "the reload is carried out");
+        // The reload is carried out; its connection ends before the answer.
+        await first.DisposeAsync();
+        await session.Ui.Until(
+            () => session.Connections == 2 && session.Window.IsConnected && session.Page.HasReloadStateLine,
+            "the window is back and reads the reload under way");
+        release.SetResult();
+        await pressing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(InForceLine, await session.Read(p => p.ReloadMessage));
+        Assert.Equal(1, session.Fake.Count(Methods.ReloadDriver));
+    }
+
     [Theory]
     [InlineData(OverrideStatus.Written, OverrideStatus.OnTrial, true)]
     [InlineData(OverrideStatus.RemovalPending, OverrideStatus.None, true)]

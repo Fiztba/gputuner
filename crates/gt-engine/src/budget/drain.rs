@@ -23,6 +23,10 @@
 //!   guard forget its evidence too (the sag a second one would be paired
 //!   with, the watch on the charge), also when nothing is learned yet
 //!   ([`super::guard::Guard::forget`]).
+//! - *A gap in the readings* (a suspend, a sampler held up, a calibration,
+//!   during which the guard is not fed): the guard starts anew
+//!   ([`super::guard::GAP_SECONDS`]); a trim it held ends here like any
+//!   other, with a line that names the gap. What is stored is not touched.
 
 use gt_core::budget::watts_text;
 use gt_core::cpu_cap::{CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ};
@@ -157,7 +161,7 @@ impl Budget {
         };
         let (answer, changed) = answer;
         lines.extend(answer.lines.iter().map(|line| format!("budget: {line}")));
-        let mut notable = changed || answer.new_sag || answer.sag_ended || answer.not_learned.is_some();
+        let mut notable = changed || answer.new_sag || answer.sag_ended || answer.broken || answer.not_learned.is_some();
         let mut file = file;
         if let Some(learned) = answer.learn {
             notable = true;
@@ -202,11 +206,18 @@ impl Budget {
             mem.guard_ceiling = None;
             mem.governor.set_ceiling(None);
             notable = true;
-            lines.push(format!(
-                "budget: the sag has ended and the {HOLD_AFTER_SAG_SECONDS} s after it are over: the drain \
-                 guard's trim ends, and the clamp brings the cap back up to the standing cap a step at a \
-                 time while the draw leaves room."
-            ));
+            lines.push(if answer.broken {
+                // The guard has said why: the gap in its readings.
+                "budget: with that gap in its readings the drain guard's trim ends, and the clamp brings \
+                 the cap back up to the standing cap a step at a time while the draw leaves room."
+                    .to_owned()
+            } else {
+                format!(
+                    "budget: the sag has ended and the {HOLD_AFTER_SAG_SECONDS} s after it are over: the drain \
+                     guard's trim ends, and the clamp brings the cap back up to the standing cap a step at a \
+                     time while the draw leaves room."
+                )
+            });
         }
         Fed { file, new_sag: answer.new_sag, notable }
     }

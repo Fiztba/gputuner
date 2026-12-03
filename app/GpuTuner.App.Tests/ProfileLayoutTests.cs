@@ -270,6 +270,52 @@ public sealed class ProfileLayoutTests
         });
     }
 
+    [Fact]
+    public async Task WithNothingToStoreTheLineUnderTheBoxSaysWhySaveIsOffAndFits()
+    {
+        // The temperature limit cannot be set; the power limit could be, but nothing is applied
+        // and no slider was moved.
+        await using var session = await TuningSession.StartAsync(
+            s =>
+            {
+                s.Tuning.ServeLimits();
+                s.Tuning.Control(control =>
+                {
+                    control["state"] = "read_only";
+                    control["note"] = "this driver offers no way to set it";
+                });
+            },
+            ui: WpfHost.Ui);
+
+        var board = await ShowAsync(session, Widths[0]);
+        foreach (var width in Widths)
+        {
+            var (texts, problems) = await session.Ui.RunAsync(async () =>
+            {
+                board.Layout(width);
+                await Idle();
+                board.Layout();
+                if (Environment.GetEnvironmentVariable("GPUTUNER_TEST_SHOTS") is { Length: > 0 } folder)
+                {
+                    board.Save(folder, $"profiles-nothing-to-save-{width:0}");
+                }
+
+                return (board.ShownTexts(), board.Problems());
+            });
+
+            Assert.Equal(
+                [SaveLabel, ViewModels.TuningViewModel.NothingToSave],
+                texts.SkipWhile(text => text != SaveLabel).Take(2));
+            Assert.True(problems.Count == 0, $"At {width:0} px wide: {string.Join("; ", problems)}.");
+        }
+
+        await session.Ui.Run(() =>
+        {
+            Assert.True(board.NameBox.IsEnabled);
+            Assert.False(board.Button("Save as profile").IsEnabled);
+        });
+    }
+
     /// <summary>Collects what WPF reports about bindings that do not work.</summary>
     private sealed class BindingReports : TraceListener
     {

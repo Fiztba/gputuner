@@ -54,4 +54,38 @@ public sealed class ReplyShapeTests
         Assert.NotNull((await settings.WaitAsync(Patience)).Settings);
         Assert.True(client.IsConnected);
     }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"settings\":null}")]
+    public async Task ARatingAnswerWithoutItsSettingsFailsItsRequestAndNothingElse(string result)
+    {
+        var (client, server) = await ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        var rating = client.SetAdapterRatingAsync(300_000);
+        var request = await Receive(server);
+        await Send(server, new JsonObject
+        {
+            ["id"] = request["id"]!.GetValue<int>(),
+            ["ok"] = true,
+            ["result"] = JsonNode.Parse(result),
+        });
+
+        // An answer that does not say what is stored is one this version cannot read, as a reply
+        // without "ok" or "result" is; the window then says so, and does not read it as stored.
+        var ex = await Assert.ThrowsAsync<ServiceDisconnectedException>(() => rating.WaitAsync(Patience));
+        Assert.IsType<JsonException>(ex.InnerException);
+        Assert.Contains("set_adapter_rating", ex.Message);
+        Assert.True(client.IsConnected);
+
+        // With its settings the same answer is read.
+        var again = client.SetAdapterRatingAsync(300_000);
+        var second = await Receive(server);
+        var answer = JsonNode.Parse(Schema("set_adapter_rating.response.json"))!;
+        answer["id"] = second["id"]!.GetValue<int>();
+        await Send(server, answer);
+        Assert.NotNull((await again.WaitAsync(Patience)).Settings);
+    }
 }

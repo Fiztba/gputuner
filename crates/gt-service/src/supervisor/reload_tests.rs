@@ -247,15 +247,24 @@ fn an_adapter_that_does_not_come_back_is_handled_through_the_registry_alone_then
 /// alone and exactly one more restart, never a third.
 fn unwell_return_is_reload_failed(tag: &str, unwell: impl FnOnce(&Machine)) -> String {
     let machine = Arc::new(Machine::new(tag));
-    let rig = machine.rig(Timing { reload_wait: Duration::from_millis(400), ..quiet() });
+    let wait = Duration::from_millis(1_500);
+    let rig = machine.rig(Timing { reload_wait: wait, ..quiet() });
     wait_for("the engine", || machine.status(&rig) == Some(OverrideStatus::Written));
     let first = rig.slot.get().unwrap();
+    // From before Windows is asked: the wait cannot have begun earlier.
+    let asked = Instant::now();
     machine.reload(&rig);
     unwell(&machine);
     machine.back_with(174_000);
     wait_for("the new engine", || rig.slot.get().is_some_and(|engine| !Arc::ptr_eq(&engine, &first)));
-    // Taken into use, and the wait goes on.
-    assert_eq!(rig.adapters.reloads().len(), 1, "an unwell engine ends no wait");
+    // Taken into use, and the wait goes on. Only while the wait cannot be
+    // over: on a machine so busy that the new engine came after it (seen
+    // under load with a wait of 400 ms, 2026-12-02) the list being empty
+    // says nothing, and what follows is checked all the same.
+    let waiting = rig.adapters.reloads().len();
+    if asked.elapsed() < wait {
+        assert_eq!(waiting, 1, "an unwell engine ends no wait");
+    }
     wait_for("the second restart", || machine.watcher.restarts().len() == 2);
     assert_eq!(machine.registry.deleted(), ["romOverride00"]);
     assert!(machine.ceiling.key_now().is_empty());
@@ -455,7 +464,13 @@ fn an_arrival_after_a_lost_answer_is_evidence_of_the_restart() {
     assert!(machine.journal().reload.is_some_and(|record| record.restarted.is_none()));
     machine.back_with(175_000);
     wait_for("the verdict", || machine.status(&rig) == Some(OverrideStatus::Ineffective));
-    let seen = machine.lines("the restart of the display adapter is known to have happened");
+    // The evidence is in the record before the engine decides; the
+    // discovery writes its lines to the log after it has decided, so the
+    // line is waited for (the verdict was seen without it once under load,
+    // 2026-12-02).
+    let known = "the restart of the display adapter is known to have happened";
+    wait_for("the line of the evidence", || !machine.lines(known).is_empty());
+    let seen = machine.lines(known);
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(seen[0].contains("arrive"), "{seen:?}");
     machine.tidy(rig);

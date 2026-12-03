@@ -200,6 +200,8 @@ public sealed class OverrideLayoutTests
         session.Fake.Respond = OverridePageTests.Answer(Methods.PlanOverride, _ => OverridePageTests.ProofPlan());
         session.Picks.Enqueue(LoadChoice.Now);
         await session.Press(p => p.RunProofAsync());
+        // Two reloads, each with its outcome: a third would find none left and stay under way.
+        Assert.Equal(2, session.Fake.Count(Methods.ReloadDriver));
         // Then the lone reload, which Windows answers with "restart Windows".
         session.Fake.ReloadAnswer = "windows_restart_needed";
         await session.Press(p => p.ReloadAsync());

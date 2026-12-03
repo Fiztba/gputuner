@@ -87,6 +87,42 @@ fn entries_changed_while_the_list_is_judged_are_left_as_they_are_now() {
     assert!(engine.shutdown_within(Duration::from_secs(5)));
 }
 
+/// Brief P48-V, finding 1: the lid closes two seconds after Windows answered
+/// a restart and opens eight hours later. `std::time::Instant` counts the
+/// time the machine was suspended (QueryPerformanceCounter), so the wait as
+/// it was counted, `now.duration_since(answered) >= wait` on `Instant`s, was
+/// over at the wake, before discovery had run. Counted on the awake clock it
+/// has two seconds behind it, and runs out only after thirty seconds of
+/// awake time.
+#[test]
+fn a_sleep_inside_the_wait_after_a_restart_does_not_end_it() {
+    let wait = crate::supervisor::RELOAD_WAIT;
+    let slept = Duration::from_secs(8 * 3_600);
+    let awake = Duration::from_secs(2);
+    // The decision as it was made, on the clock that counts the sleep.
+    let answered_then = Instant::now();
+    let woke_then = answered_then + slept + awake;
+    assert!(woke_then.duration_since(answered_then) >= wait, "the old wait was over at the wake");
+
+    let adapters = adapters();
+    let gpu = GpuId::new("g0");
+    adapters.reload_answered(&gpu, "a0", 1);
+    let answered = adapters.reloads()[0].answered;
+    // At the wake the awake clock has moved by two seconds.
+    let woke = answered.after(awake);
+    assert!(!adapters.reloads()[0].is_due(woke, wait));
+    assert!(adapters.reloads_due_at(wait, woke).is_empty(), "not due after a sleep");
+    assert_eq!(adapters.reloads().len(), 1, "it waits on");
+    // A moment before thirty seconds of awake time it still waits; at
+    // thirty it is due, and taken out.
+    let almost = answered.after(wait - Duration::from_millis(1));
+    assert!(adapters.reloads_due_at(wait, almost).is_empty());
+    let due = adapters.reloads_due_at(wait, answered.after(wait));
+    assert_eq!(due.len(), 1, "{due:?}");
+    assert_eq!((due[0].gpu.clone(), due[0].attempt), (gpu, 1));
+    assert!(adapters.reloads().is_empty());
+}
+
 /// Finding 1: what the watch sees of an adapter whose restart this app
 /// asked for is the evidence that it restarted; an event about another
 /// adapter, a cancelled stop, and an event before the restart was asked

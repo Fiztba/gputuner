@@ -11,6 +11,14 @@ public sealed partial class TuningViewModel
 
     internal const string NoProfiles = "No profile is stored for this GPU model yet.";
 
+    /// <summary>
+    /// Under the name box while "Save as profile" is off for want of anything to store: the
+    /// temperature limit cannot be set here, nothing is applied by this app, no slider was moved.
+    /// </summary>
+    internal const string NothingToSave =
+        "Nothing to save yet: this app has applied no limit on this GPU, and no slider was moved. Move a " +
+        "limit's slider, and its value can be saved as a profile.";
+
     internal const string UnreadableProfiles =
         "The service's answer about profiles could not be read by this version of the window.";
 

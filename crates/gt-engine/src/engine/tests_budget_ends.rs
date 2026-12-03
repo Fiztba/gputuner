@@ -54,6 +54,11 @@ fn ended(rig: &BudgetRig) -> String {
 #[test]
 fn plugging_in_ends_the_reserve_and_pulling_the_cable_ends_the_cpu_minimum() {
     let rig = loaded("budget-end-plugged");
+    // The service looks at the run several times a second between passes.
+    for second in 47..50 {
+        rig.at(second);
+        assert!(rig.engine.calibration_tick().is_empty());
+    }
     let lines = rig.pass(50, on_mains(Some(150_000)));
     let text = ended(&rig);
     assert!(text.contains("after 50 s") && text.contains("plugged in"), "{text}");
@@ -79,10 +84,13 @@ fn a_reading_missing_for_ten_seconds_ends_it_with_or_without_passes() {
     assert!(text.contains("CPU package's draw was not read for ten seconds"), "{text}");
     rig.finish();
 
-    // No pass at all (the sampler stopped): the tick ends it.
+    // No pass at all (the sampler stopped), while the service still looks
+    // at the run: the look ends it.
     let rig = loaded("budget-end-silent");
-    rig.at(55);
-    assert!(rig.engine.calibration_tick().is_empty());
+    for second in 47..=55 {
+        rig.at(second);
+        assert!(rig.engine.calibration_tick().is_empty(), "second {second}");
+    }
     rig.at(56);
     let lines = rig.engine.calibration_tick();
     assert!(!lines.is_empty());
@@ -175,7 +183,9 @@ fn a_load_or_a_cap_that_cannot_be_started_or_set_ends_it() {
     // The reserve starts its load only after the idle phase.
     rig.pass(1, on_battery(Some(-40_000), Some(16_000), 80));
     rig.engine.start_calibration(CalibrationStep::Reserve, WHO).unwrap();
-    rig.pass(46, on_battery(Some(-40_000), Some(16_000), 80));
+    for second in 2..=46 {
+        rig.pass(second, on_battery(Some(-40_000), Some(16_000), 80));
+    }
     let text = ended(&rig);
     assert!(text.contains("load could not be started: no threads"), "{text}");
     rig.finish();

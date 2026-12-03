@@ -304,6 +304,8 @@ public sealed partial class TuningViewModel : ObservableObject
         Raise(nameof(CanPutBack));
         Raise(nameof(CanNameProfile));
         Raise(nameof(CanSaveProfile));
+        Raise(nameof(SaveProfileNote));
+        Raise(nameof(HasSaveProfileNote));
         ShowLimitSwitches();
         ShowProfileSwitches(Selected());
     }

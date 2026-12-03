@@ -289,8 +289,18 @@ public sealed partial class ServiceClient : IAsyncDisposable
             }
 
             var result = await completion.Task.WaitAsync(ct).ConfigureAwait(false);
-            return result.Deserialize<TResult>(JsonOptions.Wire)
+            var value = result.Deserialize<TResult>(JsonOptions.Wire)
                 ?? throw new ServiceDisconnectedException($"The service sent an empty result for '{method}'.");
+            // A result without what makes it an answer fails this request only, as a reply
+            // without "ok" or "result" does: the connection goes on.
+            if (value is IRequiredMembers { Missing: { } missing })
+            {
+                throw new ServiceDisconnectedException(
+                    $"The service answered '{method}' without its {missing}.",
+                    new JsonException($"The result has no \"{missing}\"."));
+            }
+
+            return value;
         }
         catch (JsonException ex)
         {

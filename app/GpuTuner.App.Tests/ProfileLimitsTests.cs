@@ -53,6 +53,33 @@ public sealed class ProfileLimitsTests
     }
 
     [Fact]
+    public async Task WithNothingToStoreSaveIsOffAndTheLineUnderTheBoxSaysWhy()
+    {
+        // The temperature limit cannot be set here; the power limit can, but nothing is applied
+        // by this app and no slider was moved. Before, the button was on and did nothing.
+        await using var session = await StartAsync(s => s.Tuning.Control(control =>
+        {
+            control["state"] = "read_only";
+            control["note"] = "this driver offers no way to set it";
+        }));
+
+        var section = await session.Section();
+        Assert.True(section.CanName);
+        Assert.False(section.CanSave);
+        Assert.Equal(TuningViewModel.NothingToSave, await session.Ui.Run(() => session.Card.SaveProfileNote));
+        Assert.True(await session.Ui.Run(() => session.Card.HasSaveProfileNote));
+        await session.SaveProfileAsync("Empty");
+        Assert.Equal(0, session.Tuning.Count(Methods.PutProfile));
+
+        // A moved slider is something to store: the button comes on and the line goes.
+        await session.MoveLimit(ControlId.PowerLimit, 100000);
+        Assert.True((await session.Section()).CanSave);
+        Assert.False(await session.Ui.Run(() => session.Card.HasSaveProfileNote));
+        await session.SaveProfileAsync("Lower");
+        Assert.Equal("{\"power_limit_mw\":100000}", Saved(session));
+    }
+
+    [Fact]
     public async Task SaveStoresWhatIsAppliedAndTheMovedValueWins()
     {
         await using var session = await StartAsync(s => s.Tuning.ApplyElsewhere(new JsonObject

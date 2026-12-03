@@ -198,11 +198,49 @@ fn a_call_in_flight_that_does_not_end_in_time_leaves_the_backend_as_it_was() {
     let waited = started.elapsed();
     assert!(waited >= Duration::from_millis(200), "{waited:?}");
     assert!(waited < Duration::from_millis(1200), "{waited:?}");
+    // The close gave up with the call still in flight: nothing was closed
+    // under it.
+    {
+        let libs = b.libs.try_lock();
+        assert!(libs.is_err(), "the call in flight still holds the lock");
+    }
+    assert_ne!(before, BackendHealth::Degraded(ADAPTER_RESTARTING.into()));
     holder.join().unwrap();
-    // Nothing changed: not closed, the same health, the same answers.
+}
+
+/// A close that gave up at its limit is still owed: the adapter is stopping
+/// whether or not the call in flight has ended. The first call that has the
+/// lock after it makes the close itself, so that no call asked for after a
+/// close reaches a library, on any backend that shares them.
+#[test]
+fn a_close_that_was_not_in_time_is_made_by_the_next_call_that_has_the_lock() {
+    let b = not_loaded();
+    let other = NvidiaBackend::new(Arc::clone(&b.libs), 1, None);
+    let holder = hold_the_lock(&b, Duration::from_millis(600));
+    assert!(!b.close_within(Duration::from_millis(100)));
+    holder.join().unwrap();
+    // The first call after it, of the other backend: answered as closed.
+    all_restarting(&other.sample(other.id(), 1).errors);
+    assert!(says_restarting(&b.read_override_values(b.id()).unwrap_err()));
+    assert_eq!(b.write_platform_target(b.id(), 175_000), Err(write_refused()));
+    for one in [&b, &other] {
+        assert!(one.is_closed());
+        assert_eq!(one.health(), BackendHealth::Degraded(ADAPTER_RESTARTING.into()));
+    }
+    // Asked again, the close has nothing left to do and says so at once.
+    assert!(b.close_within(Duration::ZERO));
+}
+
+/// Without a close asked for, a call closes nothing.
+#[test]
+fn a_call_closes_nothing_while_no_close_was_asked_for() {
+    let b = not_loaded();
+    let before = b.health();
+    let holder = hold_the_lock(&b, Duration::from_millis(50));
+    holder.join().unwrap();
+    assert!(!says_restarting(&b.read_override_values(b.id()).unwrap_err()));
     assert!(!b.is_closed());
     assert_eq!(b.health(), before);
-    assert!(!says_restarting(&b.read_override_values(b.id()).unwrap_err()));
 }
 
 #[test]

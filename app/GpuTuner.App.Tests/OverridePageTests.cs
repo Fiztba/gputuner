@@ -832,7 +832,12 @@ public sealed class OverridePageTests
         await Expect(session.Page.CoreInput, "150", "Core rail current ceiling has to be above the factory maximum of 150.0 A.");
         await Expect(
             session.Page.BoardInput, "ten",
-            "Not a number: give the board input current ceiling in amperes, for example 160.5.");
+            "Not a number: give the board input current ceiling in amperes, with \".\" as the decimal point, for example 160.5.");
+        // On a Windows whose decimal separator is a comma the box still reads only a ".", and says so.
+        await Expect(
+            session.Page.CoreInput, "250,5",
+            "Not a number: give the core rail current ceiling in amperes, with \".\" as the decimal point, for example 160.5.");
+        await session.Ui.Run(() => session.Page.CoreInput.Text = string.Empty);
         await session.Press(p => p.CheckAsync());
         Assert.Equal(0, session.Fake.Count(Methods.PlanOverride));
 

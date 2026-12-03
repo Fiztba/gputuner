@@ -54,9 +54,56 @@ impl AwakeInstant {
     }
 }
 
+/// A moment on the clock that only runs while the machine is awake, for the
+/// crates that run this engine: the service counts on it the waits after
+/// which something is deleted, closed as failed, restarted or put back, so
+/// that a sleep in the middle does not end them (brief P48-V). The same
+/// clock as the sampler's ([`crate::Engine::last_pass_age`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AwakeMoment(AwakeInstant);
+
+impl AwakeMoment {
+    /// The current moment. Read-only.
+    pub fn now() -> Self {
+        Self(AwakeInstant::now())
+    }
+
+    /// How long the machine has been awake since this moment.
+    pub fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    /// Awake time from `earlier` to this moment; zero when `earlier` is not
+    /// earlier. Pure.
+    pub fn since(&self, earlier: Self) -> Duration {
+        self.0.since(earlier.0)
+    }
+
+    /// The moment `awake` of awake time after this one (to the clock's
+    /// 100 ns, saturating at its end). Pure: the clock a test moves by hand.
+    pub fn after(&self, awake: Duration) -> Self {
+        let ticks = u64::try_from(awake.as_nanos() / 100).unwrap_or(u64::MAX);
+        Self(AwakeInstant { ticks: self.0.ticks.saturating_add(ticks) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moment_for_other_crates_reads_the_same_clock_and_can_be_moved_by_hand() {
+        let first = AwakeMoment::now();
+        let inner = AwakeInstant::now();
+        assert!(inner >= first.0, "the same clock");
+        let later = first.after(Duration::from_secs(2));
+        assert_eq!(later.since(first), Duration::from_secs(2));
+        assert_eq!(first.since(later), Duration::ZERO);
+        assert!(later > first);
+        assert_eq!(first.after(Duration::from_nanos(150)).since(first), Duration::from_nanos(100), "100 ns units");
+        assert_eq!(first.after(Duration::MAX).0.ticks, u64::MAX);
+        assert!(first.elapsed() < Duration::from_secs(30));
+    }
 
     #[test]
     fn the_clock_advances_and_never_reads_backwards() {

@@ -80,12 +80,7 @@ public sealed partial class BudgetViewModel
     public Task ForgetAsync()
     {
         if (!CanForget || _state?.Guard?.Learned is not { } learned) return Task.CompletedTask;
-        if (!Asked(ForgetQuestion(_state)))
-        {
-            Report(Part.Guard, "Not forgotten. " + Declined, isError: false);
-            Render();
-            return Task.CompletedTask;
-        }
+        if (!GoOn(ForgetQuestion(_state), Part.Guard, "Not forgotten")) return Task.CompletedTask;
 
         // The question may have stood open a while: it must still be the limit it named.
         if (!CanForget || _state?.Guard?.Learned != learned)

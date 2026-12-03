@@ -17,6 +17,7 @@
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
+pub use awake::AwakeMoment;
 pub use gt_core as core;
 
 mod awake;

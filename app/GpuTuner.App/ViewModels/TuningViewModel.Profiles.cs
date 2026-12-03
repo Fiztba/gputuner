@@ -82,8 +82,23 @@ public sealed partial class TuningViewModel
         _client is not null && (_canChange || Limits.Any(row => row.CanChange))
         && _profiles is { Kind: ProfilesLoadKind.Loaded };
 
-    /// <summary>True while "Save as profile" may be pressed. False during any call.</summary>
-    public bool CanSaveProfile => CanNameProfile && !_calling && !_reading;
+    /// <summary>
+    /// True while "Save as profile" may be pressed: there is something to store, and no call is
+    /// running. Where the temperature limit cannot be set, nothing is applied by this app and no
+    /// slider was moved, there is nothing; <see cref="SaveProfileNote"/> then says so.
+    /// </summary>
+    public bool CanSaveProfile => CanNameProfile && HasProfileValues && !_calling && !_reading;
+
+    /// <summary>
+    /// Under the name box, while the box may be typed in but there is nothing to store: why
+    /// "Save as profile" is off, and what makes it work. Empty otherwise.
+    /// </summary>
+    public string SaveProfileNote => CanNameProfile && !HasProfileValues ? NothingToSave : string.Empty;
+
+    public bool HasSaveProfileNote => SaveProfileNote.Length > 0;
+
+    /// <summary>True when a new profile would store at least one value.</summary>
+    private bool HasProfileValues => !LimitValues.IsEmpty(ProfileValues());
 
     /// <summary>What the last request about a profile came to; empty when there is nothing to say.</summary>
     public string ProfileMessage

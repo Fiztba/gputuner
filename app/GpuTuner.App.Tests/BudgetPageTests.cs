@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json.Nodes;
 using GpuTuner.App.ViewModels;
 using GpuTuner.Ipc;
@@ -691,5 +692,321 @@ public sealed class BudgetPageTests
         Assert.Equal(0, await session.Ui.Run(() => session.Window.SelectedPage));
         await session.Ui.Run(() => session.Window.ShowBudgetPage());
         Assert.Equal(MainViewModel.BudgetPageIndex, await session.Ui.Run(() => session.Window.SelectedPage));
+    }
+
+    /// <summary><see cref="FakeBudget.Ready"/> with the CPU's curve being measured.</summary>
+    private static JsonObject Measuring() => With(FakeBudget.Ready(), state => state["calibration"] = new JsonObject
+    {
+        ["step"] = "cpu_minimum",
+        ["phase"] = "loaded",
+        ["started_at_unix_s"] = 1762790600,
+        ["ends_at_unix_s"] = 1762790782,
+        ["cap_mhz"] = 1000,
+        ["last_point"] = null,
+    });
+
+    private static BudgetState Parsed(JsonObject state) =>
+        System.Text.Json.JsonSerializer.Deserialize<BudgetState>(state.ToJsonString(), JsonOptions.Wire)!;
+
+    [Fact]
+    public async Task AQuestionThatCannotBeAskedIsSaidAsSuchAndNothingIsSent()
+    {
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Ready()));
+
+        // Nobody to ask: not the user's "no", and nothing goes out.
+        await session.Ui.Run(() => session.Page.Ask = null);
+        await session.Press(p => p.SwitchAsync());
+        await session.Press(p => p.MeasureCurveAsync());
+        await session.Press(p => p.ForgetAsync());
+        await session.Ui.Run(() =>
+        {
+            var page = session.Page;
+            Assert.Equal("Not switched on: the window could not ask its question, so nothing was sent.", page.SwitchMessage);
+            Assert.True(page.SwitchMessageIsError);
+            Assert.Equal("Not started: the window could not ask its question, so nothing was sent.", page.MeasureMessage);
+            Assert.True(page.MeasureMessageIsError);
+            Assert.Equal("Not forgotten: the window could not ask its question, so nothing was sent.", page.GuardMessage);
+            Assert.True(page.GuardMessageIsError);
+        });
+
+        // "Cancel" is the user's no, in its own words.
+        await session.Ui.Run(() => session.Page.Ask = _ => false);
+        await session.Press(p => p.SwitchAsync());
+        Assert.Equal("Not switched on. Nothing was sent.", await session.Read(p => p.SwitchMessage));
+
+        // A dialog that fails to show asked nothing either.
+        await session.Ui.Run(() => session.Page.Ask = _ => throw new InvalidOperationException("no window to show it over"));
+        await session.Press(p => p.SwitchAsync());
+        Assert.Equal(
+            "Not switched on: the window could not ask its question, so nothing was sent.",
+            await session.Read(p => p.SwitchMessage));
+
+        Assert.Equal(
+            0,
+            session.Fake.Count(Methods.SetBudgetEnabled) + session.Fake.Count(Methods.StartCalibration)
+            + session.Fake.Count(Methods.ForgetLearnedLimit));
+    }
+
+    [Fact]
+    public async Task AnEventThatCameWhileTheBudgetWasReadIsNotOverwrittenByTheOlderAnswer()
+    {
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(Measuring()));
+        Assert.True(await session.Read(p => p.HasRun));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var built = Measuring();
+        session.Fake.Respond = async request =>
+        {
+            if (request["method"]!.GetValue<string>() != Methods.GetBudget) return null;
+            await release.Task;
+            return FakeBudget.Ok(built);
+        };
+        var reads = session.Fake.Count(Methods.GetBudget);
+
+        // "Read again": the answer is built while the measurement still runs...
+        await session.Ui.Run(() => { _ = session.Page.ReadAgainAsync(); });
+        await session.Ui.Until(() => session.Fake.Count(Methods.GetBudget) > reads, "the read is on its way");
+        // ...the measurement ends, and its event reaches the window first.
+        await session.PushAsync(FakeBudget.Ready());
+        release.SetResult();
+        await session.Settled();
+
+        await session.Ui.Run(() =>
+        {
+            var page = session.Page;
+            Assert.False(page.HasRun);
+            Assert.False(page.CanCancelMeasure);
+            Assert.True(page.CanMeasure);
+            Assert.True(page.CanSwitch);
+            Assert.False(page.IsOld);
+        });
+    }
+
+    [Fact]
+    public async Task AnAnswerToAChangeThatAnEventOvertookIsNotShownOverItAndTheBudgetIsReadAgain()
+    {
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Ready()));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Fake.Respond = async request =>
+        {
+            if (request["method"]!.GetValue<string>() != Methods.StartCalibration) return null;
+            await release.Task;
+            return FakeBudget.Ok(Measuring());
+        };
+
+        // The answer to "Measure" says the measurement runs; before it arrives, the event that
+        // it has ended (as soon as it began) is already on the page.
+        await session.Ui.Run(() => { _ = session.Page.MeasureCurveAsync(); });
+        await session.Ui.Until(() => session.Fake.Count(Methods.StartCalibration) == 1, "the request is on its way");
+        await session.PushAsync(FakeBudget.Ready());
+        var reads = session.Fake.Count(Methods.GetBudget);
+        release.SetResult();
+        await session.Ui.Until(() => session.Fake.Count(Methods.GetBudget) > reads, "the budget is read again");
+        await session.Settled();
+
+        await session.Ui.Run(() =>
+        {
+            var page = session.Page;
+            Assert.Equal("Started: measuring the CPU's curve.", page.MeasureMessage);
+            Assert.False(page.HasRun);
+            Assert.False(page.CanCancelMeasure);
+            Assert.True(page.CanMeasure);
+            Assert.True(page.CanSwitch);
+        });
+        Assert.Equal(reads + 1, session.Fake.Count(Methods.GetBudget));
+
+        // With no event in between the answer is shown as it came, and nothing is read again.
+        session.Fake.Respond = null;
+        reads = session.Fake.Count(Methods.GetBudget);
+        await session.Press(p => p.MeasureCurveAsync());
+        Assert.True(await session.Read(p => p.HasRun));
+        Assert.Equal(reads, session.Fake.Count(Methods.GetBudget));
+    }
+
+    [Fact]
+    public async Task SwitchingOnSendsNothingWhenWhatTheQuestionNamedChangedWhileItWasOpen()
+    {
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Ready()));
+        var lower = Parsed(With(FakeBudget.Ready(), s =>
+        {
+            s["total_draw_limit_mw"] = 280000;
+            var clamp = s["clamp"]!.AsObject();
+            clamp["allowance_mw"] = 249000;
+            clamp["cpu_share_mw"] = 74000;
+            clamp["fitting_sustained_mw"] = 74000;
+            clamp["standing_cap_mhz"] = 2500;
+        }));
+
+        // While the question stands open (a modal dialog lets events in), a budget event changes
+        // the standing cap and the CPU's share it names; then "Switch on" is pressed.
+        await session.Ui.Run(() => session.Page.Ask = question =>
+        {
+            session.Questions.Add(question);
+            session.Page.OnBudgetEvent(lower);
+            return true;
+        });
+        await session.Press(p => p.SwitchAsync());
+
+        Assert.Contains("No core runs above 2400 MHz", Assert.Single(session.Questions).Text);
+        Assert.Equal(0, session.Fake.Count(Methods.SetBudgetEnabled));
+        Assert.Equal(
+            "Not switched on: the figures the question named changed while it was open. Look at them again. " +
+            "Nothing was sent.",
+            await session.Read(p => p.SwitchMessage));
+        Assert.False(await session.Read(p => p.SwitchMessageIsError));
+
+        // Asked again, in the figures as they are now, "Switch on" switches on.
+        await session.Ui.Run(() => session.Page.Ask = question =>
+        {
+            session.Questions.Add(question);
+            return true;
+        });
+        await session.Press(p => p.SwitchAsync());
+        Assert.Contains("No core runs above 2500 MHz", session.Questions[^1].Text);
+        Assert.Equal(1, session.Fake.Count(Methods.SetBudgetEnabled));
+        Assert.Equal("Switched on.", await session.Read(p => p.SwitchMessage));
+
+        // Switched off, then on again from elsewhere while the question stands open: nothing is sent.
+        await session.Press(p => p.SwitchAsync());
+        Assert.False(await session.Read(p => p.State!.Enabled));
+        var on = Parsed(FakeBudget.Holding());
+        await session.Ui.Run(() => session.Page.Ask = _ =>
+        {
+            session.Page.OnBudgetEvent(on);
+            return true;
+        });
+        await session.Press(p => p.SwitchAsync());
+        Assert.Equal(2, session.Fake.Count(Methods.SetBudgetEnabled));
+        Assert.Equal(
+            "Not switched on: the budget changed while the question was open, and it cannot be switched on as it " +
+            "is now. Nothing was sent.",
+            await session.Read(p => p.SwitchMessage));
+    }
+
+    [Fact]
+    public async Task AMeasurementThatCanNoLongerStartAfterItsQuestionSaysSo()
+    {
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Ready()));
+        var running = Parsed(Measuring());
+        await session.Ui.Run(() => session.Page.Ask = _ =>
+        {
+            // Another client starts one while the question stands open.
+            session.Page.OnBudgetEvent(running);
+            return true;
+        });
+
+        await session.Press(p => p.MeasureReserveAsync());
+
+        Assert.Equal(0, session.Fake.Count(Methods.StartCalibration));
+        Assert.Equal(
+            "Not started: the budget changed while the question was open, and a measurement cannot be started " +
+            "now. Nothing was sent.",
+            await session.Read(p => p.MeasureMessage));
+    }
+
+    [Fact]
+    public void TheBoxesTakeTheServicesBoundsWithADotAsTheDecimalPoint()
+    {
+        // The service's bounds: RESERVE_MIN_MW and RESERVE_MAX_MW in crates/gt-core/src/budget.rs
+        // (2 W and 150 W), ADAPTER_RATING_MIN_MW and ADAPTER_RATING_MAX_MW in
+        // crates/gt-core/src/settings.rs (20 W and 1000 W). A total draw limit has no bound of its
+        // own there (check_total_draw_limit): at most the rating, so at most 1000 W, and above the
+        // reserve, both of which the service refuses in its own sentence.
+        Assert.Equal(2_000, BudgetViewModel.ReserveMinMw);
+        Assert.Equal(150_000, BudgetViewModel.ReserveMaxMw);
+        Assert.Equal(20_000, PowerViewModel.MinRatingMw);
+        Assert.Equal(1_000_000, PowerViewModel.MaxRatingMw);
+        var core = Path.Combine(FakeService.RepositoryFolder("crates"), "gt-core", "src");
+        var budget = File.ReadAllText(Path.Combine(core, "budget.rs"));
+        var settings = File.ReadAllText(Path.Combine(core, "settings.rs"));
+        Assert.Contains("pub const RESERVE_MIN_MW: u32 = 2_000;", budget);
+        Assert.Contains("pub const RESERVE_MAX_MW: u32 = 150_000;", budget);
+        Assert.Contains("pub const ADAPTER_RATING_MIN_MW: u32 = 20_000;", settings);
+        Assert.Contains("pub const ADAPTER_RATING_MAX_MW: u32 = 1_000_000;", settings);
+
+        static long? Reserve(string text) => BudgetViewModel.TryParseReserve(text, out var mw) ? mw : null;
+        static long? Limit(string text) => BudgetViewModel.TryParseLimit(text, out var mw) ? mw : null;
+        static long? Rating(string text) => PowerViewModel.TryParseRating(text, out var mw) ? mw : null;
+
+        Assert.Equal(2_000, Reserve("2"));
+        Assert.Equal(27_500, Reserve(" 27.5 "));
+        Assert.Equal(150_000, Reserve("150"));
+        Assert.Null(Reserve("1.9"));
+        Assert.Null(Reserve("150.1"));
+        Assert.Null(Reserve("0"));
+        Assert.Null(Reserve("-3"));
+        Assert.Null(Reserve("27,5"));
+
+        Assert.Equal(280_000, Limit("280"));
+        Assert.Equal(2_500, Limit("2.5"));
+        Assert.Equal(1_000_000, Limit("1000"));
+        Assert.Null(Limit("1000.1"));
+        Assert.Null(Limit("0"));
+        Assert.Null(Limit("262,5"));
+        Assert.Null(Limit("99999999999999999999999999"));
+
+        Assert.Equal(20_000, Rating("20"));
+        Assert.Equal(65_500, Rating("65.5"));
+        Assert.Equal(1_000_000, Rating("1000"));
+        Assert.Null(Rating("19.9"));
+        Assert.Null(Rating("1000.1"));
+        Assert.Null(Rating("65,5"));
+
+        // Each box's sentence says its bounds and that "." is the decimal point: on a Windows that
+        // writes "65,5" the refusal is explained.
+        Assert.Equal(
+            "Enter the reserve in watts, from 2 to 150, with \".\" as the decimal point (for example 31 or 27.5).",
+            BudgetViewModel.ReserveInputError);
+        Assert.Equal(
+            "Enter the limit in watts, with \".\" as the decimal point (for example 280 or 262.5): at most the " +
+            "adapter's rating, and above the system reserve.",
+            BudgetViewModel.LimitInputError);
+        Assert.Equal(
+            "Enter the adapter's rating in watts, from 20 to 1000, with \".\" as the decimal point (for example " +
+            "230 or 65.5).",
+            PowerViewModel.RatingInputError);
+    }
+
+    [Fact]
+    public async Task ACommaInTheReserveBoxIsRefusedWithTheReason()
+    {
+        await using var session = await BudgetSession.StartAsync();
+
+        await session.Ui.Run(() => session.Page.ReserveText = "27,5");
+        await session.Press(p => p.SaveReserveAsync());
+        Assert.Equal(BudgetViewModel.ReserveInputError, await session.Read(p => p.ReserveMessage));
+        await session.Ui.Run(() => session.Page.ReserveText = "160");
+        await session.Press(p => p.SaveReserveAsync());
+        Assert.Equal(BudgetViewModel.ReserveInputError, await session.Read(p => p.ReserveMessage));
+        Assert.Equal(0, session.Fake.Count(Methods.SetSystemReserve));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"settings\":null}")]
+    public async Task ARatingAnswerWithoutItsSettingsIsSaidAsUnreadAndTheBudgetIsReadAgain(string result)
+    {
+        await using var session = await BudgetSession.StartAsync(s => s.Fake.State(FakeBudget.Ready()));
+        session.Fake.Respond = Answer(Methods.SetAdapterRating, _ => new JsonObject
+        {
+            ["id"] = 0,
+            ["ok"] = true,
+            ["result"] = JsonNode.Parse(result),
+        });
+        var reads = session.Fake.Count(Methods.GetBudget);
+
+        // Before, the save threw out of the button's handler and the card said nothing.
+        await session.Ui.Run(() => session.Window.PowerCard.RatingText = "300");
+        await session.Ui.RunAsync(() => session.Window.PowerCard.SaveRatingAsync());
+
+        await session.Ui.Run(() =>
+        {
+            var card = session.Window.PowerCard;
+            Assert.Equal(PowerViewModel.UnreadableAnswer, card.RatingMessage);
+            Assert.True(card.RatingMessageIsError);
+            Assert.True(card.CanEditRating);
+            Assert.True(session.Window.IsConnected);
+        });
+        await session.Ui.Until(() => session.Fake.Count(Methods.GetBudget) > reads, "the budget, with the rating, is read again");
+        await session.Settled();
     }
 }

@@ -12,6 +12,13 @@
 //! later call of every backend that shares them answers at once, without
 //! touching a library, in words that say the graphics adapter is restarting.
 //!
+//! A close that did not get the lock within its limit closes nothing under
+//! the call in flight, and stays owed: the adapter is stopping all the
+//! same. The next call that has the lock, of any backend that shares the
+//! libraries, closes them before it does anything else
+//! ([`NvidiaBackend::lock`]), so the only call that can still be inside a
+//! library after a close was asked for is the one that was in flight.
+//!
 //! Nothing outside `Libs` keeps a library, a handle or a pointer of these
 //! libraries: NVML device handles and NVAPI GPU handles borrow the library
 //! they came from and live for one call; NVAPI's functions are resolved for
@@ -143,6 +150,8 @@ impl NvidiaBackend {
                 self.0.fetch_sub(1, Ordering::SeqCst);
             }
         }
+        // Owed from here on, whether or not this wait gets the lock.
+        self.libs.owed.store(true, Ordering::SeqCst);
         self.libs.closing.fetch_add(1, Ordering::SeqCst);
         let _waiting = Waiting(&self.libs.closing);
         // A limit too large for the clock is no limit.
@@ -168,8 +177,9 @@ impl NvidiaBackend {
     }
 
     /// Closes the libraries this backend shares with the others of its
-    /// discovery, waiting at most `limit` for a call in flight. False, and
-    /// nothing changed, when that call did not end in time.
+    /// discovery, waiting at most `limit` for a call in flight. False when
+    /// that call did not end in time: the close is then made by the next
+    /// call that has the lock.
     pub(super) fn close_libraries_within(&self, limit: Duration) -> bool {
         match self.lock_within(limit) {
             Some(mut libs) => {

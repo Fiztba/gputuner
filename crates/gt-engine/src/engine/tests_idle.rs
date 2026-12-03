@@ -69,7 +69,16 @@ fn a_resting_gpu_is_not_looked_at_by_the_engine_itself_but_by_a_client_it_is() {
     let (resting, in_use) = (GpuId::new("rests"), GpuId::new("used"));
     until("the GPU rests", || engine.gpu_state(&resting) == GpuState::Resting);
     assert_eq!(engine.gpus_left_alone(), [resting.clone()]);
-    let lines = engine.take_idle_lines();
+    // The sampler's pass sets the state and writes its line after it: a
+    // look between the two finds the state and no line yet (seen once under
+    // load, 2026-12-02), so the line is waited for.
+    let lines = Mutex::new(Vec::new());
+    until("the line about it", || {
+        let mut lines = lines.lock().unwrap();
+        lines.extend(engine.take_idle_lines());
+        !lines.is_empty()
+    });
+    let lines = lines.into_inner().unwrap();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("idle GPU: GPU rests rests (Windows says"), "{lines:?}");
 

@@ -261,11 +261,17 @@ fn an_event_while_a_discovery_runs_is_run_once_more_and_a_starting_engine_is_clo
     assert!(stopping.join().unwrap());
     // Closed by the handler, or by the discovery itself as soon as it saw
     // that an adapter was stopped while it started: whichever came first.
-    let mine = log::capture::containing(&scene.gpu);
+    // The discovery writes its line after its close, on its own thread: the
+    // handler, which found the engine closed and had nothing to say, may
+    // have answered before that line is there (seen once under load,
+    // 2026-12-02), so the line is waited for.
     let closed_as_well = |line: &&String| {
         line.contains("an engine a hardware discovery had just started was closed as well")
             || line.contains("was stopped while a hardware discovery started its engine")
     };
+    let lines = || log::capture::containing(&scene.gpu).iter().filter(closed_as_well).count();
+    wait_for("the line of the starting engine's close", || lines() >= 1);
+    let mine = log::capture::containing(&scene.gpu);
     assert_eq!(mine.iter().filter(closed_as_well).count(), 1, "{mine:?}");
     // That engine is closed and replaces nothing; the arrival brings the
     // third, which does.

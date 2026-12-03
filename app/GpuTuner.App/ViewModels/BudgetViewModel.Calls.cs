@@ -13,6 +13,12 @@ public sealed partial class BudgetViewModel
     private bool _reading;
     private bool _ticking;
 
+    /// <summary>
+    /// How many <c>budget</c> events have been shown. A read or a call that sees it change while
+    /// its request was out cannot tell whether its answer or the event is the newer.
+    /// </summary>
+    private long _events;
+
     /// <summary>Longest wait for a read; anything but the window's default is for tests.</summary>
     internal TimeSpan CallTimeout { get; set; } = MainViewModel.CallTimeout;
 
@@ -89,10 +95,15 @@ public sealed partial class BudgetViewModel
         Busy = ReadAsync(client);
     }
 
-    /// <summary>One <c>get_budget</c>; a good answer replaces the state whole. Never throws.</summary>
+    /// <summary>
+    /// One <c>get_budget</c>; a good answer replaces the state whole, unless a <c>budget</c> event
+    /// came while it was on its way: the event is the newer, as the CPU cap's block takes it.
+    /// Never throws.
+    /// </summary>
     private async Task ReadAsync(ServiceClient client)
     {
         _reading = true;
+        var events = _events;
         Render();
         string? problem = null;
         Exception? unanswered = null;
@@ -108,7 +119,7 @@ public sealed partial class BudgetViewModel
             }
             else
             {
-                Show(state);
+                if (_events == events) Show(state);
                 _fresh = true;
             }
         }
@@ -173,11 +184,14 @@ public sealed partial class BudgetViewModel
     /// One request, whose answer (the state afterwards) replaces what is shown. A refusal is
     /// said in the service's own sentence and changes nothing. When the outcome cannot be known
     /// the page says so, keeps what it showed, and has the connection dropped, so that the next
-    /// one reads what really holds.
+    /// one reads what really holds. When a <c>budget</c> event came while the request was out,
+    /// the answer is not shown: the event may have been sent before the change or after it, and
+    /// the two cannot be told apart, so the budget is read once more instead.
     /// </summary>
     private async Task RunAsync(ServiceClient client, PageCall call)
     {
         _calling = true;
+        var events = _events;
         Render();
         var reread = false;
         try
@@ -237,7 +251,8 @@ public sealed partial class BudgetViewModel
 
             if (call.Part == Part.Limit) _limitEdited = false;
             if (call.Part == Part.Reserve) _reserveEdited = false;
-            Show(state);
+            if (_events == events) Show(state);
+            else reread = true;
             _fresh = true;
             _problem = null;
             Report(call.Part, call.Done(state), isError: false);
@@ -296,7 +311,33 @@ public sealed partial class BudgetViewModel
 
     // The buttons.
 
-    private bool Asked(BudgetQuestion question) => Ask?.Invoke(question) == true;
+    /// <summary>
+    /// Asks <paramref name="question"/> and returns true only for its "go on" answer. Any other
+    /// outcome is said under <paramref name="part"/>, after <paramref name="notDone"/> ("Not
+    /// switched on" and the like): a cancel as the user's choice, and a question that could not
+    /// be asked at all (no way to ask was given, or the dialog failed) as just that, never as if
+    /// the user had said no.
+    /// </summary>
+    private bool GoOn(BudgetQuestion question, Part part, string notDone)
+    {
+        bool? answer;
+        try
+        {
+            answer = Ask is { } ask ? ask(question) : null;
+        }
+        // Deliberately broad: a dialog that could not be shown asked nothing, and a button's
+        // handler must not be handed an exception.
+        catch (Exception)
+        {
+            answer = null;
+        }
+
+        if (answer == true) return true;
+        if (answer == false) Report(part, notDone + ". " + Declined, isError: false);
+        else Report(part, notDone + ": " + CouldNotAsk, isError: true);
+        Render();
+        return false;
+    }
 
     /// <summary>
     /// "Switch on..." or "Switch off": switching on asks once, in this machine's figures, and
@@ -306,15 +347,24 @@ public sealed partial class BudgetViewModel
     {
         if (!CanSwitch || _state is not { } state) return Task.CompletedTask;
         if (state.Enabled) return Start(SwitchCall(false));
-        if (!Asked(SwitchOnQuestion(state)))
+        var question = SwitchOnQuestion(state);
+        if (!GoOn(question, Part.Switch, "Not switched on")) return Task.CompletedTask;
+
+        // The question may have stood open a while: it must still be the budget that was off,
+        // and every figure it named (the standing cap, the CPU's share, the limit in use) must
+        // still be the state's. Its words are worked from the state, so the same words are the
+        // same figures.
+        var changed = !CanSwitch || _state is not { Enabled: false } now ? SwitchChangedWhileAsked
+            : SwitchOnQuestion(now) != question ? ChangedWhileAsked
+            : null;
+        if (changed is not null)
         {
-            Report(Part.Switch, "Not switched on. " + Declined, isError: false);
+            if (HasStateShown) Report(Part.Switch, "Not switched on: " + changed, isError: false);
             Render();
             return Task.CompletedTask;
         }
 
-        // The question may have stood open a while: it must still be the budget that was off.
-        return CanSwitch && _state is { Enabled: false } ? Start(SwitchCall(true)) : Task.CompletedTask;
+        return Start(SwitchCall(true));
     }
 
     private PageCall SwitchCall(bool on) => new(
@@ -333,7 +383,7 @@ public sealed partial class BudgetViewModel
     public Task SaveLimitAsync()
     {
         if (!CanEditLimit) return Task.CompletedTask;
-        if (!PowerViewModel.TryParseRating(LimitText, out var mw))
+        if (!TryParseLimit(LimitText, out var mw))
         {
             Report(Part.Limit, LimitInputError, isError: true);
             Render();
@@ -379,15 +429,41 @@ public sealed partial class BudgetViewModel
                 : "The service answered, but no reserve entered by hand is stored."));
     }
 
-    /// <summary>A reserve in watts: above 0 and up to 1000, with a "." separator. The service holds its own bounds.</summary>
-    internal static bool TryParseReserve(string? text, out long mw)
+    /// <summary>
+    /// The least and the most system reserve the service takes from the user, in milliwatts: its
+    /// <c>RESERVE_MIN_MW</c> and <c>RESERVE_MAX_MW</c> in <c>crates/gt-core/src/budget.rs</c>.
+    /// </summary>
+    internal const long ReserveMinMw = 2_000;
+
+    internal const long ReserveMaxMw = 150_000;
+
+    /// <summary>
+    /// A reserve in watts with a "." as the decimal point, from 2 W to 150 W once rounded to the
+    /// milliwatt: the service's bounds.
+    /// </summary>
+    internal static bool TryParseReserve(string? text, out long mw) =>
+        TryParseWatts(text, ReserveMinMw, ReserveMaxMw, out mw);
+
+    /// <summary>
+    /// A total draw limit in watts with a "." as the decimal point, above 0 and at most 1000 W. The
+    /// service takes any limit up to the adapter's rating (itself at most 1000 W) and above the
+    /// system reserve, and refuses the rest in a sentence of its own, which the page shows.
+    /// </summary>
+    internal static bool TryParseLimit(string? text, out long mw) =>
+        TryParseWatts(text, 1, PowerViewModel.MaxRatingMw, out mw);
+
+    /// <summary>Watts with a "." as the decimal point, rounded to the milliwatt, within <paramref name="minMw"/>..<paramref name="maxMw"/>.</summary>
+    internal static bool TryParseWatts(string? text, long minMw, long maxMw, out long mw)
     {
         mw = 0;
         const System.Globalization.NumberStyles styles = System.Globalization.NumberStyles.AllowLeadingWhite
             | System.Globalization.NumberStyles.AllowTrailingWhite | System.Globalization.NumberStyles.AllowDecimalPoint;
-        if (!decimal.TryParse(text, styles, Inv, out var watts) || watts <= 0 || watts > 1000) return false;
-        mw = (long)Math.Round(watts * 1000m, MidpointRounding.AwayFromZero);
-        return mw > 0;
+        // Compared before it is multiplied, so that no number of many digits can overflow.
+        if (!decimal.TryParse(text, styles, Inv, out var watts) || watts > maxMw / 1000m + 1) return false;
+        var rounded = (long)Math.Round(watts * 1000m, MidpointRounding.AwayFromZero);
+        if (rounded < minMw || rounded > maxMw) return false;
+        mw = rounded;
+        return true;
     }
 
     /// <summary>"Measure..." beside the CPU's curve. Never throws.</summary>
@@ -403,14 +479,17 @@ public sealed partial class BudgetViewModel
     private Task MeasureAsync(CalibrationStep step)
     {
         if (!CanMeasure) return Task.CompletedTask;
-        if (!Asked(MeasureQuestion(step)))
+        if (!GoOn(MeasureQuestion(step), Part.Measure, "Not started")) return Task.CompletedTask;
+
+        // The question names no figure of the state, only the step: what must still hold is
+        // that a measurement may be started.
+        if (!CanMeasure)
         {
-            Report(Part.Measure, "Not started. " + Declined, isError: false);
+            if (HasStateShown) Report(Part.Measure, "Not started: " + MeasureChangedWhileAsked, isError: false);
             Render();
             return Task.CompletedTask;
         }
 
-        if (!CanMeasure) return Task.CompletedTask;
         _plugInDue = false;
         return Start(new PageCall(
             Methods.StartCalibration, Part.Measure, "Not started: ", "the measurement was started",

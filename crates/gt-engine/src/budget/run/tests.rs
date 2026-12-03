@@ -284,9 +284,14 @@ fn the_reserve_leaves_out_fifteen_seconds_of_each_phase_and_asks_for_the_load_at
 
 #[test]
 fn too_few_figures_and_a_reserve_out_of_bounds_are_refusals() {
-    // Readings only every five seconds: six per phase.
+    // Readings only every five seconds: six per phase. (The service looks
+    // at the run in between, several times a second.)
     let mut run = Run::reserve(START);
-    for second in (0..90).step_by(5) {
+    for second in 0..90 {
+        if second % 5 != 0 {
+            assert_eq!(run.tick(at(second)), Step::Go);
+            continue;
+        }
         let step = run.pass(at(second), &battery(-40_000, 16_000, 0));
         assert!(matches!(step, Step::Go | Step::StartLoad), "{step:?}");
     }
@@ -354,12 +359,17 @@ fn a_reading_missing_for_ten_seconds_ends_it() {
 
     let mut run = Run::reserve(START);
     let no_rate = Reading { battery_rate_mw: None, ..battery(0, 16_000, 0) };
-    assert_eq!(run.pass(at(9), &no_rate), Step::Go);
+    for second in 0..10 {
+        assert_eq!(run.pass(at(second), &no_rate), Step::Go, "second {second}");
+    }
     assert_eq!(run.pass(at(10), &no_rate), Step::End(EndReason::Missing("the battery's rate")));
 
-    // Without any pass, the tick says the same.
-    let run = Run::reserve(START);
-    assert_eq!(run.tick(at(9)), Step::Go);
+    // Without any pass, the looks (several a second in the service) say
+    // the same.
+    let mut run = Run::reserve(START);
+    for second in 0..10 {
+        assert_eq!(run.tick(at(second)), Step::Go, "second {second}");
+    }
     assert_eq!(run.tick(at(10)), Step::End(EndReason::Missing("the battery's rate")));
 }
 
@@ -384,11 +394,15 @@ fn a_run_ends_as_failed_at_its_limit_whatever_its_steps_think() {
     let text = ended_text(CalibrationStep::CpuMinimum, 242, &EndReason::OverTime { limit_s: 242 });
     assert!(text.contains("ended after 242 s because it reached its limit of 242 s"), "{text}");
     assert!(text.ends_with("ended as failed; nothing was stored"), "{text}");
-    // The tick says the same without a pass; the reserve's limit is 150 s.
-    let run = Run::reserve(START);
-    assert_eq!(run.limit_s(), 150);
-    assert_eq!(run.tick(at(9)), Step::Go);
-    assert_eq!(run.tick(at(150)), Step::End(EndReason::OverTime { limit_s: 150 }));
+    // The tick says the same without a pass, the run looked at to the
+    // second before; the reserve's limit is 150 s.
+    let mut run = curve_run(None);
+    for second in 0..242 {
+        let step = run.pass(at(second), &mains(laptop(CPU_CAP_FLOOR_MHZ)));
+        assert!(matches!(step, Step::Go | Step::SetCap(_)), "{second}: {step:?}");
+    }
+    assert_eq!(run.tick(at(242)), Step::End(EndReason::OverTime { limit_s: 242 }));
+    assert_eq!(Run::reserve(START).limit_s(), 150);
 }
 
 #[test]
@@ -455,6 +469,143 @@ fn every_end_has_its_sentence() {
     assert_eq!(
         refused_text(CalibrationStep::CpuMinimum, "the cap did not lower the draw"),
         "the calibration of the CPU minimum stored nothing: the cap did not lower the draw"
+    );
+}
+
+/// A curve run driven a pass a second to `last`, the laptop's draw under the
+/// cap it holds, each cap asked for set at once.
+fn curve_to(last: u64) -> Run {
+    let mut run = curve_run(None);
+    for second in 0..=last {
+        if let Step::SetCap(_) = run.pass(at(second), &mains(laptop(run.cap_mhz()))) {
+            run.mark_cap_set(at(second));
+        }
+    }
+    run
+}
+
+#[test]
+fn a_gap_the_run_cannot_explain_ends_it_and_counts_nothing_after_it() {
+    // The lid closes at 10 s, two seconds into the second point (1500 MHz,
+    // set at 8 s), and opens at 15 s: the first pass after the wake carries
+    // a draw the meter averaged over the sleep.
+    let mut run = curve_to(10);
+    assert_eq!(run.points().len(), 1);
+    let step = run.pass(at(15), &mains(9_000));
+    assert_eq!(run.points().len(), 1, "nothing measured after the gap is counted: {step:?}");
+    assert_eq!(step, Step::End(EndReason::Unwatched { gap_s: 5 }));
+    let text = ended_text(CalibrationStep::CpuMinimum, 15, &EndReason::Unwatched { gap_s: 5 });
+    assert_eq!(
+        text,
+        "the calibration of the CPU minimum ended after 15 s because no reading came for 5 s (the \
+         machine may have slept, or the service was held up), so nothing it measured is used; \
+         nothing was stored. Start it again"
+    );
+    // A look without a pass ends it the same way.
+    let mut run = curve_to(10);
+    assert_eq!(run.tick(at(14)), Step::End(EndReason::Unwatched { gap_s: 4 }));
+    // Three seconds is still one measurement; looks keep it watched.
+    let mut run = curve_to(10);
+    assert_eq!(run.tick(at(13)), Step::Go);
+    assert_eq!(run.tick(at(16)), Step::Go);
+    assert!(matches!(run.pass(at(17), &mains(34_000)), Step::Go | Step::SetCap(_)));
+}
+
+#[test]
+fn a_point_is_never_completed_from_fewer_readings_than_its_window_holds() {
+    // The second point's cap is set at 8 s; its readings come at 9 to 12,
+    // none at 13 and 14 (the meter missed them), so at 14 s, when its six
+    // seconds are up, its last three seconds hold one reading only.
+    let mut run = curve_to(12);
+    let none = Reading { cpu_mw: None, ..mains(0) };
+    assert_eq!(run.pass(at(13), &none), Step::Go);
+    assert_eq!(run.pass(at(14), &none), Step::Go, "one reading is not a point");
+    assert_eq!(run.points().len(), 1);
+    // Three readings in its window: the point is complete.
+    assert_eq!(run.pass(at(15), &mains(33_000)), Step::Go);
+    assert_eq!(run.pass(at(16), &mains(34_000)), Step::Go);
+    assert_eq!(run.pass(at(17), &mains(35_000)), Step::SetCap(2_000));
+    assert_eq!(run.points()[1], CurvePoint { cap_mhz: 1_500, mw: 34_000 });
+}
+
+#[test]
+fn the_reserve_ends_at_a_gap_too() {
+    // Its figures are a median over a phase: one taken after a sleep (a
+    // battery reports its rate late) would sit among those from before.
+    let mut run = Run::reserve(START);
+    for second in 0..=30 {
+        assert_eq!(run.pass(at(second), &battery(-44_000, 16_000, 4_000)), Step::Go);
+    }
+    let step = run.pass(at(38), &battery(-20_000, 16_000, 4_000));
+    assert_eq!(step, Step::End(EndReason::Unwatched { gap_s: 8 }));
+    assert_eq!(run.counted(), (16, 0), "the figure after the gap is not counted");
+}
+
+#[test]
+fn the_pinned_numbers_of_a_run_left_alone() {
+    // A point's window of three seconds holds three readings at one a
+    // second; a gap is more than that window.
+    assert_eq!(CURVE_MIN_READINGS, 3);
+    assert_eq!(UNWATCHED_MS, 3_000);
+    assert_eq!(LOAD_SPARE_SECONDS, 10);
+    // Below the ten seconds a missing reading is borne, so a sleep is
+    // named for what it is before it reads as a reading that went missing.
+    assert!(UNWATCHED_MS < MISSING_FOR_MS);
+}
+
+#[test]
+fn the_load_is_told_its_own_end_beyond_the_runs_limit() {
+    // The curve's load starts with the run: 242 s and 10.
+    let run = curve_run(None);
+    assert_eq!(run.load_limit_ms(START), 252_000);
+    // The reserve's starts after its idle phase: what is left of 160 s.
+    let mut run = Run::reserve(START);
+    assert_eq!(run.load_limit_ms(at(45)), 115_000);
+    run.mark_load_started(at(45));
+    // Never less than the run's own limit: the run ends at its limit at
+    // the first look after it, before the load's own end.
+    // (A cap that is never reported set keeps it going to its limit.)
+    let mut run = curve_to(10);
+    for second in 11..242 {
+        let step = run.pass(at(second), &mains(laptop(run.cap_mhz())));
+        assert!(matches!(step, Step::Go | Step::SetCap(_)), "{second}: {step:?}");
+    }
+    assert_eq!(run.tick(at(242)), Step::End(EndReason::OverTime { limit_s: 242 }));
+}
+
+#[test]
+fn a_load_that_stopped_by_itself_ends_the_run_with_its_own_sentence_only() {
+    // Two points, then nothing looks at the run until after its load's end:
+    // the next pass ends it, and its reading counts for nothing.
+    let mut run = curve_to(20);
+    let points = run.points().to_vec();
+    let step = run.pass(at(260), &mains(47_000));
+    assert_eq!(step, Step::End(EndReason::LoadStopped { after_s: 252 }), "not the gap's");
+    assert_eq!(run.points(), points.as_slice());
+    // A look says the same.
+    let mut run = curve_to(20);
+    assert_eq!(run.tick(at(252)), Step::End(EndReason::LoadStopped { after_s: 252 }));
+    // Short of the load's end, the same stall is the gap's.
+    let mut run = curve_to(20);
+    assert_eq!(run.tick(at(251)), Step::End(EndReason::Unwatched { gap_s: 231 }));
+    // The reserve's load ran from 45 s: 115 s.
+    let mut run = Run::reserve(START);
+    for second in 0..=45 {
+        if run.pass(at(second), &battery(-44_000, 16_000, 4_000)) == Step::StartLoad {
+            run.mark_load_started(at(second));
+        }
+    }
+    assert_eq!(run.tick(at(160)), Step::End(EndReason::LoadStopped { after_s: 115 }));
+    // Without a load started, the reserve's idle phase has none to stop.
+    let mut run = Run::reserve(START);
+    run.pass(at(0), &battery(-44_000, 16_000, 4_000));
+    assert_eq!(run.tick(at(160)), Step::End(EndReason::Unwatched { gap_s: 160 }));
+    let text = ended_text(CalibrationStep::CpuMinimum, 260, &EndReason::LoadStopped { after_s: 252 });
+    assert_eq!(
+        text,
+        "the calibration of the CPU minimum ended after 260 s because its load stopped by itself \
+         after 252 s, at its own limit, because the run was not being watched (the service's \
+         checks of it did not come in time); nothing was stored. Start it again"
     );
 }
 

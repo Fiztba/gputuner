@@ -269,6 +269,28 @@ public sealed class BudgetLayoutTests
     }
 
     [Fact]
+    public async Task TheWindowGivesTheBudgetPageItsQuestion()
+    {
+        // Without it "Switch on...", both "Measure..." and "Forget what was learned" have nobody
+        // to ask, and nothing they do is ever sent. The window is built and never shown; it
+        // connects to nothing.
+        var asks = await WpfHost.Ui.Run(() =>
+        {
+            var window = new MainWindow();
+            try
+            {
+                return ((MainViewModel)window.DataContext).BudgetCard.Ask is not null;
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.True(asks);
+    }
+
+    [Fact]
     public async Task TheSwitchOnQuestionFitsAndCancelIsTheDefault()
     {
         var state = System.Text.Json.JsonSerializer.Deserialize<BudgetState>(FakeBudget.Ready().ToJsonString(), JsonOptions.Wire)!;

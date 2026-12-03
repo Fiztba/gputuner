@@ -60,7 +60,7 @@ public sealed partial class BudgetViewModel : ObservableObject
     /// <summary>
     /// Asks the user one question and returns true for its "go on" answer. The window shows a
     /// dialog with "Cancel" as the default; tests give their own. Without it nothing that asks
-    /// first is ever sent.
+    /// first is ever sent, and the page says that it could not ask.
     /// </summary>
     public Func<BudgetQuestion, bool>? Ask { get; set; }
 
@@ -374,6 +374,7 @@ public sealed partial class BudgetViewModel : ObservableObject
     {
         if (state is null) return;
         Show(state);
+        _events++;
         if (_client is not null)
         {
             _fresh = true;

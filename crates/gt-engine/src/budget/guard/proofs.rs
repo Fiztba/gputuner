@@ -10,9 +10,11 @@ use gt_core::guard::{
 use super::{average, words, Guard, GuardAnswer, GuardReading};
 
 impl Guard {
-    /// The charge against its figure at the sag's recognition.
+    /// The charge against its figure at the sag's recognition, while the
+    /// watch runs: one whose end has passed is never counted
+    /// ([`Guard::charge_watch`]).
     pub(super) fn charge_check(&mut self, r: &GuardReading, a: &mut GuardAnswer) {
-        let Some(watch) = self.charge.as_mut() else { return };
+        let Some(watch) = self.charge_watch(r.steady_ms) else { return };
         let Some(percent) = r.battery_percent else { return };
         let from = *watch.from_percent.get_or_insert(percent);
         if percent.saturating_add(CHARGE_FALL_PERCENT) > from {

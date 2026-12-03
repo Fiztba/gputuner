@@ -49,6 +49,7 @@ public sealed class ProfilePanelTests
                 "TextBlock|{Binding ProfilesNote}",
                 "ItemsControl|{Binding Profiles}",
                 "WrapPanel|",                             // Save as profile
+                "TextBlock|{Binding SaveProfileNote}",    // why Save is off: nothing to store
                 "TextBlock|{Binding ProfileMessage}",
                 "TextBlock|{Binding AtStartNoteText}",
                 "TextBlock|{Binding RaisedAtStartNoteText}",   // a profile above the factory maximum
@@ -61,17 +62,20 @@ public sealed class ProfilePanelTests
             p => Assert.Equal("Wrap", Attr(p.Element, "TextWrapping")));
         Assert.Contains("HasProfilesNote", Attr(parts[1].Element, "Visibility"));
         Assert.Contains("ShowProfileSave", Attr(parts[3].Element, "Visibility"));
-        Assert.Contains("HasProfileMessage", Attr(parts[4].Element, "Visibility"));
+        // Why Save is off is said muted, as the other reasons of the card are, only while it is.
+        Assert.Contains("HasSaveProfileNote", Attr(parts[4].Element, "Visibility"));
+        Assert.Equal("{StaticResource MutedTextBrush}", Attr(parts[4].Element, "Foreground"));
+        Assert.Contains("HasProfileMessage", Attr(parts[5].Element, "Visibility"));
         // The rule for the box is said once, muted, and only while there is a box to tick.
-        Assert.Contains("HasProfiles", Attr(parts[5].Element, "Visibility"));
-        Assert.Equal("{StaticResource MutedTextBrush}", Attr(parts[5].Element, "Foreground"));
-        // The rule for a profile above the factory maximum only where one is listed.
-        Assert.Contains("HasRaisedProfile", Attr(parts[6].Element, "Visibility"));
+        Assert.Contains("HasProfiles", Attr(parts[6].Element, "Visibility"));
         Assert.Equal("{StaticResource MutedTextBrush}", Attr(parts[6].Element, "Foreground"));
+        // The rule for a profile above the factory maximum only where one is listed.
+        Assert.Contains("HasRaisedProfile", Attr(parts[7].Element, "Visibility"));
+        Assert.Equal("{StaticResource MutedTextBrush}", Attr(parts[7].Element, "Foreground"));
 
         // The note and the result line turn to the caution colour when they report a problem.
         AssertTurnsCaution(parts[1].Element, "ProfilesNoteIsCaution");
-        AssertTurnsCaution(parts[4].Element, "ProfileMessageIsError");
+        AssertTurnsCaution(parts[5].Element, "ProfileMessageIsError");
     }
 
     [Fact]

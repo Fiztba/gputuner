@@ -64,9 +64,12 @@ public sealed partial class BudgetViewModel
         "limit here until it no longer does. Some laptops do not report the discharge itself; a charge " +
         "that drops from full, or a battery voltage that drops within seconds, under load is the same sign.";
 
-    internal const string LimitInputError = "Enter the limit in watts, from 20 to 1000 (for example 280).";
+    internal const string LimitInputError =
+        "Enter the limit in watts, with \".\" as the decimal point (for example 280 or 262.5): at most the " +
+        "adapter's rating, and above the system reserve.";
 
-    internal const string ReserveInputError = "Enter the reserve in watts, above 0 and up to 1000 (for example 31).";
+    internal const string ReserveInputError =
+        "Enter the reserve in watts, from 2 to 150, with \".\" as the decimal point (for example 31 or 27.5).";
 
     internal const string UseRatingLabel = "Use the rating";
 
@@ -86,6 +89,21 @@ public sealed partial class BudgetViewModel
     internal const string PlugInAgain = "The measurement of the reserve has ended: plug the power adapter in again.";
 
     internal const string Declined = "Nothing was sent.";
+
+    /// <summary>After "Not switched on: " and the like, when the question could not be asked at all.</summary>
+    internal const string CouldNotAsk = "the window could not ask its question, so nothing was sent.";
+
+    /// <summary>After "Not switched on: ", when the state changed what the question said while it was open.</summary>
+    internal const string ChangedWhileAsked =
+        "the figures the question named changed while it was open. Look at them again. Nothing was sent.";
+
+    /// <summary>After "Not switched on: ", when the budget could no longer be switched on once the question was answered.</summary>
+    internal const string SwitchChangedWhileAsked =
+        "the budget changed while the question was open, and it cannot be switched on as it is now. Nothing was sent.";
+
+    /// <summary>After "Not started: ", when a measurement could no longer be started once the question was answered.</summary>
+    internal const string MeasureChangedWhileAsked =
+        "the budget changed while the question was open, and a measurement cannot be started now. Nothing was sent.";
 
     internal const string NotPermitted =
         "Not permitted: the service refused because this Windows account may not change the budget. Only " +

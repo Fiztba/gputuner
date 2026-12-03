@@ -2,6 +2,7 @@
 //! counts its starts and stops. Nothing here keeps a core busy.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use crate::budget::CalibrationLoad;
 
@@ -19,6 +20,7 @@ struct LoadState {
     refuse: Option<String>,
     starts: u32,
     stops: u32,
+    limit: Option<Duration>,
 }
 
 impl FakeLoad {
@@ -50,16 +52,24 @@ impl FakeLoad {
     pub fn stops(&self) -> u32 {
         self.state().stops
     }
+
+    /// The end the newest successful start was told: how long after it the
+    /// load would stop by itself. `None` before any. It counts nothing down
+    /// itself.
+    pub fn limit(&self) -> Option<Duration> {
+        self.state().limit
+    }
 }
 
 impl CalibrationLoad for FakeLoad {
-    fn start(&self) -> Result<(), String> {
+    fn start(&self, limit: Duration) -> Result<(), String> {
         let mut state = self.state();
         if let Some(reason) = &state.refuse {
             return Err(reason.clone());
         }
         state.running = true;
         state.starts += 1;
+        state.limit = Some(limit);
         Ok(())
     }
 

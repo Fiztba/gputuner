@@ -39,6 +39,9 @@ public partial class MainWindow : Window
         // the service holds is asked about first, with "Cancel" as the default.
         _viewModel.OverrideCard.FileChooser = new FirmwareFileChooser(this);
         _viewModel.OverrideCard.AskToGoOn = question => BudgetQuestionWindow.Ask(this, question);
+        // The budget page asks here before it switches the budget on, starts a measurement or
+        // forgets the learned limit, with "Cancel" as the default.
+        _viewModel.BudgetCard.Ask = question => BudgetQuestionWindow.Ask(this, question);
         // Once Windows has started the window again as administrator, this one closes.
         _viewModel.OverrideCard.Shutdown = () => Application.Current.Shutdown();
         DataContext = _viewModel;

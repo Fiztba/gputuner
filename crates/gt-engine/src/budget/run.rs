@@ -17,8 +17,8 @@
 
 use gt_core::budget::{
     median, reserve_figure_mw, reserve_result, watts_text, CalibrationPhase, CalibrationRun,
-    CalibrationStep, CpuMinimum, CurvePoint, Reserve, ReserveOrigin, CURVE_FIRST_POINT_SECONDS,
-    CURVE_POINT_SECONDS, RESERVE_PHASE_SECONDS, RESERVE_SETTLE_SECONDS,
+    CalibrationStep, CpuMinimum, CurvePoint, Reserve, ReserveOrigin, CURVE_COUNTED_SECONDS,
+    CURVE_FIRST_POINT_SECONDS, CURVE_POINT_SECONDS, RESERVE_PHASE_SECONDS, RESERVE_SETTLE_SECONDS,
 };
 use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
 use gt_core::GpuId;
@@ -42,6 +42,33 @@ pub const LOAD_MIN_BUSY_PERCENT: u32 = 90;
 /// choice: room for a cap or a reading that comes a second late at every
 /// point of the curve, and no more.
 pub const RUN_SPARE_SECONDS: u32 = 60;
+/// How long the load runs beyond the run's own limit ([`Run::limit_s`])
+/// before it stops by itself, in seconds, counted from the run's start by
+/// the same clock. This app's choice: the run ends at its limit at the
+/// first pass or look after it, and the looks come several times a second,
+/// so a load still running ten seconds after the limit is one nobody is
+/// watching; ten seconds is also how long a missing reading is borne
+/// ([`MISSING_FOR_MS`]). Because it lies beyond the limit, it never ends a
+/// run the looks would have let finish.
+pub const LOAD_SPARE_SECONDS: u32 = 10;
+/// The longest a run may go without a pass or a look, by the clock that
+/// never goes back, and still be one measurement, in milliseconds: three
+/// seconds. Longer, and it ends as not stored. This app's choice: the
+/// service looks at a run five times a second and hands it a pass every
+/// second (its sampling interval), so three seconds is fifteen looks and
+/// three samples late, which a busy machine does not make; and it is the
+/// window a point of the curve counts ([`CURVE_COUNTED_SECONDS`]), so no
+/// window can be filled from readings taken after a gap the run did not
+/// see, such as a sleep, whose first reading the meter averages over the
+/// time asleep.
+pub const UNWATCHED_MS: u64 = CURVE_COUNTED_SECONDS as u64 * 1_000;
+/// The fewest readings a point of the curve is completed from: what its
+/// counted window ([`CURVE_COUNTED_SECONDS`]) holds at the service's
+/// sampling interval of a second ([`crate::sampler::DEFAULT_INTERVAL_MS`]),
+/// three. A point with fewer goes on, and a reading missing for ten
+/// seconds ends the run.
+pub const CURVE_MIN_READINGS: usize =
+    (CURVE_COUNTED_SECONDS as u64 * 1_000 / crate::sampler::DEFAULT_INTERVAL_MS) as usize;
 
 const fn ms(seconds: u32) -> u64 {
     seconds as u64 * 1_000
@@ -115,6 +142,19 @@ pub enum EndReason {
         /// The limit, in seconds.
         limit_s: u64,
     },
+    /// Its load stopped by itself at its own deadline (the run's limit and
+    /// [`LOAD_SPARE_SECONDS`]) before the run was looked at again: nothing
+    /// was watching it.
+    LoadStopped {
+        /// How long the load ran, in whole seconds.
+        after_s: u64,
+    },
+    /// No pass and no look came for longer than [`UNWATCHED_MS`]: the
+    /// machine slept, or the service was held up.
+    Unwatched {
+        /// How long nothing came, in whole seconds.
+        gap_s: u64,
+    },
 }
 
 /// What the caller is to do after a pass.
@@ -144,6 +184,11 @@ pub struct Run {
     started_unix_ms: u64,
     /// When a reading it needs was last there (the start, before any).
     last_whole_ms: u64,
+    /// When it was last given a pass or a look (the start, before any).
+    last_look_ms: u64,
+    /// When its load was started, by the clock that never goes back;
+    /// `None` while none was.
+    load_from_ms: Option<u64>,
     /// The reserve: the idle phase's figures.
     early: Vec<i64>,
     /// The reserve: the loaded phase's figures.
@@ -204,6 +249,7 @@ impl Run {
         run.allowance_mw = allowance.map(|(allowance_mw, _)| allowance_mw);
         run.headroom_mw = allowance.map_or(0, |(_, limit_mw)| gt_core::budget::curve_headroom_mw(limit_mw));
         run.cap_set = true;
+        run.load_from_ms = Some(now_ms);
         run
     }
 
@@ -214,6 +260,8 @@ impl Run {
             started_ms: now_ms,
             started_unix_ms: now_ms,
             last_whole_ms: now_ms,
+            last_look_ms: now_ms,
+            load_from_ms: None,
             early: Vec::new(),
             late: Vec::new(),
             gpu_uncounted: false,
@@ -254,6 +302,54 @@ impl Run {
     /// Whether the run has used its whole limit at `now_ms`.
     fn over_time(&self, now_ms: u64) -> bool {
         now_ms.saturating_sub(self.started_ms) >= self.limit_s() * 1_000
+    }
+
+    /// When the run's load stops by itself, in milliseconds after the run's
+    /// start: its limit and [`LOAD_SPARE_SECONDS`].
+    fn load_end_ms(&self) -> u64 {
+        (self.limit_s() + u64::from(LOAD_SPARE_SECONDS)) * 1_000
+    }
+
+    /// How long a load started at `now_ms` is to run at most, in
+    /// milliseconds: what is left until the run's load ends by itself
+    /// ([`Run::limit_s`] and [`LOAD_SPARE_SECONDS`] after the run's start),
+    /// whenever in the run it starts. Told to the load at its start.
+    pub fn load_limit_ms(&self, now_ms: u64) -> u64 {
+        (self.started_ms + self.load_end_ms()).saturating_sub(now_ms)
+    }
+
+    /// Notes that the load was started at `now_ms`: the reserve's, after
+    /// its idle phase (the curve's starts with the run).
+    pub fn mark_load_started(&mut self, now_ms: u64) {
+        self.load_from_ms = Some(now_ms);
+    }
+
+    /// Whether the load the run started has stopped by itself at `now_ms`
+    /// ([`super::load::load_over`], as the load decides it): `Some` with how
+    /// long it ran, in whole seconds.
+    fn load_stopped(&self, now_ms: u64) -> Option<u64> {
+        let from = self.load_from_ms?;
+        let end_ms = self.load_end_ms();
+        super::load::load_over(self.started_ms, end_ms, now_ms)
+            .then(|| (self.started_ms + end_ms).saturating_sub(from) / 1_000)
+    }
+
+    /// What ends the run before anything a pass or a look at `now_ms`
+    /// carries is taken: its load that stopped by itself, or a gap longer
+    /// than [`UNWATCHED_MS`] since the last pass or look. Each has its one
+    /// sentence; the load's comes first (a load that stopped by itself
+    /// always follows such a gap, which it explains). Otherwise the look is
+    /// noted and `None`.
+    fn unwatched(&mut self, now_ms: u64) -> Option<Step> {
+        if let Some(after_s) = self.load_stopped(now_ms) {
+            return Some(Step::End(EndReason::LoadStopped { after_s }));
+        }
+        let gap_ms = now_ms.saturating_sub(self.last_look_ms);
+        if gap_ms > UNWATCHED_MS {
+            return Some(Step::End(EndReason::Unwatched { gap_s: gap_ms / 1_000 }));
+        }
+        self.last_look_ms = self.last_look_ms.max(now_ms);
+        None
     }
 
     /// The seconds left at `now_ms` of the most its steps take, for what
@@ -388,7 +484,10 @@ impl Run {
 
     /// Takes one pass's `reading` at `now_ms` and says what is to be done.
     ///
-    /// In order: a run that has used its whole limit ([`Run::limit_s`])
+    /// In order: a run whose load stopped by itself, or that was given no
+    /// pass or look for longer than [`UNWATCHED_MS`] (it slept, or the
+    /// service was held up), ends, and nothing this pass carries is
+    /// counted; a run that has used its whole limit ([`Run::limit_s`])
     /// ends, whatever else; a change of the power state ends it; for the reserve, at
     /// the end of its time it is judged (that pass's reading counts for
     /// nothing); a reading it needs that has been missing for ten seconds
@@ -397,6 +496,9 @@ impl Run {
     /// counts each figure of a phase after the phase's first fifteen
     /// seconds.
     pub fn pass(&mut self, now_ms: u64, reading: &Reading) -> Step {
+        if let Some(step) = self.unwatched(now_ms) {
+            return step;
+        }
         if self.over_time(now_ms) {
             return Step::End(EndReason::OverTime { limit_s: self.limit_s() });
         }
@@ -421,10 +523,15 @@ impl Run {
         }
     }
 
-    /// Ends the run at `now_ms` without passes: when it has used its whole
-    /// limit, or a reading it needs has been missing for ten seconds (no
-    /// pass came at all, for one: the sampler stopped), `End`; else `Go`.
-    pub fn tick(&self, now_ms: u64) -> Step {
+    /// Ends the run at `now_ms` without passes: when its load stopped by
+    /// itself, when nothing looked at it for longer than [`UNWATCHED_MS`],
+    /// when it has used its whole limit, or a reading it needs has been
+    /// missing for ten seconds (no pass came at all, for one: the sampler
+    /// stopped), `End`; else `Go`, with the look noted.
+    pub fn tick(&mut self, now_ms: u64) -> Step {
+        if let Some(step) = self.unwatched(now_ms) {
+            return step;
+        }
         if self.over_time(now_ms) {
             return Step::End(EndReason::OverTime { limit_s: self.limit_s() });
         }
@@ -582,6 +689,16 @@ pub fn ended_text(step: CalibrationStep, seconds: u64, reason: &EndReason) -> St
         EndReason::OverTime { limit_s } => format!(
             "{ended} because it reached its limit of {limit_s} s, longer than any calibration of \
              {what} takes, so it was ended as failed; nothing was stored"
+        ),
+        EndReason::LoadStopped { after_s } => format!(
+            "{ended} because its load stopped by itself after {after_s} s, at its own limit, \
+             because the run was not being watched (the service's checks of it did not come in \
+             time); nothing was stored. Start it again"
+        ),
+        EndReason::Unwatched { gap_s } => format!(
+            "{ended} because no reading came for {gap_s} s (the machine may have slept, or the \
+             service was held up), so nothing it measured is used; nothing was stored. Start it \
+             again"
         ),
     }
 }

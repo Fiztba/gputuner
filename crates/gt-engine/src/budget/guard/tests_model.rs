@@ -50,7 +50,16 @@ enum Kind {
 
 /// Every reading of a walk with what the guard answered.
 fn walk(seed: u64, kind: Kind, seconds: u32) -> Vec<(GuardReading, GuardAnswer)> {
+    walk_with(seed, kind, seconds, false)
+}
+
+/// As [`walk`]; with `gaps`, the steady clock now and then jumps on (a
+/// sleep of up to four hours, or a service held up for 21 s to two
+/// minutes) or, rarely, back by up to ten seconds, and the charge and the
+/// voltage may be lower after a jump on.
+fn walk_with(seed: u64, kind: Kind, seconds: u32, gaps: bool) -> Vec<(GuardReading, GuardAnswer)> {
     let mut rng = Walk(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut steady_ms = 0u64;
     let limit = 250_000 + rng.below(81) as u32 * 1_000;
     let has_voltage = !rng.one_in(6);
     let has_flag = !rng.one_in(6);
@@ -112,8 +121,23 @@ fn walk(seed: u64, kind: Kind, seconds: u32) -> Vec<(GuardReading, GuardAnswer)>
         // 700 s later; every check below counts by the steady clock, which
         // the guard must count by too.
         let wall_back = if (second / 700) % 2 == 1 { 3_600_000 } else { 0 };
+        if second > 0 {
+            steady_ms += 1_000;
+        }
+        if gaps && rng.one_in(250) {
+            match rng.below(3) {
+                0 => {
+                    steady_ms += 21_000 + rng.below(4 * 3_600_000);
+                    // Slept unplugged: lower at wake.
+                    percent = percent.saturating_sub(rng.below(6) as u32).max(90);
+                    voltage = voltage.saturating_sub(rng.below(250) as u32).max(REST - bound);
+                }
+                1 => steady_ms += 21_000 + rng.below(100_000),
+                _ => steady_ms = steady_ms.saturating_sub(1 + rng.below(10_000)),
+            }
+        }
         let reading = GuardReading {
-            steady_ms: u64::from(second) * 1_000,
+            steady_ms,
             unix_ms: T0 + u64::from(second) * 1_000 - wall_back,
             on_ac,
             battery_present: Some(!missing),
@@ -133,16 +157,32 @@ fn walk(seed: u64, kind: Kind, seconds: u32) -> Vec<(GuardReading, GuardAnswer)>
     out
 }
 
+/// Whether reading `k` of a walk came more than twenty seconds after the
+/// one before it, or earlier, by the readings' steady clock.
+fn after_gap(history: &[(GuardReading, GuardAnswer)], k: usize) -> bool {
+    k > 0
+        && history[k]
+            .0
+            .steady_ms
+            .checked_sub(history[k - 1].0.steady_ms)
+            .is_none_or(|since| since > 20_000)
+}
+
 /// Checks every answer of a walk: what it asks for, and that every
 /// learning has its proof in the readings.
 fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
     let mut learned = 0;
-    let mut sags: Vec<(u64, Option<u32>)> = Vec::new();
-    let mut ends: Vec<u64> = Vec::new();
+    // A sag's recognition and an end, by the index of their reading.
+    let mut sags: Vec<(usize, Option<u32>)> = Vec::new();
+    let mut ends: Vec<usize> = Vec::new();
+    // No two readings running from `from` to `to` are more than twenty
+    // seconds apart, or the later earlier, by their own clocks (not by what
+    // the guard said): the evidence between them is one series.
+    let unbroken = |from: usize, to: usize| (from + 1..=to).all(|k| !after_gap(history, k));
     for (i, (reading, answer)) in history.iter().enumerate() {
         let limit = reading.limit_mw.unwrap();
         if answer.new_sag {
-            sags.push((reading.steady_ms, reading.battery_percent));
+            sags.push((i, reading.battery_percent));
         }
         // A trim only while a sag lasts or its hold does; its status says
         // so, or says why the guard is not watching.
@@ -164,12 +204,15 @@ fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
                             && r.discharging == Some(true)),
                         "seed {seed}: the flag at {i} without three readings running"
                     );
+                    assert!(unbroken(i + 1 - FLAG_SAMPLES as usize, i), "seed {seed}: the flag at {i} across a gap");
                 }
                 GuardProof::ChargeFell => {
                     let &(at, from) = sags.last().expect("a sag before the charge's proof");
+                    assert!(unbroken(at, i), "seed {seed}: the charge at {i} against a sag before a gap");
                     let ended = ends.iter().copied().filter(|&end| end >= at).last();
                     if let Some(end) = ended {
-                        assert!(reading.steady_ms <= end + u64::from(CHARGE_AFTER_SAG_SECONDS) * 1_000, "seed {seed}");
+                        let end_ms = history[end].0.steady_ms;
+                        assert!(reading.steady_ms <= end_ms + u64::from(CHARGE_AFTER_SAG_SECONDS) * 1_000, "seed {seed}");
                     }
                     let from = from.unwrap_or(100);
                     assert!(reading.battery_percent.unwrap() < from, "seed {seed}: the charge at {i}");
@@ -177,12 +220,14 @@ fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
                 GuardProof::SecondSag => {
                     assert!(answer.new_sag, "seed {seed}");
                     let before = ends.last().copied().expect("a sag that ended before");
-                    assert!(reading.steady_ms - before <= u64::from(SECOND_SAG_SECONDS) * 1_000, "seed {seed}");
+                    assert!(unbroken(before, i), "seed {seed}: a second sag at {i} paired across a gap");
+                    let before_ms = history[before].0.steady_ms;
+                    assert!(reading.steady_ms - before_ms <= u64::from(SECOND_SAG_SECONDS) * 1_000, "seed {seed}");
                 }
             }
         }
         if answer.sag_ended {
-            ends.push(reading.steady_ms);
+            ends.push(i);
         }
     }
     learned
@@ -209,6 +254,32 @@ fn without_a_proof_in_the_readings_nothing_is_ever_learned() {
             assert!(!answer.trim, "seed {seed} at {i}");
         }
     }
+}
+
+/// The same walks with sleeps, stalls and a clock that steps back: every
+/// learning has its proof in readings with no gap among them, the reading
+/// after a gap never trims, and no quiet walk learns or trims.
+#[test]
+fn across_gaps_no_proof_is_made_of_readings_from_both_sides() {
+    let mut learned = 0;
+    let mut broken = 0;
+    for seed in 0..120 {
+        let history = walk_with(seed, Kind::Wild, 3_000, true);
+        learned += check(seed, &history);
+        for (i, (_, answer)) in history.iter().enumerate() {
+            assert_eq!(answer.broken, after_gap(&history, i), "seed {seed} at {i}");
+            if after_gap(&history, i) {
+                broken += 1;
+                assert!(!answer.trim && answer.learn.is_none() && !answer.new_sag, "seed {seed} at {i}: {answer:?}");
+            }
+        }
+        let quiet = walk_with(seed, Kind::Quiet, 3_000, true);
+        for (i, (_, answer)) in quiet.iter().enumerate() {
+            assert!(answer.learn.is_none() && !answer.new_sag && !answer.trim, "seed {seed} at {i}: {answer:?}");
+        }
+    }
+    // The walks did break and did prove: the checks were reached.
+    assert!(broken > 100 && learned > 0, "{broken} breaks, {learned} learned");
 }
 
 #[test]
