@@ -1,390 +1,315 @@
+using System.Globalization;
+using GpuTuner.App.Controls;
 using GpuTuner.Ipc;
 
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// The words of the "Adapter budget" page: the state at the top, the numbers, the questions
-/// before switching on and before measuring, and what each call came to. Every figure is the
-/// service's; nothing here judges one. The clamp's and the curve's lines are in
-/// BudgetViewModel.ClampText.cs.
+/// The words of the "Power budget" page: few on the main level, the rest under Details. Every
+/// figure is the service's; nothing here judges one.
 /// </summary>
 public sealed partial class BudgetViewModel
 {
-    internal const string Title = "Adapter budget";
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-    internal const string Purpose =
-        "The adapter budget keeps the whole machine within what its power adapter gives, so that the " +
-        "battery does not drain while it is plugged in. While it is on, the CPU is held at all times to a " +
-        "cap on its frequency that leaves room for the GPUs at their highest limits.";
+    internal const string Title = "Power budget";
 
-    internal const string OlderService =
-        "The installed service is older than this window and has no adapter budget. Run gputuner " +
-        "service install again from an administrator terminal.";
+    internal const string OlderService = "The installed service is older than this window.";
 
-    internal const string NotConnected = "Not connected to the GPUTuner service.";
+    internal const string NotConnected = "Not connected.";
 
-    internal const string ReadingNow = "Reading the adapter budget from the service.";
+    internal const string NotConnectedOld = "Not connected. Shown as last read.";
 
-    internal const string OldState = "What is shown was read earlier and may have changed since.";
+    internal const string ReadingNow = "Reading.";
 
-    internal const string ReadFailed = "The adapter budget could not be read: ";
+    internal const string ReadFailed = "The power budget could not be read.";
 
-    internal const string NoAnswer = "The GPUTuner service did not answer in time. Reconnecting.";
+    internal const string NoAnswer = "No answer. Reconnecting.";
 
-    internal const string ConnectionLost = "The connection to the GPUTuner service was lost.";
+    internal const string ConnectionLost = "The connection was lost.";
 
-    internal const string UnreadableAnswer = "the service's answer could not be read by this version.";
+    internal const string UnreadableResult = "The answer could not be read. Reading again.";
 
-    internal const string SwitchOnLabel = "Switch on...";
+    // The state words.
 
-    internal const string SwitchOffLabel = "Switch off";
+    internal const string WordOff = "Off";
 
-    internal const string MeasureLabel = "Measure...";
+    internal const string WordWatching = "Watching";
 
-    internal const string CancelMeasureLabel = "Cancel the measurement";
+    internal const string WordHolding = "Holding the CPU";
 
-    internal const string NeedsHeading = "Before it can be switched on, it needs:";
+    internal const string WordCannotWatch = "Cannot watch";
 
-    internal const string NeedsRating =
-        "The adapter's rating: enter the watts printed on the adapter's label, under \"The numbers\" below.";
+    internal const string WordNotKnown = "Not known";
 
-    internal const string NeedsReserve =
-        "A system reserve: measure it on battery with \"Measure...\" beside it, or enter it in its box.";
+    // The guard.
 
-    internal const string NeedsCurve = "The CPU's curve: measure it on mains with \"Measure...\" beside it.";
+    public const string GuardName = "Battery guard";
 
-    internal const string NeedsMeter =
-        "A reading of the CPU package's draw, which this machine does not give: the budget cannot be used here.";
+    internal const string GuardSentence = "Slows the CPU when the battery starts to drain while plugged in.";
 
-    /// <summary>The standing note under the total draw limit.</summary>
-    internal const string LimitNote =
-        "The rating is the adapter's own figure, and a laptop may let its battery help before the adapter " +
-        "reaches it. To tell, watch the battery's line on the dashboard while the CPU and the GPU are both " +
-        "busy: if its charge falls, or it says discharging, while the adapter is plugged in, lower the " +
-        "limit here until it no longer does. Some laptops do not report the discharge itself; a charge " +
-        "that drops from full, or a battery voltage that drops within seconds, under load is the same sign.";
+    internal const string NoBatteryLine = "This machine has no battery: nothing to guard.";
 
-    internal const string LimitInputError =
-        "Enter the limit in watts, with \".\" as the decimal point (for example 280 or 262.5): at most the " +
-        "adapter's rating, and above the system reserve.";
+    internal const string Rising = "Letting the CPU back up.";
 
-    internal const string ReserveInputError =
-        "Enter the reserve in watts, from 2 to 150, with \".\" as the decimal point (for example 31 or 27.5).";
+    internal const string MissingTitle = "Cannot be switched on yet";
 
-    internal const string UseRatingLabel = "Use the rating";
+    internal const string NotSwitchedOn = "Not switched on: ";
 
-    internal const string NoCurve =
-        "No curve is measured yet, so there is nothing to draw. The curve is what the CPU package draws " +
-        "with every core busy at a row of caps on its frequency; the budget finds its cap from it.";
+    internal const string NotSwitchedOff = "Not switched off: ";
 
-    internal const string GpuUncounted =
-        "A GPU's draw could not be read while the reserve was measured, so it is counted in, and the " +
-        "reserve is higher than it really is.";
+    internal const string StillOff = "The service answered, but the guard is off.";
 
-    internal const string LeaveUnplugged = "Leave the power adapter unplugged until the measurement ends.";
+    internal const string StillOn = "The service answered, but the guard is still on.";
 
-    internal const string LeavePluggedIn =
-        "Leave the power adapter plugged in and the GPU idle until the measurement ends.";
+    // The numbers.
 
-    internal const string PlugInAgain = "The measurement of the reserve has ended: plug the power adapter in again.";
+    internal const string NotSet = "Not set";
 
-    internal const string Declined = "Nothing was sent.";
+    internal const string TheRating = "The rating";
 
-    /// <summary>After "Not switched on: " and the like, when the question could not be asked at all.</summary>
-    internal const string CouldNotAsk = "the window could not ask its question, so nothing was sent.";
+    internal const string Saved = "Saved.";
 
-    /// <summary>After "Not switched on: ", when the state changed what the question said while it was open.</summary>
-    internal const string ChangedWhileAsked =
-        "the figures the question named changed while it was open. Look at them again. Nothing was sent.";
+    internal const string NotSaved = "Not saved: ";
 
-    /// <summary>After "Not switched on: ", when the budget could no longer be switched on once the question was answered.</summary>
-    internal const string SwitchChangedWhileAsked =
-        "the budget changed while the question was open, and it cannot be switched on as it is now. Nothing was sent.";
+    internal const string RatingInputError = PowerViewModel.RatingInputError;
 
-    /// <summary>After "Not started: ", when a measurement could no longer be started once the question was answered.</summary>
-    internal const string MeasureChangedWhileAsked =
-        "the budget changed while the question was open, and a measurement cannot be started now. Nothing was sent.";
+    internal const string LimitInputError = "Enter watts, for example 280 or 262.5.";
 
-    internal const string NotPermitted =
-        "Not permitted: the service refused because this Windows account may not change the budget. Only " +
-        "a member of this PC's Administrators group can. Nothing was changed.";
+    internal const string ReserveInputError = "Enter watts from 2 to 150, for example 31 or 27.5.";
 
-    internal const string ServiceNeedsAdministrator =
-        "The budget's numbers are stored for the whole machine. To change them, the GPUTuner service has to " +
-        "be installed: run gputuner service install from an administrator terminal.";
+    // Measuring.
 
-    internal const string UnreadableResult =
-        "The service answered in a way this version cannot read. What holds now is shown above.";
+    internal const string Measuring = "Measuring";
 
-    internal const string CardOlder = "Adapter budget: the installed service does not have it.";
+    internal const string PlugInAgain = "Measured. Plug the adapter in again.";
 
-    internal const string CardUnknown = "Adapter budget: not read yet.";
+    internal const string NotStarted = "Not started: ";
 
-    internal const string CardPageLabel = "Adapter budget page";
+    internal const string CouldNotAsk = "the question could not be shown.";
 
-    internal const string CardUnread =
-        "Adapter budget: not known; its numbers could not be read, and the service reads them again by itself.";
+    internal const string ChangedWhileAsked = "the budget changed while the question was open.";
 
-    /// <summary>What a line of the numbers says while the numbers' file cannot be read.</summary>
-    internal static string UnreadLine(string what) => $"{what}: not known while the budget's numbers cannot be read.";
+    internal const string NoRunStarted = "The service answered, but no measurement is under way.";
 
-    /// <summary>
-    /// The sentence at the top while the service cannot read the budget's numbers' file, with the
-    /// service's reason, in place of "Off": the numbers exist, are not lost, and are read again by
-    /// the service by itself.
-    /// </summary>
-    internal static string UnreadSentence(string why) =>
-        $"Not known: {Format.WithStop(why).TrimEnd('.')}. The numbers stored in the file are not lost: the service " +
-        "reads the file again by itself every few seconds and shows them here once it can. Until then nothing " +
-        "can be switched, entered or measured, so do not enter or measure them again.";
+    internal const string NotCancelled = "Not cancelled: ";
 
-    /// <summary>The words for one step of a calibration.</summary>
-    internal static string StepWords(CalibrationStep step) => step switch
+    internal const string Cancelled = "Cancelled.";
+
+    internal const string StillMeasuring = "The service answered, but the measurement goes on.";
+
+    // The dashboard.
+
+    internal const string CardOlder = "Power budget: the installed service is older than this window.";
+
+    internal const string CardUnknown = "Power budget: not read yet.";
+
+    internal const string CardUnread = "Power budget: its numbers could not be read.";
+
+    /// <summary>The service's sentence for a machine without a battery, in its missing list or the guard's reason.</summary>
+    internal const string NoBatteryFound = "No battery found.";
+
+    private static bool IsNoBatterySentence(string? sentence) =>
+        string.Equals(sentence?.Trim(), NoBatteryFound, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The question before the reserve is measured: short, with the rest under "More details".</summary>
+    internal static readonly Question MeasureQuestion = new(
+        "Measure the system reserve?",
+        ["Unplug the adapter, then press Measure. It takes about a minute and a half."],
+        "Measure")
     {
-        CalibrationStep.CpuMinimum => "the CPU's curve",
-        CalibrationStep.Reserve => "the system reserve",
-        _ => "a step this window does not know",
+        Details =
+            "On battery, the battery's discharge is the whole machine's draw. Less the CPU's and the GPUs' " +
+            "draw, that is the reserve. It is read idle and with every core busy; the higher figure is kept.\n\n" +
+            "Leave the machine alone until it ends, then plug the adapter in again.",
     };
 
-    internal static string PhaseWords(CalibrationPhase phase) => phase switch
-    {
-        CalibrationPhase.Idle => "with the machine idle",
-        CalibrationPhase.Loaded => "with every core busy",
-        _ => "in a phase this window does not know",
-    };
+    /// <summary>"243 W": a measured figure in whole watts.</summary>
+    internal static string Whole(long milliwatts) =>
+        Math.Round(milliwatts / 1000.0, MidpointRounding.AwayFromZero).ToString("0", Inv) + " W";
 
-    /// <summary>What is still missing before the budget can be switched on, each with what to do.</summary>
-    internal static IReadOnlyList<string> MissingOf(BudgetState state, bool noMeter)
-    {
-        var missing = new List<string>();
-        if (state.AdapterRatingMw is null) missing.Add(NeedsRating);
-        if (state.Reserve is null) missing.Add(NeedsReserve);
-        if (BudgetCurve.Rising(state).Count == 0) missing.Add(NeedsCurve);
-        if (noMeter) missing.Add(NeedsMeter);
-        return missing;
-    }
+    private static long WholeOf(long milliwatts) => (long)Math.Round(milliwatts / 1000.0, MidpointRounding.AwayFromZero);
 
-    /// <summary>The cap the budget holds or would hold: the one held, else the standing one.</summary>
-    private static long? CapOf(BudgetState state) => state.Clamp?.CapMhz ?? state.Clamp?.StandingCapMhz;
+    /// <summary>A stored number in the box: "27.8".</summary>
+    private static string WattsText(long milliwatts) => (milliwatts / 1000m).ToString("0.###", Inv);
 
-    /// <summary>The state in a sentence, at the top of the page.</summary>
-    internal static string StateSentence(BudgetState state, bool missing)
+    /// <summary>The state word and its look.</summary>
+    internal static (string Word, StateKind Kind) WordOf(BudgetState state)
     {
-        if (state.Enabled)
+        if (state.FileUnread is not null) return (WordNotKnown, StateKind.Problem);
+        if (!state.Enabled) return (WordOff, StateKind.Information);
+        return state.Guard?.Status switch
         {
-            return CapOf(state) is { } cap
-                ? $"On. Every core is held to {cap} MHz while the machine runs on mains."
-                : "On. No cap is held yet.";
-        }
-
-        if (missing) return "Off.";
-        if (state.Clamp?.StandingCapMhz is not { } would)
-        {
-            return "Off. Everything it needs is stored; the service works out its cap when it is switched on.";
-        }
-
-        var floor = state.Clamp.OverByMw is { } over
-            ? $" Even there the CPU's share cannot be met, by {Format.Watts(over)}."
-            : string.Empty;
-        return $"Off. Switched on, it holds every core to {would} MHz on mains, whether one core is busy or all of them." + floor;
-    }
-
-    /// <summary>The dashboard's one line of the budget.</summary>
-    internal static string CardSentence(BudgetState state, bool missing)
-    {
-        if (state.Enabled)
-        {
-            return CapOf(state) is { } cap
-                ? $"Adapter budget: on, every core held to {cap} MHz on mains."
-                : "Adapter budget: on, no cap held yet.";
-        }
-
-        if (missing) return "Adapter budget: off; it still needs numbers that are missing.";
-        return state.Clamp?.StandingCapMhz is { } would
-            ? $"Adapter budget: off; switched on, it would hold every core to {would} MHz."
-            : "Adapter budget: off; everything it needs is stored.";
+            GuardStatus.Settling or GuardStatus.Watching => (WordWatching, StateKind.Fine),
+            GuardStatus.SteppingDown or GuardStatus.Holding or GuardStatus.Rising => (WordHolding, StateKind.Attention),
+            GuardStatus.CannotWatch => (WordCannotWatch, StateKind.Information),
+            GuardStatus.Off => (WordOff, StateKind.Information),
+            _ => (WordNotKnown, StateKind.Information),
+        };
     }
 
     /// <summary>
-    /// The question before switching on, in this machine's figures from the state: the cap that
-    /// will stand, that no core runs above it, what that costs, and the limit in watts that
-    /// would not cost it.
+    /// "CPU 62 W · GPU 153 W · rest of the machine 28 W". Each part is rounded, and the rest is what
+    /// the rounded total leaves, so that the parts add up to the figure shown.
     /// </summary>
-    internal static BudgetQuestion SwitchOnQuestion(BudgetState state)
+    internal static string PartsOf(MeasuredTotal measured)
     {
-        var clamp = state.Clamp;
-        var paragraphs = new List<string>();
-        if (clamp?.StandingCapMhz is { } cap)
+        if (measured.TotalMw is not { } totalMw) return string.Empty;
+        var total = WholeOf(totalMw);
+        var cpu = measured.CpuMw is { } c ? WholeOf(c) : (long?)null;
+        var gpu = measured.GpusMw is { } g ? WholeOf(g) : (long?)null;
+        if (cpu is null || gpu is null) return string.Empty;
+        var rest = Math.Max(0, total - cpu.Value - gpu.Value);
+        return $"CPU {cpu} W · GPU {gpu} W · rest of the machine {rest} W";
+    }
+
+    /// <summary>With no total: what it needs, in one line.</summary>
+    internal static string NeededOf(BudgetState state)
+    {
+        // Without the rating or the reserve the guard's bar names what is missing: not said twice.
+        var needs = new List<string>();
+        if (state.AdapterRatingMw is not null && state.Reserve is not null && state.Measured is { } m)
         {
-            paragraphs.Add(
-                $"While the budget is on and the machine runs on mains, the service holds the CPU at all times " +
-                $"to a cap of {cap} MHz on its frequency. No core runs above {cap} MHz, whether one core is busy " +
-                "or all of them.");
-            if (clamp.CpuShareMw is { } share && clamp.AllowanceMw is { } allowance && clamp.GpuLimitsMw is { } limits)
+            if (m.GpusMw is null || m.GpusUnknown is { Count: > 0 }) needs.Add("a reading of every GPU");
+            if (m.CpuMw is null) needs.Add("a reading of the CPU");
+        }
+
+        return needs.Count switch
+        {
+            0 => "No total yet.",
+            1 => $"Needs {needs[0]}.",
+            _ => $"Needs {string.Join(", ", needs.Take(needs.Count - 1))} and {needs[^1]}.",
+        };
+    }
+
+    /// <summary>While the guard acts: what it holds, that it is letting the CPU back up, or why it cannot watch.</summary>
+    private string ActOf(GuardState guard) => guard.Status switch
+    {
+        GuardStatus.CannotWatch => Format.Sentence(guard.Reason),
+        GuardStatus.SteppingDown or GuardStatus.Holding => HoldLineOf(guard.Hold?.Classes),
+        GuardStatus.Rising => Rising,
+        _ => string.Empty,
+    };
+
+    /// <summary>"Performance cores held at 3200 MHz, efficiency cores at 3000 MHz."</summary>
+    internal string HoldLineOf(IReadOnlyList<ClassMhz>? classes)
+    {
+        var held = (classes ?? []).Where(c => c is not null).ToList();
+        if (held.Count == 0) return string.Empty;
+        var parts = held.Select((c, i) =>
+        {
+            // The hold says what its group is called; an older service's does not.
+            var name = c.Kind is { } kind and not CoreGroupKind.Other
+                ? CpuLimitRowViewModel.NameOf(kind, c.Class).ToLowerInvariant()
+                : CpuCap?.LowerNameOf(c.Class) ?? "cores of class " + c.Class.ToString(Inv);
+            if (i == 0) name = char.ToUpperInvariant(name[0]) + name[1..];
+            return (i == 0 ? $"{name} held at " : $"{name} at ") + c.Mhz.ToString(Inv) + " MHz";
+        });
+        return string.Join(", ", parts) + ".";
+    }
+
+    /// <summary>"Last drain: 2 days ago, at 268 W."</summary>
+    internal static string DrainOf(LastDrain drain, long nowUnixS)
+    {
+        var at = drain.TotalMw is { } total ? ", at " + Whole(total) : string.Empty;
+        return $"Last drain: {Format.Ago(drain.AtUnixS, nowUnixS)}{at}.";
+    }
+
+    private static string DrainTipOf(LastDrain drain) =>
+        Format.LocalTime(drain.AtUnixS) + (drain.Sign switch
+        {
+            DrainSign.Sag => ": the battery's voltage sagged.",
+            DrainSign.Discharging => ": the battery discharged.",
+            _ => ".",
+        });
+
+    /// <summary>Details, "How the total is counted".</summary>
+    internal static IReadOnlyList<string> CountedLinesOf(BudgetState state, DateTimeOffset? readAt)
+    {
+        var lines = new List<string>
+        {
+            "The total adds the CPU package, every GPU and the system reserve, and is set against the limit.",
+        };
+        if (state.Measured is { } m)
+        {
+            var when = readAt is { } at ? at.ToLocalTime().ToString("HH:mm", Inv) : Format.NotAvailable;
+            lines.Add($"At {when}: CPU {Read(m.CpuMw)}, GPUs {Read(m.GpusMw)}, reserve {Read(m.ReserveMw)}, total {Read(m.TotalMw)}.");
+            if (m.GpusAtLimit is { Count: > 0 } atLimit)
             {
-                paragraphs.Add(
-                    $"That keeps the CPU within its share of {Format.Watts(share)}: the {Format.Watts(allowance)} " +
-                    $"the adapter leaves for the CPU and the GPUs, less {Format.Watts(limits)}, the highest limit " +
-                    "the GPUs can be given.");
+                lines.Add(atLimit.Count == 1
+                    ? "One GPU's draw is not read, so it is counted at its power limit."
+                    : $"{atLimit.Count} GPUs' draws are not read, so they are counted at their power limits.");
             }
 
-            paragraphs.Add(
-                $"What it costs: work that leans on one or two fast cores, as most games do, loses the speed " +
-                $"those cores would have above {cap} MHz, although it would not have drawn much.");
+            if (m.GpusUnknown is { Count: > 0 }) lines.Add("A GPU's draw and its limit are not known, so there is no total.");
         }
-        else
+
+        lines.Add((state.TotalDrawLimitMw, state.AdapterRatingMw) switch
         {
-            paragraphs.Add(
-                "While the budget is on and the machine runs on mains, the service holds the CPU at all times " +
-                "to a cap on its frequency, which it works out when it is switched on. No core runs above that " +
-                "cap, whether one core is busy or all of them.");
-            paragraphs.Add(
-                "What it costs: work that leans on one or two fast cores, as most games do, loses the speed " +
-                "those cores would have above the cap, although it would not have drawn much.");
-        }
-
-        if (SwitchOnLearnedOf(state) is { } learnedInUse) paragraphs.Add(learnedInUse);
-
-        paragraphs.Add(clamp?.FittingSustainedMw is { } fitting and > 0
-            ? "A limit in watts does not cost that. Where the manufacturer's program of this machine lets you " +
-              $"set the CPU's sustained power limit, {Format.Watts(fitting)} there holds the CPU to its share " +
-              "without holding back single cores. GPUTuner does not set that limit."
-            : "A limit in watts does not cost that. Where the manufacturer's program of this machine lets you " +
-              "set the CPU's sustained power limit, a limit there holds the CPU down without holding back single " +
-              "cores. GPUTuner does not set that limit.");
-        paragraphs.Add("The budget stays on until it is switched off here or on the command line.");
-        return new BudgetQuestion("Switch the adapter budget on", string.Join("\n\n", paragraphs), "Switch on");
-    }
-
-    /// <summary>The question before a measurement: what it does, how long it takes at most, and what to do first.</summary>
-    internal static BudgetQuestion MeasureQuestion(CalibrationStep step) => step == CalibrationStep.Reserve
-        ? new BudgetQuestion(
-            "Measure the system reserve",
-            "What it does: on battery, the battery's discharge is the whole machine's draw. The service reads " +
-            "it and takes away what the CPU package and the GPUs draw, first with the machine idle and then " +
-            "with every core busy. The higher of the two figures is stored as the reserve: what everything " +
-            "draws that is neither the CPU package nor a GPU.\n\n" +
-            "How long: about a minute and a half.\n\n" +
-            "Now: unplug the power adapter, then press Measure. The battery needs enough charge; the service " +
-            "refuses to start otherwise and says why. Set the screen as you use it, and leave the machine alone " +
-            "until the measurement ends.\n\n" +
-            "Afterwards: plug the power adapter in again, when the page says the measurement has ended.",
-            "Measure")
-        : new BudgetQuestion(
-            "Measure the CPU's curve",
-            "What it does: on mains, the service first sets the cap on the processor's frequency to its floor. " +
-            "Then it keeps every core busy and raises the cap step by step, reading what the CPU package draws " +
-            "at each cap, until the cap no longer holds the CPU down or the CPU and the GPUs together come near " +
-            "what the adapter gives. Then the load is stopped and the cap taken away again. The draws at each " +
-            "cap are the curve; the first of them is the CPU minimum.\n\n" +
-            "How long: at most about three minutes. The machine is slow while it runs, and the fans rise.\n\n" +
-            "First:\n" +
-            "• Plug the power adapter in, and leave it in.\n" +
-            "• Close every game and every program that uses the GPU: the measurement is refused while the " +
-            "GPU is busy.\n" +
-            "• Put the machine in the state in which it draws the most: its highest performance mode in " +
-            "the manufacturer's program, and any external cooler or dock that lets it draw more attached. A " +
-            "curve measured while the machine holds the CPU down says too little about the days when it does " +
-            "not.\n" +
-            "• Clear a cap on the processor's frequency that was set by hand (gputuner cpu-cap clear).",
-            "Measure");
-
-    /// <summary>
-    /// The line of the total draw limit: the user's own or the rating, and beside it the limit
-    /// in use where a learned one is lower, as the state says it.
-    /// </summary>
-    internal static string LimitLineOf(BudgetState state)
-    {
-        var line = OwnLimitLineOf(state);
-        return LearnedInUse(state) is { } inUse
-            ? line.TrimEnd('.') + $"; in use: {Format.Watts(inUse)}, learned."
-            : line;
-    }
-
-    private static string OwnLimitLineOf(BudgetState state) => (state.TotalDrawLimitMw, state.AdapterRatingMw) switch
-    {
-        ({ } own, { } rating) =>
-            $"Total draw limit: {Format.Watts(own)}, set by hand (the adapter's rating is {Format.Watts(rating)}).",
-        ({ } own, null) => $"Total draw limit: {Format.Watts(own)}, set by hand (no adapter rating is stored).",
-        (null, { } rating) => $"Total draw limit: {Format.Watts(rating)}, the adapter's rating (no lower limit is set).",
-        _ => "Total draw limit: not known until the adapter's rating is stored.",
-    };
-
-    /// <summary>The line of the system reserve: its figure, where it came from and when.</summary>
-    internal static string ReserveLineOf(Reserve? reserve) => reserve switch
-    {
-        null => "System reserve: not stored. Measure it on battery, or enter it.",
-        { Origin: ReserveOrigin.Entered } =>
-            $"System reserve: {Format.Watts(reserve.Mw)}, entered by hand {Format.LocalTime(reserve.AtUnixS)}.",
-        { Origin: ReserveOrigin.Measured } =>
-            $"System reserve: {Format.Watts(reserve.Mw)}, measured {Format.LocalTime(reserve.AtUnixS)}.",
-        _ => $"System reserve: {Format.Watts(reserve.Mw)}, stored {Format.LocalTime(reserve.AtUnixS)}.",
-    };
-
-    /// <summary>The idle and loaded figures of a measured reserve, and whether a GPU went uncounted.</summary>
-    internal static IReadOnlyList<string> ReserveDetailOf(Reserve? reserve)
-    {
-        if (reserve is null) return [];
-        var lines = new List<string>();
-        if (reserve is { IdleMw: { } idle, LoadedMw: { } loaded })
-        {
-            lines.Add(reserve.Origin == ReserveOrigin.Entered
-                ? $"The measurement before it found {Format.Watts(idle)} with the machine idle and " +
-                  $"{Format.Watts(loaded)} with every core busy."
-                : $"{Format.Watts(idle)} with the machine idle and {Format.Watts(loaded)} with every core busy; " +
-                  "the higher of the two is used.");
-        }
-
-        if (reserve.GpuUncounted) lines.Add(GpuUncounted);
+            ({ } own, { } rating) => $"The limit is the one set here, {Format.LimitWatts(own)}; the adapter's rating is {Format.LimitWatts(rating)}.",
+            ({ } own, null) => $"The limit is the one set here, {Format.LimitWatts(own)}.",
+            (null, { } rating) => $"The limit is the adapter's rating, {Format.LimitWatts(rating)}.",
+            _ => "There is no limit until the adapter rating is stored.",
+        });
         return lines;
     }
 
-    /// <summary>The line of the CPU's curve: how many points, over which caps, and when it was measured.</summary>
-    internal static string CurveLineOf(BudgetState state)
+    private static string Read(long? milliwatts) => milliwatts is { } mw ? Format.Watts(mw) : "not read";
+
+    /// <summary>Details, "The guard": at most five short lines, the service's numbers.</summary>
+    internal static readonly IReadOnlyList<string> GuardFacts =
+    [
+        "On mains it watches the battery, after 60 s spent reading its resting voltage.",
+        "On a sign of drain it steps the CPU down 200 MHz a second, never below 1000 MHz.",
+        "After the sign ends it holds 60 s, then rises 100 MHz every 5 s.",
+        "A sign that returns doubles the wait, up to 960 s; that is forgotten after 10 minutes.",
+        "A hold ends at once on battery, on a gap in readings, during a measurement, or when switched off.",
+    ];
+
+    private IReadOnlyList<string> GuardLinesOf() =>
+        _state?.Guard?.BatteryAside is { } aside ? [.. GuardFacts, AsideLineOf(aside)] : GuardFacts;
+
+    /// <summary>The one thing the guard does to a GPU: said where it happened.</summary>
+    internal static string AsideLineOf(BatteryAside aside) =>
+        $"{Format.LocalTime(aside.AtUnixS)}: the drain went on with the CPU at its floor, so a raised GPU limit was set aside.";
+
+    /// <summary>Details, "The reserve's measurement".</summary>
+    internal static IReadOnlyList<string> ReserveLinesOf(BudgetState state)
     {
-        var rising = BudgetCurve.Rising(state);
-        if (rising.Count == 0) return "CPU's curve: not measured. Measure it on mains.";
-        var first = rising[0];
-        // The points carry no time of their own; the calibration stores its first point as the
-        // CPU minimum, so the CPU minimum's time is the curve's where the two agree on the cap.
-        var when = state.CpuMinimum is { } minimum && minimum.CapMhz == first.CapMhz
-            ? "measured " + Format.LocalTime(minimum.AtUnixS)
-            : "when it was measured is not given";
-        var span = rising.Count == 1
-            ? $"1 point, at {first.CapMhz} MHz"
-            : $"{rising.Count} points from {first.CapMhz} to {rising[^1].CapMhz} MHz";
-        return $"CPU's curve: {span}, {when}; its first point is the CPU minimum.";
+        var lines = new List<string>();
+        switch (state.Reserve)
+        {
+            case null:
+                lines.Add("Not stored. It is measured on battery in about a minute and a half, or entered by hand.");
+                break;
+            case { Origin: ReserveOrigin.Entered } entered:
+                lines.Add($"Entered by hand {Format.LocalTime(entered.AtUnixS)}.");
+                break;
+            case { IdleMw: { } idle, LoadedMw: { } loaded } measured:
+                lines.Add($"Measured {Format.LocalTime(measured.AtUnixS)}: {Format.Watts(idle)} idle, " +
+                          $"{Format.Watts(loaded)} with every core busy; the higher is used.");
+                break;
+            case { } other:
+                lines.Add($"Measured {Format.LocalTime(other.AtUnixS)}.");
+                break;
+        }
+
+        if (state.Reserve is { GpuUncounted: true }) lines.Add("A GPU's draw was not read then, so the reserve is higher than it really is.");
+        if (state.LastCalibration is { } last)
+        {
+            lines.Add($"Newest measurement, {Format.LocalTime(last.AtUnixS)}: {Format.WithStop(last.Text)}");
+        }
+
+        return lines;
     }
 
-    /// <summary>The line of a calibration under way, with the time left at most at <paramref name="nowUnixS"/>.</summary>
-    internal static string RunLineOf(CalibrationRun run, long nowUnixS)
+    /// <summary>The one line about the page as a whole: an older service, no connection, a failed read, a read under way.</summary>
+    private string DescribeStatus()
     {
-        var left = run.EndsAtUnixS - nowUnixS;
-        var time = left > 0 ? $"at most {left} s left" : "its end time has passed";
-        return $"Measuring {StepWords(run.Step)}, {PhaseWords(run.Phase)}: {time}.";
+        if (_older || OlderState) return OlderService;
+        if (_problem is { } problem) return problem;
+        if (_client is null) return _state is not null ? NotConnectedOld : NotConnected;
+        if (_reading && _state is null) return ReadingNow;
+        return string.Empty;
     }
-
-    /// <summary>One point of the curve as it came, with the cap that followed it.</summary>
-    internal static string PointLineOf(CurvePoint point, long? nextMhz) => nextMhz is { } next && next != point.CapMhz
-        ? $"{point.CapMhz} MHz: {Format.Watts(point.Mw)}; the next point is at {next} MHz."
-        : $"{point.CapMhz} MHz: {Format.Watts(point.Mw)}.";
-
-    /// <summary>How the newest calibration ended.</summary>
-    internal static string OutcomeLineOf(CalibrationOutcome outcome) =>
-        $"Newest measurement: {StepWords(outcome.Step)}, ended {Format.LocalTime(outcome.AtUnixS)}; " +
-        (outcome.Stored ? "its figure was stored." : "nothing was stored.");
-
-    /// <summary>A refusal of the service's after a prefix ("Not saved: "), in its own sentence.</summary>
-    internal static string Refused(string prefix, ServiceErrorException ex) => ex switch
-    {
-        NotPermittedException => NotPermitted,
-        ServiceNotElevatedException => ServiceNeedsAdministrator,
-        _ => prefix + Format.Sentence(ex.Message),
-    };
-
-    internal static string Unanswered(string what) =>
-        $"The GPUTuner service did not answer in time, so it is not known whether {what}. Reconnecting to read what holds.";
-
-    internal static string LostBefore(string what) =>
-        $"The connection to the GPUTuner service was lost before it answered, so it is not known whether {what}.";
 }

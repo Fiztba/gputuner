@@ -84,6 +84,7 @@ mod override_check;
 mod override_foreign;
 mod override_hold;
 mod override_keep;
+mod override_read;
 mod override_reload;
 mod override_remove;
 mod override_write;
@@ -96,10 +97,10 @@ mod start;
 mod tuning;
 
 pub use close::{CloseReport, EngineCloser, ADAPTER_RESTARTING};
-pub use cpu_cap::BUDGET_OWNS_CAP;
 pub use override_after::{OverrideTick, OVERRIDE_CHECK_AFTER};
 pub use override_foreign::{ForeignRemoval, NO_CLASS_KEY};
 pub use override_keep::PROOF_NOT_KEPT;
+pub use override_read::FirmwareRead;
 pub use override_reload::{NotBack, ReloadBegun};
 pub use profiles::BootSessionSource;
 
@@ -486,12 +487,6 @@ mod tests_behind;
 #[cfg(test)]
 mod tests_budget;
 #[cfg(test)]
-mod tests_budget_clamp;
-#[cfg(test)]
-mod tests_budget_curve;
-#[cfg(test)]
-mod tests_budget_cap_left;
-#[cfg(test)]
 mod tests_budget_unwatched;
 #[cfg(test)]
 mod tests_budget_ends;
@@ -505,8 +500,6 @@ mod tests_budget_lock;
 mod tests_budget_resting;
 #[cfg(test)]
 mod tests_budget_reserve;
-#[cfg(test)]
-mod tests_budget_shares;
 #[cfg(test)]
 mod tests_budget_switch;
 #[cfg(test)]
@@ -523,6 +516,8 @@ mod tests_cpu_cap_watch;
 mod tests_cpu_cap_classes;
 #[cfg(test)]
 mod tests_cpu_cap_second;
+#[cfg(test)]
+mod tests_cpu_cap_groups;
 #[cfg(test)]
 mod tests_budget_leftovers;
 #[cfg(test)]
@@ -541,6 +536,8 @@ mod tests_current_watch;
 mod tests_health;
 #[cfg(test)]
 mod tests_idle;
+#[cfg(test)]
+mod tests_image_read;
 #[cfg(test)]
 mod tests_override;
 #[cfg(test)]

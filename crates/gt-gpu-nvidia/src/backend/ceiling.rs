@@ -20,6 +20,11 @@
 //! A map is never kept. Each call walks the image again and reads the
 //! identity, the policies and the key fresh.
 //!
+//! The driver's copy of the firmware image is read only through the trait's
+//! `read_firmware_image`, when the engine asks on a user's request; whether
+//! it can be read at all is a lookup of the call's id ([`image_lookup`]),
+//! with no call. How their errors are told is [`image_read_error`].
+//!
 //! [`override_values`] encodes the values a plan would write. It reads
 //! nothing and writes nothing: it only makes bytes from a map and changes.
 
@@ -33,7 +38,8 @@ use gt_platform::adapter_registry::{
 
 use super::policies::{MONITOR_INFO_ITEM, POLICY_INFO_ITEM};
 use super::power::read_policies;
-use super::{NvidiaBackend, ROM_OVERRIDE_PREFIX};
+use super::{Libs, NvidiaBackend, ROM_OVERRIDE_PREFIX};
+use crate::nvapi::NvapiError;
 use crate::firmware::{from_image_start, Firmware};
 use crate::firmware_map::{
     decode_value, decode_values, encode_record, reconcile, value_name, DriverPolicy,
@@ -191,6 +197,29 @@ pub fn override_values(
     Ok(values)
 }
 
+/// What a driver without the firmware image read is told.
+pub const NO_IMAGE_READ: &str = "this driver offers no firmware image read";
+/// What a driver that has the read but does not read this GPU's image says.
+pub const IMAGE_READ_NOT_HERE: &str = "the driver does not read this GPU's firmware image";
+
+/// How an error of the firmware image read, or of looking it up, is told:
+/// a missing id and "not supported" in sentences of their own, every other
+/// error as elsewhere. Pure.
+pub(super) fn image_read_error(error: NvapiError) -> GpuError {
+    match error {
+        NvapiError::FunctionUnavailable(_) => GpuError::not_supported(NO_IMAGE_READ),
+        NvapiError::NotSupported => GpuError::not_supported(IMAGE_READ_NOT_HERE),
+        other => other.into(),
+    }
+}
+
+/// Whether the loaded library offers the firmware image read: a lookup of
+/// its id, no call. A library that did not load says why.
+pub(super) fn image_lookup(libs: &Libs) -> Result<(), GpuError> {
+    let api = libs.nvapi.as_ref().map_err(|error| GpuError::from(error.clone()))?;
+    api.can_read_firmware_image().map_err(image_read_error)
+}
+
 impl NvidiaBackend {
     /// Reads the override values in this GPU's driver key: each with its
     /// bytes and what they decode to, sorted by name. The key is opened for
@@ -280,5 +309,7 @@ impl NvidiaBackend {
 mod tests;
 #[cfg(test)]
 mod tests_encode;
+#[cfg(test)]
+mod tests_machine_read;
 #[cfg(test)]
 mod tests_write;

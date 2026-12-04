@@ -5,30 +5,31 @@
         Style="{StaticResource WindowStyle}"
         Width="520" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="True">
-    <StackPanel Margin="28,24,28,22">
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-            <Border Width="4" Background="{StaticResource CautionBrush}" Margin="0,2,12,2" />
-            <TextBlock Text="Before you start" FontSize="22" FontWeight="SemiBold" />
+    <StackPanel Margin="32,24,32,24">
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+            <TextBlock Style="{StaticResource Icon}" FontSize="20" Text="&#xE7BA;" Foreground="{DynamicResource CautionBrush}"
+                       Margin="0,0,12,0" />
+            <TextBlock Text="Before you start" Style="{StaticResource PageTitle}" />
         </StackPanel>
 
         <TextBlock TextWrapping="Wrap" LineHeight="20"
                    Text="This app can change how your GPU and CPU are powered and cooled. Some settings can go beyond the limits set by your hardware's manufacturer." />
 
-        <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
-                BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,14">
+        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="1" CornerRadius="8" Padding="16,12" Margin="0,16">
             <StackPanel>
                 <BulletDecorator Margin="0,0,0,8">
                     <BulletDecorator.Bullet>
-                        <Ellipse Width="6" Height="6" Fill="{StaticResource CautionBrush}" />
+                        <Ellipse Width="6" Height="6" Fill="{DynamicResource CautionBrush}" />
                     </BulletDecorator.Bullet>
-                    <TextBlock TextWrapping="Wrap" LineHeight="20" Margin="10,0,0,0"
+                    <TextBlock TextWrapping="Wrap" LineHeight="20" Margin="12,0,0,0"
                                Text="Raising power or current limits above factory values can overheat or permanently damage your hardware, and may void its warranty." />
                 </BulletDecorator>
                 <BulletDecorator>
                     <BulletDecorator.Bullet>
-                        <Ellipse Width="6" Height="6" Fill="{StaticResource CautionBrush}" />
+                        <Ellipse Width="6" Height="6" Fill="{DynamicResource CautionBrush}" />
                     </BulletDecorator.Bullet>
-                    <TextBlock TextWrapping="Wrap" LineHeight="20" Margin="10,0,0,0"
+                    <TextBlock TextWrapping="Wrap" LineHeight="20" Margin="12,0,0,0"
                                Text="Overclocking and undervolting can cause crashes, freezes and lost work." />
                 </BulletDecorator>
             </StackPanel>
@@ -37,11 +38,11 @@
         <TextBlock TextWrapping="Wrap" LineHeight="20"
                    Text="Nothing exceeds factory limits unless you choose it. You use these settings at your own risk." />
 
-        <DockPanel Margin="0,22,0,0" LastChildFill="False">
+        <DockPanel Margin="0,24,0,0" LastChildFill="False">
             <CheckBox x:Name="DontShowAgainBox" DockPanel.Dock="Left" VerticalAlignment="Center"
                       Content="_Don't show this again" />
-            <Button DockPanel.Dock="Right" Content="I understand" IsDefault="True"
-                    Click="OnUnderstood" />
+            <Button DockPanel.Dock="Right" Content="I understand" IsDefault="True" MinWidth="120"
+                    Style="{StaticResource PrimaryButton}" Click="OnUnderstood" />
         </DockPanel>
     </StackPanel>
 </Window>

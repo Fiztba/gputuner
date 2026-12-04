@@ -291,35 +291,37 @@ pub fn mains_writes(mhz: &ClassCaps, present: &ClassPresence) -> Vec<(GUID, GUID
 }
 
 /// **Writes the mains value of the frequency cap** for each efficiency class
-/// in `present` in the plan `plan`, and, when that plan is the active one,
-/// has Windows take the changed values. It changes nothing else: no battery
-/// value, no class that is absent, no other setting, no other plan. Needs an
-/// administrator or the service's account.
+/// in `write` in the plan `plan`, one class at a time, and, when that plan is
+/// the active one, has Windows take the changed values. It changes nothing
+/// else: no battery value, no class outside `write`, no other setting, no
+/// other plan. Needs an administrator or the service's account. The caller
+/// names only classes this Windows has the setting for and that have cores
+/// (a class without cores is never written).
 ///
-/// Before anything it refuses a `present` without class 0 (there is then no
-/// cap on this Windows), a plan id that is not a GUID and one that is not
-/// among the machine's power plans ([`check_plan`]). A plan that is not
-/// active is written and not made active: that is how a cap is put back in
-/// a plan the user has left. A write that fails part way says which classes
-/// were written; the caller reads the plan back either way.
+/// Before anything it refuses a `write` that names no class, a plan id that
+/// is not a GUID and one that is not among the machine's power plans
+/// ([`check_plan`]). A plan that is not active is written and not made
+/// active: that is how a cap is put back in a plan the user has left. A
+/// write that fails part way says how many classes were written; the caller
+/// reads the plan back either way.
 pub fn write_mains_frequency_caps(
     plan: &str,
     mhz: &ClassCaps,
-    present: &ClassPresence,
+    write: &ClassPresence,
 ) -> Result<(), DeviceError> {
-    if !present[0] {
-        return Err(DeviceError::Refused(format!(
-            "No power setting was written: {}.",
-            gt_core::cpu_cap::NO_CLASS_ZERO
-        )));
+    if !write.iter().any(|&class| class) {
+        return Err(DeviceError::Refused(
+            "No power setting was written: no efficiency class was named.".to_owned(),
+        ));
     }
+    let present = write;
     let guid = check_plan(plan)?;
     let writes = mains_writes(mhz, present);
     for (done, (subgroup, setting, value)) in writes.iter().enumerate() {
         write_mains_index(&guid, subgroup, setting, *value).map_err(|error| {
             DeviceError::Failed(format!(
                 "The power plan {}'s mains cap on the processor's frequency was written for {} of \
-                 the {} efficiency classes this Windows has it for; the next one failed: {error}.",
+                 the {} efficiency classes asked for; the next one failed: {error}.",
                 plan_text(&guid),
                 done,
                 writes.len()

@@ -92,6 +92,8 @@ pub mod adapter_watch;
 pub mod battery;
 pub mod battery_voltage;
 pub mod class_key;
+pub mod core_groups;
+pub mod core_speed;
 pub mod device_power;
 pub mod devices;
 pub mod dirs;

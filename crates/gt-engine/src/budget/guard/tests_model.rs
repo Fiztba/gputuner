@@ -1,11 +1,11 @@
 //! The guard against random walks of the voltage, the draw, the flags and
-//! the power state, in the manner of the governor's models: whatever it is
-//! fed, it asks for nothing but a trim or a learning; a limit it learns is
-//! always under the limit it was learned at; and a learning always has its
-//! proof in the readings. Walks without any proof in them never learn.
+//! the power state: whatever it is fed, a sign begins only with a sag or an
+//! acted proof, lasts only while a sag or the flag's sign does, and every
+//! proof has its evidence in the readings, near the limit. Walks without
+//! any proof in them never begin a sign.
 
 use gt_core::guard::{
-    near_limit, GuardProof, GuardStatus, CHARGE_AFTER_SAG_SECONDS, FLAG_SAMPLES, learn_step_mw,
+    near_limit, DrainSign, GuardProof, GuardStatus, CHARGE_AFTER_SAG_SECONDS, FLAG_SAMPLES,
     SECOND_SAG_SECONDS,
 };
 
@@ -149,9 +149,6 @@ fn walk_with(seed: u64, kind: Kind, seconds: u32, gaps: bool) -> Vec<(GuardReadi
             limit_mw: Some(limit),
         };
         let answer = guard.feed(&reading);
-        if answer.learn.is_some() && !rng.one_in(4) {
-            guard.learned(reading.steady_ms);
-        }
         out.push((reading, answer));
     }
     out
@@ -168,10 +165,12 @@ fn after_gap(history: &[(GuardReading, GuardAnswer)], k: usize) -> bool {
             .is_none_or(|since| since > 20_000)
 }
 
-/// Checks every answer of a walk: what it asks for, and that every
-/// learning has its proof in the readings.
+/// Checks every answer of a walk: what its sign does, and that every proof
+/// has its evidence in the readings. Returns how many proofs there were.
 fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
-    let mut learned = 0;
+    let mut proved = 0;
+    // Whether a sag lasts, by what the guard said.
+    let mut sag_lasts = false;
     // A sag's recognition and an end, by the index of their reading.
     let mut sags: Vec<(usize, Option<u32>)> = Vec::new();
     let mut ends: Vec<usize> = Vec::new();
@@ -183,20 +182,30 @@ fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
         let limit = reading.limit_mw.unwrap();
         if answer.new_sag {
             sags.push((i, reading.battery_percent));
+            sag_lasts = true;
         }
-        // A trim only while a sag lasts or its hold does; its status says
-        // so, or says why the guard is not watching.
-        if answer.trim {
-            assert!(!sags.is_empty(), "seed {seed}: a trim with no sag at {i}");
-            assert!(matches!(answer.status, GuardStatus::Trimming | GuardStatus::NotWatching), "seed {seed}");
+        assert!(matches!(answer.status, GuardStatus::Watching | GuardStatus::CannotWatch), "seed {seed}");
+        // A sag's sign begins with its recognition; the flag's only with
+        // its acted proof.
+        assert_eq!(answer.sign.begins == Some(DrainSign::Sag), answer.new_sag, "seed {seed} at {i}");
+        if answer.sign.begins == Some(DrainSign::Discharging) {
+            assert_eq!(answer.proof, Some(GuardProof::Discharging), "seed {seed} at {i}");
         }
-        if let Some(learn) = answer.learn {
-            learned += 1;
-            assert!(learn.mw + learn_step_mw(limit) <= limit, "seed {seed}: {} at {limit}", learn.mw);
-            assert_eq!(learn.mw % 1_000, 0, "seed {seed}");
-            assert!(near_limit(learn.draw_mw, RESERVE, limit), "seed {seed}: {learn:?} at {limit}");
-            match learn.proof {
+        // A reading shows the sign only while it lasts.
+        assert!(!answer.sign.shows || answer.sign.lasts, "seed {seed} at {i}: {answer:?}");
+        if answer.sag_ended {
+            sag_lasts = false;
+        }
+        if sag_lasts {
+            assert!(answer.sign.lasts, "seed {seed} at {i}: a sag lasts");
+        }
+        if let Some(proof) = answer.proof {
+            proved += 1;
+            match proof {
                 GuardProof::Discharging => {
+                    let draw = answer.draw_mw.expect("a flag's proof has a draw");
+                    assert!(near_limit(draw, RESERVE, limit), "seed {seed}: {draw} at {limit}");
+                    assert!(answer.sign.lasts, "seed {seed} at {i}: the flag's proof without its sign");
                     let run = &history[i + 1 - FLAG_SAMPLES as usize..=i];
                     assert!(
                         run.iter().all(|(r, _)| r.on_ac == Some(true)
@@ -230,78 +239,54 @@ fn check(seed: u64, history: &[(GuardReading, GuardAnswer)]) -> usize {
             ends.push(i);
         }
     }
-    learned
+    proved
 }
 
 #[test]
-fn whatever_it_is_fed_it_only_trims_or_learns_under_the_limit_with_proof() {
-    let mut learned = 0;
+fn whatever_it_is_fed_its_sign_and_proofs_have_their_evidence() {
+    let mut proved = 0;
     for seed in 0..120 {
         let history = walk(seed, Kind::Wild, 3_000);
-        learned += check(seed, &history);
+        proved += check(seed, &history);
     }
     // The walks do prove things now and then: the checks were reached.
-    assert!(learned > 0);
+    assert!(proved > 0);
 }
 
 #[test]
-fn without_a_proof_in_the_readings_nothing_is_ever_learned() {
+fn without_a_proof_in_the_readings_no_sign_ever_begins() {
     for seed in 0..120 {
         let history = walk(seed, Kind::Quiet, 3_000);
         for (i, (_, answer)) in history.iter().enumerate() {
-            assert!(answer.learn.is_none(), "seed {seed} at {i}: {answer:?}");
+            assert!(answer.proof.is_none(), "seed {seed} at {i}: {answer:?}");
             assert!(!answer.new_sag, "seed {seed} at {i}: {answer:?}");
-            assert!(!answer.trim, "seed {seed} at {i}");
+            assert!(!answer.sign.lasts, "seed {seed} at {i}");
         }
     }
 }
 
 /// The same walks with sleeps, stalls and a clock that steps back: every
-/// learning has its proof in readings with no gap among them, the reading
-/// after a gap never trims, and no quiet walk learns or trims.
+/// proof has its evidence in readings with no gap among them, the reading
+/// after a gap never shows a sign, and no quiet walk proves anything.
 #[test]
 fn across_gaps_no_proof_is_made_of_readings_from_both_sides() {
-    let mut learned = 0;
+    let mut proved = 0;
     let mut broken = 0;
     for seed in 0..120 {
         let history = walk_with(seed, Kind::Wild, 3_000, true);
-        learned += check(seed, &history);
+        proved += check(seed, &history);
         for (i, (_, answer)) in history.iter().enumerate() {
             assert_eq!(answer.broken, after_gap(&history, i), "seed {seed} at {i}");
             if after_gap(&history, i) {
                 broken += 1;
-                assert!(!answer.trim && answer.learn.is_none() && !answer.new_sag, "seed {seed} at {i}: {answer:?}");
+                assert!(!answer.sign.lasts && answer.proof.is_none() && !answer.new_sag, "seed {seed} at {i}: {answer:?}");
             }
         }
         let quiet = walk_with(seed, Kind::Quiet, 3_000, true);
         for (i, (_, answer)) in quiet.iter().enumerate() {
-            assert!(answer.learn.is_none() && !answer.new_sag && !answer.trim, "seed {seed} at {i}: {answer:?}");
+            assert!(answer.proof.is_none() && !answer.new_sag && !answer.sign.lasts, "seed {seed} at {i}: {answer:?}");
         }
     }
     // The walks did break and did prove: the checks were reached.
-    assert!(broken > 100 && learned > 0, "{broken} breaks, {learned} learned");
-}
-
-#[test]
-fn on_a_65_w_adapter_the_guard_learns_in_steps_of_1_6_w() {
-    // A 65 W adapter with a reserve of 6 W, the pair drawing 50 W: 56 W
-    // for the machine, near the limit (two thirds of 65 W is 43.3 W).
-    assert_eq!(learn_step_mw(65_000), 1_600);
-    let small = |rig: &super::tests::Rig, discharging| GuardReading {
-        discharging: Some(discharging),
-        reserve_mw: Some(6_000),
-        limit_mw: Some(65_000),
-        ..rig.mains(Some(REST), Some(50_000))
-    };
-    let mut rig = super::tests::Rig::new();
-    for _ in 0..60 {
-        rig.feed(small(&rig, false));
-    }
-    let answers: Vec<GuardAnswer> = (0..FLAG_SAMPLES).map(|_| rig.feed(small(&rig, true))).collect();
-    let learned = answers.last().and_then(|a| a.learn).unwrap();
-    // 56 W less 1.6 W is 54.4 W; in whole watts 54 W. The old 8 W would
-    // have learned 48 W.
-    assert_eq!((learned.mw, learned.draw_mw), (54_000, 50_000));
-    let line = answers.last().unwrap().lines.iter().find(|line| line.contains("learns a total draw limit")).unwrap();
-    assert!(line.contains("of 54.0 W") && line.contains("56.0 W, less one band of 1.6 W") && line.contains("65.0 W"), "{line}");
+    assert!(broken > 100 && proved > 0, "{broken} breaks, {proved} proofs");
 }

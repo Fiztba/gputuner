@@ -35,7 +35,7 @@ fn sha(bytes: &[u8]) -> String {
 }
 
 fn keep(dir: &Path, model: &PciIds, bytes: &[u8], at: u64) -> FirmwareImageInfo {
-    write(dir, &trust(), model, bytes, sha(bytes), at).unwrap()
+    write(dir, &trust(), model, bytes, sha(bytes), at, ImageSource::File).unwrap()
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -92,6 +92,7 @@ fn an_image_is_kept_with_its_record_and_read_back_checked() {
         bytes: 300_000,
         stored: true,
         taken_at_unix_s: 1_794_690_000,
+        source: ImageSource::File,
     };
     assert_eq!(info, expected);
     // The folder that was made is the protected one, and holds two files:
@@ -107,6 +108,7 @@ fn an_image_is_kept_with_its_record_and_read_back_checked() {
         sha256: sha(&bytes),
         bytes: 300_000,
         taken_at_unix_s: 1_794_690_000,
+        source: ImageSource::File,
     };
     assert_eq!(record, recorded);
 
@@ -192,6 +194,31 @@ fn an_image_that_no_longer_matches_its_record_is_not_used() {
 }
 
 #[test]
+fn where_the_image_came_from_is_recorded_and_a_record_of_before_that_is_a_files() {
+    let (dir, model) = (temp_dir("source"), model(0x2860));
+    let bytes = image(9, 4_096);
+    let info = write(&dir, &trust(), &model, &bytes, sha(&bytes), 40, ImageSource::Driver).unwrap();
+    assert_eq!(info.source, ImageSource::Driver);
+    let path = dir.join(record_file_name(&model));
+    let text = String::from_utf8(fs::read(&path).unwrap()).unwrap();
+    assert!(text.contains("\"source\": \"driver\""), "{text}");
+    let read_back = |dir: &Path| match read(dir, &trust(), &model) {
+        Stored::Image { info, .. } => info,
+        other => panic!("the image is used: {other:?}"),
+    };
+    assert_eq!(read_back(&dir).source, ImageSource::Driver);
+    // A record as this build wrote it before the source was recorded: the
+    // same version, no `source`. It is still used, and it is a file's.
+    let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+    old.as_object_mut().unwrap().remove("source");
+    assert_eq!(old["version"], IMAGE_RECORD_VERSION);
+    fs::write(&path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+    let info = read_back(&dir);
+    assert_eq!((info.source, info.bytes, info.taken_at_unix_s), (ImageSource::File, 4_096, 40));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_record_that_cannot_vouch_for_the_image_is_not_used() {
     let (dir, model) = (temp_dir("record"), model(0x2860));
     let bytes = image(5, 2_048);
@@ -257,6 +284,7 @@ fn an_untrusted_folder_is_neither_read_nor_written() {
         sha256: sha(&planted),
         bytes: 1_024,
         taken_at_unix_s: 5,
+        source: ImageSource::File,
     };
     let record = serde_json::to_vec(&record).unwrap();
     fs::write(dir.join(image_file_name(&model)), &planted).unwrap();
@@ -268,7 +296,7 @@ fn an_untrusted_folder_is_neither_read_nor_written() {
     assert!(why.contains("is not trusted and is not used"), "{why}");
     assert!(why.contains(&dir.display().to_string()), "{why}");
     let real = image(1, 2_048);
-    let refused = write(&dir, &machine, &model, &real, sha(&real), 10).unwrap_err();
+    let refused = write(&dir, &machine, &model, &real, sha(&real), 10, ImageSource::File).unwrap_err();
     let TuningStoreError::Untrusted { path, .. } = &refused else { panic!("{refused}") };
     assert_eq!(path, &dir);
     assert!(!refused.needs_administrator_rights());
@@ -294,7 +322,7 @@ fn an_untrusted_file_in_a_trusted_folder_is_neither_read_nor_replaced() {
     assert!(why.contains("is not trusted and is not used"), "{why}");
     assert!(why.contains("hard links"), "{why}");
     let newer = image(4, 4_096);
-    let refused = write(&dir, &trust(), &model, &newer, sha(&newer), 20).unwrap_err();
+    let refused = write(&dir, &trust(), &model, &newer, sha(&newer), 20, ImageSource::File).unwrap_err();
     let TuningStoreError::UntrustedFile { path, .. } = &refused else { panic!("{refused}") };
     assert_eq!(path, &image_path);
     // Neither file was replaced: the record is the old one still.
@@ -307,7 +335,7 @@ fn an_untrusted_file_in_a_trusted_folder_is_neither_read_nor_replaced() {
     assert!(matches!(read(&dir, &trust(), &model), Stored::Image { .. }));
     fs::hard_link(dir.join(record_file_name(&model)), outside.join("elsewhere.json")).unwrap();
     assert!(not_used(read(&dir, &trust(), &model)).contains("hard links"));
-    let refused = write(&dir, &trust(), &model, &newer, sha(&newer), 20).unwrap_err();
+    let refused = write(&dir, &trust(), &model, &newer, sha(&newer), 20, ImageSource::File).unwrap_err();
     assert!(matches!(refused, TuningStoreError::UntrustedFile { .. }), "{refused}");
     assert!(fs::read(&image_path).unwrap() == bytes, "the image was not replaced either");
     fs::remove_dir_all(&dir).unwrap();
@@ -322,14 +350,14 @@ fn nothing_is_written_where_it_may_not_be_or_cannot_be_read_back() {
     // The old app's folders are never written, and not created either.
     for name in ["GPUTuner", "nvvoltapp"] {
         let dir = root.join(name);
-        let refused = write(&dir, &trust(), &model, &bytes, sha(&bytes), 10).unwrap_err();
+        let refused = write(&dir, &trust(), &model, &bytes, sha(&bytes), 10, ImageSource::File).unwrap_err();
         assert!(matches!(refused, TuningStoreError::LegacyDirectory { .. }), "{refused}");
         assert!(!dir.exists());
     }
     // A file where the folder should be.
     let blocked = root.join("blocked");
     fs::write(&blocked, b"x").unwrap();
-    let refused = write(&blocked, &trust(), &model, &bytes, sha(&bytes), 10).unwrap_err();
+    let refused = write(&blocked, &trust(), &model, &bytes, sha(&bytes), 10, ImageSource::File).unwrap_err();
     assert!(matches!(refused, TuningStoreError::Untrusted { .. }), "{refused}");
     assert_eq!(fs::read(&blocked).unwrap(), b"x");
     assert!(matches!(read(&blocked, &trust(), &model), Stored::NotUsed(_)));
@@ -337,7 +365,7 @@ fn nothing_is_written_where_it_may_not_be_or_cannot_be_read_back() {
     // even the folder is made.
     let dir = root.join("data");
     let large = vec![0u8; FIRMWARE_IMAGE_MAX_BYTES + 1];
-    let refused = write(&dir, &trust(), &model, &large, sha(&large), 10).unwrap_err();
+    let refused = write(&dir, &trust(), &model, &large, sha(&large), 10, ImageSource::File).unwrap_err();
     let TuningStoreError::Io { source: SecureDirError::TooLarge { size, max }, .. } = &refused
     else {
         panic!("{refused}")

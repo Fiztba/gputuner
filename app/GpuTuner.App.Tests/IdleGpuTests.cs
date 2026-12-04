@@ -167,7 +167,7 @@ public sealed class IdleGpuTests
     [Theory]
     [InlineData("applied",
         "Nothing is using this GPU, but GPUTuner keeps it awake: a tuning of GPUTuner's is applied to it. " +
-        "Put it back (Put back, on the Tuning card) to let the GPU sleep.")]
+        "Put it back (Put back, on the Limits page) to let the GPU sleep.")]
     [InlineData("override",
         "Nothing is using this GPU, but GPUTuner keeps it awake: a power ceiling of GPUTuner's is in its " +
         "driver's settings, and GPUTuner watches the GPU for as long as that is there.")]
@@ -175,8 +175,8 @@ public sealed class IdleGpuTests
         "Nothing is using this GPU, but GPUTuner keeps it awake: what was applied when Windows started is " +
         "still being checked. That takes a minute or two.")]
     [InlineData("budget",
-        "Nothing is using this GPU, but GPUTuner keeps it awake: the adapter budget is switched on, and it " +
-        "steers by every GPU's draw. Switch it off (on the Adapter budget page) to let the GPU sleep.")]
+        "Nothing is using this GPU, but GPUTuner keeps it awake: the battery guard counts every GPU's draw. " +
+        "Switch it off (on the Power budget page) to let the GPU sleep.")]
     [InlineData("calibration",
         "Nothing is using this GPU, but GPUTuner keeps it awake: a calibration is under way.")]
     [InlineData("fan_curve",

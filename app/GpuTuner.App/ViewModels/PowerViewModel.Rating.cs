@@ -10,17 +10,13 @@ public sealed partial class PowerViewModel
     public const long MinRatingMw = 20_000;
     public const long MaxRatingMw = 1_000_000;
 
-    private const string Unreachable =
-        "The GPUTuner service could not be reached, so the adapter rating was not changed.";
+    // The rating's row is on the Power budget page, whose lines are few words (P54).
+    private const string Unreachable = "Not saved: no connection to the service.";
 
-    private const string OutcomeUnknown =
-        "The GPUTuner service did not answer in time, so it is not known whether the adapter " +
-        "rating was changed. Reconnecting to read what the service has stored.";
+    private const string OutcomeUnknown = BudgetViewModel.NoAnswer;
 
     /// <summary>Shown when the service itself lacks the rights to store machine settings.</summary>
-    internal const string ServiceNeedsAdministrator =
-        "The adapter rating is stored for the whole machine. To save it, the GPUTuner service " +
-        "has to be installed: run gputuner service install from an administrator terminal.";
+    internal const string ServiceNeedsAdministrator = "Not saved: this needs the installed GPUTuner service.";
 
     private ServiceClient? _client;
     private Action<Exception>? _dropConnection;
@@ -108,13 +104,10 @@ public sealed partial class PowerViewModel
     }
 
     /// <summary>Said beside the rating's box for what cannot be sent.</summary>
-    internal const string RatingInputError =
-        "Enter the adapter's rating in watts, from 20 to 1000, with \".\" as the decimal point (for example 230 or 65.5).";
+    internal const string RatingInputError = "Enter watts from 20 to 1000, for example 230 or 65.5.";
 
     /// <summary>Said when the service answered a change of the rating in a way this version cannot read.</summary>
-    internal const string UnreadableAnswer =
-        "The GPUTuner service answered in a way this version cannot read, so it is not known whether the " +
-        "adapter rating was changed. What the service has stored is read again.";
+    internal const string UnreadableAnswer = BudgetViewModel.UnreadableResult;
 
     public Task SaveRatingAsync()
     {
@@ -128,6 +121,13 @@ public sealed partial class PowerViewModel
     }
 
     public Task ClearRatingAsync() => SendAsync(null);
+
+    /// <summary>Stores <paramref name="ratingMw"/>, already read from the budget page's box.</summary>
+    internal Task SaveRatingWattsAsync(long ratingMw)
+    {
+        RatingText = WattsText(ratingMw);
+        return SendAsync(ratingMw);
+    }
 
     /// <summary>
     /// Whole or decimal watts with a "." as the decimal point, from 20 W to 1000 W once rounded to
@@ -155,20 +155,8 @@ public sealed partial class PowerViewModel
                 t => client.SetAdapterRatingAsync(ratingMw, t), "set_adapter_rating",
                 MainViewModel.CallTimeout, CancellationToken.None);
             ApplySettings(result.Settings);
-            Report(
-                result.Settings.AdapterRatingMw is { } stored
-                    ? $"Saved: the service stored {WattsText(stored)} W."
-                    : "Cleared: no adapter rating is stored.",
-                isError: false);
+            Report(BudgetViewModel.Saved, isError: false);
             RatingStored?.Invoke(this, EventArgs.Empty);
-        }
-        catch (NotPermittedException)
-        {
-            Report(
-                "Not permitted: the service refused because this Windows account may not change " +
-                "machine settings. Only a member of this PC's Administrators group can set the " +
-                "adapter rating. Nothing was changed.",
-                isError: true);
         }
         catch (ServiceNotElevatedException)
         {
@@ -177,7 +165,8 @@ public sealed partial class PowerViewModel
         }
         catch (ServiceErrorException ex)
         {
-            Report("The service refused the adapter rating: " + ex.Message + " Nothing was changed.", isError: true);
+            // A refusal, for want of rights or another reason, in the service's own sentence.
+            Report(BudgetViewModel.NotSaved + Format.WithStop(ex.Message), isError: true);
         }
         catch (ServiceDisconnectedException ex) when (TuningViewModel.IsUnreadableAnswer(ex, client))
         {

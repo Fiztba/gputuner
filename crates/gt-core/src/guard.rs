@@ -1,18 +1,20 @@
 //! The drain guard of the adapter power budget: what it reports, and the
 //! numbers of its rule (`docs/ARCHITECTURE.md`, "The guard's rule, in
-//! numbers").
+//! numbers", and "The guard steps down by itself").
 //!
 //! The guard watches the battery while the budget is on and the machine
-//! runs on mains. A battery that helps on mains means the adapter gives
-//! less than the total draw limit assumes; on proof of it the guard lowers
-//! a **learned limit** of its own and keeps it. It never raises anything.
+//! runs on mains. A battery that starts to drain on mains means the machine
+//! draws more than the adapter gives; at the first sign of it the guard
+//! begins a **hold**: it steps every group of cores down, a step a sample
+//! while the sign lasts, and lets them back up afterwards. Nothing is
+//! learned and nothing is kept but the newest drain.
 //!
 //! This module is data and arithmetic. The rule that is fed a sample a
 //! second lives in the engine.
 
 use serde::{Deserialize, Serialize};
 
-use crate::budget::clamp_band_mw;
+use crate::cpu_cap::CoreGroupKind;
 
 /// How far the battery's voltage must be under its resting value to count
 /// as low, in ten-thousandths of that resting value: 0.9 %. A fraction,
@@ -42,6 +44,8 @@ pub const RESTING_MIN_SAMPLES: u32 = 30;
 /// How many samples in a row must be on mains and discharging by Windows'
 /// flag to be proof.
 pub const FLAG_SAMPLES: u32 = 3;
+/// How many samples in a row without the flag end the flag's sign.
+pub const FLAG_END_SAMPLES: u32 = 5;
 /// For how long after a sag's end a fall of the charge still counts as
 /// proof, in seconds.
 pub const CHARGE_AFTER_SAG_SECONDS: u32 = 120;
@@ -49,25 +53,49 @@ pub const CHARGE_AFTER_SAG_SECONDS: u32 = 120;
 pub const CHARGE_FALL_PERCENT: u32 = 1;
 /// Within how long of a sag's end a second sag is proof, in seconds.
 pub const SECOND_SAG_SECONDS: u32 = 600;
-/// For how long after a sag's end the lowered cap is still held, in
-/// seconds.
+/// For how long after a sag's end no new sag is looked for, in seconds:
+/// the voltage is coming back, and those samples are kept out of the
+/// resting value.
 pub const HOLD_AFTER_SAG_SECONDS: u32 = 60;
-/// For how long nothing is judged after the machine comes onto mains and
-/// after a limit was learned, in seconds.
+/// For how long nothing is judged after the machine comes onto mains, in
+/// seconds.
 pub const SETTLE_SECONDS: u32 = 60;
-/// Over how many samples up to the first sign the pair's draw is averaged.
+/// Over how many samples up to the first sign the draw is averaged.
 pub const DRAW_SAMPLES: u32 = 5;
-/// The draw (with the reserve) must be this share of the limit in use for a
-/// sag to count and for a limit to be learned: numerator.
+/// The draw (with the reserve) must be this share of the total draw limit
+/// for a sag to count and for a proof to be acted on: numerator.
 pub const NEAR_LIMIT_NUMERATOR: u32 = 2;
 /// The same share's denominator.
 pub const NEAR_LIMIT_DENOMINATOR: u32 = 3;
-/// What a learned limit lies under the draw it was learned from, and the
-/// least by which it lowers the limit in use, in milliwatts: one band of
-/// the limit in use ([`clamp_band_mw`]).
-pub fn learn_step_mw(limit_in_use_mw: u32) -> u32 {
-    clamp_band_mw(limit_in_use_mw)
-}
+/// The longest time between two readings, by the steady clock, that the
+/// guard still takes as one series, in seconds; a longer one is a gap.
+/// Twice [`SAG_UNREAD_SECONDS`]: a pass a few seconds late is no gap, a
+/// sleep of a minute is one.
+pub const GAP_SECONDS: u32 = 2 * SAG_UNREAD_SECONDS;
+
+/// How far below the group's speed (or the user's limit) a hold begins,
+/// and how far it goes down with each further sample that shows the sign,
+/// in megahertz.
+pub const HOLD_STEP_MHZ: u32 = 200;
+/// The lowest a hold goes, in megahertz: the CPU limits' own floor.
+pub const HOLD_FLOOR_MHZ: u32 = crate::cpu_cap::CPU_CAP_FLOOR_MHZ;
+/// For how long a hold stays where it is once the sign has ended, the first
+/// time, in seconds.
+pub const HOLD_STAY_SECONDS: u32 = 60;
+/// The longest a hold stays once the sign has ended, in seconds: the wait
+/// doubles each time a sign returns, up to this.
+pub const HOLD_STAY_MOST_SECONDS: u32 = 960;
+/// By how much a hold rises at a time, in megahertz.
+pub const HOLD_RISE_MHZ: u32 = 100;
+/// How often a hold rises, in seconds.
+pub const HOLD_RISE_SECONDS: u32 = 5;
+/// After how long without a hold the doubled wait is forgotten, in
+/// seconds.
+pub const HOLD_FORGET_SECONDS: u32 = 600;
+/// Over how many samples a group's speed is taken: the highest of them.
+pub const SPEED_SAMPLES: u32 = 3;
+/// What a group's speed is rounded down to, in megahertz.
+pub const SPEED_ROUND_MHZ: u32 = 100;
 
 /// What the guard is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -76,15 +104,20 @@ pub enum GuardStatus {
     /// The budget is switched off; the guard does nothing.
     #[default]
     Off,
-    /// The budget is on and the guard cannot watch now; the state's
-    /// `reason` says why (on battery, no battery, a calibration, a machine
-    /// that reports neither a discharge nor a voltage).
-    NotWatching,
-    /// Watching the battery; nothing is held down by the guard.
+    /// On mains again: for [`SETTLE_SECONDS`] it gathers the battery's
+    /// resting voltage and judges nothing.
+    Settling,
+    /// Watching the battery; nothing is held.
     Watching,
-    /// A sag: the guard holds the cap under the standing cap for as long as
-    /// it lasts and a minute more.
-    Trimming,
+    /// A sign lasts: the CPU is stepped down with each sample that shows it.
+    SteppingDown,
+    /// The sign has ended: the hold stays where it is for a while.
+    Holding,
+    /// The hold rises back to the user's limits.
+    Rising,
+    /// The budget is on and the guard cannot watch now; the state's
+    /// `reason` says why.
+    CannotWatch,
 }
 
 /// What proved that the battery helps on mains.
@@ -100,17 +133,14 @@ pub enum GuardProof {
     SecondSag,
 }
 
-/// The limit the guard learned and keeps.
+/// The first sign of a drain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LearnedLimit {
-    /// The learned total draw limit, in milliwatts.
-    pub mw: u32,
-    /// When it was learned, in seconds since 1970.
-    pub at_unix_s: u64,
-    /// What the CPU and the GPUs drew together then, in milliwatts.
-    pub draw_mw: u32,
-    /// What proved it.
-    pub proof: GuardProof,
+#[serde(rename_all = "snake_case")]
+pub enum DrainSign {
+    /// The battery's voltage sagged under load.
+    Sag,
+    /// Windows reported the battery discharging on mains.
+    Discharging,
 }
 
 /// One sag of the battery's voltage under load on mains.
@@ -125,23 +155,69 @@ pub struct Sag {
     /// What the CPU and the GPUs drew together as it was recognised, in
     /// milliwatts.
     pub draw_mw: u32,
-    /// The cap the guard lowered to for it, in megahertz; `None` when it
-    /// lowered nothing (no cap could be set, or the cap was at its floor).
-    pub trimmed_to_mhz: Option<u32>,
     /// When it ended, in seconds since 1970; `None` while it lasts.
     pub ended_at_unix_s: Option<u64>,
 }
 
-/// A proof the guard did not learn from, because the machine drew too
-/// little for the limit to be the cause.
+/// The guard's hold on one group of cores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotLearned {
-    /// When, in seconds since 1970.
+pub struct ClassHold {
+    /// The efficiency class of the group.
+    pub class: usize,
+    /// The hold, in megahertz.
+    pub mhz: u32,
+    /// What the group is called; `None` in a drain stored before
+    /// 2026-12-04, which had the class alone.
+    #[serde(default)]
+    pub kind: Option<CoreGroupKind>,
+}
+
+impl ClassHold {
+    /// The hold as a phrase: `performance cores at 2400 MHz`, or
+    /// `class 1 at 2400 MHz` where the kind is not known.
+    pub fn words(&self) -> String {
+        match self.kind {
+            Some(kind) => format!("{} at {} MHz", kind.name().to_lowercase(), self.mhz),
+            None => format!("class {} at {} MHz", self.class, self.mhz),
+        }
+    }
+}
+
+/// Holds as a phrase: `performance cores at 2400 MHz, efficiency cores at
+/// 1800 MHz`.
+pub fn holds_words(holds: &[ClassHold]) -> String {
+    let parts: Vec<String> = holds.iter().map(ClassHold::words).collect();
+    parts.join(", ")
+}
+
+/// The hold in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldState {
+    /// The hold of each group that is held.
+    pub classes: Vec<ClassHold>,
+    /// How long the hold stays once the sign has ended, in seconds: 60,
+    /// doubled each time a sign returns, at most 960.
+    pub stay_s: u32,
+    /// While it stays: when it begins to rise, in seconds since 1970.
+    #[serde(default)]
+    pub rises_at_unix_s: Option<u64>,
+}
+
+/// The newest drain: the first sign, and how low the hold went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drain {
+    /// When the first sign came, in seconds since 1970.
     pub at_unix_s: u64,
-    /// What the CPU and the GPUs drew together then, in milliwatts.
-    pub draw_mw: u32,
-    /// What the proof was.
-    pub proof: GuardProof,
+    /// What the first sign was.
+    pub sign: DrainSign,
+    /// The measured total (the package, the GPUs and the reserve) averaged
+    /// over the five samples before it, in milliwatts; `None` when it was
+    /// not known.
+    #[serde(default)]
+    pub total_mw: Option<u32>,
+    /// The lowest hold of each group.
+    #[serde(default)]
+    pub lowest: Vec<ClassHold>,
 }
 
 /// The guard as the service sees it now.
@@ -149,37 +225,25 @@ pub struct NotLearned {
 pub struct GuardState {
     /// What the guard is doing.
     pub status: GuardStatus,
-    /// Why it cannot watch, for `not_watching`; `None` otherwise.
+    /// Why it cannot watch, for `cannot_watch`; `None` otherwise.
     #[serde(default)]
     pub reason: Option<String>,
-    /// The limit it learned, if it ever did and it was not forgotten. It is
-    /// kept while the budget is off, too.
+    /// The hold in force; `None` without one.
     #[serde(default)]
-    pub learned: Option<LearnedLimit>,
+    pub hold: Option<HoldState>,
+    /// The newest drain, kept across restarts.
+    #[serde(default)]
+    pub last_drain: Option<Drain>,
     /// The newest sag since the service started.
     #[serde(default)]
     pub last_sag: Option<Sag>,
-    /// The newest proof that was not learned from, since the service
-    /// started.
-    #[serde(default)]
-    pub not_learned: Option<NotLearned>,
-    /// While the guard settles (for [`SETTLE_SECONDS`] after the machine
-    /// comes onto mains, and after a limit was learned or forgotten), when
-    /// the settling ends, in seconds since 1970: until then it gathers the
-    /// battery's resting voltage and judges nothing. `None` once it judges,
-    /// whenever the status is not `watching` or `trimming`, and from an
-    /// older service.
-    ///
-    /// A field beside the status rather than a status of its own, so that
-    /// an older client, whose list of statuses has no fourth one, still
-    /// reads the state (as `watching`, which it is: on mains, gathering)
-    /// instead of failing on it.
+    /// While the guard settles: when the settling ends, in seconds since
+    /// 1970. `None` otherwise.
     #[serde(default)]
     pub settling_until_unix_s: Option<u64>,
-    /// The newest time, since the service started, that a proof of the
-    /// guard's came with the CPU's cap at its floor already and the
-    /// safeguard set a GPU's limit above its factory maximum aside for it.
-    /// `None` when it never did, and from an older service.
+    /// The newest time, since the service started, that a proof came with
+    /// every group's hold at its floor and the safeguard set a GPU's limit
+    /// above its factory maximum aside for it.
     #[serde(default)]
     pub battery_aside: Option<BatteryAside>,
 }
@@ -197,51 +261,33 @@ pub struct BatteryAside {
     pub put_back: bool,
 }
 
-/// The total draw limit in use: the lower of the user's own limit (or,
-/// without one, the adapter's rating) and the learned limit. `None` when
-/// neither a limit of the user's nor a rating is there: a learned limit
-/// alone is no limit to go by.
-pub fn limit_in_use_mw(own_or_rating_mw: Option<u32>, learned_mw: Option<u32>) -> Option<u32> {
-    let base = own_or_rating_mw?;
-    Some(learned_mw.map_or(base, |learned| learned.min(base)))
-}
-
-/// Whether a draw is near enough to the limit in use for the limit to be
-/// what the battery is helping with: the pair's draw with the reserve is
-/// two thirds of the limit or more.
-pub fn near_limit(draw_mw: u32, reserve_mw: u32, limit_in_use_mw: u32) -> bool {
+/// Whether a draw is near enough to the total draw limit for the limit to
+/// be what the battery is helping with: the CPU's and the GPUs' draw with
+/// the reserve is two thirds of the limit or more.
+pub fn near_limit(draw_mw: u32, reserve_mw: u32, limit_mw: u32) -> bool {
     let machine = u64::from(draw_mw) + u64::from(reserve_mw);
-    machine * u64::from(NEAR_LIMIT_DENOMINATOR) >= u64::from(limit_in_use_mw) * u64::from(NEAR_LIMIT_NUMERATOR)
+    machine * u64::from(NEAR_LIMIT_DENOMINATOR) >= u64::from(limit_mw) * u64::from(NEAR_LIMIT_NUMERATOR)
 }
 
-/// The limit to learn from a proof: the pair's draw with the reserve, less
-/// one step, in whole watts; never above the limit in use less one step.
-/// `None` when the draw was not near the limit ([`near_limit`]), so that
-/// nothing is learned, and when the limit would leave no allowance (it is
-/// not above the reserve, [`leaves_allowance`]): such a limit would leave
-/// the CPU and the GPUs nothing, so that the budget could not act at all.
-pub fn learned_limit_mw(draw_mw: u32, reserve_mw: u32, limit_in_use_mw: u32) -> Option<u32> {
-    if !near_limit(draw_mw, reserve_mw, limit_in_use_mw) {
-        return None;
-    }
-    let whole_watts = limit_to_learn_mw(draw_mw, reserve_mw, limit_in_use_mw);
-    leaves_allowance(whole_watts, reserve_mw).then_some(whole_watts)
+/// A group's speed from its newest readings: the highest, rounded down to
+/// [`SPEED_ROUND_MHZ`]. `None` with no reading.
+pub fn speed_mhz(readings: impl IntoIterator<Item = u32>) -> Option<u32> {
+    readings.into_iter().max().map(|mhz| mhz / SPEED_ROUND_MHZ * SPEED_ROUND_MHZ)
 }
 
-/// The limit a proof at `draw_mw` points to, before it is judged: the
-/// pair's draw with the reserve, less one step, never above the limit in
-/// use less one step, in whole watts. Pure.
-pub fn limit_to_learn_mw(draw_mw: u32, reserve_mw: u32, limit_in_use_mw: u32) -> u32 {
-    let step = learn_step_mw(limit_in_use_mw);
-    let from_draw = draw_mw.saturating_add(reserve_mw).saturating_sub(step);
-    let from_limit = limit_in_use_mw.saturating_sub(step);
-    from_draw.min(from_limit) / 1_000 * 1_000
+/// Where a group's hold begins: the lower of the user's limit and the
+/// group's speed (its top where there is no reading), less
+/// [`HOLD_STEP_MHZ`], never under [`HOLD_FLOOR_MHZ`].
+pub fn hold_start_mhz(limit_mhz: Option<u32>, speed_mhz: Option<u32>, top_mhz: u32) -> u32 {
+    let speed = speed_mhz.unwrap_or(top_mhz);
+    let from = limit_mhz.map_or(speed, |limit| limit.min(speed));
+    from.saturating_sub(HOLD_STEP_MHZ).max(HOLD_FLOOR_MHZ)
 }
 
-/// Whether a total draw limit of `limit_mw` leaves an allowance beside the
-/// reserve: it is above it ([`crate::budget::allowance_mw`]).
-pub fn leaves_allowance(limit_mw: u32, reserve_mw: u32) -> bool {
-    crate::budget::allowance_mw(limit_mw, reserve_mw).is_some()
+/// The wait after a sign returned: twice the one before, at most
+/// [`HOLD_STAY_MOST_SECONDS`].
+pub fn doubled_stay_s(stay_s: u32) -> u32 {
+    stay_s.saturating_mul(2).min(HOLD_STAY_MOST_SECONDS)
 }
 
 /// `per_10000` ten-thousandths of `resting_mv`, to the nearest millivolt.
@@ -293,15 +339,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_limit_in_use_is_the_lower_of_the_two() {
-        assert_eq!(limit_in_use_mw(Some(300_000), None), Some(300_000));
-        assert_eq!(limit_in_use_mw(Some(300_000), Some(280_000)), Some(280_000));
-        assert_eq!(limit_in_use_mw(Some(270_000), Some(280_000)), Some(270_000));
-        assert_eq!(limit_in_use_mw(None, Some(280_000)), None);
-        assert_eq!(limit_in_use_mw(None, None), None);
-    }
-
-    #[test]
     fn near_the_limit_is_two_thirds_of_it_with_the_reserve() {
         // 172.2 W for the pair and 27.8 W of reserve are exactly two thirds
         // of 300 W.
@@ -313,60 +350,32 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_is_learned_from_the_draw_less_a_step_in_whole_watts() {
-        // At a limit of 300 W a step is 7.5 W. 258.0 W and 27.8 W are 285.8 W;
-        // less 7.5 W, 278.3 W; in whole watts 278 W.
-        assert_eq!(learn_step_mw(300_000), 7_500);
-        assert_eq!(learned_limit_mw(258_000, 27_800, 300_000), Some(278_000));
-        // On a 65 W adapter a step is 1.6 W: 50.0 W and 6.0 W are 56.0 W;
-        // less 1.6 W, 54.4 W; in whole watts 54 W.
-        assert_eq!(learned_limit_mw(50_000, 6_000, 65_000), Some(54_000));
-        // A draw at or over the limit lowers it by one step all the same.
-        assert_eq!(learned_limit_mw(280_000, 27_800, 300_000), Some(292_000));
-        assert_eq!(learned_limit_mw(400_000, 27_800, 300_000), Some(292_000));
-        // Not near the limit: nothing is learned.
-        assert_eq!(learned_limit_mw(60_000, 27_800, 300_000), None);
-        // Nothing left to learn: a step is never under 1 W.
-        assert_eq!(learned_limit_mw(500, 300, 1_000), None);
+    fn a_hold_begins_two_hundred_under_the_lower_of_the_limit_and_the_speed() {
+        // The speed is the highest of the readings, rounded down.
+        assert_eq!(speed_mhz([4_380, 4_455, 4_120]), Some(4_400));
+        assert_eq!(speed_mhz([]), None);
+        // A limit below, at and above the speed.
+        assert_eq!(hold_start_mhz(Some(3_000), Some(4_400), 6_000), 2_800);
+        assert_eq!(hold_start_mhz(Some(4_400), Some(4_400), 6_000), 4_200);
+        assert_eq!(hold_start_mhz(Some(5_000), Some(4_400), 6_000), 4_200);
+        assert_eq!(hold_start_mhz(None, Some(4_400), 6_000), 4_200);
+        // No reading: the group's top.
+        assert_eq!(hold_start_mhz(None, None, 6_000), 5_800);
+        assert_eq!(hold_start_mhz(Some(3_500), None, 6_000), 3_300);
+        // Never under the floor.
+        assert_eq!(hold_start_mhz(Some(1_000), Some(4_400), 6_000), 1_000);
+        assert_eq!(hold_start_mhz(None, Some(1_100), 6_000), 1_000);
     }
 
     #[test]
-    fn a_limit_that_would_leave_no_allowance_is_not_learned() {
-        // A 65 W adapter and a reserve of 44 W: an allowance of 21 W. The
-        // pair draws 1.5 W, and with the reserve 45.5 W is two thirds of the
-        // limit or more: near it. One step (1.6 W) under 45.5 W is 43 W in
-        // whole watts, under the reserve: it would leave no allowance, and
-        // the budget could not act at all, so it is not learned.
-        assert!(near_limit(1_500, 44_000, 65_000));
-        assert_eq!(limit_to_learn_mw(1_500, 44_000, 65_000), 43_000);
-        assert!(!leaves_allowance(43_000, 44_000));
-        assert_eq!(learned_limit_mw(1_500, 44_000, 65_000), None);
-        // Exactly the reserve leaves nothing either; a watt above it does.
-        assert_eq!(limit_to_learn_mw(2_000, 44_000, 65_000), 44_000);
-        assert_eq!(learned_limit_mw(2_000, 44_000, 65_000), None);
-        assert_eq!(learned_limit_mw(2_600, 44_000, 65_000), Some(45_000));
-        // Whatever the figures, a limit learned leaves an allowance.
-        for reserve in [2_000u32, 31_000, 44_000, 60_000, 100_000, 150_000] {
-            for limit in [45_000u32, 65_000, 100_000, 160_000, 330_000] {
-                for draw in (0..=200_000u32).step_by(997) {
-                    if let Some(learned) = learned_limit_mw(draw, reserve, limit) {
-                        assert!(learned > reserve, "{draw} + {reserve} at {limit}: {learned}");
-                    }
-                }
-            }
+    fn the_wait_doubles_to_at_most_sixteen_minutes() {
+        let mut stay = HOLD_STAY_SECONDS;
+        let mut seen = vec![stay];
+        for _ in 0..6 {
+            stay = doubled_stay_s(stay);
+            seen.push(stay);
         }
-    }
-
-    #[test]
-    fn a_learned_limit_always_lies_under_the_limit_it_was_learned_at() {
-        for limit in [100_000u32, 277_000, 300_000, 330_000] {
-            for draw in (0..=400_000u32).step_by(7_919) {
-                if let Some(learned) = learned_limit_mw(draw, 27_800, limit) {
-                    assert!(learned + learn_step_mw(limit) <= limit, "{draw} at {limit}: {learned}");
-                    assert_eq!(learned % 1_000, 0);
-                }
-            }
-        }
+        assert_eq!(seen, [60, 120, 240, 480, 960, 960, 960]);
     }
 
     #[test]
@@ -422,28 +431,33 @@ mod tests {
         let empty: GuardState = serde_json::from_str(r#"{"status":"off"}"#).unwrap();
         assert_eq!(empty, GuardState::default());
         let state = GuardState {
-            status: GuardStatus::Trimming,
+            status: GuardStatus::Holding,
             reason: None,
-            learned: Some(LearnedLimit {
-                mw: 277_000,
-                at_unix_s: 1_795_700_000,
-                draw_mw: 258_000,
-                proof: GuardProof::SecondSag,
+            hold: Some(HoldState {
+                classes: vec![
+                    ClassHold { class: 1, mhz: 3_400, kind: Some(CoreGroupKind::Performance) },
+                    ClassHold { class: 0, mhz: 2_600, kind: Some(CoreGroupKind::Efficiency) },
+                ],
+                stay_s: 120,
+                rises_at_unix_s: Some(1_795_700_420),
+            }),
+            last_drain: Some(Drain {
+                at_unix_s: 1_795_700_300,
+                sign: DrainSign::Sag,
+                total_mw: Some(291_000),
+                lowest: vec![
+                    ClassHold { class: 1, mhz: 3_400, kind: Some(CoreGroupKind::Performance) },
+                    ClassHold { class: 0, mhz: 2_600, kind: None },
+                ],
             }),
             last_sag: Some(Sag {
                 at_unix_s: 1_795_700_300,
                 resting_mv: 16_185,
                 fall_mv: 207,
                 draw_mw: 251_000,
-                trimmed_to_mhz: Some(2_700),
-                ended_at_unix_s: None,
+                ended_at_unix_s: Some(1_795_700_360),
             }),
-            not_learned: Some(NotLearned {
-                at_unix_s: 1_795_600_000,
-                draw_mw: 61_000,
-                proof: GuardProof::Discharging,
-            }),
-            settling_until_unix_s: Some(1_795_700_360),
+            settling_until_unix_s: None,
             battery_aside: Some(BatteryAside {
                 at_unix_s: 1_795_700_400,
                 gpus: vec![crate::GpuId::new("g0")],
@@ -451,12 +465,30 @@ mod tests {
             }),
         };
         let json = serde_json::to_string(&state).unwrap();
-        assert!(json.contains(r#""status":"trimming""#) && json.contains(r#""proof":"second_sag""#));
-        assert!(json.contains(r#""settling_until_unix_s":1795700360"#), "{json}");
-        assert!(json.contains(r#""battery_aside":{"at_unix_s":1795700400,"gpus":["g0"],"put_back":false}"#), "{json}");
+        assert!(json.contains(r#""status":"holding""#) && json.contains(r#""sign":"sag""#), "{json}");
+        assert!(json.contains(r#""stay_s":120"#), "{json}");
+        assert!(json.contains(r#"{"class":1,"mhz":3400,"kind":"performance"}"#), "{json}");
         assert_eq!(serde_json::from_str::<GuardState>(&json).unwrap(), state);
-        // An older service sends neither: nothing settles, nothing was set aside.
+
+        // A hold from before the kind was sent is read, and is named by its class.
+        let old: ClassHold = serde_json::from_str(r#"{"class":1,"mhz":2400}"#).unwrap();
+        assert_eq!(old, ClassHold { class: 1, mhz: 2_400, kind: None });
+        assert_eq!(old.words(), "class 1 at 2400 MHz");
+        let hold = state.hold.as_ref().unwrap();
+        assert_eq!(holds_words(&hold.classes), "performance cores at 3400 MHz, efficiency cores at 2600 MHz");
+        let all = ClassHold { class: 0, mhz: 1_000, kind: Some(CoreGroupKind::All) };
+        assert_eq!(all.words(), "all cores at 1000 MHz");
+        let names = [
+            (GuardStatus::Settling, "settling"),
+            (GuardStatus::SteppingDown, "stepping_down"),
+            (GuardStatus::Rising, "rising"),
+            (GuardStatus::CannotWatch, "cannot_watch"),
+        ];
+        for (status, name) in names {
+            assert_eq!(serde_json::to_value(status).unwrap(), name);
+        }
+        // A state with only a status, as the fields after it are optional.
         let older: GuardState = serde_json::from_str(r#"{"status":"watching"}"#).unwrap();
-        assert_eq!((older.settling_until_unix_s, older.battery_aside), (None, None));
+        assert_eq!((older.hold, older.last_drain, older.battery_aside), (None, None, None));
     }
 }

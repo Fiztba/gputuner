@@ -6,21 +6,7 @@
       "enabled": true,
       "adapter_rating_mw": 330000,
       "total_draw_limit_mw": 300000,
-      "floor_draw_seen_mw": 26400,
-      "clamp": {
-        "status": "holding",
-        "reason": null,
-        "allowance_mw": 269000,
-        "cpu_mw": 118000,
-        "gpus_mw": 172000,
-        "cap_mhz": 3200,
-        "over_by_mw": null,
-        "fitting_sustained_mw": 94000,
-        "gpu_limits_mw": 175000,
-        "cpu_share_mw": 94000,
-        "standing_cap_mhz": 3200,
-        "fitting_none": null
-      },
+      "limit_in_use_mw": 300000,
       "reserve": {
         "mw": 31000,
         "origin": "measured",
@@ -29,48 +15,13 @@
         "loaded_mw": 31000,
         "gpu_uncounted": false
       },
-      "cpu_minimum": {
-        "mw": 26000,
-        "at_unix_s": 1762790500,
-        "cap_mhz": 1000,
-        "uncapped_mw": 153000
+      "measured": {
+        "cpu_mw": 64100,
+        "gpus_mw": 78500,
+        "reserve_mw": 31000,
+        "total_mw": 173600,
+        "limit_mw": 300000
       },
-      "cpu_curve": [
-        {
-          "cap_mhz": 1000,
-          "mw": 26000
-        },
-        {
-          "cap_mhz": 1500,
-          "mw": 34000
-        },
-        {
-          "cap_mhz": 2000,
-          "mw": 47000
-        },
-        {
-          "cap_mhz": 2500,
-          "mw": 66000
-        },
-        {
-          "cap_mhz": 3000,
-          "mw": 87000
-        },
-        {
-          "cap_mhz": 3500,
-          "mw": 120000
-        },
-        {
-          "cap_mhz": 4000,
-          "mw": 152000
-        },
-        {
-          "cap_mhz": 4500,
-          "mw": 153000
-        }
-      ],
-      "curve_margin_percent": 15,
-      "curve_rise_end_mhz": 4000,
       "calibration": null,
       "last_calibration": {
         "step": "reserve",
@@ -78,13 +29,12 @@
         "stored": true,
         "text": "the system reserve is 31.0 W: 24.0 W with the machine idle and 31.0 W with every core busy, and the higher of the two is stored"
       },
-      "limit_in_use_mw": 300000,
       "guard": {
-        "status": "watching",
+        "status": "settling",
         "reason": null,
-        "learned": null,
+        "hold": null,
+        "last_drain": null,
         "last_sag": null,
-        "not_learned": null,
         "settling_until_unix_s": 1762790860,
         "battery_aside": null
       }

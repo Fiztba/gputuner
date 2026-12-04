@@ -10,8 +10,8 @@
 //! else, and the other two write nothing.
 
 use gt_core::{
-    GpuBackend, GpuId, KeyValue, MapError, MapFieldKind, OverridePlan, OverrideRequest,
-    OverrideState, OverrideStatus, OverrideValue, PlannedValue, ProofRecord,
+    GpuBackend, GpuId, ImageRead, ImageSource, KeyValue, MapError, MapFieldKind, OverridePlan,
+    OverrideRequest, OverrideState, OverrideStatus, OverrideValue, PlannedValue, ProofRecord,
     FIRMWARE_IMAGE_MAX_BYTES,
 };
 
@@ -20,7 +20,7 @@ use crate::tuning::Raised;
 use crate::ceiling::at_start::{driver_holds, DriverHolds};
 use crate::ceiling::plan::{self, Gates, PlanError};
 use crate::ceiling::{
-    journal, proofs, state, CeilingError, Held, OverrideJournal, ProofKey, NO_IMAGE,
+    image_read, journal, proofs, state, CeilingError, Held, OverrideJournal, ProofKey, NO_IMAGE,
 };
 
 /// The override's state with what it was worked out from: the journal as
@@ -84,6 +84,14 @@ impl Engine {
     ///   the driver may have loaded them, the status is `removal_pending`
     ///   until Windows starts again: that is how a client learns that a
     ///   restart is needed.
+    /// - `image_read` says whether [`Engine::read_firmware_image`] may be
+    ///   asked for now, and why not: possible exactly when the GPU's PCI ids
+    ///   are known, its backend can read the image at all (a lookup, no call
+    ///   into the driver) and nothing in the key or the status stands in the
+    ///   way ([`crate::ceiling::image_read::refusal`]), from the key and the
+    ///   status read above. It does not say whether the read is needed: it
+    ///   is also possible while a usable image is held. No call into the
+    ///   driver is made for it.
     pub fn override_state(&self, gpu: &GpuId) -> Result<OverrideState, CeilingError> {
         let found = self.ceiling_gpu(gpu)?;
         Ok(self.override_view(found).state)
@@ -188,6 +196,12 @@ impl Engine {
             .filter(|entry| judged.status == OverrideStatus::OnTrial && !entry.proof)
             .and_then(|entry| self.keep_wait(entry))
             .and_then(|wait| wait.seconds_left());
+        // From what was read above and a lookup in the backend: no call
+        // into the driver is made for it.
+        let reason = self
+            .image_read_unavailable(found)
+            .or_else(|| image_read::refusal(judged.status, &key));
+        let image_read = reason.map_or_else(ImageRead::possible, ImageRead::not_possible);
         let state = OverrideState {
             gpu: gpu.clone(),
             status: judged.status,
@@ -202,8 +216,23 @@ impl Engine {
             reload_begun_at_unix_s,
             keep_possible_in_s,
             foreign_removed,
+            image_read,
         };
         OverrideView { state, journal, key, unknown: judged.unknown }
+    }
+
+    /// Why the firmware image cannot be read from the driver for `found` at
+    /// all, whatever the override's state: its PCI ids are not known (no
+    /// model to keep an image for), or its backend has no such read. `None`
+    /// when it can. Calls nothing in the driver: the backend only looks its
+    /// call up ([`GpuBackend::can_read_firmware_image`]).
+    pub(super) fn image_read_unavailable(&self, found: &EngineGpu) -> Option<String> {
+        if found.identity.pci.is_none() {
+            return Some(image_read::no_model(found.identity.id.as_str()));
+        }
+        let backend: &dyn GpuBackend = found.backend.as_ref();
+        let can = backend.can_read_firmware_image(&found.identity.id);
+        can.err().map(|why| image_read::cannot_read(&why.to_string()))
     }
 
     /// What the driver of `found` reports now of the values `journal`
@@ -314,12 +343,29 @@ impl Engine {
     /// untrusted
     /// baseline is taken again as soon as the image's map proves that the
     /// machine is at factory.
+    ///
+    /// The image is recorded as a file's (`source: file`).
     pub fn put_firmware_image(
         &self,
         gpu: &GpuId,
         image: &[u8],
     ) -> Result<OverrideState, CeilingError> {
         let found = self.ceiling_gpu(gpu)?;
+        self.take_image(found, image, ImageSource::File)
+    }
+
+    /// What [`Engine::put_firmware_image`] does once the GPU is found, for
+    /// an image from `source`: the size limits, the backend's refusal, the
+    /// keeping, `look_now` and the `override` event. Shared with
+    /// [`Engine::read_firmware_image`], which takes what the driver handed
+    /// over the same way.
+    pub(super) fn take_image(
+        &self,
+        found: &EngineGpu,
+        image: &[u8],
+        source: ImageSource,
+    ) -> Result<OverrideState, CeilingError> {
+        let gpu = &found.identity.id;
         if image.is_empty() {
             return Err(CeilingError::Empty);
         }
@@ -341,7 +387,7 @@ impl Engine {
                  model"
             )));
         };
-        self.images.keep(self.store.as_ref(), self.writes, model, image)?;
+        self.images.keep(self.store.as_ref(), self.writes, model, image, source)?;
         self.live().look_now = true;
         let state = self.override_view(found).state;
         // An image was taken: the state's `image` (and, with it, the map)
@@ -443,7 +489,8 @@ impl Engine {
     /// needs no switch); and what the soft limit `adapter_rating` is worked
     /// out from: the adapter rating stored in the machine settings, the
     /// adapter budget's numbers from memory (the user's own limit, the
-    /// learned one, the reserve, the CPU's floor draw), and, on a machine
+    /// reserve, the most the CPU package has drawn since the service
+    /// started), and, on a machine
     /// with more than one GPU, the other GPUs' highest power limits, for
     /// which their controls are read. Read-only.
     pub(super) fn plan_gates(&self, gpu: &GpuId) -> Gates {
@@ -458,12 +505,10 @@ impl Engine {
             adapter: plan::AdapterFigures {
                 rating_mw: settings.adapter_rating_mw,
                 own_limit_mw: numbers.own_limit_mw,
-                learned_limit_mw: numbers.learned_limit_mw,
                 reserve_mw: numbers.reserve_mw,
-                cpu_floor_mw: numbers.cpu_floor_mw,
+                cpu_most_mw: numbers.cpu_most_mw,
                 other_gpus_mw,
                 other_gpu_unknown,
-                budget_on: numbers.enabled,
             },
         }
     }

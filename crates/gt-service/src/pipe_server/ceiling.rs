@@ -1,9 +1,11 @@
 //! The methods of the power-ceiling override, as far as they are built
 //! ("Service, command line and window" in "Milestones 4 and 6" of
 //! `docs/ARCHITECTURE.md`): `get_override` and `plan_override`, which only
-//! read and need `read`, and `put_firmware_image`, `apply_override`,
-//! `remove_override`, `keep_override` and `set_allow_unvalidated_overrides`,
-//! which need `override`. `apply_override` and `remove_override` write the
+//! read and need `read`, and `put_firmware_image`, `read_firmware_image`,
+//! `apply_override`, `remove_override`, `keep_override` and
+//! `set_allow_unvalidated_overrides`, which need `override`.
+//! `read_firmware_image`, in `read`, has the service read the image from the
+//! driver itself and keep it as a file's would be kept. `apply_override` and `remove_override` write the
 //! registry and are in `write`, with `keep_override`, which writes the
 //! override journal only; the machine switch is in `switch`.
 //!
@@ -20,7 +22,8 @@
 //! Every image taken or refused leaves one line in the log: the client's
 //! account, the GPU, the size and the hash, and what came of it. Pieces
 //! before the last that are accepted leave none, and `get_override` and
-//! `plan_override` none.
+//! `plan_override` none. Every read from the driver asked for leaves one
+//! line too, whatever came of it.
 
 use gt_core::{KeyEffect, OverrideState};
 use gt_engine::{CeilingError, CeilingFault, Engine, PlanError, TuningError};
@@ -36,6 +39,7 @@ use super::tuning::{
 };
 use crate::log;
 
+mod read;
 pub(crate) mod reload;
 mod switch;
 mod write;
@@ -95,10 +99,16 @@ pub fn plan_failure(error: &PlanError) -> Failure {
 /// - A data folder that cannot be written is answered as `put_profile`
 ///   answers it: `not_available` with the sentence, which says that the
 ///   installed service is needed when administrator rights would cure it.
+/// - A read from the driver that the machine stands in the way of
+///   ([`CeilingFault::Machine`]: override values that the driver may hold,
+///   a key or a journal that cannot be read, a read that failed or an image
+///   that came beside values) is `not_available` with the engine's
+///   sentence, which ends in the file as the other way in.
 /// - Anything else (the hash could not be computed) is `internal`.
 pub fn ceiling_failure(error: &CeilingError) -> Failure {
     match (error.fault(), error) {
         (CeilingFault::Request, _) => (ErrorCode::InvalidParams, error.to_string()),
+        (CeilingFault::Machine, _) => (ErrorCode::NotAvailable, error.to_string()),
         (CeilingFault::Service, CeilingError::NotKept(_)) => {
             let hint = if error.needs_administrator_rights() { NEEDS_SERVICE } else { "" };
             (ErrorCode::NotAvailable, format!("{error}{hint}"))

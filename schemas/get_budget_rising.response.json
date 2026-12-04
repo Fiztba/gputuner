@@ -1,0 +1,75 @@
+{
+  "id": 70,
+  "ok": true,
+  "result": {
+    "state": {
+      "enabled": true,
+      "adapter_rating_mw": 330000,
+      "total_draw_limit_mw": null,
+      "limit_in_use_mw": 330000,
+      "reserve": {
+        "mw": 31000,
+        "origin": "measured",
+        "at_unix_s": 1762790790,
+        "idle_mw": 24000,
+        "loaded_mw": 31000,
+        "gpu_uncounted": false
+      },
+      "measured": {
+        "cpu_mw": 61000,
+        "gpus_mw": 172000,
+        "reserve_mw": 31000,
+        "total_mw": 264000,
+        "limit_mw": 330000
+      },
+      "calibration": null,
+      "last_calibration": null,
+      "guard": {
+        "status": "rising",
+        "reason": null,
+        "hold": {
+          "classes": [
+            {
+              "class": 1,
+              "mhz": 3600,
+              "kind": "performance"
+            },
+            {
+              "class": 0,
+              "mhz": 2900,
+              "kind": "efficiency"
+            }
+          ],
+          "stay_s": 120,
+          "rises_at_unix_s": null
+        },
+        "last_drain": {
+          "at_unix_s": 1762791200,
+          "sign": "sag",
+          "total_mw": 296500,
+          "lowest": [
+            {
+              "class": 1,
+              "mhz": 3300,
+              "kind": "performance"
+            },
+            {
+              "class": 0,
+              "mhz": 2600,
+              "kind": "efficiency"
+            }
+          ]
+        },
+        "last_sag": {
+          "at_unix_s": 1762791280,
+          "resting_mv": 16800,
+          "fall_mv": 380,
+          "draw_mw": 241000,
+          "ended_at_unix_s": 1762791300
+        },
+        "settling_until_unix_s": null,
+        "battery_aside": null
+      }
+    }
+  }
+}

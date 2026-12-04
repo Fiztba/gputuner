@@ -4,30 +4,17 @@ using GpuTuner.Ipc;
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// The words of the "Beyond factory limits" page. The meaning is the contract's ("In force",
-/// "At start", "If the machine does not come back") and the command line's (ceiling/text.rs);
-/// numbers come from the service.
+/// The words of the override's parts under the Limits page's Details, and of the outcomes of its
+/// calls (they were the page "Beyond factory limits" before it folded into Limits). The meaning
+/// is the contract's ("In force", "At start", "If the machine does not come back") and the
+/// command line's (ceiling/text.rs); numbers come from the service.
 /// </summary>
 public sealed partial class OverrideViewModel
 {
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-    internal const string Title = "Beyond factory limits";
-
-    internal const string SelectionNote =
-        "This page is about the GPU selected on the dashboard. To see another GPU, select it there.";
-
-    internal const string AdminLine =
-        "Everything on this page can be read. Changing anything here needs the window to run as " +
-        "administrator.";
-
-    internal const string AdminRefusedLine =
-        "The service refused a change on this page because the window does not run as " +
-        "administrator. Changing anything here needs the window to run as administrator.";
-
-    internal const string OlderService =
-        "The installed service is older than this window, so this page cannot be shown. Run " +
-        "gputuner service install again from an administrator terminal.";
+    /// <summary>All "The raise" says with a service that does not know the override.</summary>
+    internal const string OlderService = "The installed service is too old to raise limits above factory.";
 
     internal const string ForeignOlderService =
         "The installed service is older than this window and cannot remove another program's " +
@@ -61,8 +48,6 @@ public sealed partial class OverrideViewModel
         "Not confirmed by the driver: a value in the GPU's driver settings covers that field, so " +
         "the driver could not be seen to report the factory value; only the firmware image vouches for it.";
 
-    internal const string NoImage = "No firmware image has been given to the service for this GPU.";
-
     internal const string KeyEmpty = "There are no override values in the driver's settings for this GPU.";
 
     internal const string ForeignNote =
@@ -74,33 +59,11 @@ public sealed partial class OverrideViewModel
 
     // Raise a ceiling.
 
-    internal const string RaiseNote =
-        "Each ceiling is optional; leave a box empty to keep its factory maximum. Checking a " +
-        "request writes nothing.";
+    /// <summary>In place of the line without a map while the service will read the image itself.</summary>
+    internal const string ReadWhenRaised = "The factory values are read when you first raise a limit.";
 
-    internal const string NoInputs =
-        "Without a map of the factory values no ceiling can be raised on this GPU.";
-
-    internal const string CheckLabel = "Check this request";
-
-    internal const string WriteLabel = "Write to the driver's settings...";
-
-    internal const string ProofLabel = "Run the proof...";
-
-    internal const string ProofSuggested =
-        "No proof has passed on this GPU yet. Run the proof first: it raises nothing, and shows " +
-        "that the driver takes this app's values.";
-
-    internal const string OtherWarning =
-        "The plan carries a warning this version of the window cannot acknowledge, so it cannot " +
-        "be written from here.";
-
-    internal const string Declined = "Nothing was written: you chose not to go on.";
-
-    /// <summary>Every question was answered, and the state they were about had changed meanwhile.</summary>
-    internal const string ChangedWhileAskedWrite =
-        "Nothing was written: the connection to the GPUTuner service, the GPU shown or the plan changed " +
-        "while the questions were open. Check the request again.";
+    /// <summary>A raise of this app's is in force below the sliders' ends.</summary>
+    internal const string LowerRaise = "A higher raise needs this one removed first.";
 
     internal const string ChangedWhileAskedRemove =
         "Nothing was removed: the connection to the GPUTuner service, the GPU shown or the override's " +
@@ -112,10 +75,6 @@ public sealed partial class OverrideViewModel
 
     internal const string ChangedWhileAskedAllow =
         "Not changed: the connection to the GPUTuner service changed while the question was open.";
-
-    internal const string PlanChanged =
-        "The plan changed since it was checked: the service named a warning that was not " +
-        "confirmed. The new plan is shown above. Nothing was written.";
 
     // Keep and remove.
 
@@ -131,7 +90,7 @@ public sealed partial class OverrideViewModel
         at.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) +
         ", once the two minutes after the reload of the graphics driver are over.";
 
-    internal const string RemoveLabel = "Remove...";
+    internal const string RemoveLabel = "Remove the raise...";
 
     // Allow unvalidated overrides.
 
@@ -146,13 +105,6 @@ public sealed partial class OverrideViewModel
 
     internal const string AllowUnknownText =
         "Whether this is on is not known: the machine settings could not be read.";
-
-    internal const string AllowQuestion =
-        "Allow power ceilings that have not been validated on this machine?\n\n" +
-        "Validation, a thermal soak that shows a ceiling is safe on this machine, does not " +
-        "exist yet. Without this switch no ceiling can be raised here; with it, a ceiling may " +
-        "be raised although nothing has validated it. It is a setting of the machine, not of a " +
-        "user, and it stays on until it is switched off.";
 
     // Outcomes.
 
@@ -227,15 +179,15 @@ public sealed partial class OverrideViewModel
                 "Written: GPUTuner's values are in the driver's settings exactly as it wrote them, " +
                 "but nothing has changed for the GPU yet: the driver reads them only when it loads. " +
                 "The driver has to load again for them to take effect: reload it now with " +
-                "\"Reload the graphics driver now...\" on this page, or restart Windows.",
+                "\"Reload the graphics driver now...\" below, or restart Windows.",
             OverrideStatus.RemovalPending when state.ForeignRemoved is not null =>
                 "Removal pending: GPUTuner has deleted values another program wrote, but the driver keeps " +
                 "what it loaded from them until it loads again, and GPUTuner writes no override before " +
-                "that. Reload it now with \"Reload the graphics driver now...\" on this page, or restart Windows.",
+                "that. Reload it now with \"Reload the graphics driver now...\" below, or restart Windows.",
             OverrideStatus.RemovalPending =>
                 "Removal pending: GPUTuner has deleted its values, but the driver keeps the maximum " +
                 "it loaded until it loads again. To be back at the factory values, reload it now with " +
-                "\"Reload the graphics driver now...\" on this page, or restart Windows.",
+                "\"Reload the graphics driver now...\" below, or restart Windows.",
             OverrideStatus.OnTrial when proof =>
                 "The proof passed: once the driver had loaded it, it reported exactly the planned " +
                 "change and no other. The proof raises nothing and cannot be kept; it has done its " +
@@ -243,12 +195,9 @@ public sealed partial class OverrideViewModel
                 "with a reload or at the next restart of Windows.",
             OverrideStatus.OnTrial =>
                 "On trial: the check after the driver loaded passed, the driver reports exactly the " +
-                "raised maximum and no other change. The service holds the power limit at the factory " +
-                "maximum until a higher limit is applied on the dashboard. Keep it once you are " +
-                "satisfied with it, or remove it.",
+                "raised maximum and no other change. Keep it once you are satisfied with it, or remove it.",
             OverrideStatus.Kept =>
-                "Kept: the raised ceiling passed its check and was kept after its trial. The service " +
-                "holds the power limit at the factory maximum unless a higher limit is applied on the dashboard.",
+                "Kept: the raised maximum passed its check and was kept after its trial.",
             OverrideStatus.Ineffective =>
                 "Ineffective: the service removed GPUTuner's values, because after the driver loaded " +
                 "them the maximum they set did not move. The override does not work on this machine.",
@@ -348,12 +297,6 @@ public sealed partial class OverrideViewModel
         return lines;
     }
 
-    internal static string ImageText(FirmwareImageInfo? image) => image is null
-        ? NoImage
-        : $"Firmware image: {image.Bytes.ToString(Inv)} bytes, SHA-256 {image.Sha256}, taken " +
-          $"{Format.LocalTime(image.TakenAtUnixS)}, " +
-          (image.Stored ? "kept in the service's data folder." : "held in memory only, not stored.");
-
     private static readonly PowerPolicyRole[] Roles =
     [
         PowerPolicyRole.TotalBoardPower, PowerPolicyRole.BoardInputCurrent, PowerPolicyRole.CoreRail,
@@ -433,43 +376,6 @@ public sealed partial class OverrideViewModel
         };
     }
 
-    /// <summary>What kind of plan is shown.</summary>
-    internal static string PlanHeading(OverridePlan plan) => plan.Proof
-        ? "Plan: the proof, which raises nothing. It lowers the total board power maximum by 1 W."
-        : "Plan: raised ceilings.";
-
-    /// <summary>The line under a plan that says whether it can be written now.</summary>
-    internal static string PlanVerdict(OverridePlan plan)
-    {
-        var blockers = (plan.Blockers ?? []).Where(b => b is not null).ToList();
-        if (blockers.Count == 0) return "Nothing stands in the way of writing it.";
-        if (blockers.All(b => b.Id == PlanBlockerId.UnacknowledgedWarning))
-        {
-            return "Only the warnings stand in the way: each is asked about before anything is written.";
-        }
-
-        return "It cannot be written now: see what stands in the way.";
-    }
-
-    /// <summary>The question asked for one warning: the service's sentence, then whether to go on.</summary>
-    internal static string WarningQuestion(OverrideWarning warning) =>
-        "Warning: " + Format.Sentence(warning.Text) + "\n\nGo on in spite of this?";
-
-    /// <summary>What to do if Windows does not come back, from the contract's "If the machine does not come back".</summary>
-    internal const string IfNotBack =
-        "If Windows does not come back after the restart: start it in Safe Mode (Windows offers " +
-        "it by itself after starts that failed). The NVIDIA driver is not loaded there, and the " +
-        "GPUTuner service removes the values by itself. Where the service does not run, " +
-        "gputuner override remove --offline from an administrator terminal deletes them.";
-
-    /// <summary>The one question before another program's values are removed; it names them.</summary>
-    internal static string ForeignQuestion(IEnumerable<KeyValue> foreign) =>
-        "Remove the values another program wrote: " + string.Join(", ", foreign.Select(v => v.Name)) + "?\n\n" +
-        "They are saved first to a file in the service's data folder. The driver keeps what it loaded " +
-        "from them until it loads again, and GPUTuner writes no override before that: afterwards this " +
-        "page offers \"Reload the graphics driver now...\" beside a restart of Windows, unless an " +
-        "override of GPUTuner's is in the driver's settings beside them; then Windows has to be restarted.";
-
     /// <summary>The line after a write the service carried out.</summary>
     internal static string WrittenMessage(OverrideState? state) => state switch
     {
@@ -536,8 +442,8 @@ public sealed partial class OverrideViewModel
         {
             { LoadNeeded: true, State.Status: OverrideStatus.RemovalPending } =>
                 "The driver keeps what it loaded from them until it loads again, and GPUTuner writes no " +
-                "override before that: reload it now with \"Reload the graphics driver now...\" on this " +
-                "page, or restart Windows.",
+                "override before that: reload it now with \"Reload the graphics driver now...\", or " +
+                "restart Windows.",
             { LoadNeeded: false } =>
                 "The driver reports the factory values of the firmware image, so it holds nothing of them: " +
                 "no reload and no restart is needed.",

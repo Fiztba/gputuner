@@ -340,7 +340,7 @@ public sealed class TuningTextTests
         Assert.True(card.PutBackAsync().IsCompletedSuccessfully);
         Assert.Equal(string.Empty, card.Message);
         Assert.Equal(
-            "The limit can only be lowered from the machine's own value, never raised.",
+            "The temperature limit can only be lowered from the machine's own value, never raised.",
             card.ReduceOnlyNoteText);
     }
 }

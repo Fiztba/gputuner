@@ -139,6 +139,20 @@ impl GpuBackend for Guarded {
             .and_then(|result| result)
     }
 
+    /// A panic while the backend looks its read up comes back as "cannot
+    /// read": the read is then not offered.
+    fn can_read_firmware_image(&self, gpu: &GpuId) -> Result<(), GpuError> {
+        guard("firmware image lookup", || self.inner.can_read_firmware_image(gpu))
+            .and_then(|result| result)
+    }
+
+    /// A panic while the image is read comes back as a failed read: nothing
+    /// is kept.
+    fn read_firmware_image(&self, gpu: &GpuId) -> Result<Vec<u8>, GpuError> {
+        guard("firmware image read", || self.inner.read_firmware_image(gpu))
+            .and_then(|result| result)
+    }
+
     fn current_identity(&self, gpu: &GpuId) -> Option<gt_core::GpuIdentity> {
         guard("identity", || self.inner.current_identity(gpu)).ok().flatten()
     }

@@ -76,7 +76,11 @@ public sealed class TuningUnknownTests
                 new RowShot("Cooler", "GPU temperature limit 76 °C", "Not tried yet.", CanApply: false),
             ],
             section.Rows);
-        Assert.True(section.CanSave);
+        // Saving stays possible once a name is typed.
+        Assert.False(section.CanSave);
+        await session.Ui.Run(() => session.Card.ProfileName = "Evening");
+        Assert.True((await session.Section()).CanSave);
+        await session.Ui.Run(() => session.Card.ProfileName = string.Empty);
 
         // Pressing Apply anyway, here or there, sends nothing.
         await session.MoveSlider(80);

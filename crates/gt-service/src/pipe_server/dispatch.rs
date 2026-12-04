@@ -7,13 +7,12 @@
 //!
 //! The four tuning methods are answered in `tuning`, the profile methods in
 //! `profiles`, `get_power_policies` in `power`, and `get_override`,
-//! `plan_override`, `put_firmware_image`, `apply_override`,
+//! `plan_override`, `put_firmware_image`, `read_firmware_image`, `apply_override`,
 //! `remove_override`, `keep_override`, `remove_foreign_override` and
 //! `set_allow_unvalidated_overrides` in `ceiling`, and `get_cpu_cap`,
 //! `set_cpu_cap` and `clear_cpu_cap` in `cpu_cap`, and `get_budget`,
 //! `start_calibration`, `cancel_calibration`, `set_system_reserve`,
-//! `set_budget_enabled`, `set_total_draw_limit` and `forget_learned_limit`
-//! in `budget`.
+//! `set_budget_enabled` and `set_total_draw_limit` in `budget`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -149,6 +148,10 @@ impl Session {
             // nothing but, with the last piece of an image, the app's own
             // copy of the file.
             Method::PutFirmwareImage => self.put_firmware_image(params),
+            // Reached only by a client found to hold `override`. Reads the
+            // GPU's firmware image from the driver, which sets nothing
+            // there, and keeps the app's own copy of it; nothing else.
+            Method::ReadFirmwareImage => self.read_firmware_image(params),
             // Reached only by a client found to hold `override`. **Write
             // the registry**: the GPU's driver key, through the engine in
             // use and nowhere else, override journal first.
@@ -174,17 +177,16 @@ impl Session {
             // through the engine in use and nowhere else, journal first.
             Method::SetCpuCap | Method::ClearCpuCap => self.cpu_cap_write(method, params),
             // Reached only by a client found to hold `configure`. The first
-            // two **keep every core busy** and **write the power plan** (the
-            // cap a calibration sets), through the engine in use and the
-            // gate for changes; `set_budget_enabled` passes the same gate
+            // two **keep every core busy** (a start ends a hold of the
+            // guard's, which **writes the power plan**), through the engine
+            // in use and the gate for changes; `set_budget_enabled` passes the same gate
             // (switching off **writes the power plan**); the others write
             // the service's own numbers' file and nothing else.
             Method::StartCalibration
             | Method::CancelCalibration
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
-            | Method::SetTotalDrawLimit
-            | Method::ForgetLearnedLimit => self.budget_write(method, params),
+            | Method::SetTotalDrawLimit => self.budget_write(method, params),
             _ => {
                 let engine = self.engine().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -318,8 +320,7 @@ impl Session {
             Method::PlanOverride => plan_override(engine, params),
             // A fresh read of the power plan, on this session's thread.
             Method::GetCpuCap => get_cpu_cap(engine, params),
-            // From memory while the budget is on; while it is off, a fresh
-            // read of every GPU's controls, on this session's thread.
+            // From memory, on or off.
             Method::GetBudget => get_budget(engine, params),
             // Answered by `dispatch` before an engine is looked up.
             Method::Hello
@@ -330,6 +331,7 @@ impl Session {
             | Method::DeleteProfile
             | Method::Keep
             | Method::PutFirmwareImage
+            | Method::ReadFirmwareImage
             | Method::ApplyOverride
             | Method::RemoveOverride
             | Method::KeepOverride
@@ -342,8 +344,7 @@ impl Session {
             | Method::CancelCalibration
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
-            | Method::SetTotalDrawLimit
-            | Method::ForgetLearnedLimit => {
+            | Method::SetTotalDrawLimit => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

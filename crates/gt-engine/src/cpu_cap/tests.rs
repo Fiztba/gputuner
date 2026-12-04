@@ -65,6 +65,8 @@ fn entry() -> CapEntry {
         plan: "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
         before_mhz: [0, 0, 0],
         applied_mhz: 3_000,
+        asked_mhz: None,
+        written_mhz: None,
         phase: Phase::Applied,
         applied_at_unix_s: 1_764_050_000,
         boot_session: Some(133_000_000_000_000_000),
@@ -87,7 +89,8 @@ fn the_journal_names_every_field_and_refuses_what_no_cap_could_be() {
         ..CapFile::default()
     };
     let json = serde_json::to_value(&file).unwrap();
-    assert_eq!(json["version"], 1);
+    // Version 2 since 2026-12-03: a value for each class.
+    assert_eq!(json["version"], 2);
     let fields: Vec<&str> =
         json["entry"].as_object().unwrap().keys().map(String::as_str).collect();
     for field in [

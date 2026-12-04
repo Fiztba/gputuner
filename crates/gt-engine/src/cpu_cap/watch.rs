@@ -2,12 +2,18 @@
 //! about an entry it finds ("The cap as a control set by hand", its bullets
 //! "The watch" and "When it goes away").
 
-use gt_core::cpu_cap::{check_cpu_cap, CpuCapIncidentKind, CpuCapRefusal, PlanCaps, NO_CLASS_ZERO};
+use gt_core::cpu_cap::{
+    check_class_limit, only_present, ClassCaps, ClassPresence, CpuCapIncidentKind, CpuCapRefusal,
+    CpuLimit, PlanCaps, CPU_CAP_CLASSES, NO_CLASS_ZERO,
+};
 
-use super::apply::{incident, put_back_words, PutBack};
-use super::{caps_text, put_back_target, CapEntry, CpuCap, Ctx, PowerPlan};
+use super::apply::{incident, put_back_words, with_cores, PutBack, Request, Whose};
+use super::{caps_text, changes, put_back_entry_target, written_text, CapEntry, CpuCap, Ctx, PowerPlan};
 use crate::tuning::store::Phase;
 use crate::tuning::unix_now;
+
+/// Whom the log names for limits applied again at a start of the service.
+pub const STORED_ACCOUNT: &str = "the stored CPU limits";
 
 impl CpuCap {
     /// One look at an applied cap, for the service's ticks. While an apply,
@@ -75,12 +81,16 @@ impl CpuCap {
             lines.extend(self.plan_changed(ctx, power, &entry, &active));
             return lines;
         }
-        // Only the classes that are there are compared: an absent class is
-        // never taken for a change by somebody else.
+        // Only the classes this app wrote, and that are there, are compared:
+        // an absent class, or one this app leaves as it is, is never taken
+        // for a change by somebody else.
         match power.mains_caps(&active) {
             Ok(now) => {
                 let mut lines = self.plan_read_again();
-                if now != PlanCaps::every(entry.applied_mhz, now.present) {
+                let written = entry.written();
+                let changed = (0..CPU_CAP_CLASSES)
+                    .any(|class| now.present[class] && written[class] != 0 && now.mhz[class] != written[class]);
+                if changed {
                     lines.extend(self.dropped(ctx, power, &entry, now));
                 }
                 lines
@@ -134,12 +144,12 @@ impl CpuCap {
         entry: &CapEntry,
         now: PlanCaps,
     ) -> Vec<String> {
-        let (plan, mhz) = (&entry.plan, entry.applied_mhz);
-        let to = put_back_target(&now, &entry.ours(), &entry.before_mhz);
+        let plan = &entry.plan;
+        let to = put_back_entry_target(&now, entry);
         let tail = if to == now {
             String::new()
         } else {
-            match power.write_mains_caps(plan, &to).and_then(|()| power.mains_caps(plan)) {
+            match power.write_mains_caps(plan, &changes(&now, &to)).and_then(|()| power.mains_caps(plan)) {
                 Ok(back) if back == to => format!(
                     "; the classes that still held this app's cap were put back, and the plan \
                      holds {}",
@@ -155,8 +165,9 @@ impl CpuCap {
                 ),
             }
         };
+        let wrote = written_text(&entry.written(), &now.present);
         let detail = format!(
-            "the power plan holds {} on mains where this app wrote {mhz} MHz: somebody else \
+            "the power plan holds {} on mains where this app wrote {wrote}: somebody else \
              changed it; nothing was put back over their value{tail}",
             caps_text(&now)
         );
@@ -164,6 +175,9 @@ impl CpuCap {
             "cap: dropped in the power plan {plan}: {detail}; it is not applied again by itself"
         )];
         lines.extend(self.close(ctx, Some(incident(CpuCapIncidentKind::Dropped, detail))));
+        // Nothing of this app's is in the plan any more: every hold ends,
+        // and the caller learns which ([`CpuCap::take_ended_holds`]).
+        self.end_holds();
         let _ = self.publish(ctx);
         lines
     }
@@ -179,7 +193,7 @@ impl CpuCap {
         active: &str,
     ) -> Vec<String> {
         let (left, mhz) = (&entry.plan, entry.applied_mhz);
-        let put_back = match self.put_back_entry(ctx, entry, Some(&entry.ours())) {
+        let put_back = match self.put_back_entry(ctx, entry, Whose::Ours) {
             Ok(done) => done,
             Err(why) => {
                 let detail = format!(
@@ -203,6 +217,7 @@ impl CpuCap {
         let ends = |lines: &mut Vec<String>, detail: String| {
             lines.push(format!("cap: {detail}"));
             lines.extend(self.close(ctx, Some(incident(CpuCapIncidentKind::PlanChanged, detail))));
+            self.end_holds();
             let _ = self.publish(ctx);
         };
         let caps = match power.mains_caps(active) {
@@ -225,7 +240,16 @@ impl CpuCap {
             ends(&mut lines, detail);
             return lines;
         }
-        if let Err(CpuCapRefusal::WouldRaise { existing, .. }) = check_cpu_cap(mhz, &caps.mhz) {
+        // Each class this app wrote is judged by itself: none may raise what
+        // the new plan holds for it.
+        let written = only_present(&entry.written(), &caps.present);
+        let raises = (0..CPU_CAP_CLASSES).filter(|&class| written[class] != 0).find_map(|class| {
+            match check_class_limit(written[class], caps.mhz[class]) {
+                Err(CpuCapRefusal::WouldRaise { existing, .. }) => Some(existing),
+                _ => None,
+            }
+        });
+        if let Some(existing) = raises {
             let detail = format!(
                 "the active power plan became {active}, which already holds a lower cap of \
                  {existing} MHz on mains: it is left as it is, and this app's cap of {mhz} MHz, \
@@ -234,10 +258,19 @@ impl CpuCap {
             ends(&mut lines, detail);
             return lines;
         }
+        if written.iter().all(|&value| value == 0) {
+            ends(&mut lines, format!(
+                "the active power plan became {active}, where no class of this app's is there: this \
+                 app's cap of {mhz} MHz was put back in {left} and ends there"
+            ));
+            return lines;
+        }
         let next = CapEntry {
             plan: active.to_owned(),
             before_mhz: caps.mhz,
-            applied_mhz: mhz,
+            applied_mhz: written.iter().copied().max().unwrap_or(mhz),
+            asked_mhz: Some(entry.asked()),
+            written_mhz: Some(written),
             phase: Phase::Pending,
             applied_at_unix_s: unix_now(),
             boot_session: ctx.boot_session,
@@ -245,14 +278,18 @@ impl CpuCap {
             process: crate::ceiling::process_token(),
             earlier_mhz: Vec::new(),
         };
-        match self.write_entry(ctx, next, caps.present, None) {
+        let write: ClassPresence = std::array::from_fn(|class| written[class] != 0);
+        let after: ClassCaps =
+            std::array::from_fn(|class| if write[class] { written[class] } else { caps.mhz[class] });
+        match self.write_entry(ctx, next, PlanCaps::new(written, write), None) {
             Ok(unsaved) => {
                 lines.push(format!(
-                    "cap: {mhz} MHz applied in the active power plan {active}, as for {}: {} -> \
+                    "cap: {} applied in the active power plan {active}, as for {}: {} -> \
                      {}; what a put-back writes: {}",
+                    written_text(&written, &caps.present),
                     entry.who,
                     caps_text(&caps),
-                    caps_text(&PlanCaps::every(mhz, caps.present)),
+                    caps_text(&PlanCaps::new(after, caps.present)),
                     caps_text(&caps)
                 ));
                 lines.extend(unsaved);
@@ -274,12 +311,102 @@ impl CpuCap {
     /// put-back fails it stays, with the incident `put_back_failed`, for
     /// the next start. An entry of this process (an engine that replaces
     /// another) is taken over as it is. Returns the lines for the log.
-    pub(crate) fn at_start(&self, ctx: &Ctx<'_>) -> Vec<String> {
+    ///
+    /// Then, with `reapply` and no entry left, the user's stored limits are
+    /// applied again ([`CpuCap::reapply`]), **which writes the power plan**.
+    /// An unusable limits' file is set aside and said first.
+    pub(crate) fn at_start(&self, ctx: &Ctx<'_>, reapply: bool) -> Vec<String> {
         let _op = self.begin();
-        self.at_start_locked(ctx)
+        if ctx.safe_mode || ctx.plan.is_none() {
+            return Vec::new();
+        }
+        let mut lines = self.limits_file_at_start(ctx);
+        lines.extend(self.at_start_locked(ctx));
+        if reapply && self.file().is_ok_and(|file| file.entry.is_none()) {
+            lines.extend(self.reapply(ctx));
+        }
+        lines
     }
 
-    /// [`CpuCap::at_start`], with the operation already held.
+    /// What reading the limits' file found wrong, said once; an unusable
+    /// file is moved aside.
+    fn limits_file_at_start(&self, ctx: &Ctx<'_>) -> Vec<String> {
+        let Some(loaded) = self.mem().limits_loaded.take() else { return Vec::new() };
+        let why = loaded.failure.unwrap_or_default();
+        if !loaded.unusable {
+            return vec![format!("cap: the stored CPU limits cannot be read, so none are applied: {why}")];
+        }
+        let moved = match ctx.home.store {
+            Some((dir, trust)) => match super::limits::set_aside(dir, trust) {
+                Ok(()) => format!("it was moved to {}", super::LIMITS_CORRUPT_FILE),
+                Err(error) => format!("it could not be moved aside ({error})"),
+            },
+            None => "it was left where it is".to_owned(),
+        };
+        vec![format!("cap: the stored CPU limits cannot be used, so none are applied: {why}; {moved}")]
+    }
+
+    /// Applies the user's stored limits again, at a start of the service.
+    /// **Writes the power plan.** A limit that cannot be applied (its class
+    /// has no cores or no setting now, or the plan holds a lower value)
+    /// stays stored and is an incident; the others are applied.
+    fn reapply(&self, ctx: &Ctx<'_>) -> Vec<String> {
+        let stored = self.limits();
+        if stored.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        let Some(power) = ctx.plan else { return Vec::new() };
+        let mut lines = Vec::new();
+        let now = power.active_plan().and_then(|active| power.mains_caps(&active));
+        let cores = with_cores(power);
+        let (now, cores) = match (now, cores) {
+            (Ok(now), Ok(cores)) => (now, cores),
+            (Err(why), _) | (_, Err(why)) => {
+                let detail = format!("the stored CPU limits could not be applied at start: {why}; they stay stored");
+                self.note(ctx, incident(CpuCapIncidentKind::ApplyFailed, detail.clone()));
+                let _ = self.publish(ctx);
+                return vec![format!("cap: {detail}")];
+            }
+        };
+        let mut apply = Vec::new();
+        let mut not = Vec::new();
+        for (class, mhz) in stored.iter().enumerate().filter_map(|(class, mhz)| mhz.map(|mhz| (class, mhz))) {
+            if !cores[class] {
+                not.push(format!("class {class} has no cores now"));
+            } else if !now.present[class] {
+                not.push(format!("Windows has no setting for class {class} here"));
+            } else if let Err(refusal) = check_class_limit(mhz, now.mhz[class]) {
+                not.push(format!("class {class}: {refusal}"));
+            } else {
+                apply.push(CpuLimit { class, mhz: Some(mhz) });
+            }
+        }
+        if !apply.is_empty() {
+            match self.set_locked(ctx, Request::Limits(apply), STORED_ACCOUNT, None, &mut lines) {
+                Ok(change) => {
+                    lines = change.lines;
+                    lines.push("cap: the stored CPU limits were applied again at start".to_owned());
+                }
+                Err(error) => {
+                    let detail = format!("the stored CPU limits could not be applied at start: {error}; they stay stored");
+                    // A failed write has its own incident already.
+                    if !matches!(error, super::CpuCapError::Windows(_) | super::CpuCapError::ReadbackMismatch(_)) {
+                        self.note(ctx, incident(CpuCapIncidentKind::ApplyFailed, detail.clone()));
+                    }
+                    lines.push(format!("cap: {detail}"));
+                }
+            }
+        }
+        if !not.is_empty() {
+            let detail = format!("a stored CPU limit could not be applied at start ({}); it stays stored", not.join("; "));
+            self.note(ctx, incident(CpuCapIncidentKind::ApplyFailed, detail.clone()));
+            lines.push(format!("cap: {detail}"));
+        }
+        let _ = self.publish(ctx);
+        lines
+    }
+
+    /// [`CpuCap::at_start`]'s look at the entry, with the operation held.
     fn at_start_locked(&self, ctx: &Ctx<'_>) -> Vec<String> {
         if ctx.safe_mode || ctx.plan.is_none() {
             return Vec::new();
@@ -302,7 +429,7 @@ impl CpuCap {
                 entry.applied_mhz, entry.plan, entry.who
             )];
         }
-        let lines = match self.put_back_entry(ctx, &entry, Some(&entry.ours())) {
+        let lines = match self.put_back_entry(ctx, &entry, Whose::Ours) {
             Ok(done) => {
                 let detail = match &done {
                     PutBack::Done { .. } => format!(

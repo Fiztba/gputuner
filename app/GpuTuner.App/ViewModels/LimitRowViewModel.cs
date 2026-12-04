@@ -14,7 +14,6 @@ namespace GpuTuner.App.ViewModels;
 /// <remarks>The row's sentences are in LimitRowViewModel.Text.cs.</remarks>
 public sealed partial class LimitRowViewModel : ObservableObject
 {
-    private readonly Func<LimitRowViewModel, long, bool> _mayGoAbove;
     private readonly Action _moved;
     private ControlInfo? _control;
     private LimitRange? _range;
@@ -25,15 +24,14 @@ public sealed partial class LimitRowViewModel : ObservableObject
     private string _appliedText = string.Empty;
     private string _note = string.Empty;
     private string? _testNote;
+    private long? _before;
+    private string _hintText = string.Empty;
+    private bool _hintIsShort;
 
-    /// <summary>
-    /// <paramref name="mayGoAbove"/> is asked before the slider is let into the stretch above
-    /// the factory maximum; <paramref name="moved"/> is told after every move the row took.
-    /// </summary>
-    internal LimitRowViewModel(LimitKind kind, Func<LimitRowViewModel, long, bool> mayGoAbove, Action moved)
+    /// <summary><paramref name="moved"/> is told after every move the row took.</summary>
+    internal LimitRowViewModel(LimitKind kind, Action moved)
     {
         Kind = kind;
-        _mayGoAbove = mayGoAbove;
         _moved = moved;
     }
 
@@ -90,8 +88,8 @@ public sealed partial class LimitRowViewModel : ObservableObject
     /// <summary>
     /// The slider's position in the control's unit. Whatever is written is moved to the nearest
     /// value the control offers and kept inside its range, and is ignored while the slider may
-    /// not be moved. The first move into the stretch above the factory maximum is asked about;
-    /// "No" puts the slider on the factory maximum.
+    /// not be moved. Nothing is asked while the slider moves, above the factory maximum too:
+    /// Apply asks (docs/ARCHITECTURE.md, "The questions", rule 3).
     /// </summary>
     public double Position
     {
@@ -100,11 +98,6 @@ public sealed partial class LimitRowViewModel : ObservableObject
         {
             if (_range is not { } range || !CanMove) return;
             if (range.SnapPosition(value) is not { } snapped) return;
-            if (range.IsAbove(snapped) && !range.IsAbove(_value) && !_mayGoAbove(this, snapped))
-            {
-                snapped = range.Max;
-            }
-
             if (snapped == _value)
             {
                 // The control may stand somewhere else: it settles on the value again.
@@ -194,15 +187,133 @@ public sealed partial class LimitRowViewModel : ObservableObject
     public string UnavailableText => IsUnavailable ? UnavailableLine(Kind, _control) : string.Empty;
 
     /// <summary>
-    /// Shows <paramref name="control"/> (this row's control, as the service sent it now).
+    /// True when the row stands on the page's main level: its limit can be changed here (the
+    /// service says so and gave a usable range). A limit that is read-only, unavailable or has
+    /// no usable range is one line in Details, with its reason.
+    /// </summary>
+    public bool IsMain => _control is not null && _canChange;
+
+    /// <summary>True when the row is a line in Details instead (<see cref="IsMain"/>).</summary>
+    public bool IsInDetails => _control is not null && !_canChange;
+
+    /// <summary>
+    /// The row's line in Details while it cannot be changed here: the service's reason, and the
+    /// value now where there is one. Empty for a row on the main level.
+    /// </summary>
+    public string DetailsLine
+    {
+        get
+        {
+            if (!IsInDetails) return string.Empty;
+            if (IsUnavailable) return UnavailableText;
+            var now = _control?.Current is { } current ? " " + Kind.Show(current) + "." : string.Empty;
+            // The current a power limit needs, where this row cannot show it on the main level.
+            var hint = HasHint ? " " + HintText + "." : string.Empty;
+            return (Name + ":" + now + " " + Note).TrimEnd() + hint;
+        }
+    }
+
+    /// <summary>
+    /// The value this limit had before this app's first change, which Put back returns it to;
+    /// null when the service names none (nothing is applied, or it did not say).
+    /// </summary>
+    internal long? Before => _before;
+
+    /// <summary>
+    /// The quiet line under the row's name (item 5 of the owner's word): what this app applied
+    /// and the value from before, which Put back returns ("Applied · before 87 °C"); while a
+    /// moved slider stands elsewhere, the applied value is named ("Applied 80 °C · before
+    /// 87 °C"); where the limit holds another value than the one applied, that is named too
+    /// ("Applied 80 °C · now 87 °C · before 87 °C"); a moved slider on a limit that holds nothing of this app's names the value now
+    /// ("Now 87 °C"). Empty for a limit that holds nothing of this app's and was not moved: a
+    /// row that is not applied says nothing about it.
+    /// </summary>
+    public string AppliedCaption => Caption(Kind, _control?.Applied, _before, _control?.Current, Moved ? _value : null);
+
+    /// <summary>True while <see cref="AppliedCaption"/> has something to say.</summary>
+    public bool HasAppliedCaption => AppliedCaption.Length > 0;
+
+    /// <summary>The tooltip of the line: what Put back does with this limit, in a sentence.</summary>
+    public string AppliedTip => PutBackTip(Kind, _control?.Applied, _before);
+
+    /// <summary>
+    /// The row's caption, worked out from the control's values: <paramref name="moved"/> is the
+    /// slider's value while it was moved and not applied, null otherwise.
+    /// </summary>
+    internal static string Caption(LimitKind kind, long? applied, long? before, long? current, long? moved)
+    {
+        if (applied is { } value)
+        {
+            // The applied value is named where the value shown is another: a moved slider, or a
+            // limit that something else has changed since (the service's next check says so).
+            var drifted = current is { } held && held != value;
+            var text = (moved is { } at && at != value) || drifted ? "Applied " + kind.Show(value) : "Applied";
+            if (drifted) text += " · now " + kind.Show(current!.Value);
+            return before is { } was ? text + " · before " + kind.Show(was) : text;
+        }
+
+        return moved is { } m && current is { } now && m != now ? "Now " + kind.Show(now) : string.Empty;
+    }
+
+    /// <summary>"Put back returns the power limit to 140 W, its value from before this app's first change."</summary>
+    internal static string PutBackTip(LimitKind kind, long? applied, long? before) =>
+        applied is null ? string.Empty
+        : before is { } was ? $"Put back returns {kind.InSentence} to {kind.Show(was)}, its value from before this app's first change."
+        : "Put back returns it to its value from before this app's first change.";
+
+    /// <summary>The factory range for Details: "35 W to 140 W", with the raised top: "35 W to 140 W, raised to 150 W".</summary>
+    public string FactoryText => _range is { } range
+        ? Kind.Show(range.Min) + " to " + Kind.Show(range.Max)
+          + (range.InForce > range.Max ? ", raised to " + Kind.Show(range.InForce) : string.Empty)
+        : string.Empty;
+
+    /// <summary>
+    /// The current a power limit needs, on the input current row only: "250 W needs about
+    /// 17.8 A" (<see cref="CurrentEstimate"/>); empty where it cannot be worked out.
+    /// </summary>
+    public string HintText { get => _hintText; private set => Set(ref _hintText, value); }
+
+    /// <summary>True while <see cref="HintText"/> has something to say.</summary>
+    public bool HasHint => _hintText.Length > 0;
+
+    /// <summary>True while the input current chosen lies below the figure: the hint takes the attention look.</summary>
+    public bool HintIsShort { get => _hintIsShort; private set => Set(ref _hintIsShort, value); }
+
+    /// <summary>Puts the card's figure for this row in place; empty text takes it away.</summary>
+    internal void ShowHint(string text, bool isShort)
+    {
+        HintIsShort = isShort && text.Length > 0;
+        if (HintText == text) return;
+        HintText = text;
+        Raise(nameof(HasHint));
+        Raise(nameof(DetailsLine));
+    }
+
+    /// <summary>
+    /// The limit's value as it stands for what it comes to: the slider's while it has a range,
+    /// else what this app applied, else the value now; null when none is known.
+    /// </summary>
+    internal long? Standing => _range is not null ? _value : _control?.Applied ?? _control?.Current;
+
+    /// <summary>The factory maximum the service gives (the control's own maximum, not its ceiling); null when it gives none.</summary>
+    internal long? FactoryMax => _control?.Max;
+
+    /// <summary>True when the service lists the control as one that is there: not unavailable.</summary>
+    internal bool IsListed => _control is not null && !IsUnavailable;
+
+    /// <summary>
+    /// Shows <paramref name="control"/> (this row's control, as the service sent it now), and
+    /// <paramref name="before"/>, its value from before this app's first change.
     /// A value the user moved to and has not applied stays, inside the range as it is now;
     /// otherwise the slider rests on what this app applied, else on the current value, else on
     /// the factory maximum.
     /// </summary>
-    internal void Show(ControlInfo control)
+    internal void Show(ControlInfo control, long? before = null, long? end = null)
     {
         _control = control;
-        var range = LimitRange.From(control, Kind.Unit);
+        _before = before;
+        _end = end;
+        var range = LimitRange.From(control, Kind.Unit, end);
         _canChange = range is not null && control.State is CapabilityState.Available or CapabilityState.Unverified;
         if (range is { } offered)
         {
@@ -238,6 +349,11 @@ public sealed partial class LimitRowViewModel : ObservableObject
         Raise(nameof(FactoryMaximumText));
         Raise(nameof(FactoryLabelBefore));
         Raise(nameof(FactoryLabelAfter));
+        Raise(nameof(IsMain));
+        Raise(nameof(IsInDetails));
+        Raise(nameof(DetailsLine));
+        Raise(nameof(FactoryText));
+        Raise(nameof(AppliedTip));
         RaisePosition();
         Raise(nameof(CanMove));
     }
@@ -254,14 +370,38 @@ public sealed partial class LimitRowViewModel : ObservableObject
     internal void Rest()
     {
         Moved = false;
-        if (_control is { } control) Show(control);
+        if (_control is { } control) Show(control, _before, _end);
     }
+
+    /// <summary>
+    /// Puts the slider on <paramref name="value"/> as moved, inside the
+    /// range as it is: a raise under way keeps the values the user chose while the window
+    /// reconnects after each reload of the graphics driver.
+    /// </summary>
+    internal void Hold(long value)
+    {
+        if (_range is not { } range || !_canChange) return;
+        _value = range.Snap(value);
+        Moved = true;
+        RaisePosition();
+    }
+
+    /// <summary>How far the slider reaches while a raise could be asked for; null when it reaches what the service reports.</summary>
+    private long? _end;
+
+    /// <summary>True while the slider stands above the maximum in force: applying it needs a raise first.</summary>
+    internal bool WouldRaise => _range is { } range && _canChange && range.WouldRaise(_value);
+
+    /// <summary>The maximum in force (<see cref="LimitRange.InForce"/>); null without a range.</summary>
+    internal long? InForce => _range?.InForce;
 
     private void RaisePosition()
     {
         Raise(nameof(Position));
         Raise(nameof(ValueText));
         Raise(nameof(IsAboveFactory));
+        Raise(nameof(AppliedCaption));
+        Raise(nameof(HasAppliedCaption));
     }
 
     public override string ToString() => Name;

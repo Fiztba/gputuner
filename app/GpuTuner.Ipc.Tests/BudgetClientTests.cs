@@ -4,9 +4,9 @@ using Xunit;
 namespace GpuTuner.Ipc.Tests;
 
 /// <summary>
-/// The adapter power budget's six methods and its event against the wire examples in
-/// <c>schemas/</c>, on a pipe the test serves itself. Nothing here reaches a real service, and
-/// nothing switches a budget on or runs a calibration anywhere.
+/// The power budget's six methods and its event against the wire examples in <c>schemas/</c>,
+/// on a pipe the test serves itself. Nothing here reaches a real service, and nothing switches a
+/// budget on or runs a calibration anywhere.
 /// </summary>
 public sealed class BudgetClientTests
 {
@@ -17,12 +17,8 @@ public sealed class BudgetClientTests
     private static Task<JsonNode> AnswerAsync(Stream server, string requestExample, JsonNode reply) =>
         TuningClientTests.AnswerAsync(server, requestExample, reply);
 
-    /// <summary>The curve every example with one carries, as (cap, draw) pairs.</summary>
-    private static readonly (long, long)[] ExampleCurve =
-    [
-        (1000, 26000), (1500, 34000), (2000, 47000), (2500, 66000),
-        (3000, 87000), (3500, 120000), (4000, 152000), (4500, 153000),
-    ];
+    private static BudgetState Read(JsonNode state) =>
+        System.Text.Json.JsonSerializer.Deserialize<BudgetState>(state.ToJsonString(), JsonOptions.Wire)!;
 
     [Fact]
     public async Task ANumbersFileThatCouldNotBeReadIsSaidAndAnOlderServiceSendsNothing()
@@ -43,13 +39,15 @@ public sealed class BudgetClientTests
         var written = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(state, JsonOptions.Wire))!;
         Assert.Equal(reply["result"]!["state"]!["file_unread"]!.GetValue<string>(), written["file_unread"]!.GetValue<string>());
 
-        // The examples carry no such field, as an older service sends none: null, and not written.
+        // The examples carry no such field: null, and not written.
         call = client.GetBudgetAsync();
         await AnswerAsync(server, "get_budget.request.json", Example("get_budget.response.json"));
-        var older = (await call.WaitAsync(Patience)).State!;
-        Assert.Null(older.FileUnread);
-        var again = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(older, JsonOptions.Wire))!.AsObject();
+        var plain = (await call.WaitAsync(Patience)).State!;
+        Assert.Null(plain.FileUnread);
+        var again = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(plain, JsonOptions.Wire))!.AsObject();
         Assert.False(again.ContainsKey("file_unread"));
+        Assert.False(again.ContainsKey("clamp"));
+        Assert.False(again.ContainsKey("measured"));
     }
 
     [Fact]
@@ -67,19 +65,18 @@ public sealed class BudgetClientTests
         Assert.False(state.Enabled);
         Assert.Null(state.AdapterRatingMw);
         Assert.Null(state.TotalDrawLimitMw);
-        Assert.Equal(ClampStatus.Off, state.Clamp!.Status);
-        Assert.Null(state.Clamp.StandingCapMhz);
+        Assert.Null(state.LimitInUseMw);
         Assert.Null(state.Reserve);
-        Assert.Null(state.CpuMinimum);
-        Assert.Empty(state.CpuCurve!);
-        Assert.Equal(15, state.CurveMarginPercent);
-        Assert.Null(state.CurveRiseEndMhz);
+        Assert.Null(state.Measured);
+        Assert.Equal(["No adapter rating.", "No system reserve."], state.Missing!);
         Assert.Null(state.Calibration);
         Assert.Null(state.LastCalibration);
+        Assert.Equal(new GuardState(GuardStatus.Off), state.Guard);
+        Assert.False(state.IsFromOlderService);
     }
 
     [Fact]
-    public async Task SetBudgetEnabledSendsTheSwitchAndReadsTheClampHolding()
+    public async Task SetBudgetEnabledSendsTheSwitchAndReadsTheGuardWatchingAndTheTotal()
     {
         var (client, server) = await ServiceClientTests.ConnectPair();
         await using var _ = client;
@@ -91,27 +88,65 @@ public sealed class BudgetClientTests
 
         Assert.True(state.Enabled);
         Assert.Equal(330000, state.AdapterRatingMw);
-        Assert.Equal(26400, state.FloorDrawSeenMw);
-        var clamp = state.Clamp!;
-        Assert.Equal(ClampStatus.Holding, clamp.Status);
-        Assert.Null(clamp.Reason);
-        Assert.Equal(299000, clamp.AllowanceMw);
-        Assert.Equal(118000, clamp.CpuMw);
-        Assert.Equal(172000, clamp.GpusMw);
-        Assert.Equal(3200, clamp.CapMhz);
-        Assert.Null(clamp.OverByMw);
-        Assert.Equal(124000, clamp.FittingSustainedMw);
-        Assert.Equal(175000, clamp.GpuLimitsMw);
-        Assert.Equal(124000, clamp.CpuShareMw);
-        Assert.Equal(3200, clamp.StandingCapMhz);
+        Assert.Equal(330000, state.LimitInUseMw);
         Assert.Equal(new Reserve(31000, ReserveOrigin.Measured, 1762790790, 24000, 31000, false), state.Reserve);
-        Assert.Equal(new CpuMinimum(26000, 1762790500, 1000, 153000), state.CpuMinimum);
-        Assert.Equal(ExampleCurve, state.CpuCurve!.Select(p => (p.CapMhz, p.Mw)));
-        Assert.Equal(15, state.CurveMarginPercent);
-        Assert.Equal(4000, state.CurveRiseEndMhz);
+        var measured = state.Measured!;
+        Assert.Equal(new MeasuredTotal(64100, 78500, 31000, 173600, 330000), measured);
+        Assert.Equal(measured.TotalMw, measured.CpuMw + measured.GpusMw + measured.ReserveMw);
+        Assert.Null(measured.GpusAtLimit);
+        Assert.Null(state.Missing);
+        Assert.Equal(GuardStatus.Watching, state.Guard!.Status);
         Assert.Equal(CalibrationStep.Reserve, state.LastCalibration!.Step);
         Assert.True(state.LastCalibration.Stored);
         Assert.StartsWith("the system reserve is 31.0 W", state.LastCalibration.Text);
+    }
+
+    [Fact]
+    public async Task EachStateOfTheGuardIsReadWithItsHoldAndTheLastDrain()
+    {
+        var (client, server) = await ServiceClientTests.ConnectPair();
+        await using var _ = client;
+        await using var __ = server;
+
+        async Task<BudgetState> Get(string example)
+        {
+            var call = client.GetBudgetAsync();
+            await AnswerAsync(server, "get_budget.request.json", Example(example));
+            return (await call.WaitAsync(Patience)).State!;
+        }
+
+        var down = await Get("get_budget_stepping_down.response.json");
+        Assert.Equal(GuardStatus.SteppingDown, down.Guard!.Status);
+        Assert.Equal(new GuardHold(down.Guard.Hold!.Classes, 60, null), down.Guard.Hold);
+        Assert.Equal([new ClassMhz(1, 4100, CoreGroupKind.Performance), new ClassMhz(0, 3400, CoreGroupKind.Efficiency)], down.Guard.Hold.Classes!);
+        Assert.Equal(DrainSign.Sag, down.Guard.LastDrain!.Sign);
+        Assert.Equal(296500, down.Guard.LastDrain.TotalMw);
+        Assert.Equal(new Sag(1762791200, 16800, 420, 265500), down.Guard.LastSag);
+        Assert.False(down.IsFromOlderService);
+
+        var holding = await Get("get_budget_holding.response.json");
+        Assert.Equal(GuardStatus.Holding, holding.Guard!.Status);
+        Assert.Equal(1762791420, holding.Guard.Hold!.RisesAtUnixS);
+        Assert.Equal(120, holding.Guard.Hold.StayS);
+        Assert.Equal(1762791300, holding.Guard.LastSag!.EndedAtUnixS);
+
+        var rising = await Get("get_budget_rising.response.json");
+        Assert.Equal(GuardStatus.Rising, rising.Guard!.Status);
+        Assert.Equal([new ClassMhz(1, 3600, CoreGroupKind.Performance), new ClassMhz(0, 2900, CoreGroupKind.Efficiency)], rising.Guard.Hold!.Classes!);
+
+        var cannot = await Get("get_budget_cannot_watch.response.json");
+        Assert.Equal(GuardStatus.CannotWatch, cannot.Guard!.Status);
+        Assert.Equal("The machine runs on battery.", cannot.Guard.Reason);
+        Assert.Null(cannot.Measured!.TotalMw);
+        Assert.Null(cannot.Measured.GpusMw);
+        Assert.Equal(["pci-10de-2860-0100"], cannot.Measured.GpusUnknown!);
+
+        var drain = await Get("get_budget_drain.response.json");
+        Assert.Equal(GuardStatus.Watching, drain.Guard!.Status);
+        Assert.Equal(new LastDrain(1762791900, DrainSign.Discharging, 281000, drain.Guard.LastDrain!.Lowest), drain.Guard.LastDrain);
+        Assert.Equal(["pci-10de-2860-0100"], drain.Measured!.GpusAtLimit!);
+        Assert.Equal(new BatteryAside(1762791960, drain.Guard.BatteryAside!.Gpus, true), drain.Guard.BatteryAside);
+        Assert.Equal(300000, drain.Measured.LimitMw);
     }
 
     [Fact]
@@ -126,8 +161,9 @@ public sealed class BudgetClientTests
         var state = (await call.WaitAsync(Patience)).State!;
 
         Assert.Equal(300000, state.TotalDrawLimitMw);
-        Assert.Equal(269000, state.Clamp!.AllowanceMw);
-        Assert.Equal(94000, state.Clamp.CpuShareMw);
+        Assert.Equal(300000, state.LimitInUseMw);
+        Assert.Equal(300000, state.Measured!.LimitMw);
+        Assert.Equal(new GuardState(GuardStatus.Settling, SettlingUntilUnixS: 1762790860), state.Guard);
     }
 
     [Fact]
@@ -159,10 +195,9 @@ public sealed class BudgetClientTests
         var state = (await call.WaitAsync(Patience)).State!;
 
         Assert.Equal(new Reserve(35000, ReserveOrigin.Entered, 1762790700, null, null, false), state.Reserve);
-        // Off, with no curve: the would-hold figures are there, the standing cap is not.
-        Assert.Equal(ClampStatus.Off, state.Clamp!.Status);
-        Assert.Equal(120000, state.Clamp.CpuShareMw);
-        Assert.Null(state.Clamp.StandingCapMhz);
+        // Off, the total is still counted.
+        Assert.False(state.Enabled);
+        Assert.Equal(49000, state.Measured!.TotalMw);
     }
 
     [Fact]
@@ -177,37 +212,6 @@ public sealed class BudgetClientTests
         var run = (await call.WaitAsync(Patience)).State!.Calibration!;
 
         Assert.Equal(new CalibrationRun(CalibrationStep.Reserve, CalibrationPhase.Idle, 1762790600, 1762790690), run);
-        Assert.Null(run.CapMhz);
-        Assert.Null(run.LastPoint);
-    }
-
-    [Fact]
-    public async Task TheCurvesStepGoesOnTheWireAsCpuMinimum()
-    {
-        var (client, server) = await ServiceClientTests.ConnectPair();
-        await using var _ = client;
-        await using var __ = server;
-
-        var call = client.StartCalibrationAsync(CalibrationStep.CpuMinimum);
-        var request = await ServiceClientTests.Receive(server);
-        Assert.Equal("{\"step\":\"cpu_minimum\"}", request["params"]!.ToJsonString());
-        var reply = Example("start_calibration.response.json");
-        reply["result"]!["state"]!["calibration"] = new JsonObject
-        {
-            ["step"] = "cpu_minimum",
-            ["phase"] = "loaded",
-            ["started_at_unix_s"] = 1762790600,
-            ["ends_at_unix_s"] = 1762790782,
-            ["cap_mhz"] = 1500,
-            ["last_point"] = new JsonObject { ["cap_mhz"] = 1000, ["mw"] = 24600 },
-        };
-        reply["id"] = request["id"]!.GetValue<ulong>();
-        await ServiceClientTests.Send(server, reply);
-
-        var run = (await call.WaitAsync(Patience)).State!.Calibration!;
-        Assert.Equal(CalibrationStep.CpuMinimum, run.Step);
-        Assert.Equal(1500, run.CapMhz);
-        Assert.Equal(new CurvePoint(1000, 24600), run.LastPoint);
     }
 
     [Fact]
@@ -231,81 +235,50 @@ public sealed class BudgetClientTests
     }
 
     [Fact]
-    public async Task ForgetLearnedLimitSendsNoParamsAndReadsTheGuardWatchingWithNothingLearned()
-    {
-        var (client, server) = await ServiceClientTests.ConnectPair();
-        await using var _ = client;
-        await using var __ = server;
-
-        var call = client.ForgetLearnedLimitAsync();
-        var request = await AnswerAsync(server, "forget_learned_limit.request.json", Example("forget_learned_limit.response.json"));
-        var state = (await call.WaitAsync(Patience)).State!;
-
-        Assert.Equal(Methods.ForgetLearnedLimit, request["method"]!.GetValue<string>());
-        Assert.Equal("{}", request["params"]!.ToJsonString());
-        Assert.True(state.Enabled);
-        Assert.Equal(300000, state.TotalDrawLimitMw);
-        // The limit in use is the user's own again; the would-hold figures follow it.
-        Assert.Equal(300000, state.LimitInUseMw);
-        Assert.Equal(269000, state.Clamp!.AllowanceMw);
-        Assert.Equal(3200, state.Clamp.StandingCapMhz);
-        Assert.Equal(new GuardState(GuardStatus.Watching, SettlingUntilUnixS: 1762790860), state.Guard);
-    }
-
-    [Fact]
-    public async Task ARefusalToForgetComesBackAsTheServicesCodeAndSentenceWithTheConnectionKept()
-    {
-        var (client, server) = await ServiceClientTests.ConnectPair();
-        await using var _ = client;
-        await using var __ = server;
-
-        var refusal = Example("error.service_not_elevated.response.json");
-        var call = client.ForgetLearnedLimitAsync();
-        await AnswerAsync(server, "forget_learned_limit.request.json", refusal);
-        var ex = await Assert.ThrowsAsync<ServiceNotElevatedException>(() => call.WaitAsync(Patience));
-        Assert.Equal(Methods.ForgetLearnedLimit, ex.Method);
-        Assert.True(client.IsConnected);
-
-        var other = Example("error.not_available.response.json");
-        other["error"]!["message"] = "the learned limit cannot be forgotten now: the budget's file cannot be written";
-        var again = client.ForgetLearnedLimitAsync();
-        await AnswerAsync(server, "forget_learned_limit.request.json", other);
-        var refused = await Assert.ThrowsAsync<ServiceErrorException>(() => again.WaitAsync(Patience));
-        Assert.Equal(ErrorCode.NotAvailable, refused.Code);
-        Assert.Equal("the learned limit cannot be forgotten now: the budget's file cannot be written", refused.Message);
-
-        var denied = Example("error.response.json");
-        denied["error"]!["code"] = "access_denied";
-        var third = client.ForgetLearnedLimitAsync();
-        await AnswerAsync(server, "forget_learned_limit.request.json", denied);
-        await Assert.ThrowsAsync<NotPermittedException>(() => third.WaitAsync(Patience));
-        Assert.True(client.IsConnected);
-    }
-
-    [Fact]
     public void AStateFromAnOlderServiceWithoutTheGuardReadsAsNoLimitInUseAndNoGuard()
     {
         var state = Example("budget.event.json")["data"]!["state"]!.AsObject();
         state.Remove("limit_in_use_mw");
         state.Remove("guard");
+        state.Remove("measured");
 
-        var read = System.Text.Json.JsonSerializer.Deserialize<BudgetState>(state.ToJsonString(), JsonOptions.Wire)!;
+        var read = Read(state);
 
         Assert.Null(read.LimitInUseMw);
         Assert.Null(read.Guard);
+        Assert.Null(read.Measured);
+        Assert.True(read.IsFromOlderService);
     }
 
     [Fact]
-    public void AGuardStatusOrAProofOfANewerServiceReadsAsOther()
+    public void AStateWithAClampOrAnOldGuardStatusIsToldAsFromAnOlderService()
     {
-        var state = Example("budget.event.json")["data"]!["state"]!.AsObject();
-        state["guard"]!["status"] = "from_a_newer_service";
-        state["guard"]!["learned"]!["proof"] = "something_new";
+        var withClamp = Example("budget.event.json")["data"]!["state"]!.AsObject();
+        withClamp["clamp"] = new JsonObject { ["status"] = "off", ["standing_cap_mhz"] = 2400 };
+        Assert.True(Read(withClamp).IsFromOlderService);
 
-        var read = System.Text.Json.JsonSerializer.Deserialize<BudgetState>(state.ToJsonString(), JsonOptions.Wire)!;
+        foreach (var old in new[] { "not_watching", "trimming" })
+        {
+            var state = Example("budget.event.json")["data"]!["state"]!.AsObject();
+            state["guard"]!["status"] = old;
+            Assert.True(Read(state).IsFromOlderService);
+        }
+
+        Assert.False(Read(Example("budget.event.json")["data"]!["state"]!).IsFromOlderService);
+    }
+
+    [Fact]
+    public void AGuardStatusOrADrainSignOfANewerServiceReadsAsOther()
+    {
+        var state = Example("get_budget_drain.response.json")["result"]!["state"]!.AsObject();
+        state["guard"]!["status"] = "from_a_newer_service";
+        state["guard"]!["last_drain"]!["sign"] = "something_new";
+
+        var read = Read(state);
 
         Assert.Equal(GuardStatus.Other, read.Guard!.Status);
-        Assert.Equal(GuardProof.Other, read.Guard.Learned!.Proof);
+        Assert.Equal(DrainSign.Other, read.Guard.LastDrain!.Sign);
+        Assert.False(read.IsFromOlderService);
     }
 
     [Fact]
@@ -316,14 +289,14 @@ public sealed class BudgetClientTests
         await using var __ = server;
 
         var refusal = Example("error.not_available.response.json");
-        refusal["error"]!["message"] = "the budget cannot be switched on: the CPU's curve is not measured";
+        refusal["error"]!["message"] = "No system reserve.";
         var call = client.SetBudgetEnabledAsync(true);
         await AnswerAsync(server, "set_budget_enabled.request.json", refusal);
 
         var ex = await Assert.ThrowsAsync<ServiceErrorException>(() => call.WaitAsync(Patience));
         Assert.Equal(ErrorCode.NotAvailable, ex.Code);
         Assert.Equal(Methods.SetBudgetEnabled, ex.Method);
-        Assert.Equal("the budget cannot be switched on: the CPU's curve is not measured", ex.Message);
+        Assert.Equal("No system reserve.", ex.Message);
         Assert.True(client.IsConnected);
 
         // A refusal for want of the configure level is its own type.
@@ -332,6 +305,13 @@ public sealed class BudgetClientTests
         var limit = client.SetTotalDrawLimitAsync(300000);
         await AnswerAsync(server, "set_total_draw_limit.request.json", denied);
         await Assert.ThrowsAsync<NotPermittedException>(() => limit.WaitAsync(Patience));
+
+        // So is a service that cannot store its numbers.
+        var notElevated = client.SetBudgetEnabledAsync(true);
+        await AnswerAsync(server, "set_budget_enabled.request.json", Example("error.service_not_elevated.response.json"));
+        var stored = await Assert.ThrowsAsync<ServiceNotElevatedException>(() => notElevated.WaitAsync(Patience));
+        Assert.Equal(Methods.SetBudgetEnabled, stored.Method);
+        Assert.True(client.IsConnected);
     }
 
     [Fact]
@@ -347,23 +327,6 @@ public sealed class BudgetClientTests
         var ex = await Assert.ThrowsAsync<OlderServiceException>(() => call.WaitAsync(Patience));
         Assert.Equal(Methods.GetBudget, ex.Method);
         Assert.True(client.IsConnected);
-    }
-
-    [Fact]
-    public void AStateFromAnOlderServiceWithoutTheNewFieldsReadsAsNoMarginAndNoLastRise()
-    {
-        var state = Example("get_budget.response.json")["result"]!["state"]!.AsObject();
-        state.Remove("curve_margin_percent");
-        state.Remove("curve_rise_end_mhz");
-        state["clamp"]!.AsObject().Remove("standing_cap_mhz");
-        state["clamp"]!.AsObject().Remove("cpu_share_mw");
-        state["clamp"]!.AsObject().Remove("gpu_limits_mw");
-
-        var read = System.Text.Json.JsonSerializer.Deserialize<BudgetState>(state.ToJsonString(), JsonOptions.Wire)!;
-
-        Assert.Equal(0, read.CurveMarginPercent);
-        Assert.Null(read.CurveRiseEndMhz);
-        Assert.Null(read.Clamp!.StandingCapMhz);
     }
 
     [Fact]
@@ -389,27 +352,17 @@ public sealed class BudgetClientTests
         wrongShape["data"]!["state"]!["enabled"] = "yes";        // skipped: not a switch
         await ServiceClientTests.Send(server, wrongShape);
         var later = Example("budget.event.json");
-        later["data"]!["state"] = Example("set_budget_enabled.response.json")["result"]!["state"]!.DeepClone();
+        later["data"]!["state"] = Example("get_budget_holding.response.json")["result"]!["state"]!.DeepClone();
         await ServiceClientTests.Send(server, later);
 
         await second.Task.WaitAsync(Patience);
         Assert.Equal(2, seen.Count);
-        // Off, with what would hold if it were switched on, worked from the learned limit.
         var off = seen[0].State!;
         Assert.False(off.Enabled);
-        Assert.Equal(ClampStatus.Off, off.Clamp!.Status);
-        Assert.Null(off.Clamp.CapMhz);
-        Assert.Equal(2400, off.Clamp.StandingCapMhz);
-        Assert.Equal(79000, off.Clamp.FittingSustainedMw);
-        Assert.Equal(254000, off.Clamp.AllowanceMw);
-        Assert.Equal(285000, off.LimitInUseMw);
-        var guard = off.Guard!;
-        Assert.Equal(GuardStatus.Off, guard.Status);
-        Assert.Null(guard.Reason);
-        Assert.Equal(new LearnedLimit(285000, 1762790985, 263000, GuardProof.SecondSag), guard.Learned);
-        Assert.Equal(new Sag(1762790985, 16185, 207, 263000, 3000, 1762791041), guard.LastSag);
-        Assert.Equal(new NotLearned(1762780000, 61000, GuardProof.Discharging), guard.NotLearned);
-        Assert.True(seen[1].State!.Enabled);
+        Assert.Equal(new MeasuredTotal(11200, 0, 31000, 42200, 330000), off.Measured);
+        Assert.Equal(330000, off.LimitInUseMw);
+        Assert.Equal(new GuardState(GuardStatus.Off), off.Guard);
+        Assert.Equal(GuardStatus.Holding, seen[1].State!.Guard!.Status);
         Assert.Equal(2, client.SkippedEvents);
         Assert.True(client.IsConnected);
         Assert.Equal("budget", Protocol.BudgetEvent);

@@ -50,7 +50,8 @@ fn the_capabilities_of_this_machine_name_every_id_and_agree_with_the_readings() 
         assert_eq!(caps.len(), C::GPU.len());
         assert!(caps.iter().all(|capability| !capability.state.is_writable()));
         let state = |id| caps.state(id).unwrap();
-        assert_eq!(state(C::PowerCeilingOverride).reason(), Some(OVERRIDE_NOT_BUILT));
+        // The override can be read exactly when the driver key can.
+        assert_eq!(state(C::PowerCeilingOverride), state(C::ExternalModifications));
 
         // The platform power budget is readable exactly when a sample has it.
         let sample = b.sample(b.id(), 0);

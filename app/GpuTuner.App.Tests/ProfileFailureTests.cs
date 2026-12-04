@@ -125,9 +125,10 @@ public sealed class ProfileFailureTests
 
         Assert.Equal(1, session.Tuning.Count(method));
         // The line says what happened, in the caution colour, under the profiles; a name that
-        // was typed stays in the box; everything else is as it was.
+        // was typed stays in the box, so Save can be pressed again; everything else is as it was.
+        Assert.False(before.CanSave);
         Assert.Equal(
-            before with { Name = action == "save" ? "Evening" : "", Message = message, MessageIsError = true },
+            before with { Name = action == "save" ? "Evening" : "", CanSave = action == "save", Message = message, MessageIsError = true },
             await session.Section());
         Assert.Equal(card, await session.Shot());
 

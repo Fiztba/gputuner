@@ -4,148 +4,120 @@ using Xunit;
 
 namespace GpuTuner.App.Tests;
 
-/// <summary>Where the Tuning card puts the profiles and what each part of the section is bound to.</summary>
+/// <summary>
+/// What the Profiles page holds and what each part is bound to (docs/ARCHITECTURE.md, "The
+/// window's design (2026-12-02)"): one list with Apply, Keep and Delete and a start-with-Windows
+/// switch per profile, the save box, and each profile's values in full in Details.
+/// </summary>
 public sealed class ProfilePanelTests
 {
     private static readonly XNamespace Wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
-    private static XElement Panel() => XDocument
-        .Load(Path.Combine(FakeService.RepositoryFolder("app"), "GpuTuner.App", "DashboardView.xaml"))
-        .Descendants(Wpf + "Border")
-        .Single(b => (string?)b.Attribute(X + "Name") == "ProfilesPanel");
+    private static XDocument Page() =>
+        XDocument.Load(Path.Combine(FakeService.RepositoryFolder("app"), "GpuTuner.App", "ProfilesView.xaml"));
 
-    private static XElement Row() => Panel().Descendants(Wpf + "DataTemplate").Single().Elements().Single();
+    private static XElement Named(string name) =>
+        Page().Descendants().Single(e => (string?)e.Attribute(X + "Name") == name);
 
-    private static string? Attr(XElement element, string name) => (string?)element.Attribute(name);
+    private static XElement Panel() => Named("ProfilesPanel");
 
-    private static XElement Trigger(XElement element, string flag)
-    {
-        var trigger = element.Descendants(Wpf + "DataTrigger").Single();
-        Assert.Equal($"{{Binding {flag}}}", Attr(trigger, "Binding"));
-        return trigger;
-    }
+    /// <summary>The row of the list on the main level: the template of ProfileList.</summary>
+    private static XElement Row() => Named("ProfileList").Descendants(Wpf + "DataTemplate").Single().Elements().Single();
 
-    private static void AssertTurnsCaution(XElement element, string flag) => Assert.Contains(
-        Trigger(element, flag).Elements(Wpf + "Setter"),
-        s => Attr(s, "Property") == "Foreground" && Attr(s, "Value") == "{StaticResource CautionBrush}");
+    private static string? Attr(XElement element, XName name) => (string?)element.Attribute(name);
 
     [Fact]
-    public void TheSectionIsTheLastPartOfTheTuningCardAndShowsItsPartsInOrder()
+    public void TheSectionIsBoundToTheTuningCardAndShowsItsPartsInOrder()
     {
-        var panel = Panel();
-        // Inside the Tuning card, after everything about the temperature limit.
-        var card = panel.Parent!.Parent!;
-        Assert.Equal("{Binding TuningCard}", Attr(card, "DataContext"));
-        Assert.Same(panel, panel.Parent!.Elements().Last());
-        Assert.Contains("ShowProfiles", Attr(panel, "Visibility"));
-
-        var parts = panel.Element(Wpf + "StackPanel")!.Elements()
-            .Select(e => (Kind: e.Name.LocalName, Text: Attr(e, "Text") ?? Attr(e, "ItemsSource") ?? "", Element: e))
-            .ToList();
+        var root = Named("PageRoot");
+        Assert.Equal("{Binding TuningCard}", Attr(root, "DataContext"));
         Assert.Equal(
-            [
-                "TextBlock|Profiles",
-                "TextBlock|{Binding ProfilesNote}",
-                "ItemsControl|{Binding Profiles}",
-                "WrapPanel|",                             // Save as profile
-                "TextBlock|{Binding SaveProfileNote}",    // why Save is off: nothing to store
-                "TextBlock|{Binding ProfileMessage}",
-                "TextBlock|{Binding AtStartNoteText}",
-                "TextBlock|{Binding RaisedAtStartNoteText}",   // a profile above the factory maximum
-            ],
-            parts.Select(p => p.Kind + "|" + p.Text));
-
-        // Every sentence may wrap rather than be cut off, and one with nothing to say takes no room.
-        Assert.All(
-            parts.Where(p => p.Kind == "TextBlock" && p.Text.StartsWith("{Binding", StringComparison.Ordinal)),
-            p => Assert.Equal("Wrap", Attr(p.Element, "TextWrapping")));
-        Assert.Contains("HasProfilesNote", Attr(parts[1].Element, "Visibility"));
-        Assert.Contains("ShowProfileSave", Attr(parts[3].Element, "Visibility"));
-        // Why Save is off is said muted, as the other reasons of the card are, only while it is.
-        Assert.Contains("HasSaveProfileNote", Attr(parts[4].Element, "Visibility"));
-        Assert.Equal("{StaticResource MutedTextBrush}", Attr(parts[4].Element, "Foreground"));
-        Assert.Contains("HasProfileMessage", Attr(parts[5].Element, "Visibility"));
-        // The rule for the box is said once, muted, and only while there is a box to tick.
-        Assert.Contains("HasProfiles", Attr(parts[6].Element, "Visibility"));
-        Assert.Equal("{StaticResource MutedTextBrush}", Attr(parts[6].Element, "Foreground"));
-        // The rule for a profile above the factory maximum only where one is listed.
-        Assert.Contains("HasRaisedProfile", Attr(parts[7].Element, "Visibility"));
-        Assert.Equal("{StaticResource MutedTextBrush}", Attr(parts[7].Element, "Foreground"));
-
-        // The note and the result line turn to the caution colour when they report a problem.
-        AssertTurnsCaution(parts[1].Element, "ProfilesNoteIsCaution");
-        AssertTurnsCaution(parts[5].Element, "ProfileMessageIsError");
-    }
-
-    [Fact]
-    public void EachRowShowsTheNameTheMarkWhatItSetsAndItsState()
-    {
-        var texts = Row().Descendants(Wpf + "TextBlock").ToList();
+            ["TextBlock|Profiles", "TextBlock|WaitingLine", "StackPanel|ProfilesPanel"],
+            root.Elements().Select(e => e.Name.LocalName + "|" + (Attr(e, X + "Name") ?? Attr(e, "Text"))));
+        Assert.Equal("{StaticResource PageTitle}", Attr(root.Elements().First(), "Style"));
+        Assert.Contains("HasProfilesWaiting", Attr(Named("WaitingLine"), "Visibility"));
+        Assert.Contains("ShowProfiles", Attr(Panel(), "Visibility"));
 
         Assert.Equal(
             [
-                "{Binding Name}", "Applied now", "{Binding ValuesText}", "{Binding StateText}",
-                // A profile above the factory maximum: why it needs the window run as
-                // administrator, and what came of the way up.
-                "{Binding ElevationText}",
-                "{Binding DataContext.RestartMessage, RelativeSource={RelativeSource AncestorType=ItemsControl}}",
+                "InfoBar|ProblemBar", "StackPanel|EmptyState", "Border|ListCard", "TextBlock|ProfileOutcome",
+                "StackPanel|SavePanel", "TextBlock|Details", "Expander|ValuesDetails", "Expander|AtStartDetails",
             ],
-            texts.Select(t => Attr(t, "Text")));
-        Assert.Contains("NeedsElevation", Attr(texts[4].Parent!, "Visibility"));
-        Assert.Equal("Wrap", Attr(texts[4], "TextWrapping"));
-        // The mark shows only on the profile that is applied now.
-        Assert.Contains("IsApplied", Attr(texts[1], "Visibility"));
-        Assert.Equal("{StaticResource AccentBrush}", Attr(texts[1], "Foreground"));
-        // A long name, and the service's sentence about a failed profile, wrap.
-        Assert.All(new[] { texts[0], texts[2], texts[3] }, t => Assert.Equal("Wrap", Attr(t, "TextWrapping")));
-        // Failed and suspect are in the caution colour.
-        AssertTurnsCaution(texts[3], "StateIsCaution");
+            Panel().Elements().Select(e => e.Name.LocalName + "|" + (Attr(e, X + "Name") ?? Attr(e, "Text"))));
+        Assert.Contains("ProfilesNoteIsProblem", Attr(Named("ProblemBar"), "Visibility"));
+        Assert.Contains("ShowsNoProfiles", Attr(Named("EmptyState"), "Visibility"));
+        Assert.Contains("HasProfiles", Attr(Named("ListCard"), "Visibility"));
+        Assert.Contains("ShowProfileSave", Attr(Named("SavePanel"), "Visibility"));
+
+        // The result line takes the problem look when it reports a problem.
+        var trigger = Named("ProfileOutcome").Descendants(Wpf + "DataTrigger").Single();
+        Assert.Equal("{Binding ProfileMessageIsError}", Attr(trigger, "Binding"));
+        Assert.Contains(
+            trigger.Elements(Wpf + "Setter"),
+            s => Attr(s, "Property") == "Foreground" && Attr(s, "Value") == "{DynamicResource ProblemBrush}");
     }
 
     [Fact]
-    public void EachRowHasApplyKeepAndDeleteEachBoundToItsOwnSwitch()
+    public void EachRowShowsTheNameTheStateWordWhatItSetsInShortAndTheRightsInAFewWords()
+    {
+        var texts = Row().Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")).ToList();
+
+        Assert.Equal(
+            ["{Binding Name}", "{Binding ShortValues}", "{x:Static ui:StateGlyphs.Attention}", "{Binding RightsNote}"],
+            texts);
+        var badge = Row().Descendants().Single(e => e.Name.LocalName == "StateBadge");
+        Assert.Equal("{Binding Badge}", Attr(badge, "Text"));
+        Assert.Equal("{Binding BadgeKind}", Attr(badge, "Kind"));
+        Assert.Contains("HasBadge", Attr(badge, "Visibility"));
+        // The long words are in Details, not in the row.
+        Assert.DoesNotContain("ValuesText", Row().ToString());
+        Assert.DoesNotContain("StateText", Row().ToString());
+        Assert.DoesNotContain("ElevationText", Row().ToString());
+    }
+
+    [Fact]
+    public void EachRowHasKeepApplyAndDeleteEachBoundToItsOwnSwitchAndNoWayUp()
     {
         var buttons = Row().Descendants(Wpf + "Button").ToList();
 
         Assert.Equal(
             [
-                "Apply|OnApplyProfile|{Binding CanApply}|{Binding ApplyLabel}",
-                "Keep|OnKeepProfile|{Binding CanKeep}|{Binding KeepLabel}",
-                "Delete|OnDeleteProfile|{Binding CanDelete}|{Binding DeleteLabel}",
-                "{x:Static local:Elevation.RestartLabel}|OnRestartElevated||",
+                "Keep|OnKeepProfile|{Binding CanKeep}|{Binding KeepLabel}|{StaticResource PrimaryButton}",
+                "Apply|OnApplyProfile|{Binding CanApply}|{Binding ApplyLabel}|",
+                "Delete|OnDeleteProfile|{Binding CanDelete}|{Binding DeleteLabel}|",
             ],
             buttons.Select(b =>
-                $"{Attr(b, "Content")}|{Attr(b, "Click")}|{Attr(b, "IsEnabled")}|{Attr(b, "AutomationProperties.Name")}"));
+                $"{Attr(b, "Content")}|{Attr(b, "Click")}|{Attr(b, "IsEnabled")}|{Attr(b, "AutomationProperties.Name")}|{Attr(b, "Style")}"));
+        // Keep shows only on the profile on trial: at most one primary button in the list.
+        Assert.Contains("ShowsKeep", Attr(buttons[0], "Visibility"));
         // None is a default button: Enter must not apply or delete anything.
-        Assert.DoesNotContain(Panel().Descendants(Wpf + "Button"), b => Attr(b, "IsDefault") == "True");
-        // The buttons keep their place at the right; the name wraps in what is left.
-        var strip = buttons[0].Parent!;
-        Assert.Equal("Right", Attr(strip, "DockPanel.Dock"));
-        Assert.Equal("DockPanel", strip.Parent!.Name.LocalName);
+        Assert.DoesNotContain(Page().Descendants(Wpf + "Button"), b => Attr(b, "IsDefault") == "True");
+        Assert.DoesNotContain("Elevation.RestartLabel", Page().ToString());
     }
 
     [Fact]
-    public void TheBoxShowsWhatIsStoredAndAsksOnAClick()
+    public void TheSwitchShowsWhatIsStoredAndAsksOnAClick()
     {
         var box = Row().Descendants(Wpf + "CheckBox").Single();
 
-        Assert.Equal("Apply when Windows starts", Attr(box, "Content"));
+        Assert.Equal("{StaticResource Switch}", Attr(box, "Style"));
         // One way: the box never writes to the profile. A click asks the service instead.
         Assert.Equal("{Binding ApplyAtStart, Mode=OneWay}", Attr(box, "IsChecked"));
         Assert.Equal("OnProfileAtStart", Attr(box, "Click"));
         Assert.Equal("{Binding CanSetAtStart}", Attr(box, "IsEnabled"));
         Assert.Equal("{Binding AtStartLabel}", Attr(box, "AutomationProperties.Name"));
+        // What the switches do is said once, over their column.
+        Assert.Contains(Named("ListCard").Descendants(Wpf + "TextBlock"), t => Attr(t, "Text") == "Start with Windows");
     }
 
     [Fact]
-    public void SaveAsProfileHasANameBoxAndAButton()
+    public void SaveAsProfileHasANameBoxAndOneButtonPrimaryOutsideATrial()
     {
-        var save = Panel().Element(Wpf + "StackPanel")!.Elements(Wpf + "WrapPanel").Single();
-        var box = save.Elements(Wpf + "TextBox").Single();
-        var button = save.Elements(Wpf + "Button").Single();
+        var save = Named("SavePanel");
+        var box = save.Descendants(Wpf + "TextBox").Single();
+        var buttons = save.Descendants(Wpf + "Button").ToList();
 
-        Assert.Equal("Save these limits as a profile named", Attr(save.Elements(Wpf + "TextBlock").Single(), "Text"));
         Assert.Equal("{Binding ProfileName, UpdateSourceTrigger=PropertyChanged}", Attr(box, "Text"));
         // Following what may be named, not every moment a call runs: typing is not interrupted.
         Assert.Equal("{Binding CanNameProfile}", Attr(box, "IsEnabled"));
@@ -153,7 +125,27 @@ public sealed class ProfilePanelTests
         // The window does not judge a name: one that is too long for the service (64
         // characters) must still fit the box, so that the service's own sentence is shown.
         Assert.True(int.Parse(Attr(box, "MaxLength")!) >= 128);
-        Assert.Equal("Save as profile|OnSaveProfile|{Binding CanSaveProfile}",
-            $"{Attr(button, "Content")}|{Attr(button, "Click")}|{Attr(button, "IsEnabled")}");
+        Assert.Equal(
+            [
+                "Save as profile|OnSaveProfile|{Binding CanSaveProfile}|{StaticResource PrimaryButton}|{Binding ApplyIsPrimary, Converter={StaticResource BoolToVisibility}}",
+                "Save as profile|OnSaveProfile|{Binding CanSaveProfile}||{Binding HasTrial, Converter={StaticResource BoolToVisibility}}",
+            ],
+            buttons.Select(b => $"{Attr(b, "Content")}|{Attr(b, "Click")}|{Attr(b, "IsEnabled")}|{Attr(b, "Style")}|{Attr(b, "Visibility")}"));
+    }
+
+    [Fact]
+    public void TheDetailsHoldEachProfileInFullAndTheRulesForStartingWithWindows()
+    {
+        var values = Named("ValuesDetails");
+        Assert.Equal(
+            ["{Binding Name}", "{Binding ValuesText}", "{Binding StateText}", "{Binding ElevationText}"],
+            values.Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")));
+        var state = values.Descendants(Wpf + "TextBlock").Single(t => Attr(t, "Text") == "{Binding StateText}");
+        var trigger = state.Descendants(Wpf + "DataTrigger").Single();
+        Assert.Equal("{Binding StateIsCaution}", Attr(trigger, "Binding"));
+
+        Assert.Equal(
+            ["{Binding AtStartNoteText}", "{Binding RaisedAtStartNoteText}"],
+            Named("AtStartDetails").Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")));
     }
 }

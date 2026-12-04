@@ -90,9 +90,14 @@ public sealed partial class PowerViewModel : ObservableObject
 
     public bool HasUnavailableNote => _unavailableNote.Length > 0;
 
+    /// <summary>The latest system sample as it came; null until one has. Overview rounds its numbers for people.</summary>
+    internal SystemSample? Sample { get; private set; }
+
     /// <summary>Back to "nothing known": used when a session starts and when the service is lost.</summary>
     public void Reset()
     {
+        Sample = null;
+        Raise(nameof(Sample));
         _client = null;
         _knownSamples = 0;
         _assistSamples = 0;
@@ -151,6 +156,8 @@ public sealed partial class PowerViewModel : ObservableObject
     /// <summary>Shows the latest sample without counting it (it is already in the seeded history).</summary>
     public void ShowSample(SystemSample? sample)
     {
+        Sample = sample;
+        Raise(nameof(Sample));
         StaleNote = string.Empty;
         BatteryLine = DescribeBattery(sample) + Voltage(sample?.BatteryVoltageMv);
         HasVoltage = sample?.BatteryVoltageMv is not null;

@@ -436,7 +436,6 @@ fn the_policies_capability_needs_a_table_that_holds_a_policy() {
     let missing = GpuError::from(NvapiError::FunctionUnavailable("power policy info"));
     let state = policies_capability(Err(missing));
     assert_eq!(state.reason(), Some("not supported on this hardware: power policy info"));
-    assert_eq!(OVERRIDE_NOT_BUILT, "not built yet");
 }
 
 #[test]

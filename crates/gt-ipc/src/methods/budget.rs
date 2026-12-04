@@ -48,27 +48,6 @@ method_spec!(
     SetTotalDrawLimitResult
 );
 
-method_spec!(
-    /** `forget_learned_limit`. */
-    ForgetLearnedLimit,
-    "forget_learned_limit",
-    ForgetLearnedLimitParams,
-    ForgetLearnedLimitResult
-);
-
-/// Parameters of `forget_learned_limit` (none). Needs the `configure`
-/// level. Forgets the limit the drain guard learned; with none learned it
-/// changes nothing and answers with the state.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ForgetLearnedLimitParams {}
-
-/// Result of `forget_learned_limit`: the state afterwards.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ForgetLearnedLimitResult {
-    /// The state, as `get_budget` gives it.
-    pub state: BudgetState,
-}
-
 /// Parameters of `set_budget_enabled`. Needs the `configure` level.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetBudgetEnabledParams {

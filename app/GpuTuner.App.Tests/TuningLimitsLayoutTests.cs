@@ -9,10 +9,12 @@ using Xunit;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The Tuning card with every kind of limit row at once, as the window really builds it, laid
-/// out in memory at the window's smallest and usual widths: every row is there, the coloured
-/// stretch and the factory maximum's name are shown, the longest texts wrap, and nothing is
-/// clipped. No window is opened.
+/// The Limits and Profiles pages with every kind of limit at once, as the window really builds
+/// them, laid out in memory at the window's smallest and usual widths with their Details open:
+/// the limits that can be changed are rows on the main level, the others are lines in Details
+/// with their reasons, the coloured stretch and the factory maximum's name are shown, the
+/// longest texts wrap, nothing is clipped, and no page offers a way up of its own. No window is
+/// opened.
 /// </summary>
 /// <remarks>
 /// Set the environment variable GPUTUNER_TEST_SHOTS to a folder to have a picture saved there
@@ -20,8 +22,8 @@ namespace GpuTuner.App.Tests;
 /// </remarks>
 public sealed class TuningLimitsLayoutTests
 {
-    /// <summary>The dashboard's width in a window at its smallest size (720) and its usual one (1100).</summary>
-    private static readonly double[] Widths = [704, 1084];
+    /// <summary>The page's width in a window at its smallest size (720) and its usual one (1100).</summary>
+    private static readonly double[] Widths = LaidOutPages.PageWidths;
 
     private const string LongReason =
         "the graphics driver reports no limit for the current of the video memory rail, so the window " +
@@ -32,6 +34,8 @@ public sealed class TuningLimitsLayoutTests
         "the tuning journal when the service started, so the run of the service that applied it did not " +
         "end with it put back: a crash, a freeze, a loss of power, or a service that died; it was put back " +
         "to 140 W; the profile `Raised with a long name that has to wrap` is suspect";
+
+    private const string LongName = "Raised with a long name that has to wrap beside its buttons at the smallest width";
 
     private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 
@@ -60,25 +64,24 @@ public sealed class TuningLimitsLayoutTests
         {
             ["at_unix_s"] = 1795127413, ["kind"] = "set_aside", ["detail"] = LongDetail,
         });
+        s.Now = 1795127413 + 3 * 86400;
         s.Tuning.AddProfile(
-            "Raised with a long name that has to wrap beside its buttons at the smallest width",
+            LongName,
             new JsonObject { ["gpu_temp_limit_mc"] = 80000, ["power_limit_mw"] = 145000, ["input_current_limit_ma"] = 13000 },
             state: "suspect", canApplyAtStart: true,
             detail: "it was found applied with nobody watching it when the service started, and has to be applied and kept again by hand");
-        s.RestartOutcome = ElevatedRestart.Declined;
     }
 
     [Fact]
     public async Task EveryRowAndTheLongestTextsFitAtTheSmallestAndTheUsualWidth()
     {
         await using var session = await TuningSession.StartAsync(Stage, ui: WpfHost.Ui);
-        // Above the factory maximum, not elevated: the line and the way up; then the way up was declined.
+        // Above the factory maximum, not elevated: a few words beside Apply.
         Assert.Equal(145000, await session.MoveLimit(ControlId.PowerLimit, 145000));
-        await session.Ui.Run(() => session.Card.RestartAsAdministrator());
 
         var board = await session.Ui.RunAsync(async () =>
         {
-            var laid = new LaidOutDashboard(session.Window, Widths[0]);
+            var laid = new LaidOutDashboard(session.Window, Widths[0], height: 3200, pageDetails: true);
             await Idle();
             laid.Layout();
             return laid;
@@ -100,74 +103,65 @@ public sealed class TuningLimitsLayoutTests
             });
 
             Assert.True(problems.Count == 0, $"At {width:0} px wide: {string.Join("; ", problems)}.");
-            // Every row, in the service's order, after the temperature limit.
+            // The rows on the main level, in the service's order after the temperature limit,
+            // then the lines in Details for the limits that cannot be changed here.
             var order = new[]
             {
-                "GPU temperature limit", "Power limit", "Core rail current limit",
+                "GPU temperature limit", "Power limit", "Core rail current limit", "Details",
                 "Platform power budget: not available on this GPU: " + LongReason + ".",
-                "Input current limit", "Memory rail current limit",
+                "Input current limit: 12.434 A. Read-only: this driver reports the limit but offers no way to set it " +
+                "from this window, and the service has not confirmed a write on this GPU model. 145 W needs about 12.9 A.",
+                "Memory rail current limit: 20.0 A. " + LimitRowViewModel.NoUsableRange,
             }.Select(t => texts.IndexOf(t)).ToList();
-            Assert.DoesNotContain(-1, order);
+            Assert.True(!order.Contains(-1), "Shown: " + string.Join(" | ", texts));
             Assert.Equal(order.OrderBy(i => i), order);
 
-            Assert.Contains(TuningViewModel.FirstChangeIsATest, texts);
-            Assert.Equal(1, texts.Count(t => t == TuningViewModel.FirstChangeIsATest));
+            Assert.Equal(1, texts.Count(t => t == TuningViewModel.FirstChangeShort));
             Assert.Contains("145 W", texts);
             Assert.Contains("Factory maximum 140 W", texts);
-            Assert.Contains("Factory maximum 12.434 A", texts);
-            Assert.Contains("13.05 A", texts);
-            Assert.Contains(
-                "Read-only: this driver reports the limit but offers no way to set it from this window, and the " +
-                "service has not confirmed a write on this GPU model.",
-                texts);
-            Assert.Contains(LimitRowViewModel.NoUsableRange, texts);
-            Assert.Contains("Applied by this app: 21.0 A", texts);
+            Assert.Contains(TuningViewModel.AboveNeedsRights, texts);
+            Assert.Contains("Last incident, 3 days ago: the safeguard set a raised limit aside.", texts);
             Assert.Contains(TuningViewModel.ApplyNote, texts);
-            Assert.Contains(
-                "The power limit at 145 W, above its factory maximum of 140 W. " + Elevation.Needed, texts);
             Assert.Contains(
                 "GPU temperature limit 80 °C, power limit 145 W (above the factory maximum of 140 W), input " +
                 "current limit 13.0 A (above the factory maximum of 12.434 A)",
                 texts);
+            Assert.Contains("Temperature 80 °C · Power 145 W · Input current 13.0 A", texts);
+            Assert.Contains("Needs administrator rights", texts);
+            Assert.Contains("Suspect", texts);
             Assert.Contains(TuningViewModel.RaisedAtStartNote, texts);
-            // The answer to the way up stands beside each of its buttons.
-            Assert.Equal(3, texts.Count(t => t == Elevation.DeclinedText));
         }
 
         await session.Ui.Run(() =>
         {
-            // The ways up: under Apply, beside the incident, and in the raised profile's row.
-            Assert.True(board.IsVisible(board.Named("RestartForApply")));
-            Assert.True(board.IsVisible(board.Named("RestartForIncident")));
-            Assert.Equal("Restart as administrator", (string)board.Named("RestartForApply").Content);
-            var rowButton = board.RowButton(
-                "Raised with a long name that has to wrap beside its buttons at the smallest width",
-                "Restart as administrator");
-            Assert.True(board.IsVisible(rowButton));
-            Assert.False(board.RowButton(
-                "Raised with a long name that has to wrap beside its buttons at the smallest width", "Apply").IsEnabled);
+            // No way up on either page: the sidebar's foot asks for administrator rights.
+            Assert.Null(board.Limits.FindName("RestartForApply"));
+            Assert.Null(board.Limits.FindName("RestartForIncident"));
+            Assert.DoesNotContain(
+                board.LimitRow("Power limit").OfType<Button>(), b => (b.Content as string) == "Restart as administrator");
+            Assert.False(board.RowButton(LongName, "Apply").IsEnabled);
             Assert.False(board.Button("Apply").IsEnabled);
 
-            // The coloured stretch: on the power limit's slider, which may move, and on the
-            // read-only input current's, which may not.
+            // The coloured stretch on the power limit's slider, which may move.
             var power = board.LimitRow("Power limit");
-            Assert.True(power.OfType<Slider>().Single().IsEnabled);
-            Assert.Equal(150000, power.OfType<Slider>().Single().Maximum);
-            Assert.Equal(145000, power.OfType<Slider>().Single().Value);
-            Assert.True(board.IsVisible(Band(power)));
-            var input = board.LimitRow("Input current limit");
-            Assert.False(input.OfType<Slider>().Single().IsEnabled);
-            Assert.True(board.IsVisible(Band(input)));
-            // The band starts where the factory maximum lies on the track.
             var slider = power.OfType<Slider>().Single();
+            Assert.True(slider.IsEnabled);
+            Assert.Equal(150000, slider.Maximum);
+            Assert.Equal(145000, slider.Value);
             var band = Band(power);
-            var track = slider.ActualWidth - 10; // the five-pixel ends the thumb needs
-            var start = band.TransformToAncestor((Grid)band.Parent).Transform(new Point(0, 0)).X - 5;
+            Assert.True(board.IsVisible(band));
+            // The band starts where the factory maximum lies on the track. The track's ends lie
+            // half the thumb's width in from the slider's: ten pixels.
+            var thumb = ((System.Windows.Controls.Primitives.Track)slider.Template.FindName("PART_Track", slider)).Thumb;
+            Assert.Equal(20, thumb.ActualWidth);
+            var track = slider.ActualWidth - thumb.ActualWidth;
+            var start = band.TransformToAncestor((Grid)band.Parent).Transform(new Point(0, 0)).X - thumb.ActualWidth / 2;
             Assert.InRange(start - track * (105000.0 / 115000.0), -1.5, 1.5);
             Assert.InRange(start + band.ActualWidth - track, -1.5, 1.5);
 
-            // A row without a usable range has no slider; an unavailable one has only its line.
+            // A limit that cannot be changed has no row on the main level, so no slider.
             Assert.DoesNotContain(board.LimitRow("Memory rail current limit").OfType<Slider>(), board.IsVisible);
+            Assert.DoesNotContain(board.LimitRow("Input current limit").OfType<Slider>(), board.IsVisible);
             Assert.DoesNotContain(board.LimitRow("Platform power budget").OfType<Slider>(), board.IsVisible);
         });
     }

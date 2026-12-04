@@ -14,7 +14,7 @@ namespace GpuTuner.App.Tests;
 /// may put an answer of its own in front with <see cref="Respond"/>. Nothing here touches the
 /// registry or any hardware.
 /// </summary>
-internal sealed class FakeOverride
+internal sealed partial class FakeOverride
 {
     public const string Gpu = "pci-10de-2860-0100";
     public const string OtherGpu = "pci-8086-a788-0002";
@@ -135,7 +135,10 @@ internal sealed class FakeOverride
         return node;
     }
 
-    /// <summary>The state of a GPU for which no image was given.</summary>
+    /// <summary>
+    /// The state of a GPU for which no image was given, from a service that does not say whether
+    /// it can read one (the example's own <c>image_read</c> is about the values in its key).
+    /// </summary>
     public static JsonObject NoMap(string gpu)
     {
         var state = Example(Methods.GetOverride);
@@ -144,7 +147,48 @@ internal sealed class FakeOverride
         state["map"] = null;
         state["no_map_reason"] = "no firmware image has been given for this GPU";
         state["key_values"] = new JsonArray();
+        state.Remove("image_read");
         return state;
+    }
+
+    /// <summary>
+    /// The state of a GPU for which no image is held, from a service that knows the read from the
+    /// driver: <paramref name="possible"/> says whether it may be asked for, <paramref name="reason"/> why not.
+    /// </summary>
+    public static JsonObject NoImage(string gpu, bool possible, string? reason = null)
+    {
+        var state = NoMap(gpu);
+        state["image_read"] = new JsonObject { ["possible"] = possible, ["reason"] = possible ? null : reason };
+        return state;
+    }
+
+    /// <summary>The size of the image the fake "reads from the driver", as the development laptop's was.</summary>
+    public const long DriverImageBytes = 666624;
+
+    /// <summary>The hash of the image the fake "reads from the driver".</summary>
+    public const string DriverImageSha256 = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9";
+
+    /// <summary>
+    /// read_firmware_image as the service answers it, called with the gate held: while a map is
+    /// held nothing is read; otherwise the first GPU's state takes an image "from the driver" and
+    /// the put_firmware_image example's map. Nothing is read from anything.
+    /// </summary>
+    private JsonNode ReadImage(string? gpu)
+    {
+        if (gpu != Gpu) return Refusal("not_found", "no GPU with that id");
+        if (_state["map"] is not null) return Ok(new JsonObject { ["read"] = false, ["state"] = _state.DeepClone() });
+        _state = _state.DeepClone().AsObject();
+        _state["image"] = new JsonObject
+        {
+            ["sha256"] = DriverImageSha256,
+            ["bytes"] = DriverImageBytes,
+            ["stored"] = true,
+            ["taken_at_unix_s"] = ImageTaken,
+            ["source"] = "driver",
+        };
+        _state["map"] = Example(Methods.PutFirmwareImage)["map"]!.DeepClone();
+        _state["no_map_reason"] = null;
+        return Ok(new JsonObject { ["read"] = true, ["state"] = _state.DeepClone() });
     }
 
     /// <summary>A state with the given status, made from a schema example's.</summary>
@@ -247,6 +291,7 @@ internal sealed class FakeOverride
         var gpu = request["params"]?["gpu"]?.GetValue<string>();
         lock (_gate)
         {
+            if (Auto && gpu == Gpu && AutoAnswerLocked(method, request) is { } auto) return auto;
             switch (method)
             {
                 case Methods.ReloadDriver:
@@ -254,7 +299,7 @@ internal sealed class FakeOverride
                     {
                         _state = _state.DeepClone().AsObject();
                         _state["reload_begun_at_unix_s"] = ReloadBegun;
-                        _outcome = Outcomes.Count > 0 ? Outcomes.Dequeue() : null;
+                        _outcome = Outcomes.Count > 0 ? Outcomes.Dequeue() : Auto ? AutoOutcomeLocked() : null;
                         _readsLeft = ReadsUnderWay;
                         _dropDue = DropOnReload;
                     }
@@ -271,6 +316,8 @@ internal sealed class FakeOverride
                     return pending;
                 case Methods.PutFirmwareImage:
                     return TakePiece(request["params"]!);
+                case Methods.ReadFirmwareImage:
+                    return ReadImage(gpu);
                 case Methods.GetSettings:
                     return Ok(new JsonObject
                     {
@@ -331,22 +378,22 @@ internal sealed class OverrideSession : IAsyncDisposable
     public bool Elevated { get; set; }
 
     /// <summary>Every question the page asked, in order.</summary>
-    public List<string> Questions { get; } = [];
+    public List<Question> Questions { get; } = [];
 
-    /// <summary>The answers to the questions, in order; "yes" once they run out.</summary>
+    /// <summary>The answers to the questions with one button that goes on, in order; "go on" once they run out.</summary>
     public Queue<bool> Answers { get; } = new();
 
-    /// <summary>Every three-way question the page asked, in order; its text is in <see cref="Questions"/> too.</summary>
-    public List<LoadQuestion> Choices { get; } = [];
+    /// <summary>Every question with two buttons that go on (the removal), in order; it is in <see cref="Questions"/> too.</summary>
+    public List<Question> Choices { get; } = [];
 
     /// <summary>
-    /// The answers to the three-way questions, in order; "at the next restart" once they run
-    /// out, which is the way the page went before it could reload the driver.
+    /// The answers to the removal, in order; "Remove at restart" once they run out, which is the
+    /// way the page went before it could reload the driver.
     /// </summary>
-    public Queue<LoadChoice> Picks { get; } = new();
+    public Queue<Answer> Picks { get; } = new();
 
-    /// <summary>Every two-way question the page asked, in order; its text is in <see cref="Questions"/> too.</summary>
-    public List<BudgetQuestion> GoOnQuestions { get; } = [];
+    /// <summary>Every question before a firmware image is replaced, in order; it is in <see cref="Questions"/> too.</summary>
+    public List<Question> GoOnQuestions { get; } = [];
 
     /// <summary>The path the file chooser answers; null: the user chose no file. No real dialog is ever opened.</summary>
     public string? ChosenFile { get; set; }
@@ -381,18 +428,25 @@ internal sealed class OverrideSession : IAsyncDisposable
     /// <summary>When the fake took each connection, on <see cref="System.Diagnostics.Stopwatch"/>'s clock.</summary>
     public List<long> AcceptedAt { get; } = [];
 
-    /// <summary>What "Restart as administrator" comes to; never a real restart.</summary>
-    public ElevatedRestart RestartOutcome { get; set; } = ElevatedRestart.Declined;
+    /// <summary>Every question before a raise the Limits page asked, in order.</summary>
+    public List<Question> RaiseQuestions { get; } = [];
+
+    /// <summary>The answer to every question before a raise: "Raise and reload" unless a test says otherwise.</summary>
+    public bool RaiseAnswer { get; set; } = true;
+
+    /// <summary>Every question Apply asked before a limit above its factory maximum, within a raise in force.</summary>
+    public List<Question> AboveQuestions { get; } = [];
+
+    /// <summary>The answer to it: "Apply" unless a test says otherwise.</summary>
+    public bool AboveAnswer { get; set; } = true;
+
+    public TuningViewModel Tuning => Window.TuningCard;
 
     /// <summary>
     /// Every wait the page began before it reads again for Keep, in order, each with what ends it:
     /// it ends only when a test says so (lock the list to read it).
     /// </summary>
     public List<(TimeSpan Delay, TaskCompletionSource Ends)> KeepDelays { get; } = [];
-
-    public int Restarts { get; private set; }
-
-    public int Shutdowns { get; private set; }
 
     /// <summary>Every GPU the page asked the Tuning card to read again, in order.</summary>
     public List<string> TuningReads { get; } = [];
@@ -412,28 +466,29 @@ internal sealed class OverrideSession : IAsyncDisposable
                 var window = new MainViewModel(session.Ui.Post, session.Service.PipeName);
                 var page = window.OverrideCard;
                 page.IsElevated = () => session.Elevated;
-                page.Restart = () =>
+                // The Limits page begins a raise; it has the same rights and its one question is the test's.
+                window.TuningCard.IsElevated = () => session.Elevated;
+                window.TuningCard.AskRaise = question =>
                 {
-                    session.Restarts++;
-                    return session.RestartOutcome;
+                    session.RaiseQuestions.Add(question);
+                    return session.RaiseAnswer ? Answer.Go : Answer.Cancel;
                 };
-                page.Shutdown = () => session.Shutdowns++;
-                page.Confirm = question =>
+                window.TuningCard.AskAbove = question =>
+                {
+                    session.AboveQuestions.Add(question);
+                    return session.AboveAnswer ? Answer.Go : Answer.Cancel;
+                };
+                page.Ask = question =>
                 {
                     session.Questions.Add(question);
-                    return session.Answers.Count == 0 || session.Answers.Dequeue();
-                };
-                page.Choose = question =>
-                {
-                    session.Choices.Add(question);
-                    session.Questions.Add(question.Text);
-                    return session.Picks.Count == 0 ? LoadChoice.AtRestart : session.Picks.Dequeue();
-                };
-                page.AskToGoOn = question =>
-                {
-                    session.GoOnQuestions.Add(question);
-                    session.Questions.Add(question.Text);
-                    return session.Answers.Count == 0 || session.Answers.Dequeue();
+                    if (question.HasOther)
+                    {
+                        session.Choices.Add(question);
+                        return session.Picks.Count == 0 ? Answer.Other : session.Picks.Dequeue();
+                    }
+
+                    if (question.Title == OverrideViewModel.ReplaceTitle) session.GoOnQuestions.Add(question);
+                    return session.Answers.Count == 0 || session.Answers.Dequeue() ? Answer.Go : Answer.Cancel;
                 };
                 page.FileChooser = new FakeChooser(session);
                 page.KeepDelay = delay =>
@@ -484,7 +539,52 @@ internal sealed class OverrideSession : IAsyncDisposable
             AcceptedAt.Add(System.Diagnostics.Stopwatch.GetTimestamp());
         }
 
-        _ = FakeService.ServeRequestsAsync(connection, Fake.AnswerAsync, closeWhen: Fake.CloseNow);
+        _ = FakeService.ServeRequestsAsync(connection, AnswerAsync, closeWhen: Fake.CloseNow);
+    }
+
+    /// <summary>
+    /// The tuning side, when a test gives one (the raise on the Limits page): every tuning and
+    /// profile request goes to it, and the ceilings its controls report follow a raise of the
+    /// override's in force, as the service's do. Without it the examples answer.
+    /// </summary>
+    public FakeTuning? TuningFake { get; set; }
+
+    private static readonly string[] TuningMethods =
+    [
+        Methods.GetControls, Methods.GetTuningState, Methods.Apply, Methods.Revert,
+        Methods.ListProfiles, Methods.PutProfile, Methods.DeleteProfile, Methods.Keep,
+    ];
+
+    private static readonly (string Role, string Control)[] RoleControls =
+    [
+        ("total_board_power", "power_limit"), ("core_rail", "core_rail_current_limit"), ("board_input_current", "input_current_limit"),
+    ];
+
+    private Task<JsonNode?> AnswerAsync(JsonNode request)
+    {
+        var method = request["method"]!.GetValue<string>();
+        if (TuningFake is not { } tuning || !TuningMethods.Contains(method)) return Fake.AnswerAsync(request);
+        if (method == Methods.GetControls)
+        {
+            var state = Fake.Current();
+            var raised = state["status"]?.GetValue<string>() is "on_trial" or "kept" && state["own"]?["proof"]?.GetValue<bool>() == false;
+            foreach (var (role, control) in RoleControls)
+            {
+                var value = raised
+                    ? state["own"]!["values"]!.AsArray().FirstOrDefault(v => v!["touches"]?["role"]?.GetValue<string>() == role)?["value"]?.GetValue<long>()
+                    : null;
+                try
+                {
+                    tuning.LimitControl(control, c => c["ceiling"] = value);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The fake lists no such control.
+                }
+            }
+        }
+
+        return tuning.AnswerAsync(request);
     }
 
     /// <summary>
@@ -580,14 +680,6 @@ internal sealed class OverrideSession : IAsyncDisposable
     }
 
     public Task<T> Read<T>(Func<OverrideViewModel, T> read) => Ui.Run(() => read(Page));
-
-    /// <summary>Types into the three boxes (null leaves one as it is).</summary>
-    public Task Type(string? power = null, string? core = null, string? board = null) => Ui.Run(() =>
-    {
-        if (power is not null) Page.PowerInput.Text = power;
-        if (core is not null) Page.CoreInput.Text = core;
-        if (board is not null) Page.BoardInput.Text = board;
-    });
 
     public Task PushEventAsync() => FakeService.PushAsync(Connection, Fake.Event());
 

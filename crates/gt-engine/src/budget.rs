@@ -1,43 +1,28 @@
-//! The adapter power budget's two numbers from the machine itself, and
-//! their calibration (`docs/ARCHITECTURE.md`, "The calibration").
+//! The adapter power budget: its three numbers, the calibration of the
+//! system reserve, the measured total, and the drain guard
+//! (`docs/ARCHITECTURE.md`, "The budget without its rule", "The guard steps
+//! down by itself").
 //!
-//! - *The numbers' file* ([`file`]): the system reserve, the CPU minimum and
-//!   how the newest calibration ended, in `budget.json` in the data folder.
-//!   An engine with no data folder it writes stores nothing.
-//! - *A calibration* is run by the engine, one at a time, driven by the
-//!   sampler's passes: the service hands the engine every sample
-//!   ([`crate::Engine::calibration_sample`]), and each system sample, with
-//!   the GPU samples of the same pass, is one second's readings for the
-//!   pure state machine in [`run`]. The CPU minimum (on mains) measures the
-//!   CPU's curve: it sets the cap on the processor's frequency to its floor
-//!   **before** the load starts, **through the engine's own cap control**
-//!   ([`crate::cpu_cap`]: journal first, which **writes the power plan**),
-//!   keeps every core busy and raises the cap step by step, a point at a
-//!   time; the reserve (on battery) reads forty-five seconds idle and
-//!   forty-five with every core busy. It ends by itself, load stopped before
-//!   the cap is cleared, when the curve is done, when the power state
-//!   changes under it, when a GPU wakes up, when a reading it needs is
-//!   missing for ten seconds, when it is cancelled and when the service
-//!   stops. Every end writes an outcome with its sentence; only a run that
-//!   is judged good stores a number.
-//! - *The load* ([`load`]) is reached through a seam, so that no test makes
-//!   any; the clock and the readings are given by whoever drives it.
-//! - *The clamp* ("The clamp, second design: a standing cap"): with the
-//!   budget switched on ([`switch`]), the cap stands where the curve
-//!   ([`curve`]) holds the CPU to its share, and the same passes feed the
-//!   pure governor ([`governor`]), which only trims; its moves go
-//!   through the engine's own cap control with the account
-//!   [`BUDGET_ACCOUNT`], journal first, and so **write the power plan**
-//!   ([`clamp`]).
-//! - *The drain guard* ("The guard's rule, in numbers"): the same passes,
-//!   while no calibration is under way, feed the pure rule ([`guard`])
-//!   first. A sag of the battery's voltage puts a ceiling on the governor's
-//!   cap for as long as it lasts and a minute more; a proof that the battery
-//!   helps on mains stores a **learned limit** in the numbers' file, and the
-//!   total draw limit in use (the allowance, the share, the standing cap)
-//!   is the lower of it and the user's own limit or the rating, at once.
-//!   Nothing is ever raised by it; the learned limit is forgotten only by a
-//!   client, or when a new adapter rating is stored (`drain`).
+//! - *The numbers' file* ([`file`]): the reserve, whether the budget is on,
+//!   the user's own total draw limit, the newest drain and how the newest
+//!   calibration ended, in `budget.json` in the data folder. An engine with
+//!   no data folder it writes stores nothing.
+//! - *The measured total* ([`gt_core::budget::measured_total`]): from the
+//!   newest pass of the sampler, whenever a rating and a reserve are stored,
+//!   on or off. It reads nothing the sampler has not read already: a GPU
+//!   whose draw was not read counts at the power limit its own samples last
+//!   showed, and no GPU's controls are read for it ("The idle GPU").
+//! - *A calibration of the reserve* is run by the engine, one at a time,
+//!   driven by the sampler's passes ([`run`]): forty-five seconds idle and
+//!   forty-five with every core busy, on battery, through the load the
+//!   engine was given ([`load`]). It writes nothing to the power plan.
+//! - *The drain guard* ([`guard`], [`hold`], `drain`): with the budget on,
+//!   each pass on mains feeds the guard's rule; at the first sign that the
+//!   battery drains it begins a hold on each group of cores and steps it
+//!   down, a step a sample while the sign lasts, then lets it back up. The
+//!   hold goes through the CPU limits' own seam ([`crate::cpu_cap`]: journal
+//!   first, read back, watched), **which writes the power plan**. Nothing is
+//!   learned.
 //!
 //! The state belongs to the data folder, not to one engine: it hangs on the
 //! shared tuning state, so that an engine that replaces another goes on
@@ -46,20 +31,18 @@
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
-use gt_core::budget::{BudgetState, ClampState, LimitRefusal, ResultRefusal};
-use gt_core::guard::{GuardState, GuardStatus};
+use gt_core::budget::{measured_total, total_draw_limit_in_use, BudgetState, GpuCount, LimitRefusal, MeasuredTotal, ResultRefusal};
+use gt_core::guard::{Drain, GuardState, GuardStatus, Sag};
 use gt_core::{GpuId, SystemSample};
 use gt_platform::secure_dir::Trust;
 
 use crate::cpu_cap::CpuCap;
 use crate::tuning::store::TuningStoreError;
 
-mod clamp;
-pub mod curve;
 mod drain;
 pub mod file;
-pub mod governor;
 pub mod guard;
+pub mod hold;
 pub mod kernel;
 pub mod load;
 mod ops;
@@ -68,10 +51,11 @@ mod reserve;
 pub mod run;
 mod switch;
 
-pub use clamp::{BUDGET_ACCOUNT, LIMITS_REFRESH_MS};
+pub use drain::HOLD_ACCOUNT;
 pub use file::{BudgetFile, BUDGET_FILE};
 pub use kernel::LoadWork;
 pub use load::{CalibrationLoad, ThreadLoad};
+pub use switch::{BATTERY_NOT_READ, NO_BATTERY, NO_RATING, NO_RESERVE};
 
 /// Why nothing is calibrated in Safe Mode.
 pub const CALIBRATION_SAFE_MODE: &str =
@@ -80,7 +64,7 @@ pub const CALIBRATION_SAFE_MODE: &str =
 pub const NO_LOAD: &str =
     "this engine was given no load to make, so it calibrates nothing; the installed service does";
 
-/// Why a calibration was not started, or a reserve not stored. The texts
+/// Why a calibration was not started, or a number not stored. The texts
 /// are plain sentences for the client that say what to do; nothing was
 /// changed.
 #[derive(Debug, thiserror::Error)]
@@ -93,14 +77,11 @@ pub enum BudgetError {
     /// battery's rate or its charge.
     #[error("{0}")]
     WrongState(String),
-    /// It cannot be done here: no energy meter, the cap unavailable, Safe
-    /// Mode, no data folder this engine writes, no load, or a numbers' file
-    /// that cannot be read.
+    /// It cannot be done here: no energy meter, Safe Mode, no data folder
+    /// this engine writes, no load, a numbers' file that cannot be read, or
+    /// what the budget needs before it is switched on.
     #[error("{0}")]
     NotAvailable(String),
-    /// A cap of this app's applied by hand is in force: clear it first.
-    #[error("{0}")]
-    CapApplied(String),
     /// The reserve entered is outside the bounds.
     #[error(transparent)]
     OutOfRange(#[from] ResultRefusal),
@@ -157,6 +138,16 @@ impl BusyMeter for gt_platform::processor_busy::ProcessorBusy {
     }
 }
 
+/// One GPU's sample as the budget counts it: its draw (0 W for a GPU that
+/// Windows switched off) and its power limit in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GpuDraw {
+    /// Its draw, in milliwatts; `None` when it was not read.
+    pub draw_mw: Option<u32>,
+    /// Its power limit in force, in milliwatts; `None` when not read.
+    pub limit_mw: Option<u32>,
+}
+
 /// What memory holds.
 struct Mem {
     /// The numbers' file, or why it could not be read (and then nothing is
@@ -165,35 +156,30 @@ struct Mem {
     run: Option<Running>,
     /// The GPUs of the pass under way, gathered until its system sample
     /// arrives.
-    gpus: Vec<(GpuId, governor::GpuDraw)>,
+    gpus: Vec<(GpuId, GpuDraw)>,
     /// The newest system sample handed over.
     newest: Option<SystemSample>,
     /// The GPUs of the newest pass.
-    newest_gpus: Vec<(GpuId, governor::GpuDraw)>,
-    /// The GPUs' highest limits as read last.
-    limits: Option<Limits>,
-    /// How many reads of the GPUs' limits have begun ([`Budget::fetch`]).
-    limits_asked: u64,
-    /// The clamp's governor; a new one whenever the budget is switched on
-    /// or off, and for every new process.
-    governor: governor::Governor,
-    /// Whether the start of this process has said how the clamp starts.
-    announced: bool,
+    newest_gpus: Vec<(GpuId, GpuDraw)>,
+    /// Each GPU's power limit in force as its own samples last showed it.
+    limits_seen: Vec<(GpuId, u32)>,
+    /// The most the CPU package has drawn since the service started, in
+    /// milliwatts.
+    most_cpu_mw: Option<u32>,
     /// The drain guard's rule; a new one whenever the budget is switched on
     /// or off, and for every new process.
     guard: guard::Guard,
-    /// The ceiling the guard's trim holds the cap under, while it trims.
-    guard_ceiling: Option<u32>,
-    /// Whether the guard wanted a trim at the newest pass.
-    guard_trimming: bool,
+    /// The guard's hold on the groups of cores.
+    hold: hold::Hold,
+    /// The newest drain, as memory holds it (the file has it as of its
+    /// last write).
+    drain: Option<Drain>,
     /// The newest sag since the service started.
-    last_sag: Option<gt_core::guard::Sag>,
-    /// The newest proof not learned from since the service started.
-    not_learned: Option<gt_core::guard::NotLearned>,
+    last_sag: Option<Sag>,
     /// The note that a setting aside is owed: what the guard saw when a
-    /// proof came with the cap at its floor, the safeguard's sign to set a
-    /// GPU's limit above the factory maximum aside. It stays until a try
-    /// leaves nothing raised applied ([`Budget::battery_tried`]).
+    /// proof came with every group held at its floor, the safeguard's sign
+    /// to set a GPU's limit above the factory maximum aside. It stays until
+    /// a try leaves nothing raised applied ([`Budget::battery_tried`]).
     battery_aside: Option<BatteryOwed>,
     /// The newest setting aside the safeguard made for a proof of the
     /// guard's, since the service started, as clients see it.
@@ -201,11 +187,6 @@ struct Mem {
     /// When a numbers' file that could not be read is next read again, by
     /// the steady clock.
     read_again_at_steady_ms: u64,
-    /// While the budget is off: what the clamp's figures would hold if it
-    /// were switched on, as the clients were last told it (or as the first
-    /// pass after the start found it), so that a pass tells them a change
-    /// of it once ([`Budget::off_pass`]).
-    off_told: Option<ClampState>,
 }
 
 /// The note that the battery's part of the safeguard owes a setting aside.
@@ -251,68 +232,6 @@ pub(crate) struct CausesKept {
     pub filled: bool,
 }
 
-/// Every GPU's limits as read at `at_steady_ms` of the steady clock, by the
-/// read that drew `ticket` ([`Budget::fetch`]): a read that began earlier
-/// never replaces one that began later.
-#[derive(Clone)]
-struct Limits {
-    at_steady_ms: u64,
-    ticket: u64,
-    each: Vec<GpuLimit>,
-}
-
-/// Why a GPU's highest limit is not known when it rests and has not been
-/// read since the service started: it is not woken to be read.
-pub(crate) const RESTING_UNREAD: &str =
-    "it rests, as Windows has let it, and has not been read since the service started; it is not woken to be read";
-
-/// Why the GPUs' highest limits are not known before their first read.
-pub(crate) const NOT_READ_YET: &str = "the GPUs' power limits have not been read yet";
-
-/// What one read of the GPUs' limits came to for one GPU
-/// ([`HighestLimits::highest_limits`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LimitRead {
-    /// It was read.
-    Read(GpuLimit),
-    /// It rests ("The idle GPU"), so it was not read: what was read of it
-    /// last stands.
-    Resting(GpuId),
-}
-
-/// A read of the GPUs' limits made before the operation was taken, to be
-/// stored under it ([`Budget::keep`]).
-pub(crate) struct Fetched {
-    ticket: u64,
-    at_steady_ms: u64,
-    read: Vec<LimitRead>,
-}
-
-/// One GPU's power limit as the budget needs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GpuLimit {
-    /// The GPU.
-    pub gpu: GpuId,
-    /// The top of its power limit's range, in milliwatts, or why it is not
-    /// known.
-    pub highest: Result<u32, String>,
-    /// Its power limit in force, in milliwatts, when known.
-    pub in_force: Option<u32>,
-}
-
-/// Where the GPUs' limits come from: the top of each GPU's power limit's
-/// range, as the engine works it out for its controls (the factory maximum,
-/// or the ceiling while an override's ceiling is in force), and the limit in
-/// force, from the same read. A trait so that the budget does not reach
-/// into the engine. Only reads; **each read is a vendor call**, so it is
-/// never made with the budget's operation held ([`Budget::fetch`]).
-pub(crate) trait HighestLimits {
-    /// Every GPU with its limits. A GPU that the idle GPU's rule says rests
-    /// is not read ([`LimitRead::Resting`]) unless `wake`: what a client's
-    /// request made on purpose asks.
-    fn highest_limits(&self, wake: bool) -> Vec<LimitRead>;
-}
-
 /// The figures a decision of the budget is made from that can change while
 /// a request waits for the operation: they are read again once it is held
 /// ([`Budget::begin`]). Each is a look at memory.
@@ -325,38 +244,21 @@ pub(crate) trait Figures {
     fn meter(&self) -> Result<(), String>;
 }
 
-thread_local! {
-    /// How many budget operations this thread holds: a read of the GPUs'
-    /// limits is never made while it holds one.
-    static HOLDING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-/// Whether this thread holds a budget's operation.
-fn holding_op() -> bool {
-    HOLDING.with(|holding| holding.get() > 0)
-}
-
 /// The budget's operation, held ([`Budget::begin`]).
 pub(crate) struct Op<'a> {
     _held: MutexGuard<'a, ()>,
 }
 
-impl Drop for Op<'_> {
-    fn drop(&mut self) {
-        HOLDING.with(|holding| holding.set(holding.get().saturating_sub(1)));
-    }
-}
-
-/// The budget's numbers and calibration of one data folder, shared by every
-/// engine of the process that uses that folder.
+/// The budget's numbers, calibration and guard of one data folder, shared
+/// by every engine of the process that uses that folder.
 pub(crate) struct Budget {
-    /// One start, pass, cancel, stop or change of the reserve at a time.
+    /// One start, pass, cancel, stop or change of the numbers at a time.
     op: Mutex<()>,
     mem: Mutex<Mem>,
-    /// The clock that never goes back, which a calibration takes its
-    /// lengths from: [`steady_now_ms`], unless a test gives its own. It
-    /// belongs here, beside the run, because a run outlives the engine that
-    /// started it.
+    /// The clock that never goes back, which a calibration and the guard
+    /// take their lengths from: [`steady_now_ms`], unless a test gives its
+    /// own. It belongs here, beside the run, because a run outlives the
+    /// engine that started it.
     steady: Mutex<SteadyClock>,
 }
 
@@ -376,7 +278,8 @@ pub(crate) struct Ctx<'a> {
     /// The cap's context: the data folder, the event listeners, the power
     /// plan, Safe Mode and the run of Windows.
     pub cap: crate::cpu_cap::Ctx<'a>,
-    /// The cap on the processor's frequency of the same folder.
+    /// The CPU limits of the same folder, which the guard's hold goes
+    /// through.
     pub caps: &'a CpuCap,
     /// The load; `None` for an engine that was given none.
     pub load: Option<&'a Arc<dyn CalibrationLoad>>,
@@ -390,16 +293,14 @@ pub(crate) struct Ctx<'a> {
     /// is held ([`Budget::begin`]).
     pub now_ms: u64,
     /// Now, in milliseconds of a clock that never goes back
-    /// ([`Budget::steady_ms`]): every length of a calibration, of the
-    /// governor, of the drain guard and of the clamp is taken from it. It
-    /// begins anew in every process, so nothing counted by it is stored.
+    /// ([`Budget::steady_ms`]): every length of a calibration and of the
+    /// drain guard is taken from it. It begins anew in every process, so
+    /// nothing counted by it is stored.
     pub steady_ms: u64,
     /// The adapter rating from the machine's settings.
     pub rating_mw: Option<u32>,
-    /// How many GPUs the engine samples.
-    pub gpu_count: usize,
-    /// Where the GPUs' highest limits are read.
-    pub limits: &'a dyn HighestLimits,
+    /// The GPUs the engine samples.
+    pub gpu_ids: Vec<GpuId>,
     /// Where the figures above are read again once the operation is held.
     pub figures: &'a dyn Figures,
 }
@@ -434,8 +335,7 @@ impl<'a> Ctx<'a> {
             now_ms: self.figures.wall_ms(),
             steady_ms,
             rating_mw: self.figures.rating_mw(),
-            gpu_count: self.gpu_count,
-            limits: self.limits,
+            gpu_ids: self.gpu_ids.clone(),
             figures: self.figures,
         }
     }
@@ -449,25 +349,22 @@ impl Budget {
             Some((dir, trust)) => file::load(dir, trust).map_err(|error| error.to_string()),
             None => Ok(BudgetFile::default()),
         };
+        let drain = file.as_ref().ok().and_then(|file| file.last_drain.clone());
         let mem = Mem {
             file,
             run: None,
             gpus: Vec::new(),
             newest: None,
             newest_gpus: Vec::new(),
-            limits: None,
-            limits_asked: 0,
-            governor: governor::Governor::new(),
-            announced: false,
+            limits_seen: Vec::new(),
+            most_cpu_mw: None,
             guard: guard::Guard::new(),
-            guard_ceiling: None,
-            guard_trimming: false,
+            hold: hold::Hold::new(),
+            drain,
             last_sag: None,
-            not_learned: None,
             battery_aside: None,
             battery_set_aside: None,
             read_again_at_steady_ms: 0,
-            off_told: None,
         };
         Self { op: Mutex::new(()), mem: Mutex::new(mem), steady: Mutex::new(Arc::new(steady_now_ms)) }
     }
@@ -491,133 +388,80 @@ impl Budget {
 
     /// Waits for the operation in progress, if any, and holds the next;
     /// with it, `ctx` with the figures that may have changed meanwhile read
-    /// again ([`Ctx::renewed`]): the clocks, the rating and the meter, so
-    /// that a request queued behind another decides on them as they are
-    /// once it holds the operation. No vendor call is made while it is held
-    /// ([`Budget::fetch`]).
+    /// again ([`Ctx::renewed`]).
     fn begin<'a>(&self, ctx: &Ctx<'a>) -> (Op<'_>, Ctx<'a>) {
         let held = self.op.lock().unwrap_or_else(PoisonError::into_inner);
-        HOLDING.with(|holding| holding.set(holding.get().saturating_add(1)));
         (Op { _held: held }, ctx.renewed(self.steady_ms()))
     }
 
     /// The state as clients see it, from memory: reads no GPU, no file and
     /// no power plan, so that it can be asked with the operation held, and
     /// at a stop that abandons its threads.
-    ///
-    /// While the budget is off, the clamp says what would hold if it were
-    /// switched on now ([`clamp::would_hold`]), from the GPUs' limits as
-    /// they were read last ([`Budget::state_read`] reads them first, for a
-    /// client's `get_budget`).
     pub(crate) fn state(&self, ctx: &Ctx<'_>) -> BudgetState {
         let mem = self.mem();
         let file = mem.file.as_ref().ok();
         let enabled = file.is_some_and(|file| file.enabled);
-        let clamp = match file {
-            Some(file) if enabled => clamp::view(&mem.governor, clamp::allowance(file, ctx.rating_mw)),
-            Some(file) => clamp::would_hold(file, ctx.rating_mw, &known_limits(&mem, ctx.gpu_count)),
-            None => ClampState::off(),
+        let limit = file.and_then(|file| total_draw_limit_in_use(ctx.rating_mw, file.total_draw_limit_mw));
+        let reserve = file.and_then(|file| file.reserve);
+        let measured = match (limit, reserve) {
+            (Some(limit), Some(reserve)) => Some(measured_of(&mem, &ctx.gpu_ids, reserve.mw, limit)),
+            _ => None,
         };
-        let in_use = file.map(|file| curve::in_use(&file.cpu_curve, &file.curve_draw_seen_mw));
-        let rise_end = in_use.as_deref().and_then(gt_core::budget::curve_rise_end_mhz);
-        let seen = file.and_then(|file| file.floor_draw_seen_mw);
+        let battery = mem.newest.map(|sample| sample.battery_present);
+        let missing = file.map(|file| switch::missing_of(ctx.rating_mw, file, battery)).unwrap_or_default();
         BudgetState {
             enabled,
             adapter_rating_mw: ctx.rating_mw,
             total_draw_limit_mw: file.and_then(|file| file.total_draw_limit_mw),
-            floor_draw_seen_mw: higher(seen, mem.governor.floor_seen_mw()),
-            clamp,
-            reserve: file.and_then(|file| file.reserve),
-            cpu_minimum: file.and_then(|file| file.cpu_minimum),
-            cpu_curve: file.map(|file| file.cpu_curve.clone()).unwrap_or_default(),
-            curve_margin_percent: gt_core::budget::CURVE_MARGIN_PERCENT,
-            curve_rise_end_mhz: rise_end,
+            limit_in_use_mw: limit,
+            reserve,
+            measured,
+            missing,
             calibration: mem.run.as_ref().map(|running| running.run.view()),
             last_calibration: file.and_then(|file| file.last_calibration.clone()),
-            limit_in_use_mw: file.and_then(|file| clamp::limit_in_use(file, ctx.rating_mw)),
-            guard: self.guard_state(ctx, &mem, enabled),
+            guard: guard_state(ctx, &mem, enabled),
             file_unread: mem.file.as_ref().err().map(|why| unread_sentence(why)),
         }
     }
 
-    /// The drain guard as clients see it, from memory: off with the budget,
-    /// not watching during a calibration, else as its newest reading said
-    /// (before its first, as the newest sample would make it). The end of a
-    /// settling is shown as Unix time now plus what is left of it by the
-    /// steady clock.
-    fn guard_state(&self, ctx: &Ctx<'_>, mem: &Mem, enabled: bool) -> GuardState {
-        let (status, reason) = if !enabled {
-            (GuardStatus::Off, None)
-        } else if mem.run.is_some() {
-            (GuardStatus::NotWatching, Some(guard::CALIBRATION.to_owned()))
-        } else {
-            mem.guard.status().unwrap_or_else(|| match &mem.newest {
-                Some(s) => guard::watch_status(s.on_ac, s.battery_present, s.discharging, s.battery_voltage_mv),
-                None => (GuardStatus::Watching, None),
-            })
-        };
-        // Settling only where the status is the guard's own reading's.
-        let own = enabled && mem.run.is_none();
-        GuardState {
-            status,
-            reason,
-            learned: mem.file.as_ref().ok().and_then(|file| file.learned),
-            last_sag: mem.last_sag,
-            not_learned: mem.not_learned,
-            settling_until_unix_s: mem.guard.settling_until_unix_s(ctx.steady_ms, ctx.now_ms).filter(|_| own),
-            battery_aside: mem.battery_set_aside.clone(),
-        }
-    }
-
     /// What the override's adapter warning needs of the budget's numbers,
-    /// from memory: the user's own limit, the learned one, the reserve, and
-    /// the CPU's floor draw (the higher of the measured CPU minimum and the
-    /// highest package draw seen with the cap at its floor, stored or of
-    /// this run). With a numbers' file that cannot be read, none of them.
-    /// Reads nothing.
+    /// from memory: the user's own limit, the reserve, and the most the CPU
+    /// package has drawn since the service started. With a numbers' file
+    /// that cannot be read, neither of the first two. Reads nothing.
     pub(crate) fn fit_figures(&self) -> FitFigures {
         let mem = self.mem();
         let file = mem.file.as_ref().ok();
-        let seen = higher(file.and_then(|file| file.floor_draw_seen_mw), mem.governor.floor_seen_mw());
-        let minimum = file.and_then(|file| file.cpu_minimum).map(|minimum| minimum.mw);
         FitFigures {
-            enabled: file.is_some_and(|file| file.enabled),
             own_limit_mw: file.and_then(|file| file.total_draw_limit_mw),
-            learned_limit_mw: file.and_then(|file| file.learned).map(|learned| learned.mw),
             reserve_mw: file.and_then(|file| file.reserve).map(|reserve| reserve.mw),
-            cpu_floor_mw: gt_core::budget::cpu_floor_draw_mw(minimum, seen),
+            cpu_most_mw: mem.most_cpu_mw,
         }
     }
 
     /// The note that a setting aside is owed, when one is: since a proof
-    /// came with the cap at its floor, and until a try leaves nothing raised
-    /// applied. The engine asks after every pass of the sampler and hands
-    /// it to the safeguard, which sets a limit above the factory maximum
-    /// aside where one is applied. Reads nothing.
+    /// came with every group held at its floor, and until a try leaves
+    /// nothing raised applied. The engine asks after every pass of the
+    /// sampler and hands it to the safeguard. Reads nothing.
     pub(crate) fn battery_owed(&self) -> Option<BatteryOwed> {
         self.mem().battery_aside.clone()
     }
 
     /// Notes that a setting aside is owed for what the guard saw, `seen`.
-    /// A note that is owed already stays as it is: the new proof asks for
-    /// what it asks for already.
+    /// A note that is owed already stays as it is.
     pub(crate) fn owe_battery_aside(&self, seen: String) {
         let mut mem = self.mem();
         if mem.battery_aside.is_none() {
-            mem.battery_aside =
-                Some(BatteryOwed { seen, tried: false, said: Vec::new(), recorded: false });
+            mem.battery_aside = Some(BatteryOwed { seen, tried: false, said: Vec::new(), recorded: false });
         }
     }
 
     /// What a try of the note came to: with nothing owed any more the note
     /// is gone; else it is marked tried and keeps the causes of `causes`
     /// among those already logged. `aside` are the GPUs whose raised limit
-    /// the try set aside (a first try, or a later one that put it back):
-    /// the state's record of the newest setting aside follows, and the
-    /// state is published when that changed it. The note keeps at most
-    /// [`MOST_CAUSES_SAID`] causes; what it did not keep, and whether this
-    /// try filled it, is returned, so that the caller logs no line for a
-    /// cause it did not keep.
+    /// the try set aside: the state's record of the newest setting aside
+    /// follows, and the state is published when that changed it. The note
+    /// keeps at most [`MOST_CAUSES_SAID`] causes; what it did not keep, and
+    /// whether this try filled it, is returned.
     pub(crate) fn battery_tried(&self, ctx: &Ctx<'_>, owed: bool, causes: &[String], aside: &[GpuId]) -> CausesKept {
         let mut kept = CausesKept::default();
         let changed = {
@@ -625,8 +469,6 @@ impl Budget {
             let Some(mut note) = mem.battery_aside.take() else { return kept };
             let before = mem.battery_set_aside.clone();
             match mem.battery_set_aside.as_mut() {
-                // A later try of the same note: what it put back joins the
-                // record, which is put back once nothing is owed.
                 Some(record) if note.recorded => {
                     for gpu in aside {
                         if !record.gpus.contains(gpu) {
@@ -635,7 +477,6 @@ impl Budget {
                     }
                     record.put_back = !owed;
                 }
-                // The note's first setting aside is a new record.
                 _ if !aside.is_empty() => {
                     mem.battery_set_aside = Some(gt_core::guard::BatteryAside {
                         at_unix_s: ctx.now_ms / 1_000,
@@ -672,11 +513,18 @@ impl Budget {
     /// Publishes the state as it is now to the engine's listeners.
     fn publish(&self, ctx: &Ctx<'_>) -> BudgetState {
         let state = self.state(ctx);
-        // What the clients were told the budget would hold while it is off,
-        // for the passes that tell a change of it ([`Budget::off_pass`]).
-        self.mem().off_told = (!state.enabled).then(|| state.clamp.clone());
         ctx.cap.home.events.publish_budget(&state);
         state
+    }
+
+    /// Writes `next` to the file and memory; why it could not be written.
+    fn save_file(&self, ctx: &Ctx<'_>, next: BudgetFile) -> Result<(), String> {
+        let Some((dir, trust)) = ctx.folder() else {
+            return Err("this engine has no data folder it writes".to_owned());
+        };
+        file::save(dir, trust, &next).map_err(|why| why.to_string())?;
+        self.mem().file = Ok(next);
+        Ok(())
     }
 
     /// Whether the numbers' file could not be read, so that the budget is
@@ -696,27 +544,14 @@ impl Budget {
         self.mem().run.as_ref().map(|running| running.run.step())
     }
 
-    /// The state for a client's `get_budget`: with the budget off and an
-    /// allowance, the GPUs' limits are read first (before anything is
-    /// locked, and not those of a GPU that rests: an open window asks every
-    /// few seconds, which is not a request to wake a GPU), then
-    /// [`Budget::state`].
-    pub(crate) fn state_read(&self, ctx: &Ctx<'_>) -> BudgetState {
-        let wanted = {
-            let mem = self.mem();
-            let off = mem.file.as_ref().ok().filter(|file| !file.enabled);
-            off.is_some_and(|file| clamp::allowance(file, ctx.rating_mw).is_ok())
-        };
-        if wanted {
-            let fetched = self.fetch(ctx, false);
-            self.keep(fetched);
-        }
-        self.state(ctx)
-    }
-
     /// Whether the budget is switched on, from memory.
     pub(crate) fn enabled(&self) -> bool {
         self.mem().file.as_ref().is_ok_and(|file| file.enabled)
+    }
+
+    /// Whether the guard holds the CPU now, from memory.
+    pub(crate) fn holding(&self) -> bool {
+        self.mem().hold.active()
     }
 }
 
@@ -724,16 +559,12 @@ impl Budget {
 /// in milliwatts ([`Budget::fit_figures`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FitFigures {
-    /// Whether the budget is switched on.
-    pub enabled: bool,
     /// The user's own total draw limit, where one is set.
     pub own_limit_mw: Option<u32>,
-    /// The limit the drain guard learned, if any.
-    pub learned_limit_mw: Option<u32>,
     /// The system reserve, once one is stored.
     pub reserve_mw: Option<u32>,
-    /// The CPU's floor draw, once it is measured or was seen.
-    pub cpu_floor_mw: Option<u32>,
+    /// The most the CPU package has drawn since the service started.
+    pub cpu_most_mw: Option<u32>,
 }
 
 /// Why the numbers' file could not be read, as the state says it
@@ -742,22 +573,59 @@ fn unread_sentence(why: &str) -> String {
     format!("the budget's numbers' file, {BUDGET_FILE}, could not be read: {why}")
 }
 
-/// The GPUs' limits as memory holds them: as read last, or, before the
-/// first read, nothing for an engine with no GPU and why they are not known
-/// for one with GPUs. Reads nothing.
-fn known_limits(mem: &Mem, gpu_count: usize) -> Result<Vec<GpuLimit>, String> {
-    match &mem.limits {
-        Some(known) => Ok(known.each.clone()),
-        None if gpu_count == 0 => Ok(Vec::new()),
-        None => Err(NOT_READ_YET.to_owned()),
-    }
+/// Each GPU of `ids` as the newest pass counts it: its draw, and the limit
+/// in force its own samples last showed. From memory.
+fn counted_gpus(mem: &Mem, ids: &[GpuId]) -> Vec<GpuCount> {
+    ids.iter()
+        .map(|gpu| {
+            let draw = mem.newest_gpus.iter().find(|(id, _)| id == gpu).map(|(_, draw)| *draw);
+            let seen = mem.limits_seen.iter().find(|(id, _)| id == gpu).map(|(_, mw)| *mw);
+            GpuCount {
+                gpu: gpu.clone(),
+                draw_mw: draw.and_then(|draw| draw.draw_mw),
+                limit_mw: draw.and_then(|draw| draw.limit_mw).or(seen),
+            }
+        })
+        .collect()
 }
 
-/// The higher of two figures that may be missing. Pure.
-fn higher(a: Option<u32>, b: Option<u32>) -> Option<u32> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
+/// The measured total of the newest pass, against `limit_mw`. From memory.
+fn measured_of(mem: &Mem, ids: &[GpuId], reserve_mw: u32, limit_mw: u32) -> MeasuredTotal {
+    let cpu = mem.newest.and_then(|sample| sample.cpu_package_power_mw);
+    measured_total(cpu, &counted_gpus(mem, ids), reserve_mw, limit_mw)
+}
+
+/// The drain guard as clients see it, from memory: off with the budget,
+/// not watching during a calibration, the hold's phase while it holds,
+/// else as its newest reading said (before its first, as the newest sample
+/// would make it). The end of a settling, and when a hold rises, are shown
+/// as Unix time now plus what is left by the steady clock.
+fn guard_state(ctx: &Ctx<'_>, mem: &Mem, enabled: bool) -> GuardState {
+    let settling = mem.guard.settling_until_unix_s(ctx.steady_ms, ctx.now_ms);
+    let (status, reason) = if !enabled {
+        (GuardStatus::Off, None)
+    } else if mem.run.is_some() {
+        (GuardStatus::CannotWatch, Some(guard::CALIBRATION.to_owned()))
+    } else if let Some(status) = mem.hold.status() {
+        (status, None)
+    } else {
+        match mem.guard.status() {
+            Some((GuardStatus::Watching, _)) if settling.is_some() => (GuardStatus::Settling, None),
+            Some(said) => said,
+            None => match &mem.newest {
+                Some(s) => guard::watch_status(s.on_ac, s.battery_present, s.discharging, s.battery_voltage_mv),
+                None => (GuardStatus::Watching, None),
+            },
+        }
+    };
+    GuardState {
+        status,
+        reason,
+        hold: mem.hold.view(ctx.steady_ms, ctx.now_ms).filter(|_| enabled),
+        last_drain: mem.drain.clone(),
+        last_sag: mem.last_sag,
+        settling_until_unix_s: settling.filter(|_| status == GuardStatus::Settling),
+        battery_aside: mem.battery_set_aside.clone(),
     }
 }
 

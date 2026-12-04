@@ -54,6 +54,9 @@ public sealed partial class PowerViewModel
 
     public bool HasCombined => _combinedLine.Length > 0;
 
+    /// <summary>True when the service gives the CPU package's draw on this machine (each sample has it, or not for that moment).</summary>
+    internal bool CpuReadable => _cpuMeter == CpuMeter.Readable;
+
     private void ResetCpu()
     {
         _cpuMeter = CpuMeter.Unknown;

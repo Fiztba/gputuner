@@ -29,7 +29,7 @@ public sealed class OverrideTextTests
             OverrideStatus.Written, false, true,
             "Written: GPUTuner's values are in the driver's settings exactly as it wrote them, but nothing has " +
             "changed for the GPU yet: the driver reads them only when it loads. The driver has to load again for " +
-            "them to take effect: reload it now with \"Reload the graphics driver now...\" on this page, or " +
+            "them to take effect: reload it now with \"Reload the graphics driver now...\" below, or " +
             "restart Windows."
         },
         {
@@ -42,13 +42,12 @@ public sealed class OverrideTextTests
             OverrideStatus.RemovalPending, null, true,
             "Removal pending: GPUTuner has deleted its values, but the driver keeps the maximum it loaded until " +
             "it loads again. To be back at the factory values, reload it now with \"Reload the graphics driver " +
-            "now...\" on this page, or restart Windows."
+            "now...\" below, or restart Windows."
         },
         {
             OverrideStatus.OnTrial, false, false,
             "On trial: the check after the driver loaded passed, the driver reports exactly the raised maximum " +
-            "and no other change. The service holds the power limit at the factory maximum until a higher limit " +
-            "is applied on the dashboard. Keep it once you are satisfied with it, or remove it."
+            "and no other change. Keep it once you are satisfied with it, or remove it."
         },
         {
             OverrideStatus.OnTrial, true, false,
@@ -58,8 +57,7 @@ public sealed class OverrideTextTests
         },
         {
             OverrideStatus.Kept, false, false,
-            "Kept: the raised ceiling passed its check and was kept after its trial. The service holds the power " +
-            "limit at the factory maximum unless a higher limit is applied on the dashboard."
+            "Kept: the raised maximum passed its check and was kept after its trial."
         },
         {
             OverrideStatus.Ineffective, null, true,
@@ -191,7 +189,7 @@ public sealed class OverrideTextTests
             OverrideViewModel.WrittenLinesOf(state.Own));
         Assert.Contains(
             "The driver has to load again for them to take effect: reload it now with \"Reload the graphics " +
-            "driver now...\" on this page, or restart Windows.",
+            "driver now...\" below, or restart Windows.",
             OverrideViewModel.StatusText(state));
         Assert.Equal(
             "The proof was written. Nothing changes for the GPU until the driver loads again: reload it with " +
@@ -258,13 +256,49 @@ public sealed class OverrideTextTests
             "romOverride01, another program's: in a form this version does not decode. Bytes 000000000041a408000498ab0200.",
             OverrideViewModel.KeyLine(state.KeyValues![1] with { Record = null }, hasMap: true));
         Assert.Equal(
-            "Firmware image: 262148 bytes, SHA-256 5f2c1d0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d, " +
+            "SHA-256 5f2c1d0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d, " +
             $"taken {Format.LocalTime(1762790400)}, held in memory only, not stored.",
-            OverrideViewModel.ImageText(state.Image! with { Stored = false }));
+            OverrideViewModel.ImageDetails(state.Image! with { Stored = false }));
         Assert.Equal(string.Empty, OverrideViewModel.EffectText(state.Map, hasValues: false));
         Assert.Equal(
             "Whether they are in effect cannot be told without a map.",
             OverrideViewModel.EffectText(null, hasValues: true));
+    }
+
+    [Fact]
+    public void TheImagesLineIsOneOfFourAndAnUnknownSourceIsNotNamed()
+    {
+        var state = Result<GetOverrideResult>(Methods.GetOverride).State!;
+        var none = state with { Image = null, Map = null, ImageRead = null };
+
+        Assert.Equal(
+            "Firmware image: read from the driver, 262148 bytes.",
+            OverrideViewModel.ImageText(state with { Image = state.Image! with { Source = ImageSource.Driver } }, readPossible: true));
+        Assert.Equal(
+            "Firmware image: from a file, 262148 bytes.",
+            OverrideViewModel.ImageText(state with { Image = state.Image! with { Source = ImageSource.File } }, readPossible: false));
+        // An older service does not say: a file.
+        Assert.Equal("Firmware image: from a file, 262148 bytes.", OverrideViewModel.ImageText(state, readPossible: false));
+        Assert.Equal(
+            "Firmware image: 262148 bytes.",
+            OverrideViewModel.ImageText(state with { Image = state.Image! with { Source = ImageSource.Other } }, readPossible: true));
+        Assert.Equal(
+            "Firmware image: read from the driver when you raise a limit.",
+            OverrideViewModel.ImageText(none with { ImageRead = new ImageReadState(true, null) }, readPossible: true));
+        Assert.Equal(
+            "Firmware image: needed as a file. The driver's settings hold override values.",
+            OverrideViewModel.ImageText(
+                none with { ImageRead = new ImageReadState(false, "the driver's settings hold override values") },
+                readPossible: false));
+        Assert.Equal("Firmware image: needed as a file.", OverrideViewModel.ImageText(none, readPossible: false));
+        Assert.Equal(
+            "Firmware image: needed as a file.",
+            OverrideViewModel.ImageText(none with { ImageRead = new ImageReadState(false, " ") }, readPossible: false));
+        Assert.Equal(
+            "A firmware image file is a copy of the GPU's firmware, needed only when the driver does not hand the " +
+            "image over; it must be this GPU's, of the firmware version the driver reports.",
+            OverrideViewModel.ImageNote);
+        Assert.Single(DesignRules.Sentences(OverrideViewModel.ImageNote));
     }
 
     [Fact]
@@ -289,7 +323,7 @@ public sealed class OverrideTextTests
             "Removed 2 values that GPUTuner did not write: romOverride00, romOverride01. They were saved first, " +
             "to saved-overrides-1763640000000.json in the service's data folder. The driver keeps what it loaded " +
             "from them until it loads again, and GPUTuner writes no override before that: reload it now with " +
-            "\"Reload the graphics driver now...\" on this page, or restart Windows.",
+            "\"Reload the graphics driver now...\", or restart Windows.",
             OverrideViewModel.ForeignRemovedMessage(foreign));
         // An override of GPUTuner's beside them, or an older service that does not say: a restart.
         const string restart = "Restart Windows now: the driver keeps what it loaded until then, and GPUTuner " +
@@ -319,16 +353,29 @@ public sealed class OverrideTextTests
             "Remove deletes those, and leaves alone what somebody else changed.",
             OverrideViewModel.StatusText(partly));
         Assert.StartsWith("Removed by something else:", OverrideViewModel.StatusText(partly with { KeyValues = [] }));
-        var question = OverrideViewModel.RemoveChoice(null, partly);
-        Assert.StartsWith(OverrideViewModel.PartlyRemoveIntro + "The values are deleted.", question.Text);
-        Assert.StartsWith("Remove GPUTuner's override values", OverrideViewModel.RemoveChoice(null, written).Text);
+        // What is left of the raise: its own title, and a third short line.
+        var question = OverrideViewModel.RemoveQuestion(null, partly);
+        Assert.Equal("Remove what is left of the raise?", question.Title);
+        Assert.Equal(
+            [
+                "The maximums go back to factory; a limit above it is put back first.",
+                "Reloading now blacks the screen for a few seconds, and a running game may close.",
+                "Values another program changed are left alone.",
+            ],
+            question.Lines);
+        Assert.Equal(("Remove and reload", "Remove at restart"), (question.GoLabel, question.OtherLabel));
+        Assert.Equal("Remove the raise?", OverrideViewModel.RemoveQuestion(null, written).Title);
+        Assert.Equal(2, OverrideViewModel.RemoveQuestion(null, written).Lines.Count);
 
         // A foreign removal pending: its own words, the reload offered for it, and its endings.
         var foreign = Result<RemoveForeignOverrideResult>(Methods.RemoveForeignOverride).State!;
         Assert.StartsWith("Removal pending: GPUTuner has deleted values another program wrote", OverrideViewModel.StatusText(foreign));
-        Assert.Contains("It lets go of what the driver loaded from the values another program wrote",
-            OverrideViewModel.ReloadQuestion(foreign, null));
-        Assert.Contains("The screen goes black for a moment", OverrideViewModel.ReloadQuestion(foreign, null));
+        Assert.Equal(
+            ["It lets go of the values that were removed.", "The screen goes black for a few seconds, and a running game may close."],
+            OverrideViewModel.ReloadQuestion(foreign, null).Lines);
+        Assert.StartsWith(
+            "The service then checks that the driver reports the factory values again.",
+            OverrideViewModel.ReloadQuestion(foreign, null).Details);
         var back = foreign with
         {
             Status = OverrideStatus.None,
@@ -355,23 +402,6 @@ public sealed class OverrideTextTests
         Assert.Equal(
             "The service was asked to switch it off, but its settings say it is on.",
             OverrideViewModel.AllowOutcome(false, settings));
-    }
-
-    [Fact]
-    public void ThePlanExampleIsSaidInTheServicesSentences()
-    {
-        var plan = Result<PlanOverrideResult>(Methods.PlanOverride).Plan!;
-
-        Assert.Equal("Plan: raised ceilings.", OverrideViewModel.PlanHeading(plan));
-        Assert.Equal("It cannot be written now: see what stands in the way.", OverrideViewModel.PlanVerdict(plan));
-        Assert.Equal(
-            "Nothing stands in the way of writing it.",
-            OverrideViewModel.PlanVerdict(plan with { Blockers = [] }));
-        Assert.Equal(
-            "Warning: No power adapter rating is stored for this machine, so it cannot be told whether a power " +
-            "ceiling of 230.0 W fits the power adapter; the rating on the adapter's label is stored with " +
-            "\"gputuner adapter set <watts>\".\n\nGo on in spite of this?",
-            OverrideViewModel.WarningQuestion(plan.Warnings![1]));
     }
 
     [Fact]

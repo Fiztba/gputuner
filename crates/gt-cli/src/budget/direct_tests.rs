@@ -53,13 +53,12 @@ fn direct_mode_shows_what_the_engine_answers() {
     // holds no numbers.
     assert_eq!(state.calibration, None, "{printed}");
     assert_eq!(state.last_calibration, None, "{printed}");
-    assert_eq!((state.reserve, state.cpu_minimum), (None, None), "{printed}");
+    assert_eq!((state.reserve, state.enabled), (None, false), "{printed}");
 
     let text = run(&mut source, Action::Show, false).unwrap();
     assert_eq!(text, text::show("direct", &state, BEGAN));
     assert!(text.contains(text::DIRECT_NOTE), "{text}");
-    assert!(text.contains("\n  calibration under way: none\n"), "{text}");
-    assert!(text.contains("'gputuner budget calibrate cpu-minimum'"), "{text}");
+    assert!(text.contains("\nReserve: none. Measure it: gputuner budget calibrate reserve"), "{text}");
 }
 
 #[test]
@@ -68,7 +67,6 @@ fn direct_mode_refuses_every_change_in_the_source_itself() {
     // source refuses them too, and the engine is never asked.
     let mut source = direct();
     for (action, typed) in [
-        (Action::Calibrate { step: CalibrationStep::CpuMinimum, yes: true }, CALIBRATE_CPU),
         (Action::Calibrate { step: CalibrationStep::Reserve, yes: true }, CALIBRATE_RESERVE),
         (Action::Cancel, CANCEL),
         (Action::Reserve(Some(35_000)), RESERVE),
@@ -88,7 +86,7 @@ fn direct_mode_refuses_every_change_in_the_source_itself() {
 }
 
 #[test]
-fn direct_mode_refuses_the_clamps_changes_and_shows_the_budget_as_the_engine_has_it() {
+fn direct_mode_refuses_switching_and_the_limit_and_shows_the_budget_as_the_engine_has_it() {
     let mut source = direct();
     for (action, typed) in [
         (Action::Enable(true), ON),
@@ -104,23 +102,12 @@ fn direct_mode_refuses_the_clamps_changes_and_shows_the_budget_as_the_engine_has
             );
         }
     }
-    // What the engine answers is shown with the clamp's lines, and nothing
-    // in it is made up: its JSON is the engine's state.
+    // What the engine answers is shown, and nothing in it is made up: its
+    // JSON is the engine's state.
     let printed: Value = serde_json::from_str(&run(&mut source, Action::Show, true).unwrap()).unwrap();
     let state: BudgetState = serde_json::from_value(printed["state"].clone()).unwrap();
     let text = run(&mut source, Action::Show, false).unwrap();
     assert_eq!(text, text::show("direct", &state, BEGAN));
-    assert!(text.contains("\n  clamp: "), "{text}");
-    assert!(text.contains("\n  allowance for the CPU and the GPUs: "), "{text}");
-}
-
-#[test]
-fn direct_mode_refuses_budget_forget_in_the_source_itself() {
-    // The engine has no operation to forget a learned limit, and stores
-    // nothing: the service alone forgets it.
-    let mut source = direct();
-    for json in [false, true] {
-        let refused = run(&mut source, Action::Forget, json).unwrap_err();
-        assert!(matches!(refused, CliError::BudgetNeedsService(name) if name == FORGET), "{refused:?}");
-    }
+    assert!(text.contains("\nBudget: off.\n"), "{text}");
+    assert!(text.contains("\nNewest drain: none.\n"), "{text}");
 }

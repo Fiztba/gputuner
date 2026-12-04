@@ -16,7 +16,7 @@ namespace GpuTuner.App.Tests;
 public sealed class PowerCardLayoutTests
 {
     /// <summary>The dashboard's width in a window at its smallest size (720) and its usual one (1100).</summary>
-    private static readonly double[] Widths = [704, 1084];
+    private static readonly double[] Widths = LaidOutPages.PageWidths;
 
     private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 
@@ -71,7 +71,8 @@ public sealed class PowerCardLayoutTests
 
         var board = await session.Ui.RunAsync(async () =>
         {
-            var laidOut = new LaidOutDashboard(session.Window, Widths[0], card: "PowerPanel");
+            // The Power card's lines are in Overview's Details, "Power and battery".
+            var laidOut = new LaidOutDashboard(session.Window, Widths[0], card: "PowerLines");
             await Idle();
             laidOut.Layout();
             return laidOut;
@@ -85,22 +86,23 @@ public sealed class PowerCardLayoutTests
                 board.Layout();
                 if (Environment.GetEnvironmentVariable("GPUTUNER_TEST_SHOTS") is { Length: > 0 } folder)
                 {
-                    board.Save(folder, $"power-{state}-{width:0}");
+                    board.SaveCard(folder, $"power-{state}-{width:0}");
                 }
 
                 return (board.ShownTexts(), board.Problems(), session.Window.BudgetCard.CardLine);
             });
 
-            // The heading, the battery's line, then the CPU's lines; the line of the adapter
-            // budget, which took the rating's place, is the card's last line.
-            Assert.Equal("Power", texts[0]);
-            Assert.Equal("Battery", texts[1]);
+            // The battery's line, then the CPU's lines; the line of the adapter budget, which
+            // took the rating's place, comes after them, and the CPU's temperature limit last.
+            Assert.Equal("Battery", texts[0]);
             // Every sample of the examples carries the battery's voltage: its quiet line sits
             // under the battery's, before the CPU's.
-            Assert.Equal(PowerViewModel.VoltageNote, texts[3]);
-            Assert.Equal(cpu, texts.Skip(4).Take(cpu.Length));
-            Assert.DoesNotContain(texts.Skip(4 + cpu.Length), t => t.StartsWith("CPU", StringComparison.Ordinal));
-            Assert.Equal(note, texts[^1]);
+            Assert.Equal(PowerViewModel.VoltageNote, texts[2]);
+            Assert.Equal(cpu, texts.Skip(3).Take(cpu.Length));
+            var budget = texts.IndexOf(note);
+            Assert.True(budget > 3 + cpu.Length - 1, string.Join(" | ", texts));
+            Assert.DoesNotContain(texts.Skip(3 + cpu.Length).Take(budget - 3 - cpu.Length), t => t.StartsWith("CPU", StringComparison.Ordinal));
+            Assert.Equal("CPU temperature limit (read-only)", texts[budget + 1]);
             Assert.True(problems.Count == 0, $"At {width:0} px wide: {string.Join("; ", problems)}.");
         }
     }

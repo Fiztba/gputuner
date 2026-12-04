@@ -1,99 +1,136 @@
 <UserControl x:Class="GpuTuner.App.LimitRowView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <!-- One limit's row on the Tuning card; its DataContext is a LimitRowViewModel. -->
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:GpuTuner.App.Controls">
+    <!-- One changeable limit's row on the Limits page; its DataContext is a LimitRowViewModel.
+         On the main level only while the limit can be changed here (IsMain): its name, what this
+         app applied and the value from before, the value the slider is on, the slider with its
+         ends, and on the input current row the current a power limit needs. A limit that cannot
+         be changed is a line in the page's Details instead. -->
     <UserControl.Resources>
-        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
-        <!-- The stock slider hardly changes when it is off; dim it as the theme dims a button
-             that is off. -->
-        <Style x:Key="LimitSlider" TargetType="Slider">
+        <!-- The theme's slider (Themes/Shared.xaml), which shows by itself when it is off -->
+        <Style x:Key="LimitSlider" TargetType="Slider" BasedOn="{StaticResource {x:Type Slider}}" />
+        <!-- "Factory maximum 175 W": the secondary text colour at rest, the caution colour while
+             the value stands above it -->
+        <Style x:Key="FactoryCaption" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
             <Style.Triggers>
-                <Trigger Property="IsEnabled" Value="False">
-                    <Setter Property="Opacity" Value="0.45" />
-                </Trigger>
+                <DataTrigger Binding="{Binding IsAboveFactory}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
+                </DataTrigger>
             </Style.Triggers>
         </Style>
     </UserControl.Resources>
-    <StackPanel Margin="0,12,0,0">
-        <!-- Not available: one muted line with the service's reason -->
-        <TextBlock Text="{Binding UnavailableText}" TextWrapping="Wrap"
-                   Foreground="{StaticResource MutedTextBrush}"
-                   Visibility="{Binding IsUnavailable, Converter={StaticResource BoolToVisibility}}" />
-        <StackPanel Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}">
-            <WrapPanel>
-                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" MinWidth="150"
-                           Margin="0,0,12,6" Foreground="{StaticResource MutedTextBrush}" />
-                <StackPanel Orientation="Horizontal" Margin="0,0,14,6"
-                            Visibility="{Binding HasSlider, Converter={StaticResource BoolToVisibility}}">
-                    <TextBlock Text="{Binding MinimumText}" VerticalAlignment="Center"
-                               MinWidth="48" TextAlignment="Right"
-                               Margin="0,0,8,0" Foreground="{StaticResource MutedTextBrush}" />
-                    <!-- The track, and above the factory maximum a band in the
-                         caution colour with the factory maximum marked at its
-                         start and named under it. The band lies behind the
-                         slider and stays when the slider is off. -->
-                    <Grid Width="240" VerticalAlignment="Center">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="5" />
-                            <ColumnDefinition Width="{Binding BeforeBand}" />
-                            <ColumnDefinition Width="{Binding Band}" />
-                            <ColumnDefinition Width="5" />
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Border Grid.Column="2" Height="10" VerticalAlignment="Center"
-                                Background="{StaticResource CautionBrush}" Opacity="0.75"
-                                BorderBrush="{StaticResource TextBrush}" BorderThickness="2,0,0,0"
-                                Visibility="{Binding HasRaise, Converter={StaticResource BoolToVisibility}}" />
-                        <!-- Ends are bound before the position, which must lie between them -->
-                        <Slider Grid.ColumnSpan="4" VerticalAlignment="Center"
-                                Style="{StaticResource LimitSlider}"
-                                Minimum="{Binding SliderMinimum, Mode=OneWay}"
-                                Maximum="{Binding SliderMaximum, Mode=OneWay}"
-                                SmallChange="{Binding SliderStep, Mode=OneWay}"
-                                LargeChange="{Binding SliderLargeStep, Mode=OneWay}"
-                                IsMoveToPointEnabled="True"
-                                Value="{Binding Position, Mode=TwoWay}"
-                                IsEnabled="{Binding CanMove}"
-                                AutomationProperties.Name="{Binding Name}" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding FactoryMaximumText}"
-                                   FontSize="11" TextWrapping="Wrap" TextAlignment="Right"
-                                   HorizontalAlignment="Right" Margin="0,0,4,0"
-                                   Foreground="{StaticResource CautionBrush}"
-                                   Visibility="{Binding FactoryLabelBefore, Converter={StaticResource BoolToVisibility}}" />
-                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding FactoryMaximumText}"
-                                   FontSize="11" TextWrapping="Wrap" Margin="4,0,0,0"
-                                   Foreground="{StaticResource CautionBrush}"
-                                   Visibility="{Binding FactoryLabelAfter, Converter={StaticResource BoolToVisibility}}" />
-                    </Grid>
-                    <TextBlock Text="{Binding MaximumText}" VerticalAlignment="Center"
-                               Margin="8,0,0,0" Foreground="{StaticResource MutedTextBrush}" />
-                </StackPanel>
-                <TextBlock Text="{Binding ValueText}" FontSize="18" FontWeight="SemiBold"
-                           VerticalAlignment="Center" MinWidth="58" Margin="0,0,18,6">
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsAboveFactory}" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource CautionBrush}" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </TextBlock.Style>
-                </TextBlock>
-                <TextBlock Text="{Binding CurrentText}" VerticalAlignment="Center"
-                           Margin="0,0,18,6" />
-                <TextBlock Text="{Binding AppliedText}" VerticalAlignment="Center"
-                           Margin="0,0,0,6"
-                           Visibility="{Binding HasAppliedText, Converter={StaticResource BoolToVisibility}}" />
-            </WrapPanel>
-            <!-- Read-only, no usable range, or the service's note -->
-            <TextBlock Text="{Binding Note}" TextWrapping="Wrap" Margin="0,2,0,0"
-                       Foreground="{StaticResource MutedTextBrush}"
-                       Visibility="{Binding HasNote, Converter={StaticResource BoolToVisibility}}" />
+    <Grid Margin="0,20,0,0" Visibility="{Binding IsMain, Converter={StaticResource BoolToVisibility}}">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <!-- The name, and under it what this app applied with the value from before -->
+        <StackPanel VerticalAlignment="Bottom" Margin="0,0,12,0">
+            <TextBlock Text="{Binding Name}" Style="{StaticResource BodyStrong}" TextWrapping="Wrap" />
+            <TextBlock x:Name="AppliedCaption" Text="{Binding AppliedCaption}" Style="{StaticResource Caption}"
+                       TextWrapping="Wrap" ToolTip="{Binding AppliedTip}"
+                       Visibility="{Binding HasAppliedCaption, Converter={StaticResource BoolToVisibility}}" />
         </StackPanel>
-    </StackPanel>
+        <!-- The value the slider is on; above the factory maximum in the caution colour with the
+             warning glyph, so that it does not rest on colour alone -->
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
+            <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="16"
+                       Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,8,0"
+                       Visibility="{Binding IsAboveFactory, Converter={StaticResource BoolToVisibility}}" />
+            <TextBlock x:Name="ValueText" Text="{Binding ValueText}" FontSize="20" FontWeight="SemiBold"
+                       VerticalAlignment="Center">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsAboveFactory}" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </StackPanel>
+        <!-- The track, and above the factory maximum a band in the caution colour with the factory
+             maximum marked at its start and named under it. The band lies behind the slider. The
+             outer columns are half the thumb's width: the track's ends lie there. -->
+        <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="{Binding BeforeBand}" />
+                <ColumnDefinition Width="{Binding Band}" />
+                <ColumnDefinition Width="10" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <!-- At rest (the value at or below the factory maximum) the band and its mark are
+                 neutral; they take the caution look only while the value stands above it. -->
+            <Border x:Name="AboveBand" Grid.Column="2" Height="10" VerticalAlignment="Center" BorderThickness="2,0,0,0"
+                    Visibility="{Binding HasRaise, Converter={StaticResource BoolToVisibility}}">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Background" Value="{DynamicResource ControlBorderBrush}" />
+                        <Setter Property="BorderBrush" Value="{DynamicResource MutedTextBrush}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsAboveFactory}" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource CautionBrush}" />
+                                <Setter Property="Opacity" Value="0.75" />
+                                <Setter Property="BorderBrush" Value="{DynamicResource TextBrush}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+            </Border>
+            <!-- Ends are bound before the position, which must lie between them -->
+            <Slider Grid.ColumnSpan="4" VerticalAlignment="Center"
+                    Style="{StaticResource LimitSlider}"
+                    Minimum="{Binding SliderMinimum, Mode=OneWay}"
+                    Maximum="{Binding SliderMaximum, Mode=OneWay}"
+                    SmallChange="{Binding SliderStep, Mode=OneWay}"
+                    LargeChange="{Binding SliderLargeStep, Mode=OneWay}"
+                    IsMoveToPointEnabled="True"
+                    Value="{Binding Position, Mode=TwoWay}"
+                    IsEnabled="{Binding CanMove}"
+                    AutomationProperties.Name="{Binding Name}" />
+            <!-- The slider's ends are not written beside it: the value shown would say the same
+                 number twice at either end. The range is in Details ("Factory values"). -->
+            <TextBlock x:Name="FactoryCaptionBefore" Grid.Row="2" Grid.Column="1" Text="{Binding FactoryMaximumText}"
+                       FontSize="12" TextWrapping="Wrap" TextAlignment="Right"
+                       HorizontalAlignment="Right" Margin="0,0,4,0" Style="{StaticResource FactoryCaption}"
+                       Visibility="{Binding FactoryLabelBefore, Converter={StaticResource BoolToVisibility}}" />
+            <TextBlock x:Name="FactoryCaptionAfter" Grid.Row="2" Grid.Column="2" Text="{Binding FactoryMaximumText}"
+                       FontSize="12" TextWrapping="Wrap" Margin="4,0,0,0" Style="{StaticResource FactoryCaption}"
+                       Visibility="{Binding FactoryLabelAfter, Converter={StaticResource BoolToVisibility}}" />
+        </Grid>
+        <!-- On the input current row: the current the power limit as it stands needs. In the
+             attention look, with the warning glyph, while the current chosen lies below it. -->
+        <StackPanel x:Name="CurrentHint" Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6,0,0"
+                    Visibility="{Binding HasHint, Converter={StaticResource BoolToVisibility}}">
+            <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="14"
+                       Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,8,0"
+                       Visibility="{Binding HintIsShort, Converter={StaticResource BoolToVisibility}}" />
+            <TextBlock x:Name="HintText" Text="{Binding HintText}" TextWrapping="Wrap" VerticalAlignment="Center">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HintIsShort}" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </StackPanel>
+    </Grid>
 </UserControl>

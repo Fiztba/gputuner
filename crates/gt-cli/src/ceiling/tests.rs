@@ -76,9 +76,12 @@ fn the_command_line_is_read() {
         Err(CliError::Usage(message)) => message,
         other => panic!("{words:?}: {other:?}"),
     };
-    assert!(error(&["override", "image"]).starts_with("override image needs the firmware image"));
+    // Without a file, `override image` asks the service to read the image
+    // from the driver (it was a usage error before the service could).
+    let read = Override { action: Action::ReadImage, gpu: None };
+    assert_eq!(command(&["override", "image"]), Command::Override(read));
     assert_eq!(error(&["override", "image", "a", "b"]), "too many arguments for 'override image'");
-    let unknown = "unknown override action 'nope' (use: image <file>, plan, apply, remove, \
+    let unknown = "unknown override action 'nope' (use: image [<file>], plan, apply, remove, \
                    remove-foreign, keep, reload, allow-unvalidated <on|off>)";
     assert_eq!(error(&["override", "nope"]), unknown);
     assert_eq!(
@@ -95,6 +98,14 @@ fn the_command_line_is_read() {
         Some(CliError::OverrideNeedsService { command: "override image" })
     ));
     assert!(image.needs_override() && image.direct_answers() && !image.needs_configure());
+    // The read needs the service at the `override` level, and has no
+    // --direct form: only the service reads the image.
+    let read = command(&["override", "image"]);
+    assert!(matches!(
+        read.without_service(),
+        Some(CliError::OverrideNeedsService { command: "override image" })
+    ));
+    assert!(read.needs_override() && !read.direct_answers() && !read.needs_configure());
 }
 
 #[test]
@@ -102,6 +113,7 @@ fn the_usage_text_lists_the_override_commands() {
     for part in [
         "\n  override           the power-ceiling override of every GPU",
         "\n  override image <file>\n",
+        "\n  override image     ask the service to read the GPU's firmware image from the driver",
         "elevated\n                     administrator terminal",
         "With --direct\n                     nothing is stored",
         "--gpu <id> the GPU a tune, profile, policies or override command is about",

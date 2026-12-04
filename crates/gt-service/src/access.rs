@@ -22,8 +22,9 @@
 //! the group is not `override`. SYSTEM holds `override` because its token
 //! carries the group enabled and counts as elevated: the decision looks at
 //! the group and the elevation alone, not at the account. The methods that
-//! need `override` are `put_firmware_image`, `apply_override` and
-//! `remove_override`; a client without it is told that it takes an
+//! need `override` are `put_firmware_image`, `read_firmware_image`,
+//! `apply_override` and `remove_override`, and the other override changes
+//! listed in `gt_ipc::Method::access`; a client without it is told that it takes an
 //! elevated administrator. `apply` needs `tune`, and a value in it above a
 //! control's factory maximum needs `override` as well: the service hands
 //! the client's level to the engine with every apply ([`apply_level`]), and

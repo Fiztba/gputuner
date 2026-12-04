@@ -6,13 +6,13 @@ using GpuTuner.Ipc;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The budget side of the fake service: what a service that knows the adapter budget would
+/// The budget side of the fake service, with the CPU limits: what a service that knows them would
 /// answer, in memory only, in the shapes of the examples in <c>schemas/</c>. It starts with the
-/// <c>get_budget</c> example (nothing stored). A change answers with the state afterwards and
-/// makes that the state; switching on answers with the <c>set_budget_enabled</c> example's
-/// state. A test stages a state with <see cref="State"/> and may put an answer of its own in
-/// front with <see cref="Respond"/>. Nothing here switches a real budget, runs a calibration
-/// or touches any hardware.
+/// <c>get_budget</c> example (nothing stored) and the <c>get_cpu_cap</c> example (three groups, no
+/// limit). A change answers with the state afterwards and makes that the state. A test stages a
+/// state with <see cref="State"/> or <see cref="Cap(JsonObject)"/> and may put an answer of its own
+/// in front with <see cref="Respond"/>. Nothing here switches a real budget, sets a real limit,
+/// runs a calibration or touches any hardware.
 /// </summary>
 internal sealed class FakeBudget
 {
@@ -21,21 +21,37 @@ internal sealed class FakeBudget
     private JsonObject _state = Example(Methods.GetBudget);
     private JsonObject _cap = CapExample();
 
-    /// <summary>The <c>get_cpu_cap</c> example's state: nothing applied, no cap in the plan Balanced, no incident.</summary>
+    /// <summary>The <c>get_cpu_cap</c> example's state: three groups, no limit, no hold, no incident.</summary>
     public static JsonObject CapExample() =>
         FakeService.Example(Methods.GetCpuCap)["result"]!["state"]!.DeepClone().AsObject();
 
-    /// <summary>The state of the <c>cpu_cap</c> event's example: a cap somebody else set, after the incident <c>dropped</c>.</summary>
+    /// <summary>The <c>get_cpu_cap_held</c> example's state: limits on two groups, the guard holding two.</summary>
+    public static JsonObject CapHeld() =>
+        FakeService.Example("get_cpu_cap_held")["result"]!["state"]!.DeepClone().AsObject();
+
+    /// <summary>The state of the <c>cpu_cap</c> event's example: limits of 3000 MHz, after the incident <c>dropped</c>.</summary>
     public static JsonObject CapEventExample() =>
         FakeService.EventExample(Protocol.CpuCapEvent)["data"]!["state"]!.DeepClone().AsObject();
 
-    /// <summary>Replaces the CPU frequency cap's state that <c>get_cpu_cap</c> answers.</summary>
+    /// <summary>Replaces the CPU limits' state that <c>get_cpu_cap</c> answers.</summary>
     public void Cap(JsonObject state)
     {
         lock (_gate) _cap = state;
     }
 
-    /// <summary>The <c>cpu_cap</c> event the service would push for the cap's state as it is.</summary>
+    /// <summary>Changes the CPU limits' state.</summary>
+    public void Cap(Action<JsonObject> change)
+    {
+        lock (_gate) change(_cap);
+    }
+
+    /// <summary>A copy of the CPU limits' state as it is.</summary>
+    public JsonObject CurrentCap()
+    {
+        lock (_gate) return _cap.DeepClone().AsObject();
+    }
+
+    /// <summary>The <c>cpu_cap</c> event the service would push for the limits' state as it is.</summary>
     public JsonNode CapEvent()
     {
         lock (_gate)
@@ -48,25 +64,35 @@ internal sealed class FakeBudget
         }
     }
 
-    /// <summary>The <c>state</c> of a schema example's answer.</summary>
-    public static JsonObject Example(string method) =>
-        FakeService.Example(method)["result"]!["state"]!.DeepClone().AsObject();
+    /// <summary>The <c>state</c> of a schema example's answer, by its file's name before ".response.json".</summary>
+    public static JsonObject Example(string name) =>
+        FakeService.Example(name)["result"]!["state"]!.DeepClone().AsObject();
 
-    /// <summary>The state of the <c>budget</c> event's example: off, with everything stored and what would hold.</summary>
+    /// <summary>The state of the <c>budget</c> event's example: off, with everything stored.</summary>
     public static JsonObject Ready() =>
         FakeService.EventExample(Protocol.BudgetEvent)["data"]!["state"]!.DeepClone().AsObject();
 
-    /// <summary>The state of the <c>set_budget_enabled</c> example: on and holding.</summary>
-    public static JsonObject Holding() => Example(Methods.SetBudgetEnabled);
+    /// <summary>The state of the <c>set_budget_enabled</c> example: on and watching.</summary>
+    public static JsonObject Watching() => Example(Methods.SetBudgetEnabled);
 
-    /// <summary>
-    /// <see cref="Holding"/> once the drain guard has settled: the example was read in the guard's
-    /// first minute on mains, and says so; here it watches.
-    /// </summary>
-    public static JsonObject Settled()
+    public static JsonObject SteppingDown() => Example("get_budget_stepping_down");
+
+    public static JsonObject Holding() => Example("get_budget_holding");
+
+    public static JsonObject Rising() => Example("get_budget_rising");
+
+    public static JsonObject CannotWatch() => Example("get_budget_cannot_watch");
+
+    public static JsonObject Drain() => Example("get_budget_drain");
+
+    /// <summary>A state as an older service sends it: with the clamp, a guard "not_watching", no total.</summary>
+    public static JsonObject Older(bool enabled = false)
     {
-        var state = Holding();
-        state["guard"]!["settling_until_unix_s"] = null;
+        var state = Ready();
+        state.Remove("measured");
+        state["enabled"] = enabled;
+        state["clamp"] = new JsonObject { ["status"] = enabled ? "holding" : "off", ["standing_cap_mhz"] = 2400 };
+        state["guard"]!["status"] = enabled ? "not_watching" : "off";
         return state;
     }
 
@@ -138,22 +164,15 @@ internal sealed class FakeBudget
     }
 
     /// <summary>
-    /// Puts the limit in use right after a change, as the service would: the lower of the user's
-    /// own limit (else the rating) and the learned one. A state without the field (an older
-    /// service's) is left without it. The fake's own bookkeeping; the page computes no such rule.
+    /// Puts the limit in use right after a change, as the service would: the user's own limit,
+    /// else the rating; and the measured total's limit with it. The fake's own bookkeeping.
     /// </summary>
     private void KeepLimitInUse()
     {
-        if (!_state.ContainsKey("limit_in_use_mw")) return;
         long? Read(JsonNode? node) => node?.GetValue<long>();
-        var own = Read(_state["total_draw_limit_mw"]) ?? Read(_state["adapter_rating_mw"]);
-        var learned = Read(_state["guard"]?["learned"]?["mw"]);
-        _state["limit_in_use_mw"] = (own, learned) switch
-        {
-            ({ } o, { } l) => Math.Min(o, l),
-            ({ } o, null) => o,
-            _ => null,
-        };
+        var inUse = Read(_state["total_draw_limit_mw"]) ?? Read(_state["adapter_rating_mw"]);
+        _state["limit_in_use_mw"] = inUse;
+        if (_state["measured"] is JsonObject measured) measured["limit_mw"] = inUse;
     }
 
     private JsonNode? Answer(string method, JsonNode? parameters)
@@ -165,37 +184,31 @@ internal sealed class FakeBudget
                 case Methods.GetBudget:
                     return Ok(_state.DeepClone().AsObject());
                 case Methods.GetCpuCap:
-                    // Only read: the fake has no answer of its own to set_cpu_cap or clear_cpu_cap,
-                    // which the window never sends.
                     return Ok(_cap.DeepClone().AsObject());
-                case Methods.SetBudgetEnabled:
-                    if (parameters!["enabled"]!.GetValue<bool>())
+                case Methods.SetCpuCap:
+                    // The limits form: each class named gets its limit (null: none).
+                    foreach (var limit in parameters!["limits"]!.AsArray())
                     {
-                        // A learned limit is kept across switching, as the service keeps it.
-                        var learned = _state["guard"]?["learned"]?.DeepClone();
-                        _state = Holding();
-                        if (learned is not null) _state["guard"]!["learned"] = learned;
-                        KeepLimitInUse();
-                    }
-                    else
-                    {
-                        _state["enabled"] = false;
-                        var clamp = _state["clamp"]!.AsObject();
-                        clamp["status"] = "off";
-                        clamp["cap_mhz"] = null;
-                        clamp["cpu_mw"] = null;
-                        clamp["gpus_mw"] = null;
-                        if (_state["guard"] is JsonObject guard) guard["status"] = "off";
+                        var cls = limit!["class"]!.GetValue<int>();
+                        var group = _cap["groups"]!.AsArray().First(g => g!["class"]!.GetValue<int>() == cls)!;
+                        group["limit_mhz"] = limit["mhz"]?.DeepClone();
                     }
 
+                    _cap["status"] = _cap["groups"]!.AsArray().Any(g => g!["limit_mhz"] is not null) ? "applied" : "none";
+                    return Ok(_cap.DeepClone().AsObject());
+                case Methods.ClearCpuCap:
+                    foreach (var group in _cap["groups"]!.AsArray()) group!["limit_mhz"] = null;
+                    _cap["status"] = "none";
+                    return Ok(_cap.DeepClone().AsObject());
+                case Methods.SetBudgetEnabled:
+                    var on = parameters!["enabled"]!.GetValue<bool>();
+                    _state["enabled"] = on;
+                    var guard = _state["guard"]!.AsObject();
+                    guard["status"] = on ? "watching" : "off";
+                    guard["hold"] = null;
                     return Ok(_state.DeepClone().AsObject());
                 case Methods.SetTotalDrawLimit:
-                    // Setting the user's own limit does not forget a learned one.
                     _state["total_draw_limit_mw"] = parameters!["mw"]?.DeepClone();
-                    KeepLimitInUse();
-                    return Ok(_state.DeepClone().AsObject());
-                case Methods.ForgetLearnedLimit:
-                    if (_state["guard"] is JsonObject known) known["learned"] = null;
                     KeepLimitInUse();
                     return Ok(_state.DeepClone().AsObject());
                 case Methods.SetSystemReserve:
@@ -212,15 +225,12 @@ internal sealed class FakeBudget
                         : null;
                     return Ok(_state.DeepClone().AsObject());
                 case Methods.StartCalibration:
-                    var step = parameters!["step"]!.GetValue<string>();
                     _state["calibration"] = new JsonObject
                     {
-                        ["step"] = step,
-                        ["phase"] = step == "reserve" ? "idle" : "loaded",
+                        ["step"] = parameters!["step"]!.GetValue<string>(),
+                        ["phase"] = "idle",
                         ["started_at_unix_s"] = 1762790600,
-                        ["ends_at_unix_s"] = step == "reserve" ? 1762790690 : 1762790782,
-                        ["cap_mhz"] = step == "reserve" ? null : 1000,
-                        ["last_point"] = null,
+                        ["ends_at_unix_s"] = 1762790690,
                     };
                     return Ok(_state.DeepClone().AsObject());
                 case Methods.CancelCalibration:
@@ -259,11 +269,11 @@ internal sealed class BudgetSession : IAsyncDisposable
 
     public BudgetViewModel Page => Window.BudgetCard;
 
-    /// <summary>The page's block "CPU frequency cap".</summary>
+    /// <summary>The CPU limits, which the Limits page shows and the budget page names the guard's holds by.</summary>
     public CpuCapViewModel Cap => Window.CpuCapCard;
 
     /// <summary>Every question the page asked, in order.</summary>
-    public List<BudgetQuestion> Questions { get; } = [];
+    public List<Question> Questions { get; } = [];
 
     /// <summary>The answers to the questions, in order; "go on" once they run out.</summary>
     public Queue<bool> Answers { get; } = new();
@@ -294,7 +304,7 @@ internal sealed class BudgetSession : IAsyncDisposable
                 page.Ask = question =>
                 {
                     session.Questions.Add(question);
-                    return session.Answers.Count == 0 || session.Answers.Dequeue();
+                    return session.Answers.Count == 0 || session.Answers.Dequeue() ? Answer.Go : Answer.Cancel;
                 };
                 page.Now = () => session.Clock;
                 if (callTimeout is { } timeout)
@@ -318,6 +328,18 @@ internal sealed class BudgetSession : IAsyncDisposable
             await session.DisposeAsync();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Takes the window's next connection, after the one before ended, and waits until the window
+    /// is connected on it and the page has read again.
+    /// </summary>
+    public async Task ReconnectAsync()
+    {
+        Connection = await Service.AcceptAsync();
+        _ = FakeService.ServeRequestsAsync(Connection, Fake.AnswerAsync);
+        await Ui.Until(() => Window.IsConnected, "the window is connected again");
+        await Settled();
     }
 
     /// <summary>Waits until the page has nothing of its own in flight.</summary>

@@ -19,7 +19,7 @@ namespace GpuTuner.App.Tests;
 public sealed class IdleGpuLayoutTests
 {
     /// <summary>The dashboard's width in a window at its smallest size (720) and its usual one (1100).</summary>
-    private static readonly double[] Widths = [704, 1084];
+    private static readonly double[] Widths = LaidOutPages.PageWidths;
 
     private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 
@@ -56,24 +56,22 @@ public sealed class IdleGpuLayoutTests
                 board.Layout();
                 if (Environment.GetEnvironmentVariable("GPUTUNER_TEST_SHOTS") is { Length: > 0 } folder)
                 {
-                    board.SaveCard(folder, $"idle-{state}{(reason is null ? string.Empty : "-" + reason)}-{width:0}", 900);
-                }
+                    board.SaveCard(folder, $"idle-{state}{(reason is null ? string.Empty : "-" + reason)}-{width:0}", 900);                }
 
-                var tiles = (FrameworkElement)board.View.FindName("TileList");
-                var panel = (FrameworkElement)board.View.FindName("LeftAlonePanel");
+                var tiles = board.Find("TileList");
+                var panel = board.Find("LeftAloneText");
                 return (board.ShownTexts(), board.Problems(), board.IsVisible(tiles), board.IsVisible(panel));
             });
 
-            // The words come once, straight under the heading of the readings.
-            var heading = texts.IndexOf("Live readings");
-            Assert.True(heading >= 0, string.Join(" | ", texts));
-            Assert.Equal(words, texts[heading + 1]);
+            // In "All readings" the words come once, first, in place of the readings or above them.
+            Assert.True(texts.Count > 0, "nothing is shown");
+            Assert.Equal(words, texts[0]);
             Assert.Single(texts, t => t == words);
             Assert.Equal(!leftAlone, tilesShown);
             Assert.Equal(leftAlone, panelShown);
             if (leftAlone)
             {
-                // No tile, and so no number from before, is shown.
+                // No reading, and so no number from before, is shown.
                 Assert.DoesNotContain("Power", texts);
                 Assert.DoesNotContain("Core temperature", texts);
                 Assert.DoesNotContain(Format.NotAvailable, texts);
@@ -81,11 +79,37 @@ public sealed class IdleGpuLayoutTests
             else
             {
                 // The readings follow the line.
-                Assert.Equal("Power", texts[heading + 2]);
-                Assert.Equal("112.4 W", texts[heading + 3]);
+                Assert.Equal("Power", texts[1]);
+                Assert.Equal("112.4 W", texts[2]);
             }
 
             Assert.True(problems.Count == 0, $"At {width:0} px wide: {string.Join("; ", problems)}.");
         }
+
+        // On the page itself: the state word and, for a GPU left alone, its reason; the tiles
+        // only while it is awake, with whole watts.
+        var (word, why, grid, power) = await session.Ui.Run(() =>
+        {
+            var overview = session.Window.Overview;
+            return (overview.StateWord, overview.StateReason, board.IsVisible(board.Find("TileGrid")), overview.Power.Value);
+        });
+        if (leftAlone)
+        {
+            Assert.Equal(state == "resting" ? OverviewViewModel.Resting : OverviewViewModel.SwitchedOff, word);
+        }
+        else
+        {
+            // Awake: what this app has applied decides (OverviewStateTests pins which).
+            Assert.Contains(word, new[] { OverviewViewModel.NotTuned, OverviewViewModel.LimitsApplied });
+        }
+
+        Assert.Equal(state switch
+        {
+            "resting" => OverviewViewModel.RestingReason,
+            "powered_down" => OverviewViewModel.SwitchedOffReason,
+            _ => string.Empty,
+        }, why);
+        Assert.Equal(!leftAlone, grid);
+        if (!leftAlone) Assert.Equal("112 W", power);
     }
 }

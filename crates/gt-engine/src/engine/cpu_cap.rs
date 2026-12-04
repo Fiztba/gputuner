@@ -11,15 +11,11 @@
 
 use std::sync::Arc;
 
-use gt_core::cpu_cap::CpuCapState;
+use gt_core::cpu_cap::{CpuCapState, CpuLimit};
 
 use super::Engine;
+use crate::cpu_cap::apply::Request;
 use crate::cpu_cap::{CapEntry, CpuCapChange, CpuCapError, Ctx, PowerPlan};
-
-/// Why a client may not set or clear the cap while the adapter power budget
-/// is on.
-pub const BUDGET_OWNS_CAP: &str = "the adapter power budget is on and steers the cap on the \
-    processor's frequency itself: switch the budget off first";
 
 impl Engine {
     /// Gives the engine the power plan it reads and writes the cap through.
@@ -77,27 +73,53 @@ impl Engine {
     /// does not read back is put back and the apply fails (`apply_failed`).
     /// Every change is published as [`crate::EngineEvent::CpuCap`].
     ///
-    /// While the adapter power budget is on it owns the cap, and a request
-    /// is [`CpuCapError::NotAvailable`] with [`BUDGET_OWNS_CAP`]: nothing is
-    /// written.
+    /// The limits are the user's: they are stored and applied again at the
+    /// next start of the service. The adapter power budget being on refuses
+    /// nothing: while the guard holds a class, the plan holds the lower of
+    /// the two.
     pub fn set_cpu_cap(&self, mhz: u32, who: &str) -> Result<CpuCapChange, CpuCapError> {
-        if self.tuning.budget.enabled() {
-            return Err(CpuCapError::NotAvailable(BUDGET_OWNS_CAP.to_owned()));
-        }
-        self.tuning.cpu_cap.set(&self.cap_ctx(), mhz, who)
+        self.tuning.cpu_cap.user(&self.cap_ctx(), Request::Every(mhz), who)
+    }
+
+    /// Sets the limits `limits` names, class by class, for the client `who`
+    /// (`mhz` `None` takes that class's limit away; a class not named is
+    /// left as it is). **Writes the power plan**, only the classes named
+    /// and those whose value changes. Each limit only lowers what its class
+    /// held before this app's first change. A class twice, a class without
+    /// cores and a value outside the range are [`CpuCapError::Refused`]; a
+    /// class Windows has no setting for is [`CpuCapError::NotAvailable`].
+    /// The limits are stored as [`Engine::set_cpu_cap`]'s are.
+    pub fn set_cpu_limits(&self, limits: &[CpuLimit], who: &str) -> Result<CpuCapChange, CpuCapError> {
+        self.tuning.cpu_cap.user(&self.cap_ctx(), Request::Limits(limits.to_vec()), who)
     }
 
     /// Puts back what the plan held before this app's cap, reads it back and
-    /// closes the journal's entry, for the client `who`. **Writes the power
-    /// plan** where it still holds this app's cap; a class somebody else
-    /// changed is left as it is. With nothing applied it changes nothing and
-    /// answers the state. Refused like [`Engine::set_cpu_cap`] while the
-    /// adapter power budget is on.
+    /// closes the journal's entry, for the client `who`, and forgets the
+    /// stored limits. **Writes the power plan** where it still holds this
+    /// app's cap; a class somebody else changed is left as it is. With
+    /// nothing applied it changes nothing and answers the state. While the
+    /// guard holds a class the hold stays.
     pub fn clear_cpu_cap(&self, who: &str) -> Result<CpuCapChange, CpuCapError> {
-        if self.tuning.budget.enabled() {
-            return Err(CpuCapError::NotAvailable(BUDGET_OWNS_CAP.to_owned()));
-        }
-        self.tuning.cpu_cap.clear(&self.cap_ctx(), who)
+        self.tuning.cpu_cap.user_clear(&self.cap_ctx(), who)
+    }
+
+    /// The seam of the guard's hold (rule 18): gives or takes away a hold
+    /// for each class named (`mhz` `None` takes it away). The plan then
+    /// holds, for each class, the lower of the limit asked and the hold,
+    /// through the same journal, read-back and watch. **Writes the power
+    /// plan.** A hold is never stored. The budget's guard calls the seam
+    /// itself ([`crate::cpu_cap::CpuCap::hold`]); this is for tests.
+    #[allow(dead_code)]
+    pub(crate) fn hold_cpu_classes(&self, holds: &[CpuLimit], who: &str) -> Result<CpuCapChange, CpuCapError> {
+        self.tuning.cpu_cap.hold(&self.cap_ctx(), holds.to_vec(), who)
+    }
+
+    /// The classes whose hold the watch ended since the last time this was
+    /// asked, because somebody else changed them (or every hold, when the
+    /// whole apply was dropped). Reads memory only.
+    #[allow(dead_code)]
+    pub(crate) fn ended_cpu_holds(&self) -> Vec<usize> {
+        self.tuning.cpu_cap.take_ended_holds()
     }
 
     /// One look at an applied cap, for the service's ticks: a change of the
@@ -113,9 +135,11 @@ impl Engine {
     /// engine taken into use: an entry another process left is put back
     /// where the plan still holds what this app wrote (**which writes the
     /// power plan**) and closed either way; an entry of this process is
-    /// taken over as it is. Returns the lines for the log.
+    /// taken over as it is. Then the user's stored limits are applied again
+    /// (**which writes the power plan**), the budget on or off. Returns the
+    /// lines for the log.
     pub fn cpu_cap_at_start(&self) -> Vec<String> {
-        self.tuning.cpu_cap.at_start(&self.cap_ctx())
+        self.tuning.cpu_cap.at_start(&self.cap_ctx(), true)
     }
 
     /// Puts the cap back for a stop of the service or a shutdown of Windows;

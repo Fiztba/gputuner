@@ -7,11 +7,12 @@ public sealed record PowerPolicyRow(
     string Index, string Role, string Minimum, string Default, string Maximum, string InForce);
 
 /// <summary>
-/// The dashboard's "Power limits" card: what decides the selected GPU's power limit, from one
-/// <c>get_power_policies</c> answer. It only reads, and only when it is asked to: when a GPU is
-/// selected, when the connection comes up, and when the user presses "Read again". Each read
-/// makes the service read megabytes from the driver, so the card never polls. Nothing on it
-/// changes anything. Every member must be used on the UI thread.
+/// The "Power limits" part of the Limits page's Details: what decides the selected GPU's power
+/// limit, from one <c>get_power_policies</c> answer. It only reads, and only while the Limits
+/// page is shown: when the page is opened, when a GPU is selected or the connection comes up,
+/// and after every change this window makes or hears of (see <see cref="OnChange"/>). Each
+/// read makes the service read megabytes from the driver, so the card never polls and never
+/// reads on a timer. Nothing on it changes anything. Every member must be used on the UI thread.
 /// </summary>
 /// <remarks>
 /// The last good answer for each GPU is kept. A read that fails, or a connection that drops,
@@ -27,7 +28,6 @@ public sealed partial class PowerLimitsViewModel : ObservableObject
     private readonly Dictionary<string, IReadOnlyList<Capability>> _capabilities = new(StringComparer.Ordinal);
     private string? _gpu;
     private bool _older;
-    private bool _showPolicies;
     private string _statusLine = string.Empty;
     private bool _statusIsCaution;
     private bool _hasReading;
@@ -167,25 +167,6 @@ public sealed partial class PowerLimitsViewModel : ObservableObject
 
     public bool HasPoliciesNote => _policiesNote.Length > 0;
 
-    /// <summary>
-    /// The "Show the power policies" toggle. The table is collapsed by default so that the
-    /// card stays short.
-    /// </summary>
-    public bool ShowPolicies
-    {
-        get => _showPolicies;
-        set
-        {
-            if (!Set(ref _showPolicies, value)) return;
-            Raise(nameof(PoliciesExpanded));
-        }
-    }
-
-    /// <summary>True while the table is shown: the toggle is on and there is something in it.</summary>
-    public bool PoliciesExpanded => _showPolicies && HasAnyPolicy;
-
-    public string ShowPoliciesLabel => ShowPoliciesText;
-
     /// <summary>What could not be read, one line per item; empty when everything was.</summary>
     public IReadOnlyList<string> ErrorLines
     {
@@ -216,13 +197,16 @@ public sealed partial class PowerLimitsViewModel : ObservableObject
         Render();
     }
 
-    /// <summary>The GPU the card is about; null when none is selected. Reads it when connected.</summary>
+    /// <summary>
+    /// The GPU the card is about; null when none is selected. Reads it when connected and the
+    /// Limits page is shown; otherwise the page reads it when it is opened.
+    /// </summary>
     internal void SetGpu(string? gpu)
     {
         if (string.Equals(_gpu, gpu, StringComparison.Ordinal)) return;
         _gpu = gpu;
         Render();
-        StartRead();
+        if (_shown) StartRead();
     }
 
     /// <summary>Shows the selected GPU's reading and the line about it, whole. Makes no call.</summary>
@@ -257,9 +241,7 @@ public sealed partial class PowerLimitsViewModel : ObservableObject
         PlaceholderLine = Placeholders(policies);
         PoliciesNote = power is null || policies.Count > 0 ? string.Empty : NoPolicies(capabilities);
         Raise(nameof(HasAnyPolicy));
-        Raise(nameof(PoliciesExpanded));
 
         ErrorLines = (shown?.Errors ?? []).Where(e => e is not null).Select(ErrorLine).ToList();
-        Raise(nameof(CanReadAgain));
     }
 }

@@ -1,94 +1,71 @@
 //! The drain guard's rule (`docs/ARCHITECTURE.md`, "The guard's rule, in
-//! numbers", with "What the build fixes beyond those numbers"): a pure state
-//! machine, fed one reading a second, that says what to do. It reads no
-//! clock and touches nothing: everything it needs is in the reading
-//! ([`GuardReading`]), and what it says is returned ([`GuardAnswer`]).
-//! Every number is `gt_core::guard`'s. Every length is counted by the
-//! steady clock the reading carries ([`GuardReading::steady_ms`]); Unix time
+//! numbers", with "What the build fixes beyond those numbers", and "The
+//! guard steps down by itself"): a pure state machine, fed one reading a
+//! second, that says what the battery shows. It reads no clock and touches
+//! nothing: everything it needs is in the reading ([`GuardReading`]), and
+//! what it says is returned ([`GuardAnswer`]). Every number is
+//! `gt_core::guard`'s. Every length is counted by the steady clock the
+//! reading carries ([`GuardReading::steady_ms`]); Unix time
 //! ([`GuardReading::unix_ms`]) is only stamped, never compared.
 //!
 //! - *It judges only* readings on mains with a battery there. A reading
 //!   without a battery, or whose power state is not known, breaks every run
 //!   of readings (the low run, the run back, the flagged run) and proves
 //!   nothing. A reading **known to be on battery** ends a sag at once,
-//!   empties the resting window and ends the watch on the charge.
+//!   empties the resting window and ends the watch on the charge and the
+//!   flag's sign.
 //! - *Settling:* for [`SETTLE_SECONDS`] after the machine comes onto mains
-//!   (a new guard's first reading on mains included) and after a limit was
-//!   learned ([`Guard::learned`]) or forgotten ([`Guard::forget`]), no sag is
-//!   recognised and no flag is counted; the resting window is emptied and
-//!   gathered anew meanwhile, so that it is full once the settling is over.
-//!   A sag under way goes on to its end. A forget also forgets the evidence:
-//!   the sag before, the watch on the charge, and the pairing of a sag under
-//!   way with a later one.
+//!   (a new guard's first reading on mains included), no sag is recognised
+//!   and no flag is counted; the resting window is gathered anew meanwhile.
 //! - *The resting value* is [`resting_mv`] over the window: the voltages of
 //!   the last [`RESTING_SAMPLES`] readings that were no part of a sag nor of
-//!   the hold after one. Readings counted as low are kept out of it; a sag
-//!   keeps the value it was recognised against until it ends.
-//! - *A sag* is [`SAG_SAMPLES`] low readings running, each with the pair's
-//!   draw known and near the limit in use ([`near_limit`]). It ends after
+//!   the [`HOLD_AFTER_SAG_SECONDS`] after one. A sag keeps the value it was
+//!   recognised against until it ends.
+//! - *A sag* is [`SAG_SAMPLES`] low readings running, each with the draw
+//!   known and near the limit ([`near_limit`]). It ends after
 //!   [`SAG_END_SAMPLES`] readings running back ([`is_back`]), when the
 //!   voltage has not been read on mains for [`SAG_UNREAD_SECONDS`], or at
-//!   once on battery. A trim is wanted while it lasts and for
-//!   [`HOLD_AFTER_SAG_SECONDS`] after.
+//!   once on battery.
 //! - *Proofs:* the flag ([`FLAG_SAMPLES`] readings running on mains and
-//!   discharging); the charge ([`CHARGE_FALL_PERCENT`] under its figure at a
-//!   sag's recognition, until [`CHARGE_AFTER_SAG_SECONDS`] after its end, on
-//!   mains throughout); a second sag within [`SECOND_SAG_SECONDS`] of the
-//!   end of the one before (the lower of the two draws). Each gives
-//!   [`learned_limit_mw`]: a limit to learn, or a proof not learned from.
-//!   A proof is used once: a learning proposed is not proposed again from
-//!   the same flagged run or the same sags, whether or not it is stored.
-//! - *It never raises anything:* it answers with a trim, a limit to learn
-//!   (always under the limit in use), or nothing.
+//!   discharging; it holds at every reading of such a run); the charge
+//!   ([`CHARGE_FALL_PERCENT`] under its figure at a sag's recognition, until
+//!   [`CHARGE_AFTER_SAG_SECONDS`] after its end, on mains throughout); a
+//!   second sag within [`SECOND_SAG_SECONDS`] of the end of the one before.
+//!   A proof is acted on only near the limit; one at a lower draw is said,
+//!   once for a flagged run.
+//! - *The sign* ([`SignNow`]): a sag from its recognition to its end, and
+//!   the flag from its acted proof until it is clear in
+//!   [`FLAG_END_SAMPLES`] readings running. A reading shows it while the
+//!   voltage is low against the sag's resting value or the flag is set.
 //! - *A gap:* two readings further apart than [`GAP_SECONDS`] by the steady
 //!   clock are not one series (on Windows that clock counts the time a
-//!   machine is suspended, so it jumps by hours across a sleep, during
-//!   which the adapter may have been pulled and put back unseen). A reading
-//!   earlier than the one before is taken the same way. The guard then
-//!   forgets its evidence as a forget does ([`Guard::forget_evidence`]),
-//!   ends a sag under way unjudged, without a trim and with nothing learned
-//!   from it, ends the hold after one, empties the resting window and the
+//!   machine is suspended). A reading earlier than the one before is taken
+//!   the same way. The guard then forgets its evidence, ends a sag under
+//!   way unjudged, ends the flag's sign, empties the resting window and the
 //!   draws, and settles as after the machine comes onto mains; the gap is
-//!   said once. What is learned and stored is not the guard's and is not
-//!   touched.
+//!   said once ([`GuardAnswer::broken`]).
 
 use std::collections::VecDeque;
 
 use gt_core::guard::{
-    is_back, is_low, near_limit, resting_mv, GuardProof, GuardStatus, LearnedLimit, NotLearned,
-    Sag, CHARGE_AFTER_SAG_SECONDS, DRAW_SAMPLES, HOLD_AFTER_SAG_SECONDS, RESTING_SAMPLES,
+    is_back, is_low, resting_mv, DrainSign, GuardProof, GuardStatus, Sag, CHARGE_AFTER_SAG_SECONDS,
+    DRAW_SAMPLES, FLAG_END_SAMPLES, GAP_SECONDS, HOLD_AFTER_SAG_SECONDS, RESTING_SAMPLES,
     SAG_END_SAMPLES, SAG_SAMPLES, SAG_UNREAD_SECONDS, SECOND_SAG_SECONDS, SETTLE_SECONDS,
 };
+
+use super::hold::SignNow;
 
 mod proofs;
 mod words;
 
-pub use words::{volts_text, CALIBRATION, NEITHER, NO_BATTERY, ON_BATTERY, POWER_UNKNOWN};
+pub use words::{proof_name, volts_text, CALIBRATION, NEITHER, NO_BATTERY, ON_BATTERY, POWER_UNKNOWN};
 
 /// Seconds as milliseconds.
 fn ms(seconds: u32) -> u64 {
     u64::from(seconds) * 1_000
 }
 
-/// The longest time between two readings, by the steady clock, that the
-/// guard still takes as one series, in seconds; a longer one is a gap
-/// ([`Guard::feed`]). Twice [`SAG_UNREAD_SECONDS`], the guard's shortest
-/// length: four of the sampler's slowest intervals (5 s), twenty of its
-/// usual one (1 s), so a pass a few seconds late is no gap; a third of
-/// [`SETTLE_SECONDS`] and of the hold after a sag, a sixth of
-/// [`CHARGE_AFTER_SAG_SECONDS`], so a sleep of a minute is one. A sampler
-/// held up for the watchdog's 30 s is a gap. It belongs beside the rule's
-/// other numbers in `gt_core::guard`, which this build could not edit.
-pub const GAP_SECONDS: u32 = 2 * SAG_UNREAD_SECONDS;
-
 /// One second's readings for the guard.
-///
-/// It carries now by two clocks, each named for what it is: `steady_ms`, a
-/// clock that never goes back, which every length the guard counts is
-/// counted by (the settling, the hold after a sag, the watch on the charge,
-/// a voltage unread, a second sag within so long); and `unix_ms`, Unix
-/// time, which is only stamped on what goes on the wire (a sag's start and
-/// end, a learned limit, a proof not learned from) and never compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GuardReading {
     /// Now, in milliseconds of the clock that never goes back
@@ -106,25 +83,23 @@ pub struct GuardReading {
     pub battery_percent: Option<u32>,
     /// The battery's voltage in millivolts, from the system sample.
     pub battery_voltage_mv: Option<u32>,
-    /// What the CPU package and the GPUs draw together, counted as the
-    /// clamp counts them, in milliwatts; `None` when the clamp has none.
+    /// What the CPU package and the GPUs draw together, in milliwatts (a
+    /// GPU that was not read at its limit in force); `None` when it is not
+    /// known.
     pub draw_mw: Option<u32>,
     /// The system reserve, in milliwatts.
     pub reserve_mw: Option<u32>,
-    /// The total draw limit in use, in milliwatts.
+    /// The total draw limit in force, in milliwatts.
     pub limit_mw: Option<u32>,
 }
 
 /// What one reading came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuardAnswer {
-    /// Whether a trim is wanted now: a sag lasts, or its hold does.
-    pub trim: bool,
-    /// A limit to learn, proven by this reading. Always under the limit in
-    /// use. It counts only once stored: then [`Guard::learned`].
-    pub learn: Option<LearnedLimit>,
-    /// A proof not learned from, from this reading.
-    pub not_learned: Option<NotLearned>,
+    /// What the sign did.
+    pub sign: SignNow,
+    /// A proof that holds with this reading, near the limit.
+    pub proof: Option<GuardProof>,
     /// The newest sag, as it stands.
     pub sag: Option<Sag>,
     /// Whether a sag was recognised by this reading.
@@ -132,12 +107,17 @@ pub struct GuardAnswer {
     /// Whether a sag ended with this reading.
     pub sag_ended: bool,
     /// Whether this reading came after a gap ([`GAP_SECONDS`]), or earlier
-    /// than the reading before: nothing watched before it counts, a trim
-    /// ends, and the guard settles.
+    /// than the reading before: nothing watched before it counts, and the
+    /// guard settles.
     pub broken: bool,
-    /// What the guard is doing.
+    /// Whether this reading is known to be on battery.
+    pub on_battery: bool,
+    /// The measured draw averaged over the last readings up to this one
+    /// (the five before a first sign), in milliwatts.
+    pub draw_mw: Option<u32>,
+    /// What the guard is doing: `watching` or `cannot_watch`.
     pub status: GuardStatus,
-    /// Why it cannot watch, for `not_watching`.
+    /// Why it cannot watch, for `cannot_watch`.
     pub reason: Option<String>,
     /// What happened, with the figures that caused it: whole sentences for
     /// the log.
@@ -152,9 +132,6 @@ struct SagRun {
     back: u32,
     /// The newest reading on mains with a voltage, by the steady clock.
     last_read_ms: u64,
-    /// Whether it was under way at a forget ([`Guard::forget`]): its trim
-    /// goes on to its end, and its end is no sag a later one is paired with.
-    forgotten: bool,
 }
 
 /// The watch on the charge from a sag's recognition.
@@ -170,7 +147,7 @@ struct ChargeWatch {
 
 impl ChargeWatch {
     /// Whether the watch still runs at `steady_ms`: until its end,
-    /// inclusive. The one test of its end, which every use goes through.
+    /// inclusive.
     fn runs_at(&self, steady_ms: u64) -> bool {
         self.until_ms.is_none_or(|until| steady_ms <= until)
     }
@@ -201,8 +178,8 @@ enum EndHow {
 }
 
 /// The guard: its memory between readings. Every time it keeps is by the
-/// steady clock ([`GuardReading::steady_ms`]), which begins at zero in every
-/// process; none of it is stored: a new process has a new guard.
+/// steady clock, which begins at zero in every process; none of it is
+/// stored: a new process has a new guard.
 #[derive(Debug, Clone, Default)]
 pub struct Guard {
     /// Whether the newest reading with a known power state was on mains.
@@ -212,16 +189,18 @@ pub struct Guard {
     /// The voltage and the draw of the low readings running.
     low: Vec<(u32, u32)>,
     sag: Option<SagRun>,
+    /// Until when, after a sag's end, no new sag is looked for.
     hold_until_ms: Option<u64>,
     previous: Option<Ended>,
     charge: Option<ChargeWatch>,
     flagged: u32,
-    /// Whether the flagged run under way has been said not to be learned
-    /// from.
+    /// Whether the flagged run under way has been said (acted on or not).
     flag_said: bool,
-    /// Whether the flagged run under way has proposed a learning.
-    flag_proposed: bool,
-    /// The pair's draw of the last [`DRAW_SAMPLES`] readings.
+    /// Whether the flag's sign lasts.
+    flag_sign: bool,
+    /// Readings running without the flag while its sign lasts.
+    flag_clear: u32,
+    /// The draw of the last [`DRAW_SAMPLES`] readings.
     draws: VecDeque<Option<u32>>,
     last_sag: Option<Sag>,
     status: Option<(GuardStatus, Option<String>)>,
@@ -245,19 +224,17 @@ impl Guard {
     }
 
     /// When the settling ends, in milliseconds of the steady clock, while
-    /// the guard settles: its newest reading was on mains, judged (the
-    /// status is `watching` or `trimming`) and taken before the settling's
-    /// end. `None` before the first reading and once it judges.
+    /// the guard settles: its newest reading was on mains, watched and
+    /// taken before the settling's end. `None` before the first reading and
+    /// once it judges.
     pub fn settling_until_steady_ms(&self) -> Option<u64> {
-        let judging = matches!(self.status, Some((GuardStatus::Watching | GuardStatus::Trimming, _)));
+        let judging = matches!(self.status, Some((GuardStatus::Watching, _)));
         (judging && self.on_mains && self.read_at_ms < self.settle_until_ms).then_some(self.settle_until_ms)
     }
 
     /// When the settling ends, for display, in whole seconds since 1970
-    /// (rounded up), while the guard settles ([`Guard::settling_until_steady_ms`]):
-    /// Unix time now (`unix_ms`) plus what is left of the settling by the
-    /// steady clock now (`steady_ms`). It moves when the wall clock is set;
-    /// the settling itself does not.
+    /// (rounded up): Unix time now plus what is left of it by the steady
+    /// clock now.
     pub fn settling_until_unix_s(&self, steady_ms: u64, unix_ms: u64) -> Option<u64> {
         let until = self.settling_until_steady_ms()?;
         Some(unix_ms.saturating_add(until.saturating_sub(steady_ms)).div_ceil(1_000))
@@ -268,82 +245,45 @@ impl Guard {
         self.last_sag
     }
 
-    /// Says that a limit this guard proposed was stored, at `steady_ms` of
-    /// the steady clock: nothing is judged for [`SETTLE_SECONDS`], and the
-    /// resting window is gathered anew.
-    pub fn learned(&mut self, steady_ms: u64) {
-        self.settle(steady_ms);
+    /// When the newest reading was taken, by the steady clock; `None`
+    /// before the first.
+    pub fn read_at_ms(&self) -> Option<u64> {
+        self.before.map(|(steady, _)| steady)
     }
 
-    /// Begins the settling again from `steady_ms` of the steady clock (after
-    /// a limit was learned or forgotten): the runs and the resting window
-    /// start anew.
-    pub fn settle(&mut self, steady_ms: u64) {
+    /// Begins the settling again from `steady_ms`: the runs and the resting
+    /// window start anew.
+    fn settle(&mut self, steady_ms: u64) {
         self.settle_until_ms = steady_ms.saturating_add(ms(SETTLE_SECONDS));
         self.window.clear();
         self.low.clear();
         self.flagged = 0;
         self.flag_said = false;
-        self.flag_proposed = false;
     }
 
-    /// What a forget of the learned limit, or a new adapter rating, does
-    /// (at `steady_ms` of the steady clock): it settles again
-    /// ([`Guard::settle`]), and forgets the evidence ([`Guard::forget_evidence`]).
-    /// Until 2026-12-02 a forget only settled: a sag from before it, or
-    /// under the adapter before, could prove a limit within seconds of the
-    /// settling's end. Returns whether there was evidence.
-    pub fn forget(&mut self, steady_ms: u64) -> bool {
-        let seen = self.forget_evidence(steady_ms);
-        self.settle(steady_ms);
-        seen
-    }
-
-    /// Forgets every piece of evidence a later reading could use as proof,
-    /// without settling again: the sag before (which a second sag is paired
-    /// with), the watch on the charge after a sag, and the flagged run. A
-    /// sag under way goes on, with its trim and its hold, to its end, which
-    /// is then no sag a later one is paired with. What "forget what was
-    /// learned" does with nothing learned: no limit changes, so the guard
-    /// does not settle again and its state does not change. Returns whether
-    /// there was such evidence (as of `steady_ms`).
-    pub fn forget_evidence(&mut self, steady_ms: u64) -> bool {
-        let pairing = self.sag.is_some_and(|run| !run.forgotten);
-        let previous = self.previous.is_some_and(|ended| steady_ms.saturating_sub(ended.end_ms) <= ms(SECOND_SAG_SECONDS));
-        let charge = self.charge.is_some_and(|watch| watch.runs_at(steady_ms));
-        let seen = previous || charge || self.flagged > 0 || pairing;
+    /// Forgets every piece of evidence a later reading could use as proof:
+    /// the sag before, the watch on the charge after a sag, the flagged run
+    /// and the flag's sign.
+    fn forget_evidence(&mut self) {
         self.flagged = 0;
         self.flag_said = false;
-        self.flag_proposed = false;
+        self.flag_sign = false;
+        self.flag_clear = 0;
         self.previous = None;
         self.charge = None;
-        if let Some(run) = self.sag.as_mut() {
-            run.forgotten = true;
-        }
-        seen
     }
 
-    /// Notes the cap a sag's trim lowered to (`None`: none), on the sag
-    /// under way, or on the newest sag when it has ended.
-    pub fn note_trim(&mut self, trimmed_to_mhz: Option<u32>) {
-        if let Some(run) = self.sag.as_mut() {
-            run.sag.trimmed_to_mhz = trimmed_to_mhz;
-            self.last_sag = Some(run.sag);
-        } else if let Some(sag) = self.last_sag.as_mut() {
-            sag.trimmed_to_mhz = trimmed_to_mhz;
-        }
-    }
-
-    /// Takes one second's readings and says what to do.
+    /// Takes one second's readings and says what the battery shows.
     pub fn feed(&mut self, r: &GuardReading) -> GuardAnswer {
         let mut a = GuardAnswer {
-            trim: false,
-            learn: None,
-            not_learned: None,
+            sign: SignNow::default(),
+            proof: None,
             sag: None,
             new_sag: false,
             sag_ended: false,
             broken: false,
+            on_battery: r.on_ac == Some(false),
+            draw_mw: None,
             status: GuardStatus::Watching,
             reason: None,
             lines: Vec::new(),
@@ -363,6 +303,7 @@ impl Guard {
         while self.draws.len() > DRAW_SAMPLES as usize {
             self.draws.pop_front();
         }
+        a.draw_mw = self.average_draw();
         match r.on_ac {
             Some(false) => self.left_mains(r, &mut a),
             Some(true) if !self.on_mains => {
@@ -375,7 +316,7 @@ impl Guard {
         let (status, reason) = match watchable(r) {
             Err(why) => {
                 self.unjudged(r);
-                (GuardStatus::NotWatching, Some(why.to_owned()))
+                (GuardStatus::CannotWatch, Some(why.to_owned()))
             }
             Ok(()) => {
                 self.judge(r, &mut a);
@@ -386,21 +327,46 @@ impl Guard {
             self.end_sag(r, EndHow::Unread, &mut a);
         }
         self.charge_watch(r.steady_ms);
-        let holding = self.hold_until_ms.is_some_and(|until| r.steady_ms < until);
-        if !holding {
+        if self.hold_until_ms.is_some_and(|until| r.steady_ms >= until) {
             self.hold_until_ms = None;
         }
-        a.trim = self.sag.is_some() || holding;
-        a.status = if status == GuardStatus::Watching && a.trim { GuardStatus::Trimming } else { status };
+        self.flag_sign_step(r, &mut a);
+        a.sign.lasts = self.sag.is_some() || self.flag_sign;
+        a.status = status;
         a.reason = reason;
         a.sag = self.last_sag;
         self.status = Some((a.status, a.reason.clone()));
         a
     }
 
+    /// The draw averaged over the readings in which it was known among the
+    /// last [`DRAW_SAMPLES`]; `None` when it was known in none.
+    fn average_draw(&self) -> Option<u32> {
+        let known: Vec<u32> = self.draws.iter().flatten().copied().collect();
+        (!known.is_empty()).then(|| average(known.into_iter()))
+    }
+
+    /// The flag's sign at this reading: it shows while the flag is set on
+    /// mains, and ends after [`FLAG_END_SAMPLES`] readings running without.
+    fn flag_sign_step(&mut self, r: &GuardReading, a: &mut GuardAnswer) {
+        if !self.flag_sign || a.sign.begins == Some(DrainSign::Discharging) {
+            return;
+        }
+        if r.on_ac == Some(true) && r.discharging == Some(true) {
+            self.flag_clear = 0;
+            a.sign.shows = true;
+            return;
+        }
+        self.flag_clear = self.flag_clear.saturating_add(1);
+        if self.flag_clear >= FLAG_END_SAMPLES {
+            self.flag_sign = false;
+            self.flag_clear = 0;
+            a.lines.push(words::flag_ended());
+        }
+    }
+
     /// The watch on the charge while it runs at `steady_ms`; one whose end
-    /// has passed is dropped here, so that no step, in whatever order,
-    /// counts it.
+    /// has passed is dropped here.
     fn charge_watch(&mut self, steady_ms: u64) -> Option<&mut ChargeWatch> {
         if self.charge.is_some_and(|watch| !watch.runs_at(steady_ms)) {
             self.charge = None;
@@ -410,14 +376,13 @@ impl Guard {
 
     /// The readings broke before `r` (a gap, or `r` earlier than the
     /// reading before, which was taken at `before_unix_ms` of Unix time):
-    /// the evidence is forgotten as a forget does, a sag under way ends
-    /// unjudged (stamped when it was last seen), its trim and the hold
-    /// after a sag end, the draws and the resting window are emptied, and
-    /// the guard settles as after the machine comes onto mains (from the
-    /// next reading on mains, this one included). Said once.
+    /// the evidence is forgotten, a sag under way ends unjudged (stamped
+    /// when it was last seen), the draws and the resting window are
+    /// emptied, and the guard settles as after the machine comes onto
+    /// mains. Said once.
     fn broke(&mut self, r: &GuardReading, how: Break, before_unix_ms: u64, a: &mut GuardAnswer) {
         a.broken = true;
-        self.forget_evidence(r.steady_ms);
+        self.forget_evidence();
         let sag = self.sag.take().map(|run| {
             let mut sag = run.sag;
             sag.ended_at_unix_s = Some(before_unix_ms / 1_000);
@@ -427,16 +392,16 @@ impl Guard {
             self.last_sag = Some(sag);
             a.sag_ended = true;
         }
-        let trimmed = sag.is_some() || self.hold_until_ms.is_some();
         self.hold_until_ms = None;
         self.draws.clear();
         self.settle(r.steady_ms);
         self.on_mains = false;
-        a.lines.push(words::broke(how, sag.as_ref(), trimmed));
+        a.lines.push(words::broke(how, sag.as_ref()));
     }
 
     /// A reading known to be on battery: a sag ends at once, the resting
-    /// window is emptied, every run and the watch on the charge end.
+    /// window is emptied, every run, the watch on the charge and the flag's
+    /// sign end.
     fn left_mains(&mut self, r: &GuardReading, a: &mut GuardAnswer) {
         self.on_mains = false;
         if self.sag.is_some() {
@@ -446,7 +411,8 @@ impl Guard {
         self.low.clear();
         self.flagged = 0;
         self.flag_said = false;
-        self.flag_proposed = false;
+        self.flag_sign = false;
+        self.flag_clear = 0;
         self.charge = None;
     }
 
@@ -457,7 +423,6 @@ impl Guard {
         self.low.clear();
         self.flagged = 0;
         self.flag_said = false;
-        self.flag_proposed = false;
         if let Some(run) = self.sag.as_mut() {
             run.back = 0;
         }
@@ -470,13 +435,14 @@ impl Guard {
     /// both.
     fn judge(&mut self, r: &GuardReading, a: &mut GuardAnswer) {
         let settling = r.steady_ms < self.settle_until_ms;
-        let holding = self.hold_until_ms.is_some_and(|until| r.steady_ms < until);
+        let pausing = self.hold_until_ms.is_some_and(|until| r.steady_ms < until);
         let back = self.sag.as_mut().map(|run| {
             match r.battery_voltage_mv {
                 Some(voltage) => {
                     run.last_read_ms = r.steady_ms;
                     run.sag.fall_mv = run.sag.fall_mv.max(run.sag.resting_mv.saturating_sub(voltage));
                     run.back = if is_back(voltage, run.sag.resting_mv) { run.back + 1 } else { 0 };
+                    a.sign.shows |= is_low(voltage, run.sag.resting_mv);
                 }
                 None => run.back = 0,
             }
@@ -490,7 +456,7 @@ impl Guard {
                 }
             }
             None => match r.battery_voltage_mv {
-                Some(voltage) if !holding => self.look_at(r, voltage, settling, a),
+                Some(voltage) if !pausing => self.look_at(r, voltage, settling, a),
                 _ => self.low.clear(),
             },
         }
@@ -498,12 +464,12 @@ impl Guard {
         self.flag(r, settling, a);
     }
 
-    /// A voltage with no sag under way and no hold: counted as low, or
-    /// taken into the resting window.
+    /// A voltage with no sag under way and no pause after one: counted as
+    /// low, or taken into the resting window.
     fn look_at(&mut self, r: &GuardReading, voltage: u32, settling: bool, a: &mut GuardAnswer) {
         let window: Vec<u32> = self.window.iter().copied().collect();
         let near = match (r.draw_mw, r.reserve_mw, r.limit_mw) {
-            (Some(draw), Some(reserve), Some(limit)) => near_limit(draw, reserve, limit).then_some(draw),
+            (Some(draw), Some(reserve), Some(limit)) => gt_core::guard::near_limit(draw, reserve, limit).then_some(draw),
             _ => None,
         };
         match (resting_mv(&window), near) {
@@ -523,7 +489,7 @@ impl Guard {
         }
     }
 
-    /// The low run is a sag.
+    /// The low run is a sag: the first sign, or a sign that returns.
     fn recognise(&mut self, r: &GuardReading, resting_mv: u32, a: &mut GuardAnswer) {
         let draw_mw = average(self.low.iter().map(|&(_, draw)| draw));
         let deepest = self.low.iter().map(|&(voltage, _)| voltage).min().unwrap_or(resting_mv);
@@ -533,12 +499,14 @@ impl Guard {
             resting_mv,
             fall_mv: resting_mv.saturating_sub(deepest),
             draw_mw,
-            trimmed_to_mhz: None,
             ended_at_unix_s: None,
         };
-        self.sag = Some(SagRun { sag, back: 0, last_read_ms: r.steady_ms, forgotten: false });
+        self.sag = Some(SagRun { sag, back: 0, last_read_ms: r.steady_ms });
         self.last_sag = Some(sag);
         a.new_sag = true;
+        a.sign.begins = Some(DrainSign::Sag);
+        // The reading that completes the run is low itself.
+        a.sign.shows = true;
         a.lines.push(words::sag_recognised(&sag, r));
         self.charge = Some(ChargeWatch { from_percent: r.battery_percent, draw_mw, until_ms: None });
         let before = self.previous.take();
@@ -550,7 +518,7 @@ impl Guard {
     }
 
     /// Ends the sag under way with the reading `r`: its end stamped by Unix
-    /// time, the hold, the watch on the charge and the time for a second
+    /// time, the pause, the watch on the charge and the time for a second
     /// sag counted from it by the steady clock.
     fn end_sag(&mut self, r: &GuardReading, how: EndHow, a: &mut GuardAnswer) {
         let Some(run) = self.sag.take() else { return };
@@ -559,8 +527,7 @@ impl Guard {
         self.last_sag = Some(sag);
         let steady_ms = r.steady_ms;
         self.hold_until_ms = Some(steady_ms.saturating_add(ms(HOLD_AFTER_SAG_SECONDS)));
-        // A sag from before a forget proves nothing with a later one.
-        self.previous = (!run.forgotten).then_some(Ended { end_ms: steady_ms, draw_mw: sag.draw_mw });
+        self.previous = Some(Ended { end_ms: steady_ms, draw_mw: sag.draw_mw });
         if let Some(watch) = self.charge.as_mut() {
             watch.until_ms = Some(steady_ms.saturating_add(ms(CHARGE_AFTER_SAG_SECONDS)));
         }
@@ -596,7 +563,7 @@ pub fn watch_status(
     let reading = GuardReading { on_ac, battery_present, discharging, battery_voltage_mv, ..GuardReading::default() };
     match watchable(&reading) {
         Ok(()) => (GuardStatus::Watching, None),
-        Err(why) => (GuardStatus::NotWatching, Some(why.to_owned())),
+        Err(why) => (GuardStatus::CannotWatch, Some(why.to_owned())),
     }
 }
 

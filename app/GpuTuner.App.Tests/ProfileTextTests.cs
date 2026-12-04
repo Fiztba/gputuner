@@ -115,9 +115,17 @@ public sealed class ProfileTextTests
             "Saved the profile Evening.",
             TuningViewModel.ProfileSavedMessage("Evening", new PutProfileResult(null!)));
         Assert.Equal("Deleted the profile Cooler.", TuningViewModel.ProfileDeletedMessage("Cooler"));
-        Assert.Equal("Delete the profile Cooler?", TuningViewModel.DeleteQuestion("Cooler"));
+        Assert.Equal("Delete the profile \"Cooler\"?", TuningViewModel.DeleteQuestion("Cooler", atStart: false).Title);
+        Assert.Empty(TuningViewModel.DeleteQuestion("Cooler", atStart: false).Lines);
+        // The profile applied at the start of Windows: what deleting it costs, in one line.
+        var atStart = TuningViewModel.DeleteQuestion("Quiet", atStart: true);
+        Assert.Equal("Delete the profile \"Quiet\"?", atStart.Title);
+        Assert.Equal(["Windows then starts without a profile."], atStart.Lines);
+        Assert.Equal(("Delete", "Cancel"), (atStart.GoLabel, atStart.CancelLabel));
+        Assert.False(atStart.HasDetails);
+        Assert.False(atStart.IsCaution);
         // A profile the service gave no name is still spoken of.
-        Assert.Equal("Delete the profile?", TuningViewModel.DeleteQuestion(" "));
+        Assert.Equal("Delete the profile?", TuningViewModel.DeleteQuestion(" ", atStart: false).Title);
         Assert.Equal("Deleted the profile.", TuningViewModel.ProfileDeletedMessage(null));
     }
 
@@ -359,10 +367,10 @@ public sealed class ProfileTextTests
             Assert.False(row.CanSetAtStart);
         });
         var asked = 0;
-        card.ConfirmDelete = _ =>
+        card.AskDelete = _ =>
         {
             asked++;
-            return true;
+            return Answer.Go;
         };
         Assert.True(card.DeleteProfileAsync("p-9c2e77a0d4415b66").IsCompletedSuccessfully);
         Assert.Equal(0, asked);

@@ -39,6 +39,13 @@ public sealed partial class OverrideViewModel
 
     public bool HasKeepWaitLine => KeepWaitLine.Length > 0;
 
+    /// <summary>The same wait in the trial bar's few words: "Keep is possible at 16:03:01."; empty without one.</summary>
+    internal string KeepShortLine =>
+        KeepWaits && _gpu is { } gpu && _keepAt.TryGetValue(gpu, out var wait) ? KeepPossibleText(wait.At) : string.Empty;
+
+    internal static string KeepPossibleText(DateTimeOffset at) =>
+        "Keep is possible at " + at.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + ".";
+
     /// <summary>
     /// Notes what <paramref name="state"/>, just stored for <paramref name="gpu"/>, says of Keep,
     /// and for a wait starts the one read at its end.

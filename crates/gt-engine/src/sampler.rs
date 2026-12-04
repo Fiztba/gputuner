@@ -41,11 +41,14 @@ use crate::idle::Gate;
 
 mod cpu_power;
 mod source;
+mod speeds;
 mod voltage;
 
 pub use cpu_power::{CpuMeter, NO_CPU_METER, REOPEN_AFTER_FAILURES, REOPEN_PACE};
 use cpu_power::CpuPower;
 pub use source::{PlatformSystemSource, SystemSource, NO_BUSY_METER};
+pub use speeds::{SpeedMeter, Wanted, NO_SPEED_METER};
+use speeds::Speeds;
 pub use voltage::{VoltageMeter, NO_VOLTAGE_METER};
 use voltage::Voltage;
 
@@ -181,6 +184,11 @@ struct Shared {
     cpu: Mutex<CpuPower>,
     /// The reader of the battery's voltage, read in every pass.
     voltage: Mutex<Voltage>,
+    /// The reader of the cores' speeds, open only while they are wanted.
+    speeds: Mutex<Speeds>,
+    /// Whether the cores' speeds are wanted (the adapter power budget is
+    /// on); `None` until the engine says, and then they are not.
+    speeds_wanted: Mutex<Option<Wanted>>,
     /// Whether that meter is open now, and the reason when not; kept apart
     /// so that asking never waits for a pass that is reading the meter.
     cpu_status: Mutex<Result<(), String>>,
@@ -253,6 +261,9 @@ impl Shared {
         system.cpu_package_power_mw = self.read_cpu();
         // So does the battery's voltage, from its own reader.
         system.battery_voltage_mv = lock(&self.voltage).read(&*self.system, Instant::now());
+        // And the cores' speeds, only while they are wanted.
+        let wanted = lock(&self.speeds_wanted).clone().is_some_and(|wanted| wanted());
+        system.cpu_class_mhz = lock(&self.speeds).pass(wanted, &*self.system);
         // Only a GPU that is awake is asked; one that rests or is powered
         // down gets a sample with its state and nothing else.
         let verdicts = self.gate.judge(&self.ids, self.counted_ms);
@@ -434,6 +445,8 @@ impl Sampler {
             ids,
             counted_ms: config.counted_ms,
             voltage: Mutex::new(voltage),
+            speeds: Mutex::new(Speeds::default()),
+            speeds_wanted: Mutex::new(None),
             slots,
             cpu_status: Mutex::new(cpu.status()),
             cpu: Mutex::new(cpu),
@@ -539,6 +552,13 @@ impl Sampler {
     /// subscription carries both in the order they happen.
     pub(crate) fn subscribers(&self) -> Arc<Subscribers> {
         Arc::clone(&self.shared.subscribers)
+    }
+
+    /// Says, pass by pass, whether the cores' speeds are wanted: the engine
+    /// hands in "the adapter power budget is on". Until it is called they
+    /// are never read.
+    pub(crate) fn want_speeds_when(&self, wanted: Wanted) {
+        *lock(&self.shared.speeds_wanted) = Some(wanted);
     }
 
     /// The flag that makes every later pass take no sample: GPU samples and

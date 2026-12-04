@@ -81,10 +81,15 @@ public static class Elevation
         ": run gputuner service stage and gputuner service install, then start " + Protocol.WindowProgramName +
         " from the program folder.";
 
-    /// <summary>The standing line of a window that was started as administrator from a place that is not protected.</summary>
+    /// <summary><see cref="NotProtectedText"/> as what to do, in one line, for the bar above the page.</summary>
+    public const string NotProtectedShort = "Start GPUTuner from its installed folder to run it as administrator.";
+
+    /// <summary>
+    /// The line, in Overview's Details, of a window that was started as administrator from a
+    /// place that is not protected. A fact, not a warning: it is also in the report.
+    /// </summary>
     public static string ElevatedUnprotectedText(string path) =>
-        "This window runs as administrator from a folder that is not protected (" + path + "): programs " +
-        "without administrator rights could have changed what runs here.";
+        "Running as administrator from a folder that is not protected: " + path;
 
     /// <summary>
     /// Starts this program again with Windows' "run as administrator", once its file and

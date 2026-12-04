@@ -8,11 +8,6 @@ struct Fake {
     settings: Option<Value>,
     refuse_with: Option<&'static str>,
     system: Value,
-    /// What `get_budget` answers with as its learned limit, in milliwatts;
-    /// a rating other than the one before forgets it, as the service does.
-    learned_mw: Option<u64>,
-    /// Whether `get_budget` is answered at all.
-    budget_read: bool,
     calls: Vec<(Method, Value)>,
 }
 
@@ -43,18 +38,9 @@ impl Source for Fake {
                 .clone()
                 .map(|settings| json!({ "settings": settings }))
                 .ok_or_else(|| refused("unavailable")),
-            Method::GetBudget if self.budget_read => Ok(json!({
-                "state": { "guard": { "status": "off", "learned": self.learned_mw.map(|mw| json!({
-                    "mw": mw, "at_unix_s": 1, "draw_mw": 262_000, "proof": "second_sag"
-                })) } }
-            })),
             Method::SetAdapterRating => match self.refuse_with {
                 Some(code) => Err(refused(code)),
                 None => {
-                    let before = self.settings.as_ref().map(|settings| settings["adapter_rating_mw"].clone());
-                    if before.as_ref() != Some(&params["rating_mw"]) {
-                        self.learned_mw = None;
-                    }
                     self.settings = Some(json!({ "adapter_rating_mw": params["rating_mw"] }));
                     Ok(json!({ "settings": { "adapter_rating_mw": params["rating_mw"] } }))
                 }
@@ -166,11 +152,8 @@ fn adapter_show_set_and_clear() {
         fake.calls,
         [
             (Method::GetSettings, json!({})),
-            // What is learned is read before each change; with nothing
-            // learned (here: a budget that cannot be read) not after it.
-            (Method::GetBudget, json!({})),
+            // Nothing of the budget is read: a new rating forgets nothing.
             (Method::SetAdapterRating, json!({ "rating_mw": 330_000 })),
-            (Method::GetBudget, json!({})),
             (Method::SetAdapterRating, json!({ "rating_mw": null })),
         ]
     );
@@ -182,49 +165,6 @@ fn adapter_show_set_and_clear() {
     let json: Value = serde_json::from_str(&run(&mut fake, &clear, true).unwrap()).unwrap();
     assert_eq!(json["settings"]["adapter_rating_mw"], Value::Null);
     assert_eq!(json["action"], "clear");
-}
-
-#[test]
-fn a_new_rating_says_that_the_learned_limit_went_with_it_and_the_same_rating_does_not() {
-    let rated = json!({ "adapter_rating_mw": 330_000 });
-    let learned =
-        || Fake { settings: Some(rated.clone()), learned_mw: Some(285_000), budget_read: true, ..Fake::default() };
-    // Another rating: the service forgets, and the answer says so.
-    let mut fake = learned();
-    assert_eq!(
-        run(&mut fake, &Command::Adapter(AdapterAction::Set(280_000)), false).unwrap(),
-        "stored. adapter rating (source: fake): 280.0 W\n\
-         The total draw limit of 285.0 W that the drain guard had learned was forgotten with it: it was \
-         learned for the adapter before. (gputuner budget shows the limit in use now.)\n"
-    );
-    assert_eq!(
-        fake.calls.iter().map(|(method, _)| *method).collect::<Vec<_>>(),
-        [Method::GetBudget, Method::SetAdapterRating, Method::GetBudget]
-    );
-    // Clearing it forgets as well, and `--json` carries the figure.
-    let mut fake = learned();
-    let json: Value =
-        serde_json::from_str(&run(&mut fake, &Command::Adapter(AdapterAction::Clear), true).unwrap()).unwrap();
-    assert_eq!(json["forgot_learned_limit_mw"], 285_000);
-    // The same rating again: nothing is forgotten and nothing is said of it.
-    let mut fake = learned();
-    assert_eq!(
-        run(&mut fake, &Command::Adapter(AdapterAction::Set(330_000)), false).unwrap(),
-        "stored. adapter rating (source: fake): 330.0 W\n"
-    );
-    let json: Value = serde_json::from_str(
-        &run(&mut fake, &Command::Adapter(AdapterAction::Set(330_000)), true).unwrap(),
-    )
-    .unwrap();
-    assert!(json.get("forgot_learned_limit_mw").is_none(), "{json}");
-    // Showing the rating asks for nothing but the settings.
-    let mut fake = learned();
-    run(&mut fake, &Command::Adapter(AdapterAction::Show), false).unwrap();
-    assert_eq!(fake.calls, [(Method::GetSettings, json!({}))]);
-    // A refusal is the refusal, whatever was learned.
-    let mut fake = Fake { refuse_with: Some("access_denied"), ..learned() };
-    let error = run(&mut fake, &Command::Adapter(AdapterAction::Set(280_000)), false).unwrap_err();
-    assert!(matches!(error, CliError::NotPermitted(_)), "{error:?}");
 }
 
 #[test]

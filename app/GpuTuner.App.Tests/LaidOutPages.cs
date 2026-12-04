@@ -10,48 +10,52 @@ using GpuTuner.App.ViewModels;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The window's real strip and its three pages, bound to a view model and laid out in memory at
-/// the size the window's content area has. Use it on <see cref="WpfHost.Ui"/> only. Nothing is
-/// ever shown.
+/// The window's real frame (the sidebar and its five pages), bound to a view model and laid out
+/// in memory at the size of the window's inside. Use it on <see cref="WpfHost.Ui"/> only.
+/// Nothing is ever shown.
 /// </summary>
 internal sealed class LaidOutPages
 {
-    /// <summary>The content area under the menu and above the status bar, at the window's smallest size (720 by 480).</summary>
-    public static readonly Size Smallest = new(704, 393);
+    /// <summary>The window's inside at its smallest size (720 by 480): the frame and title bar take 16 by 39.</summary>
+    public static readonly Size Smallest = new(704, 441);
 
     /// <summary>The same at the window's usual size (1100 by 720).</summary>
-    public static readonly Size Usual = new(1084, 633);
+    public static readonly Size Usual = new(1084, 681);
+
+    /// <summary>
+    /// A page's width beside the sidebar at those two sizes: the sidebar is icons only at the
+    /// smallest, and has its words at the usual size.
+    /// </summary>
+    public static readonly double[] PageWidths = [Smallest.Width - PagesView.SidebarNarrow, Usual.Width - PagesView.SidebarWide];
 
     private readonly Border _root;
 
     public LaidOutPages(MainViewModel window, Size size)
     {
         View = new PagesView { DataContext = window };
-        // What MainWindow's style gives its content: background, font and layout rounding.
-        _root = new Border
-        {
-            Child = View,
-            Width = size.Width,
-            Height = size.Height,
-            Background = (Brush)Application.Current.FindResource("WindowBrush"),
-            UseLayoutRounding = true,
-        };
-        TextElement.SetFontFamily(_root, new FontFamily("Segoe UI"));
-        TextElement.SetFontSize(_root, 13);
-        TextElement.SetForeground(_root, (Brush)Application.Current.FindResource("TextBrush"));
+        _root = new Border { Child = View, Width = size.Width, Height = size.Height };
+        WpfHost.AsWindow(_root);
     }
 
     public PagesView View { get; }
 
+    /// <summary>The pages, as a tab control without its strip; the sidebar chooses among them.</summary>
     public TabControl Strip => View.Strip;
+
+    /// <summary>The whole frame, sidebar and page.</summary>
+    public FrameworkElement Frame => View;
 
     /// <summary>
     /// The page's own panel, inside its scroll viewer: everything on the page lies within it. The
-    /// "Adapter budget" page's while the strip shows it, "Beyond factory limits"'s otherwise.
+    /// panel of the page the sidebar shows.
     /// </summary>
-    public FrameworkElement PageRoot => (FrameworkElement)(Strip.SelectedIndex == MainViewModel.BudgetPageIndex
-        ? View.BudgetViewPage.FindName("PageRoot")
-        : View.OverrideViewPage.FindName("PageRoot"));
+    public FrameworkElement PageRoot => (FrameworkElement)(Strip.SelectedIndex switch
+    {
+        MainViewModel.OverviewPageIndex => View.OverviewPage.FindName("PageRoot"),
+        MainViewModel.LimitsPageIndex => View.LimitsPage.FindName("PageRoot"),
+        MainViewModel.ProfilesPageIndex => View.ProfilesPage.FindName("PageRoot"),
+        _ => View.BudgetViewPage.FindName("PageRoot"),
+    });
 
     /// <summary>Measures and arranges everything at <paramref name="size"/>, as a window would.</summary>
     public void Layout(Size? size = null)
@@ -165,6 +169,18 @@ internal sealed class LaidOutPages
         var height = Math.Ceiling(PageRoot.ActualHeight + 80);
         Layout(new Size(width, height));
         var bitmap = new RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(_root);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var file = File.Create(Path.Combine(folder, name + ".png"));
+        encoder.Save(file);
+    }
+
+    /// <summary>Saves a picture of the frame as it is laid out now: what the window would show, no more.</summary>
+    public void SaveWindow(string folder, string name)
+    {
+        Directory.CreateDirectory(folder);
+        var bitmap = new RenderTargetBitmap((int)_root.Width, (int)_root.Height, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(_root);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));

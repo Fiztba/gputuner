@@ -125,6 +125,31 @@ fn set_and_clear_answer_as_their_wire_examples_and_log_every_write() {
     rig.finish();
 }
 
+/// A limit for each group (since 2026-12-03): the answer is the example's,
+/// only the classes named with a limit are written, and the log says so.
+#[test]
+fn limits_by_group_answer_as_their_wire_example_and_write_only_their_classes() {
+    const WHO: &str = "S-1-5-21-7-7-7-2101";
+    let (plan, other) = (unique_plan(), unique_plan());
+    let rig = Rig::start("cap-limits", cap_plan(&plan, &other), administrator(WHO));
+    let mut client = rig.server.connect();
+    let raw = client.call(m::SetCpuCap::NAME, schema("set_cpu_limits.request.json")["params"].clone());
+    let raw = raw.outcome.unwrap();
+    let mut example = schema("set_cpu_limits.response.json")["result"].clone();
+    example["state"]["plan"] = json!(plan);
+    example["state"]["applied_at_unix_s"] = raw["state"]["applied_at_unix_s"].clone();
+    assert_eq!(raw, example);
+    assert_eq!(rig.plan.caps(&plan), Some([3_000, 0, 4_500]));
+    assert_eq!(rig.plan.writes_of(1), 0, "{:?}", rig.plan.class_writes());
+    // Class 0, 1 and 2 in turn.
+    let written = lines(WHO, "cap: 3000 MHz / nothing / 4500 MHz written by class to the power plan");
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(written[0].contains(&plan), "{written:?}");
+    let asked = lines(WHO, "cap: set_cpu_cap by S-1-5-21-7-7-7-2101 to class 2: 4500 MHz");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    rig.finish();
+}
+
 #[test]
 fn a_standard_user_reads_the_cap_and_may_not_change_it() {
     const WHO: &str = "S-1-5-21-7-7-7-3001";

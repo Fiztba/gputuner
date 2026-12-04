@@ -36,4 +36,26 @@ public sealed class CpuCapStateTests
         Assert.Null(state.AbsentClasses);
         Assert.Equal(CpuCapStatus.Applied, state.Status);
     }
+
+    [Fact]
+    public void AServiceWithoutTheGroupsIsToldFromItsAnswerAndTheGroupsAreNotWritten()
+    {
+        var older = JsonSerializer.Deserialize<CpuCapState>(Windows10, JsonOptions.Wire)!;
+        Assert.Null(older.Groups);
+        Assert.True(older.IsFromOlderService);
+        Assert.DoesNotContain("groups", JsonSerializer.Serialize(older, JsonOptions.Wire));
+
+        var newer = Windows10.Replace(
+            "\"absent_classes\":[2]",
+            "\"absent_classes\":[2],\"groups\":[{\"class\":0,\"kind\":\"all\",\"cores\":8," +
+            "\"logical_processors\":[],\"limit_mhz\":null,\"guard_mhz\":null,\"written_mhz\":null," +
+            "\"before_mhz\":0,\"top_mhz\":4800,\"from_a_newer_service\":1}]");
+        var state = JsonSerializer.Deserialize<CpuCapState>(newer, JsonOptions.Wire)!;
+        Assert.False(state.IsFromOlderService);
+        Assert.Equal(CoreGroupKind.All, state.Groups!.Single().Kind);
+        Assert.Equal(4800, state.Groups![0].TopMhz);
+
+        var other = newer.Replace("\"kind\":\"all\"", "\"kind\":\"something_new\"");
+        Assert.Equal(CoreGroupKind.Other, JsonSerializer.Deserialize<CpuCapState>(other, JsonOptions.Wire)!.Groups![0].Kind);
+    }
 }

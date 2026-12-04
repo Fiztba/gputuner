@@ -62,7 +62,10 @@ pub use limit::FakeLimit;
 pub use load::{FakeBusy, FakeLoad};
 pub use offline::{CeilingRegistry, FAKE_SUBKEY};
 pub use platform::{FakePlatform, FakeWrite};
-pub use power_plan::{FakePlanWrite, FakePowerPlan, BALANCED, HIGH_PERFORMANCE, POWER_SAVER};
+pub use power_plan::{
+    group, laptop_groups, three_groups, FakePlanWrite, FakePowerPlan, BALANCED, HIGH_PERFORMANCE,
+    POWER_SAVER,
+};
 
 /// A system source whose answer the test chooses and can change while the
 /// sampler runs. The default is a machine with no battery, on mains power,
@@ -122,6 +125,7 @@ impl FakeSystem {
             battery_assist: None,
             cpu_package_power_mw: None,
             battery_voltage_mv: None,
+            cpu_class_mhz: None,
         }))
     }
 
@@ -429,6 +433,20 @@ impl GpuBackend for Fake {
             None => Err(MapError::NotSupported(
                 "the power-ceiling override exists for NVIDIA GPUs only".into(),
             )),
+        }
+    }
+    fn can_read_firmware_image(&self, _: &GpuId) -> Result<(), GpuError> {
+        self.trip();
+        match &self.ceiling {
+            Some(ceiling) => ceiling.can_read_image(),
+            None => Err(GpuError::not_supported(gt_core::backend::IMAGE_READ_NOT_SUPPORTED)),
+        }
+    }
+    fn read_firmware_image(&self, _: &GpuId) -> Result<Vec<u8>, GpuError> {
+        self.trip();
+        match &self.ceiling {
+            Some(ceiling) => ceiling.read_image(),
+            None => Err(GpuError::not_supported(gt_core::backend::IMAGE_READ_NOT_SUPPORTED)),
         }
     }
     fn encode_override_values(

@@ -62,6 +62,11 @@ Commands:
                      firmware image, the factory values it gives, and the values in the
                      GPU's driver key, and whether \"allow unvalidated overrides\" is on for
                      this machine; --gpu <id> shows one GPU. It only reads
+  override image     ask the service to read the GPU's firmware image from the driver itself,
+                     keep it and build the map of factory values from it (needs the service
+                     and an elevated administrator terminal; with several GPUs, --gpu <id>).
+                     Nothing is read while a usable image is held, or while the GPU's driver
+                     key holds override values; the file stays the other way in
   override image <file>
                      hand a firmware image file to the service, which keeps it and builds
                      the map of factory values from it (needs the service and an elevated
@@ -140,50 +145,27 @@ Commands:
                      active power plan holds, and the range a request may name
   cpu-cap set <MHz>  cap the processor's frequency on mains, in whole megahertz, in the active
                      power plan; GPUTuner only lowers what the plan holds (needs the service)
+  cpu-cap set performance <MHz> efficiency <MHz>
+                     a limit for each group of cores; none takes one away; middle and all
+                     where the machine has them (needs the service)
   cpu-cap clear      put back what the power plan held before GPUTuner's first change (needs
                      the service)
-                     While the adapter power budget is on, it owns the cap, and the service
-                     refuses both of these (switch the budget off first: gputuner budget off)
-  budget             the adapter power budget: whether it is on, the adapter rating, the total
-                     draw limit, the system reserve, the CPU minimum and the CPU's curve, the
-                     allowance, the CPU's share of it and the standing cap that holds the CPU
-                     to it, what the clamp is doing (the draws, the cap it holds), the sustained
-                     limit that would fit beside the GPUs' limits, what is still missing, a
-                     calibration under way and how the newest one ended. While it is on, the
-                     service holds the CPU to its share at all times by capping its frequency,
-                     so that the CPU's and the GPUs' draw stay within the allowance. It also
-                     shows the drain guard: what it is doing, the limit it learned, its newest
-                     sag of the battery's voltage and its newest proof not learned from
-  budget on          switch the budget on; it needs the adapter rating, a system reserve, the
-                     CPU's curve, an energy meter and the highest power limit of every GPU, and
-                     no cap set with cpu-cap set (needs the service)
-  budget off         switch the budget off, so that it holds nothing down (needs the service)
+  budget             the adapter budget: on or off, the guard, the measured total against the
+                     limit, the rating, the limit, the reserve, the newest drain, what is missing
+  budget on          switch it on: the guard steps the CPU down when the battery drains on
+                     mains. Needs a rating, a reserve and a battery (needs the service)
+  budget off         switch it off (needs the service)
   budget limit <watts>
-                     a total draw limit below the adapter's rating, in watts with at most one
-                     decimal (300, 299.5), for an adapter to be spared (needs the service)
-  budget limit clear go by the adapter's rating again (needs the service)
-  budget forget      forget the total draw limit the drain guard learned; it only puts back the
-                     limit you chose, or the adapter's rating, so it needs no --yes (needs the
-                     service)
-  budget calibrate cpu-minimum [--yes]
-                     measure the CPU's curve: what the CPU draws with every core busy, its
-                     frequency capped at the floor and then raised step by step; its first point
-                     is the CPU minimum. On mains, with every game and program that uses the GPU
-                     closed (it is refused while the GPU is busy), up to about three minutes, the
-                     machine slow at first and the fans loud. 'budget calibrate curve' is another
-                     name for it
+                     a total draw limit below the rating, such as 300 (needs the service)
+  budget limit clear use the rating again (needs the service)
   budget calibrate reserve [--yes]
-                     measure the system reserve, what all but the CPU and the GPUs draws: on
-                     battery (unplug the adapter first), about a minute and a half
-                     Without --yes a calibration is not started: it says what the step does and
-                     what to do first. With --yes the service runs it (needs the service) and
-                     the command watches it until it ends; Ctrl+C cancels it
+                     measure the system reserve on battery, about 90 s. Without --yes it only
+                     says what it does. Ctrl+C cancels (needs the service)
   budget cancel      cancel the calibration under way (needs the service)
   budget reserve <watts>
-                     enter the system reserve yourself, in watts with at most one decimal (35,
-                     35.5); it replaces the stored one (needs the service)
+                     enter the system reserve, such as 35.5 (needs the service)
   budget reserve clear
-                     forget the stored system reserve (needs the service)
+                     forget the stored reserve (needs the service)
 
 The Windows service (all but status need an administrator terminal):
   service status     the registration, whether it is registered for Safe Mode, the state,

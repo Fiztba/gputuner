@@ -101,6 +101,9 @@ impl KeepRig {
         let image = image_of(128);
         ceiling.set_map(&image, Ok(example_map()));
         ceiling.set_power(Some(fake_policies()));
+        // The driver offers the firmware image read, as on the machine the
+        // wire examples describe; nothing here asks for it.
+        ceiling.set_driver_image(Some(Ok(Vec::new())));
         let mut engine = engine_in(&dir, vec![ceiling_gpu(&gpu, Some(ceiling.clone()))]);
         let session = Arc::new(AtomicU64::new(TUESDAY));
         engine.set_boot_session_source(Arc::new(move || Some(session.load(Ordering::SeqCst))));

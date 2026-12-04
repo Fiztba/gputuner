@@ -83,6 +83,7 @@ fn an_image_is_stored_in_the_data_folder_and_survives_a_new_engine() {
         sha256: held.sha256.clone(),
         bytes: 300_000,
         taken_at_unix_s: held.taken_at_unix_s,
+        source: gt_core::ImageSource::File,
     };
     assert_eq!(record, expected);
     // Nothing else was written for it: the baseline file is the engine's
@@ -217,6 +218,7 @@ fn an_untrusted_folder_is_neither_read_nor_written() {
         sha256: sha256_hex(&planted).unwrap(),
         bytes: 4_096,
         taken_at_unix_s: 5,
+        source: gt_core::ImageSource::File,
     };
     let record = serde_json::to_vec(&record).unwrap();
     let (image_path, record_path) =

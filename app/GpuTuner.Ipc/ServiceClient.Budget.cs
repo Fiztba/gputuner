@@ -4,17 +4,17 @@ public sealed partial class ServiceClient
 {
     /// <summary>
     /// Raised on a thread-pool thread for every "budget" event: the adapter power budget's
-    /// numbers, the clamp or a calibration changed, through this client, any other, or the
-    /// service itself. It carries the whole new state. Sent only after
+    /// numbers, the measured total, the battery guard or a calibration changed, through this
+    /// client, any other, or the service itself. It carries the whole new state. Sent only after
     /// <see cref="SubscribeAsync"/>.
     /// </summary>
     public event EventHandler<BudgetEvent>? BudgetChanged;
 
     /// <summary>
     /// The adapter power budget's numbers: whether it is on, the rating, the total draw limit,
-    /// the reserve, the CPU's curve, the clamp (while the budget is off: what would hold if it
-    /// were switched on), and a calibration under way or the newest one's outcome. Only reads.
-    /// Like every method below it throws <see cref="OlderServiceException"/> when the installed
+    /// the reserve, the measured total against the limit, what switching on still needs, the
+    /// battery guard, and a calibration under way or the newest one's outcome. Only reads. Like
+    /// every method below it throws <see cref="OlderServiceException"/> when the installed
     /// service is older than this client and does not know the method; the connection stays
     /// usable.
     /// </summary>
@@ -22,9 +22,9 @@ public sealed partial class ServiceClient
         CallAsync<EmptyParams, BudgetResult>(Methods.GetBudget, new EmptyParams(), ct);
 
     /// <summary>
-    /// Switches the budget on or off and returns the state afterwards. Switched on, the service
-    /// holds the CPU to the standing cap on its frequency at all times while the machine runs
-    /// on mains; switched off, it takes that cap away. Needs <c>configure</c>: throws
+    /// Switches the budget on or off and returns the state afterwards. On, the battery guard
+    /// watches the battery while the machine runs on mains, and steps the CPU down by itself when
+    /// the battery starts to drain. Needs <c>configure</c>: throws
     /// <see cref="NotPermittedException"/> without it, and <see cref="ServiceErrorException"/>
     /// with <c>not_available</c> when something the budget needs is missing (the sentence says
     /// what), or <c>service_not_elevated</c> when the service cannot store its numbers.
@@ -57,12 +57,10 @@ public sealed partial class ServiceClient
 
     /// <summary>
     /// Starts a calibration and returns the state as it began; what comes of it arrives in
-    /// <see cref="BudgetChanged"/> and in the state afterwards. The CPU's curve
-    /// (<see cref="CalibrationStep.CpuMinimum"/>) keeps every core busy at a row of caps on
-    /// mains; the reserve is measured on battery. Needs <c>configure</c>; throws
-    /// <see cref="ServiceErrorException"/> with <c>not_available</c> when it cannot be done now
-    /// (one is under way, the power state is wrong, the GPU is busy), with the service's
-    /// sentence.
+    /// <see cref="BudgetChanged"/> and in the state afterwards. The one step left is the reserve,
+    /// measured on battery. Needs <c>configure</c>; throws <see cref="ServiceErrorException"/>
+    /// with <c>not_available</c> when it cannot be done now (one is under way, the power state is
+    /// wrong), with the service's sentence.
     /// </summary>
     public Task<BudgetResult> StartCalibrationAsync(CalibrationStep step, CancellationToken ct = default) =>
         CallAsync<StartCalibrationParams, BudgetResult>(
@@ -74,15 +72,4 @@ public sealed partial class ServiceClient
     /// </summary>
     public Task<BudgetResult> CancelCalibrationAsync(CancellationToken ct = default) =>
         CallAsync<EmptyParams, BudgetResult>(Methods.CancelCalibration, new EmptyParams(), ct);
-
-    /// <summary>
-    /// Forgets the total draw limit the drain guard learned, and returns the state afterwards:
-    /// the limit in use is then the user's own limit, or the adapter's rating. That is a higher
-    /// limit, so the CPU is allowed more; the guard learns again if the battery helps again.
-    /// Changes only the service's own numbers. Needs <c>configure</c>: throws
-    /// <see cref="NotPermittedException"/> without it, and <see cref="ServiceErrorException"/>
-    /// with the service's sentence when it refuses.
-    /// </summary>
-    public Task<BudgetResult> ForgetLearnedLimitAsync(CancellationToken ct = default) =>
-        CallAsync<EmptyParams, BudgetResult>(Methods.ForgetLearnedLimit, new EmptyParams(), ct);
 }

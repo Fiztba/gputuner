@@ -94,14 +94,15 @@ public sealed class PowerCardVoltageTests
     }
 
     [Fact]
-    public void TheNoteSaysWhatToWatchInOneSentenceAndThePagesNoteNamesTheVoltage()
+    public void TheNoteSaysWhatToWatchInOneSentenceAndTheGuardsDetailsNameTheVoltage()
     {
         Assert.Equal(
             "Some laptops let the battery help on mains without reporting a discharge; the sign is then a " +
             "voltage that drops within seconds as the load rises.",
             PowerViewModel.VoltageNote);
         Assert.Single(PowerViewModel.VoltageNote.Split(". "));
-        Assert.Contains("or a battery voltage that drops within seconds, under load is the same sign.", BudgetViewModel.LimitNote);
+        // The budget page's guard watches that sign: its Details say it reads the battery's voltage.
+        Assert.Contains(BudgetViewModel.GuardFacts, line => line.Contains("resting voltage", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -117,28 +118,30 @@ public sealed class PowerCardVoltageTests
 
         var (texts, problems) = await session.Ui.RunAsync(async () =>
         {
-            var board = new LaidOutDashboard(session.Window, 704, card: "PowerPanel");
+            // The battery's lines are in Overview's Details, "Power and battery".
+            var width = LaidOutPages.PageWidths[0];
+            var board = new LaidOutDashboard(session.Window, width, card: "PowerLines");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             board.Layout();
             if (Environment.GetEnvironmentVariable("GPUTUNER_TEST_SHOTS") is { Length: > 0 } folder)
             {
-                board.Save(folder, $"power-voltage-{(withVoltage ? "with" : "without")}-704");
+                board.SaveCard(folder, $"power-voltage-{(withVoltage ? "with" : "without")}-{width:0}");
             }
 
             return (board.ShownTexts(), board.Problems());
         });
 
         Assert.True(problems.Count == 0, string.Join("; ", problems));
-        Assert.Equal("Battery", texts[1]);
+        Assert.Equal("Battery", texts[0]);
         if (withVoltage)
         {
-            Assert.Equal(Line + ", 16.255 V", texts[2]);
-            Assert.Equal(PowerViewModel.VoltageNote, texts[3]);
-            Assert.Equal("CPU package", texts[4]);
+            Assert.Equal(Line + ", 16.255 V", texts[1]);
+            Assert.Equal(PowerViewModel.VoltageNote, texts[2]);
+            Assert.Equal("CPU package", texts[3]);
         }
         else
         {
-            Assert.Equal("60 %, on AC, discharging at 18.3 W", texts[2]);
+            Assert.Equal("60 %, on AC, discharging at 18.3 W", texts[1]);
             Assert.DoesNotContain(PowerViewModel.VoltageNote, texts);
             Assert.DoesNotContain(texts, t => t.Contains(" V", StringComparison.Ordinal) && t.Contains("n/a", StringComparison.Ordinal));
         }

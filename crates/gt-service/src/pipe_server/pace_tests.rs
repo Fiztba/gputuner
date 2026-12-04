@@ -157,14 +157,15 @@ fn only_the_methods_that_ask_the_hardware_afresh_are_paced() {
             "get_report",
             "get_controls",
             "get_cpu_cap",
-            "get_budget",
             "get_power_policies",
             "get_override",
             "plan_override",
         ]
     );
-    // None of them changes anything: each is open to a client that holds
-    // only `read`, which is the only kind that is paced.
+    // `get_budget` answers from memory, and is not paced. None of them
+    // changes anything: each is open to a client that holds only `read`,
+    // which is the only kind that is paced.
+    assert!(!reads_afresh(Method::GetBudget));
     for method in Method::ALL.iter().filter(|method| reads_afresh(**method)) {
         assert_eq!(method.access(), gt_ipc::Access::Read, "{}", method.name());
     }

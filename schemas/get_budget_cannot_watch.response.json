@@ -1,0 +1,41 @@
+{
+  "id": 70,
+  "ok": true,
+  "result": {
+    "state": {
+      "enabled": true,
+      "adapter_rating_mw": 330000,
+      "total_draw_limit_mw": null,
+      "limit_in_use_mw": 330000,
+      "reserve": {
+        "mw": 31000,
+        "origin": "measured",
+        "at_unix_s": 1762790790,
+        "idle_mw": 24000,
+        "loaded_mw": 31000,
+        "gpu_uncounted": false
+      },
+      "measured": {
+        "cpu_mw": 18000,
+        "gpus_mw": null,
+        "gpus_unknown": [
+          "pci-10de-2860-0100"
+        ],
+        "reserve_mw": 31000,
+        "total_mw": null,
+        "limit_mw": 330000
+      },
+      "calibration": null,
+      "last_calibration": null,
+      "guard": {
+        "status": "cannot_watch",
+        "reason": "The machine runs on battery.",
+        "hold": null,
+        "last_drain": null,
+        "last_sag": null,
+        "settling_until_unix_s": null,
+        "battery_aside": null
+      }
+    }
+  }
+}

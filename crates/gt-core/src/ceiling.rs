@@ -259,6 +259,18 @@ pub enum OverrideStatus {
     Unknown,
 }
 
+/// Where a firmware image the service holds came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageSource {
+    /// A file a user gave. What an image recorded before the source was
+    /// recorded is taken to be.
+    #[default]
+    File,
+    /// Read from the graphics driver by the service, on request.
+    Driver,
+}
+
 /// The firmware image the service holds for one GPU.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirmwareImageInfo {
@@ -271,6 +283,36 @@ pub struct FirmwareImageInfo {
     pub stored: bool,
     /// When it was taken, in seconds since the Unix epoch.
     pub taken_at_unix_s: u64,
+    /// Where it came from. Always written; `file` when an older service or
+    /// record does not say.
+    #[serde(default)]
+    pub source: ImageSource,
+}
+
+/// Whether the service may be asked to read the firmware image from the
+/// driver now (`read_firmware_image`), worked out without calling the
+/// driver for it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ImageRead {
+    /// True when the read may be asked for. It says nothing about whether
+    /// it is needed: it is also true while a usable image is held.
+    pub possible: bool,
+    /// Why not, as a sentence; `None` exactly when it is possible. An older
+    /// service sends no `image_read`, which reads as not possible with no
+    /// reason.
+    pub reason: Option<String>,
+}
+
+impl ImageRead {
+    /// The read may be asked for.
+    pub fn possible() -> Self {
+        Self { possible: true, reason: None }
+    }
+
+    /// The read may not be asked for, for this reason.
+    pub fn not_possible(reason: impl Into<String>) -> Self {
+        Self { possible: false, reason: Some(reason.into()) }
+    }
 }
 
 /// The policy field a value in the key puts its bytes at.
@@ -392,6 +434,10 @@ pub struct OverrideState {
     /// records. `None` otherwise, and then left out of the wire form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreign_removed: Option<ForeignRemoved>,
+    /// Whether the service may be asked to read the firmware image from the
+    /// driver now, and why not. Always written.
+    #[serde(default)]
+    pub image_read: ImageRead,
 }
 
 /// Override values this app did not write, deleted from the GPU's driver
@@ -547,6 +593,7 @@ mod tests {
                 bytes: 666_624,
                 stored: true,
                 taken_at_unix_s: 1_794_690_000,
+                source: ImageSource::Driver,
             }),
             key_values: vec![KeyValue::explain(value("romOverride00", 0x9_731B, 250_000), Some(&map))],
             map: Some(map),
@@ -558,6 +605,7 @@ mod tests {
             reload_begun_at_unix_s: None,
             keep_possible_in_s: None,
             foreign_removed: None,
+            image_read: ImageRead::possible(),
         };
         let text = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<OverrideState>(&text).unwrap(), state);
@@ -585,10 +633,45 @@ mod tests {
         // An answer of an older service has none.
         let older = serde_json::to_value(&state).unwrap();
         assert_eq!(serde_json::from_value::<OverrideState>(older).unwrap().foreign_removed, None);
+        // An answer of an older service has no `image_read`.
+        let mut older = serde_json::to_value(&state).unwrap();
+        older.as_object_mut().unwrap().remove("image_read");
+        let older = serde_json::from_value::<OverrideState>(older).unwrap();
+        assert_eq!(older.image_read, ImageRead::default());
         let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["image_read"], serde_json::json!({ "possible": true, "reason": null }));
+        assert_eq!(json["image"]["source"], "driver");
         assert_eq!(json["map"]["policies"][0]["max"]["factory"], 175_000);
         assert_eq!(json["key_values"][0]["touches"]["field"], "maximum");
         assert!(json["key_values"][0]["record"]["version_hex"].is_null());
+    }
+
+    #[test]
+    fn the_images_source_and_the_read_are_always_on_the_wire_and_default_for_an_older_answer() {
+        let info = FirmwareImageInfo {
+            sha256: "ab".repeat(32),
+            bytes: 666_624,
+            stored: false,
+            taken_at_unix_s: 7,
+            source: ImageSource::File,
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["source"], "file");
+        let driver = FirmwareImageInfo { source: ImageSource::Driver, ..info.clone() };
+        assert_eq!(serde_json::to_value(&driver).unwrap()["source"], "driver");
+        // An answer or a record written before the source was recorded is a
+        // file's.
+        let mut older = json.clone();
+        older.as_object_mut().unwrap().remove("source");
+        assert_eq!(serde_json::from_value::<FirmwareImageInfo>(older).unwrap(), info);
+        // Not possible: with its sentence; possible: the reason is null, and
+        // still written.
+        let no = serde_json::to_value(ImageRead::not_possible("the key holds values")).unwrap();
+        assert_eq!(no, serde_json::json!({ "possible": false, "reason": "the key holds values" }));
+        let yes = serde_json::to_value(ImageRead::possible()).unwrap();
+        assert_eq!(yes, serde_json::json!({ "possible": true, "reason": null }));
+        // An older service sends no `image_read`: not possible, no reason.
+        assert_eq!(ImageRead::default(), ImageRead { possible: false, reason: None });
     }
 
     #[test]

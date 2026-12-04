@@ -2,11 +2,12 @@
 //! journal and a fresh read of the power plan, and why it may not be set.
 
 use gt_core::cpu_cap::{
-    absent_classes, lowest_cap, only_present, CpuCapState, CpuCapStatus, PlanCaps,
-    CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ, EVERY_CLASS_PRESENT, NO_CLASS_ZERO,
+    absent_classes, group_kind, group_top, lowest_cap, only_present, CpuCapState, CpuCapStatus,
+    CpuGroupState, PlanCaps, CPU_CAP_CLASSES, CPU_CAP_FLOOR_MHZ, CPU_CAP_STEP_MHZ,
+    EVERY_CLASS_PRESENT, NO_CLASS_ZERO,
 };
 
-use super::{CpuCap, Ctx};
+use super::{CapEntry, CpuCap, Ctx};
 use crate::tuning::store::Phase;
 
 /// Why an engine that was given no power plan has no cap.
@@ -67,7 +68,9 @@ impl CpuCap {
             highest_mhz: None,
             last_incident: self.incident(),
             absent_classes: absent_classes(&present),
+            groups: None,
         };
+        state.groups = self.groups(ctx, applied.as_ref(), state.plan.as_deref(), caps.as_ref());
         // The upper end is what was there before this app's first change:
         // the journal's while a cap is applied in the active plan, else what
         // the plan holds now.
@@ -84,6 +87,49 @@ impl CpuCap {
             None => {}
         }
         state
+    }
+
+    /// The groups of cores as clients see them: for each, the user's limit,
+    /// the guard's hold, what the plan holds from this app (from an applied
+    /// entry in the active plan), what the class held before and the top.
+    /// `None` without a power plan or when the groups cannot be read.
+    fn groups(
+        &self,
+        ctx: &Ctx<'_>,
+        applied: Option<&CapEntry>,
+        active: Option<&str>,
+        caps: Option<&PlanCaps>,
+    ) -> Option<Vec<CpuGroupState>> {
+        let power = ctx.plan?;
+        let groups = power.core_groups().ok()?;
+        let classes: Vec<usize> = groups.iter().map(|group| group.class).collect();
+        let (limits, holds) = (self.limits(), self.holds());
+        let in_force = applied.filter(|entry| Some(entry.plan.as_str()) == active);
+        let written = in_force.map(CapEntry::written);
+        Some(
+            groups
+                .into_iter()
+                .map(|group| {
+                    let class = group.class;
+                    let ours = written.and_then(|written| written.get(class).copied()).filter(|&mhz| mhz != 0);
+                    let before = match (in_force, ours) {
+                        (Some(entry), Some(_)) => entry.before_mhz.get(class).copied(),
+                        _ => caps.filter(|caps| class < CPU_CAP_CLASSES && caps.present[class]).map(|caps| caps.mhz[class]),
+                    };
+                    CpuGroupState {
+                        class,
+                        kind: group_kind(class, &classes),
+                        cores: group.cores,
+                        limit_mhz: limits.get(class).copied().flatten(),
+                        guard_mhz: holds.get(class).copied().flatten(),
+                        written_mhz: ours,
+                        before_mhz: before,
+                        top_mhz: group_top(power.top_mhz(class)),
+                        logical_processors: group.logical_processors,
+                    }
+                })
+                .collect(),
+        )
     }
 }
 

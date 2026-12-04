@@ -133,7 +133,13 @@ public sealed class ProfileActionTests
         session.AnswerYes = false;
         var before = await session.Section();
         await session.DeleteProfileAsync("Cooler");
-        Assert.Equal(["Delete the profile Cooler?"], session.Questions);
+        Assert.Equal(["Delete the profile \"Cooler\"?"], session.Questions);
+        var question = Assert.Single(session.DeleteQuestions);
+        Assert.Empty(question.Lines);
+        Assert.Equal(("Delete", "Cancel"), (question.GoLabel, question.CancelLabel));
+        Assert.Null(question.OtherLabel);
+        Assert.False(question.HasDetails);
+        Assert.False(question.IsCaution);
         Assert.Equal(0, session.Tuning.Count(Methods.DeleteProfile));
         Assert.Equal(before, await session.Section());
 
@@ -141,7 +147,7 @@ public sealed class ProfileActionTests
         await session.DeleteProfileAsync("Cooler");
 
         // Asked once more, for this press, and then sent with the profile's id.
-        Assert.Equal(["Delete the profile Cooler?", "Delete the profile Cooler?"], session.Questions);
+        Assert.Equal(["Delete the profile \"Cooler\"?", "Delete the profile \"Cooler\"?"], session.Questions);
         var sent = Assert.Single(session.Tuning.Requests(Methods.DeleteProfile));
         Assert.Equal("{\"id\":\"" + id + "\"}", sent["params"]!.ToJsonString());
         var section = await session.Section();
@@ -149,6 +155,21 @@ public sealed class ProfileActionTests
         Assert.Equal("Deleted the profile Cooler.", section.Message);
         Assert.False(section.MessageIsError);
         Assert.Equal(["Quiet"], session.Tuning.ProfileNames());
+    }
+
+    [Fact]
+    public async Task ADeleteQuestionThatCannotBeShownOrThrowsIsACancel()
+    {
+        await using var session = await TuningSession.StartAsync(s => s.Tuning.AddProfile("Cooler", 76000, "failed", detail: FakeTuning.DroppedOnTrial));
+        var before = await session.Section();
+
+        await session.Ui.Run(() => session.Card.AskDelete = null);
+        await session.DeleteProfileAsync("Cooler");
+        await session.Ui.Run(() => session.Card.AskDelete = _ => throw new InvalidOperationException("no window to show it over"));
+        await session.DeleteProfileAsync("Cooler");
+
+        Assert.Equal(0, session.Tuning.Count(Methods.DeleteProfile));
+        Assert.Equal(before, await session.Section());
     }
 
     [Fact]
@@ -180,11 +201,11 @@ public sealed class ProfileActionTests
         // shown that by the time the user says yes.
         await session.Ui.RunAsync(async () =>
         {
-            session.Card.ConfirmDelete = _ =>
+            session.Card.AskDelete = _ =>
             {
                 session.Tuning.ApplyProfileElsewhere("Quiet");
                 session.Card.OnTuningEvent(new TuningState(FakeTuning.Gpu, TuningStatus.Applied, null, null, null, null, null));
-                return true;
+                return ViewModels.Answer.Go;
             };
             await session.Card.DeleteProfileAsync(session.Card.Profiles[0].Id);
         });

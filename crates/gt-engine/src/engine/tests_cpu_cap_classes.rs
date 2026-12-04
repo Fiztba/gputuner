@@ -2,19 +2,16 @@
 //! for some efficiency classes only (Windows 10 is listed with classes 0
 //! and 1): set, read back, a change by somebody else, the put-back at a
 //! clear, at a stop and at a start, a journal an earlier build wrote, a
-//! change of the active plan, the budget's standing cap; and a Windows with
-//! no setting for class 0, where there is no cap. On a power plan in memory:
-//! no real one is read or written.
+//! change of the active plan; and a Windows with no setting for class 0,
+//! where there is no cap. On a power plan in memory: no real one is read or
+//! written.
 
 use std::fs;
 
-use gt_core::budget::ClampStatus;
 use gt_core::cpu_cap::{CpuCapIncidentKind, CpuCapStatus, NO_CLASS_ZERO};
 
 use super::tests::test_trust;
-use super::tests_budget::{curve_file, on_mains, BudgetRig};
 use super::tests_cpu_cap::{cap_engine, CapRig, WHO};
-use crate::budget::BUDGET_ACCOUNT;
 use crate::cpu_cap::journal::{self, CapFile};
 use crate::cpu_cap::CpuCapError;
 use crate::testing::{FakePowerPlan, BALANCED, HIGH_PERFORMANCE};
@@ -203,32 +200,4 @@ fn a_journal_of_an_earlier_build_is_put_back_before_a_new_cap_and_shown_as_there
     engine.shutdown();
     drop(engine);
     let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn without_class_two_the_budgets_standing_cap_holds_on_the_two_classes() {
-    let rig = BudgetRig::seeded("cap-classes-budget", &curve_file(), true);
-    rig.plan.set_present(WITHOUT_TWO);
-    rig.engine.set_adapter_rating(Some(330_000)).unwrap();
-    rig.engine.set_system_reserve(Some(31_000), WHO).unwrap();
-    rig.engine.set_budget_enabled(true, WHO).unwrap();
-    let entry = rig.engine.cpu_cap_entry().expect("the standing cap's entry");
-    assert_eq!((entry.applied_mhz, entry.who.as_str()), (3_200, BUDGET_ACCOUNT));
-    assert_eq!(rig.plan.caps(BALANCED), Some([3_200, 3_200, 0]));
-    let clamp = rig.engine.budget_state().clamp;
-    assert_eq!((clamp.status, clamp.cap_mhz), (ClampStatus::Holding, Some(3_200)));
-    // Within the allowance, second after second: held, nothing more written,
-    // and the absent class never taken for somebody else's change.
-    let writes = rig.plan.writes().len();
-    for second in 0..30 {
-        rig.gpu_at(Some(174_000));
-        rig.pass(second, on_mains(Some(119_000)));
-        assert!(rig.engine.check_cpu_cap().is_empty(), "second {second}");
-    }
-    assert_eq!(rig.plan.writes().len(), writes);
-    assert_eq!(rig.engine.budget_state().clamp.status, ClampStatus::Holding);
-    rig.engine.set_budget_enabled(false, WHO).unwrap();
-    assert_eq!(rig.plan.caps(BALANCED), Some([0; 3]));
-    assert!(rig.plan.absent_writes().is_empty());
-    rig.finish();
 }

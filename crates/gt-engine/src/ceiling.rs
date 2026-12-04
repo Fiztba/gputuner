@@ -35,7 +35,9 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use gt_core::{FirmwareImageInfo, GpuBackend, GpuId, PciIds, FIRMWARE_IMAGE_MAX_BYTES};
+use gt_core::{
+    FirmwareImageInfo, GpuBackend, GpuId, ImageSource, PciIds, FIRMWARE_IMAGE_MAX_BYTES,
+};
 use gt_platform::hash::{self, HashError};
 use gt_platform::secure_dir::Trust;
 
@@ -45,6 +47,7 @@ pub mod at_start;
 pub mod check;
 pub mod files;
 pub mod hold;
+pub mod image_read;
 pub mod journal;
 pub mod offline;
 mod override_error;
@@ -109,6 +112,22 @@ pub enum CeilingError {
     /// anywhere else instead.
     #[error("the firmware image was not kept: {0}")]
     NotKept(TuningStoreError),
+    /// The firmware image cannot be read from the driver for this GPU at
+    /// all: its backend has no such read, or the driver's library lacks the
+    /// call. Nothing was read. The sentence ends in the fallback, a file.
+    #[error("{0}")]
+    CannotReadImage(String),
+    /// The firmware image was not read from the driver, or what was read was
+    /// dropped, because what the driver holds may not be the factory image:
+    /// the key holds override values, or cannot be read, or the override's
+    /// status says the driver may hold values (rule 2 of "The service reads
+    /// the firmware image itself"). The sentence says what the user can do.
+    #[error("{0}")]
+    ReadRefused(String),
+    /// The driver did not hand the image over. Nothing was kept. The
+    /// sentence ends in the fallback, a file.
+    #[error("{0}")]
+    ReadFailed(String),
 }
 
 /// Whose fault a [`CeilingError`] is.
@@ -120,6 +139,10 @@ pub enum CeilingFault {
     Request,
     /// The service's: the image was fine and could not be kept.
     Service,
+    /// Neither: the machine as it is now stands in the way of a read of the
+    /// image from the driver (the key, the override's status, the driver's
+    /// answer). Asking again may be answered otherwise once that changes.
+    Machine,
 }
 
 impl CeilingError {
@@ -132,8 +155,10 @@ impl CeilingError {
             | Self::Empty
             | Self::TooLarge { .. }
             | Self::NotSupported(_)
-            | Self::ImageRefused(_) => CeilingFault::Request,
+            | Self::ImageRefused(_)
+            | Self::CannotReadImage(_) => CeilingFault::Request,
             Self::NotHashed(_) | Self::NotKept(_) => CeilingFault::Service,
+            Self::ReadRefused(_) | Self::ReadFailed(_) => CeilingFault::Machine,
         }
     }
 
@@ -208,15 +233,17 @@ impl Images {
     }
 
     /// Keeps `image` for `model`, in place of the one held before: in
-    /// `store` when the engine `writes` it, in memory otherwise. A folder
-    /// that cannot be written is an error, never a reason to hold the image
-    /// in memory instead. Returns what is now held.
+    /// `store` when the engine `writes` it, in memory otherwise, recorded as
+    /// coming from `source`. A folder that cannot be written is an error,
+    /// never a reason to hold the image in memory instead. Returns what is
+    /// now held.
     pub(crate) fn keep(
         &self,
         store: Option<&(PathBuf, Trust)>,
         writes: bool,
         model: &PciIds,
         image: &[u8],
+        source: ImageSource,
     ) -> Result<FirmwareImageInfo, CeilingError> {
         // The caller has checked the length; nothing empty and nothing
         // longer is kept by either way, whoever calls.
@@ -231,10 +258,10 @@ impl Images {
         let sha256 = hash::sha256_hex(image).map_err(CeilingError::NotHashed)?;
         let taken_at_unix_s = unix_now();
         if let Some((dir, trust)) = store.filter(|_| writes) {
-            return files::write(dir, trust, model, image, sha256, taken_at_unix_s)
+            return files::write(dir, trust, model, image, sha256, taken_at_unix_s, source)
                 .map_err(CeilingError::NotKept);
         }
-        let info = FirmwareImageInfo { sha256, bytes, stored: false, taken_at_unix_s };
+        let info = FirmwareImageInfo { sha256, bytes, stored: false, taken_at_unix_s, source };
         let mut in_memory = self.in_memory();
         in_memory.retain(|held| &held.model != model);
         in_memory.push(InMemory { model: *model, info: info.clone(), bytes: image.to_vec() });
@@ -310,15 +337,18 @@ mod tests {
         assert_eq!(images.held(None, Some(&model(1))), Held::None);
         // A GPU whose PCI ids are not known has no model, and so no image.
         assert_eq!(images.held(None, None), Held::None);
-        let info = images.keep(None, false, &model(1), b"first").unwrap();
+        let file = ImageSource::File;
+        let info = images.keep(None, false, &model(1), b"first", file).unwrap();
         assert_eq!(info.sha256, hash::sha256_hex(b"first").unwrap());
-        assert_eq!((info.bytes, info.stored), (5, false));
+        assert_eq!((info.bytes, info.stored, info.source), (5, false, file));
         let held = Held::Image { info, bytes: b"first".to_vec() };
         assert_eq!(images.held(None, Some(&model(1))), held);
         assert_eq!(images.held(None, Some(&model(2))), Held::None);
-        // A newer one takes its place; another model's is its own.
-        images.keep(None, false, &model(1), b"second").unwrap();
-        images.keep(None, false, &model(2), b"other").unwrap();
+        // A newer one takes its place, with where it came from; another
+        // model's is its own.
+        let driver = images.keep(None, false, &model(1), b"second", ImageSource::Driver).unwrap();
+        assert_eq!(driver.source, ImageSource::Driver);
+        images.keep(None, false, &model(2), b"other", file).unwrap();
         let bytes_of = |device_id| match images.held(None, Some(&model(device_id))) {
             Held::Image { bytes, .. } => bytes,
             other => panic!("an image is held: {other:?}"),
@@ -329,15 +359,15 @@ mod tests {
         // An engine that has a folder and does not write it holds what it
         // is given in memory as well, and never looks for a way around.
         let nowhere = (PathBuf::from(r"Z:\no\such\folder"), Trust::machine());
-        let kept = images.keep(Some(&nowhere), false, &model(3), b"third").unwrap();
+        let kept = images.keep(Some(&nowhere), false, &model(3), b"third", file).unwrap();
         assert!(!kept.stored);
         // Nothing empty and nothing longer than the app keeps is held,
         // whoever asks.
         let too_long = vec![0_u8; FIRMWARE_IMAGE_MAX_BYTES + 1];
-        let refused = images.keep(None, false, &model(1), &too_long).unwrap_err();
+        let refused = images.keep(None, false, &model(1), &too_long, file).unwrap_err();
         assert!(matches!(refused, CeilingError::TooLarge { bytes, max }
             if bytes == FIRMWARE_IMAGE_MAX_BYTES + 1 && max == FIRMWARE_IMAGE_MAX_BYTES));
-        let refused = images.keep(None, false, &model(1), &[]).unwrap_err();
+        let refused = images.keep(None, false, &model(1), &[], file).unwrap_err();
         assert!(matches!(refused, CeilingError::Empty), "{refused}");
         assert_eq!(bytes_of(1), b"second", "what was held stays");
     }

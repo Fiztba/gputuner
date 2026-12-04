@@ -1,0 +1,341 @@
+<UserControl x:Class="GpuTuner.App.LimitsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:GpuTuner.App"
+             xmlns:ui="clr-namespace:GpuTuner.App.Controls"
+             xmlns:vm="clr-namespace:GpuTuner.App.ViewModels">
+    <!-- Limits: the selected GPU's limits. Its DataContext is the window's MainViewModel; the page
+         itself is bound to the Tuning card. On the main level: the page's state word and one line
+         of where the applied values came from, a bar while a profile is on trial or the limits
+         could not be read, one row per limit that can be changed here, Apply and Put back with
+         the outcome of the last press, and the last incident in a short line. Everything else is
+         in the Details below, closed at first. The window only asks; the service validates,
+         writes and reads back. -->
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel x:Name="PageRoot" Margin="32,24,32,32" MaxWidth="1040" DataContext="{Binding TuningCard}">
+            <!-- The page's title and its state word -->
+            <WrapPanel x:Name="Header" Margin="0,0,0,4">
+                <TextBlock Text="Limits" Style="{StaticResource PageTitle}" VerticalAlignment="Center" Margin="0,0,12,4" />
+                <ui:StateBadge x:Name="StateBadge" Kind="{Binding PageKind}" Text="{Binding PageWord}" Margin="0,0,0,4"
+                               Visibility="{Binding HasPageWord, Converter={StaticResource BoolToVisibility}}" />
+            </WrapPanel>
+            <!-- Where the applied values came from and how long ago, its date and time as the tip -->
+            <TextBlock x:Name="PageLine" Text="{Binding PageLine}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                       Foreground="{DynamicResource MutedTextBrush}" ToolTip="{Binding PageLineTip}" Margin="0,0,0,4"
+                       Visibility="{Binding HasPageLine, Converter={StaticResource BoolToVisibility}}" />
+            <!-- While a raise of the factory maximum is in force: the raised maximums, on trial or kept -->
+            <TextBlock x:Name="RaisedLine" Text="{Binding RaisedLine}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                       Foreground="{DynamicResource MutedTextBrush}" Margin="0,0,0,4"
+                       Visibility="{Binding HasRaisedLine, Converter={StaticResource BoolToVisibility}}" />
+
+            <TextBlock x:Name="WaitingLine" Text="{Binding WaitingText}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                       Foreground="{DynamicResource MutedTextBrush}" Margin="0,8,0,0"
+                       Visibility="{Binding HasWaitingText, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- The limits could not be read, or the service is older than this window -->
+            <ui:InfoBar x:Name="ProblemBar" Kind="Problem" Title="{Binding ProblemTitle}" Message="{Binding ProblemMessage}"
+                        Margin="0,16,0,0"
+                        Visibility="{Binding HasProblem, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- A raise of the maximum or a profile on trial: what is on trial, and Keep. Keep is the
+                 page's primary button while it shows: whether to keep is the one thing waiting on the
+                 user. The raise's Keep waits out the two minutes after a reload. -->
+            <ui:InfoBar x:Name="TrialBar" Kind="Attention" Title="{Binding TrialTitle}"
+                        Message="{Binding TrialText}" Margin="0,16,0,0"
+                        Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}">
+                <Button x:Name="KeepTrialButton" Content="Keep" Style="{StaticResource PrimaryButton}" Click="OnKeepTrial"
+                        IsEnabled="{Binding CanKeepTrial}" MinWidth="80"
+                        AutomationProperties.Name="{Binding TrialTitle}" />
+            </ui:InfoBar>
+            <TextBlock x:Name="KeepMessageLine" Text="{Binding KeepMessage}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                       Margin="0,8,0,0"
+                       Visibility="{Binding HasKeepMessage, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- One row per limit that can be changed here: the temperature limit first, then the
+                 others in the order of the service's answer -->
+            <Border x:Name="TuningPanel" Style="{StaticResource Card}" Margin="0,16,0,0"
+                    Visibility="{Binding ShowsCard, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel>
+                    <Grid x:Name="TempRow" Visibility="{Binding TempIsMain, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel VerticalAlignment="Bottom" Margin="0,0,12,0">
+                            <TextBlock Text="GPU temperature limit" Style="{StaticResource BodyStrong}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TempCaption" Text="{Binding TempCaption}" Style="{StaticResource Caption}"
+                                       TextWrapping="Wrap" ToolTip="{Binding TempTip}"
+                                       Visibility="{Binding HasTempCaption, Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="{Binding SliderText}" FontSize="20" FontWeight="SemiBold"
+                                   VerticalAlignment="Bottom" />
+                        <!-- The slider's ends are not written beside it (the value would say the
+                             same number twice); the range is in Details -->
+                        <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,0">
+                            <!-- Ends are bound before the position, which must lie between them -->
+                            <Slider x:Name="TempLimitSlider" VerticalAlignment="Center"
+                                    Minimum="{Binding SliderMinimum, Mode=OneWay}"
+                                    Maximum="{Binding SliderMaximum, Mode=OneWay}"
+                                    TickFrequency="{Binding SliderStep, Mode=OneWay}"
+                                    SmallChange="{Binding SliderStep, Mode=OneWay}"
+                                    LargeChange="{Binding SliderStep, Mode=OneWay}"
+                                    IsSnapToTickEnabled="True" IsMoveToPointEnabled="True"
+                                    Value="{Binding SliderDegrees, Mode=TwoWay}"
+                                    IsEnabled="{Binding CanMoveSlider}"
+                                    AutomationProperties.Name="GPU temperature limit" />
+                        </Grid>
+                    </Grid>
+                    <ItemsControl x:Name="LimitList" ItemsSource="{Binding Limits}" IsTabStop="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <local:LimitRowView />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock x:Name="NothingToChangeLine" Text="{x:Static vm:TuningViewModel.NothingToChange}"
+                               Style="{StaticResource Body}" TextWrapping="Wrap"
+                               Visibility="{Binding ShowNothingToChange, Converter={StaticResource BoolToVisibility}}" />
+                    <!-- Said once for the GPU's limits while one is not yet confirmed: above the
+                         processor's rows, which it does not cover -->
+                    <TextBlock x:Name="FirstChangeLine" Text="{Binding FirstChangeNote}" Style="{StaticResource Caption}"
+                               TextWrapping="Wrap" Margin="0,16,0,0"
+                               Visibility="{Binding HasFirstChangeNote, Converter={StaticResource BoolToVisibility}}" />
+                    <!-- The CPU limits (rule 22): a caption and one row per group of cores, in the
+                         look of the GPU rows. The slider's last stop is "No limit". -->
+                    <StackPanel x:Name="CpuPart" DataContext="{Binding Cpu}"
+                                Visibility="{Binding HasRows, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
+                        <TextBlock x:Name="CpuCaption" Text="{x:Static vm:CpuCapViewModel.Heading}" Style="{StaticResource Caption}"
+                                   Margin="0,24,0,0" />
+                        <ItemsControl x:Name="CpuList" ItemsSource="{Binding Rows}" IsTabStop="False">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,12,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <StackPanel VerticalAlignment="Bottom" Margin="0,0,12,0">
+                                            <TextBlock Text="{Binding Name}" Style="{StaticResource BodyStrong}" TextWrapping="Wrap" />
+                                            <StackPanel Orientation="Horizontal"
+                                                        Visibility="{Binding HasCaption, Converter={StaticResource BoolToVisibility}}">
+                                                <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="12"
+                                                           Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,6,0"
+                                                           Visibility="{Binding IsHeld, Converter={StaticResource BoolToVisibility}}" />
+                                                <TextBlock x:Name="CpuRowCaption" Text="{Binding Caption}" TextWrapping="Wrap">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsHeld}" Value="True">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
+                                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="{Binding ValueText}" FontSize="20" FontWeight="SemiBold"
+                                                   VerticalAlignment="Bottom" Foreground="{DynamicResource TextBrush}" />
+                                        <!-- Ends are bound before the position, which must lie between them -->
+                                        <Slider Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,0" VerticalAlignment="Center"
+                                                Minimum="{Binding SliderMinimum, Mode=OneWay}"
+                                                Maximum="{Binding SliderMaximum, Mode=OneWay}"
+                                                SmallChange="{Binding SliderStep, Mode=OneWay}"
+                                                LargeChange="{Binding SliderLargeStep, Mode=OneWay}"
+                                                IsMoveToPointEnabled="True"
+                                                Value="{Binding Position, Mode=TwoWay}"
+                                                IsEnabled="{Binding CanMove}"
+                                                AutomationProperties.Name="{Binding Name}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                    <!-- Apply and Put back, and beside them the few words about rights -->
+                    <WrapPanel Margin="0,16,0,0" Visibility="{Binding ShowsButtons, Converter={StaticResource BoolToVisibility}}">
+                        <Button x:Name="ApplyButton" Content="Apply" Click="OnApplyTuning" Style="{StaticResource PrimaryButton}"
+                                IsEnabled="{Binding CanApply}" MinWidth="96" Margin="0,0,8,4"
+                                Visibility="{Binding ApplyIsPrimary, Converter={StaticResource BoolToVisibility}}" />
+                        <Button x:Name="ApplyDuringTrial" Content="Apply" Click="OnApplyTuning"
+                                IsEnabled="{Binding CanApply}" MinWidth="96" Margin="0,0,8,4"
+                                Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}" />
+                        <Button x:Name="PutBackButton" Content="Put back" Click="OnPutBackTuning" MinWidth="96"
+                                IsEnabled="{Binding CanPutBack}" Margin="0,0,16,4" />
+                        <StackPanel x:Name="RightsLine" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4"
+                                    Visibility="{Binding HasRightsNote, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="14"
+                                       Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <TextBlock Text="{Binding RightsNote}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </WrapPanel>
+                    <!-- A moved slider above the maximum in force, and something stands in the way of the
+                         raise: what, and where Details says more. The image file can be given here. -->
+                    <ui:InfoBar x:Name="ObstacleBar" Kind="Attention" Title="{Binding ObstacleTitle}"
+                                Message="{Binding ObstacleMessage}" Margin="0,12,0,0"
+                                Visibility="{Binding HasObstacle, Converter={StaticResource BoolToVisibility}}">
+                        <Button x:Name="ObstacleImageButton" Content="{x:Static vm:OverrideViewModel.GiveImageLabel}"
+                                Click="OnGiveImage" IsEnabled="{Binding CanGiveImage}"
+                                AutomationProperties.Name="{x:Static vm:OverrideViewModel.GiveImageTitle}"
+                                Visibility="{Binding ObstacleShowsImage, Converter={StaticResource BoolToVisibility}}" />
+                    </ui:InfoBar>
+                    <!-- What the last Apply or Put back came to, or the step a raise is at, in one line -->
+                    <TextBlock x:Name="OutcomeLine" Text="{Binding OutcomeText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                               Visibility="{Binding HasOutcome, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding OutcomeIsError}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource ProblemBrush}" />
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+            </Border>
+
+            <!-- The last incident, short, with its date and time as the tip; the account is in Details -->
+            <TextBlock x:Name="IncidentShortLine" Text="{Binding IncidentShort}" Style="{StaticResource Body}"
+                       TextWrapping="Wrap" Foreground="{DynamicResource MutedTextBrush}" ToolTip="{Binding IncidentTip}"
+                       Margin="0,12,0,0"
+                       Visibility="{Binding HasIncidentShort, Converter={StaticResource BoolToVisibility}}" />
+            <!-- The power plan could not be put back: the processor stays limited -->
+            <StackPanel x:Name="CpuWarning" Orientation="Horizontal" Margin="0,12,0,0" DataContext="{Binding Cpu}"
+                        Visibility="{Binding HasWarning, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
+                <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="14"
+                           Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <TextBlock x:Name="CpuWarningLine" Text="{Binding WarningLine}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                           Foreground="{DynamicResource CautionBrush}" FontWeight="SemiBold" VerticalAlignment="Center"
+                           ToolTip="{Binding IncidentLine}" />
+            </StackPanel>
+
+            <!-- Details: closed at first -->
+            <TextBlock Text="Details" Style="{StaticResource BodyStrong}" Margin="0,24,0,8" />
+
+            <!-- Why the limits could not be read, in the service's own words -->
+            <Expander x:Name="ProblemDetails" Header="Why the limits were not read"
+                      Visibility="{Binding HasProblemDetail, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="{Binding ProblemDetail}" Style="{StaticResource Body}" TextWrapping="Wrap" />
+            </Expander>
+
+            <!-- What Apply and Put back do. What is applied is in the rows and in the page's line, so
+                 the applied line is shown here only when it says that what is applied is not known:
+                 that is the one place the service's reason for it is given. -->
+            <Expander x:Name="AppliedDetails" Header="Apply and Put back">
+                <StackPanel>
+                    <TextBlock x:Name="AppliedLine" Text="{Binding AppliedLine}" TextWrapping="Wrap" Margin="0,0,0,8"
+                               Visibility="{Binding AppliedLineIsCaution, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding AppliedLineIsCaution}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Text="{Binding ApplyNoteText}" Style="{StaticResource Caption}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="CpuKeptLine" Text="{Binding Cpu.KeptLine}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                               Margin="0,6,0,0"
+                               Visibility="{Binding Cpu.HasKeptLine, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" />
+                </StackPanel>
+            </Expander>
+
+            <!-- The last incident in the service's words: the GPU's, and the processor's -->
+            <Expander x:Name="IncidentDetails" Header="Last incident"
+                      Visibility="{Binding HasIncidentDetails, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel>
+                    <TextBlock x:Name="IncidentLine" Text="{Binding IncidentLine}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                               Visibility="{Binding HasIncidentLine, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock x:Name="CpuIncidentLine" Text="{Binding Cpu.IncidentLine}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                               Visibility="{Binding Cpu.HasIncidentLine, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" />
+                </StackPanel>
+            </Expander>
+
+            <!-- The limits that cannot be changed here, each with its reason -->
+            <Expander x:Name="ReadOnlyDetails" Header="Limits that cannot be changed"
+                      Visibility="{Binding HasReadOnlyDetails, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel>
+                    <TextBlock x:Name="CpuNotAvailableLine" Text="{Binding Cpu.NotAvailableLine}" Style="{StaticResource Body}"
+                               TextWrapping="Wrap" Margin="0,0,0,6"
+                               Visibility="{Binding Cpu.HasNotAvailableLine, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" />
+                    <TextBlock Text="{Binding TempDetailsLine}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
+                               Visibility="{Binding HasTempDetailsLine, Converter={StaticResource BoolToVisibility}}" />
+                    <ItemsControl x:Name="ReadOnlyList" ItemsSource="{Binding Limits}" IsTabStop="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding DetailsLine}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                           Visibility="{Binding IsInDetails, Converter={StaticResource BoolToVisibility}}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Expander>
+
+            <!-- Factory ranges, the values now, and the service's notes, each said once -->
+            <Expander x:Name="FactoryDetails" Header="Factory values and notes">
+                <StackPanel>
+                    <Grid Margin="0,0,0,6" Visibility="{Binding TempIsMain, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="200" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="GPU temperature limit" Style="{StaticResource Label}" Margin="0,0,12,0" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource Body}" TextWrapping="Wrap">
+                            <Run Text="{Binding TempFactoryText, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding CurrentText, Mode=OneWay}" />
+                        </TextBlock>
+                    </Grid>
+                    <ItemsControl ItemsSource="{Binding Limits}" IsTabStop="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,0,0,6" Visibility="{Binding IsMain, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="200" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Name}" Style="{StaticResource Label}" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="1" Style="{StaticResource Body}" TextWrapping="Wrap">
+                                        <Run Text="{Binding FactoryText, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding CurrentText, Mode=OneWay}" />
+                                    </TextBlock>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding ReduceOnlyNoteText}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0"
+                               Visibility="{Binding TempIsMain, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock x:Name="NotesLine" Text="{Binding NotesText}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0"
+                               Visibility="{Binding HasNotesText, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock x:Name="EstimateLine" Text="{Binding EstimateNote}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0"
+                               Visibility="{Binding HasEstimateNote, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+            </Expander>
+
+            <!-- What decides the power limit, as the service reads it from the driver. Read when
+                 the page is opened and after every change; never on a timer. -->
+            <Expander x:Name="PowerDetails" Header="Power limits">
+                <local:PowerLimitsView x:Name="PowerLimitsPanel"
+                                       DataContext="{Binding DataContext.PowerLimitsCard, RelativeSource={RelativeSource AncestorType=local:LimitsView}}" />
+            </Expander>
+
+            <!-- The power-ceiling override, in five parts, each closed at first: the raise, the factory
+                 values, the driver's settings, the firmware image and the switch for ceilings that
+                 have not been validated -->
+            <local:RaiseDetailsView x:Name="RaiseDetailsPanel"
+                                    DataContext="{Binding DataContext.OverrideCard, RelativeSource={RelativeSource AncestorType=local:LimitsView}}"
+                                    Visibility="{Binding DataContext.OverrideCard.ShowRaisePart, RelativeSource={RelativeSource AncestorType=local:LimitsView}, Converter={StaticResource BoolToVisibility}}" />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

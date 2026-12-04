@@ -391,6 +391,7 @@ impl Session {
                 Method::DeleteProfile,
                 Method::Keep,
                 Method::PutFirmwareImage,
+                Method::ReadFirmwareImage,
                 Method::ApplyOverride,
                 Method::RemoveOverride,
                 Method::SetCpuCap,

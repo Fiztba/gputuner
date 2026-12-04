@@ -62,4 +62,64 @@ public sealed class WarningAndCapabilityTests
         Assert.Equal("Identity", shown[0].Name);
         Assert.Contains(shown, row => row.Name == "Power ceiling override");
     }
+
+    private static Capability Listed(CapabilityId id, CapabilityState state, string? reason = null) =>
+        new(id, state) { Reason = reason };
+
+    [Fact]
+    public void AboutThisGpuListsOnlyWhatTheGpuDoesNotGiveWithTheReason()
+    {
+        var gpu = FakeService.Example(Methods.GetSystem)["result"]!.Deserialize<SystemInfo>(JsonOptions.Wire)!.Gpus[0] with
+        {
+            Capabilities =
+            [
+                Listed(CapabilityId.Identity, CapabilityState.ReadOnly),
+                Listed(CapabilityId.PowerLimit, CapabilityState.ReadOnly),
+                Listed(CapabilityId.TempMemory, CapabilityState.Unavailable, "no memory temperature query is used"),
+                Listed(CapabilityId.Fans, CapabilityState.Unavailable, "fans are controlled by the laptop"),
+                Listed(CapabilityId.VfCurve, CapabilityState.Available),
+                // Its own page says what the override can do here; the list's word for it is not shown.
+                Listed(CapabilityId.PowerCeilingOverride, CapabilityState.Unavailable, "not built yet"),
+            ],
+        };
+
+        var shown = new GpuViewModel(gpu);
+
+        Assert.Equal(
+            [
+                new MissingRow("Memory temperature", "no memory temperature query is used"),
+                new MissingRow("Fans", "fans are controlled by the laptop"),
+            ],
+            shown.Missing);
+        Assert.True(shown.HasMissing);
+        Assert.False(shown.HasUnverified);
+        Assert.Equal(string.Empty, shown.UnverifiedNotice);
+        // The whole list is still read: the report and the other cards use it.
+        Assert.Equal(6, shown.Capabilities.Count);
+    }
+
+    [Fact]
+    public void AGpuThatGivesEverythingListsNothingAndUnverifiedHardwareIsOneLine()
+    {
+        var example = FakeService.Example(Methods.GetSystem)["result"]!.Deserialize<SystemInfo>(JsonOptions.Wire)!.Gpus[0];
+        var whole = new GpuViewModel(example with { Capabilities = [Listed(CapabilityId.PowerDraw, CapabilityState.ReadOnly)] });
+        Assert.Empty(whole.Missing);
+        Assert.False(whole.HasMissing);
+
+        var unverified = new GpuViewModel(example with
+        {
+            Capabilities =
+            [
+                Listed(CapabilityId.TempHotspot, CapabilityState.Unverified),
+                Listed(CapabilityId.VfCurve, CapabilityState.Unverified),
+            ],
+        });
+        Assert.Empty(unverified.Missing);
+        Assert.True(unverified.HasUnverified);
+        Assert.Equal(
+            "Not confirmed on this machine: Hotspot temperature, Voltage and frequency curve. " +
+            "These stay disabled; do not rely on their readings.",
+            unverified.UnverifiedNotice);
+        Assert.InRange(unverified.UnverifiedNotice.Split(". ")[0].Length, 1, DesignRules.LongestSentence);
+    }
 }

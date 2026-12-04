@@ -18,6 +18,11 @@ use crate::limits::GpuLimits;
 use crate::power_policy::PowerReading;
 use crate::telemetry::TelemetrySample;
 
+/// What a backend without a read of the firmware image from the driver says
+/// it cannot do (after "not supported on this hardware: ").
+pub const IMAGE_READ_NOT_SUPPORTED: &str =
+    "reading the firmware image from the driver is not built for this GPU's backend";
+
 /// One piece of a call that could not be read, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemError {
@@ -252,6 +257,26 @@ pub trait GpuBackend: Send + Sync {
         Err(MapError::NotSupported("the power-ceiling override exists for NVIDIA GPUs only".into()))
     }
 
+    /// Whether this backend can read the GPU's firmware image from the
+    /// driver at all ([`GpuBackend::read_firmware_image`]): `Ok` when it
+    /// can, otherwise why not in a sentence. **Calls nothing in the driver**
+    /// and wakes nothing: at most it looks a function up in a vendor
+    /// library. The default is a backend without such a read.
+    fn can_read_firmware_image(&self, gpu: &GpuId) -> Result<(), GpuError> {
+        let _ = gpu;
+        Err(GpuError::not_supported(IMAGE_READ_NOT_SUPPORTED))
+    }
+
+    /// Reads the GPU's firmware image from the driver: the driver's own
+    /// copy, with whatever override values it loaded applied. Sets nothing,
+    /// but **wakes a sleeping GPU**, so only the engine calls it, and only
+    /// when a client asks for it. The default is a backend without such a
+    /// read.
+    fn read_firmware_image(&self, gpu: &GpuId) -> Result<Vec<u8>, GpuError> {
+        let _ = gpu;
+        Err(GpuError::not_supported(IMAGE_READ_NOT_SUPPORTED))
+    }
+
     /// Re-reads the identity of `gpu` (driver and VBIOS version included) as
     /// it is now. `None` when the backend cannot re-read it; the engine then
     /// keeps the identity it read at start.
@@ -383,6 +408,15 @@ mod tests {
         let b: Box<dyn GpuBackend> = Box::new(Missing);
         let id = GpuId::new("gpu0");
         assert!(b.read_override_values(&id).is_err());
+        // Nor a read of the firmware image from the driver, in a sentence.
+        let none = GpuError::not_supported(IMAGE_READ_NOT_SUPPORTED);
+        assert_eq!(b.can_read_firmware_image(&id), Err(none.clone()));
+        assert_eq!(b.read_firmware_image(&id), Err(none.clone()));
+        assert_eq!(
+            none.to_string(),
+            "not supported on this hardware: reading the firmware image from the driver is not \
+             built for this GPU's backend"
+        );
         let refused = b.build_power_map(&id, &[0x55, 0xAA]).unwrap_err();
         assert!(matches!(refused, MapError::NotSupported(_)), "{refused:?}");
         // Not the image's fault: an image is not thrown away for it.

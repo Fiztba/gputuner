@@ -271,8 +271,7 @@ fn a_budget_file_that_could_not_be_read_at_start_is_read_at_a_later_tick() {
     assert!(!engine.budget_enabled());
     clock.fetch_add(1_000, std::sync::atomic::Ordering::SeqCst);
     let lines = engine.calibration_tick();
-    assert!(lines[0].contains("budget: the numbers' file, which could not be read when the service started, is read now"), "{lines:?}");
-    assert!(lines.iter().any(|line| line.contains("the adapter budget is on")), "{lines:?}");
+    assert_eq!(lines, ["budget: the budget's file is read now.", "budget: on; the drain guard watches."]);
     assert!(engine.budget_enabled());
     assert!(!engine.calibration_tick().iter().any(|line| line.contains("is read now")), "once");
     engine.shutdown();

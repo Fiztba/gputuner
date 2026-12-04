@@ -56,13 +56,25 @@ public sealed class OverrideReloadTests
         Assert.All(session.Fake.Requests(method), r => Assert.True(
             JsonNode.DeepEquals(JsonNode.Parse("{\"gpu\":\"pci-10de-2860-0100\"}"), r["params"])));
 
-    /// <summary>The reload question for raised ceilings that are written and not loaded.</summary>
-    private const string ReloadQuestionText =
-        "Reload the graphics driver now?\n\n" +
-        "It loads the values written to the GPU's driver settings: the service then checks at once what the " +
-        "driver reports, and the override is in force, on trial, when exactly the planned change shows and " +
-        "nothing else moved. If anything else shows, the service removes the values by itself.\n\n" +
-        OverridePageTests.ReloadDoes + "\n\n" + OverridePageTests.TakeBack + "\n\n" + OverridePageTests.IfScreenNotBack;
+    /// <summary>The reload question for raised ceilings that are written and not loaded, the GPU busy.</summary>
+    private static void AssertTheLoadQuestion(Question question)
+    {
+        Assert.Equal("Reload the graphics driver?", question.Title);
+        Assert.Equal(
+            ["It loads the values that were written.", "The screen goes black for a few seconds, and a running game may close."],
+            question.Lines);
+        Assert.Equal(("Reload", "Cancel"), (question.GoLabel, question.CancelLabel));
+        Assert.Null(question.OtherLabel);
+        Assert.True(question.IsCaution);
+        Assert.Equal(
+            "The service then checks what the driver reports. If it is not exactly the planned change, the service " +
+            "removes the values by itself.\n\n" +
+            "A reload restarts the display adapter, so that the driver loads again. The GPU is not idle in the latest " +
+            "reading: graphics 97 %. A program is using it.\n\n" +
+            "A reload cannot be undone. \"Remove the raise...\" under Details deletes the values.\n\n" +
+            OverridePageTests.ScreenOrWindowsNotBack,
+            question.Details);
+    }
 
     private const string InForceLine =
         "What came of the reload: the override is in force, on trial. The driver loaded the values and reported " +
@@ -106,61 +118,6 @@ public sealed class OverrideReloadTests
         _ => Closed(status),
     };
 
-    [Theory]
-    [MemberData(nameof(Outcomes))]
-    public async Task WriteAndReloadNowEndsInEachOutcomeWithItsLine(string status, string line, bool isError)
-    {
-        await using var session = await Start(s => s.Fake.Outcomes.Enqueue(OutcomeState(status)));
-        session.Fake.Respond = OverridePageTests.Answer(Methods.PlanOverride, _ => OverridePageTests.PlanWithOnlyWarnings());
-        await session.Type(power: "230", core: "250");
-        await session.Press(p => p.CheckAsync());
-        session.Picks.Enqueue(LoadChoice.Now);
-
-        await session.Press(p => p.WriteAsync());
-
-        Assert.Equal(OverridePageTests.WriteChoiceText, session.Questions[^1]);
-        Assert.Equal([Methods.PlanOverride, Methods.ApplyOverride, Methods.ReloadDriver], OverrideMethods(session));
-        AssertSentForTheGpu(session, Methods.ReloadDriver);
-        // The service dropped the connection after its answer, and the window came back by itself.
-        Assert.Equal(2, session.Connections);
-        await session.Ui.Run(() =>
-        {
-            var page = session.Page;
-            Assert.Equal(line, page.PlanMessage);
-            Assert.Equal(isError, page.PlanMessageIsError);
-            Assert.False(page.CarriesReload);
-            Assert.False(page.HasReloadStateLine);
-            Assert.True(session.Window.IsConnected);
-            Assert.Equal(status == "written", page.ShowReload);
-            Assert.False(page.IsOld);
-        });
-    }
-
-    [Fact]
-    public async Task WriteAtTheNextRestartAndCancelReloadNothing()
-    {
-        await using var session = await Start();
-        session.Fake.Respond = OverridePageTests.Answer(Methods.PlanOverride, _ => OverridePageTests.PlanWithOnlyWarnings());
-        await session.Type(power: "230", core: "250");
-        await session.Press(p => p.CheckAsync());
-
-        session.Picks.Enqueue(LoadChoice.Cancel);
-        await session.Press(p => p.WriteAsync());
-        Assert.Equal("Nothing was written: you chose not to go on.", await session.Read(p => p.PlanMessage));
-        Assert.Equal([Methods.PlanOverride], OverrideMethods(session));
-
-        session.Picks.Enqueue(LoadChoice.AtRestart);
-        await session.Press(p => p.WriteAsync());
-        Assert.Equal([Methods.PlanOverride, Methods.ApplyOverride], OverrideMethods(session));
-        Assert.Equal(1, session.Connections);
-        await session.Ui.Run(() =>
-        {
-            // Written for the next restart: the button that reloads now is there.
-            Assert.True(session.Page.ShowReload);
-            Assert.True(session.Page.CanReload);
-        });
-    }
-
     [Fact]
     public async Task RemoveAndReloadNowEndsWithTheFactoryValuesAgain()
     {
@@ -170,11 +127,11 @@ public sealed class OverrideReloadTests
             s.Fake.RemoveLeavesPending = true;
             s.Fake.Outcomes.Enqueue(Closed("none"));
         });
-        session.Picks.Enqueue(LoadChoice.Now);
+        session.Picks.Enqueue(Answer.Go);
 
         await session.Press(p => p.RemoveAsync());
 
-        Assert.Equal(OverridePageTests.RemoveChoiceText, Assert.Single(session.Questions));
+        OverridePageTests.AssertTheRemoveQuestion(Assert.Single(session.Questions));
         Assert.Equal([Methods.RemoveOverride, Methods.ReloadDriver], OverrideMethods(session));
         AssertSentForTheGpu(session, Methods.RemoveOverride);
         await session.Ui.Run(() =>
@@ -191,7 +148,7 @@ public sealed class OverrideReloadTests
     public async Task RemoveNowWithNothingLeftPendingReloadsNothing()
     {
         await using var session = await Start(s => s.Fake.State(Ceilings("written", loaded: false)));
-        session.Picks.Enqueue(LoadChoice.Now);
+        session.Picks.Enqueue(Answer.Go);
 
         await session.Press(p => p.RemoveAsync());
 
@@ -201,7 +158,7 @@ public sealed class OverrideReloadTests
             "driver holds none of GPUTuner's values.",
             await session.Read(p => p.KeepRemoveMessage));
 
-        session.Picks.Enqueue(LoadChoice.Cancel);
+        session.Picks.Enqueue(Answer.Cancel);
         await session.Ui.Run(() => session.Fake.State(Ceilings("kept")));
         await session.Press(p => p.ReadAgainAsync());
         await session.Press(p => p.RemoveAsync());
@@ -242,7 +199,6 @@ public sealed class OverrideReloadTests
         {
             Assert.Equal(shown, session.Page.ShowReload);
             Assert.Equal(shown, session.Page.CanReload);
-            Assert.Equal(shown, session.Page.ShowReloadCard);
             Assert.Equal(state == "under way", session.Page.HasReloadStateLine);
         });
 
@@ -273,7 +229,8 @@ public sealed class OverrideReloadTests
 
         await session.Press(p => p.ReloadAsync());
 
-        Assert.Equal([ReloadQuestionText, ReloadQuestionText], session.Questions);
+        Assert.Equal(2, session.Questions.Count);
+        Assert.All(session.Questions, AssertTheLoadQuestion);
         Assert.Empty(session.Choices);
         Assert.Equal([Methods.ReloadDriver], OverrideMethods(session));
         AssertSentForTheGpu(session, Methods.ReloadDriver);
@@ -281,7 +238,6 @@ public sealed class OverrideReloadTests
         {
             Assert.Equal(InForceLine, session.Page.ReloadMessage);
             Assert.False(session.Page.ReloadMessageIsError);
-            Assert.True(session.Page.ShowReloadCard);
             Assert.False(session.Page.ShowReload);
             Assert.True(session.Page.CanKeep);
         });
@@ -291,12 +247,18 @@ public sealed class OverrideReloadTests
     public void TheReloadQuestionForARemovalSaysWhatItIsForAndHowBusyTheGpuIs()
     {
         var pending = new OverrideState(Gpu, OverrideStatus.RemovalPending, null, null, null, null, null, null, null, null);
+        var question = OverrideViewModel.ReloadQuestion(pending, null);
+        Assert.Equal("Reload the graphics driver?", question.Title);
         Assert.Equal(
-            "Reload the graphics driver now?\n\nIt lets go of the values that were deleted from the GPU's driver " +
-            "settings: the service then checks that the driver reports the factory values again.\n\n" +
-            OverrideViewModel.ReloadDoes + " How busy the GPU is could not be told: no reading of it has arrived.\n\n" +
-            OverrideViewModel.TakeBack + "\n\n" + OverridePageTests.IfScreenNotBack,
-            OverrideViewModel.ReloadQuestion(pending, null));
+            ["It lets go of the values that were removed.", "The screen goes black for a few seconds, and a running game may close."],
+            question.Lines);
+        Assert.Equal(
+            "The service then checks that the driver reports the factory values again.\n\n" +
+            "A reload restarts the display adapter, so that the driver loads again. How busy the GPU is could not be " +
+            "told: no reading of it has arrived.\n\n" +
+            OverridePageTests.ScreenOrWindowsNotBack,
+            question.Details);
+        Assert.True(question.IsCaution);
 
         var idle = new TelemetrySample(
             0, false, null, null, null, null, null, null, null, null, null, 0, null, 0, 0, null, null, null, null, null);
@@ -429,7 +391,7 @@ public sealed class OverrideReloadTests
             () => session.Connections == 2 && session.Window.IsConnected && session.Page.HasReloadStateLine,
             "the window is back and reads the reload under way");
         await session.Ui.Run(() => session.Window.SelectedGpu = session.Window.Gpus[1]);
-        await session.Ui.Until(() => session.Page.HasState && session.Page.GpuLine == "GPU: Intel(R) UHD Graphics", "the second GPU is shown");
+        await session.Ui.Until(() => session.Page.HasState && session.Page.FactoryHeading.Length == 0, "the second GPU is shown");
         await session.Ui.Run(() =>
         {
             Assert.False(session.Page.HasReloadMessage);
@@ -465,7 +427,6 @@ public sealed class OverrideReloadTests
         {
             Assert.True(session.Page.ShowReload);
             Assert.False(session.Page.CanReload);
-            Assert.True(session.Page.ShowAdmin);
             Assert.Equal(Elevation.Needed, session.Page.NeedsAdminTip);
         });
         await session.Press(p => p.ReloadAsync());

@@ -1,3 +1,4 @@
+using GpuTuner.App.Controls;
 using GpuTuner.Ipc;
 
 namespace GpuTuner.App.ViewModels;
@@ -29,6 +30,7 @@ public sealed class ProfileRowViewModel : ObservableObject
     private bool _stateIsCaution;
     private bool _applyAtStart;
     private ProfileSwitches _switches;
+    private string _shortValues = string.Empty;
 
     internal ProfileRowViewModel(Profile profile)
     {
@@ -120,9 +122,19 @@ public sealed class ProfileRowViewModel : ObservableObject
         Profile = profile;
         Name = profile.Name;
         ValuesText = TuningViewModel.DescribeProfileValues(profile.Values, controls);
+        ShortValues = TuningViewModel.ShortProfileValues(profile.Values);
         StateText = TuningViewModel.DescribeProfileState(profile);
         StateIsCaution = profile.State is ProfileState.Failed or ProfileState.Suspect;
         ApplyAtStart = profile.ApplyAtStart;
+        RaiseBadge();
+    }
+
+    private void RaiseBadge()
+    {
+        Raise(nameof(Badge));
+        Raise(nameof(BadgeKind));
+        Raise(nameof(HasBadge));
+        Raise(nameof(ShowsKeep));
     }
 
     /// <summary>Puts in place what the row may do now.</summary>
@@ -131,7 +143,12 @@ public sealed class ProfileRowViewModel : ObservableObject
         if (switches == _switches) return;
         var before = _switches;
         _switches = switches;
-        if (before.IsApplied != switches.IsApplied) Raise(nameof(IsApplied));
+        if (before.IsApplied != switches.IsApplied)
+        {
+            Raise(nameof(IsApplied));
+            RaiseBadge();
+        }
+
         if (before.CanApply != switches.CanApply) Raise(nameof(CanApply));
         if (before.CanKeep != switches.CanKeep) Raise(nameof(CanKeep));
         if (before.CanDelete != switches.CanDelete) Raise(nameof(CanDelete));
@@ -140,8 +157,39 @@ public sealed class ProfileRowViewModel : ObservableObject
         {
             Raise(nameof(ElevationText));
             Raise(nameof(NeedsElevation));
+            Raise(nameof(RightsNote));
         }
     }
+
+    /// <summary>
+    /// The row's state word, said only where there is something to know: "On trial" (applied
+    /// and not yet kept), "Applied", "Failed", "Suspect". A profile that is merely stored says
+    /// nothing; its state in full is in Details.
+    /// </summary>
+    public string Badge => BadgeOf(IsApplied, Profile.State).Word;
+
+    /// <summary>The look of <see cref="Badge"/>.</summary>
+    public StateKind BadgeKind => BadgeOf(IsApplied, Profile.State).Kind;
+
+    public bool HasBadge => Badge.Length > 0;
+
+    internal static (string Word, StateKind Kind) BadgeOf(bool applied, ProfileState state) => (applied, state) switch
+    {
+        (true, ProfileState.OnTrial) => (TuningViewModel.OnTrialWord, StateKind.Attention),
+        (true, _) => (TuningViewModel.AppliedWord, StateKind.Fine),
+        (false, ProfileState.Failed) => ("Failed", StateKind.Problem),
+        (false, ProfileState.Suspect) => ("Suspect", StateKind.Attention),
+        _ => (string.Empty, StateKind.Information),
+    };
+
+    /// <summary>True while the row shows Keep: this profile is the one applied, and it is on trial.</summary>
+    public bool ShowsKeep => IsApplied && Profile.State == ProfileState.OnTrial;
+
+    /// <summary>What the profile sets, short: "Temperature 80 °C · Power 145 W". In full in Details.</summary>
+    public string ShortValues { get => _shortValues; private set => Set(ref _shortValues, value); }
+
+    /// <summary>The few words beside Apply while it needs administrator rights; the whole sentence is in Details.</summary>
+    public string RightsNote => NeedsElevation ? "Needs administrator rights" : string.Empty;
 
     /// <summary>
     /// Makes the box show the stored mark again. A click ticks or clears the box by itself;

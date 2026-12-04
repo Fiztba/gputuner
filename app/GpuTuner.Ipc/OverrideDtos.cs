@@ -88,8 +88,34 @@ public sealed record PowerMap(
     IReadOnlyList<MapPolicy>? Policies,
     KeyEffect KeyEffect);
 
+/// <summary>
+/// Where the firmware image the service holds came from: a file a client handed over
+/// (<c>put_firmware_image</c>) or the driver itself (<c>read_firmware_image</c>).
+/// <see cref="Other"/> stands for a source a newer service added.
+/// </summary>
+public enum ImageSource { File, Driver, Other }
+
 /// <summary>The firmware image the service holds for one GPU.</summary>
-public sealed record FirmwareImageInfo(string Sha256, long Bytes, bool Stored, long TakenAtUnixS);
+public sealed record FirmwareImageInfo(string Sha256, long Bytes, bool Stored, long TakenAtUnixS)
+{
+    /// <summary>
+    /// Where the image came from. Null from an older service, which does not say, and then not
+    /// written to the wire: such an image came from a file (see <see cref="SourceOrFile"/>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImageSource? Source { get; init; }
+
+    /// <summary>Where the image came from, a file when the service does not say.</summary>
+    [JsonIgnore]
+    public ImageSource SourceOrFile => Source ?? ImageSource.File;
+}
+
+/// <summary>
+/// Whether the service may be asked now to read the firmware image from the driver
+/// (<c>read_firmware_image</c>), and when not, its sentence why. <see cref="Possible"/> says
+/// the read may be asked for, not that it is needed: it is also true while a usable image is held.
+/// </summary>
+public sealed record ImageReadState(bool Possible, string? Reason);
 
 /// <summary>The policy field a value in the key puts its bytes at, as the map tells it.</summary>
 public sealed record TouchedField(
@@ -151,6 +177,18 @@ public sealed record OverrideState(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ForeignRemoved? ForeignRemoved { get; init; }
+
+    /// <summary>
+    /// Whether the service may be asked to read the firmware image from the driver now, and why
+    /// not. Null from an older service, which cannot read it (see <see cref="ImageReadPossible"/>),
+    /// and then not written to the wire.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImageReadState? ImageRead { get; init; }
+
+    /// <summary>True only when the service says the read may be asked for now; false from an older service.</summary>
+    [JsonIgnore]
+    public bool ImageReadPossible => ImageRead?.Possible == true;
 }
 
 /// <summary>
@@ -269,6 +307,16 @@ public sealed record PutFirmwareImageParams(string Gpu, long TotalBytes, long Of
 /// owed.
 /// </summary>
 public sealed record PutFirmwareImageResult(long ReceivedBytes, long TotalBytes, OverrideState? State);
+
+/// <summary>Parameters of <c>read_firmware_image</c>. Needs the <c>override</c> level.</summary>
+public sealed record ReadFirmwareImageParams(string Gpu);
+
+/// <summary>
+/// The answer to <c>read_firmware_image</c>: <see cref="Read"/> is true when an image was read
+/// from the driver and kept by this call, false when a usable image was already held and
+/// nothing was read; <see cref="State"/> is the override's state afterwards.
+/// </summary>
+public sealed record ReadFirmwareImageResult(bool Read, OverrideState? State);
 
 /// <summary>
 /// What Windows answered when the service asked it to restart a display adapter.

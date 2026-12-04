@@ -12,19 +12,31 @@ namespace GpuTuner.App.ViewModels;
 /// <remarks>All arithmetic is in decimal, so that no pair of ends, however far apart, can overflow.</remarks>
 internal readonly record struct LimitRange(long Min, long Max, long Top, long Step)
 {
+    private readonly long? _inForce;
+
+    /// <summary>
+    /// The maximum in force: the ceiling the service reports when it lies above the factory
+    /// maximum, else the factory maximum. A value above it can only be applied once a raise has
+    /// lifted it (the sequence of "Raising above factory, on the Limits page"). The top unless
+    /// the slider reaches further than what is in force.
+    /// </summary>
+    public long InForce { get => _inForce ?? Top; init => _inForce = value; }
+
     /// <summary>
     /// The range of <paramref name="control"/> in <paramref name="unit"/>, or null when it gives
     /// nothing a slider could safely offer: another unit, a missing minimum, maximum or step, a
     /// step that is not positive, or a minimum above the maximum. A ceiling counts only above
-    /// the maximum.
+    /// the maximum. <paramref name="end"/> is how far the slider may reach while a raise could be
+    /// asked for (<see cref="RaiseEnds"/>); it counts only above the maximum in force.
     /// </summary>
-    public static LimitRange? From(ControlInfo? control, string unit)
+    public static LimitRange? From(ControlInfo? control, string unit, long? end = null)
     {
         if (control is not { Min: { } min, Max: { } max, Step: { } step }) return null;
         if (!string.Equals(control.Unit, unit, StringComparison.Ordinal)) return null;
         if (step <= 0 || min > max) return null;
-        var top = control.Ceiling is { } ceiling && ceiling > max ? ceiling : max;
-        return new LimitRange(min, max, top, step);
+        var inForce = control.Ceiling is { } ceiling && ceiling > max ? ceiling : max;
+        var top = end is { } reach && reach > inForce ? reach : inForce;
+        return new LimitRange(min, max, top, step) { InForce = inForce };
     }
 
     /// <summary>True when the slider runs past the factory maximum, up to a ceiling.</summary>
@@ -32,6 +44,9 @@ internal readonly record struct LimitRange(long Min, long Max, long Top, long St
 
     /// <summary>True when <paramref name="value"/> lies above the factory maximum.</summary>
     public bool IsAbove(long value) => value > Max;
+
+    /// <summary>True when <paramref name="value"/> lies above the maximum in force: applying it would need a raise first.</summary>
+    public bool WouldRaise(long value) => value > InForce;
 
     /// <summary>Where the coloured stretch begins, as a share of the track (0 at the minimum, 1 at the top).</summary>
     public double CautionFrom => Top == Min ? 1 : (double)(((decimal)Max - Min) / ((decimal)Top - Min));
@@ -47,7 +62,7 @@ internal readonly record struct LimitRange(long Min, long Max, long Top, long St
         decimal at = value;
         var below = Math.Floor(at / Step) * Step;
         decimal best = Min;
-        foreach (var candidate in new[] { below, below + Step, Max, Min, Top })
+        foreach (var candidate in new[] { below, below + Step, Max, InForce, Min, Top })
         {
             var inside = Math.Clamp(candidate, Min, Top);
             var distance = Math.Abs(inside - at);

@@ -21,7 +21,10 @@
 //! when they are dropped. Of the power-ceiling override ([`ceiling`]) this
 //! reads the values in the GPU's driver key and builds the map of a
 //! firmware image the caller hands in; it encodes the values a plan would
-//! write, and writes and deletes them only when the engine asks.
+//! write, and writes and deletes them only when the engine asks. It also
+//! reads the driver's copy of the firmware image, through
+//! [`GpuBackend::read_firmware_image`] alone, when the engine asks for it on
+//! a user's request (see [`crate::nvapi::image`]); that call sets nothing.
 //!
 //! [`GpuBackend::close_within`] closes both libraries and the platform
 //! controller's client for good, when the graphics adapter is about to
@@ -64,11 +67,15 @@ pub mod power;
 mod readings;
 mod target;
 
-pub use ceiling::{override_deletions, override_values, override_writes, power_map, MapInputs};
+use ceiling::{image_lookup, image_read_error};
+pub use ceiling::{
+    override_deletions, override_values, override_writes, power_map, MapInputs,
+    IMAGE_READ_NOT_HERE, NO_IMAGE_READ,
+};
 use close::{restarting, write_refused};
 pub use close::{ADAPTER_RESTARTING, WRITE_REFUSED_RESTARTING};
 pub use limiter::decode_limiter_mask;
-pub use power::{PlatformUnavailable, OVERRIDE_NOT_BUILT};
+pub use power::PlatformUnavailable;
 
 /// PCI vendor id of NVIDIA.
 const NVIDIA_VENDOR_ID: u16 = 0x10DE;
@@ -461,6 +468,33 @@ impl GpuBackend for NvidiaBackend {
             Ok(()) => self.build_map(image),
             Err(error) => Err(MapError::CannotRead(error.to_string())),
         }
+    }
+
+    /// Whether the driver offers the firmware image read: the id is looked
+    /// up in the library, and nothing is called (see [`ceiling`]). A closed
+    /// backend answers that the adapter is restarting.
+    fn can_read_firmware_image(&self, gpu: &GpuId) -> Result<(), GpuError> {
+        self.check(gpu)?;
+        let libs = self.lock();
+        if libs.is_closed() {
+            return Err(restarting());
+        }
+        image_lookup(&libs)
+    }
+
+    /// Reads the driver's copy of this GPU's firmware image. Sets nothing,
+    /// but wakes a sleeping GPU: only the engine's read calls it, when a
+    /// user asked for it. The lock of the libraries is held through the
+    /// read, so a close waits for it. A closed backend answers that the
+    /// adapter is restarting, without touching a library.
+    fn read_firmware_image(&self, gpu: &GpuId) -> Result<Vec<u8>, GpuError> {
+        self.check(gpu)?;
+        let libs = self.lock();
+        if libs.is_closed() {
+            return Err(restarting());
+        }
+        let handle = self.nvapi_gpu(&libs)?;
+        handle.read_firmware_image().map_err(image_read_error)
     }
 
     /// The override values that would put `changes` in force on the

@@ -1,12 +1,14 @@
 //! The budget's numbers' file: `budget.json` in the data folder, beside the
-//! machine's settings. It holds the system reserve, the CPU minimum and how
-//! the newest calibration ended, each with when and how it came about; and
-//! the clamp's settings: whether the budget is on, the user's own total draw
-//! limit, the highest package draw seen with the cap at its floor, the CPU's
-//! curve and the highest draw seen at each cap; and the limit the drain
-//! guard learned. A file written before the clamp existed reads with the
-//! budget off, one before the curve without one, one before the guard with
-//! nothing learned.
+//! machine's settings. It holds the system reserve and how the newest
+//! calibration ended, each with when and how it came about; whether the
+//! budget is on; the user's own total draw limit; and the newest drain.
+//!
+//! A file written by an older service also holds the CPU's curve, the CPU
+//! minimum, the draws seen at each cap and at the floor, and a learned
+//! limit: they are ignored when it is read and never written again. An
+//! outcome or a stamp of the CPU minimum's calibration, which no longer
+//! exists, is ignored the same way. A file written before the clamp existed
+//! reads with the budget off.
 //!
 //! It is read and written like the other files of the data folder
 //! ([`crate::tuning::store`]): only through [`gt_platform::secure_dir`],
@@ -17,12 +19,11 @@
 
 use std::path::Path;
 
-use gt_core::budget::{
-    curve_flaw, CalibrationOutcome, CalibrationStep, CpuMinimum, CurvePoint, Reserve, RESERVE_MAX_MW, RESERVE_MIN_MW,
-};
-use gt_core::guard::LearnedLimit;
+use gt_core::budget::{CalibrationOutcome, CalibrationStep, Reserve, RESERVE_MAX_MW, RESERVE_MIN_MW};
+use gt_core::guard::Drain;
 use gt_platform::secure_dir::Trust;
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::tuning::store::{self, TuningStoreError, Versioned, TUNING_FILE_VERSION};
 
@@ -36,9 +37,9 @@ pub struct BudgetFile {
     pub version: u32,
     /// The system reserve, measured or entered.
     pub reserve: Option<Reserve>,
-    /// The CPU minimum, once measured.
-    pub cpu_minimum: Option<CpuMinimum>,
-    /// How the newest calibration ended.
+    /// How the newest calibration ended; one of a step that no longer
+    /// exists reads as none.
+    #[serde(default, deserialize_with = "known_or_none")]
     pub last_calibration: Option<CalibrationOutcome>,
     /// Whether the budget is switched on.
     #[serde(default)]
@@ -47,27 +48,15 @@ pub struct BudgetFile {
     /// adapter's rating.
     #[serde(default)]
     pub total_draw_limit_mw: Option<u32>,
-    /// The highest CPU package draw seen with the cap at its floor, in
-    /// milliwatts.
-    #[serde(default)]
-    pub floor_draw_seen_mw: Option<u32>,
-    /// The CPU's curve: the package's draw with every core busy at a row of
-    /// caps, in rising order of cap; empty until it has been measured.
-    #[serde(default)]
-    pub cpu_curve: Vec<CurvePoint>,
-    /// The highest package draw the clamp has seen at each cap, in buckets
-    /// of one step of the cap, in rising order of cap.
-    #[serde(default)]
-    pub curve_draw_seen_mw: Vec<CurvePoint>,
-    /// The total draw limit the drain guard learned, until it is forgotten
-    /// or a new adapter rating is stored; kept while the budget is off.
-    #[serde(default)]
-    pub learned: Option<LearnedLimit>,
+    /// The newest drain the guard saw; none in a file of an older build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_drain: Option<Drain>,
     /// The calibration under way, stamped before it starts (the file
     /// first) and cleared when it ends: a start of the service that finds
     /// it records that the run ended because the service stopped without
-    /// ending it. None in a file of an older build.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// ending it. None in a file of an older build, and for a step that no
+    /// longer exists.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known_or_none")]
     pub under_way: Option<RunStamp>,
 }
 
@@ -80,19 +69,27 @@ pub struct RunStamp {
     pub started_at_unix_s: u64,
 }
 
+/// A field that reads as `None` when it holds something this build does
+/// not know (a step of a calibration that no longer exists), instead of
+/// making the whole file unreadable.
+fn known_or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
 impl Default for BudgetFile {
     fn default() -> Self {
         Self {
             version: TUNING_FILE_VERSION,
             reserve: None,
-            cpu_minimum: None,
             last_calibration: None,
             enabled: false,
             total_draw_limit_mw: None,
-            floor_draw_seen_mw: None,
-            cpu_curve: Vec::new(),
-            curve_draw_seen_mw: Vec::new(),
-            learned: None,
+            last_drain: None,
             under_way: None,
         }
     }
@@ -103,32 +100,13 @@ impl Versioned for BudgetFile {
         self.version
     }
 
-    /// A reserve outside the bounds, a CPU minimum that is not below the
-    /// draw without the cap, or a curve or a draw seen at a cap whose cap or
-    /// draw is outside its sanity bounds or out of order
-    /// ([`curve_flaw`]), is refused: none could have been stored.
+    /// A reserve outside the bounds is refused: none could have been
+    /// stored.
     fn flaw(&self) -> Option<String> {
         if let Some(reserve) = &self.reserve {
             if !(RESERVE_MIN_MW..=RESERVE_MAX_MW).contains(&reserve.mw) {
                 return Some(format!("its reserve of {} mW is out of bounds", reserve.mw));
             }
-        }
-        if let Some(minimum) = &self.cpu_minimum {
-            if minimum.mw == 0 || minimum.mw >= minimum.uncapped_mw {
-                return Some(format!(
-                    "its CPU minimum of {} mW is not below the draw without the cap, {} mW",
-                    minimum.mw, minimum.uncapped_mw
-                ));
-            }
-        }
-        if let Some(flaw) = curve_flaw(&self.cpu_curve, "its CPU curve") {
-            return Some(flaw);
-        }
-        if let Some(flaw) = curve_flaw(&self.curve_draw_seen_mw, "its draws seen at each cap") {
-            return Some(flaw);
-        }
-        if self.learned.is_some_and(|learned| learned.mw == 0) {
-            return Some("its learned total draw limit is 0 mW".to_owned());
         }
         None
     }

@@ -194,7 +194,6 @@ public sealed partial class OverrideViewModel
                     }
                     catch (ServiceErrorException ex) when (sending)
                     {
-                        if (ex is NotPermittedException && ReferenceEquals(_client, client)) _permissionRefused = true;
                         return new Delivered<T> { Refusal = ex };
                     }
                     catch (ServiceErrorException)
@@ -281,6 +280,7 @@ public sealed partial class OverrideViewModel
     private async Task<Reloaded> ReloadAndWaitAsync(string gpu, Part part)
     {
         var before = _states.TryGetValue(gpu, out var known) ? known.Status : OverrideStatus.Other;
+        TellReload();
         var delivered = await DeliverAsync(
             gpu, Methods.ReloadDriver, "the graphics driver is being reloaded", reload: true,
             (client, ct) => client.ReloadDriverAsync(gpu, ct), before);
@@ -433,7 +433,7 @@ public sealed partial class OverrideViewModel
     public Task ReloadAsync()
     {
         if (!CanReload || _gpu is not { } gpu || Shown is not { } state) return Task.CompletedTask;
-        if (!Ask(ReloadQuestion(state, Sample(gpu))))
+        if (Put(ReloadQuestion(state, Sample(gpu))) != Answer.Go)
         {
             Report(Part.Reload, "Nothing was reloaded: you chose not to go on.", isError: false);
             Render();
@@ -534,6 +534,7 @@ public sealed partial class OverrideViewModel
         }
 
         Step(gpu, "4. Reload of the graphics driver: the driver reports the factory value again.", replace: true);
+        _proofDone = gpu;
         ReportFor(gpu, Part.Plan, ProofDone, isError: false, last: true);
     }
 

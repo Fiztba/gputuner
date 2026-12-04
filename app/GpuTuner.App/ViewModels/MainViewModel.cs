@@ -14,10 +14,11 @@ namespace GpuTuner.App.ViewModels;
 /// delete_profile, the service's own list only). <see cref="OverrideCard"/> asks it to write,
 /// keep or remove the power-ceiling override, to reload the graphics driver (reload_driver)
 /// and to switch "allow unvalidated overrides" (each needs the window to run as
-/// administrator). <see cref="BudgetCard"/> asks it to store the adapter budget's numbers, to
+/// administrator). <see cref="BudgetCard"/> asks it to store the power budget's numbers, to
 /// switch the budget and to start or cancel its measurements (set_total_draw_limit,
-/// set_system_reserve, set_budget_enabled, start_calibration, cancel_calibration). The window
-/// itself never touches hardware.
+/// set_system_reserve, set_budget_enabled, start_calibration, cancel_calibration), and
+/// <see cref="CpuCapCard"/>, through the Limits page's Apply and Put back, to set or take away
+/// the CPU limits (set_cpu_cap, clear_cpu_cap). The window itself never touches hardware.
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
@@ -88,16 +89,33 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _pipeName = pipeName;
         // The override decides how far a limit slider goes: each change of it has the Tuning
         // card read that GPU again.
-        OverrideCard.ReadTuningAgain = gpu => TuningCard.ReadAgain(gpu);
+        // The override is written, removed or reloaded, by this window or another: the power
+        // policies change with it, so the Limits page reads them again while it is shown.
+        OverrideCard.ReadTuningAgain = gpu =>
+        {
+            TuningCard.ReadAgain(gpu);
+            PowerLimitsCard.OnChange(gpu);
+        };
+        // Every state of the override, however it came, decides how far the Limits page's sliders
+        // reach above factory and what its main level says about a raise: worked out again from
+        // what is known, without a call.
+        TuningCard.Override = OverrideCard;
+        OverrideCard.StateChanged = gpu => TuningCard.OnOverrideState(gpu);
+        // The Limits page knows the sliders' ends; Details says when a raise in force lies below them.
+        OverrideCard.LowerThanEnds = state => TuningCard.RaiseBelowEnds(state);
+        // An apply, a put back or a profile applied by this window moves the power limit in force.
+        TuningCard.Changed = gpu => PowerLimitsCard.OnChange(gpu);
         // The questions before a reload name the GPU's utilisation from its latest reading.
         OverrideCard.LatestSample = gpu => Gpus.FirstOrDefault(g => g.Id == gpu)?.LatestSample;
         // The adapter rating is shown and stored on the budget's page, as the Power card kept it;
         // the budget's numbers follow from it, so the page reads them again after a change.
         BudgetCard.Rating = PowerCard;
-        // The CPU frequency cap is shown on the budget's page, which tells it whether the
-        // budget's clamp or a measurement holds the cap.
+        // The CPU limits are rows on the Limits page, sent by its Apply after the GPU's; the
+        // budget's page names the groups the battery guard holds by them.
+        TuningCard.Cpu = CpuCapCard;
         BudgetCard.CpuCap = CpuCapCard;
         PowerCard.RatingStored += (_, _) => BudgetCard.ReadAfterRating();
+        Overview = new OverviewViewModel(this);
     }
 
     public ObservableCollection<GpuViewModel> Gpus { get; } = [];
@@ -111,6 +129,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             Raise(nameof(IsNotRunning));
             Raise(nameof(IsWaiting));
             Raise(nameof(HasNoGpus));
+            RaiseConnection();
         }
     }
 
@@ -136,16 +155,29 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (!Set(ref _waitingReason, value)) return;
             Raise(nameof(IsNotRunning));
             Raise(nameof(IsWaiting));
+            RaiseConnection();
         }
     }
 
     public bool HasNoGpus => _isConnected && Gpus.Count == 0;
 
+    /// <summary>
+    /// The connection's state in a sentence, as the status bar had it: the service's version and
+    /// how often it updates, that readings stopped, or why there is no connection. The sidebar's
+    /// connection line shows it as its tip.
+    /// </summary>
     public string Status { get => _status; private set => Set(ref _status, value); }
 
     public string NotRunningReason { get => _notRunningReason; private set => Set(ref _notRunningReason, value); }
 
-    public string ServiceVersion { get => _serviceVersion; private set => Set(ref _serviceVersion, value); }
+    public string ServiceVersion
+    {
+        get => _serviceVersion;
+        private set
+        {
+            if (Set(ref _serviceVersion, value)) Raise(nameof(VersionTip));
+        }
+    }
 
     public string InstallInstructionText => InstallInstruction;
 
@@ -180,32 +212,57 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public PowerLimitsViewModel PowerLimitsCard { get; } = new();
 
     /// <summary>
-    /// The "Beyond factory limits" page of the selected GPU: the power-ceiling override's state,
-    /// its plan, and the requests that write, keep or remove it.
+    /// The power-ceiling override of the selected GPU: its state and the requests that change it.
+    /// Its parts are under the Limits page's Details; a raise is begun by Apply on that page.
     /// </summary>
     public OverrideViewModel OverrideCard { get; } = new();
 
     /// <summary>
-    /// The "Adapter budget" page: the budget's state, its numbers, the curve, the clamp, and the
-    /// requests that store a number, switch the budget or start a measurement. The dashboard's
-    /// Power card shows one line of it.
+    /// The "Power budget" page: the measured total against the limit, the battery guard, and the
+    /// requests that store a number, switch the guard or measure the reserve.
     /// </summary>
     public BudgetViewModel BudgetCard { get; } = new();
 
     /// <summary>
-    /// The budget page's block "CPU frequency cap": the cap on the processor's frequency as the
-    /// service sees it, from get_cpu_cap and the cpu_cap event. Only reads.
+    /// The CPU limits, one per group of cores, as rows on the Limits page: get_cpu_cap, the
+    /// cpu_cap event, and set_cpu_cap and clear_cpu_cap through the page's Apply and Put back.
     /// </summary>
     public CpuCapViewModel CpuCapCard { get; } = new();
 
-    /// <summary>The index of the page the strip shows: 0 the dashboard, 1 "Beyond factory limits", 2 "Adapter budget".</summary>
-    public int SelectedPage { get => _selectedPage; set => Set(ref _selectedPage, value); }
+    /// <summary>
+    /// The index of the page the sidebar shows: <see cref="OverviewPageIndex"/>,
+    /// <see cref="LimitsPageIndex"/>, <see cref="ProfilesPageIndex"/> or <see cref="BudgetPageIndex"/>.
+    /// </summary>
+    public int SelectedPage
+    {
+        get => _selectedPage;
+        set
+        {
+            if (!Set(ref _selectedPage, value)) return;
+            // The power policies sit in the Limits page's Details: opening the page reads them.
+            PowerLimitsCard.SetShown(value == LimitsPageIndex);
+            // The power budget's page reads when it is opened, and follows events while it is.
+            if (value == BudgetPageIndex) BudgetCard.ReadOnOpen();
+        }
+    }
 
-    /// <summary>The index of the "Adapter budget" page in the strip.</summary>
-    public const int BudgetPageIndex = 2;
+    /// <summary>The indexes of the four pages, in the sidebar's order.</summary>
+    public const int OverviewPageIndex = 0;
 
-    /// <summary>The Power card's way to the budget's page.</summary>
+    public const int LimitsPageIndex = 1;
+
+    public const int ProfilesPageIndex = 2;
+
+    public const int BudgetPageIndex = 3;
+
+    /// <summary>Overview's way to the budget's page.</summary>
     public void ShowBudgetPage() => SelectedPage = BudgetPageIndex;
+
+    /// <summary>
+    /// The Overview page: the selected GPU's name and state word, its readings rounded for
+    /// people, the power source and battery, and its attention bars. Only reads.
+    /// </summary>
+    public OverviewViewModel Overview { get; }
 
     public GpuViewModel? SelectedGpu
     {

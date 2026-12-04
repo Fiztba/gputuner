@@ -220,10 +220,8 @@ fn the_plan_reads_the_adapter_rating_stored_now() {
 fn the_plan_counts_the_budgets_numbers_as_they_are_stored_now() {
     use crate::budget::{file, BudgetFile};
     let dir = temp_dir("plan-adapter-fit");
-    // The CPU was seen to draw 26.4 W with its cap at the floor; no reserve
-    // is stored yet. The budget is switched on, as the file says.
-    let seen = BudgetFile { enabled: true, floor_draw_seen_mw: Some(26_400), ..BudgetFile::default() };
-    file::save(&dir, &super::tests::test_trust(), &seen).unwrap();
+    // No reserve is stored yet, and the CPU's draw was not read.
+    file::save(&dir, &super::tests::test_trust(), &BudgetFile::default()).unwrap();
     let ceiling = FakeCeiling::new();
     let bytes = image(4, 256);
     ceiling.set_map(&bytes, Ok(fake_current_map()));
@@ -239,44 +237,61 @@ fn the_plan_counts_the_budgets_numbers_as_they_are_stored_now() {
     assert_eq!(
         warned(200_000).as_deref(),
         Some(
-            "a power ceiling of 200.0 W and the CPU's lowest draw of 26.4 W come to 226.4 W, within \
-             the power adapter's stored rating of 330.0 W, but the system reserve is not known, so it \
-             is not shown to fit; the adapter budget's calibration measures the system reserve"
+            "a power ceiling of 200.0 W is within the power adapter's stored rating of 330.0 W, but \
+             the system reserve is not known, so it is not shown to fit; the adapter budget's \
+             calibration measures the system reserve"
         )
     );
-    // With a reserve of 31 W everything is known: 200 W fits 330 W, and
-    // the warning is gone, with its blocker.
+    // With a reserve of 31 W the sum is known, but what the CPU draws is not.
     engine.set_system_reserve(Some(31_000), "a test").unwrap();
+    assert_eq!(
+        warned(200_000).as_deref(),
+        Some(
+            "a power ceiling of 200.0 W and the system reserve of 31.0 W come to 231.0 W; that leaves \
+             99.0 W of the total draw limit of 330.0 W for the CPU, whose draw since the service \
+             started is not known"
+        )
+    );
+    // The CPU drew at most 90 W since the service started: 99 W is enough,
+    // and the warning is gone, with its blocker.
+    let cpu = |mw: u32| {
+        let sample = SystemSample { on_ac: Some(true), cpu_package_power_mw: Some(mw), ..SystemSample::empty(0) };
+        engine.calibration_sample(&SampleEvent::System { sample });
+    };
+    cpu(90_000);
+    cpu(40_000);
     assert_eq!(warned(200_000), None);
     let plan = engine.plan_override(&id(), &request(200_000)).unwrap();
     assert!(!ids(&plan).contains(&PlanBlockerId::UnacknowledgedWarning), "{plan:?}");
-    // The user's own limit of 250 W is the one in use: 257.4 W is above it.
+    // Once it drew 120 W, 99 W is not.
+    cpu(120_000);
+    assert_eq!(
+        warned(200_000).as_deref(),
+        Some(
+            "a power ceiling of 200.0 W and the system reserve of 31.0 W come to 231.0 W; that leaves \
+             99.0 W of the total draw limit of 330.0 W for the CPU, which has drawn up to 120.0 W since \
+             the service started"
+        )
+    );
+    // The user's own limit of 250 W is the one in use.
     engine.set_total_draw_limit(Some(250_000), "a test").unwrap();
     assert_eq!(
         warned(200_000).as_deref(),
         Some(
-            "a power ceiling of 200.0 W, the CPU's lowest draw of 26.4 W and the system reserve of \
-             31.0 W come to 257.4 W, 7.4 W above the total draw limit of 250.0 W set for this machine"
+            "a power ceiling of 200.0 W and the system reserve of 31.0 W come to 231.0 W; that leaves \
+             19.0 W of the total draw limit of 250.0 W set for this machine for the CPU, which has drawn \
+             up to 120.0 W since the service started"
         )
     );
-    assert_eq!(warned(190_000), None, "247.4 W fits 250 W");
-    // With the budget switched off nothing holds the CPU at its lowest: the
-    // same ceiling is warned of.
-    let off = BudgetFile { enabled: false, ..file::load(&dir, &super::tests::test_trust()).unwrap() };
-    file::save(&dir, &super::tests::test_trust(), &off).unwrap();
-    drop(engine);
-    let engine = service(in_dir(&dir), &ceiling);
-    let plan = engine.plan_override(&id(), &request(190_000)).unwrap();
-    let found = plan.warnings.iter().find(|w| w.id == OverrideWarningId::AdapterRating);
     assert_eq!(
-        found.map(|w| w.text.as_str()),
+        warned(240_000).as_deref(),
         Some(
-            "a power ceiling of 190.0 W, the CPU's lowest draw of 26.4 W and the system reserve of \
-             31.0 W come to 247.4 W, within the total draw limit of 250.0 W set for this machine, but \
-             only with the CPU held at its lowest draw, and the adapter budget, which holds it there, \
-             is switched off"
+            "a power ceiling of 240.0 W and the system reserve of 31.0 W come to 271.0 W, 21.0 W above \
+             the total draw limit of 250.0 W set for this machine"
         )
     );
+    // The sum is checked: 231 W and 19 W are the 250 W.
+    assert_eq!(231_000 + 19_000, 250_000);
     // Planning wrote nothing but what the test stored itself.
     assert!(ceiling.writes().is_empty(), "a plan writes nothing to the key");
     drop(engine);

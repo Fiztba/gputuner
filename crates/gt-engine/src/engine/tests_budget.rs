@@ -1,16 +1,15 @@
-//! The calibration through the engine, with fakes throughout: a power plan
-//! in memory, a load that makes none, a meter and samples the test chooses,
-//! and a clock the test moves. Here: every refusal at the start, a whole
-//! run of the CPU minimum second by second, a cap that does nothing, an
-//! engine with no data folder, and Safe Mode. No real power plan is read or
-//! written and no core is kept busy.
+//! The budget through the engine, with fakes throughout: a power plan in
+//! memory, a load that makes none, a meter and samples the test chooses,
+//! and a clock the test moves. Here: the rig the budget's engine tests
+//! share, the state with nothing stored, every refusal at a calibration's
+//! start, an engine with no data folder, and Safe Mode. No real power plan
+//! is read or written and no core is kept busy.
 
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 
-use gt_core::budget::{BudgetState, CalibrationStep, CurvePoint};
-use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
+use gt_core::budget::{BudgetState, CalibrationStep};
 use gt_core::TelemetrySample;
 
 use super::tests::{discovery_of, temp_dir, test_trust};
@@ -161,11 +160,6 @@ impl BudgetRig {
         Self::over(dir, plan, load, clock, busy, engine)
     }
 
-    /// The cap the cap's journal holds, in megahertz.
-    pub(super) fn cap(&self) -> Option<u32> {
-        self.engine.cpu_cap_entry().map(|entry| entry.applied_mhz)
-    }
-
     /// Hands the engine the sample of `g0` with the draw `draw` and its
     /// limit in force at 175 W.
     pub(super) fn gpu_at(&self, draw: Option<u32>) {
@@ -176,15 +170,6 @@ impl BudgetRig {
         };
         let event = SampleEvent::Gpu { gpu: gt_core::GpuId::new("g0"), sample };
         assert!(self.engine.calibration_sample(&event).is_empty());
-    }
-
-    /// Every write of the power plan from now on, with whether the load ran
-    /// at that moment: the cap written to the first class, and that.
-    pub(super) fn watch_writes(&self) -> Arc<std::sync::Mutex<Vec<(u32, bool)>>> {
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (kept, load) = (Arc::clone(&seen), self.load.clone());
-        self.plan.before_each_write(move |_, caps| kept.lock().unwrap().push((caps[0], load.running())));
-        seen
     }
 
     /// A rig over an engine a test built itself from these fakes.
@@ -252,36 +237,13 @@ impl BudgetRig {
     }
 }
 
-/// The experiment's table as a stored curve: 26 W at 1000 MHz up to 152 W
-/// at 4000 MHz.
-pub(super) fn laptop_curve() -> Vec<CurvePoint> {
-    [(1_000, 26_000), (1_500, 34_000), (2_000, 47_000), (3_000, 87_000), (4_000, 152_000)]
-        .into_iter()
-        .map(|(cap_mhz, mw)| CurvePoint { cap_mhz, mw })
-        .collect()
-}
-
-/// A numbers' file with [`laptop_curve`] in it, and nothing else.
-pub(super) fn curve_file() -> BudgetFile {
-    BudgetFile { cpu_curve: laptop_curve(), ..BudgetFile::default() }
-}
-
-/// What the package draws with every core busy under `cap` (`None`: no
-/// cap): the experiment's table joined by straight lines, level from 4000
-/// MHz.
-pub(super) fn laptop_draw(cap: Option<u32>) -> u32 {
-    let cap = cap.unwrap_or(u32::MAX);
-    gt_core::budget::curve_draw_mw(&laptop_curve(), cap).unwrap_or(0)
-}
-
 /// The text of a refusal, checked to be of the kind `kind` names.
-fn refused(outcome: Result<crate::BudgetChange, BudgetError>, kind: &str) -> String {
+pub(super) fn refused(outcome: Result<crate::BudgetChange, BudgetError>, kind: &str) -> String {
     let error = outcome.err().expect("a refusal");
     let named = match &error {
         BudgetError::Underway(_) => "underway",
         BudgetError::WrongState(_) => "wrong_state",
         BudgetError::NotAvailable(_) => "not_available",
-        BudgetError::CapApplied(_) => "cap_applied",
         BudgetError::OutOfRange(_) => "out_of_range",
         BudgetError::LimitRefused(_) => "limit_refused",
         BudgetError::Store(_) => "store",
@@ -293,6 +255,9 @@ fn refused(outcome: Result<crate::BudgetChange, BudgetError>, kind: &str) -> Str
 #[test]
 fn nothing_measured_reads_as_the_wire_example_has_it() {
     let rig = BudgetRig::new("budget-empty");
+    // Before the first sample the battery is not known.
+    assert_eq!(rig.engine.budget_state().missing, ["No adapter rating.", "No system reserve.", "The battery has not been read yet."]);
+    rig.pass(0, on_mains(Some(16_000)));
     let state = rig.engine.budget_state();
     let json = serde_json::to_value(&state).unwrap();
     let example: serde_json::Value = serde_json::from_str(include_str!(
@@ -313,11 +278,8 @@ fn each_refusal_at_the_start_says_what_to_do_and_changes_nothing() {
     let start = |step| rig.engine.start_calibration(step, WHO);
     // Before the first sample the power state is not known.
     let text = refused(start(CalibrationStep::Reserve), "wrong_state");
-    assert!(text.contains("not been read yet"), "{text}");
-    // The CPU minimum off mains, the reserve off battery.
-    rig.pass(0, on_battery(Some(-40_000), Some(16_000), 80));
-    let text = refused(start(CalibrationStep::CpuMinimum), "wrong_state");
-    assert!(text.contains("on mains") && text.contains("plug the power adapter in"), "{text}");
+    assert_eq!(text, "The power state is not read yet. Try again soon.");
+    // The reserve off battery.
     rig.pass(1, on_mains(Some(16_000)));
     let text = refused(start(CalibrationStep::Reserve), "wrong_state");
     assert!(text.contains("on battery") && text.contains("unplug"), "{text}");
@@ -332,20 +294,10 @@ fn each_refusal_at_the_start_says_what_to_do_and_changes_nothing() {
     rig.pass(4, on_battery(Some(-40_000), Some(16_000), 29));
     let text = refused(start(CalibrationStep::Reserve), "wrong_state");
     assert!(text.contains("29 %") && text.contains("30 %") && text.contains("charge it"), "{text}");
-    // The cap unavailable: no nominal frequency above the floor.
-    rig.pass(5, on_mains(Some(16_000)));
-    rig.plan.set_nominal(Some(CPU_CAP_FLOOR_MHZ));
-    let text = refused(start(CalibrationStep::CpuMinimum), "not_available");
-    assert!(text.contains("cannot be set here") && text.contains("nominal frequency"), "{text}");
-    rig.plan.set_nominal(Some(2_200));
-    // A cap of this app's applied by hand.
-    rig.engine.set_cpu_cap(3_000, WHO).unwrap();
-    let text = refused(start(CalibrationStep::CpuMinimum), "cap_applied");
-    assert!(text.contains("3000 MHz") && text.contains("clear it first"), "{text}");
-    rig.engine.clear_cpu_cap(WHO).unwrap();
-    // Nothing of it was started, stored or published.
+    // Nothing of it was started, stored, written or published.
     assert_eq!(rig.load.starts(), 0);
     assert!(rig.told().is_empty());
+    assert!(rig.plan.writes().is_empty());
     assert_eq!(rig.file(), BudgetFile::default());
     assert_eq!(rig.engine.budget_state().calibration, None);
     rig.finish();
@@ -362,12 +314,12 @@ fn no_energy_meter_and_no_load_are_refusals() {
         Engine::start_with(discovery_of(Vec::new()), store, journal, config, system).unwrap();
     engine.use_power_plan(Arc::new(FakePowerPlan::laptop()));
     // No load given: refused before anything else is looked at.
-    let text = refused(engine.start_calibration(CalibrationStep::CpuMinimum, WHO), "not_available");
+    let text = refused(engine.start_calibration(CalibrationStep::Reserve, WHO), "not_available");
     assert!(text.contains("no load"), "{text}");
     let load = FakeLoad::new();
     engine.use_calibration_load(Arc::new(load.clone()));
-    let text = refused(engine.start_calibration(CalibrationStep::CpuMinimum, WHO), "not_available");
-    assert!(text.contains("CPU package's draw cannot be read"), "{text}");
+    let text = refused(engine.start_calibration(CalibrationStep::Reserve, WHO), "not_available");
+    assert!(text.starts_with("The CPU package's draw cannot be read: "), "{text}");
     assert!(text.contains("Energy Meter"), "{text}");
     assert_eq!(load.starts(), 0);
     engine.shutdown();
@@ -389,10 +341,14 @@ fn an_engine_with_no_data_folder_calibrates_and_stores_nothing() {
     direct.use_calibration_load(Arc::new(load.clone()));
     let sample = on_battery(Some(-40_000), Some(1), 80);
     direct.calibration_sample(&SampleEvent::System { sample });
-    for step in [CalibrationStep::CpuMinimum, CalibrationStep::Reserve] {
-        let text = refused(direct.start_calibration(step, WHO), "not_available");
+    let text = refused(direct.start_calibration(CalibrationStep::Reserve, WHO), "not_available");
+    assert!(text.contains("only by the installed service"), "{text}");
+    for on in [true, false] {
+        let text = refused(direct.set_budget_enabled(on, WHO), "not_available");
         assert!(text.contains("only by the installed service"), "{text}");
     }
+    let text = refused(direct.set_total_draw_limit(Some(200_000), WHO), "not_available");
+    assert!(text.contains("only by the installed service"), "{text}");
     let text = refused(direct.set_system_reserve(Some(35_000), WHO), "not_available");
     assert!(text.contains("only by the installed service"), "{text}");
     assert_eq!(direct.budget_state().reserve, None);
@@ -410,10 +366,6 @@ fn an_engine_with_no_data_folder_calibrates_and_stores_nothing() {
 fn in_safe_mode_nothing_is_calibrated() {
     let mut rig = BudgetRig::new("budget-safe-mode");
     rig.engine.set_safe_mode(true);
-    rig.pass(0, on_mains(Some(16_000)));
-    let outcome = rig.engine.start_calibration(CalibrationStep::CpuMinimum, WHO);
-    let text = refused(outcome, "not_available");
-    assert!(text.contains("Safe Mode"), "{text}");
     rig.pass(1, on_battery(Some(-40_000), Some(16_000), 80));
     let outcome = rig.engine.start_calibration(CalibrationStep::Reserve, WHO);
     let text = refused(outcome, "not_available");

@@ -9,8 +9,8 @@ using Xunit;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The profile section as the window really builds it: the dashboard's own XAML with real
-/// controls and rows, bound to a view model that is connected to the fake service, laid out in
+/// The Profiles page (under the Limits page) as the window really builds it: its own XAML with
+/// real controls and rows, bound to a view model that is connected to the fake service, laid out in
 /// memory. It checks what the view-model tests cannot: that each state shows exactly its
 /// texts, that nothing is clipped at the window's smallest and usual widths, however long a
 /// name is, and that the buttons, the box and the name box do what they are bound to do. No
@@ -23,18 +23,12 @@ namespace GpuTuner.App.Tests;
 public sealed class ProfileLayoutTests
 {
     /// <summary>The dashboard's width in a window at its smallest size (720) and its usual one (1100).</summary>
-    private static readonly double[] Widths = [704, 1084];
+    private static readonly double[] Widths = LaidOutPages.PageWidths;
 
-    private const string ReduceOnlyNote =
-        "The limit can only be lowered from the machine's own value, never raised.";
+    /// <summary>The heading over the column of switches, said once for the list.</summary>
+    private const string AtStartHeader = "Start with Windows";
 
-    private const string SaveLabel = "Save these limits as a profile named";
-
-    private const string BoxLabel = "Apply when Windows starts";
-
-    private const string AtStartNote =
-        "Only kept profiles whose values cannot make the GPU unstable are applied when Windows " +
-        "starts, and a start that did not survive two minutes turns it off.";
+    private const string SaveLabel = "New profile";
 
     private const string OlderService =
         "The installed service is older than this window. Run gputuner service install again " +
@@ -132,76 +126,62 @@ public sealed class ProfileLayoutTests
             await session.SaveProfileAsync(LongName + " and then some");
         }
 
-        var since = Format.LocalTime(1762790401);
-        const string putBack = " Put back returns the limit to 87 °C, the value from before this app's first change.";
+        // The Limits page above, then the Profiles page: a state word per row only where there is
+        // something to know, what each sets in short, and the long words in Details (closed).
+        // Under the GPU's rows, the CPU limits of the get_cpu_cap example: three groups, no limit.
+        string[] cpu =
+        [
+            "Processor", "Performance cores", "No limit", "Middle cores", "No limit", "Efficiency cores", "No limit",
+        ];
+        string[] notTuned =
+        [
+            "Limits", "Not tuned", "GPU temperature limit", "87 °C", ViewModels.TuningViewModel.FirstChangeShort, .. cpu, "Details",
+        ];
         List<string> expected = state switch
         {
             "listed" =>
             [
-                "Tuning", "GPU temperature limit", "75 °C", "87 °C", "80 °C", "Now: 80 °C", ReduceOnlyNote,
-                $"Applied by this app at start-up, from the profile Quiet: GPU temperature limit 80 °C, since {since}." + putBack,
-                "Profiles",
-                "Quiet", "Applied now", "GPU temperature limit 80 °C", "Kept.", BoxLabel,
-                "Cooler", "GPU temperature limit 76 °C",
-                "Failed: the values were dropped while this profile was on trial: the driver was reset " +
-                "or another program changed them.",
-                BoxLabel,
-                "Evening", "GPU temperature limit 82 °C", "Not tried yet.", BoxLabel,
-                SaveLabel, AtStartNote,
+                "Limits", "Applied", "From the profile Quiet at start-up · 2 hours ago", "GPU temperature limit",
+                "Applied · before 87 °C", "80 °C", .. cpu, "Details",
+                "Profiles", AtStartHeader,
+                "Quiet", "Applied", "Temperature 80 °C",
+                "Cooler", "Failed", "Temperature 76 °C",
+                "Evening", "Temperature 82 °C",
+                "New profile", "Details",
             ],
+            // On trial: the Limits page says what is on trial and has Keep.
             "long-names" =>
             [
-                "Tuning", "GPU temperature limit", "75 °C", "87 °C", "76 °C", "Now: 76 °C", ReduceOnlyNote,
-                $"Applied by this app from the profile {WideName}: GPU temperature limit 76 °C, since {since}." + putBack,
-                "Profiles",
-                LongName, "GPU temperature limit 80 °C",
-                "Suspect: the last start-up with this profile did not end in an orderly way, so it was " +
-                "not applied at this one; apply it and keep it again by hand.",
-                BoxLabel,
-                WideName, "Applied now", "GPU temperature limit 76 °C", "On trial: applied, and not yet kept.",
-                BoxLabel,
-                SaveLabel, AtStartNote,
+                "Limits", "On trial", $"From the profile {WideName} · 2 hours ago",
+                $"Keep the profile {WideName}? " + ViewModels.TuningViewModel.TrialMessage,
+                "GPU temperature limit", "Applied · before 87 °C", "76 °C", .. cpu, "Details",
+                "Profiles", AtStartHeader,
+                LongName, "Suspect", "Temperature 80 °C",
+                WideName, "On trial", "Temperature 76 °C",
+                "New profile", "Details",
             ],
             "refused-name" =>
             [
-                "Tuning",
-                "Not yet confirmed on this GPU model and driver: the first change is a test that is " +
-                "read back and can be put back.",
-                "GPU temperature limit", "75 °C", "87 °C", "87 °C", "Now: 87 °C", ReduceOnlyNote,
-                "Nothing is applied by this app.",
-                "Profiles", "No profile is stored for this GPU model yet.", SaveLabel,
+                .. notTuned,
+                "Profiles", "No profile is stored for this GPU model yet.", ViewModels.TuningViewModel.HowToSave,
                 "Not saved. The name is 78 characters long; a profile's name may have at most 64.",
+                "New profile",
             ],
+            // The temperature limit works; the profiles say why they do not, in a bar.
             "service-without-profiles" =>
             [
-                "Tuning",
-                "Not yet confirmed on this GPU model and driver: the first change is a test that is " +
-                "read back and can be put back.",
-                "GPU temperature limit", "75 °C", "87 °C", "87 °C", "Now: 87 °C", ReduceOnlyNote,
-                "Nothing is applied by this app.",
-                // The temperature limit works; the profiles say why they do not.
-                "Profiles", OlderService,
+                .. notTuned, "Profiles", "Profiles not available " + OlderService,
             ],
             "unreadable" =>
             [
-                "Tuning",
-                "Not yet confirmed on this GPU model and driver: the first change is a test that is " +
-                "read back and can be put back.",
-                "GPU temperature limit", "75 °C", "87 °C", "87 °C", "Now: 87 °C", ReduceOnlyNote,
-                "Nothing is applied by this app.",
-                "Profiles",
-                "Profiles could not be read from the service. The stored profiles could not be opened.",
+                .. notTuned, "Profiles",
+                "Profiles not available Profiles could not be read from the service. The stored profiles could not be opened.",
             ],
             _ =>
             [
-                "Tuning",
-                "Not yet confirmed on this GPU model and driver: the first change is a test that is " +
-                "read back and can be put back.",
-                "GPU temperature limit", "75 °C", "87 °C", "87 °C", "Now: 87 °C", ReduceOnlyNote,
-                "It is not known what this app has applied on this GPU: the tuning journal cannot be " +
-                "read: it is not valid JSON. Nothing more is applied here until that is settled.",
-                "Profiles", "Quiet", "GPU temperature limit 80 °C", "Kept.", BoxLabel,
-                SaveLabel, AtStartNote,
+                "Limits", "Not known", ViewModels.TuningViewModel.NotKnownLine, "GPU temperature limit", "87 °C",
+                ViewModels.TuningViewModel.FirstChangeShort, .. cpu, "Details",
+                "Profiles", AtStartHeader, "Quiet", "Temperature 80 °C", "New profile", "Details",
             ],
         };
 
@@ -221,7 +201,7 @@ public sealed class ProfileLayoutTests
                 return (board.ShownTexts(), board.Problems());
             });
 
-            Assert.Equal(expected, texts);
+            Assert.True(expected.SequenceEqual(texts), "Shown: " + string.Join(" | ", texts));
             Assert.True(problems.Count == 0, $"At {width:0} px wide: {string.Join("; ", problems)}.");
         }
 
@@ -240,8 +220,13 @@ public sealed class ProfileLayoutTests
                     Assert.True(board.RowButton("Cooler", "Delete").IsEnabled);
                     Assert.False(board.RowBox("Cooler").IsChecked);
                     Assert.True(board.RowBox("Cooler").IsEnabled);
-                    Assert.True(board.Button("Save as profile").IsEnabled);
+                    // Save is off until a name is typed in the box, and off again without one.
                     Assert.True(board.NameBox.IsEnabled);
+                    Assert.False(board.Button("Save as profile").IsEnabled);
+                    board.NameBox.Text = "Evening";
+                    Assert.True(board.Button("Save as profile").IsEnabled);
+                    board.NameBox.Text = string.Empty;
+                    Assert.False(board.Button("Save as profile").IsEnabled);
                     break;
                 case "long-names":
                     Assert.True(board.RowButton(WideName, "Keep").IsEnabled);    // applied and on trial
@@ -258,7 +243,10 @@ public sealed class ProfileLayoutTests
                     Assert.True(board.Button("Put back").IsEnabled);
                     Assert.False(board.RowButton("Quiet", "Apply").IsEnabled);
                     Assert.True(board.RowButton("Quiet", "Delete").IsEnabled);
+                    // Saving stays possible: a name is all it needs.
+                    board.NameBox.Text = "Evening";
                     Assert.True(board.Button("Save as profile").IsEnabled);
+                    board.NameBox.Text = string.Empty;
                     break;
                 default:
                     // Nothing of the section to press; the temperature limit is as usual.
@@ -378,7 +366,7 @@ public sealed class ProfileLayoutTests
             var window = new MainWindow();
             try
             {
-                return ((ViewModels.MainViewModel)window.DataContext).TuningCard.ConfirmDelete is not null;
+                return ((ViewModels.MainViewModel)window.DataContext).TuningCard.AskDelete is not null;
             }
             finally
             {
@@ -417,7 +405,10 @@ public sealed class ProfileLayoutTests
             Assert.True(board.RowButton("Cooler", "Keep").IsEnabled);
             Assert.False(board.RowButton("Cooler", "Delete").IsEnabled);
             Assert.False(board.RowButton("Quiet", "Keep").IsEnabled);
-            Assert.Contains("Applied now", board.ShownTexts());
+            // Applied and on trial: the row's state word, and Keep shown as the primary button.
+            Assert.Contains("On trial", board.ShownTexts());
+            Assert.True(board.IsVisible(board.RowButton("Cooler", "Keep")));
+            Assert.False(board.IsVisible(board.RowButton("Quiet", "Keep")));
         });
 
         // Keep on that row keeps it.
@@ -430,7 +421,7 @@ public sealed class ProfileLayoutTests
         // Delete on the first row asks about the first profile, and deletes it on a yes.
         await session.Ui.Run(() => Click(board.RowButton("Quiet", "Delete")));
         await session.Ui.Until(() => session.Card.Profiles.Count == 1, "the row is gone");
-        Assert.Equal(["Delete the profile Quiet?"], session.Questions);
+        Assert.Equal(["Delete the profile \"Quiet\"?"], session.Questions);
         Assert.Equal(quiet, Assert.Single(session.Tuning.Requests(Methods.DeleteProfile))["params"]!["id"]!.GetValue<string>());
         await session.Ui.RunAsync(async () =>
         {
@@ -525,8 +516,8 @@ public sealed class ProfileLayoutTests
             Assert.False(board.RowBox("Evening").IsChecked);
             Assert.Equal(
                 [
-                    "Profiles", "Evening", "GPU temperature limit 81 °C", "Not tried yet.", BoxLabel, SaveLabel,
-                    "Saved the profile Evening: GPU temperature limit 81 °C.", AtStartNote,
+                    "Profiles", AtStartHeader, "Evening", "Temperature 81 °C",
+                    "Saved the profile Evening: GPU temperature limit 81 °C.", SaveLabel, "Details",
                 ],
                 board.ShownTexts().SkipWhile(text => text != "Profiles"));
             Assert.Empty(board.Problems());

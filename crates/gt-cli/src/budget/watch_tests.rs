@@ -162,7 +162,6 @@ pub(crate) fn ended(step: &str, stored: bool, text: &str, at: u64) -> Value {
     let mut state = example("budget.event.json")["data"]["state"].clone();
     if !stored {
         state["reserve"] = Value::Null;
-        state["cpu_minimum"] = Value::Null;
     }
     state["last_calibration"] =
         json!({ "step": step, "at_unix_s": at, "stored": stored, "text": text });
@@ -222,58 +221,36 @@ fn each_phase_is_said_once_and_a_stored_result_ends_the_watch() {
     assert_eq!(
         shared.notes,
         [
-            "the calibration of the system reserve began; it ends at 2025-11-10 16:04:50 UTC. \
-             Ctrl+C cancels it",
-            "calibration of the system reserve: with the machine idle, 90 s left",
-            "calibration of the system reserve: with every core busy, 45 s left",
+            "calibration began; it ends at 2025-11-10 16:04:50 UTC. Ctrl+C cancels it",
+            "calibration: idle, 90 s left",
+            "calibration: every core busy, 45 s left",
         ]
     );
     let shown = super::text::show("service", &serde_json::from_value(end).unwrap(), BEGAN + 90);
     let expected = format!(
         "Calibration of the system reserve (source: service): ended; a number was stored\n  \
-         {STORED}\nPlug the power adapter in again.\n\n{shown}"
+         {STORED}\nPlug the adapter in again.\n\n{shown}"
     );
     assert_eq!(text, expected);
 }
 
 #[test]
 fn an_end_with_a_refusal_prints_the_services_sentence_and_exits_with_1() {
-    let refusal = "the cap did not lower the draw: the CPU package drew 150.0 W with the cap at \
-                   its floor and 150.0 W without it";
-    let script = Script::new();
-    {
-        let mut shared = script.0.borrow_mut();
-        shared.start = Some(Reply::State(under_way("cpu_minimum", "loaded", BEGAN + 20)));
-        for _ in 0..19 {
-            shared.budgets.push_back(Reply::State(under_way("cpu_minimum", "loaded", BEGAN + 20)));
-        }
-        shared.budgets.push_back(Reply::State(ended("cpu_minimum", false, refusal, BEGAN + 20)));
-    }
-    let (report, why) = unfinished(script.run(CalibrationStep::CpuMinimum, false));
-    assert_eq!(script.0.borrow().calls[0].1, json!({ "step": "cpu_minimum" }));
-    assert_eq!(why, "the calibration of the CPU's curve ended and stored nothing");
+    let refusal = "the readings do not add up: they give a system reserve of 160.0 W, and one below \
+                   2 W or above 150 W is not taken for a result";
+    let end = ended("reserve", false, refusal, BEGAN + 90);
+    let script = reserve_script(44, 45, end);
+    let (report, why) = unfinished(script.run(CalibrationStep::Reserve, false));
+    assert_eq!(script.0.borrow().calls[0].1, json!({ "step": "reserve" }));
+    assert_eq!(why, "the calibration of the system reserve ended and stored nothing");
     assert!(
         report.starts_with(&format!(
-            "Calibration of the CPU's curve (source: service): ended; nothing was stored\n  \
-             {refusal}\n\nGPUTuner adapter power budget (source: service)\n"
+            "Calibration of the system reserve (source: service): ended; nothing was stored\n  \
+             {refusal}\nPlug the adapter in again.\n\nAdapter budget (source: service)\n"
         )),
         "{report}"
     );
-    assert!(report.contains("  CPU minimum: not measured\n"), "{report}");
-    // The CPU minimum is measured on mains: no word of plugging in.
-    assert!(!report.contains("Plug the power adapter in again"), "{report}");
-    let notes = &script.0.borrow().notes;
-    // The state names no point of the curve: the seconds left are said at
-    // each point's end, after 8 s and then every 6 s.
-    assert_eq!(
-        notes[1..],
-        [
-            "calibration of the CPU's curve: with every core busy, 20 s left",
-            "calibration of the CPU's curve: with every core busy, 12 s left",
-            "calibration of the CPU's curve: with every core busy, 6 s left",
-        ],
-        "{notes:?}"
-    );
+    assert!(report.contains("\nReserve: none. Measure it:"), "{report}");
 }
 
 #[test]
@@ -284,7 +261,7 @@ fn an_outcome_of_an_earlier_calibration_is_not_taken_for_this_ones() {
     assert!(why.contains("the service said nothing of what came of it"), "{why}");
     assert!(report.starts_with(
         "Calibration of the system reserve (source: service): ended, but the service gave no \
-         outcome for it\nPlug the power adapter in again.\n\n"
+         outcome for it\nPlug the adapter in again.\n\n"
     ), "{report}");
 }
 
@@ -307,9 +284,7 @@ fn the_wait_is_bounded_by_the_runs_end_time_plus_fifteen_seconds() {
         "Calibration of the system reserve (source: service): still under way past its end time; \
          the command stopped watching\n"
     ), "{report}");
-    let still = "calibration under way: the system reserve, with the machine idle, its end time \
-                 has passed";
-    assert!(report.contains(still), "{report}");
+    assert!(report.contains("\nAdapter budget (source: service)\n"), "{report}");
 }
 
 #[test]
@@ -335,7 +310,7 @@ fn ctrl_c_sends_cancel_before_the_command_ends() {
     assert!(report.starts_with(
         "Calibration of the system reserve (source: service): cancelled with Ctrl+C\n  the \
          calibration of the system reserve was cancelled after 20 s; nothing was stored\nPlug the \
-         power adapter in again.\n\n"
+         adapter in again.\n\n"
     ), "{report}");
 }
 
@@ -368,7 +343,10 @@ fn a_cancel_that_fails_says_that_the_calibration_ends_by_itself() {
     ), "{why}");
     let ends = "It ends by itself at 2025-11-10 16:04:50 UTC; 'gputuner budget cancel' cancels it";
     assert!(why.contains(ends), "{why}");
-    assert!(report.contains("calibration under way: the system reserve"), "{report}");
+    assert!(
+        report.starts_with("Calibration of the system reserve (source: service): the command stopped watching\n"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -507,65 +485,3 @@ fn an_old_outcome_of_the_same_step_is_not_taken_for_this_runs() {
     assert!(!report.contains(&format!("stored\n  {STORED}")), "{report}");
 }
 
-#[test]
-fn an_outcome_of_the_other_step_is_not_taken_for_this_runs() {
-    let other = json!({
-        "step": "cpu_minimum", "at_unix_s": BEGAN + 3, "stored": true, "text": "the CPU minimum is 26.0 W"
-    });
-    let script = gone_script(other, Vec::new());
-    let (report, why) = unfinished(script.run(CalibrationStep::Reserve, false));
-    assert_eq!(reads_after_gone(&script), (5, 5));
-    assert!(why.contains("the service said nothing of what came of it"), "{why}");
-    assert!(report.starts_with(
-        "Calibration of the system reserve (source: service): ended, but the service gave no \
-         outcome for it\n"
-    ), "{report}");
-    // This run's outcome arriving later is still taken.
-    let mine = ended("reserve", true, STORED, BEGAN + 4);
-    let other = json!({
-        "step": "cpu_minimum", "at_unix_s": BEGAN + 3, "stored": true, "text": "the CPU minimum is 26.0 W"
-    });
-    let script = gone_script(other.clone(), vec![gone(other), mine]);
-    assert!(script.run(CalibrationStep::Reserve, false).is_ok());
-    assert_eq!(reads_after_gone(&script), (2, 2));
-}
-
-#[test]
-fn a_run_that_names_its_points_has_each_said_once_with_the_cap_that_follows() {
-    let ends = BEGAN + 182;
-    let point = |cap: u64, mw: u64, next: u64| {
-        let mut state = under_way("cpu_minimum", "loaded", ends);
-        state["calibration"]["cap_mhz"] = json!(next);
-        state["calibration"]["last_point"] = json!({ "cap_mhz": cap, "mw": mw });
-        state
-    };
-    let script = Script::new();
-    {
-        let mut shared = script.0.borrow_mut();
-        shared.start = Some(Reply::State(under_way("cpu_minimum", "loaded", ends)));
-        for _ in 0..7 {
-            shared.budgets.push_back(Reply::State(under_way("cpu_minimum", "loaded", ends)));
-        }
-        for _ in 0..6 {
-            shared.budgets.push_back(Reply::State(point(1_000, 26_000, 1_500)));
-        }
-        for _ in 0..6 {
-            shared.budgets.push_back(Reply::State(point(1_500, 34_000, 2_000)));
-        }
-        let stored = "the CPU's curve has 9 points";
-        shared.budgets.push_back(Reply::State(ended("cpu_minimum", true, stored, BEGAN + 20)));
-    }
-    script.run(CalibrationStep::CpuMinimum, false).unwrap();
-    let notes = &script.0.borrow().notes;
-    let points: Vec<&String> = notes.iter().filter(|line| line.contains("MHz")).collect();
-    assert_eq!(points.len(), 2, "{notes:?}");
-    assert_eq!(
-        notes[1..],
-        [
-            "calibration of the CPU's curve: with every core busy, 182 s left",
-            "calibration of the CPU's curve: 1000 MHz 26.0 W with every core busy; now at 1500 MHz, at most 174 s left",
-            "calibration of the CPU's curve: 1500 MHz 34.0 W with every core busy; now at 2000 MHz, at most 168 s left",
-        ],
-        "{notes:?}"
-    );
-}

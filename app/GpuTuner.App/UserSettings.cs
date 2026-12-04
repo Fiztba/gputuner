@@ -27,8 +27,8 @@ namespace GpuTuner.App;
 public sealed class UserSettings
 {
     /// <summary>
-    /// Bump when a release adds a setting that can exceed factory limits. 2: the "Beyond factory
-    /// limits" page, which raises power and current ceilings above the factory values.
+    /// Bump when a release adds a setting that can exceed factory limits. 2: raising power and
+    /// current ceilings above the factory values (a page of its own then, on Limits now).
     /// </summary>
     public const int CurrentWarningVersion = 2;
 

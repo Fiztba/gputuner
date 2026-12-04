@@ -334,11 +334,7 @@ impl Source for Direct {
             // Calibrations are run, and the numbers stored, by the service
             // alone. The engine is not even asked.
             Method::StartCalibration => {
-                let step = match params["step"].as_str() {
-                    Some("cpu_minimum") => crate::budget::CALIBRATE_CPU,
-                    _ => crate::budget::CALIBRATE_RESERVE,
-                };
-                return Err(CliError::BudgetNeedsService(step));
+                return Err(CliError::BudgetNeedsService(crate::budget::CALIBRATE_RESERVE))
             }
             Method::CancelCalibration => {
                 return Err(CliError::BudgetNeedsService(crate::budget::CANCEL))
@@ -359,15 +355,15 @@ impl Source for Direct {
             Method::SetTotalDrawLimit => {
                 return Err(CliError::BudgetNeedsService(crate::budget::LIMIT))
             }
-            // The learned limit is forgotten by the service alone: this
-            // engine stores nothing, and has no operation of its own for it.
-            Method::ForgetLearnedLimit => {
-                return Err(CliError::BudgetNeedsService(crate::budget::FORGET))
-            }
             Method::PutFirmwareImage => {
                 return Err(CliError::Data(
                     "direct mode takes a firmware image whole, not in pieces".into(),
                 ))
+            }
+            // Only the service reads the firmware image from the driver.
+            // The engine is not even asked, so this process calls no read.
+            Method::ReadFirmwareImage => {
+                return Err(CliError::OverrideNeedsService { command: "override image" })
             }
             other => {
                 return Err(CliError::Data(format!("'{}' is not used in direct mode", other.name())))

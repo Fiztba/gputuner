@@ -52,6 +52,13 @@ pub struct SystemSample {
     /// draw rises, is then the only early sign.
     #[serde(default)]
     pub battery_voltage_mv: Option<u32>,
+    /// The highest speed the cores of each efficiency class ran at, in
+    /// megahertz, from Windows' counter `Actual Frequency`: one place per
+    /// class, `null` where none was read. Read only while the adapter
+    /// power budget is on; `None` (not sent) otherwise, where Windows has no
+    /// such counter, and from an older service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_class_mhz: Option<crate::cpu_cap::ClassSpeeds>,
 }
 
 impl SystemSample {
@@ -201,9 +208,11 @@ mod tests {
             battery_assist: Some(true),
             cpu_package_power_mw: None,
             battery_voltage_mv: Some(15_974),
+            cpu_class_mhz: Some([Some(3_000), Some(4_500), None]),
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains(r#""battery_rate_mw":-18250"#));
+        assert!(json.contains(r#""cpu_class_mhz":[3000,4500,null]"#), "{json}");
         assert_eq!(serde_json::from_str::<SystemSample>(&json).unwrap(), s);
         let sparse: SystemSample = serde_json::from_str(r#"{"timestamp_ms":7}"#).unwrap();
         assert_eq!(sparse, SystemSample::empty(7));

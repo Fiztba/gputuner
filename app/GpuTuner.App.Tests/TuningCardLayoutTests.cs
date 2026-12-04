@@ -7,11 +7,11 @@ using Xunit;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The Tuning card as the window really builds it: the dashboard's own XAML with real
+/// The Limits and Profiles pages as the window really builds them: their own XAML with real
 /// controls, bound to a view model that is connected to the fake service, laid out in memory.
 /// It checks what the view-model tests cannot: that the slider control and the card agree, that
-/// each state shows exactly its texts, and that nothing is clipped at the window's smallest and
-/// usual widths. No window is opened.
+/// each state shows exactly its texts on the main level, and that nothing is clipped at the
+/// window's smallest and usual widths. No window is opened.
 /// </summary>
 /// <remarks>
 /// Set the environment variable GPUTUNER_TEST_SHOTS to a folder to have a picture of each
@@ -20,26 +20,13 @@ namespace GpuTuner.App.Tests;
 public sealed class TuningCardLayoutTests
 {
     /// <summary>The dashboard's width in a window at its smallest size (720) and its usual one (1100).</summary>
-    private static readonly double[] Widths = [704, 1084];
+    private static readonly double[] Widths = LaidOutPages.PageWidths;
 
-    private const string FirstChangeNote =
-        "Not yet confirmed on this GPU model and driver: the first change is a test that is " +
-        "read back and can be put back.";
-
-    private const string ReduceOnlyNote =
-        "The limit can only be lowered from the machine's own value, never raised.";
+    private const string FirstChangeShort = TuningViewModel.FirstChangeShort;
 
     private const string ReadbackRefusal =
         "Not applied. The GPU temperature limit was written as 80.0 C but reads back as 87.0 C; " +
         "it was put back and nothing stays applied.";
-
-    private static string IncidentLine =>
-        $"Last incident, {Format.LocalTime(1762790000)}: the GPU temperature limit reads 87.0 C " +
-        "where 80.0 C was applied: the driver was reset or another program changed it.";
-
-    private static string AppliedLine =>
-        $"Applied by this app: GPU temperature limit 80 °C, since {Format.LocalTime(1762790401)}. " +
-        "Put back returns the limit to 87 °C, the value from before this app's first change.";
 
     /// <summary>Lets bindings and layout that the dispatcher has queued run to their end.</summary>
     private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -172,44 +159,50 @@ public sealed class TuningCardLayoutTests
             await session.ApplyAsync();
         }
 
-        // Under the temperature limit, the profile section of a service that has none stored
-        // yet (ProfileLayoutTests has the section with profiles in it).
+        // Under the Limits page, the Profiles page of a service that has none stored yet
+        // (ProfileLayoutTests has the page with profiles in it). Details are closed: only their
+        // heading is a text of the page.
         string[] noProfiles =
         [
             "Profiles", "No profile is stored for this GPU model yet.",
-            "Save these limits as a profile named",
+            "Set limits on the Limits page, then save them here under a name.", "New profile",
+        ];
+        // Under the GPU's rows, the CPU limits of the get_cpu_cap example: three groups, no limit
+        // (CpuLimitsTests has them in every state).
+        string[] cpu =
+        [
+            "Processor", "Performance cores", "No limit", "Middle cores", "No limit", "Efficiency cores", "No limit",
         ];
         List<string> expected = state switch
         {
             "first-change" =>
             [
-                "Tuning", FirstChangeNote, "GPU temperature limit", "75 °C", "87 °C", "87 °C", "Now: 87 °C",
-                ReduceOnlyNote, "Nothing is applied by this app.", .. noProfiles,
+                "Limits", "Not tuned", "GPU temperature limit", "87 °C", FirstChangeShort, .. cpu, "Details", .. noProfiles,
             ],
+            // The outcome is one line; the row says what is applied and what was there before;
+            // the incident is one short line with its age.
             "applied-then-refused" =>
             [
-                "Tuning", "GPU temperature limit", "75 °C", "87 °C", "77 °C", "Now: 80 °C",
-                ReduceOnlyNote, ReadbackRefusal, AppliedLine, IncidentLine, .. noProfiles,
+                "Limits", "Applied", "Set by hand · 2 hours ago", "GPU temperature limit",
+                "Applied 80 °C · before 87 °C", "77 °C", .. cpu, ReadbackRefusal,
+                "Last incident, 2 hours ago: applied values were dropped.", "Details", .. noProfiles,
             ],
             "changed-behind-the-app" =>
             [
-                "Tuning", "GPU temperature limit", "75 °C", "87 °C", "80 °C", "Now: 87 °C",
-                "Applied by this app: 80 °C", ReduceOnlyNote, AppliedLine, .. noProfiles,
+                "Limits", "Applied", "Set by hand · 2 hours ago", "GPU temperature limit",
+                "Applied 80 °C · now 87 °C · before 87 °C", "80 °C", .. cpu, "Details", .. noProfiles,
             ],
+            // Nothing of the GPU's can be changed: the read-only limit and its reason are in Details.
             "read-only" =>
             [
-                "Tuning", "Read-only: this driver offers no way to set it.",
-                "GPU temperature limit", "75 °C", "87 °C", "87 °C", "Now: 87 °C",
-                ReduceOnlyNote, "Nothing is applied by this app.", .. noProfiles,
+                "Limits", "Not tuned", TuningViewModel.NothingToChange, .. cpu, "Details", .. noProfiles,
             ],
-            // A service that does not know tuning at all: the one line at the top stands for
-            // the whole card, and no profile section is shown under it.
+            // A service that does not know tuning at all: one bar stands for the GPU's part, and
+            // the Profiles page says the same in its one line. The fake still answers get_cpu_cap.
             _ =>
             [
-                "Tuning",
-                "The installed service is older than this window. Run gputuner service install again " +
-                "from an administrator terminal.",
-                "GPU temperature limit", "n/a", "Now: 87 °C", ReduceOnlyNote,
+                "Limits", "Not read", "Service out of date " + TuningViewModel.OlderService, .. cpu, "Details",
+                "Profiles", TuningViewModel.OlderService,
             ],
         };
 
@@ -229,7 +222,7 @@ public sealed class TuningCardLayoutTests
                 return (board.ShownTexts(), board.Problems());
             });
 
-            Assert.Equal(expected, texts);
+            Assert.True(expected.SequenceEqual(texts), "Shown: " + string.Join(" | ", texts));
             Assert.True(problems.Count == 0, $"At {width:0} px wide: {string.Join("; ", problems)}.");
         }
 

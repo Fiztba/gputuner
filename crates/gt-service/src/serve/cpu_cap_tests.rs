@@ -84,6 +84,8 @@ fn left_behind(plan: &str, mhz: u32) -> CapFile {
         plan: plan.to_owned(),
         before_mhz: [0, 0, 0],
         applied_mhz: mhz,
+        asked_mhz: None,
+        written_mhz: None,
         phase: Phase::Applied,
         applied_at_unix_s: 1_764_050_000,
         boot_session: Some(1),

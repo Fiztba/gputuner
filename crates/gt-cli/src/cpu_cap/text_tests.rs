@@ -29,13 +29,23 @@ fn heading(source: &str) -> String {
 const OPEN_RANGE: &str = "  a request may name: 1000 MHz or more, in steps of 100 MHz (a cap above \
                           what the cores reach does nothing)\n";
 
+/// The examples' three groups, each with `asked` and what the plan held
+/// before, one line each (since 2026-12-03).
+fn groups(asked: &str, before: &str) -> String {
+    [("Performance", 2), ("Middle", 2), ("Efficiency", 4)]
+        .iter()
+        .map(|(kind, cores)| format!("  {kind} cores ({cores}): {asked}; the plan held {before} before\n"))
+        .collect()
+}
+
 #[test]
 fn nothing_applied_shows_the_plan_the_open_range_and_no_incident() {
     let state = state_of("get_cpu_cap.response.json");
     let expected = format!(
         "{}  applied by GPUTuner: nothing\n  power plan: {PLAN}\n  the plan holds on mains: no \
-         cap on any efficiency class\n{OPEN_RANGE}  last incident: none\n",
-        heading("service")
+         cap on any efficiency class\n{}{OPEN_RANGE}  last incident: none\n",
+        heading("service"),
+        groups("no limit", "no limit")
     );
     assert_eq!(text::show("service", &state, NOW), expected);
 }
@@ -45,10 +55,11 @@ fn an_applied_cap_shows_since_when_and_what_a_put_back_writes() {
     let state = state_of("set_cpu_cap.response.json");
     let expected = format!(
         "{}  applied by GPUTuner: 3000 MHz on mains, since 2025-11-10 16:01:00 UTC (11 min ago)\n  \
-         power plan: {PLAN}\n  the plan holds on mains: 3000 MHz on every efficiency class\n  \
+         power plan: {PLAN}\n  the plan holds on mains: 3000 MHz on every efficiency class\n{}  \
          'gputuner cpu-cap clear' puts back: no cap on any efficiency class\n{OPEN_RANGE}  last \
          incident: none\n",
-        heading("service")
+        heading("service"),
+        groups("limit 3000 MHz", "no limit")
     );
     assert_eq!(text::show("service", &state, NOW), expected);
 }
@@ -58,12 +69,13 @@ fn the_events_state_shows_the_highest_with_only_lowers_and_its_incident() {
     let state = state_of("cpu_cap.event.json");
     let expected = format!(
         "{}  applied by GPUTuner: nothing\n  power plan: {PLAN}\n  the plan holds on mains: 2600 \
-         MHz on every efficiency class\n  a request may name: 1000 MHz to 2600 MHz, in steps of \
+         MHz on every efficiency class\n{}  a request may name: 1000 MHz to 2600 MHz, in steps of \
          100 MHz: the power plan already holds 2600 MHz on mains, and GPUTuner only lowers what \
          is there\n  last incident: dropped, 2025-11-10 16:02:00 UTC (10 min ago)\n    the power \
          plan holds 2600 MHz on mains where this app wrote 3000 MHz: somebody else changed it; \
          nothing was put back over their value\n",
-        heading("service")
+        heading("service"),
+        groups("limit 3000 MHz", "2600 MHz")
     );
     assert_eq!(text::show("service", &state, NOW), expected);
 }
@@ -152,8 +164,9 @@ fn unavailable_says_why_and_nothing_about_a_range() {
     let text = text::show("service", &unavailable(true), NOW);
     let expected = format!(
         "{}  status: unavailable: the cap is not set in Safe Mode\n  power plan: {PLAN}\n  the plan \
-         holds on mains: no cap on any efficiency class\n  last incident: none\n",
-        heading("service")
+         holds on mains: no cap on any efficiency class\n{}  last incident: none\n",
+        heading("service"),
+        groups("no limit", "no limit")
     );
     assert_eq!(text, expected);
     // A plan that could not be read is not shown at all.

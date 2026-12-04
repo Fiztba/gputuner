@@ -3,27 +3,69 @@ using GpuTuner.Ipc;
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// The words of the page's part about the firmware image: its button, the note beside it, the
-/// question before an image is replaced, and what a file or a sending came to. The meaning is
+/// The words of the page's part about the firmware image: its button, the note beside it, and
+/// what a file or a sending came to (the question before an image is replaced is in
+/// OverrideViewModel.Questions.cs). The meaning is
 /// the contract's ("The map", "Sending an image") and the command line's (ceiling/image.rs).
 /// </summary>
 public sealed partial class OverrideViewModel
 {
-    internal const string GiveImageLabel = "Give a firmware image...";
+    public const string GiveImageLabel = "Give a firmware image...";
 
     internal const string ReplaceImageLabel = "Replace the firmware image...";
 
-    /// <summary>The title of the file chooser and of the question, without the dots.</summary>
-    internal const string GiveImageTitle = "Give a firmware image";
+    /// <summary>The title of the file chooser, without the dots.</summary>
+    public const string GiveImageTitle = "Give a firmware image";
 
     internal const string ReplaceImageTitle = "Replace the firmware image";
 
-    internal const string ReplaceLabel = "Replace";
-
+    /// <summary>Beside the picker only: what such a file is, and when it is needed.</summary>
     internal const string ImageNote =
-        "A firmware image file is a copy of the GPU's own firmware, in which its factory limits " +
-        "are written; GPUTuner does not read it out of the GPU, so you provide the file, and it " +
-        "has to be this GPU's, of the firmware version the driver reports.";
+        "A firmware image file is a copy of the GPU's firmware, needed only when the driver does not " +
+        "hand the image over; it must be this GPU's, of the firmware version the driver reports.";
+
+    /// <summary>The line while the service reads the image from the driver, where the sending line goes.</summary>
+    internal const string ReadingImage = "Reading the firmware image from the driver...";
+
+    internal const string ImageNeededAsFile = "Firmware image: needed as a file.";
+
+    internal const string ImageReadWhenRaised = "Firmware image: read from the driver when you raise a limit.";
+
+    /// <summary>
+    /// The image's line on the main level, one of four: held from the driver, held from a file,
+    /// none and the read possible, none and the read not possible (with the service's reason when
+    /// it gave one). A source a newer service added is not named.
+    /// </summary>
+    internal static string ImageText(OverrideState state, bool readPossible) => state.Image switch
+    {
+        { } image => image.SourceOrFile switch
+        {
+            ImageSource.Driver => $"Firmware image: read from the driver, {Bytes(image.Bytes)}.",
+            ImageSource.File => $"Firmware image: from a file, {Bytes(image.Bytes)}.",
+            _ => $"Firmware image: {Bytes(image.Bytes)}.",
+        },
+        null when readPossible => ImageReadWhenRaised,
+        null when state.ImageRead?.Reason is { } reason && !string.IsNullOrWhiteSpace(reason) =>
+            ImageNeededAsFile + " " + Format.Sentence(reason),
+        null => ImageNeededAsFile,
+    };
+
+    /// <summary>For Details: the held image's hash, when it was taken and where it is kept.</summary>
+    internal static string ImageDetails(FirmwareImageInfo image) =>
+        $"SHA-256 {image.Sha256}, taken {Format.LocalTime(image.TakenAtUnixS)}, " +
+        (image.Stored ? "kept in the service's data folder." : "held in memory only, not stored.");
+
+    /// <summary>
+    /// The line after the service refused the read or it failed, in its own sentence; null for
+    /// the refusals every call of the page words alike (administrator, older service, the
+    /// service not installed, "come back later").
+    /// </summary>
+    internal static string? NotRead(ServiceErrorException refusal) => refusal switch
+    {
+        NotPermittedException or ServiceNotElevatedException or OlderServiceException => null,
+        _ when MainViewModel.RetryAfter(refusal.Code) is not null => null,
+        _ => "Not read: " + Format.WithStop(refusal.Message),
+    };
 
     internal const string ReplaceDeclined = "Nothing was sent: the service keeps the firmware image it has.";
 
@@ -48,15 +90,6 @@ public sealed partial class OverrideViewModel
     /// <summary>The line while the image is being sent: how much of it has gone.</summary>
     internal static string SendingText(string name, long sent, long total) =>
         $"Sending {name} to the service: {sent.ToString(Inv)} of {Bytes(total)} sent.";
-
-    /// <summary>The question before an image the service holds is replaced, in the state's own figures.</summary>
-    internal static BudgetQuestion ReplaceQuestion(FirmwareImageInfo held, string name, long bytes) => new(
-        ReplaceImageTitle,
-        $"The service keeps a firmware image for this GPU now: {Bytes(held.Bytes)}, SHA-256 beginning " +
-        $"{ShortHash(held.Sha256)}, taken {Format.LocalTime(held.TakenAtUnixS)}.\n\n" +
-        $"Replace it with {name}, {Bytes(bytes)}?\n\n" +
-        "The service refuses a file that is not this GPU's firmware, and then keeps the image it has now.",
-        ReplaceLabel);
 
     /// <summary>The line after the service answered the last piece; true when it says something went wrong.</summary>
     internal static (string Text, bool Failed) TakenMessage(OverrideState state) => state.Image is { } image

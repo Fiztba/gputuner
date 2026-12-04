@@ -38,6 +38,20 @@ pub trait SystemSource: Send + Sync {
     fn open_busy_meter(&self) -> Result<Box<dyn BusyMeter>, String> {
         Err(NO_BUSY_METER.to_owned())
     }
+
+    /// Opens the reader of each logical processor's speed: only while the
+    /// adapter power budget is on. `Err` is the reason, in a sentence, why
+    /// there is none; the default is a source with none
+    /// ([`super::NO_SPEED_METER`]). Only reads.
+    fn open_speed_meter(&self) -> Result<Box<dyn super::SpeedMeter>, String> {
+        Err(super::NO_SPEED_METER.to_owned())
+    }
+
+    /// The machine's groups of cores, which the speeds are mapped to. The
+    /// default is a source that cannot tell. Only reads.
+    fn core_groups(&self) -> Result<Vec<gt_core::cpu_cap::CoreGroup>, String> {
+        Err(super::NO_SPEED_METER.to_owned())
+    }
 }
 
 /// The reason for a system source that does not read how busy the
@@ -70,5 +84,14 @@ impl SystemSource for PlatformSystemSource {
     fn open_voltage_meter(&self) -> Result<Box<dyn VoltageMeter>, String> {
         let meter = gt_platform::battery_voltage::BatteryVoltage::open()?;
         Ok(Box::new(meter))
+    }
+
+    fn open_speed_meter(&self) -> Result<Box<dyn super::SpeedMeter>, String> {
+        let meter = gt_platform::core_speed::CoreSpeeds::open()?;
+        Ok(Box::new(meter))
+    }
+
+    fn core_groups(&self) -> Result<Vec<gt_core::cpu_cap::CoreGroup>, String> {
+        gt_platform::core_groups::core_groups()
     }
 }

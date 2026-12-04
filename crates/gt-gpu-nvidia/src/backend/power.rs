@@ -34,8 +34,6 @@ pub const PLATFORM_CONTROLLER_ITEM: &str = "platform_controller";
 pub const ENFORCED_LIMIT_ITEM: &str = "enforced_power_limit";
 /// Item name of NVML's power management limit, when reading it failed.
 pub const MANAGEMENT_LIMIT_ITEM: &str = "management_power_limit";
-/// Reason given for the power-ceiling override capability.
-pub const OVERRIDE_NOT_BUILT: &str = "not built yet";
 /// Reason given for the power policies capability when the table is empty.
 pub const NO_POWER_POLICIES: &str = "the driver reports no power policies";
 

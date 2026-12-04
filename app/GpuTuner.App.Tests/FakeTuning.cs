@@ -46,6 +46,12 @@ internal sealed partial class FakeTuning
     /// <summary>True when the window's client holds the <c>override</c> level: it may apply above a factory maximum.</summary>
     public bool OverrideLevel { get; set; }
 
+    /// <summary>
+    /// The first GPU's override state get_override answers; null (the default): the read is
+    /// refused, so that the override's state is not known.
+    /// </summary>
+    public JsonObject? OverrideState { get; set; }
+
     /// <summary>The power-limit control of the <c>get_controls</c> example: a ceiling of 150 W above a factory maximum of 140 W.</summary>
     public static JsonObject ExamplePowerLimit() =>
         FakeService.Example(Methods.GetControls)["result"]!["controls"]![1]!.DeepClone().AsObject();
@@ -164,6 +170,23 @@ internal sealed partial class FakeTuning
         if (method is Methods.ListProfiles or Methods.PutProfile or Methods.DeleteProfile or Methods.Keep)
         {
             lock (_gate) return AnswerAboutProfilesLocked(method, request["params"]!);
+        }
+
+        // The override's state decides how far the Limits page's sliders reach above factory
+        // (TuningViewModel.Raise.cs). Unless a test stages one, the read is refused: the state is
+        // not known, and the sliders reach what the controls report, as before the raise
+        // folded into the Limits page.
+        if (method == Methods.GetOverride)
+        {
+            lock (_gate)
+            {
+                if (OverrideState is { } staged && request["params"]?["gpu"]?.GetValue<string>() == Gpu)
+                {
+                    return Ok(new JsonObject { ["state"] = staged.DeepClone() });
+                }
+            }
+
+            return FakeService.Error("not_found");
         }
 
         if (method is not (Methods.GetControls or Methods.GetTuningState or Methods.Apply or Methods.Revert))

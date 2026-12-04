@@ -126,6 +126,40 @@ fn incident_lines(out: &mut String, incident: &Value, now_unix_s: u64) {
     let _ = writeln!(out, "    {}", scalar("detail", &incident["detail"]));
 }
 
+/// A limit or a plan's value for one group: `4500 MHz`, `no limit` for 0
+/// or null.
+fn limit(value: &Value) -> String {
+    match value.as_u64() {
+        None | Some(0) => "no limit".to_owned(),
+        Some(mhz) => format!("{mhz} MHz"),
+    }
+}
+
+/// One line for each group of cores, when the state names them:
+/// `Performance cores (8): limit 4500 MHz; the plan held no limit before`,
+/// with what holds where a hold is in force.
+pub(crate) fn group_lines(out: &mut String, state: &Value) {
+    let Some(groups) = state["groups"].as_array() else { return };
+    for group in groups {
+        let name = group["kind"]
+            .as_str()
+            .and_then(gt_core::cpu_cap::CoreGroupKind::from_word)
+            .map_or_else(|| format!("Class {} cores", scalar("", &group["class"])), |kind| kind.name().to_owned());
+        let asked = match group["limit_mhz"].as_u64() {
+            None | Some(0) => "no limit".to_owned(),
+            Some(mhz) => format!("limit {mhz} MHz"),
+        };
+        let mut line = format!("  {name} ({}): {asked}", scalar("", &group["cores"]));
+        if !group["guard_mhz"].is_null() {
+            let _ = write!(line, "; held to {} for now", limit(&group["written_mhz"]));
+        }
+        if !group["before_mhz"].is_null() {
+            let _ = write!(line, "; the plan held {} before", limit(&group["before_mhz"]));
+        }
+        let _ = writeln!(out, "{line}");
+    }
+}
+
 /// The lines of a state, under whatever heading the command gave.
 pub(crate) fn state_lines(out: &mut String, state: &Value, now_unix_s: u64) {
     let status = state["status"].as_str();
@@ -155,6 +189,9 @@ pub(crate) fn state_lines(out: &mut String, state: &Value, now_unix_s: u64) {
     if !unavailable || !state["mains_mhz"].is_null() {
         let holds = classes(&state["mains_mhz"], &state["absent_classes"]);
         let _ = writeln!(out, "  the plan holds on mains: {holds}");
+    }
+    if !unavailable || !state["plan"].is_null() {
+        group_lines(out, state);
     }
     if status == Some("applied") || !state["before_mhz"].is_null() {
         let _ = writeln!(

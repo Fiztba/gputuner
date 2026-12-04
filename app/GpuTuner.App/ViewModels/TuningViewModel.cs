@@ -72,6 +72,8 @@ public sealed partial class TuningViewModel : ObservableObject
             _sliderMoved = true;
             Raise();
             Raise(nameof(SliderText));
+            Raise(nameof(TempCaption));
+            Raise(nameof(HasTempCaption));
         }
     }
 
@@ -150,6 +152,7 @@ public sealed partial class TuningViewModel : ObservableObject
         {
             if (!Set(ref _incidentLine, value)) return;
             Raise(nameof(HasIncidentLine));
+            Raise(nameof(HasIncidentDetails));
         }
     }
 
@@ -166,12 +169,20 @@ public sealed partial class TuningViewModel : ObservableObject
         {
             if (!Set(ref _message, value)) return;
             Raise(nameof(HasMessage));
+            RaiseOutcome();
         }
     }
 
     public bool HasMessage => _message.Length > 0;
 
-    public bool MessageIsError { get => _messageIsError; private set => Set(ref _messageIsError, value); }
+    public bool MessageIsError
+    {
+        get => _messageIsError;
+        private set
+        {
+            if (Set(ref _messageIsError, value)) RaiseOutcome();
+        }
+    }
 
     /// <summary>True while the slider may be moved: the control can be changed and no call is running.</summary>
     public bool CanMoveSlider => _client is not null && _canChange && !_calling;
@@ -183,18 +194,33 @@ public sealed partial class TuningViewModel : ObservableObject
     /// a moved slider stands above its factory maximum and the window does not run as
     /// administrator (the service would refuse it).
     /// </summary>
+    /// <remarks>
+    /// Above the maximum in force (a raise first, TuningViewModel.Raise.cs) also not while
+    /// something stands in the way of the raise, while one runs, or while the override is busy.
+    /// </remarks>
+    /// <remarks>
+    /// A moved CPU limit (TuningViewModel.Cpu.cs) is enough on its own; with a GPU slider moved
+    /// too, the GPU's conditions hold as well, since the CPU limits follow the GPU's apply.
+    /// </remarks>
     public bool CanApply =>
-        _client is not null && !_calling && !_reading && !_unknown
+        _client is not null && !_calling && !_reading && _raise is null && !CpuCalling
+        && (CpuMoved && !GpuMoved || GpuMayApply);
+
+    private bool GpuMayApply =>
+        !_unknown
         && (_canChange || MovedLimits().Count > 0)
-        && (MovedAbove() is null || Elevated());
+        && (MovedAbove() is null || Elevated())
+        && (!MovedWouldRaise() || (Override is { IsBusy: false } && Obstacle() is null));
 
     /// <summary>
     /// True while Put back may be pressed: the service says something of this app is applied,
-    /// or that it does not know what is, and no call is running. It does not depend on the
-    /// control's state, because putting back must stay possible for as long as anything is,
-    /// or may be, applied.
+    /// or that it does not know what is, or a CPU limit is applied, and no call is running. It
+    /// does not depend on the control's state, because putting back must stay possible for as
+    /// long as anything is, or may be, applied.
     /// </summary>
-    public bool CanPutBack => _client is not null && _gpu is not null && _mayPutBack && !_calling && !_reading;
+    public bool CanPutBack =>
+        _client is not null && !_calling && !_reading && _raise is null && !CpuCalling
+        && ((_gpu is not null && _mayPutBack) || CpuApplied);
 
     /// <summary>
     /// Puts a new session's answers in place of everything the card knew: one answer per GPU
@@ -233,6 +259,7 @@ public sealed partial class TuningViewModel : ObservableObject
         _gpu = gpu;
         _sliderMoved = false;
         _refusedForRights = false;
+        _raiseKeepPressed = false;
         RestLimits();
         // The result line was about the GPU that was selected before.
         Report(string.Empty, isError: false);
@@ -285,6 +312,15 @@ public sealed partial class TuningViewModel : ObservableObject
     private TuningLoad? Selected() =>
         _gpu is { } gpu && _loads.TryGetValue(gpu, out var load) ? load : null;
 
+    /// <summary>For Overview's state word: the service says values of this app are in force on the selected GPU.</summary>
+    internal bool SelectedIsApplied => Selected()?.IsApplied == true;
+
+    /// <summary>For Overview's state word: the service says it does not know what is applied on the selected GPU.</summary>
+    internal bool SelectedIsUnknown => Selected()?.IsUnknown == true;
+
+    /// <summary>For Overview's state word: the profile applied on the selected GPU is on trial.</summary>
+    internal bool SelectedOnTrial => Profiles.Any(row => row.IsApplied && row.Profile.State == ProfileState.OnTrial);
+
     /// <summary>
     /// Shows one result line and takes the other away: the card says what the latest request
     /// came to, under the part it belonged to. An empty message clears both.
@@ -308,6 +344,11 @@ public sealed partial class TuningViewModel : ObservableObject
         Raise(nameof(HasSaveProfileNote));
         ShowLimitSwitches();
         ShowProfileSwitches(Selected());
+        Raise(nameof(CanKeepTrial));
+        Raise(nameof(TrialRow));
+        Raise(nameof(HasTrial));
+        Raise(nameof(ApplyIsPrimary));
+        Raise(nameof(TrialTitle));
     }
 
     /// <summary>Shows the selected GPU's answer, whole. Makes no call.</summary>
@@ -358,6 +399,7 @@ public sealed partial class TuningViewModel : ObservableObject
         IncidentLine = _unknown ? string.Empty : DescribeIncident(load?.State?.LastIncident);
         RenderProfiles(load);
         RaiseEnabled();
+        RenderPage(load);
     }
 
     /// <summary>

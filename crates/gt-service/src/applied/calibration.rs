@@ -1,27 +1,24 @@
-//! A calibration of the adapter power budget, and its clamp, while the
-//! service runs, and a calibration when it stops ("The calibration" and "The
-//! clamp" in `docs/ARCHITECTURE.md`).
+//! The reserve's calibration and the drain guard while the service runs,
+//! and a calibration when it stops (the adapter budget's section of
+//! `docs/ARCHITECTURE.md`).
 //!
 //! - **The passes.** The watch hands the engine in use every sample its
 //!   sampler takes ([`feed_calibration`]), in order: each pass's readings
-//!   move a calibration under way on, and one may set the cap on the
-//!   processor's frequency to its floor (**which writes the power plan**),
-//!   start or stop the load, or end the run. So each passes through the gate
-//!   for changes to hardware; once the service is stopping, and in Safe
-//!   Mode, the samples are let go of unread. A look without a sample ends a
-//!   run whose readings stopped coming. Every line is logged: every phase,
-//!   every end with its sentence and the client's account.
-//! - **The clamp.** With the budget on, the same passes feed the clamp's
-//!   governor, through the same gate: a pass may set, move or take away the
-//!   budget's cap on the processor's frequency (**which writes the power
-//!   plan**, through the cap's own control, journal first), and a look
-//!   without a sample lets go when no pass has come for ten seconds. Every
-//!   move, with the draws that caused it, and every change of the clamp's
-//!   status is logged. A stop and a shutdown put the budget's cap back as
-//!   for any cap.
+//!   move a calibration under way on, which may start or stop the load, or
+//!   end the run. So each passes through the gate for changes to hardware;
+//!   once the service is stopping, and in Safe Mode, the samples are let go
+//!   of unread. A look without a sample ends a run whose readings stopped
+//!   coming. Every line is logged: every phase, every end with its sentence
+//!   and the client's account.
+//! - **The guard.** With the budget on, the same passes feed the drain
+//!   guard, through the same gate: its hold on the groups of cores **writes
+//!   the power plan** through the CPU limits' seam, journal first, and a
+//!   look without a sample ends the hold when no pass has come for the
+//!   guard's gap. Every line is logged. A stop and a shutdown put the hold
+//!   back as for any CPU limit.
 //! - **The stop.** A stop of the service and a shutdown of Windows end a
 //!   calibration under way ([`calibration_at_stop`]): the load is stopped
-//!   and a cap it set is taken away, before the cap's own put-back.
+//!   before the CPU limits' own put-back.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::Receiver;
@@ -65,13 +62,11 @@ pub fn feed_calibration(
 }
 
 /// Ends a calibration under way for a stop of the service or a shutdown of
-/// Windows ([`Engine::end_calibration`]): the load is stopped, and a cap it
-/// set taken away, which **writes the power plan**. Logs what came of it.
-/// Called by the stop once the gate for changes is closed, before the cap's
-/// own put-back.
+/// Windows ([`Engine::end_calibration`]): the load is stopped. Logs what
+/// came of it. Called by the stop once the gate for changes is closed,
+/// before the CPU limits' own put-back.
 ///
-/// A panic in it is logged by the panic hook; a cap left in the plan is
-/// then the cap's put-back's, and the next start's.
+/// A panic in it is logged by the panic hook.
 pub(super) fn calibration_at_stop(engine: &Engine, stopping: Stopping) {
     let end = || engine.end_calibration(stop_words(stopping));
     for line in catch_unwind(AssertUnwindSafe(end)).unwrap_or_default() {
@@ -90,8 +85,7 @@ pub(super) fn calibration_left_line(engine: &Engine) -> Option<String> {
     let step = serde_json::to_value(step).ok();
     let step = step.as_ref().and_then(serde_json::Value::as_str).unwrap_or("?").to_owned();
     Some(format!(
-        "stopping: the calibration ({step}) under way is not ended, because the process is ended \
-         without winding down: its load ends with the process, nothing is stored, and a cap it \
-         set is put back when the service starts next"
+        "stopping: the calibration ({step}) under way is not ended: the process ends without \
+         winding down. Its load ends with it; nothing is stored."
     ))
 }

@@ -18,8 +18,7 @@
 //! processor's frequency in Windows' active power plan, and `budget
 //! calibrate --yes`, `budget cancel` and `budget reserve` ask it to run or
 //! cancel a calibration of the adapter power budget's numbers, or to store
-//! a system reserve; `budget forget` asks it to forget the limit the drain
-//! guard learned. The in-process engine never
+//! a system reserve. The in-process engine never
 //! changes anything: given a firmware image it holds it in memory only.
 //!
 //! The one command that changes something without the service is
@@ -409,8 +408,8 @@ fn check_rights(
 /// `override image`, `override apply`, `override remove`, `override
 /// remove-foreign`, `override keep`, `override allow-unvalidated`, `cpu-cap
 /// set`, `cpu-cap clear`, `budget calibrate --yes`, `budget cancel`,
-/// `budget reserve`, `budget on`, `budget off`, `budget limit`, `budget
-/// forget`) never falls back:
+/// `budget reserve`, `budget on`, `budget off`, `budget limit`) never falls
+/// back:
 /// without the service it is refused before any hardware is read
 /// in-process. The pipe is opened at the identification level, and at the
 /// impersonation level only for such a command, which needs `configure`,

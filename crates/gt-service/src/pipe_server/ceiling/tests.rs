@@ -120,7 +120,7 @@ pub(super) fn send(
 /// Panics unless `a` has the shape of `b`: the same keys at every level of
 /// nesting, and the same kind of value, where `null` stands for an optional
 /// value and matches anything. Arrays are compared by their first items.
-fn assert_shape(a: &Value, b: &Value, at: &str) {
+pub(super) fn assert_shape(a: &Value, b: &Value, at: &str) {
     match (a, b) {
         (Value::Null, _) | (_, Value::Null) => {}
         (Value::Object(x), Value::Object(y)) => {
@@ -316,6 +316,7 @@ fn every_key_effect_has_its_words() {
         reload_begun_at_unix_s: None,
         keep_possible_in_s: None,
         foreign_removed: None,
+        image_read: gt_core::ImageRead::default(),
     };
     let text = super::taken_text(&state);
     assert!(text.ends_with("a map with 2 policies; the values in the key are in effect"), "{text}");

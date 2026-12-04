@@ -1,0 +1,63 @@
+{
+  "id": 70,
+  "ok": true,
+  "result": {
+    "state": {
+      "enabled": true,
+      "adapter_rating_mw": 330000,
+      "total_draw_limit_mw": 300000,
+      "limit_in_use_mw": 300000,
+      "reserve": {
+        "mw": 31000,
+        "origin": "measured",
+        "at_unix_s": 1762790790,
+        "idle_mw": 24000,
+        "loaded_mw": 31000,
+        "gpu_uncounted": false
+      },
+      "measured": {
+        "cpu_mw": 22500,
+        "gpus_mw": 175000,
+        "gpus_at_limit": [
+          "pci-10de-2860-0100"
+        ],
+        "reserve_mw": 31000,
+        "total_mw": 228500,
+        "limit_mw": 300000
+      },
+      "calibration": null,
+      "last_calibration": null,
+      "guard": {
+        "status": "watching",
+        "reason": null,
+        "hold": null,
+        "last_drain": {
+          "at_unix_s": 1762791900,
+          "sign": "discharging",
+          "total_mw": 281000,
+          "lowest": [
+            {
+              "class": 1,
+              "mhz": 1000,
+              "kind": "performance"
+            },
+            {
+              "class": 0,
+              "mhz": 1000,
+              "kind": "efficiency"
+            }
+          ]
+        },
+        "last_sag": null,
+        "settling_until_unix_s": null,
+        "battery_aside": {
+          "at_unix_s": 1762791960,
+          "gpus": [
+            "pci-10de-2860-0100"
+          ],
+          "put_back": true
+        }
+      }
+    }
+  }
+}

@@ -1,8 +1,8 @@
-//! One calibration, second by second, as a pure state machine: what each
-//! sampling pass's readings count towards, when the cap is to be set and
-//! the load started, when it is over, and what it came to. It reads no
-//! clock and touches nothing: the time and the readings are given, and what
-//! is to be done is returned ([`Step`]).
+//! One calibration of the system reserve, second by second, as a pure
+//! state machine: what each sampling pass's readings count towards, when
+//! the load is to be started, when it is over, and what it came to. It
+//! reads no clock and touches nothing: the time and the readings are given,
+//! and what is to be done is returned ([`Step`]).
 //!
 //! Every time it is given is in milliseconds of a clock that never goes
 //! back (the service's is [`std::time::Instant`]'s): every length of a run
@@ -11,25 +11,15 @@
 //! ([`Run::begun_at_unix`]); what is stored and shown in seconds since 1970
 //! is that start plus the run's length. Whatever its steps think, a run
 //! ends after [`Run::limit_s`] by that clock.
-//!
-//! The step `cpu_minimum` measures the CPU's curve (the module `points`); its first
-//! point is the CPU minimum. The reserve is measured as before.
 
 use gt_core::budget::{
     median, reserve_figure_mw, reserve_result, watts_text, CalibrationPhase, CalibrationRun,
-    CalibrationStep, CpuMinimum, CurvePoint, Reserve, ReserveOrigin, CURVE_COUNTED_SECONDS,
-    CURVE_FIRST_POINT_SECONDS, CURVE_POINT_SECONDS, RESERVE_PHASE_SECONDS, RESERVE_SETTLE_SECONDS,
+    CalibrationStep, Reserve, ReserveOrigin, RESERVE_PHASE_SECONDS, RESERVE_SETTLE_SECONDS,
 };
-use gt_core::cpu_cap::CPU_CAP_FLOOR_MHZ;
-use gt_core::GpuId;
-
-mod points;
 
 /// How long a reading the calibration needs may be missing before it ends
 /// by itself, in milliseconds: ten seconds.
 pub const MISSING_FOR_MS: u64 = 10_000;
-/// The most points the curve's calibration measures.
-pub const CURVE_MOST_POINTS: usize = 30;
 /// The least number of figures each of the reserve's phases needs.
 pub const RESERVE_MIN_FIGURES: usize = 10;
 /// The least share of the logical processors' time that must be busy, on
@@ -39,8 +29,7 @@ pub const RESERVE_MIN_FIGURES: usize = 10;
 pub const LOAD_MIN_BUSY_PERCENT: u32 = 90;
 /// How long a run may go on beyond the most its steps take
 /// ([`Run::seconds`]) before it ends as failed, in seconds. This app's
-/// choice: room for a cap or a reading that comes a second late at every
-/// point of the curve, and no more.
+/// choice.
 pub const RUN_SPARE_SECONDS: u32 = 60;
 /// How long the load runs beyond the run's own limit ([`Run::limit_s`])
 /// before it stops by itself, in seconds, counted from the run's start by
@@ -55,20 +44,10 @@ pub const LOAD_SPARE_SECONDS: u32 = 10;
 /// never goes back, and still be one measurement, in milliseconds: three
 /// seconds. Longer, and it ends as not stored. This app's choice: the
 /// service looks at a run five times a second and hands it a pass every
-/// second (its sampling interval), so three seconds is fifteen looks and
-/// three samples late, which a busy machine does not make; and it is the
-/// window a point of the curve counts ([`CURVE_COUNTED_SECONDS`]), so no
-/// window can be filled from readings taken after a gap the run did not
-/// see, such as a sleep, whose first reading the meter averages over the
-/// time asleep.
-pub const UNWATCHED_MS: u64 = CURVE_COUNTED_SECONDS as u64 * 1_000;
-/// The fewest readings a point of the curve is completed from: what its
-/// counted window ([`CURVE_COUNTED_SECONDS`]) holds at the service's
-/// sampling interval of a second ([`crate::sampler::DEFAULT_INTERVAL_MS`]),
-/// three. A point with fewer goes on, and a reading missing for ten
-/// seconds ends the run.
-pub const CURVE_MIN_READINGS: usize =
-    (CURVE_COUNTED_SECONDS as u64 * 1_000 / crate::sampler::DEFAULT_INTERVAL_MS) as usize;
+/// second, so three seconds is fifteen looks and three samples late, which
+/// a busy machine does not make; and a figure taken after a gap the run did
+/// not see, such as a sleep, would sit among those from before.
+pub const UNWATCHED_MS: u64 = 3_000;
 
 const fn ms(seconds: u32) -> u64 {
     seconds as u64 * 1_000
@@ -90,23 +69,11 @@ pub struct Reading {
     /// How busy the logical processors were, in tenths of a percent of
     /// their time; `None` when it was not read.
     pub busy_permille: Option<u32>,
-    /// Every GPU's draw in milliwatts (`None`: not read), for the curve.
-    pub gpu_draws: Vec<(GpuId, Option<u32>)>,
 }
 
 /// What a measurement came to, once it is judged good.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Measured {
-    /// The CPU's curve to store, with the CPU minimum from its first point.
-    Curve {
-        /// The points, in rising order of cap.
-        curve: Vec<CurvePoint>,
-        /// The CPU minimum: the first point, with the curve's highest draw
-        /// as the draw "without the cap".
-        minimum: CpuMinimum,
-        /// Why the curve ends where it does, in words.
-        how: String,
-    },
     /// The system reserve to store.
     Reserve(Reserve),
 }
@@ -126,16 +93,8 @@ pub enum EndReason {
     /// The service stops; the words of the log for why ("for a stop of the
     /// service").
     Stopped(String),
-    /// The cap it set was taken away, or replaced, while it ran.
-    CapGone,
-    /// A cap was set by hand while it ran, before it set its own.
-    CapSetByHand,
     /// The load could not be started.
     LoadFailed(String),
-    /// The cap could not be set.
-    CapFailed(String),
-    /// A GPU's draw rose above the bound for an idle GPU: which, in words.
-    GpuWoke(String),
     /// It ran for its whole limit ([`Run::limit_s`]) by the clock that
     /// never goes back, whatever its steps said.
     OverTime {
@@ -162,9 +121,7 @@ pub enum EndReason {
 pub enum Step {
     /// Nothing: the run goes on.
     Go,
-    /// Set the cap to this many megahertz now: the curve's next point.
-    SetCap(u32),
-    /// Start the load now (the reserve, after its idle phase).
+    /// Start the load now, after the idle phase.
     StartLoad,
     /// It is over: the result, or why it is not stored, as a sentence.
     Done(Result<Measured, String>),
@@ -189,43 +146,20 @@ pub struct Run {
     /// When its load was started, by the clock that never goes back;
     /// `None` while none was.
     load_from_ms: Option<u64>,
-    /// The reserve: the idle phase's figures.
+    /// The idle phase's figures.
     early: Vec<i64>,
-    /// The reserve: the loaded phase's figures.
+    /// The loaded phase's figures.
     late: Vec<i64>,
     gpu_uncounted: bool,
     /// The busy readings of the counted seconds while the load ran: their
     /// sum in tenths of a percent, and how many.
     busy_total: u64,
     busy_count: u32,
-    /// The curve: the cap asked for its point under way.
-    cap_mhz: u32,
-    /// The curve: whether that cap has really been set.
-    cap_set: bool,
-    /// The curve: when the cap of the point under way was set.
-    point_from_ms: u64,
-    /// The curve: the readings of the point under way since its cap was
-    /// set: when, the draw, and how busy the processors were.
-    readings: Vec<(u64, i64, Option<u32>)>,
-    /// The curve: the points measured.
-    points: Vec<CurvePoint>,
-    /// The curve: every GPU's highest limit, read at the start.
-    limits: Vec<(GpuId, u32)>,
-    /// The curve: the allowance, where a rating and a reserve are known.
-    allowance_mw: Option<u32>,
-    /// The curve: how far under the allowance it stops raising the cap, in
-    /// milliwatts: [`gt_core::budget::curve_headroom_mw`] of the total draw
-    /// limit in use; 0 without an allowance, where it is not used.
-    headroom_mw: u32,
-    /// The curve: whether the cap goes back to the floor before the load
-    /// stops, at the end.
-    floor_first: bool,
 }
 
 /// The step in the words of a sentence.
 pub fn step_words(step: CalibrationStep) -> &'static str {
     match step {
-        CalibrationStep::CpuMinimum => "the CPU minimum",
         CalibrationStep::Reserve => "the system reserve",
     }
 }
@@ -235,28 +169,9 @@ impl Run {
     /// never goes back; also taken as its Unix start until
     /// [`Run::begun_at_unix`] says otherwise), idle.
     pub fn reserve(now_ms: u64) -> Self {
-        Self::new(CalibrationStep::Reserve, CalibrationPhase::Idle, now_ms)
-    }
-
-    /// A run of the curve (the step `cpu_minimum`) that begins at `now_ms`
-    /// with the cap at its floor set already, and the load started after
-    /// it. `limits` is every GPU's highest limit; `allowance` the allowance
-    /// and the total draw limit in use it was worked from, in milliwatts,
-    /// where they are known (the headroom is worked from the limit).
-    pub fn curve(now_ms: u64, limits: Vec<(GpuId, u32)>, allowance: Option<(u32, u32)>) -> Self {
-        let mut run = Self::new(CalibrationStep::CpuMinimum, CalibrationPhase::Loaded, now_ms);
-        run.limits = limits;
-        run.allowance_mw = allowance.map(|(allowance_mw, _)| allowance_mw);
-        run.headroom_mw = allowance.map_or(0, |(_, limit_mw)| gt_core::budget::curve_headroom_mw(limit_mw));
-        run.cap_set = true;
-        run.load_from_ms = Some(now_ms);
-        run
-    }
-
-    fn new(step: CalibrationStep, phase: CalibrationPhase, now_ms: u64) -> Self {
         Self {
-            step,
-            phase,
+            step: CalibrationStep::Reserve,
+            phase: CalibrationPhase::Idle,
             started_ms: now_ms,
             started_unix_ms: now_ms,
             last_whole_ms: now_ms,
@@ -267,15 +182,6 @@ impl Run {
             gpu_uncounted: false,
             busy_total: 0,
             busy_count: 0,
-            cap_mhz: CPU_CAP_FLOOR_MHZ,
-            cap_set: false,
-            point_from_ms: now_ms,
-            readings: Vec::new(),
-            points: Vec::new(),
-            limits: Vec::new(),
-            allowance_mw: None,
-            headroom_mw: 0,
-            floor_first: false,
         }
     }
 
@@ -292,9 +198,8 @@ impl Run {
         self.started_unix_ms.saturating_add(now_ms.saturating_sub(self.started_ms)) / 1_000
     }
 
-    /// The most a run of this step lasts before it ends as failed, in
-    /// seconds: the most its steps take ([`Run::seconds`]) and
-    /// [`RUN_SPARE_SECONDS`].
+    /// The most a run lasts before it ends as failed, in seconds: the most
+    /// its steps take ([`Run::seconds`]) and [`RUN_SPARE_SECONDS`].
     pub fn limit_s(&self) -> u64 {
         u64::from(self.seconds()) + u64::from(RUN_SPARE_SECONDS)
     }
@@ -311,15 +216,13 @@ impl Run {
     }
 
     /// How long a load started at `now_ms` is to run at most, in
-    /// milliseconds: what is left until the run's load ends by itself
-    /// ([`Run::limit_s`] and [`LOAD_SPARE_SECONDS`] after the run's start),
-    /// whenever in the run it starts. Told to the load at its start.
+    /// milliseconds: what is left until the run's load ends by itself.
+    /// Told to the load at its start.
     pub fn load_limit_ms(&self, now_ms: u64) -> u64 {
         (self.started_ms + self.load_end_ms()).saturating_sub(now_ms)
     }
 
-    /// Notes that the load was started at `now_ms`: the reserve's, after
-    /// its idle phase (the curve's starts with the run).
+    /// Notes that the load was started at `now_ms`, after the idle phase.
     pub fn mark_load_started(&mut self, now_ms: u64) {
         self.load_from_ms = Some(now_ms);
     }
@@ -336,10 +239,8 @@ impl Run {
 
     /// What ends the run before anything a pass or a look at `now_ms`
     /// carries is taken: its load that stopped by itself, or a gap longer
-    /// than [`UNWATCHED_MS`] since the last pass or look. Each has its one
-    /// sentence; the load's comes first (a load that stopped by itself
-    /// always follows such a gap, which it explains). Otherwise the look is
-    /// noted and `None`.
+    /// than [`UNWATCHED_MS`] since the last pass or look. Otherwise the look
+    /// is noted and `None`.
     fn unwatched(&mut self, now_ms: u64) -> Option<Step> {
         if let Some(after_s) = self.load_stopped(now_ms) {
             return Some(Step::End(EndReason::LoadStopped { after_s }));
@@ -395,47 +296,12 @@ impl Run {
         self.step
     }
 
-    /// Whether the run holds a cap of its own: the curve's, from its start.
-    pub fn cap_set(&self) -> bool {
-        self.step == CalibrationStep::CpuMinimum
-    }
-
-    /// The cap the run holds, or asked for last, in megahertz.
-    pub fn cap_mhz(&self) -> u32 {
-        self.cap_mhz
-    }
-
-    /// Notes that the cap the point under way asked for was set at `now_ms`:
-    /// its readings count from the next pass.
-    pub fn mark_cap_set(&mut self, now_ms: u64) {
-        self.cap_set = true;
-        self.point_from_ms = now_ms;
-        self.readings.clear();
-    }
-
-    /// Whether the cap is to go back to the floor before the load stops, at
-    /// the end: when the pair came near the allowance or a GPU woke up.
-    pub fn floor_first(&self) -> bool {
-        self.floor_first
-    }
-
-    /// The points measured so far.
-    pub fn points(&self) -> &[CurvePoint] {
-        &self.points
-    }
-
     /// How long the whole run takes at most, in seconds.
     pub fn seconds(&self) -> u32 {
-        match self.step {
-            // Thirty points fit a u32.
-            CalibrationStep::CpuMinimum => {
-                CURVE_FIRST_POINT_SECONDS + (CURVE_MOST_POINTS as u32 - 1) * CURVE_POINT_SECONDS
-            }
-            CalibrationStep::Reserve => 2 * RESERVE_PHASE_SECONDS,
-        }
+        2 * RESERVE_PHASE_SECONDS
     }
 
-    /// The run as clients see it; for the curve it ends at the latest.
+    /// The run as clients see it.
     pub fn view(&self) -> CalibrationRun {
         let started = self.started_unix_ms / 1_000;
         CalibrationRun {
@@ -443,8 +309,6 @@ impl Run {
             phase: self.phase,
             started_at_unix_s: started,
             ends_at_unix_s: started + u64::from(self.seconds()),
-            cap_mhz: (self.step == CalibrationStep::CpuMinimum).then(|| self.cap_mhz()),
-            last_point: self.points().last().copied(),
         }
     }
 
@@ -453,33 +317,23 @@ impl Run {
         now_ms.saturating_sub(self.started_ms) / 1_000
     }
 
-    /// The figures counted so far: the reserve's (idle, loaded).
+    /// The figures counted so far: (idle, loaded).
     pub fn counted(&self) -> (usize, usize) {
         (self.early.len(), self.late.len())
     }
 
     /// The first reading this run needs that `reading` lacks, if any.
-    fn lacking(&self, reading: &Reading) -> Option<&'static str> {
+    fn lacking(reading: &Reading) -> Option<&'static str> {
         if reading.on_ac.is_none() {
             return Some("the power state");
         }
-        if self.step == CalibrationStep::Reserve && reading.battery_rate_mw.is_none() {
+        if reading.battery_rate_mw.is_none() {
             return Some("the battery's rate");
         }
         if reading.cpu_mw.is_none() {
             return Some("the CPU package's draw");
         }
-        if self.step == CalibrationStep::CpuMinimum && !self.every_gpu_read(reading) {
-            return Some("the draw of a GPU");
-        }
         None
-    }
-
-    /// Whether `reading` has the draw of every GPU whose limit was read.
-    fn every_gpu_read(&self, reading: &Reading) -> bool {
-        self.limits.iter().all(|(gpu, _)| {
-            reading.gpu_draws.iter().any(|(id, draw)| id == gpu && draw.is_some())
-        })
     }
 
     /// Takes one pass's `reading` at `now_ms` and says what is to be done.
@@ -488,12 +342,11 @@ impl Run {
     /// pass or look for longer than [`UNWATCHED_MS`] (it slept, or the
     /// service was held up), ends, and nothing this pass carries is
     /// counted; a run that has used its whole limit ([`Run::limit_s`])
-    /// ends, whatever else; a change of the power state ends it; for the reserve, at
-    /// the end of its time it is judged (that pass's reading counts for
-    /// nothing); a reading it needs that has been missing for ten seconds
-    /// ends it. Then the curve's pass (the module `points`) or the reserve's: the
-    /// reserve asks for the load at the first pass after its idle phase, and
-    /// counts each figure of a phase after the phase's first fifteen
+    /// ends, whatever else; the adapter plugged in ends it; at the end of
+    /// its time it is judged (that pass's reading counts for nothing); a
+    /// reading it needs that has been missing for ten seconds ends it.
+    /// Then it asks for the load at the first pass after its idle phase,
+    /// and counts each figure of a phase after the phase's first fifteen
     /// seconds.
     pub fn pass(&mut self, now_ms: u64, reading: &Reading) -> Step {
         if let Some(step) = self.unwatched(now_ms) {
@@ -502,32 +355,28 @@ impl Run {
         if self.over_time(now_ms) {
             return Step::End(EndReason::OverTime { limit_s: self.limit_s() });
         }
-        let wanted_ac = self.step == CalibrationStep::CpuMinimum;
-        if let Some(on_ac) = reading.on_ac.filter(|&on_ac| on_ac != wanted_ac) {
+        if let Some(on_ac) = reading.on_ac.filter(|&on_ac| on_ac) {
             return Step::End(EndReason::PowerChanged { on_ac });
         }
         let t = now_ms.saturating_sub(self.started_ms);
-        if self.step == CalibrationStep::Reserve && t >= ms(self.seconds()) {
+        if t >= ms(self.seconds()) {
             return Step::Done(self.judge_reserve(now_ms));
         }
-        match self.lacking(reading) {
+        match Self::lacking(reading) {
             None => self.last_whole_ms = now_ms,
             Some(what) if now_ms.saturating_sub(self.last_whole_ms) >= MISSING_FOR_MS => {
                 return Step::End(EndReason::Missing(what));
             }
             Some(_) => {}
         }
-        match self.step {
-            CalibrationStep::CpuMinimum => self.curve_pass(now_ms, reading),
-            CalibrationStep::Reserve => self.reserve_pass(t, reading),
-        }
+        self.reserve_pass(t, reading)
     }
 
     /// Ends the run at `now_ms` without passes: when its load stopped by
     /// itself, when nothing looked at it for longer than [`UNWATCHED_MS`],
-    /// when it has used its whole limit, or a reading it needs has been
-    /// missing for ten seconds (no pass came at all, for one: the sampler
-    /// stopped), `End`; else `Go`, with the look noted.
+    /// when it has used its whole limit, or the battery's rate has been
+    /// missing for ten seconds (no pass came at all: the sampler stopped),
+    /// `End`; else `Go`, with the look noted.
     pub fn tick(&mut self, now_ms: u64) -> Step {
         if let Some(step) = self.unwatched(now_ms) {
             return step;
@@ -536,11 +385,7 @@ impl Run {
             return Step::End(EndReason::OverTime { limit_s: self.limit_s() });
         }
         if now_ms.saturating_sub(self.last_whole_ms) >= MISSING_FOR_MS {
-            let what = match self.step {
-                CalibrationStep::CpuMinimum => "the CPU package's draw",
-                CalibrationStep::Reserve => "the battery's rate",
-            };
-            return Step::End(EndReason::Missing(what));
+            return Step::End(EndReason::Missing("the battery's rate"));
         }
         Step::Go
     }
@@ -612,21 +457,6 @@ fn to_mw(value: i64) -> u32 {
 pub fn stored_text(measured: &Measured) -> String {
     let w = |mw: u32| watts_text(i64::from(mw));
     match measured {
-        Measured::Curve { curve, minimum, how } => {
-            let last = curve.last().copied().unwrap_or(CurvePoint { cap_mhz: 0, mw: 0 });
-            format!(
-                "the CPU's curve is stored with {} points, from {} W at {} MHz to {} W at {} MHz \
-                 ({how}); the CPU minimum is {} W, and the most the package drew on the curve is \
-                 {} W",
-                curve.len(),
-                w(minimum.mw),
-                minimum.cap_mhz,
-                w(last.mw),
-                last.cap_mhz,
-                w(minimum.mw),
-                w(minimum.uncapped_mw)
-            )
-        }
         Measured::Reserve(reserve) => {
             let mut text = format!(
                 "the system reserve is {} W: {} W with the machine idle and {} W with every core \
@@ -667,25 +497,9 @@ pub fn ended_text(step: CalibrationStep, seconds: u64, reason: &EndReason) -> St
             format!("{ended} because {reading} was not read for ten seconds; nothing was stored")
         }
         EndReason::Stopped(why) => format!("{ended} {why}; nothing was stored"),
-        EndReason::CapGone => format!(
-            "{ended} because the cap it set on the processor's frequency was taken away or \
-             replaced while it ran; nothing was stored"
-        ),
-        EndReason::CapSetByHand => format!(
-            "{ended} because a cap on the processor's frequency was set by hand while it ran; \
-             nothing was stored"
-        ),
         EndReason::LoadFailed(why) => {
             format!("{ended} because the load could not be started: {why}; nothing was stored")
         }
-        EndReason::CapFailed(why) => format!(
-            "{ended} because the cap on the processor's frequency could not be set: {why}; \
-             nothing was stored"
-        ),
-        EndReason::GpuWoke(what) => format!(
-            "{ended} because {what}: the cap went back to its floor before the load was stopped. \
-             Close what uses the GPU and start it again; nothing was stored"
-        ),
         EndReason::OverTime { limit_s } => format!(
             "{ended} because it reached its limit of {limit_s} s, longer than any calibration of \
              {what} takes, so it was ended as failed; nothing was stored"

@@ -1,12 +1,12 @@
 //! The budget's operation and the calls around it, with fakes throughout: a
 //! power plan in memory, one GPU whose highest limit is 175 W behind a
-//! backend whose reads of the controls can be made to hang, the stored
-//! curve, an adapter of 330 W and a reserve of 31 W. Here: no vendor call is
-//! made with the budget's operation held, so a stop's end of a calibration
-//! does not wait behind a read of the GPUs' limits that hangs; and a request
-//! queued behind the operation decides on the figures as they are once it
-//! holds it (the rating stored meanwhile). No real power plan is read or
-//! written, no driver is called.
+//! backend whose reads of the controls can be made to hang, an adapter of
+//! 330 W and a reserve of 31 W. Here: the budget's passes make no vendor
+//! call at all, so neither they nor a stop's end of a calibration wait
+//! behind a read of the GPU's controls that hangs; and a request queued
+//! behind the operation decides on the figures as they are once it holds it
+//! (the rating stored meanwhile). No real power plan is read or written, no
+//! driver is called.
 
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Condvar, Mutex as StdMutex};
@@ -20,11 +20,11 @@ use gt_core::{
 
 use super::tests::temp_dir;
 use super::tests::test_trust;
-use super::tests_budget::{budget_engine_over, curve_file, on_mains, BudgetRig, START_MS, WHO};
+use super::tests_budget::{budget_engine_over, on_mains, refused, BudgetRig, START_MS, WHO};
 use super::*;
-use crate::budget::file;
+use crate::budget::{file, BudgetFile};
 use crate::discovery::Guarded;
-use crate::testing::{identity, Fake, FakeBusy, FakeControls, FakeLoad, FakePowerPlan};
+use crate::testing::{identity, laptop_groups, Fake, FakeBusy, FakeControls, FakeLoad, FakePowerPlan};
 
 /// A gate a fake call waits at once it is armed: one call waits until the
 /// test opens it.
@@ -117,12 +117,13 @@ impl GpuBackend for Slow {
 }
 
 /// A rig over `g0` with the development laptop's controls behind a
-/// backend whose reads of the controls wait at `hold`, the curve stored,
-/// the rating and the reserve entered, the budget still off.
+/// backend whose reads of the controls wait at `hold`, the laptop's groups
+/// of cores, the rating and the reserve entered, the budget still off.
 fn slow_rig(name: &str, hold: &Hold) -> BudgetRig {
     let dir = temp_dir(name);
-    file::save(&dir, &test_trust(), &curve_file()).unwrap();
+    file::save(&dir, &test_trust(), &BudgetFile::default()).unwrap();
     let (plan, load) = (FakePowerPlan::laptop(), FakeLoad::new());
+    plan.set_groups(laptop_groups());
     let clock = Arc::new(std::sync::atomic::AtomicU64::new(START_MS));
     let busy = FakeBusy::reading(Some(100.0));
     let inner = Fake { name: "fake", controls: Some(FakeControls::laptop()), ..Fake::default() };
@@ -140,76 +141,89 @@ fn slow_rig(name: &str, hold: &Hold) -> BudgetRig {
 }
 
 /// Hands `engine` `g0`'s sample drawing `gpu_mw` and the system sample of
-/// `second` on mains with the package drawing `cpu`, the clock at that
-/// second: one pass.
-fn pass_on(engine: &Engine, clock: &std::sync::atomic::AtomicU64, second: u64, cpu: u32, gpu_mw: u32) -> Vec<String> {
+/// `second` on mains with the package drawing `cpu` and the battery
+/// discharging by Windows' flag when `flag`, the clock at that second: one
+/// pass.
+fn pass_on(
+    engine: &Engine,
+    clock: &std::sync::atomic::AtomicU64,
+    second: u64,
+    cpu: u32,
+    gpu_mw: u32,
+    flag: bool,
+) -> Vec<String> {
     clock.store(START_MS + second * 1_000, Ordering::SeqCst);
     let sample = TelemetrySample { power_mw: Some(gpu_mw), power_limit_mw: Some(175_000), ..TelemetrySample::empty(0) };
     engine.calibration_sample(&SampleEvent::Gpu { gpu: GpuId::new("g0"), sample });
-    let stamped = SystemSample { timestamp_ms: START_MS + second * 1_000, ..on_mains(Some(cpu)) };
+    let stamped = SystemSample {
+        timestamp_ms: START_MS + second * 1_000,
+        discharging: Some(flag),
+        ..on_mains(Some(cpu))
+    };
     engine.calibration_sample(&SampleEvent::System { sample: stamped })
 }
 
 #[test]
-fn a_stop_does_not_wait_behind_a_read_of_the_gpus_limits_that_hangs() {
+fn no_pass_and_no_stop_waits_behind_a_read_of_the_gpus_controls_that_hangs() {
     let hold = Hold::default();
     let rig = slow_rig("budget-lock-stop", &hold);
+    pass_on(&rig.engine, &rig.clock, 0, 100_000, 150_000, false);
     rig.engine.set_budget_enabled(true, WHO).unwrap();
-    assert_eq!(rig.cap(), Some(3_200));
-    pass_on(&rig.engine, &rig.clock, 1, 100_000, 150_000);
-    // Ten seconds after the read at the switch-on, the clamp's pass reads
-    // the GPUs' limits again: that read hangs, as a driver call can.
+    // Every read of the controls hangs from now on, as a driver call can.
     hold.arm();
     let (engine, clock) = (&rig.engine, &*rig.clock);
     thread::scope(|scope| {
-        let pass = scope.spawn(move || pass_on(engine, clock, 12, 100_000, 150_000));
-        assert!(hold.until_waiting(Duration::from_secs(10)), "the pass reads the GPUs' limits again");
-        // The stop's end of a calibration, with none under way: it must not
-        // wait for that read (the stop has five seconds for everything).
+        // A minute and more of passes, the flag's proof and the hold among
+        // them: none reads the controls.
+        let (send, passed) = mpsc::channel();
+        scope.spawn(move || {
+            for second in 1..=70 {
+                pass_on(engine, clock, second, 100_000, 150_000, second >= 62);
+            }
+            send.send(()).unwrap();
+        });
+        let passed = passed.recv_timeout(Duration::from_secs(10));
+        // The stop's end of a calibration, with none under way: at once.
         let (send, ended) = mpsc::channel();
         scope.spawn(move || send.send(engine.end_calibration("for a stop of the service")).unwrap());
         let ended = ended.recv_timeout(Duration::from_secs(2));
-        hold.open();
-        let lines = ended.expect("the stop's end of a calibration waited for a read of the GPUs' limits");
-        assert_eq!(lines, ["calibration: none is under way, so none is ended for a stop of the service"]);
-        // So does a switch-off, which takes the budget's cap away: it does
-        // not wait for a read either.
-        pass.join().unwrap();
-    });
-    hold.arm();
-    thread::scope(|scope| {
-        let pass = scope.spawn(move || pass_on(engine, clock, 24, 100_000, 150_000));
-        assert!(hold.until_waiting(Duration::from_secs(10)), "the pass reads the GPUs' limits again");
+        // A switch-off, which ends the hold: at once too.
         let (send, off) = mpsc::channel();
         scope.spawn(move || send.send(engine.set_budget_enabled(false, WHO).map(|change| change.lines)).unwrap());
         let off = off.recv_timeout(Duration::from_secs(2));
         hold.open();
-        let lines = off.expect("a switch-off waited for a read of the GPUs' limits").unwrap();
+        passed.expect("a pass waited for a read of the GPU's controls");
+        let lines = ended.expect("the stop's end of a calibration waited");
+        assert_eq!(lines, ["calibration: none is under way, so none is ended for a stop of the service"]);
+        let lines = off.expect("a switch-off waited").unwrap();
         assert!(lines.iter().any(|line| line.contains("switched off by")), "{lines:?}");
-        // The pass that read before the switch-off writes no cap after it.
-        let lines = pass.join().unwrap();
-        assert_eq!(rig.cap(), None, "{lines:?}");
     });
-    assert_eq!(rig.plan.caps(crate::testing::BALANCED), Some([0; 3]));
+    assert!(!hold.until_waiting(Duration::from_millis(50)), "nothing read the controls");
     rig.finish();
 }
 
 #[test]
-fn a_pass_queued_behind_the_budgets_operation_judges_on_the_rating_stored_meanwhile() {
+fn a_request_queued_behind_the_budgets_operation_judges_on_the_rating_stored_meanwhile() {
     let hold = Hold::default();
     let rig = slow_rig("budget-lock-rating", &hold);
-    // The switch-on holds the operation while it writes the standing cap,
+    pass_on(&rig.engine, &rig.clock, 0, 100_000, 150_000, false);
+    rig.engine.set_budget_enabled(true, WHO).unwrap();
+    let (engine, clock) = (&rig.engine, &*rig.clock);
+    for second in 1..=63 {
+        pass_on(engine, clock, second, 100_000, 150_000, second >= 62);
+    }
+    // The third flagged pass holds the operation while it writes the hold,
     // and that write waits.
     let writes = Hold::default();
     let at_write = writes.clone();
     rig.plan.before_each_write(move |_, _| at_write.pass_through());
     writes.arm();
-    let (engine, clock) = (&rig.engine, &*rig.clock);
     thread::scope(|scope| {
-        let on = scope.spawn(move || engine.set_budget_enabled(true, WHO));
-        assert!(writes.until_waiting(Duration::from_secs(10)), "the switch-on writes the standing cap");
-        // A pass at second 5 has its figures, and waits for the operation.
-        let pass = scope.spawn(move || pass_on(engine, clock, 5, 100_000, 150_000));
+        let proof = scope.spawn(move || pass_on(engine, clock, 64, 100_000, 150_000, true));
+        assert!(writes.until_waiting(Duration::from_secs(10)), "the proof writes the hold");
+        // A limit of 320 W asked for, which waits for the operation; under
+        // the 330 W rating it would be taken.
+        let limit = scope.spawn(move || engine.set_total_draw_limit(Some(320_000), WHO));
         thread::sleep(Duration::from_millis(300));
         // Meanwhile a client stores a rating of 300 W.
         let rating = scope.spawn(move || engine.store_adapter_rating(Some(300_000)).map(|(_, lines)| lines));
@@ -219,12 +233,11 @@ fn a_pass_queued_behind_the_budgets_operation_judges_on_the_rating_stored_meanwh
             thread::sleep(Duration::from_millis(5));
         }
         writes.open();
-        on.join().unwrap().unwrap();
+        proof.join().unwrap();
         rating.join().unwrap().unwrap();
-        // The pass judged on 300 W: an allowance of 269 W and a share of
-        // 94 W beside the GPU's 175 W, not the 124 W of 330 W.
-        let lines = pass.join().unwrap();
-        assert!(lines.iter().any(|line| line.contains("share is 94.0 W")), "{lines:#?}");
+        // Judged on 300 W: above the rating, refused.
+        refused(limit.join().unwrap(), "limit_refused");
     });
+    assert_eq!(rig.file().total_draw_limit_mw, None);
     rig.finish();
 }

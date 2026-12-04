@@ -21,7 +21,53 @@
         "kind": "dropped",
         "detail": "the power plan holds 2600 MHz on mains where this app wrote 3000 MHz: somebody else changed it; nothing was put back over their value"
       },
-      "absent_classes": []
+      "absent_classes": [],
+      "groups": [
+        {
+          "class": 2,
+          "kind": "performance",
+          "cores": 2,
+          "logical_processors": [
+            { "group": 0, "number": 0 },
+            { "group": 0, "number": 1 }
+          ],
+          "limit_mhz": 3000,
+          "guard_mhz": null,
+          "written_mhz": null,
+          "before_mhz": 2600,
+          "top_mhz": 6000
+        },
+        {
+          "class": 1,
+          "kind": "middle",
+          "cores": 2,
+          "logical_processors": [
+            { "group": 0, "number": 2 },
+            { "group": 0, "number": 3 }
+          ],
+          "limit_mhz": 3000,
+          "guard_mhz": null,
+          "written_mhz": null,
+          "before_mhz": 2600,
+          "top_mhz": 6000
+        },
+        {
+          "class": 0,
+          "kind": "efficiency",
+          "cores": 4,
+          "logical_processors": [
+            { "group": 0, "number": 4 },
+            { "group": 0, "number": 5 },
+            { "group": 0, "number": 6 },
+            { "group": 0, "number": 7 }
+          ],
+          "limit_mhz": 3000,
+          "guard_mhz": null,
+          "written_mhz": null,
+          "before_mhz": 2600,
+          "top_mhz": 6000
+        }
+      ]
     }
   }
 }

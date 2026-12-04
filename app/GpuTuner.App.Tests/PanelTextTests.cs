@@ -10,8 +10,9 @@ public sealed class PanelTextTests
 {
     private static readonly XNamespace Wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
 
+    /// <summary>The window's frame, where the states without a connection are.</summary>
     private static XDocument MainWindowXaml() => XDocument.Load(
-        Path.Combine(FakeService.RepositoryFolder("app"), "GpuTuner.App", "MainWindow.xaml"));
+        Path.Combine(FakeService.RepositoryFolder("app"), "GpuTuner.App", "PagesView.xaml"));
 
     [Fact]
     public void TheNotRunningPanelSaysToInstallTheService()
@@ -29,32 +30,41 @@ public sealed class PanelTextTests
     }
 
     [Fact]
-    public void ThePanelShowsInstructionCommandAndDevelopmentNoteInThatOrder()
+    public void TheEmptyStateShowsTitleInstructionCommandAndRetryAndKeepsTheRestInItsDetails()
     {
-        var panel = MainWindowXaml().Descendants(Wpf + "Border")
+        var state = MainWindowXaml().Descendants()
             .Single(b => ((string?)b.Attribute("Visibility"))?.Contains("IsNotRunning") == true);
-        var lines = panel.Element(Wpf + "StackPanel")!.Elements()
-            .Select(e => (Kind: e.Name.LocalName, Text: (string?)e.Attribute("Text") ?? "", Element: e))
+        var lines = state.Element(Wpf + "StackPanel")!.Elements()
+            .Select(e => (Kind: e.Name.LocalName, Text: (string?)e.Attribute("Text") ?? (string?)e.Attribute("Header") ?? "", Element: e))
             .ToList();
 
+        // The state's icon, its title, the instruction, the command beside its Copy button, how
+        // often the window looks again, and the Details, closed.
         Assert.Equal(
             [
-                "TextBlock|The service is not running",
-                "TextBlock|{Binding NotRunningReason}",
+                "TextBlock|",
+                "TextBlock|{Binding NotRunningTitleText}",
                 "TextBlock|{Binding InstallInstructionText}",
-                "TextBox|{Binding InstallCommandText, Mode=OneWay}",
-                "TextBlock|{Binding DevelopmentNoteText}",
-                "TextBlock|{Binding RetryNote}",
+                "DockPanel|",
+                "TextBlock|{Binding RetryShort}",
+                "Expander|Details",
             ],
             lines.Select(l => l.Kind + "|" + l.Text));
-
-        // The command can be selected and copied but not edited.
-        Assert.Equal("True", (string?)lines[3].Element.Attribute("IsReadOnly"));
-        // The development note is in the muted style and may wrap rather than be cut off.
-        Assert.Equal("{StaticResource MutedTextBrush}", (string?)lines[4].Element.Attribute("Foreground"));
+        var command = lines[3].Element.Element(Wpf + "TextBox")!;
+        Assert.Equal("{Binding InstallCommandText, Mode=OneWay}", (string?)command.Attribute("Text"));
+        // The command can be selected and copied but not edited; a button copies it whole.
+        Assert.Equal("True", (string?)command.Attribute("IsReadOnly"));
+        Assert.Equal("OnCopyCommand", (string?)lines[3].Element.Element(Wpf + "Button")!.Attribute("Click"));
+        // The sentences of the service and for development are in the Details.
+        Assert.Equal(
+            ["{Binding NotRunningReason}", "{Binding DevelopmentNoteText}", "{Binding NoRightsNoteText}"],
+            lines[5].Element.Descendants(Wpf + "TextBlock").Select(t => (string?)t.Attribute("Text")));
+        // Every sentence may wrap rather than be cut off: the Body and Caption styles wrap.
         Assert.All(
-            lines.Where(l => l.Kind == "TextBlock" && l.Text.StartsWith("{Binding", StringComparison.Ordinal)),
-            l => Assert.Equal("Wrap", (string?)l.Element.Attribute("TextWrapping")));
+            state.Descendants(Wpf + "TextBlock").Where(t => ((string?)t.Attribute("Text"))?.StartsWith("{Binding", StringComparison.Ordinal) == true),
+            t => Assert.Contains((string?)t.Attribute("Style"), new[] { "{StaticResource Body}", "{StaticResource Caption}", "{StaticResource PageTitle}" }));
+        Assert.Equal(MainViewModel.NotRunningTitle, new MainViewModel(action => action()).NotRunningTitleText);
+        Assert.Equal("Checking again every 3 seconds.", new MainViewModel(action => action()).RetryShort);
     }
 
     [Fact]
@@ -70,22 +80,20 @@ public sealed class PanelTextTests
     [Fact]
     public void WaitingForTheServiceHasItsOwnPlaceApartFromTheNotRunningPanel()
     {
-        var waiting = MainWindowXaml().Descendants(Wpf + "TextBlock")
+        var waiting = MainWindowXaml().Descendants(Wpf + "StackPanel")
             .Single(t => ((string?)t.Attribute("Visibility"))?.Contains("IsWaiting") == true);
+        var texts = waiting.Elements(Wpf + "TextBlock").Select(t => (string?)t.Attribute("Text")).ToList();
 
-        Assert.Equal("{Binding WaitingReason}", (string?)waiting.Attribute("Text"));
-        Assert.Equal("Wrap", (string?)waiting.Attribute("TextWrapping"));
+        Assert.Equal(["", "{Binding WaitingTitleText}", "{Binding WaitingReason}"], texts);
+        Assert.Equal("{StaticResource Body}", (string?)waiting.Elements(Wpf + "TextBlock").Last().Attribute("Style"));
         Assert.DoesNotContain(
-            waiting.Ancestors(Wpf + "Border"),
+            waiting.Ancestors(),
             b => ((string?)b.Attribute("Visibility"))?.Contains("IsNotRunning") == true);
     }
 
     [Fact]
-    public void ASaveTheServiceCannotStoreSaysToInstallTheService()
+    public void ASaveTheServiceCannotStoreSaysItNeedsTheInstalledService()
     {
-        Assert.Equal(
-            "The adapter rating is stored for the whole machine. To save it, the GPUTuner service " +
-            "has to be installed: run gputuner service install from an administrator terminal.",
-            PowerViewModel.ServiceNeedsAdministrator);
+        Assert.Equal("Not saved: this needs the installed GPUTuner service.", PowerViewModel.ServiceNeedsAdministrator);
     }
 }

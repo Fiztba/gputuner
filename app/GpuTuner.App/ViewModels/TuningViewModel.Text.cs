@@ -15,7 +15,7 @@ public sealed partial class TuningViewModel
 
     /// <summary>The muted line under the slider (hard rule 6).</summary>
     public const string ReduceOnlyNote =
-        "The limit can only be lowered from the machine's own value, never raised.";
+        "The temperature limit can only be lowered from the machine's own value, never raised.";
 
     /// <summary>The note on an unverified control when the service sends none of its own.</summary>
     internal const string FirstChangeIsATest =

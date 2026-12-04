@@ -15,9 +15,13 @@ public sealed partial class TuningViewModel
     /// Under the name box while "Save as profile" is off for want of anything to store: the
     /// temperature limit cannot be set here, nothing is applied by this app, no slider was moved.
     /// </summary>
-    internal const string NothingToSave =
-        "Nothing to save yet: this app has applied no limit on this GPU, and no slider was moved. Move a " +
-        "limit's slider, and its value can be saved as a profile.";
+    internal const string NothingToSave = "Nothing to save yet: move a slider on the Limits page first.";
+
+    /// <summary>The Profiles page's line before the profiles have been read.</summary>
+    public const string ReadingProfiles = "Reading the profiles from the service.";
+
+    /// <summary>The line under "No profiles yet": where one comes from.</summary>
+    public const string HowToSave = "Set limits on the Limits page, then save them here under a name.";
 
     internal const string UnreadableProfiles =
         "The service's answer about profiles could not be read by this version of the window.";
@@ -42,8 +46,16 @@ public sealed partial class TuningViewModel
 
     private static string TheProfile(string? name) => "T" + ProfileNamed(name)[1..];
 
-    /// <summary>The one question asked before a profile is deleted.</summary>
-    internal static string DeleteQuestion(string? name) => "Delete " + ProfileNamed(name) + "?";
+    internal const string DeleteLabel = "Delete";
+
+    /// <summary>The one short line of the question, for the profile applied at the start of Windows.</summary>
+    internal const string StartsWithoutProfile = "Windows then starts without a profile.";
+
+    /// <summary>The one question asked before a profile is deleted: its name, and what it costs at the start of Windows.</summary>
+    internal static Question DeleteQuestion(string? name, bool atStart) => new(
+        string.IsNullOrWhiteSpace(name) ? "Delete the profile?" : $"Delete the profile \"{name}\"?",
+        atStart ? [StartsWithoutProfile] : [],
+        DeleteLabel);
 
     /// <summary>What a profile sets, as a line of its row.</summary>
     internal static string DescribeProfileValues(TuningValues? values) => DescribeProfileValues(values, null);
@@ -54,6 +66,29 @@ public sealed partial class TuningViewModel
     /// </summary>
     internal static string DescribeProfileValues(TuningValues? values, Func<ControlId, ControlInfo?>? controls) =>
         DescribeValues(values, controls) is { } what ? char.ToUpperInvariant(what[0]) + what[1..] : "Sets no value";
+
+    /// <summary>
+    /// What a profile sets, short, for its row on the main level: "Temperature 80 °C · Power
+    /// 145 W". Values of a newer service are not named here; the full line in Details names them.
+    /// </summary>
+    internal static string ShortProfileValues(TuningValues? values)
+    {
+        var parts = LimitValues.Known(values).Select(v => ShortName(v.Kind) + " " + v.Kind.Show(v.Value)).ToList();
+        if (parts.Count == 0) return LimitValues.IsEmpty(values) ? "Sets no value" : "Values this window does not show";
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>A limit's name in a word or two, where its unit and its row say the rest.</summary>
+    private static string ShortName(LimitKind kind) => kind.Id switch
+    {
+        ControlId.GpuTempLimit => "Temperature",
+        ControlId.PowerLimit => "Power",
+        ControlId.CoreRailCurrentLimit => "Core current",
+        ControlId.InputCurrentLimit => "Input current",
+        ControlId.MemoryRailCurrentLimit => "Memory current",
+        ControlId.PlatformEnvelope => "Platform budget",
+        _ => kind.Heading,
+    };
 
     /// <summary>The line in a profile's row when a value above its factory maximum needs the window run as administrator.</summary>
     internal static string RaisedProfileNeedsElevation((LimitKind Kind, long Value, long? Max) raised) =>

@@ -50,6 +50,31 @@ fn the_cpu_cap_commands_parse() {
 }
 
 #[test]
+fn a_limit_for_each_group_parses_and_each_mistake_is_a_usage_error() {
+    use gt_core::cpu_cap::CoreGroupKind::{All, Efficiency, Middle, Performance};
+    let groups = |words: &[&str]| command(&[&["cpu-cap", "set"], words].concat());
+    assert_eq!(
+        groups(&["performance", "4500", "efficiency", "3000"]),
+        Command::CpuCap(Action::SetGroups(vec![(Performance, Some(4500)), (Efficiency, Some(3000))]))
+    );
+    assert_eq!(
+        groups(&["Middle", "none", "efficiency", "NONE"]),
+        Command::CpuCap(Action::SetGroups(vec![(Middle, None), (Efficiency, None)]))
+    );
+    assert_eq!(groups(&["all", "3000"]), Command::CpuCap(Action::SetGroups(vec![(All, Some(3000))])));
+    assert!(command(&["cpu-cap", "set", "efficiency", "3000"]).without_service().is_some());
+    let said = |words: &[&str], part: &str| {
+        let message = usage_error(&[&["cpu-cap", "set"], words].concat());
+        assert!(message.contains(part), "{words:?}: {message}");
+    };
+    said(&["performance"], "'performance' needs a limit in MHz, or none");
+    said(&["performance", "fast"], "'fast' is not a whole number of megahertz");
+    said(&["performance", "4500", "big", "3000"], "'big' is not a group of cores");
+    said(&["performance", "4500", "performance", "3000"], "'performance' is named twice");
+    said(&["efficiency", "3000", "efficiency"], "'efficiency' is named twice");
+}
+
+#[test]
 fn a_cap_is_a_whole_number_of_megahertz_and_the_service_judges_the_rest() {
     // Numbers outside the range are the service's to refuse, with its sentence.
     for (typed, mhz) in [("3000", 3000), ("0", 0), ("950", 950), ("3050", 3050), ("03000", 3000)] {

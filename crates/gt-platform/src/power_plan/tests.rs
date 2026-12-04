@@ -115,9 +115,12 @@ fn only_the_classes_that_are_there_are_written() {
     assert_eq!(writes[1], (PROCESSOR_SUBGROUP, FREQUENCY_MAXIMUM[1], 3_000));
     let only_first = mains_writes(&[2_000, 0, 0], &[true, false, false]);
     assert_eq!(only_first, vec![(PROCESSOR_SUBGROUP, FREQUENCY_MAXIMUM[0], 2_000)]);
-    // Without class 0 nothing is written at all.
+    // One class alone is one write; the others are not touched.
+    let only_second = mains_writes(&[0, 4_500, 0], &[false, true, false]);
+    assert_eq!(only_second, vec![(PROCESSOR_SUBGROUP, FREQUENCY_MAXIMUM[1], 4_500)]);
+    // A write that names no class is refused before anything.
     assert!(matches!(
-        write_mains_frequency_caps("381b4222-f694-41f0-9685-ff5bb260df2e", &[0; 3], &[false, true, true]),
+        write_mains_frequency_caps("381b4222-f694-41f0-9685-ff5bb260df2e", &[0; 3], &[false; 3]),
         Err(DeviceError::Refused(_))
     ));
 }

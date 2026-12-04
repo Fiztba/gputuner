@@ -41,6 +41,25 @@ public sealed partial class MainViewModel
 
     public bool HasProblemLine => _problemLine.Length > 0;
 
+    /// <summary>The bar's word for the line.</summary>
+    public const string ProblemTitleText = "Something went wrong";
+
+    /// <summary>The bar's short line for an update from the service that could not be shown.</summary>
+    public const string EventProblemShort = "An update from the service was left out; the next one shows what holds.";
+
+    /// <summary>The bar's short line for anything else.</summary>
+    public const string WindowProblemShort = "What the window was doing was not finished. It goes on.";
+
+    private bool _problemFromEvent;
+
+    public string ProblemTitle => ProblemTitleText;
+
+    /// <summary>
+    /// The bar's one line on the main level; <see cref="ProblemLine"/>, with what the exception
+    /// said and how often it happened, is in the bar's Details.
+    /// </summary>
+    public string ProblemShort => _problemFromEvent ? EventProblemShort : WindowProblemShort;
+
     public string DismissProblemText => DismissProblemLabel;
 
     /// <summary>How many things have gone wrong since the window started. For tests.</summary>
@@ -58,6 +77,8 @@ public sealed partial class MainViewModel
         _problemCount++;
         var said = exception?.Message is { Length: > 0 } message ? message.Trim() : exception?.GetType().Name ?? "unknown";
         var count = _problemCount > 1 ? $" This has happened {_problemCount} times since the window started." : string.Empty;
+        _problemFromEvent = fromEvent;
+        Raise(nameof(ProblemShort));
         ProblemLine = (fromEvent ? EventProblemText : WindowProblemText) + $" (Details: {said.TrimEnd('.')}.)" + count;
     }
 

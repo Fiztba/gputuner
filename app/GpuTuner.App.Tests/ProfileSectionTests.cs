@@ -78,7 +78,7 @@ public sealed class ProfileSectionTests
         Assert.Equal(
             new SectionShot(
                 Shown: true, Note: "No profile is stored for this GPU model yet.", NoteIsCaution: false,
-                Rows: [], SaveShown: true, Name: "", CanName: true, CanSave: true,
+                Rows: [], SaveShown: true, Name: "", CanName: true, CanSave: false,
                 Message: "", MessageIsError: false),
             await session.Section());
     }
@@ -101,7 +101,7 @@ public sealed class ProfileSectionTests
             new SectionShot(
                 Shown: true, Note: "", NoteIsCaution: false,
                 Rows: [new RowShot("Evening", "GPU temperature limit 82 °C", "Not tried yet.")],
-                SaveShown: true, Name: "", CanName: true, CanSave: true,
+                SaveShown: true, Name: "", CanName: true, CanSave: false,
                 Message: "Saved the profile Evening: GPU temperature limit 82 °C.", MessageIsError: false),
             await session.Section());
 
@@ -124,9 +124,32 @@ public sealed class ProfileSectionTests
         Assert.Equal("Saved the profile Night: GPU temperature limit 82 °C.", section.Message);
     }
 
+    /// <summary>
+    /// Without a name, or with blanks alone, "Save as profile" is off and a press sends nothing;
+    /// the first letter switches it on, and taking the name out switches it off again.
+    /// </summary>
     [Theory]
-    [InlineData("", "Not saved. A profile needs a name.")]
-    [InlineData("   ", "Not saved. A profile needs a name.")]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task WithoutANameSaveIsOffAndNothingIsSent(string name)
+    {
+        await using var session = await TuningSession.StartAsync(s => s.Tuning.AddProfile("Quiet", 80000, "kept"));
+        var before = await session.Section();
+        Assert.True(before.CanName);
+        Assert.False(before.CanSave);
+
+        await session.SaveProfileAsync(name);
+
+        Assert.Equal(0, session.Tuning.Count(Methods.PutProfile));
+        Assert.Equal(before with { Name = name }, await session.Section());
+
+        await session.Ui.Run(() => session.Card.ProfileName = "E");
+        Assert.True((await session.Section()).CanSave);
+        await session.Ui.Run(() => session.Card.ProfileName = string.Empty);
+        Assert.False((await session.Section()).CanSave);
+    }
+
+    [Theory]
     [InlineData(
         "A name that goes on and on, far past what any profile may be called",
         "Not saved. The name is 67 characters long; a profile's name may have at most 64.")]
@@ -142,7 +165,8 @@ public sealed class ProfileSectionTests
         var sent = Assert.Single(session.Tuning.Requests(Methods.PutProfile));
         Assert.Equal(name, sent["params"]!["profile"]!["name"]!.GetValue<string>());
         // What was typed stays in the box, to be put right; nothing else changed.
-        Assert.Equal(before with { Name = name, Message = message, MessageIsError = true }, await session.Section());
+        Assert.Equal(
+            before with { Name = name, CanSave = true, Message = message, MessageIsError = true }, await session.Section());
         Assert.Equal(["Quiet"], session.Tuning.ProfileNames());
     }
 

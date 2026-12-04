@@ -1,119 +1,147 @@
+using System.Collections.ObjectModel;
 using GpuTuner.Ipc;
 
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// The budget page's block "CPU frequency cap": the cap on the processor's frequency as the
-/// service sees it, from one <c>get_cpu_cap</c> answer or <c>cpu_cap</c> event, replaced whole.
-/// It only reads: it sets no cap and clears none (the contract: the page sets no cap by hand;
-/// the command line does). It reads when the connection comes up and on the page's "Read
-/// again"; every <c>cpu_cap</c> event's state is shown as it came. Every member must be used on
-/// the UI thread.
+/// The CPU limits on the Limits page (docs/ARCHITECTURE.md, rule 22): one row per group of cores,
+/// from one <c>get_cpu_cap</c> answer or <c>cpu_cap</c> event, and the two calls that change them,
+/// <c>set_cpu_cap</c> in its <c>limits</c> form and <c>clear_cpu_cap</c>. The Limits page's Apply
+/// and Put back make those calls through <see cref="TuningViewModel"/>, after the GPU's. It reads
+/// when the connection comes up and follows every event. Every member must be used on the UI thread.
 /// </summary>
-/// <remarks>
-/// With no cap anywhere and no incident the block is one line, so that the page does not grow
-/// for the many who never use a cap; so is a state that cannot be had. This file holds what is
-/// shown; the read is in CpuCapViewModel.Calls.cs and the words in CpuCapViewModel.Text.cs.
-/// </remarks>
+/// <remarks>The calls are in CpuCapViewModel.Calls.cs, the words in CpuCapViewModel.Text.cs.</remarks>
 public sealed partial class CpuCapViewModel : ObservableObject
 {
     private CpuCapState? _state;
-    private BudgetState? _budget;
-    private bool _fresh;
     private bool _older;
     private string? _problem;
+    private bool _mayAct;
 
-    private bool HasStateShown => !_older && _state is not null;
+    /// <summary>One row per group of cores, in the service's order. Rows stay the same objects while their group is listed.</summary>
+    public ObservableCollection<CpuLimitRowViewModel> Rows { get; } = [];
 
-    /// <summary>True when the block says more than one line: there is a cap, an incident, or a state this window does not know.</summary>
-    public bool ShowBlock => HasStateShown && !IsQuiet(_state!);
+    /// <summary>Told after every move of a row and every new state, so that Apply and Put back follow.</summary>
+    internal event Action? Changed;
 
-    /// <summary>True when the block is its one line.</summary>
-    public bool ShowQuiet => !ShowBlock;
+    /// <summary>True while the page shows the caption "Processor" and the rows.</summary>
+    public bool HasRows => Rows.Count > 0;
+
+    /// <summary>True while a row was moved and is not yet sent.</summary>
+    internal bool HasMoved => Rows.Any(row => row.Moved);
+
+    /// <summary>True while the service holds a limit of the user's on any group: Put back takes it away.</summary>
+    internal bool AnyApplied => !_older && _state?.Groups is { } groups && groups.Any(g => g?.LimitMhz is not null);
+
+    /// <summary>True while a call of the CPU limits is on its way.</summary>
+    internal bool IsCalling { get; private set; }
 
     /// <summary>
-    /// The one line: that no cap is set, that the cap cannot be set here, or why the state cannot
-    /// be had (an older service, no connection, a read that failed or is under way).
+    /// The line under Details "Limits that cannot be changed" when there are no rows: no groups,
+    /// the service's reason, an older service, or a read that failed. Empty with rows, and before
+    /// anything was read.
     /// </summary>
-    public string QuietLine
+    public string NotAvailableLine
     {
         get
         {
-            if (ShowBlock) return string.Empty;
+            if (HasRows) return string.Empty;
             if (_older) return OlderService;
             if (_state is { } state)
             {
-                var line = SummaryOf(state, _budget);
-                if (_fresh) return line;
-                return (_problem is { } failed ? failed + " " : string.Empty) + line + " " + OldQuiet;
+                if (state.IsFromOlderService) return OlderService;
+                if (state.Status == CpuCapStatus.Unavailable || !string.IsNullOrWhiteSpace(state.Reason))
+                {
+                    return Prefix + Format.WithStop(state.Reason ?? NoGroupsWords);
+                }
+
+                return Prefix + Format.WithStop(NoGroupsWords);
             }
 
-            if (_problem is { } problem) return problem;
-            if (_client is null) return NotConnected;
-            return ReadingNow;
+            return _problem ?? string.Empty;
         }
     }
 
-    public string HeadingText => Heading;
+    public bool HasNotAvailableLine => NotAvailableLine.Length > 0;
 
-    /// <summary>Above the rest while the state shown is not from the present connection, or a later read failed.</summary>
-    public string NoteLine => ShowBlock && !_fresh ? (_problem is { } problem ? problem + " " : string.Empty) + OldState : string.Empty;
+    /// <summary>Under Details "What is applied" while a limit is applied.</summary>
+    public string KeptLine => AnyApplied ? Kept : string.Empty;
 
-    public bool HasNote => NoteLine.Length > 0;
+    public bool HasKeptLine => KeptLine.Length > 0;
 
-    /// <summary>The cap could not be put back: the CPU is still capped. Said first, and in the caution's colour.</summary>
-    public IReadOnlyList<string> WarningLines => ShowBlock && IsPutBackFailed ? IncidentLinesOf(_state!) : [];
+    /// <summary>The newest incident to the limits, in one line with its time, for Details; empty without one.</summary>
+    public string IncidentLine => _older || _state?.LastIncident is not { } incident ? string.Empty : IncidentWords(incident);
 
-    public bool HasWarning => WarningLines.Count > 0;
+    public bool HasIncidentLine => IncidentLine.Length > 0;
 
-    /// <summary>The warning's first sentence, for the page's caution line; the rest follows it.</summary>
-    public string WarningLine => HasWarning ? WarningLines[0] : string.Empty;
+    /// <summary>The plan could not be put back: the processor stays limited. One short line on the main level.</summary>
+    public string WarningLine =>
+        !_older && _state?.LastIncident is { Kind: CpuCapIncidentKind.PutBackFailed } ? PutBackFailed : string.Empty;
 
-    /// <summary>The warning's lines after the first: the service's sentence and how to put the cap back.</summary>
-    public IReadOnlyList<string> WarningDetailLines => HasWarning ? WarningLines.Skip(1).ToList() : [];
+    public bool HasWarning => WarningLine.Length > 0;
 
-    public string SummaryLine => ShowBlock ? SummaryOf(_state!, _budget) : string.Empty;
+    /// <summary>The state shown, for tests and the budget page; null when none is.</summary>
+    internal CpuCapState? State => _older ? null : _state;
 
-    public IReadOnlyList<string> DetailLines => ShowBlock ? DetailsOf(_state!) : [];
+    /// <summary>The name of a group in the middle of a sentence ("efficiency cores"), by class; null for a class not listed.</summary>
+    internal string? LowerNameOf(int cls) => Rows.FirstOrDefault(row => row.Class == cls)?.LowerName
+        ?? (_state?.Groups?.FirstOrDefault(g => g?.Class == cls) is { } group
+            ? CpuLimitRowViewModel.NameOf(group.Kind, group.Class).ToLowerInvariant()
+            : null);
 
-    public bool HasDetails => DetailLines.Count > 0;
-
-    /// <summary>The newest incident of any other kind, in one line.</summary>
-    public IReadOnlyList<string> IncidentLines => ShowBlock && !IsPutBackFailed ? IncidentLinesOf(_state!) : [];
-
-    public bool HasIncident => IncidentLines.Count > 0;
-
-    /// <summary>The state shown, for tests; null when none is.</summary>
-    internal CpuCapState? State => HasStateShown ? _state : null;
-
-    private bool IsPutBackFailed => _state?.LastIncident?.Kind == CpuCapIncidentKind.PutBackFailed;
-
-    /// <summary>A <c>cpu_cap</c> event: its state replaces what is shown, whole.</summary>
+    /// <summary>A <c>cpu_cap</c> event: its state replaces what is shown. A moved row keeps its position.</summary>
     internal void OnCpuCapEvent(CpuCapState? state)
     {
         if (state is null) return;
-        _state = state;
         _events++;
-        if (_client is not null)
+        Show(state);
+    }
+
+    /// <summary>Whether the page is idle and connected, so that the rows may be moved.</summary>
+    internal void Allow(bool mayAct)
+    {
+        _mayAct = mayAct;
+        foreach (var row in Rows) row.Allow(mayAct && _client is not null && !IsCalling);
+    }
+
+    /// <summary>Puts <paramref name="state"/> in place: the rows follow its groups, in its order.</summary>
+    private void Show(CpuCapState state)
+    {
+        _state = state;
+        _problem = null;
+        var groups = state.Status == CpuCapStatus.Unavailable || state.IsFromOlderService
+            ? []
+            : state.Groups!.Where(g => g is not null).GroupBy(g => g.Class).Select(g => g.First()).ToList();
+        for (var i = Rows.Count - 1; i >= 0; i--)
         {
-            _fresh = true;
-            _problem = null;
+            if (groups.All(g => g.Class != Rows[i].Class)) Rows.RemoveAt(i);
         }
 
+        for (var i = 0; i < groups.Count; i++)
+        {
+            var group = groups[i];
+            var at = Rows.ToList().FindIndex(row => row.Class == group.Class);
+            if (at < 0)
+            {
+                Rows.Insert(i, new CpuLimitRowViewModel(group, state.FloorMhz, state.StepMhz, OnMoved));
+            }
+            else
+            {
+                if (at != i) Rows.Move(at, i);
+                Rows[i].Show(group, state.FloorMhz, state.StepMhz);
+            }
+        }
+
+        Allow(_mayAct);
         Render();
     }
 
-    /// <summary>
-    /// The budget's state shown on the same page, or null: it tells whether the budget's clamp or
-    /// a measurement holds the cap GPUTuner applied. Makes no call.
-    /// </summary>
-    internal void ObserveBudget(BudgetState? budget)
-    {
-        if (ReferenceEquals(_budget, budget)) return;
-        _budget = budget;
-        if (HasStateShown) Render();
-    }
+    private void OnMoved() => Changed?.Invoke();
 
-    /// <summary>Shows everything again: every property is computed from the state kept.</summary>
-    private void Render() => Raise(string.Empty);
+    /// <summary>Shows everything again: every property is worked out from the state kept.</summary>
+    private void Render()
+    {
+        Raise(string.Empty);
+        Changed?.Invoke();
+    }
 }

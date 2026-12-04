@@ -218,6 +218,11 @@ fn assemble(
     idle.set_gpus(gpus.iter().map(|gpu| gpu.identity.clone()).collect());
     idle.use_watch(Arc::new(EngineWatch::new(Arc::clone(&tuning), store.clone())));
     let sampler = Sampler::start_with_gate(sources, system.clone(), config, Arc::clone(&idle))?;
+    // The cores' speeds are read only while the adapter power budget is on.
+    let budget_of = Arc::downgrade(&tuning);
+    sampler.want_speeds_when(Arc::new(move || {
+        budget_of.upgrade().is_some_and(|tuning| tuning.budget.enabled())
+    }));
     let closing = Closing::new(
         sampler.closed_flag(),
         gpus.iter().map(|gpu| {

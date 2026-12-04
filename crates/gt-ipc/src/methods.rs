@@ -102,7 +102,7 @@ pub enum Method {
     ClearCpuCap,
     /// The adapter power budget's numbers, and a calibration under way.
     GetBudget,
-    /// Start measuring the CPU minimum or the system reserve.
+    /// Start measuring the system reserve.
     StartCalibration,
     /// End a calibration under way; nothing is stored.
     CancelCalibration,
@@ -112,8 +112,6 @@ pub enum Method {
     SetBudgetEnabled,
     /// Store, or forget, the user's own total draw limit.
     SetTotalDrawLimit,
-    /// Forget the limit the drain guard learned.
-    ForgetLearnedLimit,
     /// Every stored profile.
     ListProfiles,
     /// Create a profile, or change one.
@@ -130,6 +128,9 @@ pub enum Method {
     GetOverride,
     /// Send one piece of a firmware image file for one GPU.
     PutFirmwareImage,
+    /// Read one GPU's firmware image from the driver and keep it, on
+    /// request only; nothing is read while a usable image is held.
+    ReadFirmwareImage,
     /// Work out what an override request would write on one GPU, with every
     /// warning and everything that stands in the way. Writes nothing.
     PlanOverride,
@@ -177,7 +178,6 @@ impl Method {
         Method::SetSystemReserve,
         Method::SetBudgetEnabled,
         Method::SetTotalDrawLimit,
-        Method::ForgetLearnedLimit,
         Method::ListProfiles,
         Method::PutProfile,
         Method::DeleteProfile,
@@ -185,6 +185,7 @@ impl Method {
         Method::GetPowerPolicies,
         Method::GetOverride,
         Method::PutFirmwareImage,
+        Method::ReadFirmwareImage,
         Method::PlanOverride,
         Method::ApplyOverride,
         Method::RemoveOverride,
@@ -221,7 +222,6 @@ impl Method {
             Method::SetSystemReserve => SetSystemReserve::NAME,
             Method::SetBudgetEnabled => SetBudgetEnabled::NAME,
             Method::SetTotalDrawLimit => SetTotalDrawLimit::NAME,
-            Method::ForgetLearnedLimit => ForgetLearnedLimit::NAME,
             Method::ListProfiles => ListProfiles::NAME,
             Method::PutProfile => PutProfile::NAME,
             Method::DeleteProfile => DeleteProfile::NAME,
@@ -229,6 +229,7 @@ impl Method {
             Method::GetPowerPolicies => GetPowerPolicies::NAME,
             Method::GetOverride => GetOverride::NAME,
             Method::PutFirmwareImage => PutFirmwareImage::NAME,
+            Method::ReadFirmwareImage => ReadFirmwareImage::NAME,
             Method::PlanOverride => PlanOverride::NAME,
             Method::ApplyOverride => ApplyOverride::NAME,
             Method::RemoveOverride => RemoveOverride::NAME,
@@ -266,8 +267,7 @@ impl Method {
             | Method::CancelCalibration
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
-            | Method::SetTotalDrawLimit
-            | Method::ForgetLearnedLimit => Access::Configure,
+            | Method::SetTotalDrawLimit => Access::Configure,
             Method::Apply
             | Method::Revert
             | Method::PutProfile
@@ -276,6 +276,7 @@ impl Method {
             | Method::SetCpuCap
             | Method::ClearCpuCap => Access::Tune,
             Method::PutFirmwareImage
+            | Method::ReadFirmwareImage
             | Method::ApplyOverride
             | Method::RemoveOverride
             | Method::KeepOverride
@@ -345,7 +346,8 @@ pub use ceiling::{
     OVERRIDE_EVENT,
     SetAllowUnvalidatedOverrides, SetAllowUnvalidatedOverridesParams,
     SetAllowUnvalidatedOverridesResult, PlanOverride, PlanOverrideParams, PlanOverrideResult, PutFirmwareImage,
-    PutFirmwareImageParams, PutFirmwareImageResult, RemoveOverride, RemoveOverrideParams,
+    PutFirmwareImageParams, PutFirmwareImageResult, ReadFirmwareImage, ReadFirmwareImageParams,
+    ReadFirmwareImageResult, RemoveOverride, RemoveOverrideParams,
     RemoveOverrideResult, FIRMWARE_PIECE_MAX_BYTES,
 };
 
@@ -353,15 +355,15 @@ pub use power::{GetPowerPolicies, GetPowerPoliciesParams, GetPowerPoliciesResult
 
 pub use budget::{
     BudgetEvent, CancelCalibration, CancelCalibrationParams, CancelCalibrationResult,
-    ForgetLearnedLimit, ForgetLearnedLimitParams, ForgetLearnedLimitResult, GetBudget,
+    GetBudget,
     GetBudgetParams, GetBudgetResult, SetBudgetEnabled, SetBudgetEnabledParams,
     SetBudgetEnabledResult, SetSystemReserve, SetSystemReserveParams, SetSystemReserveResult,
     SetTotalDrawLimit, SetTotalDrawLimitParams, SetTotalDrawLimitResult, StartCalibration, StartCalibrationParams, StartCalibrationResult,
     BUDGET_EVENT,
 };
 pub use cpu_cap::{
-    ClearCpuCap, ClearCpuCapParams, ClearCpuCapResult, CpuCapEvent, GetCpuCap, GetCpuCapParams,
-    GetCpuCapResult, SetCpuCap, SetCpuCapParams, SetCpuCapResult, CPU_CAP_EVENT,
+    ClearCpuCap, ClearCpuCapParams, ClearCpuCapResult, CpuCapAsk, CpuCapEvent, GetCpuCap,
+    GetCpuCapParams, GetCpuCapResult, SetCpuCap, SetCpuCapParams, SetCpuCapResult, CPU_CAP_EVENT,
 };
 pub use profiles::{
     DeleteProfile, DeleteProfileParams, DeleteProfileResult, Keep, KeepParams, KeepResult,

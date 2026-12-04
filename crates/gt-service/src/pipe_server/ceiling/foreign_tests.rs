@@ -60,6 +60,9 @@ impl ForeignRig {
         let image = image_of(80);
         ceiling.set_map(&image, Ok(example_map(KeyEffect::NoValues)));
         ceiling.set_power(Some(fake_policies()));
+        // The driver offers the firmware image read, as on the machine the
+        // wire examples describe; nothing here asks for it.
+        ceiling.set_driver_image(Some(Ok(Vec::new())));
         let mut engine = engine_in(&dir, vec![ceiling_gpu(&gpu, Some(ceiling.clone()))]);
         engine.set_boot_session_source(Arc::new(|| Some(MONDAY)));
         // The fake GPU's PCI ids are 10de:1234.
@@ -284,6 +287,7 @@ fn the_override_event_is_an_event_of_its_gpu_and_the_filter_holds_it_back() {
         reload_begun_at_unix_s: None,
         keep_possible_in_s: None,
         foreign_removed: None,
+        image_read: gt_core::ImageRead::default(),
     };
     let sent = override_event(state.clone(), None).expect("no filter");
     assert_eq!(sent.event, m::OVERRIDE_EVENT);

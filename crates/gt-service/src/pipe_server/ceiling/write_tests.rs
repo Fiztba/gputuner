@@ -86,6 +86,9 @@ impl WriteRig {
         let image = image_of(96);
         ceiling.set_map(&image, Ok(map));
         ceiling.set_power(Some(fake_policies()));
+        // The driver offers the firmware image read, as on the machine the
+        // wire examples describe; nothing here asks for it.
+        ceiling.set_driver_image(Some(Ok(Vec::new())));
         let mut engine = engine_in(&dir, vec![ceiling_gpu(&gpu, Some(ceiling.clone()))]);
         let session = Arc::new(AtomicU64::new(MONDAY));
         let marker = Arc::clone(&session);

@@ -1,15 +1,17 @@
 //! The methods of the power-ceiling override (milestone 6), as far as they
-//! are built: the override's state, the sending of a firmware image, and
-//! the plan of a request.
+//! are built: the override's state, the sending of a firmware image, the
+//! service's own read of it from the driver, and the plan of a request.
 //!
 //! `get_override` and `plan_override` only read and need
 //! [`Access::Read`](super::Access::Read). A plan says what a request would
 //! write, with every warning and everything that stands in the way; making
 //! one writes nothing.
-//! `put_firmware_image` needs [`Access::Override`](super::Access::Override),
-//! an elevated administrator: it is the first step towards a change beyond
-//! factory limits, though by itself it writes nothing but the app's own
-//! file.
+//! `put_firmware_image` and `read_firmware_image` need
+//! [`Access::Override`](super::Access::Override), an elevated administrator:
+//! each is the first step towards a change beyond factory limits, though by
+//! itself it writes nothing but the app's own file. `read_firmware_image`
+//! asks the service to read the image from the driver itself, on request
+//! only; the file stays the other way in.
 //!
 //! An image is sent in pieces, because a message carries at most 1 MiB. Each
 //! request holds one piece of the file as hexadecimal text, the size of the
@@ -257,6 +259,32 @@ pub struct PutFirmwareImageParams {
     pub data_hex: String,
     /// SHA-256 of the whole image file, as hexadecimal text.
     pub sha256: String,
+}
+
+method_spec!(
+    /** `read_firmware_image`. */
+    ReadFirmwareImage,
+    "read_firmware_image",
+    ReadFirmwareImageParams,
+    ReadFirmwareImageResult
+);
+
+/// Parameters of `read_firmware_image`. Needs the `override` level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadFirmwareImageParams {
+    /// The GPU whose firmware image the service reads from the driver.
+    pub gpu: GpuId,
+}
+
+/// Result of `read_firmware_image`. Every refusal and every failure is an
+/// error answer with the service's sentence instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadFirmwareImageResult {
+    /// True when an image was read from the driver and kept by this call;
+    /// false when a usable image was already held and nothing was read.
+    pub read: bool,
+    /// The override's state afterwards, as `get_override` gives it.
+    pub state: OverrideState,
 }
 
 /// Result of `put_firmware_image`.

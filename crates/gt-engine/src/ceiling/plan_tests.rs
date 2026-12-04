@@ -31,6 +31,7 @@ fn state_with(map: Option<PowerMap>) -> OverrideState {
         reload_begun_at_unix_s: None,
         keep_possible_in_s: None,
         foreign_removed: None,
+        image_read: gt_core::ImageRead::default(),
     }
 }
 
@@ -45,12 +46,10 @@ const OPEN: Gates = Gates {
     adapter: super::AdapterFigures {
         rating_mw: None,
         own_limit_mw: None,
-        learned_limit_mw: None,
         reserve_mw: None,
-        cpu_floor_mw: None,
+        cpu_most_mw: None,
         other_gpus_mw: 0,
         other_gpu_unknown: false,
-        budget_on: false,
     },
 };
 

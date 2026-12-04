@@ -43,8 +43,13 @@ fn a_second_cap_that_failed_part_way_is_put_back_whole_at_the_next_start() {
     plan.set_caps(BALANCED, left);
     let mut engine = cap_engine(&dir, &plan);
     let lines = engine.cpu_cap_at_start();
-    assert_eq!(plan.caps(BALANCED), Some([0, 0, 0]), "{lines:?}");
-    assert_eq!(journal::load(&dir, &test_trust()).unwrap().entry, None);
+    // Every class is put back, the first cap's too ...
+    assert!(lines[0].contains("2500 MHz / 3000 MHz / 3000 MHz -> no cap"), "{lines:?}");
+    // ... and then the user's stored limit, the first cap's 3000 MHz (the
+    // second was never stored), is applied again (since 2026-12-03).
+    assert_eq!(plan.caps(BALANCED), Some([3_000; 3]), "{lines:?}");
+    let entry = journal::load(&dir, &test_trust()).unwrap().entry.expect("the stored limits' entry");
+    assert_eq!((entry.applied_mhz, entry.before_mhz), (3_000, [0; 3]));
     engine.shutdown();
     drop(engine);
     let _ = fs::remove_dir_all(&dir);

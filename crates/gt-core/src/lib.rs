@@ -50,8 +50,8 @@ pub use baseline::{
 pub use battery::{battery_assist, BatteryAssistStats, SystemSample};
 pub use capability::{Capability, CapabilityId, CapabilityScope, CapabilitySet, CapabilityState};
 pub use ceiling::{
-    FirmwareImageInfo, ForeignAfterLoad, ForeignRemoved, KeyEffect, KeyValue, MapError, MapField,
-    MapFieldKind, MapPolicy,
+    FirmwareImageInfo, ForeignAfterLoad, ForeignRemoved, ImageRead, ImageSource, KeyEffect,
+    KeyValue, MapError, MapField, MapFieldKind, MapPolicy,
     OverrideRecord, OverrideState, OverrideStatus, OverrideValue, PowerMap, TouchedField,
     FIRMWARE_IMAGE_MAX_BYTES,
 };

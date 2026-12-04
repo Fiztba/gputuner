@@ -3,7 +3,10 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use gt_core::cpu_cap::{ClassCaps, ClassPresence, PlanCaps, CPU_CAP_CLASSES, EVERY_CLASS_PRESENT};
+use gt_core::cpu_cap::{
+    ClassCaps, ClassPresence, CoreGroup, LogicalProcessor, PlanCaps, CPU_CAP_CLASSES,
+    EVERY_CLASS_PRESENT,
+};
 
 use crate::cpu_cap::PowerPlan;
 
@@ -51,8 +54,37 @@ struct PlanState {
     read_error: Option<String>,
     script: Vec<FakePlanWrite>,
     writes: Vec<(String, ClassCaps)>,
+    /// Every class written, in order: (plan, class, value).
+    class_writes: Vec<(String, usize, u32)>,
     reads: u32,
     hook: Option<Arc<WriteHook>>,
+    /// The machine's groups of cores, or why they cannot be read.
+    groups: Result<Vec<CoreGroup>, String>,
+    /// The top the processor names for each class.
+    tops: [Option<u32>; CPU_CAP_CLASSES],
+}
+
+/// A group of `cores` cores of `class`, one logical processor each,
+/// numbered from `first`.
+pub fn group(class: usize, cores: u32, first: u8) -> CoreGroup {
+    let logical_processors =
+        (0..cores).map(|core| LogicalProcessor { group: 0, number: first + core as u8 }).collect();
+    CoreGroup { class, cores, logical_processors }
+}
+
+/// The groups a fake machine has unless a test says otherwise: cores in
+/// each of the three classes, so that a cap for every group writes every
+/// class, as one cap did before there were groups.
+pub fn three_groups() -> Vec<CoreGroup> {
+    vec![group(2, 2, 0), group(1, 2, 2), group(0, 4, 4)]
+}
+
+/// The development laptop's groups as measured: eight performance cores
+/// of class 1 with two threads each (logical processors 0 to 15) and
+/// sixteen efficiency cores of class 0 (16 to 31); none of class 2.
+pub fn laptop_groups() -> Vec<CoreGroup> {
+    let threads = (0..16).map(|number| LogicalProcessor { group: 0, number }).collect();
+    vec![CoreGroup { class: 1, cores: 8, logical_processors: threads }, group(0, 16, 16)]
 }
 
 /// What a test runs at the start of every write, before anything changes.
@@ -79,8 +111,11 @@ impl FakePowerPlan {
             read_error: None,
             script: Vec::new(),
             writes: Vec::new(),
+            class_writes: Vec::new(),
             reads: 0,
             hook: None,
+            groups: Ok(three_groups()),
+            tops: [None; CPU_CAP_CLASSES],
         };
         Self { state: Arc::new(Mutex::new(state)) }
     }
@@ -170,6 +205,40 @@ impl FakePowerPlan {
     pub fn reads(&self) -> u32 {
         self.state().reads
     }
+
+    /// Every class written, in order, whatever came of it: the plan, the
+    /// class and the value.
+    pub fn class_writes(&self) -> Vec<(String, usize, u32)> {
+        self.state().class_writes.clone()
+    }
+
+    /// How many writes asked for `class`.
+    pub fn writes_of(&self, class: usize) -> usize {
+        self.state().class_writes.iter().filter(|(_, written, _)| *written == class).count()
+    }
+
+    /// The machine's groups of cores from now on.
+    pub fn set_groups(&self, groups: Vec<CoreGroup>) {
+        self.state().groups = Ok(groups);
+    }
+
+    /// Makes reading the groups fail for `reason`.
+    pub fn fail_groups(&self, reason: &str) {
+        self.state().groups = Err(reason.to_owned());
+    }
+
+    /// The top the processor names for `class`.
+    pub fn set_top(&self, class: usize, mhz: Option<u32>) {
+        self.state().tops[class] = mhz;
+    }
+
+    /// The development laptop: its plans, Windows' three settings, and its
+    /// two groups of cores (classes 1 and 0; none of class 2).
+    pub fn laptop_groups() -> Self {
+        let plan = Self::laptop();
+        plan.set_groups(laptop_groups());
+        plan
+    }
 }
 
 impl PowerPlan for FakePowerPlan {
@@ -203,6 +272,9 @@ impl PowerPlan for FakePowerPlan {
         }
         let mut state = self.state();
         state.writes.push((plan.to_owned(), *mhz));
+        for class in (0..CPU_CAP_CLASSES).filter(|&class| caps.present[class]) {
+            state.class_writes.push((plan.to_owned(), class, mhz[class]));
+        }
         // A class Windows has no setting for refuses a write, as Windows'
         // own call does; every such attempt is kept for the tests.
         let present = state.present;
@@ -241,5 +313,13 @@ impl PowerPlan for FakePowerPlan {
 
     fn nominal_mhz(&self) -> Option<u32> {
         self.state().nominal
+    }
+
+    fn core_groups(&self) -> Result<Vec<CoreGroup>, String> {
+        self.state().groups.clone()
+    }
+
+    fn top_mhz(&self, class: usize) -> Option<u32> {
+        self.state().tops.get(class).copied().flatten()
     }
 }

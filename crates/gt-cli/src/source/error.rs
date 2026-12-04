@@ -323,6 +323,15 @@ pub enum CliError {
          --direct override image <file>' shows what the image gives without storing it"
     )]
     ImageServiceTooOld { method: String },
+    /// The service answered `unknown_method` to `read_firmware_image`: it
+    /// was built before the service read the image itself.
+    #[error(
+        "the GPUTuner service that answered is an older version than this program: it does not \
+         know '{method}' and cannot read the firmware image from the driver. To replace it with \
+         this version, run 'gputuner service install' again from an administrator terminal. Until \
+         then the image can be given as a file: gputuner override image <file>"
+    )]
+    ImageReadServiceTooOld { method: String },
     /// The service answered `unknown_method` to `plan_override`: it was
     /// built before `gputuner override plan` existed.
     #[error(

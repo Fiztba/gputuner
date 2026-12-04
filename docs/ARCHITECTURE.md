@@ -1361,6 +1361,853 @@ put-back at a start or the offline removal's deletion.
 
 Tests after all of it: 2,663 Rust tests (5 ignored) and 273 and 652 in the window (925), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): the fifth set of 96 runs was clean, after the four test races named above were corrected; the four sets before it had 95, 95, 95 and 92 clean runs, one of the failures being Windows' error 1702 for a read of the power plan with 384 threads asking at once, as in the fifth round.
 
+### The window's design (2026-12-02): decided with the owner
+
+**Why.** After using the window the owner judged it by its presentation, not its
+function (their words are in "The ninth round"). Asked what it was, they chose all
+four: too much text, hard to find things, too technical, and plain or dated to look
+at. They chose a full redesign over a tidy-up; a look that is native to Windows 11
+and follows the system's light or dark mode; a sidebar on the left in place of the
+three tabs; and, for the questions asked before a write, "short, with details" for
+now, to be judged when it can be seen (they may yet move the long text to the
+documentation). **This section binds the window from now on. Where an older section
+says what a page shows or in which words, this is the newer word for the
+presentation; what must be known before a write, and every refusal and outcome,
+stays as the older sections have it.** The service, the wire and the command line
+do not change for it.
+
+**The rules for words.** These are the rules every page and every later change is
+held to; a reviewer of the window checks them as it checks behaviour.
+
+1. *A page shows a state and a number, not a paragraph.* A fact is a label and a
+   value. A sentence is allowed on a page for three things only: a state that needs
+   its reason (one sentence), the outcome of what the user just did, and a warning.
+   No sentence on a page's main level is longer than about 110 characters, and no
+   card holds more than two of them.
+2. *Nothing is said twice on a page.* One place asks for administrator rights (the
+   sidebar's foot), and a control that needs them says so in a few words beside it,
+   once.
+3. *Internals are in Details.* Registry value names, raw bytes, hashes, policy
+   indices, masks, PCI ids, the backend's name, journal times to the second and the
+   service's own long sentences are shown only inside a part the user opens
+   ("Details"), never on a page's main level. Nothing is removed from the window by
+   this: what a page showed before is still there, one click down, and "Export
+   compatibility report" is unchanged.
+4. *The service's sentences are for outcomes.* A refusal or an outcome is shown in
+   the service's words, as before. A state is shown in the window's own short
+   vocabulary, with the service's sentence in Details.
+5. *One thing is the most important on each page,* and it is at the top, larger
+   than the rest: on Overview what the GPU is doing now; on Limits what is applied;
+   on Power budget whether it is on and what it holds. (Until 2026-12-03 there was
+   a fifth page, "Beyond factory limits", with what is in force at its top; it is
+   part of Limits now.) Each page has at most one primary button.
+6. *States have four looks and no more:* fine (no colour, or the accent), attention
+   (amber), problem (red), and information (neutral). Each is a word, an icon and a
+   colour together, never colour alone. Orange text in the middle of a paragraph is
+   not a state.
+7. *Numbers are rounded for people:* watts and degrees to whole numbers on the main
+   level (one decimal where a step is smaller than one), times as "3 days ago" with
+   the date and time in a tooltip and in Details.
+8. *A question before a write* has a title, at most three short lines (what will
+   happen, what it costs, how it is undone), the values that will be written where
+   the older sections require them to be named, and what to do if Windows does not
+   come back where they require that; then "More details", closed at first, which
+   holds the full text the question had before. Cancel stays the default. No fact an
+   older section requires before a write is dropped; it is in the short lines or in
+   the details.
+
+**The pages.** A sidebar of about 240 pixels (icons only when the window is
+narrow), with the GPU picker at its top, the pages below it, and at its foot the
+connection to the service, the one "Run as administrator" control, "Export
+compatibility report" and the version. Each page has one job:
+
+| Page | Its job | On its main level | In Details |
+|---|---|---|---|
+| Overview | what the GPU and the machine are doing now | the GPU's name and one state word; the live readings as large numbers with their limits (power, temperature, load, memory, clocks, fans); the power source and battery; at most three "needs attention" bars, one line each | the GPU's identity (vendor, firmware, driver, ids, backend), the baseline's findings, unverified hardware, why a resting GPU is kept awake |
+| Limits | change what the GPU is allowed, above the factory maximum too, and what the processor's groups of cores are allowed | one row per limit that can be changed: name, slider, value; under them a caption "Processor" and one row for each group of cores; what is applied and whether it is on trial; Apply and Put back; above the factory maximum one line beside Apply, one question, and the raise's Keep | limits that are read-only or unavailable, each with its reason; the last incident; factory values; the raise (what was written, the checks, the proof, the driver key's values, the switch); the firmware image |
+| Profiles | save and reuse limits | the list with Apply, Keep and Delete, the start-with-Windows switch, the box to save one | a profile's values in full, why one is suspect or refused |
+| Power budget | see what the machine draws against its adapter, and have the battery guarded | one state word; the measured total against the limit with its three parts; one switch, "Battery guard", with what it holds and the newest drain; the three numbers (adapter, total draw limit, reserve) as rows with Edit and "Measure..." | how the total is counted; the guard's five numbers and a raised limit it set aside; the reserve's measurement |
+
+*(Until 2026-12-03 the table had a fifth row, "Beyond factory limits": raise a ceiling
+above what the firmware allows. The owner had it folded into Limits: "Raising above
+factory, on the Limits page", below.)*
+
+**The look.** Native to Windows 11, on Windows 10 as near as its fonts allow:
+
+- The system's light or dark mode, followed while the window is open; the system's
+  accent colour for the primary button, the selected page and focus, with a fixed
+  blue where it cannot be read. The title bar follows the mode.
+- Type: Segoe UI Variable where Windows has it, else Segoe UI. Four sizes and no
+  more: 12 (captions and labels), 14 (body), 20 semibold (a page's title, a card's
+  number where space is tight), 28 semibold (a reading). Icons from Segoe Fluent
+  Icons, else Segoe MDL2 Assets.
+- Space on a grid of four: 4, 8, 12, 16, 24, 32. Cards with a corner of 8 and a
+  hairline border, controls with a corner of 4. No card inside a card.
+- No new dependency for it: the theme is this app's own XAML, written fresh.
+- The smallest window is 720 pixels wide; at that width the sidebar shows icons
+  only. Every page is laid out and checked at the smallest and at the usual size,
+  in light and in dark, by the tests that render pages.
+
+**How it is built.** In slices, each shown to the owner as renderings of the real
+pages before the next: first the theme, the sidebar and Overview; then Limits and
+Profiles; Power budget; and the questions ("Beyond factory limits" was a slice of its
+own until it was folded into Limits on 2026-12-03). The view models'
+behaviour (what is sent, what is refused, what is re-checked after a question) is
+not changed by the redesign and stays under its tests; tests that pin a page's
+words are rewritten to pin the new words and the rules above.
+
+**Decided by the owner while trying the first slice (2026-12-02, night).** The owner
+ran the first slice's window and sent what read wrong, piece by piece. Each is the
+newer word where an older section differs.
+
+1. *No bar for a window started as administrator from a folder that is not
+   protected.* The owner: "If someone launched it as admin, surely they're fine with
+   it having elevated privileges?" The bar could also protect nobody: it shows only
+   in the genuine window, after whatever was in that folder already runs as
+   administrator, and Windows had asked with the file's path before that. The fact
+   is one line in Overview's Details ("This window"). This replaces "says so in a
+   standing line" in the review table's row on "Restart as administrator". Unchanged:
+   the service's check of its program folder, and "Run as administrator" starting
+   nothing from a place that fails the check, because both are made before anything
+   is started.
+2. *The baseline is one line.* The owner: "A line saying it's not at factory state
+   seems like plenty." In Details it is one line for its state ("Not at factory
+   state.", "At factory state when first seen.", "Changes were found when the
+   baseline was recorded.", "The baseline could not be read.", "No baseline recorded
+   yet.") and under it one muted line for each thing the service found, in the
+   service's words. The kind a finding is filed under, its evidence (value names,
+   paths) and what an untrusted baseline means for "reset to default" are not
+   repeated there: the first two are in the compatibility report, the last is the
+   Limits page's to say where a reset is offered.
+3. *The list of capabilities leaves the window.* The owner: "A lot of this feels
+   redundant." Fifteen of its eighteen rows said "Read-only", which in that list
+   means "can be read" and says nothing of what can be changed (controls carry
+   that). "About this GPU" now lists only what the GPU does not give, each with the
+   service's reason, under "Not available on this GPU"; hardware that is not
+   confirmed is one line. The whole list stays in the compatibility report.
+   *This narrows rule 3:* what only repeats, or what only a report's reader needs,
+   may leave the window where the report carries it.
+   *Found on the way and not fixed:* the NVIDIA backend still lists
+   `power_ceiling_override` as unavailable with the reason "not built yet", a
+   placeholder from before the override was built. The window no longer shows that
+   row (the page "Beyond factory limits" says what the override can do here); the
+   report still carries it. To be corrected in the service. *(Corrected on
+   2026-12-03: the capability is readable exactly when the GPU's driver key is, with
+   the key's reason when it is not.)*
+
+For the slices to come, from the same session:
+
+4. *Limits: the current a power limit needs.* The owner: "it'd be nice if this was
+   calculated, to show how much amperage you actually would need to reach a given
+   GPU wattage." The input current row says the current that the power limit chosen
+   on the page comes to, by the proportion this contract already uses for the
+   current ceilings' soft limit: the factory input current maximum times the chosen
+   power over the factory power maximum, shown to a tenth of an ampere and said as
+   "about". It follows the power slider as it moves, and takes the attention look
+   when the chosen input current is below it. It is an estimate and is named as one
+   in Details: the proportion is the firmware's own pair of maxima (on the
+   development laptop 175 W and 12.434 A), and the real draw depends on the input
+   voltage, which nothing reads. (The page "Beyond factory limits", where the same
+   figure was to be shown, is gone since 2026-12-03; the Limits row is its one place.)
+5. *Limits: what stands under Apply and Put back.* The owner, of the outcome line,
+   the "Applied by this app" paragraph and the last incident's paragraph together:
+   "This feels overly convoluted as well." The outcome of the last press is one line.
+   What is applied, and what Put back would return, is shown in the rows (each row
+   has its applied value and its value from before), not in a paragraph. The last
+   incident is one short line with its age, and its account is in Details.
+6. *Limits: the power policies read themselves again.* The owner: "I am not sure
+   this needs the 'Read Again' button either. I think it should auto-refresh when a
+   change is made instead." The button goes. The table is read again after every
+   change this window makes or hears of (an apply, a put back, a profile, an
+   override written, removed or reloaded) and when it is opened; never on a timer,
+   as "The idle GPU" requires of every read.
+
+**The second slice as built (2026-12-03): Limits and Profiles.** Items 4, 5 and 6
+above are built, with the first slice's three changes (items 1 to 3). Not committed;
+shown to the owner as renderings (`local/shots/p50/`) and as a window to try.
+
+- *Limits, main level:* the page's state word (Not read, Not known, On trial, Above
+  factory, Applied, Not tuned) and one line of where the limits come from and how
+  long ago; one card of rows (name, a caption such as "Applied · before 87 °C", the
+  value, the slider); Apply and Put back; the outcome of the last press in one line;
+  the last incident in one line with its age. Everything else is in Details: what
+  is applied in full, the incident's account, limits that cannot be changed, factory
+  values and notes, and the power limits with the policies' table.
+- *The current a power limit needs* is under the input current row at all times
+  ("250 W needs about 17.8 A"), in the attention look when the input current chosen
+  is below it, compared exactly in milliamperes and milliwatts. Details names it as
+  an estimate.
+- *The policies read themselves again* while the Limits page is shown, after an
+  apply, a put back or a profile applied by this window, after a tuning or override
+  event of the selected GPU, and when the page is opened. Nothing is read while the
+  page is closed, a change on another GPU reads nothing, an answer a change has
+  overtaken is not shown, and there is no timer.
+- *Decided in building, the owner's to reverse:* while a profile is on trial, Keep is
+  the page's primary button and Apply takes the standard look; a slider's ends are
+  no longer captioned (the range is in Details); a trial shows no countdown, because
+  a profile's trial has no time limit; the page's own "Run as administrator" buttons
+  are gone, and what came of the sidebar's is one bar above the page at every width
+  ("Not restarted", with what to do in a few words and the whole account as its
+  tooltip), since the narrow sidebar had shown it nowhere.
+- *Profiles:* the list with a badge (Applied, On trial, Suspect), short values, the
+  start-with-Windows switch and Keep, Apply and Delete; an empty state that says
+  where a profile comes from; the box to save one; a profile's values in full in
+  Details.
+- *Left for the owner's eye:* "What is applied" in Details repeats what the rows now
+  show; "Save as profile" looks enabled with an empty name. *(Both cleared on
+  2026-12-04: "The leftovers", after "The questions as built".)*
+- *Tested:* 273 and 789 in the window's suites (1,062), with and without renderings
+  written. No Rust code changed.
+
+**Raising above factory, on the Limits page (owner, 2026-12-03).** The owner had asked
+"if Beyond Factory Limits needs to be its own tab, or if we could let people just do that
+directly in Limits, so long as it warns when a selection is over the vbios set limit, and
+they have to confirm they want to reload the driver to make the change", and on
+2026-12-03, once the service could read the firmware image itself, said "Yes, fold it
+in". Four choices were put to them and answered the same day; they are rules 1 to 4.
+Nothing in the service changes: the window asks for the same proof, plan, write, reload,
+check, keep and removal as before, in one sequence instead of on a page of its own.
+
+1. *How far a slider reaches:* 1.5 times the factory maximum, the last value below the
+   service's first soft limit. For the power limit that is the highest whole watt whose
+   double is at most three times the factory maximum (262 W for 175 W). For the core
+   rail's and the input current it is the factory maximum scaled as the power's is and
+   rounded up to 0.1 A, which is the most the service takes without its proportion
+   warning (283.0 A for 189 A, 18.7 A for 12.434 A). The other rows do not pass their
+   factory maximum. Nothing higher is offered in the window; the command line still
+   takes any value with its acknowledgements.
+2. *What a raise writes:* the sliders' ends, once (the owner chose this over "exactly
+   the value applied", to have one reload ever). The first apply of any value above
+   factory raises all three maximums to rule 1's ends in one override. After that every
+   value up to them applies without a reload.
+3. *"Put back" returns the limits only,* at once and without a reload. The raised
+   maximums stay, held at factory by the service as before, until "Remove the raise..."
+   under Details takes them out, which reloads the driver.
+4. *The question is the consent.* Confirming the first raise switches "allow unvalidated
+   overrides" on for the machine. The switch stays under Details, where it can be
+   switched off. The sequence switches it only when the plan names it as standing in
+   the way.
+
+*The sequence,* begun by Apply when a moved slider stands above the maximum in force and
+the window holds the `override` level:
+
+- Before anything is asked: the service reads the firmware image when none is held
+  (rule 8 of "The service reads the firmware image itself"), and the plan of rule 2's
+  request is taken. A blocker the sequence does not itself remove (another program's
+  values in the key, a field that is not confirmed, a failed proof, no map) stops here
+  with the service's sentence, and nothing is asked.
+- *One question,* short, with "More details". It names the limit and the value chosen,
+  says that the graphics driver reloads and the screen goes black for a few seconds,
+  and, on a GPU where no proof has passed, that the first time takes about a minute
+  because the app first checks that the change works here. Every soft limit the plan
+  passes is a line of the question, in the service's own words; saying yes acknowledges
+  them. (Since 2026-12-04 the line is a few words for each kind of soft limit, and the
+  service's sentence is under "More details": "The questions as built".) "More details" holds the three new maximums beside their factory values, what
+  is written, and what to do if the machine does not come back.
+- On yes, in order, each step only after the one before it ended well: the switch of
+  rule 4; the proof where none has passed (write, reload, check, remove, reload, check);
+  the raise (write, reload, check); then the limits the user moved are applied. One
+  line under the buttons says which step runs. A step that fails stops the sequence;
+  the line says what failed and what state the machine is in, in the words the page
+  "Beyond factory limits" had for it.
+- Afterwards the raise is on trial. "Keep" is on the page's main level and becomes
+  possible when the service says so (two minutes after the reload); until then the
+  bar says the time of day from which it is possible (first written here as "the
+  time left"; a time of day needs no counting line).
+
+*Where the rest went.* The page "Beyond factory limits" and its sidebar entry are gone.
+Its parts are under the Limits page's Details, in two parts and no more: "The raise"
+(its state, what was written, the check, the proof's record, "Remove the raise...";
+what is in the driver's settings, with "Remove the other program's values...", only
+while the key holds values or cannot be read; the switch of rule 4) and "Firmware
+image" (the image's line, the picker, and the factory values from it). On the main
+level the page says of the override only what bears on the sliders: the raise in force
+("Maximums raised to 262 W, 283.0 A and 18.7 A.", in the trial's bar with Keep while
+on trial, as one line under the title once kept), and one bar when something stands in
+the way of a raise.
+
+*A raise already in force that is lower than rule 1's ends* (the development laptop:
+250 W and 17 A, on trial since 2026-11-28) is left as it is: the service takes no new
+override while one is in force. The sliders reach the maximums in force, and Details
+says that the raise has to be removed before a higher one can be made.
+
+*Without the `override` level* the sliders reach what they reach with it, and Apply
+above the maximum in force is refused before anything is asked, with the line the page
+already has ("Above the factory maximum needs administrator rights.").
+
+**As built (2026-12-03), against fakes.** The window only; nothing in the service
+changed. Not installed, not committed, not tried on a machine.
+
+- *The ends* (rule 1) are worked out in the window by 128-bit integer arithmetic on
+  milliwatts and milliamperes, from the factory maximums the limits carry; 262 W,
+  283.0 A and 18.7 A are pinned. A slider reaches its end only while the override's
+  state is known and shows no raise of this app's in force, no failed proof and no
+  override closed as ineffective, and, where a map is held, only for a policy the map
+  names. Otherwise it reaches what the service reports, as before. Nothing is read for
+  this that the window did not read already.
+- *At rest nothing is amber.* The track beyond the factory maximum and the caption
+  "Factory maximum 175 W" are neutral until the value stands above it. (The first build
+  showed the band amber on every raisable row of an untouched page; cut in review.)
+- *What the window can tell before Apply is a bar,* and Apply is off, while a slider
+  stands above: another program's values ("Another program's values are in the way" /
+  "GPUTuner raises nothing while they are in the driver's settings. Details, The raise,
+  can remove them."); a state a raise cannot start from ("The raise cannot start now",
+  with one sentence per state: values written and not yet loaded, a removal the driver
+  still holds, values something else removed, an earlier check still in the key, a
+  reload under way, a state not known); an image the driver does not hand over ("The
+  factory values are needed first", with "Give a firmware image..." in the bar). These
+  are states, in the window's words (design rule 4). A blocker only the plan knows still
+  stops the sequence with the service's sentence, as "*The sequence*" says.
+- *The question:* "Raise the factory maximum?" with "Raise and reload" and "Cancel".
+  "The power limit goes to 250 W, above its factory maximum of 175 W." "The graphics
+  driver reloads: the screen goes black for a few seconds, and a running game may
+  close." Where a proof has to run: "The first time takes about a minute: GPUTuner first
+  checks that the change works on this GPU, which reloads the driver twice more."
+  (shortened on 2026-12-04 to "The first time takes about a minute: the change is
+  checked on this GPU first, with two more reloads.") Then a
+  line per soft limit. More details: the safety sentence, the three values written
+  beside their factory values, what a reload does to a running program, how the raise is
+  kept and removed, and what to do if the screen or Windows does not come back. A yes
+  here is not followed by the per-slider question for this apply (which is asked at
+  Apply since 2026-12-04, and never beside this one).
+- *The sequence as built:* the image read where no map is held and the read is
+  possible; the plan; the question; a check that the GPU shown, the connection and the
+  override's state are what they were when the question opened; the switch, only when
+  the plan named it; the proof where none has passed, as the page ran it (write, reload,
+  check, removal, reload); **the plan once more, always, immediately before the raise is
+  written** (any blocker stops, and so does a soft limit that was not in the question);
+  the raise with the question's soft limits acknowledged; the reload; and only an
+  override that is on trial goes on. Then the window waits up to 15 seconds for the
+  limits to be read again with the raised maximums and applies them the ordinary way.
+  The line under the buttons: "Checking the raise...", "Allowing the raise on this
+  machine...", "Checking that the change works here (reload 1 of 3)...", "Raising the
+  maximum (reload 3 of 3)..." or "Raising the maximum...", "Applying...".
+- *A step that fails* leaves one line, the step's own words once ("Not raised: " and
+  the service's sentence where the step had none of its own), and nothing later is
+  sent. An answer that did not come: "What came of it is not known; Details, The raise,
+  shows what holds." The sequence tries nothing again. Inside the proof the chain keeps
+  the one resend it had: a removal whose connection was lost before its answer is sent
+  again on the next connection, and a reload whose answer was lost is not sent twice.
+  When the raise is in force and the limits are not read again in time: "The maximum is
+  raised, on trial, but the limits could not be applied: the limits were not read again
+  in time. Apply again."
+- *The trial:* one bar, "Maximums raised to 262 W, 283.0 A and 18.7 A." with "Keep them
+  once the GPU has run well." and Keep, or "Keep is possible at 16:03:01." with Keep
+  off. Once kept, the first sentence alone stands under the page's title. A profile's
+  trial keeps its own Keep.
+- *Where the override cannot exist* (the service answers that the GPU has none) neither
+  Details part is shown. With an older service "The raise" holds one sentence: "The
+  installed service is too old to raise limits above factory."
+- *What the window no longer does* and the command line still does: a ceiling other
+  than the sliders' ends; a raise or a proof written now and loaded at the next restart;
+  the proof by itself; a plan checked without writing; the image read by itself. The
+  page's own "Restart as administrator" went with it; the sidebar's stays. A removal
+  keeps its choice of reloading now or at the next restart.
+- *Tests:* 280 (client library) and 819 (window), with and without the renderings
+  folder. Every step of the sequence refused in turn with no later call; each outcome
+  of the proof's chain and of the raise's write and reload, driven through Apply; a
+  proof whose check fails (no raise is sent, and the sliders no longer reach above);
+  "Cancel", a GPU or a connection that changed under the question, not elevated (no
+  call at all), a second Apply while it runs; and that opening, refreshing and events
+  never read the image or begin a raise (calls counted). Renderings of every state in
+  `local/shots/p53/`.
+- *Not tried:* any of it on a machine, and the window against the installed service.
+  On the development laptop the raise in force (250 W, 17 A) means the first thing seen
+  there is the second special case above, not the sequence.
+
+**The owner's doubt about the adapter budget's rule (2026-12-02, night).** *(Decided on
+2026-12-03: the rule goes. See "The adapter budget without its rule" below; this record
+stays as the reason.)* Reading the Power budget page, the owner said of the cap's floor: "I
+suspect capping a cpu at 1000 Mhz is also way too aggressive to get reasonable
+performance", and of a table of "GPU limit that fits" worked out from the stored
+curve: "I feel there are some very poor assumptions being drawn to get to this."
+They are right, and this is recorded so that the rule is not defended from its own
+arithmetic again.
+
+- *What the installed service said that night* (budget off, nothing capped): limit
+  300 W by hand, reserve 27.8 W, allowance 272.2 W; the GPU's highest limit 250 W
+  since the ceiling was raised, so a share of 22.2 W and a standing cap of 1000 MHz,
+  the floor, missing the share by 6.1 W. When 300 W was stored (2026-11-26) the
+  GPU's maximum was 175 W and the same rule gave 3000 MHz.
+- *What the rule assumes, all at once:* every core busy (the curve's load); 15 % on
+  top; every GPU at the top of its range whether or not it draws that; both at the
+  same time, for as long as the budget is on; and a total that is arithmetic (package
+  plus GPU plus a fixed reserve), not a measurement of the adapter.
+- *Two games on this laptop, from the owner's overlay* (same GPU and CPU):
+
+  | | GPU | CPU | clock shown | pair | with the reserve |
+  |---|---|---|---|---|---|
+  | GPU at its factory 175 W | 172 W, 99 % | 73 W, 34 % | 4133 MHz | 245 W | 273 W |
+  | ceiling raised to 250 W (earlier, with the old tools) | 195 W, 99 % | 67 W, 30 % | 4637 MHz | 262 W | 290 W |
+
+  At those clocks the curve has about 147 to 149 W, read as about 170 W with the
+  margin: the rule overstates the CPU by about 100 W for such work. With the budget
+  on it would have held the first game to 3000 MHz and the second to 1000 MHz, with
+  27 W and 10 W to spare under the limit as measured.
+- *The GPU did not take its ceiling.* In the second game it drew 195 W of 250 W; the
+  owner: "It didn't reach 250W here, due to cpu draw". That fits what they told on
+  2026-11-26 (250 W in FurMark, 200 to 220 W in most games). Which mechanism holds
+  it back is still not established (see "Three readings, none established"). For the
+  rule it means the 250 W it sets aside is not drawn in the very case it is set
+  aside for.
+- *What is not shown by this:* where the adapter's edge is. 262 W for the pair is
+  near the 267 W at which the owner's own earlier runs had the battery falling on
+  mains; the runs of 2026-11-26 carried up to 275 W without it.
+- *The direction proposed to the owner, not agreed:* act on the measured total
+  (package plus GPUs plus reserve, read every sample) and trim only near the limit;
+  keep the standing cap as a choice for all-core work beside a loaded GPU. This would
+  reverse "The clamp, second design" and needs a live test of whether a trim comes in
+  time on a machine that loses its adapter within seconds. Until the owner decides,
+  the rule stands as built and the budget stays off on this laptop.
+
+**Draft: CPU limits set by the user, one for each group of cores (2026-12-03).** *(The
+owner decided on it the same day. What binds is the section after this one; where the
+two differ, that one holds. This draft stays as the reasoning.)* The owner,
+after the doubt recorded above: "I think a modifiable limit might be a better idea,
+similar to like how throttlestop works, where the user can set clock speed limits
+themself, and adjust which cores they apply to. ie. Let 2 cores do 5.4 Ghz and the
+rest 5.0, etc. That is assuming, this is possible without a signed driver." Asked
+whether to draft it as limits for the two groups of cores in place of the calculated
+cap: "Yes, draft it".
+
+- *What is possible without a driver, and what is not.* A limit by the number of
+  busy cores, or for single cores ("two cores at 5.4 GHz"), is set in the
+  processor's own registers and needs kernel code: it stays out, with "The CPU's
+  lever". What Windows itself offers is the lever this app already writes:
+  "Maximum processor frequency" in the active power plan, one setting for each
+  *efficiency class* of the cores. So the finest a limit can be is one per class.
+  Read on the development laptop on 2026-12-03 with
+  `GetLogicalProcessorInformationEx` (each core's `EfficiencyClass`): eight cores of
+  class 1, each with two threads, and sixteen of class 0; none of class 2, though
+  Windows has the setting for it.
+- *What the user sets.* One limit in megahertz for each class that has cores on the
+  machine: on this laptop "Performance cores" (8) and "Efficiency cores" (16). A
+  processor with one class has one limit, "All cores". The names are this app's: the
+  highest class with cores is "Performance", the lowest "Efficiency", one between
+  them "Middle". Each limit may be set, changed and cleared by itself.
+- *Range.* In steps of 100 MHz, as today. The lower end stays 1000 MHz: as a value a
+  person chooses it harms nothing, and it was only wrong as what a rule chose for
+  them. The upper end is "No limit". *Open, to be settled by reading:* what the
+  slider shows as its top, since Windows names a nominal frequency (2200 MHz here,
+  as `Win32_Processor` has it)
+  and not what the cores reach.
+- *What stays of "The cap as a control set by hand":* only the mains value is
+  written; a limit only lowers, now judged class by class (a request above what the
+  plan held for that class before this app's first change is refused); journal
+  first, read back, the watch, what the watch does when somebody else changes a
+  class, and the put-back at a stop of the service and at a shutdown. `tune`, not in
+  Safe Mode.
+- *A class without cores* (class 2 here) is written with the value of the highest
+  class that has cores, so that what is in the plan stays what has been shown to
+  bind on this machine, where all three were written alike. *To be checked in the
+  experiment below.*
+- *On the wire.* `set_cpu_cap` takes one value for each class beside the single
+  number it takes today, which keeps meaning "every class". The state gains the
+  value applied for each class and the number of cores in each class, so that a
+  client can name the groups. An older client goes on working. On the command line:
+  one number for every group, or one for each group by its name.
+- *In the window.* On Limits, under the GPU's rows: one row for each group, a
+  slider and a value like the others, applied with the page's Apply and put back
+  with its Put back. A limit that only lowers needs no trial, like the temperature
+  limit. A profile can hold them, and a profile applied at the start of Windows
+  brings them back, because a stop of the service puts them back.
+- *What becomes of the calculated cap* **(the owner's choice; recommended: the
+  first).** (1) *It goes.* The budget no longer holds the CPU by a rule: no share,
+  no standing cap, no curve, no margin. The Power budget page shows the measured
+  total (package, GPUs and the reserve) against the limit, live, as its one large
+  figure; the three numbers; and the drain guard, which goes on watching the battery
+  on mains and trims from the user's limits where it trimmed from the standing cap.
+  (2) *It stays as a mode* that is off unless chosen, for all-core work beside a
+  loaded GPU. (3) *It is replaced by a trim on the measured total,* acting only near
+  the limit; this needs a live test of whether it comes in time.
+- *What nobody is promised then.* Without the standing cap nothing holds the machine
+  under its adapter before a burst: every core busy beside a loaded GPU can lose the
+  adapter as on 2026-11-25. The user's tool against it is a lower limit on the
+  efficiency cores, which are sixteen of this processor's twenty-four; the page says
+  what was measured and does not promise.
+- *A measurement in place of the curve* (proposed with choice 1, not required by
+  it). "Measure with these limits": the calibration's load for about ten seconds
+  with the user's limits in the plan, GPU idle, under the calibration's stops, and
+  one line from it: what the package drew with every core busy, and what that comes
+  to with the GPU's highest limit and the reserve, against the limit. It answers
+  "would a burst fit?" for the limits the user chose, by measuring them.
+- *To be found out before it is built,* on the development laptop, with the owner's
+  go-ahead for a time when the machine is not in use, GPU idle, on mains, each value
+  put back and read back afterwards: (a) that a limit on class 0 alone holds the
+  efficiency cores and leaves the performance cores, and the reverse, read from each
+  core's speed under the calibration's load; (b) what the class 2 setting does on a
+  processor without such cores; (c) whether Windows' power mode ("Best performance")
+  sets a limit aside, as one report on Microsoft's Q&A pages says of another
+  machine; (d) what all cores draw with the efficiency cores at 3000 MHz and the
+  performance cores free, against 149 W with no limit.
+
+**The adapter budget without its rule, and CPU limits for each group of cores (owner,
+2026-12-03).** Four answers of the owner's, the same day. Of the rule that worked a cap
+out of the adapter's rating: "Remove it". Of limits for the two groups of cores: "Groups
+in this slice". Of the experiment that had to come first: "Run it now". Of what the guard
+does when the battery starts to drain on mains, now that the rule's cap is gone: "Step
+down by itself" (over a limit the user sets for it, and over only reporting). The
+answers were given to short questions; what follows is this document's working out of
+them, and the choices in it that were not put to the owner are marked *(not asked)*.
+
+*The experiment (2026-12-03, 18:16, the development laptop on mains, GPU idle, Windows'
+power mode "Best performance", plan "Balanced"; `local/analysis/core-groups/`).* Five
+bursts of ten seconds with every logical processor busy, each with other mains values of
+"Maximum processor frequency"; the three values were 0 before and read back as 0 after.
+
+| class 0 / 1 / 2 (MHz) | processors 0 to 15 | processors 16 to 31 | package |
+|---|---|---|---|
+| 0 / 0 / 0 | 4373 MHz | 3506 MHz | 74.9 W |
+| 3000 / 0 / 0 | 4498 MHz | 3000 MHz | 74.9 W |
+| 0 / 3000 / 0 | 2953 MHz | 3780 MHz | 74.9 W |
+| 0 / 0 / 2000 | 4379 MHz | 3545 MHz | 74.9 W |
+| 2000 / 2000 / 0 | 1935 MHz | 2000 MHz | 26.2 W |
+
+- A limit on class 0 holds the sixteen efficiency cores and leaves the performance cores;
+  a limit on class 1 does the reverse. The setting of a class without cores does
+  nothing, and both groups bind without it. "Best performance" sets no limit aside.
+- An ordinary process, not elevated, could write the plan. So the power plan is no
+  barrier of Windows' own: the levels this service asks for are this app's rule.
+- The counter `\Processor Information(*)\Actual Frequency` read the limits exactly (3000
+  and 2000). `% Processor Performance` times `Processor Frequency` read the efficiency
+  cores about a quarter too low (2158 for 3000), so it is not used for them.
+- The package drew 74.9 W in each of the four rows that left a group free, with and
+  without a limit, against 149 W in the calibration of 2026-11-25. That is what a
+  sustained power limit of the laptop's own near 75 W would do, and it fits the 67 to
+  73 W of the owner's games; the limit itself was not read (this app reads no such
+  register). With one group limited, the other ran faster. *So a frequency limit on one
+  group does not lower what the package draws while that limit of the laptop's binds.*
+
+**CPU limits, one for each group of cores.**
+
+1. *The groups* are the efficiency classes 0, 1 and 2 that have cores on the machine, as
+   `GetLogicalProcessorInformationEx` gives them. The service names each by `kind`:
+   `all` where there is one; otherwise the highest `performance`, the lowest
+   `efficiency`, one between `middle`. Cores of a class Windows has no setting for get
+   no limit, and the state says so.
+2. *What is written* is the mains value of that class's "Maximum processor frequency"
+   in the active plan, and the plan is made active again. A class without cores is not
+   written (the experiment). Never a battery value.
+3. *Range:* 1000 MHz as the floor, steps of 100 MHz, as before; "no limit" is the plan's
+   own value. Each group's state carries `top_mhz` for the clients' sliders: the highest
+   frequency the processor names for a core of the group (CPUID leaf 16h, read on a
+   processor of that class, rounded up to 100 MHz), and 6000 MHz where it names none.
+   A limit above what the cores reach does nothing and is not refused. *To be read on
+   the development laptop by an ignored test before it is relied on.*
+4. *It only lowers,* group by group: a request above what the plan held for that class
+   before this app's first change is refused.
+5. *On the wire:* `set_cpu_cap` takes `mhz` (every group, as before) or `limits`, a list
+   of `{ "class", "mhz" }` where `mhz` null means no limit for that class; a class not
+   named is left as it is. `clear_cpu_cap` takes every limit away. The state gains
+   `groups`: for each, `class`, `kind`, `cores`, `logical_processors`, `limit_mhz` (the
+   user's), `guard_mhz` (the guard's hold, below), `written_mhz` (what the plan holds
+   from this app, the lower of the two), `before_mhz` and `top_mhz`. An older client's
+   single number goes on working. Command line: `gputuner cpu-cap set <MHz>` for every
+   group, or `cpu-cap set performance <MHz> efficiency <MHz>`, with `none` for no limit.
+6. *Kept across restarts (not asked; the draft had a profile hold them).* The user's
+   limits are stored in the data folder and applied again when the service starts, not
+   in Safe Mode. A stop of the service and a shutdown still put the plan's own values
+   back, so nothing of this app's is in the plan while the service is not running.
+   "Clear" forgets them. A stored limit that cannot be applied at a start (the class is
+   gone, the plan now holds a lower value) is left stored and said as an incident. A
+   profile does not hold CPU limits.
+7. *Unchanged from "The cap as a control set by hand":* journal first (now a value for
+   each class; an entry of the older form is still put back), the read-back, the watch
+   and what it does when the plan changes or somebody else writes a class, recovery at a
+   start, `tune`, not in Safe Mode, nothing through `--direct`.
+8. *The budget no longer owns the cap.* Setting and clearing are never refused because
+   the budget is on.
+
+**The budget without its rule.**
+
+9. *Gone:* the allowance, the CPU's share, the standing cap, the clamp and its governor,
+   the CPU's curve with its calibration and its margin, the CPU minimum with its
+   calibration, "the sustained limit that would fit", the learned limit with "forget",
+   and the "limit in use" as something other than the total draw limit. A stored curve,
+   CPU minimum or learned limit is ignored when the budget's file is read and is not
+   written again.
+10. *What stays:* the adapter's rating, the total draw limit, the system reserve with
+    its calibration on battery, and **the measured total** in every sample: the
+    package's draw, the GPUs' draws (one that cannot be read counts at its limit in
+    force) and the reserve. The clients show it against the limit whether the budget is
+    on or off, as soon as the rating and a reserve are stored.
+11. *On* means that the guard watches. It needs the rating, a reserve and a battery;
+    where the machine has no energy meter the guard watches Windows' discharge flag
+    alone, as before.
+12. *The override's adapter warning* counts the power ceiling, the other GPUs' highest
+    limits and the reserve, and no figure for the CPU. Above the limit it says so, as
+    before. Within it, it says what is left for the CPU beside what the package has
+    drawn at most since the service started ("...come to 289.8 W; that leaves 10.2 W of
+    the total draw limit of 300.0 W for the CPU, which has drawn up to 74.9 W since the
+    service started"), and it is a warning only when that most is above what is left,
+    or is not known. Whether the budget is on no longer changes it. *(Not asked.)*
+
+**The guard steps down by itself.**
+
+13. *When it watches, what a sag is and what a proof is* are as "The guard's rule, in
+    numbers" has them, with "the limit in use" read as the total draw limit.
+14. *At the first sign* (a sag begins, or the flag's proof comes) the guard begins a
+    **hold**: for each group, the lower of the user's limit and the speed the group's
+    cores run at (the highest `Actual Frequency` among them over the last three
+    samples, rounded down to 100 MHz; the group's top where it cannot be read), less
+    200 MHz. With each further sample that still shows the sign (the voltage still
+    down, the flag still set) every group's hold goes down by 200 MHz more, to the
+    floor of 1000 MHz and no further. A sample that does not show it steps nothing.
+15. *When the sign has ended* (the sag by its own rule; the flag clear in five samples
+    running) the hold stays for 60 seconds, then rises by 100 MHz every 5 seconds until
+    it reaches the user's limit, or the group's top where there is none. There it ends
+    and the plan holds the user's own values again.
+16. *A sign that returns* while a hold stays or rises steps it down again from where it
+    is, and the wait before the next rise doubles: 60, 120, 240, 480 and at most 960
+    seconds. The doubling is forgotten once ten minutes have passed without a hold.
+17. *Nothing is learned.* The newest drain is kept in the budget's file and shown: when,
+    by which sign, the measured total over the five samples before it, and how low the
+    hold went.
+18. *What it writes* goes the CPU limits' own way (journal, read-back, watch): for each
+    class the plan holds the lower of the user's limit and the hold, and the state says
+    both. A limit the user sets or clears during a hold is stored and counts in that
+    comparison at once. A class somebody else changes meanwhile ends the hold for that
+    class, said once, as for every dropped apply. A reading on battery, a gap between
+    readings, a calibration and switching the budget off end the hold at once.
+19. *At the floor,* a proof that comes while every group's hold is at 1000 MHz sets a
+    GPU's limit above its factory maximum aside, once for the hold, as "The battery's
+    part of the safeguard" built it for "the cap at its floor already".
+20. *The speeds* are read from `\Processor Information(*)\Actual Frequency` with the
+    system sample, only while the budget is on (they touch no GPU), and are in the
+    sample as the highest per class. Where Windows has no such counter there is no
+    reading.
+21. *The numbers* (200 MHz down with a sample, 60 seconds, 100 MHz up in 5 seconds, the
+    doubling to 960 seconds) are named constants beside the guard's others. **None has
+    been tried: whether stepping comes in time on a machine that loses its adapter
+    within seconds is not known,** and it cannot be produced on purpose without risking
+    the adapter. The clients say what the guard did; they promise nothing.
+
+**In the clients.**
+
+22. *Limits page:* under the GPU's rows a caption "Processor" and one row for each
+    group ("Performance cores", "Efficiency cores", "Middle cores", "All cores"), a
+    slider from
+    1000 MHz to the group's top whose last stop is "No limit", applied by the page's
+    Apply with no trial and taken away by its Put back. While the guard holds a group
+    the row says so ("Held at 3200 MHz by the battery guard"). Where no limit can be
+    set the reason is one line under Details.
+23. *Power budget page,* main level: the title with one state word (Off, Watching,
+    Holding the CPU, Cannot watch); the measured total against the limit as the page's
+    one large figure, with its three parts under it in one line; one switch, "Battery
+    guard", with one sentence; three rows for the adapter's rating, the total draw
+    limit and the reserve, each a value with its control and no paragraph; one line for
+    the newest drain; one bar for what is missing before the guard can be switched on.
+    Details: how the total is counted, what the guard does and saw, the reserve's
+    measurement. The CPU's limits are no longer on this page.
+24. *Command line:* `gputuner budget` says the same in the same order and no more;
+    `budget calibrate curve` (and its other name `cpu-minimum`) and `budget forget` go.
+
+**As built (2026-12-03), against fakes: the service, the command line and the window.**
+Three builders in a row, each checked by the lead. Rust: 2,602 tests pass and 9 are
+ignored (212 tests of the removed rule went, each listed as gone or restored). Window:
+287 and 807 tests, with and without the renderings. Nothing is installed and nothing
+was tried on hardware but the three reads below.
+
+- *Read on the development laptop (ignored tests, run by the lead):* class 1 has the 8
+  performance cores (logical processors 0,0 to 0,15), class 0 the 16 efficiency cores
+  (0,16 to 0,31), no class 2. CPUID leaf 16h names no maximum for either class there, so
+  both tops are the fallback of 6000 MHz (rule 3). `Actual Frequency` reads every
+  logical processor.
+- *CPU limits (rules 1 to 8)* as written. The user's limits are in `cpu-limits.json`;
+  the journal is version 2 (what was asked and what was written for each class), and an
+  entry of version 1 is still recovered. `set_cpu_cap` with both `mhz` and `limits`, or
+  neither, is `invalid_params`; a class the machine does not have is refused with the
+  kinds it has. A hold is clipped to what the class held before this app's first
+  change. Where this section and "The cap as a control set by hand" differ (one number
+  for all classes, "a request above the lowest of them is refused", "Clear puts back the
+  three values"), this section holds: each class has its own value throughout.
+- *The budget (rules 9 to 12)* as written. On the wire the state is `enabled`,
+  `adapter_rating_mw`, `total_draw_limit_mw`, `limit_in_use_mw`, `reserve`, `measured`
+  (`cpu_mw`, `gpus_mw`, `gpus_at_limit`, `gpus_unknown`, `reserve_mw`, `total_mw`,
+  `limit_mw`; absent until the rating and a reserve are stored), `missing` (short
+  sentences), `calibration`, `last_calibration` and `guard`. `forget_learned_limit` is
+  gone from the method list; the only calibration step is `reserve`. `get_budget` is
+  answered from memory and is no longer paced; nothing of the budget reads a GPU's
+  controls any more, on or off, so the statements elsewhere that the clamp reads them
+  every ten seconds and that a switch-on wakes a resting GPU no longer hold. Switching
+  on is not refused in Safe Mode or without an energy meter; in Safe Mode the CPU limits
+  are unavailable, so a hold is said and not written.
+- *The guard (rules 13 to 21)* as written, in two pure parts: the rule that says what
+  the battery shows, and the hold. Its states on the wire: `off`, `settling`,
+  `watching`, `stepping_down`, `holding`, `rising`, `cannot_watch` with the reason.
+  `guard.hold` names the held classes with their megahertz (and, since 2026-12-04,
+  each group's `kind`), the wait and, while it
+  holds, when it begins to rise; `guard.last_drain` is kept in the budget's file.
+  **Other than rule 18 says:** when somebody else changes a class, this app's whole
+  apply is dropped, as for every dropped apply, so every group's hold ends, not that
+  class's alone. A hold whose write fails ends. Two paths have no test: the newest drain that cannot be
+  stored, and a hold that cannot be taken away.
+- *Command line:* `gputuner budget` prints at most eight short lines (the guard, the
+  total with its parts, the rating, the limit, the reserve, a calibration under way,
+  the newest drain, what is missing; since 2026-12-04 one more, see "The leftovers"); `budget on`, `off`, `limit`, `reserve`, `calibrate
+  reserve`, `cancel`. **A wart:** the hold names classes by number on the wire, so the
+  command line and the log say "class 1 at 3300 MHz" where the window says "Performance
+  cores"; the wire wants the group's kind beside the class. *(Corrected on 2026-12-04:
+  "The leftovers".)*
+- *Limits page (rule 22):* a caption "Processor" and a row for each group under the
+  GPU's rows; the slider's last stop is "No limit" and is sent as null; Apply sends the
+  GPU's part first, with the raise's sequence where it applies, and the processor's
+  limits only after it ended well (only the classes moved); with only processor rows
+  moved it sends those alone. Put back also clears the processor's limits. A held group
+  says "Held at 3300 MHz by the battery guard". The GPU's "not yet confirmed" note
+  stands above the caption, since it does not cover the processor. Under Details:
+  "Processor limits are kept across restarts.", the last incident, and why no limit can
+  be set.
+- *Power budget page (rule 23):* the pill (Off, Watching, Holding the CPU, Cannot watch,
+  Not known); "264 W of 330 W" with a bar, in the attention look above the limit, and
+  "CPU 58 W · GPU 175 W · rest of the machine 31 W" (the rest takes the rounding, so
+  the parts add up); the switch with its one sentence, the hold in one line or "Letting
+  the CPU back up.", and "Last drain: 2 days ago, at 281 W."; the three rows with Edit
+  in place, "Use the rating" and "Measure...". Without the rating or the reserve the
+  figure's place says "No total yet." and the guard's bar names what is missing, once.
+  Switching needs no question. Details has three parts; "The guard" is five lines of
+  numbers and, after the guard set a raised limit aside, one line saying so. A test
+  holds every main-level text to 14 words and the page to 80.
+- *Gone from the window:* the curve and its table, the clamp's part, the learned limit
+  and "Forget what was learned", the CPU cap's block on the budget page, the list of
+  what is needed, "Read again", the switch-on question. The window can no longer name
+  the classes Windows has no setting for.
+- *With an older service* (its budget's state carries `clamp`; its cap's state has no
+  `groups`): the Power budget page is one line, "The installed service is older than
+  this window.", with "Switch its budget off" while that budget is on; the Limits page
+  has no processor rows and says why under Details.
+- *Not tried, and not to be claimed:* the guard on a real drain (rule 21); CPU limits
+  written by the installed service; the window against the new service.
+
+**The questions (owner, 2026-12-04): the redesign's last slice.** The owner, shown the
+Power budget pages: "Yes, questions next". Rule 8 of the window's design says what a
+question before a write is; two were built to it already and shown (the raise's, with
+the fold, and the reserve's measurement, with the Power budget page). This section
+brings the rest to it. One choice was put to the owner and is rule 3; the others are
+this document's working out of rule 8 *(not asked)*.
+
+1. *One dialog.* Every question the window asks is shown in the window's own dialog,
+   in the theme, never in a system message box (five still were: deleting a profile,
+   going above factory, another program's values, the switch, the lone reload). It has
+   a title, the short lines, "More details" where there are any, and its buttons.
+2. *Its form.* The title is the question and ends with a question mark. Under it at
+   most three short lines, none longer than about 110 characters: what happens, what
+   it costs, how it is undone; a line that has nothing to say is left out. The raise's
+   question may add a line for each limit and for each soft limit of the plan, as
+   built. "More details", closed at first, holds what an older section requires to be
+   known before the write and the short lines do not say, in short paragraphs, with
+   registry names, sizes and hashes only there. The button that goes on is the verb of
+   what happens ("Delete", "Remove and reload"), never "Yes" or "OK", and has the
+   standard look; "Cancel" is the default and what Enter and Esc give. The amber
+   triangle stands only on a question whose yes reloads the driver or lets a limit
+   above factory: the others have the information look.
+3. *Above the factory maximum, the question is at Apply* (owner, 2026-12-04: "Ask at
+   Apply"; until now it came in the middle of the drag). With a raise in force a slider
+   moves past its factory maximum as far as the maximum in force without a question,
+   with its amber band and caption as built. Apply then asks once, naming every moved
+   limit that stands above its factory maximum and has not been confirmed for this GPU
+   since the window started; a yes is remembered for those limits for as long as the
+   window runs, and a cancel sends nothing and leaves the sliders where they are. Where
+   Apply begins the raise's sequence, its question is the only one, as built. Without
+   the `override` level Apply above factory is refused before anything is asked, as
+   before.
+4. *What is not changed:* what each view model sends, refuses and checks again after a
+   yes; that a question which cannot be shown counts as "Cancel"; that the remove
+   question has three answers. The first-run notice "Before you start" is not a
+   question and stays as it is. A notice with nothing to decide (the report that could
+   not be exported) is shown in the same dialog with one button, "Close".
+
+*The questions, each with its short lines.* Where a line names a figure it is the
+state's own.
+
+| Asked before | Title | Short lines | Buttons | More details |
+|---|---|---|---|---|
+| a profile is deleted | Delete the profile "Quiet"? | none; where it is the one applied at the start of Windows: "Windows then starts without a profile." | Delete, Cancel | none |
+| a limit is applied above factory, a raise in force (rule 3) | Apply above the factory maximum? | one for each such limit: "The power limit goes to 250 W, above its factory maximum of 175 W."; "Put back returns it at once." | Apply, Cancel | the safety sentence |
+| the raise (as built) | Raise the factory maximum? | as built | Raise and reload, Cancel | as built |
+| the raise is removed | Remove the raise? (after another program changed part of it: "Remove what is left of the raise?") | "The maximums go back to factory; a limit above it is put back first."; "Reloading now blacks the screen for a few seconds, and a running game may close."; in the second case also "Values another program changed are left alone." | Remove and reload, Remove at restart, Cancel | that the driver keeps what it loaded until it loads again; what a reload does and how busy the GPU is; what to do if the screen does not come back |
+| the lone reload | Reload the graphics driver? | what it is for, one of: "It loads the values that were written." / "It lets go of the values that were removed."; "The screen goes black for a few seconds, and a running game may close." | Reload, Cancel | the check that follows and what the service does if it fails; how busy the GPU is; how the values are taken back; what to do if the screen or Windows does not come back |
+| another program's values are removed | Remove another program's values? | "They are saved to a file first."; "The driver keeps them until it reloads or Windows restarts." | Remove, Cancel | the values' names; what is offered afterwards, as before |
+| the switch is set by hand | Allow raises that are not validated? | "No validation exists yet; without this no maximum can be raised."; "It holds for the whole machine until it is switched off." | Allow, Cancel | what validation would be |
+| a held firmware image is replaced | Replace the firmware image? | "The service holds one for this GPU, taken 2025-11-10."; "A file that is not this GPU's firmware is refused, and the held one stays." | Replace, Cancel | the held image's size and hash; the new file's name and size |
+| the reserve is measured (as built) | Measure the system reserve? | as built | Measure, Cancel | as built |
+
+**The questions as built (2026-12-04), against fakes.** The window only: 287 and 818
+tests, with and without the renderings; renderings in `local/shots/p55/`. Not installed,
+not tried on a machine.
+
+- *One record, one dialog:* `Question` (title, short lines, one or two buttons that go
+  on, "Cancel", details, the caution or the information look) and `QuestionWindow`, 640
+  wide, in place of the two question records, the two dialogs and five message boxes.
+  No asker, or one that throws, is a cancel. The message box in `App.xaml.cs` stays: it
+  speaks when there may be no window.
+- *The words* are the table's. Two additions: "Put back returns them at once." where
+  two or more limits are named, and the notice's title, "The report could not be
+  exported", which is no question and has no question mark.
+- *Rule 3 as built:* after a yes the window checks again that the GPU shown and the
+  connection are what they were and that Apply is still possible; if not, nothing is
+  sent and the line says that it changed while the question was open. A cancel is not
+  remembered. A window that is elevated where the service still refuses the level asks
+  and then shows the service's refusal.
+- *The raise's question was brought to the same form* by the lead: its first-time line
+  shortened to fit the 110 characters, and its details cut to the short sentences the
+  other questions use (what a reload does, the screen, Windows), so that they no
+  longer scroll. No fact left it.
+- *A test holds every question to the rules:* the title's question mark, at most three
+  short lines beside those for each limit and each soft limit, none over 110
+  characters, no registry name, hash or byte count outside the details, no button
+  named "Yes", "No" or "OK".
+- *Soft limits (not asked; found after the owner's yes, the same day).* The audit that
+  followed the yes closed the two gaps first left here: the image's question now has
+  its own test for an asker that is absent or throws, and a raise with a soft limit
+  is rendered. Rendering it showed that the rule test had never been given one. The
+  one soft limit the window's raise can meet is `adapter_rating` (the sliders end
+  below the others), and where no adapter rating is stored, as on every new
+  installation, the service's sentence is about 215 characters, has watts to a
+  tenth and ends in a command line's command. On the question each kind of soft
+  limit is now one line in the window's words, said once: "This may be more than
+  the power adapter can supply.", "The power maximum goes above 1.5 times its
+  factory maximum.", "A current maximum rises by more than the power maximum
+  does." The service's sentences are the first paragraph under "More details".
+  A yes acknowledges them as before, and a soft limit the window does not know
+  still stops the sequence before the question. With the first-time line, a soft
+  limit and a busy GPU together, the open details scroll.
+- *Shown to the owner (2026-12-04):* "They read right", said of the renderings
+  before the soft limit's; then, shown the adapter's line, "Reads right". The lines
+  for the two soft limits the sliders cannot reach were not rendered.
+
+With this slice the redesign's slices are all built: the shell and Overview, Limits and
+Profiles, the fold, Power budget, the questions.
+
+**The leftovers (owner, 2026-12-04): "Yes, clear them".** After the last slice the lead
+checked this section's open points against the code and put three small ones to the
+owner, who had them cleared. Against fakes: 2,603 Rust tests (9 ignored), 287 and 819
+in the window. Not installed, not tried on a machine.
+
+1. *A hold names its groups.* Each entry of `guard.hold.classes` and of
+   `guard.last_drain.lowest` carries `kind` (`all`, `performance`, `efficiency`,
+   `middle`) beside `class` and `mhz`; the hold takes it from the CPU limits' groups
+   when it begins. The command line and the log say "performance cores at 3300 MHz,
+   efficiency cores at 2600 MHz". A drain stored before this has no kind, reads as
+   before and is said as "class 1 at 1000 MHz". The window uses the hold's own word,
+   then the processor's rows, then "cores of class N". Because the names are longer,
+   `gputuner budget` puts how low the newest drain's hold went on a line of its own,
+   "Lowest hold: ...", so it can be nine lines with the heading; on a machine with
+   three groups the guard's line passes 120 characters.
+2. *"Save as profile" is off without a name.* A name of blanks alone is none. The
+   window no longer sends an empty name, so the service's "a profile needs a name" is
+   reached from the command line only. Every other rule about a name stays the
+   service's, in its sentence.
+3. *"What is applied" under Details.* The lead had told the owner it only repeats the
+   rows. It did not: beside the sentence that repeats (what is applied, from which
+   profile, since when, what Put back returns) it held what Apply and Put back do,
+   that processor limits are kept across restarts, the processor's newest incident,
+   and, when the service does not know what is applied, its reason. Only the
+   repeating sentence left the page. The part is now "Apply and Put back"; the
+   sentence about what is applied shows there only when it says that it is not
+   known. The processor's incident is under "Last incident", which opens for the
+   GPU's or the processor's.
+
 ## Capability model
 
 Nothing in the UI or CLI assumes a feature exists. Each GPU reports a list of
@@ -1775,6 +2622,12 @@ The service, CLI and boot-apply never depend on it.
 
 ## Adapter power budget
 
+*(Since 2026-12-03 the budget holds the CPU by no rule: layer 1, its split, the governor,
+the CPU's curve and the CPU minimum described in this chapter are gone, and the drain
+guard steps the CPU down by itself. "The adapter budget without its rule, and CPU limits
+for each group of cores" is the newer word; this chapter stays as the record of what
+was built and measured before.)*
+
 Keeps the whole system's draw within what the power adapter can supply, so the battery
 does not drain while the laptop is plugged in. Laptop-only: unavailable on a machine
 with no battery.
@@ -1962,6 +2815,9 @@ program's source was opened).*
   another word than `package`.
 
 *The cap as a control set by hand* (slice 2; settled 2026-11-25, before it was built).
+*(Since 2026-12-03 it is one limit for each group of cores, kept across restarts, and
+the budget no longer owns it: "The adapter budget without its rule, and CPU limits for
+each group of cores". What is not changed there stands.)*
 
 - *What is written:* the mains value of "Maximum processor frequency" of the active power
   plan, for each of the three efficiency classes Windows has the setting for, all to the
@@ -2000,7 +2856,8 @@ program's source was opened).*
 - *On the wire:* `get_cpu_cap`, `set_cpu_cap` with the megahertz, `clear_cpu_cap`, and the
   event `cpu_cap` at every change. On the command line: `gputuner cpu-cap`, `cpu-cap set
   <MHz>` and `cpu-cap clear`. The window gets it with the budget's page. (It did not until
-  2026-12-02: see "The fifth round". It shows the cap and never sets or clears one.)
+  2026-12-02: see "The fifth round". It showed the cap and never set or cleared one
+  until 2026-12-03; since then the Limits page sets and clears the groups' limits.)
 
 *The second slice is built (2026-11-25): the cap, set by hand.* Tested against fakes (1970
 Rust tests, 596 C# tests). **No power setting has been written by it yet,** and no agent
@@ -2908,7 +3765,8 @@ every figure and every sentence of state is the service's.
   the page, or the curve only, with the reserve, which needs the adapter pulled, left
   to the command line. Recommended: both; the dialog says when to unplug and the
   service already ends the run if the power state is wrong.)*
-- *What the page never does:* it sets no cap by hand (that stays with `tune`), makes no
+- *What the page never does:* it sets no cap by hand (that stays with `tune`; since
+  2026-12-03 the Limits page sets the groups' limits), makes no
   load of its own, and does not switch the budget on as a consequence of anything else
   (a finished calibration, a saved number).
 - *Built as the other pages are:* a view model per card, the client's methods and the
@@ -3149,7 +4007,8 @@ Nothing is steered or judged by it.
   read 16.185 V and 16.161 V.
 - *On the wire:* `battery_voltage_mv` in the system sample, in the telemetry answers,
   the history and the event. With it the widest system samples no longer fit one frame
-  at 4096, so `get_system_history` has its own cap of 3600 samples (the GPUs' history
+  at 4096, so `get_system_history` has its own cap of 3600 samples (3200 since 2026-12-03, when
+  the sample gained the cores' speeds; the GPUs' history
   keeps 4096); 1800 are kept at the usual pace.
 - *Shown:* `status` has a line for it; `monitor`'s summary has its lowest and highest
   over the watch, since a fall within seconds is the thing to look for; the window's
@@ -4287,7 +5146,150 @@ driver updates as anything in this app (the owner's wish of 2026-11-14).
 library that the library does not export, found by matching byte patterns of its machine
 code: to open the platform controller, and to read the firmware image out of the driver.
 Those patterns came from the other project and are not used. This design needs neither: the
-controller opens by function id, and the firmware image comes from a file.
+controller opens by function id, and the firmware image comes through a function id as
+well (since 2026-12-03, below), or from a file.
+
+**Reading the firmware image through the vendor's library.** Established on 2026-12-03
+by examining the vendor's library, as the provenance rules allow (driver 621.47, installed
+on 2026-11-29; the same id is in the table of driver 621.14), and then confirmed by one read on
+the development laptop from an ordinary process, not elevated. Asked for by the owner, who
+did not want a new user to have to find a file ("I don't expect most people would know
+where to find this file").
+
+- *Published material has no such call.* NVIDIA's NVAPI SDK (`nvapi_interface.h`) has the
+  three version calls and nothing that returns the image. NVIDIA's published driver
+  headers (`ctrl2080bios.h` in `NVIDIA/open-gpu-kernel-modules`; the vendor's own, though
+  not one of the sources the provenance rules name) list the BIOS controls 0x20800802,
+  03, 06, 08, 09, 0B, 0E and 10: versions, NBSI values, the SKU, the POST time, UEFI
+  support. None returns the image, and 0x20800801 is not in the header.
+- *The library has one.* Function id `0xFC13EE11` takes a physical GPU handle and a
+  pointer to 16 bytes: a version word `0x20010`, a 32-bit size, and a pointer to a
+  buffer. With no buffer it writes the size it wants, `0xFA000` (1,024,000 bytes), and
+  answers -174 (`NVAPI_INSUFFICIENT_BUFFER`). With a buffer the size must be exactly
+  `0xFA000`; it then asks the driver for the image (the library's internal command
+  0x700003E, which issues the driver control 0x20800801 with a size and a pointer),
+  writes the image's real size into the size field and copies that many bytes. It sets
+  nothing. Its other answers: -4 not initialised, -5 no parameters, -9 another version
+  word, -101 no handle, -130 no memory. A second version word, `0x10008`, wants a size of
+  exactly 0x10000 and is not used.
+- *What came back on the development laptop:* 0 in 8.9 ms; 666,624 bytes, the size of the
+  image the old app had saved; an option ROM for vendor 10DE, device 2757 at offset 0 and
+  a second image (code type 3) at 0xFE00. Against the old app's factory copy exactly five
+  bytes differ, in two places: the board power maximum reads 250,000 mW where the factory
+  copy has 175,000, and the input current maximum 17,000 mA where it has 12,434. Those
+  are the two ceilings on trial there. So **the call returns the driver's own copy, with
+  the key's `romOverride` values applied**, which settles the point the second review
+  left open for the driver's own read (other tools' saved images are still not known).
+- *Not known:* whether it answers on other GPUs, on desktop cards, or on other driver
+  branches (one GPU was read, on 621.47; the id was also found in 621.14's table and not
+  called there); whether it answers for
+  LocalSystem in the service's session; what an image longer than 1,024,000 bytes does
+  beyond the -174 the code shows. The handler first tests a flag of the library's and,
+  when it is set, hands the request to a second handler that was not examined.
+- *A mistake of the examination, recorded:* the id table holds the pointer first and the
+  id after it, and the first reading paired each id with its neighbour's function. The
+  probe therefore first called `0xE1D5DABA`, which was then examined: it reads one BIOS
+  information value (index 6, control 0x20800802) into a 32-bit field and writes nothing.
+  It answered -104, not supported. The loader's own answer for an id (module and address)
+  is now compared with the file before anything is called.
+
+**The service reads the firmware image itself** (owner, 2026-12-03: "Yes, build it").
+The file stays as the other way in, for a driver without the id or a GPU that does not
+answer. Tightened from the draft the owner saw in one point, towards caution: an image is
+never read while the key holds override values, where the draft kept such a read as a
+patched copy.
+
+1. *On request only.* The method `read_firmware_image` (`override` level, refused once a
+   stop has begun, like every change) reads the image from the driver and keeps it. The
+   service never reads it on its own, on a timer or to refresh, so a sleeping GPU is not
+   woken for it ("The idle GPU"); a client asks when its user sets out to raise a limit.
+   A plan needs no rights and therefore reads nothing.
+2. *Only what can be the factory image.* The driver's copy carries whatever override
+   values it loaded with. So nothing is read, and the answer says why in a sentence,
+   while: the key holds any `romOverride` value, the app's own or another program's; the
+   key cannot be read; or the override's status is `written`, `on_trial`, `kept`,
+   `removal_pending`, `removed_externally` or `unknown`, in each of which the driver may
+   hold values or nobody can say. (`none` and the other closed statuses allow it: there
+   the app deleted its own values, and says `removal_pending` for as long as the driver
+   has not loaded since.) The key is read again after the image has come, and an image
+   that arrived beside values is dropped.
+3. *Not in place of a usable image.* When an image is held that is this GPU's, the answer
+   is the state as it is and nothing is read, also when that image does not reconcile
+   today. An image is read when none is held, when the stored one is not used, or when
+   the one held is refused as another GPU's or another firmware version's.
+4. *The same checks as for a file:* the size, this GPU's PCI ids and firmware version,
+   the bounded walk. An image the backend refuses is not kept. Nothing about what may be
+   raised changes, and the proof is tied to the image's hash as before.
+5. *Where it came from is recorded:* the image's record and the state's `image` carry
+   `source`, `file` or `driver`. A record without it (written before this) is a file's.
+6. *What the state says before a read:* `image_read` holds `possible` and, when it is
+   not, `reason`. It is worked out without calling the driver for it: whether the
+   library has the id (a lookup in the library, no call), and rule 2 from what the state
+   has read anyway. A backend without such a read answers "not possible" with its
+   sentence.
+7. *Command line:* `gputuner override image` with no file asks for the read; with a file
+   it hands the file over as before.
+8. *The window* asks for the read itself when its user, with `override` rights, sets out
+   to raise a limit and no usable image is held. "Give a firmware image..." is under
+   Details, and at the main level only when the read is not possible or has failed.
+
+*Known limit, the same as for a file a user saved with another tool:* when another
+program's override values were deleted from the key and the driver has not loaded since,
+the key looks empty and the driver's copy is still the patched one. Nothing the service
+can read tells the two apart (the key's time of last write is no evidence: the driver
+writes its key in ordinary use; on the development laptop it was written ten hours and
+forty minutes after the adapter last arrived). Such an image reconciles until the driver loads again.
+No ceiling can come of it: the proof reloads the driver, which then reports the real
+values, and the proof fails. What can come of it is a proof recorded as failed on a
+machine where it would have passed, and a baseline taken again from the patched values.
+A restart of Windows before the first raise avoids both. Open: whether the service
+should read the image again after a reload it made with the key empty, and void rather
+than fail a proof when the two differ.
+
+**As built (2026-12-03), against fakes, with one live read.** Not installed, not
+committed.
+
+- *The wire:* `read_firmware_image`, params `{ "gpu" }`, result `{ "read", "state" }`;
+  `read` is false when a usable image was already held. The state carries `image_read`
+  (`possible`, `reason`) and its `image` carries `source` (`file` or `driver`). A record
+  or an answer without them reads as "not said" and as a file's. Refusals because of the
+  machine's state, a failed read and a dropped image answer `not_available`; a backend
+  that cannot read, and an image the checks refuse, `invalid_params`.
+- *The sentences* are the reason alone, since every client shows them after words that
+  say the image was not read: "the GPU's driver key holds override values (romOverride00,
+  romOverride01), and the driver's copy of the image carries what it loaded from them.
+  Remove the values and restart Windows, then ask again; or the image can be given as a
+  file". Each of rule 2's cases has its own, and each ends in the file.
+- *The state's `image_read`* adds no call into the driver: the lookup of the id and what
+  the state reads anyway. Pinned by a test that counts a fake backend's calls.
+- *The engine* holds the override journal's lock from the first look to the keeping, as
+  an apply does. A GPU whose PCI ids are not known gets no read (an image is kept for a
+  model).
+- *Command line:* "Read from the driver: N bytes." / "A firmware image is already held;
+  nothing was read." / "Not read: ..." (exit code 1; 3 from a terminal that is not
+  elevated). The read has no direct mode: only the service makes it.
+- *The window* ("Beyond factory limits", not redesigned; folded into Limits later the
+  same day, where the raise's sequence begins the read in place of "Run the proof..."
+  and the sentence about the proof became "The factory values are read when you first
+  raise a limit."): the image's line is one of
+  "read from the driver, N bytes", "from a file, N bytes", "read from the driver when
+  you raise a limit" and "needed as a file" with the service's reason. "Run the proof..."
+  has the image read first when none is held and the read is possible; opening, a
+  refresh and events never do (a test counts). While the read still awaits the user the
+  two sentences about a missing map are not shown; in their place: "The factory values
+  are read when the proof runs." Hash, time and storage place are under Details with
+  the picker.
+- *The capability* `power_ceiling_override` no longer says "not built yet": it follows
+  the driver key's readability.
+- *One live read through this code* on the development laptop, not elevated (an ignored
+  test, `backend/ceiling/tests_machine_read.rs`, run on purpose): 666,624 bytes, two
+  images, firmware version 95.03.40.00.12, accepted as this GPU's.
+- *Tested:* 2,701 in the Rust workspace (the live test apart, which is ignored), and 280
+  and 805 in the window's two suites. The release build passed.
+- *Not tried:* the method against the installed service (it needs the `override` level,
+  and on the development laptop it would rightly answer "already held"); a GPU for
+  which no image is held; another GPU or driver branch; an image longer than
+  1,024,000 bytes.
 
 **The power-ceiling override.** NVIDIA GPUs only; elsewhere the capability
 `power_ceiling_override` is `unavailable`.
@@ -4335,7 +5337,9 @@ the next restart of Windows.
 *The map* says where in the image each policy's fields are. It is built from an image and
 from what the driver reports, and it is the proof of the factory values:
 
-1. *The image* is a file the user provides. The client sends it and the service keeps it in
+1. *The image* is read from the driver by the service on request (since 2026-12-03: "The
+   service reads the firmware image itself"), or is a file the user provides. A file the
+   client sends, and the service keeps it in
    the data folder (at most 2 MiB). It must hold a PC-compatible image for NVIDIA and this
    GPU's device id, and its BIOS-data token must give the firmware version the driver
    reports. The images in the file are found as NVIDIA documents: the `55 AA` signature on
@@ -4782,6 +5786,7 @@ built with slice 2 of this section.
   whose it is, the soft limits, and the steps for a machine that does not come back) and
   `plan_override` (checks a request and returns what would be written and every warning;
   writes nothing). With `override`: `put_firmware_image` (in pieces; builds the map),
+  `read_firmware_image` (since 2026-12-03; the service reads the image from the driver),
   `apply_override`, `keep_override`, `remove_override`, `remove_foreign_override`,
   `set_allow_unvalidated_overrides`, and an `apply` that names a value above the factory
   maximum. A request that passes a soft limit names it in `acknowledged`. With `configure`:
@@ -4800,7 +5805,8 @@ built with slice 2 of this section.
   an image it builds the map and shows it, which is how an image can be tried from a
   terminal that is not elevated.
 - *Command line:* `gputuner policies`; `gputuner override` (the state), `override image
-  <file>`, `override plan` and `override apply` with `--power <W>`, `--core-amps <A>`,
+  <file>` (and, since 2026-12-03, `override image` alone, which asks for the read from
+  the driver), `override plan` and `override apply` with `--power <W>`, `--core-amps <A>`,
   `--input-amps <A>` and `--acknowledge <warning>`, `override keep`, and `override remove`
   with `--offline` and `--all`. From a terminal that is not elevated, a command that needs
   `override` says so and exits with code 3.
@@ -4808,7 +5814,8 @@ built with slice 2 of this section.
   from, what is in the key and whose it is, the state, the plan with its warnings, and the
   restart that is still needed. A soft limit is a confirmation that names the number. On the
   limit sliders the part above the factory maximum is coloured, and the first move into it
-  asks for confirmation. When the safeguard has set a limit aside, the window says what
+  asks for confirmation (since 2026-12-04 Apply asks, not the move: "The questions").
+  When the safeguard has set a limit aside, the window says what
   happened and when, and offers to apply and keep it again. The release that brings this
   page shows the safety warning again. The service waits on none of it (rule 7).
 - *Log:* every image taken and map built, every value written or deleted (name and bytes),
@@ -5468,6 +6475,8 @@ looked at against the installed service, which is one build older than it.
   force the slider runs to it, the stretch above the factory maximum is coloured, and the
   first move into it asks, with the safety warning's words; an answer of "Yes" is
   remembered per control and GPU for as long as the window runs, a "No" is asked again.
+  (Since 2026-12-04 the slider moves without a question and Apply asks: "The
+  questions", rule 3.)
   A profile stores the temperature limit, what this app has applied and what was moved,
   and its row says what it holds and which value is above the factory maximum.
 - *Administrator rights.* The window does not send what it knows will be refused. Without
@@ -5494,7 +6503,9 @@ the `override` event, which the installed service does not send; the coloured st
 window).* Until then only `gputuner override image` could hand one over, so a user of the
 window alone never got a map.
 
-- *The button* sits in the page's "Factory values" part, under the image's line: "Give a
+- *The button* (since 2026-12-03 under the page's Details, and at the main level only
+  when the read from the driver is not possible or has failed) sat in the page's
+  "Factory values" part, under the image's line: "Give a
   firmware image...", or "Replace the firmware image..." when the service holds one. It
   needs the `override` level like the page's other writes: in a window that is not
   elevated it is off, with the same hint and the same "Restart as administrator".
@@ -5512,9 +6523,10 @@ window alone never got a map.
   write. The last answer's state is shown as every state is, with "The service took the
   firmware image: N bytes." A refusal is the service's own sentence after "Not taken:",
   followed by what stays (the image kept before, or none).
-- *One quiet sentence* under the button says what such a file is, that GPUTuner does not
-  read it out of the GPU, and that it must be this GPU's and of the firmware version the
-  driver reports. It names no other program and no way of getting one. The sentence that
+- *One quiet sentence* under the button says what such a file is, that it is needed only
+  when the driver does not hand the image over (until 2026-12-03 it said that GPUTuner
+  does not read it out of the GPU), and that it must be this GPU's and of the firmware
+  version the driver reports. It names no other program and no way of getting one. The sentence that
   sent the user to the command line is gone.
 - *Where it is:* `ServiceClient.Image.cs` (`PutFirmwareImageAsync`,
   `SendFirmwareImageAsync`); `OverrideViewModel.Image.cs` and `.ImageText.cs`; the

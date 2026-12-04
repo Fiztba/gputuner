@@ -351,6 +351,12 @@ pub(crate) trait Versioned: DeserializeOwned + Serialize + Default {
     /// The version the file says it has.
     fn version(&self) -> u32;
 
+    /// The versions this build reads: [`TUNING_FILE_VERSION`] alone, unless
+    /// the file says otherwise (the cap's journal reads its older form).
+    fn readable_versions(&self) -> &'static [u32] {
+        &[TUNING_FILE_VERSION]
+    }
+
     /// What is wrong with the contents beyond their form, if anything. A
     /// file that parses and breaks a rule its reader relies on is refused
     /// like one that does not parse.
@@ -406,10 +412,17 @@ pub(crate) fn load<T: Versioned>(
         Ok(Some(bytes)) => {
             let value: T = serde_json::from_slice(&bytes)
                 .map_err(|error| unusable(format!("it is not valid: {error}")))?;
-            if value.version() != TUNING_FILE_VERSION {
+            if !value.readable_versions().contains(&value.version()) {
                 let found = value.version();
+                let reads = value
+                    .readable_versions()
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                let word = if value.readable_versions().len() == 1 { "version" } else { "versions" };
                 return Err(unusable(format!(
-                    "it has version {found} and this build reads version {TUNING_FILE_VERSION}"
+                    "it has version {found} and this build reads {word} {reads}"
                 )));
             }
             match value.flaw() {

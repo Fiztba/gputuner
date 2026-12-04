@@ -1,8 +1,8 @@
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// Lets the user pick the firmware image file the "Beyond factory limits" page hands to the
-/// service. The window's is WPF's own open-file dialog (<see cref="FirmwareFileChooser"/>);
+/// Lets the user pick the firmware image file the Limits page hands to the service (its Details,
+/// Firmware image, or the bar when the driver does not hand the image over). The window's is WPF's own open-file dialog (<see cref="FirmwareFileChooser"/>);
 /// tests give their own, and never open a real dialog.
 /// </summary>
 public interface IImageFileChooser

@@ -17,6 +17,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gt_core::cpu_cap::CoreGroupKind;
 use gt_ipc::Method;
 use serde_json::{json, Value};
 
@@ -34,12 +35,14 @@ pub(crate) const SET: &str = "cpu-cap set";
 pub(crate) const CLEAR: &str = "cpu-cap clear";
 
 /// What `cpu-cap` should do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Print the cap as the service or the engine sees it.
     Show,
     /// Ask the service for a cap of this many megahertz.
     Set(u32),
+    /// Ask the service for a limit for each group named; `None`: no limit.
+    SetGroups(Vec<(CoreGroupKind, Option<u32>)>),
     /// Ask the service to put back what was there before.
     Clear,
 }
@@ -47,18 +50,51 @@ pub enum Action {
 impl Action {
     /// Whether the action changes a power setting, which only the service
     /// does.
-    pub fn changes_something(self) -> bool {
+    pub fn changes_something(&self) -> bool {
         !matches!(self, Self::Show)
     }
 
     /// The command as the user types it, for messages.
-    pub fn command(self) -> &'static str {
+    pub fn command(&self) -> &'static str {
         match self {
             Self::Show => SHOW,
-            Self::Set(_) => SET,
+            Self::Set(_) | Self::SetGroups(_) => SET,
             Self::Clear => CLEAR,
         }
     }
+}
+
+/// An example of a limit for each group, for messages.
+const GROUPS_EXAMPLE: &str = "for example: gputuner cpu-cap set performance 4500 efficiency 3000";
+
+/// Parses the words after `cpu-cap set` that name groups: a kind, then its
+/// limit in whole megahertz or `none`, as many times as wanted.
+fn parse_groups(words: &[&str]) -> Result<Action, CliError> {
+    let mut limits: Vec<(CoreGroupKind, Option<u32>)> = Vec::new();
+    for pair in words.chunks(2) {
+        let Some(kind) = CoreGroupKind::from_word(pair[0]) else {
+            return Err(usage(format!(
+                "'{}' is not a group of cores (use: performance, efficiency, middle, all)",
+                pair[0]
+            )));
+        };
+        if limits.iter().any(|(named, _)| *named == kind) {
+            return Err(usage(format!("'{}' is named twice", kind.word())));
+        }
+        let Some(&value) = pair.get(1) else {
+            return Err(usage(format!("'{}' needs a limit in MHz, or none ({GROUPS_EXAMPLE})", kind.word())));
+        };
+        let mhz = if value.eq_ignore_ascii_case("none") {
+            None
+        } else {
+            let mhz = parse_mhz(value).ok_or_else(|| {
+                usage(format!("'{value}' is not a whole number of megahertz ({GROUPS_EXAMPLE})"))
+            })?;
+            Some(mhz)
+        };
+        limits.push((kind, mhz));
+    }
+    Ok(Action::SetGroups(limits))
 }
 
 /// Reads a cap typed in megahertz: a whole number, digits only, with no
@@ -81,6 +117,7 @@ pub fn parse(words: &[&str]) -> Result<Action, CliError> {
         ["set"] => Err(usage(
             "cpu-cap set needs the cap in whole megahertz (for example: gputuner cpu-cap set 3000)",
         )),
+        ["set", first, ..] if CoreGroupKind::from_word(first).is_some() => parse_groups(&words[1..]),
         ["set", mhz] => parse_mhz(mhz).map(Action::Set).ok_or_else(|| {
             // Digits that do not fit the wire's number are no frequency either.
             let what = if !mhz.is_empty() && mhz.bytes().all(|b| b.is_ascii_digit()) {
@@ -151,6 +188,40 @@ fn state_of(reply: &Value, after: &str) -> Result<Value, CliError> {
     Ok(state.clone())
 }
 
+/// The `limits` of a request for the groups `asked`, by the classes of the
+/// groups in `state`. A kind the machine does not have is refused, with the
+/// kinds it has. Pure.
+pub(crate) fn limits_for(
+    state: &Value,
+    asked: &[(CoreGroupKind, Option<u32>)],
+) -> Result<Value, CliError> {
+    if state["status"] == "unavailable" {
+        let reason = state["reason"].as_str().unwrap_or("the service gave no reason");
+        return Err(CliError::Refused(format!("no limit can be set here: {reason}")));
+    }
+    let Some(groups) = state["groups"].as_array() else {
+        return Err(CliError::Refused(
+            "the service names no groups of cores; 'gputuner cpu-cap set <MHz>' limits them all"
+                .to_owned(),
+        ));
+    };
+    let kind_of = |group: &Value| group["kind"].as_str().and_then(CoreGroupKind::from_word);
+    let mut limits = Vec::new();
+    for (kind, mhz) in asked {
+        let Some(class) = groups.iter().find(|g| kind_of(g) == Some(*kind)).and_then(|g| g["class"].as_u64())
+        else {
+            let has: Vec<&str> = groups.iter().filter_map(kind_of).map(CoreGroupKind::word).collect();
+            return Err(CliError::Refused(format!(
+                "this machine has no group '{}'; it has: {}",
+                kind.word(),
+                if has.is_empty() { "none".to_owned() } else { has.join(", ") }
+            )));
+        };
+        limits.push(json!({ "class": class, "mhz": mhz }));
+    }
+    Ok(Value::Array(limits))
+}
+
 /// What `--json` prints: the service's state, with the source and the
 /// action.
 fn as_json(source: &str, action: &str, state: &Value) -> String {
@@ -185,6 +256,20 @@ pub(crate) fn run_at(
         Action::Set(mhz) => {
             let reply = source
                 .call(Method::SetCpuCap, json!({ "mhz": mhz }))
+                .map_err(explain_change)?;
+            let state = state_of(&reply, "to the change")?;
+            if json {
+                return Ok(as_json(name, "set", &state));
+            }
+            Ok(text::set(name, &state, now_unix_s))
+        }
+        Action::SetGroups(asked) => {
+            // The groups are the service's to name: their kinds are mapped
+            // to the classes it answers with.
+            let reply = source.call(Method::GetCpuCap, json!({})).map_err(explain_read)?;
+            let limits = limits_for(&state_of(&reply, "of the service")?, &asked)?;
+            let reply = source
+                .call(Method::SetCpuCap, json!({ "limits": limits }))
                 .map_err(explain_change)?;
             let state = state_of(&reply, "to the change")?;
             if json {

@@ -6,21 +6,7 @@
       "enabled": false,
       "adapter_rating_mw": 330000,
       "total_draw_limit_mw": null,
-      "floor_draw_seen_mw": null,
-      "clamp": {
-        "status": "off",
-        "reason": null,
-        "allowance_mw": 295000,
-        "cpu_mw": null,
-        "gpus_mw": null,
-        "cap_mhz": null,
-        "over_by_mw": null,
-        "fitting_sustained_mw": 120000,
-        "gpu_limits_mw": 175000,
-        "cpu_share_mw": 120000,
-        "standing_cap_mhz": null,
-        "fitting_none": null
-      },
+      "limit_in_use_mw": 330000,
       "reserve": {
         "mw": 35000,
         "origin": "entered",
@@ -29,19 +15,26 @@
         "loaded_mw": null,
         "gpu_uncounted": false
       },
-      "cpu_minimum": null,
-      "cpu_curve": [],
-      "curve_margin_percent": 15,
-      "curve_rise_end_mhz": null,
+      "measured": {
+        "cpu_mw": 9800,
+        "gpus_mw": 4200,
+        "reserve_mw": 35000,
+        "total_mw": 49000,
+        "limit_mw": 330000
+      },
       "calibration": null,
-      "last_calibration": null,
-      "limit_in_use_mw": 330000,
+      "last_calibration": {
+        "step": "reserve",
+        "at_unix_s": 1762790620,
+        "stored": false,
+        "text": "the calibration of the system reserve was cancelled after 20 s; nothing was stored"
+      },
       "guard": {
         "status": "off",
         "reason": null,
-        "learned": null,
+        "hold": null,
+        "last_drain": null,
         "last_sag": null,
-        "not_learned": null,
         "settling_until_unix_s": null,
         "battery_aside": null
       }

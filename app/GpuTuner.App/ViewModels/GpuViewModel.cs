@@ -8,8 +8,9 @@ public sealed partial class GpuViewModel : ObservableObject
     private bool _baselineUntrusted;
     private bool _baselineUnreadable;
     private bool _isStale;
-    private string _baselineSummary = "Baseline: not loaded yet.";
-    private IReadOnlyList<string> _modifications = [];
+    private string _baselineLine = BaselineNotLoaded;
+    private IReadOnlyList<string> _baselineFindings = [];
+    private bool _hasModifications;
     private string _sampleNote = "Waiting for the first sample.";
     private GpuState _state = GpuState.Awake;
     private string _keptAwakeText = string.Empty;
@@ -34,12 +35,15 @@ public sealed partial class GpuViewModel : ObservableObject
                 c.Reason ?? string.Empty,
                 c.State == CapabilityState.Unverified))
             .ToList();
+        Missing = (gpu.Capabilities ?? [])
+            .Where(c => c.State == CapabilityState.Unavailable && c.Id != CapabilityId.PowerCeilingOverride)
+            .Select(c => new MissingRow(ReadingName(c), c.Reason ?? string.Empty))
+            .ToList();
         HasUnverified = Capabilities.Any(c => c.IsUnverified);
         UnverifiedNotice = HasUnverified
-            ? "Unverified hardware: " +
-              string.Join(", ", Capabilities.Where(c => c.IsUnverified).Select(c => c.Name)) +
-              " could not be confirmed on this machine. Those features stay disabled and their " +
-              "readings should not be relied on."
+            ? "Not confirmed on this machine: " +
+              string.Join(", ", (gpu.Capabilities ?? []).Where(c => c.State == CapabilityState.Unverified).Select(ReadingName)) +
+              ". These stay disabled; do not rely on their readings."
             : string.Empty;
         Tiles =
         [
@@ -55,6 +59,19 @@ public sealed partial class GpuViewModel : ObservableObject
     internal static string CapabilityName(Capability capability) =>
         capability.Id == CapabilityId.Other ? capability.WireId : Format.Words(capability.Id.ToString());
 
+    /// <summary>
+    /// A capability's name as "About this GPU" says it, in a person's words where the list's
+    /// own are short for something ("Temp memory").
+    /// </summary>
+    internal static string ReadingName(Capability capability) => capability.Id switch
+    {
+        CapabilityId.TempCore => "Core temperature",
+        CapabilityId.TempHotspot => "Hotspot temperature",
+        CapabilityId.TempMemory => "Memory temperature",
+        CapabilityId.VfCurve => "Voltage and frequency curve",
+        _ => CapabilityName(capability),
+    };
+
     public string Id { get; }
     public string Name { get; }
     public string Vendor { get; }
@@ -62,7 +79,18 @@ public sealed partial class GpuViewModel : ObservableObject
     public string Driver { get; }
     public string Pci { get; }
     public string Backend { get; }
+    /// <summary>Every capability the service lists. The window shows only <see cref="Missing"/>; the report has them all.</summary>
     public IReadOnlyList<CapabilityRow> Capabilities { get; }
+
+    /// <summary>
+    /// What this GPU does not give, each with the service's reason: the capabilities that are
+    /// unavailable. One that works is not listed (its reading or its control is what shows
+    /// it), and neither is the power-ceiling override, which has a page of its own that says
+    /// what it can do here.
+    /// </summary>
+    public IReadOnlyList<MissingRow> Missing { get; }
+
+    public bool HasMissing => Missing.Count > 0;
     public bool HasUnverified { get; }
     public string UnverifiedNotice { get; }
     public IReadOnlyList<TileViewModel> Tiles { get; }
@@ -78,53 +106,46 @@ public sealed partial class GpuViewModel : ObservableObject
     public TileViewModel Fans { get; } = new("Fans");
     public TileViewModel Limiters { get; } = new("Limiter reasons");
 
+    // The baseline's one line, in each of its states.
+    public const string BaselineNotLoaded = "Not read yet.";
+    public const string BaselineNone = "No baseline recorded yet.";
+    public const string BaselineNotRead = "The baseline could not be read.";
+    public const string BaselineNotFactory = "Not at factory state.";
+    public const string BaselineChanged = "Changes were found when the baseline was recorded.";
+    public const string BaselineFactory = "At factory state when first seen.";
+
     /// <summary>True when the service says the baseline cannot be trusted as factory state.</summary>
-    public bool BaselineUntrusted
+    public bool BaselineUntrusted { get => _baselineUntrusted; private set => Set(ref _baselineUntrusted, value); }
+
+    /// <summary>
+    /// The baseline in one line: one of the constants above. It is said once: the reason is in
+    /// <see cref="BaselineFindings"/>, and what it means for "reset to default" is the Limits
+    /// page's to say where that is offered.
+    /// </summary>
+    public string BaselineLine { get => _baselineLine; private set => Set(ref _baselineLine, value); }
+
+    /// <summary>
+    /// Why: one line for each thing the service found, in its words, without the kind it files
+    /// the finding under and without the evidence (value names, paths). Both are in the
+    /// compatibility report. For a baseline that could not be read, the error.
+    /// </summary>
+    public IReadOnlyList<string> BaselineFindings
     {
-        get => _baselineUntrusted;
+        get => _baselineFindings;
         private set
         {
-            if (!Set(ref _baselineUntrusted, value)) return;
-            Raise(nameof(ShowBaselineNotice));
-            Raise(nameof(BaselineHeading));
+            if (!Set(ref _baselineFindings, value)) return;
+            Raise(nameof(HasBaselineFindings));
         }
     }
 
-    public string BaselineSummary { get => _baselineSummary; private set => Set(ref _baselineSummary, value); }
-
-    public IReadOnlyList<string> Modifications
-    {
-        get => _modifications;
-        private set
-        {
-            if (!Set(ref _modifications, value)) return;
-            Raise(nameof(HasModifications));
-            Raise(nameof(ShowBaselineNotice));
-            Raise(nameof(BaselineHeading));
-        }
-    }
+    public bool HasBaselineFindings => _baselineFindings.Count > 0;
 
     /// <summary>True when the baseline could not be loaded at all (distinct from untrusted).</summary>
-    public bool BaselineUnreadable
-    {
-        get => _baselineUnreadable;
-        private set
-        {
-            if (!Set(ref _baselineUnreadable, value)) return;
-            Raise(nameof(ShowBaselineNotice));
-            Raise(nameof(BaselineHeading));
-        }
-    }
+    public bool BaselineUnreadable { get => _baselineUnreadable; private set => Set(ref _baselineUnreadable, value); }
 
-    public bool HasModifications => _modifications.Count > 0;
-
-    /// <summary>The caution card shows for an untrusted or unreadable baseline, or any modification.</summary>
-    public bool ShowBaselineNotice => _baselineUntrusted || _baselineUnreadable || HasModifications;
-
-    public string BaselineHeading =>
-        _baselineUnreadable ? "The baseline could not be read"
-        : _baselineUntrusted ? "This machine is not at factory state"
-        : "Modifications were recorded with the baseline";
+    /// <summary>True when the service lists modifications with the baseline, trusted or not.</summary>
+    public bool HasModifications { get => _hasModifications; private set => Set(ref _hasModifications, value); }
 
     /// <summary>True when telemetry events have stopped arriving while the pipe stays open.</summary>
     public bool IsStale { get => _isStale; private set => Set(ref _isStale, value); }
@@ -180,7 +201,7 @@ public sealed partial class GpuViewModel : ObservableObject
     /// <summary>Power draw in the latest sample; null when the GPU reports none, and when it was not read.</summary>
     public long? PowerMw { get; private set; }
 
-    /// <summary>The latest sample as it came, null until one has; the page beyond factory limits names its utilisation.</summary>
+    /// <summary>The latest sample as it came, null until one has; the questions before a reload of the graphics driver name its utilisation.</summary>
     public TelemetrySample? LatestSample { get; private set; }
 
     /// <summary>

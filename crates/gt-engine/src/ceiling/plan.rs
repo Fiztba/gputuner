@@ -84,40 +84,32 @@ pub struct AdapterFigures {
     pub rating_mw: Option<u32>,
     /// The user's own total draw limit, where one is set.
     pub own_limit_mw: Option<u32>,
-    /// The total draw limit the drain guard learned, if any.
-    pub learned_limit_mw: Option<u32>,
     /// The system reserve, once one is stored.
     pub reserve_mw: Option<u32>,
-    /// The CPU's floor draw ([`gt_core::budget::cpu_floor_draw_mw`]): the
-    /// higher of the measured CPU minimum and the highest package draw
-    /// seen with the cap at its floor.
-    pub cpu_floor_mw: Option<u32>,
+    /// The most the CPU package has drawn since the service started; `None`
+    /// before it was read.
+    pub cpu_most_mw: Option<u32>,
     /// The highest power limits of the machine's other GPUs together, as
     /// far as they are known; 0 with no other GPU.
     pub other_gpus_mw: u32,
     /// Whether another GPU's highest power limit is not known.
     pub other_gpu_unknown: bool,
-    /// Whether the adapter budget is switched on: only then is the CPU held
-    /// to what the GPUs' limits leave it.
-    pub budget_on: bool,
 }
 
 impl AdapterFigures {
-    /// The total draw limit in use and whose it is, as the adapter budget
-    /// works it out: the user's own limit or the rating, never above the
-    /// rating, and the learned limit where that is lower. `None` without a
-    /// rating.
-    fn limit(&self) -> Option<(u32, &'static str)> {
+    /// The total draw limit in use and whether it is the user's own: the
+    /// user's own limit or the rating, never above the rating. `None`
+    /// without a rating.
+    fn limit(&self) -> Option<(u32, bool)> {
         let rating = self.rating_mw?;
         let own = self.own_limit_mw.filter(|&own| own < rating);
-        let base = own.unwrap_or(rating);
-        let limit = gt_core::guard::limit_in_use_mw(Some(base), self.learned_limit_mw)?;
-        Some(match (limit < base, own) {
-            (true, _) => (limit, "that the drain guard learned"),
-            (false, Some(_)) => (limit, "set for this machine"),
-            (false, None) => (limit, ""),
-        })
+        Some((own.unwrap_or(rating), own.is_some()))
     }
+}
+
+/// `mw` to the nearest tenth of a watt, as every page shows it.
+fn tenth(mw: u32) -> u32 {
+    mw.saturating_add(50) / 100 * 100
 }
 
 /// How the rating is stored, for the warning `adapter_rating` when none is:
@@ -393,72 +385,82 @@ fn listed(parts: &[String]) -> String {
 
 /// The sentence of the soft limit `adapter_rating` for a power ceiling of
 /// `ceiling_mw`, or `None` when the ceiling is shown to fit: the ceiling,
-/// the other GPUs' highest limits, the CPU's floor draw and the system
-/// reserve together are at most the total draw limit in use, none of
-/// them is missing, and the adapter budget is switched on.
+/// the other GPUs' highest limits and the system reserve together are
+/// within the total draw limit in use, none of them is missing, and what
+/// that leaves for the CPU is at least the most the package has drawn since
+/// the service started (rule 12; whether the budget is on changes nothing).
 ///
 /// Otherwise it says which case it is, with its numbers: no rating stored;
 /// everything known and the sum above the limit; what is known already
 /// above the limit, before what is not known is counted; what is known
 /// within the limit, with what is not known named, so that the ceiling is
-/// not shown to fit; or everything known and within the limit while the
-/// budget is off, when nothing holds the CPU at its lowest draw (owner,
-/// 2026-11-26). The limit is named as what it is: the adapter's
-/// rating, the user's own limit, or the one the drain guard learned.
+/// not shown to fit; or everything known and within the limit, with what
+/// is left for the CPU beside the most it has drawn (or that that is not
+/// known). The limit is named as what it is: the adapter's rating or the
+/// user's own limit.
 ///
-/// The two measured figures, the CPU's floor draw and the reserve, are
-/// counted to the nearest tenth of a watt, as every page shows them, so
-/// that the sum in the sentence is the sum of the parts it names. Pure.
+/// Every figure is counted to the nearest tenth of a watt, as every page
+/// shows them, so that the sum in the sentence is the sum of the parts it
+/// names, and what is left is the limit less that sum. Pure.
 pub fn adapter_rating_text(ceiling_mw: u32, figures: &AdapterFigures) -> Option<String> {
     let watts = |mw: u32| format_policy_value(PowerPolicyUnit::Milliwatt, mw);
     let shown = watts(ceiling_mw);
-    let Some((limit, whose)) = figures.limit() else {
+    let Some((limit, own)) = figures.limit() else {
         return Some(format!(
             "no power adapter rating is stored for this machine, so it cannot be told whether a \
              power ceiling of {shown} fits the power adapter; the rating on the adapter's label \
              is stored with \"{STORE_ADAPTER_RATING}\""
         ));
     };
-    let limit_text = match whose {
-        "" => format!("the power adapter's stored rating of {}", watts(limit)),
-        whose => format!("the total draw limit of {} {whose}", watts(limit)),
+    let limit = tenth(limit);
+    let (limit_text, of_limit) = if own {
+        let text = format!("the total draw limit of {} set for this machine", watts(limit));
+        (text.clone(), text)
+    } else {
+        (
+            format!("the power adapter's stored rating of {}", watts(limit)),
+            format!("the total draw limit of {}", watts(limit)),
+        )
     };
     let mut counted = vec![format!("a power ceiling of {shown}")];
-    let mut sum = ceiling_mw;
+    let mut sum = tenth(ceiling_mw);
     let mut missing = Vec::new();
     let mut measurable = Vec::new();
     if figures.other_gpus_mw > 0 {
-        let others = watts(figures.other_gpus_mw);
-        counted.push(format!("the other GPUs' highest power limits of {others}"));
-        sum = sum.saturating_add(figures.other_gpus_mw);
+        let others = tenth(figures.other_gpus_mw);
+        counted.push(format!("the other GPUs' highest power limits of {}", watts(others)));
+        sum = sum.saturating_add(others);
     }
     if figures.other_gpu_unknown {
         missing.push("another GPU's highest power limit".to_owned());
     }
-    let named = [("the CPU's lowest draw", figures.cpu_floor_mw), ("the system reserve", figures.reserve_mw)];
-    for (name, figure) in named {
-        match figure {
-            Some(mw) => {
-                let mw = mw.saturating_add(50) / 100 * 100;
-                counted.push(format!("{name} of {}", watts(mw)));
-                sum = sum.saturating_add(mw);
-            }
-            None => {
-                missing.push(name.to_owned());
-                measurable.push(name.to_owned());
-            }
+    match figures.reserve_mw {
+        Some(mw) => {
+            let mw = tenth(mw);
+            counted.push(format!("the system reserve of {}", watts(mw)));
+            sum = sum.saturating_add(mw);
+        }
+        None => {
+            missing.push("the system reserve".to_owned());
+            measurable.push("the system reserve".to_owned());
         }
     }
     let over = sum.checked_sub(limit).filter(|&over| over > 0);
     let subject = listed(&counted);
     if over.is_none() && missing.is_empty() {
-        if figures.budget_on {
+        let left = limit - sum;
+        let most = figures.cpu_most_mw.map(tenth);
+        if most.is_some_and(|most| most <= left) {
             return None;
         }
+        let drawn = match most {
+            Some(most) => format!("which has drawn up to {} since the service started", watts(most)),
+            None => "whose draw since the service started is not known".to_owned(),
+        };
         return Some(format!(
-            "{subject} come to {}, within {limit_text}, but only with the CPU held at its lowest draw, \
-             and the adapter budget, which holds it there, is switched off",
-            watts(sum)
+            "{subject} come to {}; that leaves {} of {of_limit} for the CPU, {drawn}",
+            watts(sum),
+            watts(left)
         ));
     }
     let alone = counted.len() == 1;

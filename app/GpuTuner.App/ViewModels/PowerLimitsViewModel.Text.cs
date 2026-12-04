@@ -22,8 +22,6 @@ public sealed partial class PowerLimitsViewModel
     internal const string TargetBoundsNote =
         "Believed to be the bounds the platform controller keeps the GPU target between; not confirmed.";
 
-    internal const string ShowPoliciesText = "Show the power policies";
-
     /// <summary>The value of a policy that holds no limit of its own.</summary>
     internal const string NoLimitOfItsOwn = "none of its own";
 

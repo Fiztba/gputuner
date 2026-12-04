@@ -1,0 +1,167 @@
+<UserControl x:Class="GpuTuner.App.RaiseDetailsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The power-ceiling override under the Limits page's Details: two expanders, "The raise"
+         and "Firmware image", closed at first, holding what the page "Beyond factory limits"
+         showed before it folded into Limits
+         (docs/ARCHITECTURE.md, "Raising above factory, on the Limits page", rule 6). Its
+         DataContext is the window's OverrideViewModel. A raise is begun by Apply on the main
+         level, never here; every button here that needs the override level is off while the
+         window does not run as administrator. -->
+    <UserControl.Resources>
+        <Style x:Key="Line" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="Muted" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <!-- A line that turns amber and bold when its Tag is true -->
+        <Style x:Key="Caution" TargetType="TextBlock" BasedOn="{StaticResource Line}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- What a call came to; amber and bold when its Tag says it failed -->
+        <Style x:Key="Outcome" TargetType="TextBlock" BasedOn="{StaticResource Line}">
+            <Setter Property="Margin" Value="0,6,0,0" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- A part's heading inside "The raise": caption-sized words, not a card -->
+        <Style x:Key="Heading" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,0,0,4" />
+        </Style>
+        <DataTemplate x:Key="LineTemplate">
+            <TextBlock Text="{Binding}" Style="{StaticResource Line}" Margin="0,0,0,3" />
+        </DataTemplate>
+        <!-- A button that needs the override level says why it is off when it is -->
+        <Style x:Key="AdminButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="ToolTip" Value="{Binding NeedsAdminTip}" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+            <Setter Property="Margin" Value="0,0,8,6" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+        </Style>
+    </UserControl.Resources>
+    <StackPanel x:Name="RaiseRoot">
+        <!-- The raise: what this app has done, its check, keep and remove, the reload -->
+        <Expander x:Name="RaiseDetails" Header="The raise">
+            <StackPanel>
+                <TextBlock Text="{Binding StatusLine}" Tag="{Binding StatusIsCaution}" Style="{StaticResource Caution}"
+                           Margin="0,0,0,6"
+                           Visibility="{Binding HasStatusLine, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding StateText}" Tag="{Binding StateIsCaution}" Style="{StaticResource Caution}"
+                           Visibility="{Binding HasState, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding LowerRaiseLine}" Style="{StaticResource Line}" Margin="0,6,0,0"
+                           Visibility="{Binding HasLowerRaiseLine, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding ReloadStateLine}" Style="{StaticResource Line}" Margin="0,6,0,0"
+                           Visibility="{Binding HasReloadStateLine, Converter={StaticResource BoolToVisibility}}" />
+                <ItemsControl ItemsSource="{Binding WrittenLines}" ItemTemplate="{StaticResource LineTemplate}"
+                              IsTabStop="False" Margin="0,8,0,0"
+                              Visibility="{Binding HasWrittenLines, Converter={StaticResource BoolToVisibility}}" />
+                <ItemsControl ItemsSource="{Binding AfterLines}" ItemTemplate="{StaticResource LineTemplate}"
+                              IsTabStop="False" Margin="0,8,0,0"
+                              Visibility="{Binding HasAfterLines, Converter={StaticResource BoolToVisibility}}" />
+                <!-- The proof's chain, one line per step as it happens, and what the proof or a raise came to -->
+                <ItemsControl ItemsSource="{Binding StepLines}" ItemTemplate="{StaticResource LineTemplate}"
+                              IsTabStop="False" Margin="0,8,0,0"
+                              Visibility="{Binding HasStepLines, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding PlanMessage}" Tag="{Binding PlanMessageIsError}" Style="{StaticResource Outcome}"
+                           Visibility="{Binding HasPlanMessage, Converter={StaticResource BoolToVisibility}}" />
+                <WrapPanel Margin="0,10,0,0">
+                    <Button x:Name="RemoveRaiseButton" Content="{Binding RemoveText}" Click="OnRemove"
+                            Style="{StaticResource AdminButton}" IsEnabled="{Binding CanRemove}"
+                            AutomationProperties.Name="Remove the raise"
+                            Visibility="{Binding ShowRemove, Converter={StaticResource BoolToVisibility}}" />
+                    <Button x:Name="ReloadButton" Content="{Binding ReloadText}" Click="OnReload"
+                            Style="{StaticResource AdminButton}" IsEnabled="{Binding CanReload}"
+                            AutomationProperties.Name="Reload the graphics driver now"
+                            Visibility="{Binding ShowReload, Converter={StaticResource BoolToVisibility}}" />
+                    <Button x:Name="ReadAgainButton" Content="Read again" Click="OnReadAgain"
+                            IsEnabled="{Binding CanReadAgain}" Margin="0,0,8,6" HorizontalAlignment="Left"
+                            AutomationProperties.Name="Read the override's state again" />
+                </WrapPanel>
+                <TextBlock Text="{Binding KeepRemoveMessage}" Tag="{Binding KeepRemoveMessageIsError}"
+                           Style="{StaticResource Outcome}"
+                           Visibility="{Binding HasKeepRemoveMessage, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding ReloadMessage}" Tag="{Binding ReloadMessageIsError}" Style="{StaticResource Outcome}"
+                           Visibility="{Binding HasReloadMessage, Converter={StaticResource BoolToVisibility}}" />
+
+                <!-- The driver's settings, only while they hold values or cannot be read: a caption
+                     heading, not a card of its own -->
+                <StackPanel x:Name="KeyPart" Margin="0,16,0,0"
+                            Visibility="{Binding ShowKeyPart, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="In the driver's settings" Style="{StaticResource Heading}" />
+                    <TextBlock Text="{Binding KeyErrorLine}" Tag="True" Style="{StaticResource Caution}"
+                               Visibility="{Binding HasKeyError, Converter={StaticResource BoolToVisibility}}" />
+                    <ItemsControl ItemsSource="{Binding KeyLines}" ItemTemplate="{StaticResource LineTemplate}" IsTabStop="False" />
+                    <TextBlock Text="{Binding KeyEffectLine}" Style="{StaticResource Muted}" Margin="0,4,0,0"
+                               Visibility="{Binding HasKeyEffect, Converter={StaticResource BoolToVisibility}}" />
+                    <StackPanel Margin="0,10,0,0" Visibility="{Binding HasForeign, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Text="{Binding ForeignNoteText}" Style="{StaticResource Line}" />
+                        <Button x:Name="RemoveForeignButton" Content="{Binding RemoveForeignText}" Click="OnRemoveForeign"
+                                Style="{StaticResource AdminButton}" IsEnabled="{Binding CanRemoveForeign}" Margin="0,10,0,0"
+                                AutomationProperties.Name="Remove the other program's values" />
+                        <TextBlock Text="{Binding ForeignOlderText}" Style="{StaticResource Muted}" Margin="0,6,0,0"
+                                   Visibility="{Binding ShowForeignOlder, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding ForeignMessage}" Tag="{Binding ForeignMessageIsError}" Style="{StaticResource Outcome}"
+                               Visibility="{Binding HasForeignMessage, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+
+                <!-- Allow ceilings that have not been validated: shows what the service has stored; a
+                     click asks it, and the box goes back to what it stored. The box's own words
+                     name it; no heading. -->
+                <StackPanel x:Name="AllowPart" Margin="0,16,0,0"
+                            Visibility="{Binding HasState, Converter={StaticResource BoolToVisibility}}">
+                    <CheckBox x:Name="AllowBox" Click="OnAllow" IsChecked="{Binding AllowChecked, Mode=OneWay}"
+                              IsEnabled="{Binding CanToggleAllow}" HorizontalAlignment="Left"
+                              ToolTip="{Binding NeedsAdminTip}" ToolTipService.ShowOnDisabled="True"
+                              AutomationProperties.Name="{Binding AllowText}">
+                        <TextBlock Text="{Binding AllowText}" TextWrapping="Wrap" />
+                    </CheckBox>
+                    <TextBlock Text="{Binding AllowLine}" Style="{StaticResource Muted}" Margin="0,6,0,0" />
+                    <TextBlock Text="{Binding AllowMessage}" Tag="{Binding AllowMessageIsError}" Style="{StaticResource Outcome}"
+                               Visibility="{Binding HasAllowMessage, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+            </StackPanel>
+        </Expander>
+
+        <!-- The firmware image: where it came from, the picker, its hash, and the factory values
+             of its map -->
+        <Expander x:Name="ImageDetails" Header="Firmware image"
+                  Visibility="{Binding HasState, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel>
+                <TextBlock Text="{Binding ImageLine}" Style="{StaticResource Line}" />
+                <TextBlock Text="{Binding ImageProgressLine}" Style="{StaticResource Line}" Margin="0,6,0,0"
+                           Visibility="{Binding HasImageProgress, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding ImageMessage}" Tag="{Binding ImageMessageIsError}" Style="{StaticResource Outcome}"
+                           Visibility="{Binding HasImageMessage, Converter={StaticResource BoolToVisibility}}" />
+                <StackPanel x:Name="ImagePanelInDetails" Margin="0,10,0,0"
+                            Visibility="{Binding ShowImageButton, Converter={StaticResource BoolToVisibility}}">
+                    <Button Content="{Binding ImageButtonText}" Click="OnGiveImage" Style="{StaticResource AdminButton}"
+                            IsEnabled="{Binding CanGiveImage}" AutomationProperties.Name="{Binding ImageButtonName}" />
+                    <TextBlock Text="{Binding ImageNoteText}" Style="{StaticResource Muted}" />
+                </StackPanel>
+                <TextBlock Text="{Binding ImageDetailsLine}" Style="{StaticResource Muted}" Margin="0,6,0,0"
+                           Visibility="{Binding HasImageDetails, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding FactoryHeading}" Style="{StaticResource Line}" Margin="0,12,0,4"
+                           Visibility="{Binding HasMap, Converter={StaticResource BoolToVisibility}}" />
+                <ItemsControl ItemsSource="{Binding FactoryRows}" ItemTemplate="{StaticResource LineTemplate}"
+                              IsTabStop="False"
+                              Visibility="{Binding HasMap, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding UnconfirmedNoteText}" Style="{StaticResource Muted}" Margin="0,4,0,0"
+                           Visibility="{Binding HasUnconfirmed, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding NoMapLine}" Style="{StaticResource Line}" Margin="0,6,0,0"
+                           Visibility="{Binding HasNoMap, Converter={StaticResource BoolToVisibility}}" />
+            </StackPanel>
+        </Expander>
+    </StackPanel>
+</UserControl>

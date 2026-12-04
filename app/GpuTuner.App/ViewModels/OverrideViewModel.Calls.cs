@@ -58,7 +58,7 @@ public sealed partial class OverrideViewModel
             // A new connection may be to a newer service, and earlier failures are its to repeat.
             _older = false;
             _foreignOlder = false;
-            _permissionRefused = false;
+            _readUnknown = false;
             _problems.Clear();
         }
 
@@ -133,6 +133,7 @@ public sealed partial class OverrideViewModel
             if (result.State is not { } state) return ReadFailed + UnreadableAnswer;
             // Showing one GPU's override under another GPU's name would be worse than none.
             if (!string.Equals(state.Gpu, gpu, StringComparison.Ordinal)) return ReadFailed + WrongGpu;
+            _absent.Remove(gpu);
             Store(gpu, state, epoch);
             _fresh.Add(gpu);
             _problems.Remove(gpu);
@@ -141,6 +142,18 @@ public sealed partial class OverrideViewModel
         catch (OlderServiceException)
         {
             if (ReferenceEquals(_client, client)) _older = true;
+            return null;
+        }
+        catch (ServiceErrorException ex) when (ex.Code is ErrorCode.NotAvailable or ErrorCode.NotFound or ErrorCode.NotSupported)
+        {
+            // The override cannot exist for this GPU (another vendor's, or a backend without
+            // it): the Limits page's Details say nothing of it, rather than a refusal.
+            if (ReferenceEquals(_client, client))
+            {
+                _absent.Add(gpu);
+                _problems.Remove(gpu);
+            }
+
             return null;
         }
         catch (ServiceErrorException ex) when (!MainViewModel.IsComeBackLater(ex))
@@ -227,7 +240,6 @@ public sealed partial class OverrideViewModel
             catch (ServiceErrorException ex)
             {
                 // An answer: the service refused, and says why.
-                if (ex is NotPermittedException && ReferenceEquals(_client, client)) _permissionRefused = true;
                 var own = call.OnRefusal is { } onRefusal ? await onRefusal(client, ex) : null;
                 (message, failed) = (own ?? Refused(call.RefusedPrefix, ex), true);
             }

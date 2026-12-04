@@ -137,17 +137,26 @@ internal sealed class TuningSession : IAsyncDisposable
 
     public TuningViewModel Card => Window.TuningCard;
 
-    /// <summary>Every "Delete the profile ...?" the card asked, in order.</summary>
+    /// <summary>The title of every "Delete the profile ...?" the card asked, in order.</summary>
     public List<string> Questions { get; } = [];
 
-    /// <summary>What the user answers to that question; yes unless a test says otherwise.</summary>
+    /// <summary>Every question before a profile is deleted, whole, in order.</summary>
+    public List<Question> DeleteQuestions { get; } = [];
+
+    /// <summary>What the user answers to that question; "Delete" unless a test says otherwise.</summary>
     public bool AnswerYes { get; set; } = true;
 
-    /// <summary>Every question asked before a slider went above its factory maximum, in order.</summary>
-    public List<string> RaiseQuestions { get; } = [];
+    /// <summary>Every question Apply asked before a limit above its factory maximum, in order.</summary>
+    public List<Question> AboveQuestions { get; } = [];
 
-    /// <summary>What the user answers to that question; yes unless a test says otherwise.</summary>
-    public bool RaiseAnswer { get; set; } = true;
+    /// <summary>What the user answers to that question; "Apply" unless a test says otherwise.</summary>
+    public bool AboveAnswer { get; set; } = true;
+
+    /// <summary>
+    /// The clock the Limits page counts ages from, in Unix seconds: two hours after the fake's
+    /// values were applied (1762790401), unless a test says otherwise.
+    /// </summary>
+    public long Now { get; set; } = 1762790401 + 2 * 3600;
 
     /// <summary>Whether the window counts as run as administrator; not, unless a test says otherwise.</summary>
     public bool Elevated { get; set; }
@@ -174,10 +183,11 @@ internal sealed class TuningSession : IAsyncDisposable
     /// <paramref name="stage"/> sets the fake up before the window reads it;
     /// <paramref name="callTimeout"/> shortens the card's wait for an answer;
     /// <paramref name="ui"/> is a UI thread to use instead of one of the session's own (it is
-    /// then left running when the session ends).
+    /// then left running when the session ends); <paramref name="page"/> is the page shown from
+    /// the start (Overview unless given: the Limits page reads the power policies when shown).
     /// </summary>
     public static async Task<TuningSession> StartAsync(
-        Action<TuningSession>? stage = null, TimeSpan? callTimeout = null, UiThread? ui = null)
+        Action<TuningSession>? stage = null, TimeSpan? callTimeout = null, UiThread? ui = null, int? page = null)
     {
         var session = new TuningSession(ui);
         try
@@ -187,15 +197,16 @@ internal sealed class TuningSession : IAsyncDisposable
             {
                 var window = new MainViewModel(session.Ui.Post, session.Service.PipeName);
                 if (callTimeout is { } timeout) window.TuningCard.CallTimeout = timeout;
-                window.TuningCard.ConfirmDelete = question =>
+                window.TuningCard.AskDelete = question =>
                 {
-                    session.Questions.Add(question);
-                    return session.AnswerYes;
+                    session.Questions.Add(question.Title);
+                    session.DeleteQuestions.Add(question);
+                    return session.AnswerYes ? Answer.Go : Answer.Cancel;
                 };
-                window.TuningCard.ConfirmAboveFactory = question =>
+                window.TuningCard.AskAbove = question =>
                 {
-                    session.RaiseQuestions.Add(question);
-                    return session.RaiseAnswer;
+                    session.AboveQuestions.Add(question);
+                    return session.AboveAnswer ? Answer.Go : Answer.Cancel;
                 };
                 // Nothing here may start a process with other rights or end the test's application.
                 window.TuningCard.IsElevated = () => session.Elevated;
@@ -208,6 +219,9 @@ internal sealed class TuningSession : IAsyncDisposable
                 // Nothing here reads the test process's own place.
                 window.TuningCard.ProgramPath = () => session.ProgramPath;
                 window.TuningCard.ElevatedFromUnprotectedPlace = () => session.UnprotectedPlace;
+                // Ages are counted from the session's clock, not the test machine's.
+                window.TuningCard.Clock = () => session.Now;
+                if (page is { } shown) window.SelectedPage = shown;
                 window.Start();
                 return window;
             });

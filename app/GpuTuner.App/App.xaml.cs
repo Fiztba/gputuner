@@ -15,6 +15,10 @@ public partial class App : Application
         // what was being done, not the window and every line the user was reading.
         DispatcherUnhandledException += OnUnhandledException;
         base.OnStartup(e);
+        // The palette the system calls for, before any window (the warning too) is made; every
+        // window's title bar follows it from here on (Themes/Theme.cs).
+        Themes.Theme.Apply(Resources, Themes.Theme.FromSystem());
+        Themes.Theme.HookTitleBars();
         // A window that runs as administrator does not trust the per-user settings file: it
         // neither reads nor writes it, so it never takes "the warning was acknowledged" from
         // it and always shows the warning (UserSettings explains why).
@@ -31,13 +35,14 @@ public partial class App : Application
 
         var main = new MainWindow();
         MainWindow = main;
+        Themes.Theme.Follow(main);
         ShutdownMode = ShutdownMode.OnMainWindowClose;
         main.Show();
     }
 
     /// <summary>
     /// An exception on the UI thread that nothing caught. It is marked handled and said in one
-    /// line above the main window's status bar (<see cref="ViewModels.MainViewModel.ReportProblem"/>);
+    /// bar at the top of the main window's page (<see cref="ViewModels.MainViewModel.ReportProblem"/>);
     /// before the main window is there, in a message box. The window goes on.
     /// </summary>
     private void OnUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)

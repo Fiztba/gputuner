@@ -4,39 +4,76 @@ using Xunit;
 
 namespace GpuTuner.App.Tests;
 
-/// <summary>Where the dashboard puts the Tuning card and what each of its parts is bound to.</summary>
+/// <summary>
+/// What the Limits page holds and what each of its parts is bound to (docs/ARCHITECTURE.md, "The
+/// window's design (2026-12-02)", and the owner's items 4 to 6): the title with its state word, the
+/// one line, the bars, one card of rows, Apply and Put back with the outcome line, the short
+/// incident line, and the Details below.
+/// </summary>
 public sealed class TuningPanelTests
 {
     private static readonly XNamespace Wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
-    private static XDocument Dashboard() => XDocument.Load(
-        Path.Combine(FakeService.RepositoryFolder("app"), "GpuTuner.App", "DashboardView.xaml"));
+    private static XDocument Page(string name) => XDocument.Load(
+        Path.Combine(FakeService.RepositoryFolder("app"), "GpuTuner.App", name + ".xaml"));
 
-    private static XElement TuningCard() => Dashboard().Descendants(Wpf + "Border")
-        .Single(b => (string?)b.Attribute("DataContext") == "{Binding TuningCard}");
+    private static XDocument Limits() => Page("LimitsView");
 
-    private static string? Attr(XElement element, string name) => (string?)element.Attribute(name);
+    private static XElement Named(XDocument page, string name) =>
+        page.Descendants().Single(e => (string?)e.Attribute(X + "Name") == name);
+
+    private static XElement TuningCard() => Named(Limits(), "TuningPanel");
+
+    private static string? Attr(XElement element, XName name) => (string?)element.Attribute(name);
 
     [Fact]
-    public void TheTuningCardSitsUnderThePowerCardAndAboveTheSelectedGpu()
+    public void ThePageIsBoundToTheTuningCardAndItsPartsAreInOrder()
     {
-        var page = Dashboard().Descendants(Wpf + "ScrollViewer").Single().Element(Wpf + "StackPanel")!;
-        var parts = page.Elements()
-            .Select(e => e.Name.LocalName + "|" + (Attr(e, "DataContext") ?? ""))
+        var root = Named(Limits(), "PageRoot");
+        Assert.Equal("{Binding TuningCard}", Attr(root, "DataContext"));
+        var parts = root.Elements()
+            .Select(e => e.Name.LocalName + "|" + (Attr(e, X + "Name") ?? Attr(e, "Text") ?? ""))
             .ToList();
 
         Assert.Equal(
             [
-                "Border|",                              // the line of an elevated window from an unprotected place
-                "StackPanel|",                          // the GPU selector
-                "Border|{Binding PowerCard}",
-                "Border|{Binding TuningCard}",
-                "PowerLimitsView|{Binding PowerLimitsCard}",
-                "StackPanel|{Binding SelectedGpu}",
+                "WrapPanel|Header",                  // the title and the state word
+                "TextBlock|PageLine",                // where the applied values came from
+                "TextBlock|RaisedLine",              // the maximums a raise holds, on trial or kept
+                "TextBlock|WaitingLine",            // before anything is read
+                "InfoBar|ProblemBar",                // not read, or the service is older
+                "InfoBar|TrialBar",                  // a profile on trial, with Keep
+                "TextBlock|KeepMessageLine",
+                "Border|TuningPanel",                // the GPU's rows, the CPU's rows, Apply and Put back
+                "TextBlock|IncidentShortLine",
+                "StackPanel|CpuWarning",             // the processor stays limited: the plan was not put back
+                "TextBlock|Details",
+                "Expander|ProblemDetails",
+                "Expander|AppliedDetails",
+                "Expander|IncidentDetails",
+                "Expander|ReadOnlyDetails",
+                "Expander|FactoryDetails",
+                "Expander|PowerDetails",
+                "RaiseDetailsView|RaiseDetailsPanel", // the raise's five closed parts
             ],
             parts);
-        Assert.Equal("Tuning", Attr(TuningCard().Descendants(Wpf + "TextBlock").First(), "Text"));
+    }
+
+    [Fact]
+    public void TheTitleHasTheStateWordAndTheLineHasItsDateAsTheTip()
+    {
+        var header = Named(Limits(), "Header");
+        Assert.Equal("Limits", Attr(header.Element(Wpf + "TextBlock")!, "Text"));
+        var badge = Named(Limits(), "StateBadge");
+        Assert.Equal("{Binding PageKind}", Attr(badge, "Kind"));
+        Assert.Equal("{Binding PageWord}", Attr(badge, "Text"));
+        var line = Named(Limits(), "PageLine");
+        Assert.Equal("{Binding PageLine}", Attr(line, "Text"));
+        Assert.Equal("{Binding PageLineTip}", Attr(line, "ToolTip"));
+        var incident = Named(Limits(), "IncidentShortLine");
+        Assert.Equal("{Binding IncidentShort}", Attr(incident, "Text"));
+        Assert.Equal("{Binding IncidentTip}", Attr(incident, "ToolTip"));
     }
 
     [Fact]
@@ -60,115 +97,119 @@ public sealed class TuningPanelTests
         Assert.True(order.IndexOf("Maximum") < order.IndexOf("Value"));
         // A screen reader is told what the slider is.
         Assert.Equal("GPU temperature limit", Attr(slider, "AutomationProperties.Name"));
+        // The theme's slider, which shows by itself when it is off: no style of its own.
+        Assert.Null(slider.Element(Wpf + "Slider.Style"));
 
-        // The value is shown as it moves, and the current and applied values sit beside it.
-        var row = slider.Ancestors(Wpf + "WrapPanel").Single();
-        var texts = row.Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")).ToList();
+        // The row: the name with what is applied under it, the value, and the slider. Its ends
+        // are not written (the value would say the same number twice); the range is in Details.
+        var row = Named(Limits(), "TempRow");
+        Assert.Equal("{Binding TempIsMain, Converter={StaticResource BoolToVisibility}}", Attr(row, "Visibility"));
         Assert.Equal(
-            [
-                "GPU temperature limit", "{Binding MinimumText}", "{Binding MaximumText}",
-                "{Binding SliderText}", "{Binding CurrentText}", "{Binding AppliedText}",
-            ],
-            texts);
-        var applied = row.Descendants(Wpf + "TextBlock").Last();
-        Assert.Contains("HasAppliedText", Attr(applied, "Visibility"));
+            ["GPU temperature limit", "{Binding TempCaption}", "{Binding SliderText}"],
+            row.Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")).ToList());
+        Assert.Contains("{Binding TempFactoryText, Mode=OneWay}", Named(Limits(), "FactoryDetails").ToString());
+        Assert.Equal("{Binding TempTip}", Attr(Named(Limits(), "TempCaption"), "ToolTip"));
     }
 
     [Fact]
-    public void ApplyAndPutBackAreTheOnlyButtonsOfTheLimitAndEachIsBoundToItsOwnSwitch()
+    public void ApplyPutBackAndKeepAreThePagesOnlyButtonsAndOneIsPrimaryAtATime()
     {
-        // The profile section below has buttons of its own (see ProfilePanelTests).
-        var buttons = TuningCard().Descendants(Wpf + "Button")
-            .Where(b => !b.Ancestors(Wpf + "Border").Any(a => (string?)a.Attribute(X + "Name") == "ProfilesPanel"))
-            .Select(b => $"{Attr(b, "Content")}|{Attr(b, "Click")}|{Attr(b, "IsEnabled")}")
+        var buttons = Limits().Descendants(Wpf + "Button")
+            .Select(b => $"{Attr(b, "Content")}|{Attr(b, "Click")}|{Attr(b, "IsEnabled")}|{Attr(b, "Style")}|{Attr(b, "Visibility")}")
             .ToList();
 
-        // Besides them only the way up: under the buttons, and beside a limit the safeguard set aside.
+        // No way up on the page: administrator rights are asked for in the sidebar's foot only.
         Assert.Equal(
             [
-                "Apply|OnApplyTuning|{Binding CanApply}", "Put back|OnPutBackTuning|{Binding CanPutBack}",
-                "{x:Static local:Elevation.RestartLabel}|OnRestartElevated|",
-                "{x:Static local:Elevation.RestartLabel}|OnRestartElevated|",
+                "Keep|OnKeepTrial|{Binding CanKeepTrial}|{StaticResource PrimaryButton}|",
+                "Apply|OnApplyTuning|{Binding CanApply}|{StaticResource PrimaryButton}|{Binding ApplyIsPrimary, Converter={StaticResource BoolToVisibility}}",
+                "Apply|OnApplyTuning|{Binding CanApply}||{Binding HasTrial, Converter={StaticResource BoolToVisibility}}",
+                "Put back|OnPutBackTuning|{Binding CanPutBack}||",
+                // In the bar that says what stands in the way of a raise, when the image is what is missing.
+                "{x:Static vm:OverrideViewModel.GiveImageLabel}|OnGiveImage|{Binding CanGiveImage}||{Binding ObstacleShowsImage, Converter={StaticResource BoolToVisibility}}",
             ],
             buttons);
-        // No button of the card is the window's default button: Enter must not apply anything.
-        Assert.DoesNotContain(TuningCard().Descendants(Wpf + "Button"), b => Attr(b, "IsDefault") == "True");
-    }
-
-    [Fact]
-    public void TheLinesOfTheCardAreInOrderMayWrapAndUseTheCautionColourForErrors()
-    {
-        var lines = TuningCard().Element(Wpf + "StackPanel")!.Elements()
-            .Select(e => (Kind: e.Name.LocalName, Text: Attr(e, "Text") ?? "", Element: e))
-            .ToList();
-
+        Assert.Contains(Named(Limits(), "ObstacleImageButton").Ancestors(), a => (string?)a.Attribute(X + "Name") == "ObstacleBar");
+        // Keep lives in the trial bar, which shows only during a trial; then Apply is the plain one.
         Assert.Equal(
-            [
-                "TextBlock|Tuning",
-                "TextBlock|{Binding StateNote}",
-                "TextBlock|{Binding TestNote}",          // the first change is a test, once
-                "WrapPanel|",
-                "TextBlock|{Binding ReduceOnlyNoteText}",
-                "ItemsControl|",                         // the other limits, one row each
-                "TextBlock|{Binding ApplyNoteText}",
-                "StackPanel|",                           // Apply and Put back
-                "StackPanel|",                           // why it needs the window run as administrator
-                "TextBlock|{Binding Message}",
-                "TextBlock|{Binding AppliedLine}",
-                "TextBlock|{Binding IncidentLine}",
-                "DockPanel|",                            // the way up beside a limit set aside
-                "Border|",                               // the profiles, under the limits
-            ],
-            lines.Select(l => l.Kind + "|" + l.Text));
-
-        // Every sentence may wrap rather than be cut off.
-        Assert.All(
-            lines.Where(l => l.Kind == "TextBlock" && l.Text.StartsWith("{Binding", StringComparison.Ordinal)),
-            l => Assert.Equal("Wrap", Attr(l.Element, "TextWrapping")));
-        // The line under the slider is muted, and so is the one beside Apply.
-        Assert.Equal("{StaticResource MutedTextBrush}", Attr(lines[4].Element, "Foreground"));
-        Assert.Equal("{StaticResource MutedTextBrush}", Attr(lines[6].Element, "Foreground"));
-
-        // The result line and the note turn to the caution colour when they report a problem,
-        // and so does the line about what is applied when the service does not know it.
-        foreach (var (index, flag) in new[]
-                 {
-                     (9, "MessageIsError"), (1, "StateNoteIsCaution"), (10, "AppliedLineIsCaution"),
-                 })
-        {
-            var trigger = lines[index].Element.Descendants(Wpf + "DataTrigger").Single();
-            Assert.Equal($"{{Binding {flag}}}", Attr(trigger, "Binding"));
-            Assert.Contains(
-                trigger.Elements(Wpf + "Setter"),
-                s => Attr(s, "Property") == "Foreground" && Attr(s, "Value") == "{StaticResource CautionBrush}");
-        }
-
-        // Lines with nothing to say take no room.
-        foreach (var (index, flag) in new[]
-                 {
-                     (1, "HasStateNote"), (2, "HasTestNote"), (6, "HasApplyNote"), (8, "ShowElevation"),
-                     (9, "HasMessage"), (10, "HasAppliedLine"), (11, "HasIncidentLine"), (12, "ShowIncidentRestart"),
-                 })
-        {
-            Assert.Contains(flag, Attr(lines[index].Element, "Visibility"));
-        }
+            "{Binding HasTrial, Converter={StaticResource BoolToVisibility}}",
+            Attr(Named(Limits(), "TrialBar"), "Visibility"));
+        // No button of the page is the window's default button: Enter must not apply anything.
+        Assert.DoesNotContain(Limits().Descendants(Wpf + "Button"), b => Attr(b, "IsDefault") == "True");
+        Assert.DoesNotContain("Elevation.RestartLabel", Limits().ToString());
+        Assert.DoesNotContain("Read again", Limits().ToString());
     }
 
     [Fact]
-    public void TheOldTemperatureDisplayKeepsItsCpuLineAndItsGpuLineIsOnTheTuningCard()
+    public void TheOutcomeLineTakesTheProblemLookAndTheRightsNoteSitsBesideTheButtons()
     {
-        var xaml = Dashboard();
-        var texts = xaml.Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")).ToList();
+        var outcome = Named(Limits(), "OutcomeLine");
+        // The outcome of Apply or Put back, or the step a raise is at (TuningViewModel.Raise).
+        Assert.Equal("{Binding OutcomeText}", Attr(outcome, "Text"));
+        Assert.Equal("Wrap", Attr(outcome, "TextWrapping"));
+        var trigger = outcome.Descendants(Wpf + "DataTrigger").Single();
+        Assert.Equal("{Binding OutcomeIsError}", Attr(trigger, "Binding"));
+        Assert.Contains(
+            trigger.Elements(Wpf + "Setter"),
+            s => Attr(s, "Property") == "Foreground" && Attr(s, "Value") == "{DynamicResource ProblemBrush}");
+
+        var page = Limits();
+        var rights = Named(page, "RightsLine");
+        Assert.Same(Named(page, "ApplyButton").Parent, rights.Parent);
+        Assert.Contains("HasRightsNote", Attr(rights, "Visibility"));
+        Assert.Contains(rights.Descendants(Wpf + "TextBlock"), t => Attr(t, "Text") == "{Binding RightsNote}");
+    }
+
+    [Fact]
+    public void TheDetailsHoldTheLongWordsTheInternalsAndThePowerPolicies()
+    {
+        var page = Limits();
+        string? Text(string name) => Attr(Named(page, name), "Text");
+        Assert.Equal("{Binding AppliedLine}", Text("AppliedLine"));
+        Assert.Equal("{Binding IncidentLine}", Text("IncidentLine"));
+        Assert.Equal("{Binding NotesText}", Text("NotesLine"));
+        Assert.Equal("{Binding EstimateNote}", Text("EstimateLine"));
+        foreach (var name in new[] { "AppliedLine", "IncidentLine", "NotesLine", "EstimateLine", "PowerLimitsPanel", "ReadOnlyList" })
+        {
+            Assert.Contains(Named(page, name).Ancestors(Wpf + "Expander"), _ => true);
+        }
+
+        // What is applied is in the rows: the applied line shows under Details only when it says
+        // that what is applied is not known. What is left there is what Apply and Put back do.
+        Assert.Equal("Apply and Put back", Attr(Named(page, "AppliedDetails"), "Header"));
+        Assert.Equal(
+            "{Binding AppliedLineIsCaution, Converter={StaticResource BoolToVisibility}}",
+            Attr(Named(page, "AppliedLine"), "Visibility"));
+        var applied = Named(page, "AppliedDetails").Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")).ToList();
+        Assert.Equal(["{Binding AppliedLine}", "{Binding ApplyNoteText}", "{Binding Cpu.KeptLine}"], applied);
+
+        // "Last incident" holds the GPU's and the processor's, and shows for either.
+        var incident = Named(page, "IncidentDetails");
+        Assert.Equal("{Binding HasIncidentDetails, Converter={StaticResource BoolToVisibility}}", Attr(incident, "Visibility"));
+        Assert.Equal(
+            ["{Binding IncidentLine}", "{Binding Cpu.IncidentLine}"],
+            incident.Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")).ToList());
+
+        Assert.Equal("Power limits", Attr(Named(page, "PowerDetails"), "Header"));
+        Assert.Equal(
+            "{Binding DataContext.PowerLimitsCard, RelativeSource={RelativeSource AncestorType=local:LimitsView}}",
+            Attr(Named(page, "PowerLimitsPanel"), "DataContext"));
+    }
+
+    [Fact]
+    public void TheOldTemperatureDisplayKeepsItsCpuLineInOverviewsDetailsAndItsGpuLineIsOnTheLimitsPage()
+    {
+        var overview = Page("OverviewView");
+        var texts = overview.Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")).ToList();
 
         Assert.Contains("CPU temperature limit (read-only)", texts);
         Assert.Contains("CPU maximum temperature", texts);
         Assert.DoesNotContain("GPU maximum temperature", texts);
         Assert.DoesNotContain("Temperature limits (read-only)", texts);
-        Assert.DoesNotContain("GpuTempLimit", xaml.ToString());
-        // The CPU line still says why there is no value.
-        Assert.Contains(
-            xaml.Descendants(Wpf + "Run"),
-            r => Attr(r, "Text")?.Contains("needs the privileged module") == true);
-        Assert.Equal("TuningPanel", (string?)TuningCard().Attribute(X + "Name"));
+        Assert.DoesNotContain("GpuTempLimit", overview.ToString());
+        // The CPU line still says why there is no value; it is in a closed part.
+        var run = overview.Descendants(Wpf + "Run").Single(r => Attr(r, "Text")?.Contains("needs the privileged module") == true);
+        Assert.Contains(run.Ancestors(Wpf + "Expander"), e => Attr(e, "Header") == "Power and battery");
+        Assert.Contains(TuningCard().Descendants(Wpf + "TextBlock"), t => Attr(t, "Text") == "GPU temperature limit");
     }
 }

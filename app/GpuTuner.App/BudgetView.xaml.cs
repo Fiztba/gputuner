@@ -5,11 +5,9 @@ using GpuTuner.App.ViewModels;
 namespace GpuTuner.App;
 
 /// <summary>
-/// The "Adapter budget" page. Its DataContext is the window's <see cref="BudgetViewModel"/>.
-/// "Read again" only reads; Save and Clear of the rating store it as the dashboard's card
-/// always did; every other button asks the service to store a number, to switch the budget, or
-/// to start or cancel a measurement, or to forget the drain guard's learned limit, after the
-/// questions the view model asks.
+/// The "Power budget" page. Its DataContext is the window's <see cref="BudgetViewModel"/>. The
+/// switch and Save ask the service to switch the guard or store a number; "Measure..." asks its
+/// question first. Each call reports its own outcome on the page and does not throw.
 /// </summary>
 public partial class BudgetView : UserControl
 {
@@ -17,34 +15,27 @@ public partial class BudgetView : UserControl
 
     private BudgetViewModel? Page => DataContext as BudgetViewModel;
 
-    // Each call reports its own outcome on the page and does not throw.
-    private async void OnReadAgain(object sender, RoutedEventArgs e)
+    private async void OnGuard(object sender, RoutedEventArgs e)
     {
-        if (Page is not { } page) return;
-        // The CPU frequency cap's block is read again with the budget.
-        var cap = page.CpuCap?.ReadAgainAsync() ?? Task.CompletedTask;
-        await page.ReadAgainAsync();
-        await cap;
+        if (Page is { } page && sender is CheckBox box) await page.SetGuardAsync(box.IsChecked == true);
     }
 
-    private async void OnSwitch(object sender, RoutedEventArgs e)
+    private async void OnSwitchOffOlder(object sender, RoutedEventArgs e)
     {
-        if (Page is { } page) await page.SwitchAsync();
+        if (Page is { } page) await page.SwitchOffOlderAsync();
     }
 
-    private async void OnSaveRating(object sender, RoutedEventArgs e)
-    {
-        if (Page?.Rating is { } rating) await rating.SaveRatingAsync();
-    }
+    private void OnEditRating(object sender, RoutedEventArgs e) => Page?.Edit(BudgetRow.Rating);
 
-    private async void OnClearRating(object sender, RoutedEventArgs e)
-    {
-        if (Page?.Rating is { } rating) await rating.ClearRatingAsync();
-    }
+    private void OnEditLimit(object sender, RoutedEventArgs e) => Page?.Edit(BudgetRow.Limit);
 
-    private async void OnSaveLimit(object sender, RoutedEventArgs e)
+    private void OnEditReserve(object sender, RoutedEventArgs e) => Page?.Edit(BudgetRow.Reserve);
+
+    private void OnCancelEdit(object sender, RoutedEventArgs e) => Page?.CancelEdit();
+
+    private async void OnSave(object sender, RoutedEventArgs e)
     {
-        if (Page is { } page) await page.SaveLimitAsync();
+        if (Page is { } page) await page.SaveAsync();
     }
 
     private async void OnUseRating(object sender, RoutedEventArgs e)
@@ -52,28 +43,13 @@ public partial class BudgetView : UserControl
         if (Page is { } page) await page.UseRatingAsync();
     }
 
-    private async void OnSaveReserve(object sender, RoutedEventArgs e)
+    private async void OnMeasure(object sender, RoutedEventArgs e)
     {
-        if (Page is { } page) await page.SaveReserveAsync();
-    }
-
-    private async void OnMeasureReserve(object sender, RoutedEventArgs e)
-    {
-        if (Page is { } page) await page.MeasureReserveAsync();
-    }
-
-    private async void OnMeasureCurve(object sender, RoutedEventArgs e)
-    {
-        if (Page is { } page) await page.MeasureCurveAsync();
+        if (Page is { } page) await page.MeasureAsync();
     }
 
     private async void OnCancelMeasure(object sender, RoutedEventArgs e)
     {
         if (Page is { } page) await page.CancelMeasureAsync();
-    }
-
-    private async void OnForget(object sender, RoutedEventArgs e)
-    {
-        if (Page is { } page) await page.ForgetAsync();
     }
 }

@@ -1,0 +1,35 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The light palette. The same keys as Dark.xaml, with the same meaning (see there). -->
+
+    <!-- Surfaces, from the back to the front -->
+    <SolidColorBrush x:Key="WindowBrush" Color="#F3F3F3" />
+    <SolidColorBrush x:Key="SidebarBrush" Color="#EBEBEB" />
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="RaisedBrush" Color="#F0F0F0" />
+    <SolidColorBrush x:Key="SelectedBrush" Color="#E0E0E0" />
+
+    <!-- Controls -->
+    <SolidColorBrush x:Key="ControlBrush" Color="#FBFBFB" />
+    <SolidColorBrush x:Key="ControlHoverBrush" Color="#F3F3F3" />
+    <SolidColorBrush x:Key="ControlPressedBrush" Color="#EBEBEB" />
+    <SolidColorBrush x:Key="ControlBorderBrush" Color="#D0D0D0" />
+    <SolidColorBrush x:Key="StrongBorderBrush" Color="#8A8A8A" />
+    <SolidColorBrush x:Key="BorderBrush" Color="#E3E3E3" />
+
+    <!-- Text -->
+    <SolidColorBrush x:Key="TextBrush" Color="#1B1B1B" />
+    <SolidColorBrush x:Key="MutedTextBrush" Color="#5C5C5C" />
+    <SolidColorBrush x:Key="DisabledTextBrush" Color="#9A9A9A" />
+    <SolidColorBrush x:Key="SelectedTextBrush" Color="#1B1B1B" />
+    <SolidColorBrush x:Key="FocusBrush" Color="#1B1B1B" />
+
+    <!-- The looks of a state (see Dark.xaml) -->
+    <SolidColorBrush x:Key="CautionBrush" Color="#8A5300" />
+    <SolidColorBrush x:Key="CautionBackBrush" Color="#FFF4CE" />
+    <!-- Darker than Windows' own #C42B1C, which has only 4.3 to 1 on a selected row (#E0E0E0). -->
+    <SolidColorBrush x:Key="ProblemBrush" Color="#B42318" />
+    <SolidColorBrush x:Key="ProblemBackBrush" Color="#FDE7E9" />
+    <SolidColorBrush x:Key="InfoBrush" Color="#5C5C5C" />
+    <SolidColorBrush x:Key="InfoBackBrush" Color="#F6F6F6" />
+</ResourceDictionary>

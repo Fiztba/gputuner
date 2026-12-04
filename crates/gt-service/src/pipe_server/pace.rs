@@ -56,13 +56,11 @@ pub fn reads_afresh(method: Method) -> bool {
         Method::GetOverride | Method::PlanOverride => true,
         // The power plan.
         Method::GetCpuCap => true,
-        // While the budget is switched off its state says what would hold
-        // if it were switched on, and reads every GPU's controls for that
-        // (the second review, 2026-11-27: it was taken for an answer from
-        // memory, which it is only while the budget is on).
-        Method::GetBudget => true,
         // From memory.
         Method::Hello
+        // Since P54-R2 the budget's state is memory only, on or off: the
+        // measured total is the newest pass's, and no GPU is read for it.
+        | Method::GetBudget
         | Method::GetBaseline
         | Method::GetTelemetry
         | Method::GetHistory
@@ -81,6 +79,7 @@ pub fn reads_afresh(method: Method) -> bool {
         | Method::DeleteProfile
         | Method::Keep
         | Method::PutFirmwareImage
+        | Method::ReadFirmwareImage
         | Method::ApplyOverride
         | Method::RemoveOverride
         | Method::KeepOverride
@@ -93,8 +92,7 @@ pub fn reads_afresh(method: Method) -> bool {
         | Method::CancelCalibration
         | Method::SetSystemReserve
         | Method::SetBudgetEnabled
-        | Method::SetTotalDrawLimit
-        | Method::ForgetLearnedLimit => false,
+        | Method::SetTotalDrawLimit => false,
     }
 }
 

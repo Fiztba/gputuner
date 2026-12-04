@@ -1,17 +1,15 @@
-//! The engine's calls for the adapter power budget's numbers, their
-//! calibration, the clamp and its drain guard: the state, start, cancel,
-//! the reserve a user enters, switching the budget on and off, the total
-//! draw limit, forgetting the learned limit, the sampler's passes, the tick,
-//! the start and the stop.
+//! The engine's calls for the adapter power budget's numbers, the
+//! calibration of the reserve and the drain guard: the state, start,
+//! cancel, the reserve a user enters, switching the budget on and off, the
+//! total draw limit, the sampler's passes, the tick, the start and the
+//! stop.
 //!
-//! These are thin: each hands the engine's data folder, cap, load, meter,
-//! clock and Safe Mode to [`crate::budget`], where the rules are. A
+//! These are thin: each hands the engine's data folder, CPU limits, load,
+//! meter, clock and Safe Mode to [`crate::budget`], where the rules are. A
 //! calibration **keeps every core busy** only through the load the engine
-//! was given ([`Engine::use_calibration_load`]), and **writes the power
-//! plan** only through the cap's own control and the plan the engine was
-//! given ([`Engine::use_power_plan`]). So does the clamp, with the budget
-//! switched on: its every move goes through the cap's own control, journal
-//! first, with the account [`crate::budget::BUDGET_ACCOUNT`].
+//! was given ([`Engine::use_calibration_load`]). The drain guard's hold
+//! **writes the power plan** only through the CPU limits' own seam, journal
+//! first, with the account [`crate::budget::HOLD_ACCOUNT`].
 
 use std::sync::Arc;
 
@@ -19,9 +17,7 @@ use gt_core::budget::{BudgetState, CalibrationStep};
 use gt_core::{ControlId, GpuId, GpuState, TelemetrySample};
 
 use super::Engine;
-use crate::budget::{
-    self, BudgetChange, BudgetError, CalibrationLoad, Figures, GpuLimit, HighestLimits, LimitRead,
-};
+use crate::budget::{self, BudgetChange, BudgetError, CalibrationLoad, Figures};
 use crate::sampler::SampleEvent;
 
 /// The draw the budget counts for a GPU's sample: its reading, and 0 W for
@@ -78,23 +74,19 @@ impl Engine {
             now_ms: (self.calibration_clock)(),
             steady_ms: self.tuning.budget.steady_ms(),
             rating_mw: self.settings().adapter_rating_mw,
-            gpu_count: self.gpus.len(),
-            limits: self,
+            gpu_ids: self.gpus.iter().map(|gpu| gpu.identity.id.clone()).collect(),
             figures: self,
         }
     }
 
     /// The adapter power budget's numbers as clients see them, for
     /// `get_budget`: the adapter rating from the machine's settings, the
-    /// system reserve and the CPU minimum from the numbers' file, the
-    /// calibration under way and how the newest one ended. With the budget
-    /// off and an allowance known, what the clamp would hold is worked out
-    /// from the GPUs' limits, which are read first (read-only, nothing
-    /// locked meanwhile), except those of a GPU that rests: its limits are
-    /// what was read last ("The idle GPU": an open window asks every few
-    /// seconds, which is no reason to wake it). Everything else is memory.
+    /// reserve, the limit and the newest drain from the numbers' file, the
+    /// measured total from the newest pass, what is missing to switch on,
+    /// the guard, the calibration under way and how the newest one ended.
+    /// All from memory: no GPU, file or plan is read ("The idle GPU").
     pub fn budget_state(&self) -> BudgetState {
-        self.tuning.budget.state_read(&self.budget_ctx())
+        self.tuning.budget.state(&self.budget_ctx())
     }
 
     /// Whether a calibration is under way. From memory.
@@ -109,27 +101,19 @@ impl Engine {
         self.tuning.budget.running_step()
     }
 
-    /// Starts a calibration of `step` for the client `who`.
+    /// Starts a calibration of `step` (the reserve) for the client `who`.
     ///
     /// Refused, with nothing changed and a sentence that says what to do:
     /// while one is under way ([`BudgetError::Underway`]); in Safe Mode, for
     /// an engine with no data folder it writes or no load, with a numbers'
     /// file that cannot be read, and with no meter of the CPU package's
-    /// draw ([`BudgetError::NotAvailable`]); before the first sample, and in
-    /// the wrong power state: the CPU minimum off mains, the reserve off
+    /// draw ([`BudgetError::NotAvailable`]); before the first sample, off
     /// battery, with a battery whose rate cannot be read or shows no
-    /// discharge, or that holds less than 30 % ([`BudgetError::WrongState`]);
-    /// for the CPU minimum also with the cap unavailable
-    /// ([`BudgetError::NotAvailable`]) and with a cap of this app's applied
-    /// by hand ([`BudgetError::CapApplied`]); and while a GPU's highest
-    /// limit or its draw cannot be read, or a GPU draws more than a third of
-    /// its highest limit ([`BudgetError::WrongState`]).
+    /// discharge, or that holds less than 30 % ([`BudgetError::WrongState`]).
     ///
-    /// The CPU minimum measures the CPU's curve: it sets the cap to its
-    /// floor, which **writes the power plan**, and only then **keeps every
-    /// core busy**; the sampler's passes raise the cap a point at a time
-    /// (each a write of the plan) until the curve is done. The reserve
-    /// begins idle. Published as [`crate::EngineEvent::Budget`].
+    /// It begins idle; its second phase **keeps every core busy**. A hold
+    /// of the guard's ends first. Published as
+    /// [`crate::EngineEvent::Budget`].
     pub fn start_calibration(
         &self,
         step: CalibrationStep,
@@ -139,8 +123,7 @@ impl Engine {
     }
 
     /// Cancels the calibration under way, for the client `who`: the load is
-    /// stopped, a cap it set is taken away (**which writes the power
-    /// plan**), and the outcome says it was cancelled; nothing is stored.
+    /// stopped, and the outcome says it was cancelled; nothing is stored.
     /// With none under way it changes nothing and answers the state.
     pub fn cancel_calibration(&self, who: &str) -> BudgetChange {
         self.tuning.budget.cancel(&self.budget_ctx(), who)
@@ -164,23 +147,17 @@ impl Engine {
     /// Hands the budget one of the sampler's samples, in the order the
     /// sampler published them: each GPU's draw and power limit in force is
     /// noted, and each system sample makes, with them, one second's
-    /// readings. A calibration under way may then set the cap (**which
-    /// writes the power plan**), **start the load**, or end; with the budget
-    /// switched on, the drain guard judges the same sample first (a sag
-    /// lowers the clamp's cap for a while; a proof stores a learned limit in
-    /// the numbers' file), and the clamp may set, move or take away its cap
-    /// (**which writes the power plan**). A proof of the guard's that comes
-    /// with the cap at its floor already is handed to the safeguard, which
+    /// readings. A calibration under way may then **start the load**, or
+    /// end; with the budget switched on and none under way, the drain guard
+    /// judges the sample, and its hold on the groups of cores may **write
+    /// the power plan** through the CPU limits' seam. A proof that comes
+    /// with every group held at its floor is handed to the safeguard, which
     /// **puts back a GPU's limit above its factory maximum** where one is
     /// applied ([`Engine::battery_aside`]); a put-back of it that fails is
     /// tried again at every system sample until nothing raised is left
     /// applied. Returns the lines for the log; with no calibration under
-    /// way, the budget off and no setting aside owed it notes the sample
-    /// and works out again what the budget would hold if it were switched
-    /// on (reading the GPUs' limits only when a GPU's sample shows another
-    /// limit in force than the one read last, never because time has
-    /// passed), and publishes the
-    /// state when that changed ([`crate::EngineEvent::Budget`]).
+    /// way, the budget off and no setting aside owed it only notes the
+    /// sample, reading nothing.
     pub fn calibration_sample(&self, event: &SampleEvent) -> Vec<String> {
         match event {
             SampleEvent::Gpu { gpu, sample } => {
@@ -193,11 +170,6 @@ impl Engine {
                 // noted, without asking anything of the engine's parts.
                 let mut lines = if !self.calibration_under_way() && !self.budget_enabled() {
                     self.tuning.budget.note_system(sample);
-                    // What the budget would hold, told when it changed
-                    // (a GPU's limit, set by a profile).
-                    if !self.tuning.budget.unread() {
-                        self.tuning.budget.off_pass(&self.budget_ctx());
-                    }
                     Vec::new()
                 } else {
                     self.tuning.budget.system_sample(&self.budget_ctx(), sample)
@@ -243,11 +215,10 @@ impl Engine {
         lines
     }
 
-    /// One look at a calibration under way, and at the clamp, without a
-    /// sample: a calibration ends when the readings it needs have been
-    /// missing for ten seconds (no sample came at all), or when the cap it
-    /// set is no longer its own; the clamp lets go, taking its cap away,
-    /// when no sample has come for ten seconds. Either may **write the power
+    /// One look at a calibration under way, and at the guard's hold,
+    /// without a sample: a calibration ends when the readings it needs have
+    /// been missing for ten seconds (no sample came at all); the hold ends
+    /// when no sample has come for the guard's gap, which **writes the power
     /// plan**. Returns the lines for the log; with none under way and the
     /// budget off it reads nothing. While the numbers' file could not be
     /// read (so that the budget is not known to be on or off) it reads the
@@ -272,16 +243,12 @@ impl Engine {
     /// says what is missing: for an engine with no data folder it writes or
     /// a numbers' file that cannot be read, with no adapter rating, no
     /// system reserve, a total draw limit that leaves nothing beside the
-    /// reserve, no meter of the CPU package's draw, the cap unavailable, no
-    /// curve of the CPU, and a GPU whose highest limit is not known
-    /// ([`BudgetError::NotAvailable`]); while a calibration is under way
-    /// ([`BudgetError::Underway`]); and while a cap of this app's is applied
-    /// ([`BudgetError::CapApplied`]: clear it first). Once on, the standing
-    /// cap for the CPU's share is set at once, which **writes the power
-    /// plan**.
+    /// reserve, and no battery ([`BudgetError::NotAvailable`]); and while a
+    /// calibration is under way ([`BudgetError::Underway`]). Switching on
+    /// writes nothing to the plan.
     ///
-    /// Switching off takes away the cap the budget holds, if any, which
-    /// **writes the power plan**. Asking for what is already so changes
+    /// Switching off ends a hold of the guard's, if any, which **writes the
+    /// power plan**. Asking for what is already so changes
     /// nothing. Published as [`crate::EngineEvent::Budget`].
     pub fn set_budget_enabled(&self, enabled: bool, who: &str) -> Result<BudgetChange, BudgetError> {
         self.tuning.budget.set_enabled(&self.budget_ctx(), enabled, who)
@@ -298,79 +265,23 @@ impl Engine {
         self.tuning.budget.set_limit(&self.budget_ctx(), mw, who)
     }
 
-    /// Forgets the total draw limit the drain guard learned, for the client
-    /// `who`, with what the guard had seen before (a sag a later one would
-    /// be paired with, the watch on the charge after one), and begins the
-    /// guard's settling again; answers with the state. Writes the numbers'
-    /// file and nothing else: the allowance and the share follow at once,
-    /// the standing cap at the next pass, as for a change of the user's own
-    /// limit. With nothing learned the numbers' file and the state are not
-    /// changed (no settling); the guard forgets what it had seen all the
-    /// same. Refused while a calibration is
-    /// under way ([`BudgetError::Underway`]); for an engine with no data
-    /// folder it writes, [`BudgetError::NotAvailable`]. Published as
-    /// [`crate::EngineEvent::Budget`].
-    pub fn forget_learned_limit(&self, who: &str) -> Result<BudgetChange, BudgetError> {
-        self.tuning.budget.forget_learned(&self.budget_ctx(), who)
-    }
-
-    /// After a new adapter rating was stored (`before` was the rating until
-    /// then): forgets the learned limit, which was learned for the adapter
-    /// before, and what the drain guard had seen under that adapter (also
-    /// when nothing is learned). Writes the numbers' file and nothing else.
-    /// Returns the lines for the log.
-    pub(super) fn forget_learned_for_rating(&self, before: Option<u32>) -> Vec<String> {
-        self.tuning.budget.forget_for_rating(&self.budget_ctx(), before)
-    }
-
-    /// What a start of the service says about the clamp, on every engine
-    /// taken into use, after [`Engine::cpu_cap_at_start`]: with the budget
-    /// on, the CPU's share and the standing cap that is set as soon as the
-    /// first sample on mains has come (or, on an engine that replaces
-    /// another, that the clamp goes on as it was). Before that, a
-    /// calibration the numbers' file says is under way while none is in
-    /// this process (the service stopped without ending it) is recorded as
-    /// ended so, with the time, and its stamp cleared: that **writes the
-    /// numbers' file** and nothing else (its cap is put back by
-    /// [`Engine::cpu_cap_at_start`]). With the budget on it reads the GPUs'
-    /// controls for their highest limits, nothing locked meanwhile, except
-    /// those of a GPU that rests. Returns the lines for the log; with the budget off
-    /// and no such stamp there are none.
+    /// What a start of the service says about the budget, on every engine
+    /// taken into use, after [`Engine::cpu_cap_at_start`]: a calibration the
+    /// numbers' file says is under way while none is in this process (the
+    /// service stopped without ending it) is recorded as ended so, with the
+    /// time, and its stamp cleared, which **writes the numbers' file** and
+    /// nothing else; and, with the budget on, that the guard watches. Reads
+    /// no GPU and no plan. Returns the lines for the log.
     pub fn budget_at_start(&self) -> Vec<String> {
         self.tuning.budget.at_start(&self.budget_ctx())
     }
 
     /// Ends the calibration under way for a stop of the service or a
     /// shutdown of Windows; `why` says which, in the words of the log ("for
-    /// a stop of the service"). The load is stopped and a cap it set taken
-    /// away (**which writes the power plan**) before anything else is put
-    /// back. Returns the lines for the log. With none under way it costs one
+    /// a stop of the service"). The load is stopped. Returns the lines for the log. With none under way it costs one
     /// look at memory and waits for nothing.
     pub fn end_calibration(&self, why: &str) -> Vec<String> {
         self.tuning.budget.end_for_stop(&self.budget_ctx(), why)
-    }
-}
-
-impl HighestLimits for Engine {
-    /// The top of each GPU's power limit's range as [`Engine::controls`]
-    /// works it out: the ceiling while an override's ceiling is in force,
-    /// else the factory maximum; and the limit in force, from the same read.
-    /// Reads each GPU's controls (a vendor call); writes nothing. A GPU the
-    /// idle GPU's rule says rests (`self.idle.may_ask`, the rule the
-    /// engine's other periodic work asks) is not read unless `wake`, which
-    /// only a client's request made on purpose asks: switching the budget
-    /// on and starting the calibration of the CPU minimum.
-    fn highest_limits(&self, wake: bool) -> Vec<LimitRead> {
-        let ids: Vec<GpuId> = self.gpus.iter().map(|gpu| gpu.identity.id.clone()).collect();
-        ids.into_iter()
-            .map(|gpu| {
-                if !wake && !self.idle.may_ask(&gpu) {
-                    return LimitRead::Resting(gpu);
-                }
-                let (highest, in_force) = self.power_limit_of(&gpu);
-                LimitRead::Read(GpuLimit { gpu, highest, in_force })
-            })
-            .collect()
     }
 }
 

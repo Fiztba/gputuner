@@ -4,30 +4,69 @@ using GpuTuner.Ipc;
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>
-/// The page's part about the firmware image: one button that gives the service an image, or
-/// replaces the one it holds. The file is chosen through <see cref="FileChooser"/>, read once
-/// and whole off the UI thread, refused before anything is sent when it cannot be read, is
-/// empty or is longer than <see cref="Protocol.FirmwareImageMaxBytes"/>, and sent in pieces on
-/// the one connection. The service checks that it is this GPU's; the page shows the state it
-/// answers with, as every other answer's.
+/// The override's part about the firmware image. The service reads it from the driver itself
+/// (<c>read_firmware_image</c>) only as the first step of a raise the user asked for with Apply
+/// on the Limits page, while no map is held and the state says the read is possible
+/// (OverrideViewModel.Raise.cs); never on its own, at a refresh or at an event, so that a
+/// sleeping GPU is not woken by a look at the page (the contract's "The service reads the
+/// firmware image itself", rules 1 and 8). The fallback is one button that gives the service an
+/// image file, or replaces the one it holds: under the Limits page's Details, and in the bar on
+/// its main level only while no map is held and the read is not possible, or a read has just
+/// been refused or failed. The file is chosen through
+/// <see cref="FileChooser"/>, read once and whole off the UI thread, refused before anything is
+/// sent when it cannot be read, is empty or is longer than <see cref="Protocol.FirmwareImageMaxBytes"/>,
+/// and sent in pieces on the one connection. The service checks that it is this GPU's; the page
+/// shows the state it answers with, as every other answer's.
 /// </summary>
 public sealed partial class OverrideViewModel
 {
     /// <summary>The image being sent: for which GPU, from which file, how much of it has gone.</summary>
     private (string Gpu, string Name, long Sent, long Total)? _imageSending;
 
+    /// <summary>The GPU whose image the service is reading from the driver now; null when none is.</summary>
+    private string? _imageReading;
+
+    /// <summary>The GPU for which the latest read was refused or failed; null when none was.</summary>
+    private string? _readFailed;
+
+    /// <summary>True once the service answered that it does not know <c>read_firmware_image</c>: then it is never possible.</summary>
+    private bool _readUnknown;
+
+    /// <summary>Whether the service may be asked for the read now: a missing <c>image_read</c> means it may not.</summary>
+    private bool ReadPossible(OverrideState state) => !_readUnknown && state.ImageReadPossible;
+
+    /// <summary>
+    /// True while the picker belongs on the main level: no map is held, and the read is not
+    /// possible or has just been refused or failed for the GPU shown.
+    /// </summary>
+    public bool ShowPickerAtMain => Shown is { Map: null } state
+        && (!ReadPossible(state) || string.Equals(_readFailed, _gpu, StringComparison.Ordinal));
+
+    /// <summary>
+    /// True while no image is held and the service will read one when a limit is first raised:
+    /// the image's line says so, and the sentences about a missing map would only repeat it.
+    /// </summary>
+    public bool ReadAwaits => Shown is { Image: null, Map: null } && !ShowPickerAtMain;
+
+    /// <summary>The line that says why there is no map: not while the read still awaits the user.</summary>
+    public bool ShowNoMapLine => HasNoMap && !ReadAwaits;
+
+    /// <summary>True while there is a state and the picker is not on the main level: it is under Details then.</summary>
+    public bool ShowPickerInDetails => Shown is not null && !ShowPickerAtMain;
+
+    /// <summary>The held image's hash, when it was taken and where it is kept, for Details; empty without an image.</summary>
+    public string ImageDetailsLine => Shown?.Image is { } image ? ImageDetails(image) : string.Empty;
+
+    public bool HasImageDetails => ImageDetailsLine.Length > 0;
+
+    /// <summary>True while the Details part about the image has something to hold.</summary>
+    public bool HasImageDetailsPart => HasImageDetails || ShowPickerInDetails;
+
     /// <summary>
     /// Asks the user for the firmware image file. The window gives WPF's open-file dialog;
     /// tests give their own. Without it nothing is chosen and nothing is sent.
     /// </summary>
     public IImageFileChooser? FileChooser { get; set; }
-
-    /// <summary>
-    /// Asks the user one question with two answers, go on or cancel, and returns true for go on.
-    /// The window shows its question dialog with "Cancel" as the default; tests give their own.
-    /// Without it an image the service holds is never replaced.
-    /// </summary>
-    public Func<BudgetQuestion, bool>? AskToGoOn { get; set; }
 
     /// <summary>True while there is a state to show the button in.</summary>
     public bool ShowImageButton => Shown is not null;
@@ -42,10 +81,12 @@ public sealed partial class OverrideViewModel
 
     public string ImageNoteText => ImageNote;
 
-    /// <summary>The line while an image is being sent for the selected GPU; empty otherwise.</summary>
-    public string ImageProgressLine => _imageSending is { } sending && string.Equals(sending.Gpu, _gpu, StringComparison.Ordinal)
-        ? SendingText(sending.Name, sending.Sent, sending.Total)
-        : string.Empty;
+    /// <summary>The line while the selected GPU's image is being read from the driver or sent; empty otherwise.</summary>
+    public string ImageProgressLine =>
+        _imageReading is { } reading && string.Equals(reading, _gpu, StringComparison.Ordinal) ? ReadingImage
+        : _imageSending is { } sending && string.Equals(sending.Gpu, _gpu, StringComparison.Ordinal)
+            ? SendingText(sending.Name, sending.Sent, sending.Total)
+            : string.Empty;
 
     public bool HasImageProgress => ImageProgressLine.Length > 0;
 
@@ -111,7 +152,7 @@ public sealed partial class OverrideViewModel
         var before = Shown?.Image;
         if (before is not null)
         {
-            if (AskToGoOn?.Invoke(ReplaceQuestion(before, FileName(path), image.Length)) != true)
+            if (Put(ReplaceQuestion(before, FileName(path), image.Length)) != Answer.Go)
             {
                 Report(Part.Image, ReplaceDeclined, isError: false);
                 Render();
@@ -147,7 +188,9 @@ public sealed partial class OverrideViewModel
                 var state = await service.SendFirmwareImageAsync(gpu, image, progress, ct);
                 if (state is null || !string.Equals(state.Gpu, gpu, StringComparison.Ordinal)) return (UnreadableResult, true);
                 if (ReferenceEquals(_client, service)) Store(gpu, state, _epoch);
-                return TakenMessage(state);
+                var taken = TakenMessage(state);
+                if (!taken.Failed && string.Equals(_readFailed, gpu, StringComparison.Ordinal)) _readFailed = null;
+                return taken;
             }
             finally
             {
@@ -157,6 +200,46 @@ public sealed partial class OverrideViewModel
         })
     {
         OnRefusal = (_, refusal) => Task.FromResult(NotTaken(refusal, before)),
+    };
+
+    /// <summary>read_firmware_image, with its line while it runs; an answered read says nothing more.</summary>
+    private PageCall ReadImageCall(string gpu) => new(
+        Methods.ReadFirmwareImage, Part.Image, "Not read. ", "the firmware image was read", Writes: true,
+        async (service, ct) =>
+        {
+            _imageReading = gpu;
+            Render();
+            try
+            {
+                var state = (await service.ReadFirmwareImageAsync(gpu, ct)).State;
+                if (state is null || !string.Equals(state.Gpu, gpu, StringComparison.Ordinal))
+                {
+                    _readFailed = gpu;
+                    return (UnreadableResult, true);
+                }
+
+                if (ReferenceEquals(_client, service)) Store(gpu, state, _epoch);
+                if (string.Equals(_readFailed, gpu, StringComparison.Ordinal)) _readFailed = null;
+                return (string.Empty, false);
+            }
+            finally
+            {
+                _imageReading = null;
+                Render();
+            }
+        })
+    {
+        OnRefusal = (service, refusal) =>
+        {
+            if (ReferenceEquals(_client, service))
+            {
+                _readFailed = gpu;
+                // A service that does not know the method cannot read: the picker is the way.
+                if (refusal is OlderServiceException) _readUnknown = true;
+            }
+
+            return Task.FromResult(NotRead(refusal));
+        },
     };
 
     /// <summary>The file's name as the page says it: without its folder, which may be long.</summary>

@@ -58,7 +58,11 @@ fn a_backend_without_its_libraries_explains_everything_and_shows_no_zero() {
     let reason = |id| caps.state(id).and_then(CapabilityState::reason).map(str::to_owned);
     assert_eq!(reason(C::PlatformPowerBudget), Some(not_loaded.to_string()));
     assert_eq!(reason(C::PowerPolicies), Some(nvapi.to_string()));
-    assert_eq!(reason(C::PowerCeilingOverride), Some(OVERRIDE_NOT_BUILT.to_owned()));
+    // The override is as readable as the driver key, which needs the
+    // adapter Windows lists; this backend has none.
+    let no_adapter = Some("the display adapter was not found".to_owned());
+    assert_eq!(reason(C::PowerCeilingOverride), no_adapter);
+    assert_eq!(reason(C::ExternalModifications), no_adapter);
     assert_eq!(reason(C::PowerLimit), Some(nvml.to_string()));
 }
 

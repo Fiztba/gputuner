@@ -97,7 +97,7 @@ fn a_closed_backend_answers_every_method_without_a_library() {
     // Nothing reads; whatever would have read through a library says why
     // not. The rest give the reason they give on every machine.
     use CapabilityId as C;
-    let fixed = [C::Identity, C::TempMemory, C::PowerCeilingOverride];
+    let fixed = [C::Identity, C::TempMemory];
     for capability in capabilities.value.iter() {
         assert!(!capability.state.is_readable(), "{capability:?}");
         if !fixed.contains(&capability.id) {
@@ -121,6 +121,8 @@ fn a_closed_backend_answers_every_method_without_a_library() {
     all_restarting(&modifications.errors);
     assert!(modifications.value.is_empty());
     assert_eq!(b.read_override_values(&id), Err(restarting()));
+    assert_eq!(b.can_read_firmware_image(&id), Err(restarting()));
+    assert_eq!(b.read_firmware_image(&id), Err(restarting()));
     assert_eq!(b.encode_override_values(&id, &a_map(), &[(0x1008, 150_000)]), Err(restarting()));
     let map = b.build_power_map(&id, &[0x55, 0xAA]);
     assert_eq!(map, Err(MapError::CannotRead(ADAPTER_RESTARTING.into())));
@@ -171,6 +173,48 @@ fn closing_one_backend_closes_every_backend_of_its_discovery() {
         all_restarting(&b.sample(b.id(), 1).errors);
         assert_eq!(b.write_platform_target(b.id(), 175_000), Err(write_refused()));
     }
+}
+
+/// The firmware image read of a backend whose library did not load says
+/// so, and another GPU's id is refused first; nothing is called.
+#[test]
+fn the_firmware_image_read_without_a_library_says_why() {
+    let b = not_loaded();
+    let id = b.id().clone();
+    let missing = GpuError::LibraryUnavailable { library: "nvapi64.dll".into() };
+    assert_eq!(b.can_read_firmware_image(&id), Err(missing.clone()));
+    assert_eq!(b.read_firmware_image(&id), Err(missing));
+    let other = GpuId::new("other");
+    assert_eq!(b.can_read_firmware_image(&other), Err(GpuError::DeviceNotFound));
+    assert_eq!(b.read_firmware_image(&other), Err(GpuError::DeviceNotFound));
+    assert!(!b.is_closed());
+}
+
+#[test]
+fn the_firmware_image_reads_errors_have_their_own_sentences() {
+    use crate::backend::ceiling::image_read_error;
+    use crate::nvapi::image::ImageReadError;
+    let said = |error: NvapiError| image_read_error(error).to_string();
+    assert_eq!(
+        said(NvapiError::FunctionUnavailable("firmware image read")),
+        "not supported on this hardware: this driver offers no firmware image read"
+    );
+    assert_eq!(
+        said(NvapiError::NotSupported),
+        "not supported on this hardware: the driver does not read this GPU's firmware image"
+    );
+    assert_eq!(
+        said(NvapiError::FirmwareImage(ImageReadError::TooLong)),
+        "the driver's firmware image is longer than the 1,024,000 bytes its read hands over, so \
+         it was not read"
+    );
+    assert_eq!(said(NvapiError::Other(-130)), "NVAPI failed with vendor status -130");
+    assert_eq!(
+        said(NvapiError::VersionRefused("firmware image read")),
+        "not supported on this hardware: firmware image read (this driver refused the buffer \
+         version this build knows)"
+    );
+    assert_eq!(image_read_error(NvapiError::AdapterRestarting), restarting());
 }
 
 /// Holds the lock of `b`'s libraries on another thread for `hold`, and

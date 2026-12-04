@@ -12,10 +12,10 @@ use gt_ipc::Event;
 pub const MAX_HISTORY_SAMPLES: usize = 4096;
 /// Default and upper bound for `get_system_history`: lower than for a GPU's,
 /// so that the widest system samples the wire allows (with the battery's
-/// voltage among their fields) still fit one frame untrimmed: an hour of
-/// samples at the default pace of one a second, more than the thirty minutes
-/// the service keeps at that pace.
-pub const MAX_SYSTEM_HISTORY_SAMPLES: usize = 3_600;
+/// voltage and the cores' speeds among their fields) still fit one frame
+/// untrimmed: more than the thirty minutes the service keeps at the default
+/// pace of one a second. It was 3600 until the speeds came (2026-12-03).
+pub const MAX_SYSTEM_HISTORY_SAMPLES: usize = 3_200;
 /// Room left in a frame for the response envelope around a history result.
 const HISTORY_ENVELOPE_BYTES: usize = 4096;
 

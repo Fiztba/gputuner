@@ -10,48 +10,41 @@ public sealed partial class GpuViewModel
         {
             BaselineUntrusted = false;
             BaselineUnreadable = false;
-            Modifications = [];
-            BaselineSummary =
-                "Baseline: none recorded for this GPU yet. No value is treated as a factory value.";
+            HasModifications = false;
+            BaselineFindings = [];
+            BaselineLine = BaselineNone;
             return;
         }
 
         BaselineUnreadable = false;
-        Modifications = (baseline.Modifications ?? []).Select(Format.Modification).ToList();
+        var found = Findings(baseline.Modifications);
+        HasModifications = (baseline.Modifications ?? []).Count > 0;
         BaselineUntrusted = !baseline.Trusted;
-        BaselineSummary = !baseline.Trusted
-            ? "Baseline NOT trusted. This machine does not appear to be at factory state, so the " +
-              "defaults it reports are not treated as factory values." +
-              (HasModifications ? string.Empty : " The service did not itemise what it found.")
-            : HasModifications
-                ? "Baseline marked trusted by the service, but it lists the modifications below."
-                : TrustedSummary(baseline.Notes);
+        // A trusted baseline's notes are worth knowing and do not make it untrusted.
+        BaselineFindings = found.Count > 0 || !baseline.Trusted ? found : Findings(baseline.Notes);
+        BaselineLine = !baseline.Trusted ? BaselineNotFactory
+            : HasModifications ? BaselineChanged
+            : BaselineFactory;
     }
 
     /// <summary>
-    /// The line for a trusted baseline. Notes are added as the service worded them: they are
-    /// worth knowing and do not make the baseline untrusted.
+    /// What the service found, one line each, as it worded it: the first letter raised, a
+    /// stop at the end. A finding without words is left out.
     /// </summary>
-    internal static string TrustedSummary(IReadOnlyList<ExternalModification>? notes)
-    {
-        const string trusted =
-            "Baseline trusted: no external modifications were detected when it was recorded.";
-        var sentences = (notes ?? [])
-            .Where(note => note is not null && !string.IsNullOrWhiteSpace(note.Description))
-            .Select(note => Format.WithStop(note.Description))
+    internal static IReadOnlyList<string> Findings(IReadOnlyList<ExternalModification>? found) =>
+        (found ?? [])
+            .Where(f => f is not null && !string.IsNullOrWhiteSpace(f.Description))
+            .Select(f => Format.Sentence(f.Description))
             .ToList();
-        return sentences.Count == 0 ? trusted : trusted + " Noted: " + string.Join(" ", sentences);
-    }
 
     /// <summary>The baseline failed to load: unknown, which is not the same as "not factory state".</summary>
     public void ApplyBaselineError(string message)
     {
         BaselineUntrusted = false;
         BaselineUnreadable = true;
-        Modifications = [];
-        BaselineSummary =
-            "Baseline could not be read (" + message + "). Until it can, reported defaults are " +
-            "not treated as factory values.";
+        HasModifications = false;
+        BaselineFindings = string.IsNullOrWhiteSpace(message) ? [] : [Format.Sentence(message)];
+        BaselineLine = BaselineNotRead;
     }
 
     /// <summary>
@@ -117,6 +110,8 @@ public sealed partial class GpuViewModel
         }
 
         TempLimitMc = s?.TempLimitMc;
+        // Overview rounds the sample's numbers itself; it hears of each new one here.
+        Raise(nameof(LatestSample));
         SampleNote = sample is null
             ? "No sample available."
             : s is null ? string.Empty

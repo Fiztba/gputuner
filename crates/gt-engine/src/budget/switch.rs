@@ -1,28 +1,23 @@
-//! Switching the budget on and off, and the user's own total draw limit
-//! ("The clamp", choices 3 and 4): both stored in the numbers' file with the
-//! same discipline as the numbers.
+//! Switching the budget on and off, and the user's own total draw limit:
+//! both stored in the numbers' file with the same discipline as the
+//! numbers.
 //!
-//! - *Switching on* is refused, with nothing changed and a sentence that
-//!   says what is missing: with no data folder this engine writes, a
-//!   numbers' file that cannot be read, a calibration under way, no adapter
-//!   rating, no system reserve, a limit that leaves nothing beside the
-//!   reserve, no energy meter, the cap unavailable here, a cap of this
-//!   app's applied (clear it first), no curve of the CPU, and a GPU whose
-//!   highest limit is not known. Once on, the standing cap is set at once
-//!   through the cap control, **which writes the power plan**.
-//! - *Switching off* takes the budget's cap away, if it holds one, through
-//!   the cap control: **which writes the power plan**.
+//! - *Switching on* means that the guard watches. It is refused, with
+//!   nothing changed and a sentence that says what is missing: with no data
+//!   folder this engine writes, a numbers' file that cannot be read, a
+//!   calibration under way, and whatever [`Budget::missing`] names (no
+//!   adapter rating, no system reserve, no battery). Nothing is written to
+//!   the power plan by it.
+//! - *Switching off* ends a hold of the guard's at once, through the CPU
+//!   limits' seam: **which writes the power plan** where a hold is in force.
 //! - *The total draw limit* is judged by
 //!   [`gt_core::budget::check_total_draw_limit`]; `None` goes back to the
 //!   adapter's rating.
 
-use gt_core::budget::{check_total_draw_limit, watts_text};
-use gt_core::cpu_cap::CpuCapStatus;
+use gt_core::budget::{check_total_draw_limit, total_draw_limit_in_use, watts_text};
 
-use super::clamp::{allowance, budget_cap, BUDGET_ACCOUNT};
-use super::governor::Governor;
 use super::ops::no_folder;
-use super::{file, higher, Budget, BudgetChange, BudgetError, BudgetFile, Ctx};
+use super::{file, Budget, BudgetChange, BudgetError, BudgetFile, Ctx};
 
 fn w(mw: u32) -> String {
     watts_text(i64::from(mw))
@@ -48,160 +43,68 @@ impl Budget {
 
     /// Switches the budget on or off for the client `who`. See the module
     /// documentation for the refusals. Switching off **writes the power
-    /// plan** where the budget holds a cap.
+    /// plan** where the guard holds the CPU.
     pub(crate) fn set_enabled(
         &self,
         ctx: &Ctx<'_>,
         on: bool,
         who: &str,
     ) -> Result<BudgetChange, BudgetError> {
-        // A switch-on reads every GPU's limits, a resting one too (a client
-        // asks on purpose): before the operation is taken, so that no vendor
-        // call is made with it held.
-        let fetched = self.fetch_if(ctx, on, true);
         let (_op, ctx) = self.begin(ctx);
         let ctx = &ctx;
-        self.keep_if(fetched);
         let (current, (dir, trust)) = self.writable(ctx)?;
         let words = if on { "on" } else { "off" };
         if current.enabled == on {
-            let line = format!(
-                "budget: switching the budget {words} was asked by {who}, and it is {words} \
-                 already, so nothing was changed"
-            );
+            let line = format!("budget: {who} asked for it {words}; it is {words} already");
             return Ok(BudgetChange { state: self.state(ctx), lines: vec![line] });
         }
         if on {
-            if let Some(refusal) = self.on_refusal(ctx, &current) {
-                return Err(refusal);
+            if self.under_way() {
+                return Err(BudgetError::Underway("A calibration is under way. Wait for it to end.".to_owned()));
+            }
+            let missing = self.missing(ctx, &current);
+            if !missing.is_empty() {
+                return Err(BudgetError::NotAvailable(missing.join(" ")));
             }
         }
-        let seen = self.mem().governor.floor_seen_mw();
-        let next = BudgetFile {
-            enabled: on,
-            floor_draw_seen_mw: higher(current.floor_draw_seen_mw, seen),
-            ..current
-        };
+        let next = BudgetFile { enabled: on, ..current };
         file::save(dir, trust, &next).map_err(BudgetError::Store)?;
-        let allowance = allowance(&next, ctx.rating_mw);
+        let mut lines = Vec::new();
         {
             let mut mem = self.mem();
             mem.file = Ok(next);
-            mem.governor = Governor::new();
-            mem.announced = true;
             // A new guard: it settles from its first reading on mains.
             mem.guard = super::guard::Guard::new();
-            mem.guard_ceiling = None;
-            mem.guard_trimming = false;
         }
-        let mut lines = Vec::new();
         if on {
-            let allowance = allowance.map_or_else(|why| why, |mw| format!("{} W", w(mw)));
-            lines.push(format!(
-                "budget: switched on by {who}, with an allowance of {allowance} for the CPU package \
-                 and the GPUs together: the standing cap is set at once"
-            ));
-            lines.extend(self.clamp_stand(ctx));
+            lines.push(format!("budget: switched on by {who}: the drain guard watches"));
         } else {
             lines.push(format!("budget: switched off by {who}"));
-            lines.extend(self.release(ctx, who));
+            lines.extend(self.end_hold(ctx, "the budget was switched off"));
         }
         Ok(BudgetChange { state: self.publish(ctx), lines })
     }
 
-    /// Why the budget may not be switched on now; `None` when it may.
-    /// Reads the cap's state (the power plan), nothing else.
-    fn on_refusal(&self, ctx: &Ctx<'_>, current: &BudgetFile) -> Option<BudgetError> {
-        let not_available = |text: String| Some(BudgetError::NotAvailable(text));
-        if self.under_way() {
-            return Some(BudgetError::Underway(
-                "a calibration is under way: switch the budget on once it has ended".to_owned(),
-            ));
-        }
-        if ctx.rating_mw.is_none() {
-            return not_available(
-                "no adapter rating is stored: enter the rating printed on the power adapter, then \
-                 switch the budget on"
-                    .to_owned(),
-            );
-        }
-        if current.reserve.is_none() {
-            return not_available(
-                "no system reserve is stored: measure it on battery with the calibration, or enter \
-                 it, then switch the budget on"
-                    .to_owned(),
-            );
-        }
-        if let Err(why) = allowance(current, ctx.rating_mw) {
-            return not_available(format!("{why}: lower the reserve or raise the limit first"));
-        }
-        if let Err(why) = &ctx.meter {
-            return not_available(format!(
-                "the CPU package's draw cannot be read here, so the budget has nothing to steer \
-                 by: {why}"
-            ));
-        }
-        let cap = ctx.caps.state(&ctx.cap);
-        if cap.status == CpuCapStatus::Unavailable {
-            let reason = cap.reason.unwrap_or_default();
-            return not_available(format!(
-                "the cap on the processor's frequency cannot be set here, so the budget has no \
-                 lever: {reason}"
-            ));
-        }
-        if let Some(entry) = ctx.caps.entry() {
-            return Some(BudgetError::CapApplied(format!(
-                "a cap of {} MHz on the processor's frequency is applied by hand: clear it first, \
-                 then switch the budget on",
-                entry.applied_mhz
-            )));
-        }
-        if current.cpu_curve.is_empty() {
-            return not_available(
-                "no curve of the CPU is stored, so there is no cap to stand for its share: run the \
-                 calibration of the CPU minimum on mains, which measures it, then switch the budget \
-                 on"
-                    .to_owned(),
-            );
-        }
-        // As read for this switch-on, just before the operation was taken.
-        if let Err(why) = self.limits_total(ctx) {
-            return not_available(format!("{why}: switch the budget on once it can be read"));
-        }
-        None
-    }
-
-    /// Takes away the cap the budget holds, for a switch off by `who`.
-    /// **Writes the power plan** where it holds one. Returns the lines.
-    fn release(&self, ctx: &Ctx<'_>, who: &str) -> Vec<String> {
-        let Some(entry) = budget_cap(ctx) else {
-            return vec!["budget: it held no cap, so nothing was taken away".to_owned()];
-        };
-        let account = format!("{BUDGET_ACCOUNT}, switched off by {who}");
-        match ctx.caps.clear(&ctx.cap, &account) {
-            Ok(change) => change.lines,
-            Err(error) => vec![format!(
-                "budget: its cap of {} MHz could not be taken away: {error}; it stays in the power \
-                 plan until it is cleared, the service stops, or the service starts next",
-                entry.applied_mhz
-            )],
-        }
+    /// What is missing before the budget can be switched on, from `file` and
+    /// the newest sample, each a short sentence: the adapter's rating, the
+    /// system reserve, a limit above the reserve, and a battery. Memory only.
+    pub(super) fn missing(&self, ctx: &Ctx<'_>, file: &BudgetFile) -> Vec<String> {
+        let battery = self.mem().newest.map(|sample| sample.battery_present);
+        missing_of(ctx.rating_mw, file, battery)
     }
 
     /// Stores the user's own total draw limit (`Some`, in milliwatts), or
     /// goes back to the adapter's rating (`None`), for the client `who`.
-    /// Writes the numbers' file and nothing else; the clamp steers by it
-    /// from its next pass.
+    /// Writes the numbers' file and nothing else; the guard judges by it
+    /// from its next reading.
     pub(crate) fn set_limit(
         &self,
         ctx: &Ctx<'_>,
         mw: Option<u32>,
         who: &str,
     ) -> Result<BudgetChange, BudgetError> {
-        let fetched = self.fetch_for_request(ctx);
         let (_op, ctx) = self.begin(ctx);
         let ctx = &ctx;
-        self.keep_if(fetched);
         let (current, (dir, trust)) = self.writable(ctx)?;
         if let Some(mw) = mw {
             let reserve = current.reserve.map(|reserve| reserve.mw);
@@ -210,21 +113,46 @@ impl Budget {
         let was = current.total_draw_limit_mw;
         let next = BudgetFile { total_draw_limit_mw: mw, ..current };
         file::save(dir, trust, &next).map_err(BudgetError::Store)?;
-        let allowance = allowance(&next, ctx.rating_mw)
-            .map_or_else(|why| format!("none ({why})"), |mw| format!("{} W", w(mw)));
         self.mem().file = Ok(next);
-        let was = was.map_or("the adapter's rating".to_owned(), |mw| format!("{} W", w(mw)));
+        let was = was.map_or("the rating".to_owned(), |mw| format!("{} W", w(mw)));
         let line = match mw {
-            Some(mw) => format!(
-                "budget: the total draw limit is {} W, set by {who} (it was {was}); the allowance is \
-                 {allowance}",
-                w(mw)
-            ),
-            None => format!(
-                "budget: the total draw limit is the adapter's rating again, for {who} (it was \
-                 {was}); the allowance is {allowance}"
-            ),
+            Some(mw) => format!("budget: the total draw limit is {} W, set by {who} (it was {was})", w(mw)),
+            None => format!("budget: the total draw limit is the rating again, for {who} (it was {was})"),
         };
         Ok(BudgetChange { state: self.publish(ctx), lines: vec![line] })
     }
 }
+
+/// [`Budget::missing`] from the rating, the file and the newest sample's
+/// word on the battery (`None`: no sample yet). Pure.
+pub(super) fn missing_of(rating_mw: Option<u32>, file: &BudgetFile, battery: Option<Option<bool>>) -> Vec<String> {
+    let mut missing = Vec::new();
+    let limit = total_draw_limit_in_use(rating_mw, file.total_draw_limit_mw);
+    if limit.is_none() {
+        missing.push(NO_RATING.to_owned());
+    }
+    match (file.reserve, limit) {
+        (None, _) => missing.push(NO_RESERVE.to_owned()),
+        (Some(reserve), Some(limit)) if limit <= reserve.mw => missing.push(format!(
+            "The limit of {} W leaves nothing beside the reserve of {} W.",
+            w(limit),
+            w(reserve.mw)
+        )),
+        _ => {}
+    }
+    match battery {
+        None => missing.push(BATTERY_NOT_READ.to_owned()),
+        Some(Some(true)) => {}
+        Some(_) => missing.push(NO_BATTERY.to_owned()),
+    }
+    missing
+}
+
+/// What is missing without a rating.
+pub const NO_RATING: &str = "No adapter rating.";
+/// What is missing without a reserve.
+pub const NO_RESERVE: &str = "No system reserve.";
+/// What is missing without a battery.
+pub const NO_BATTERY: &str = "No battery found.";
+/// What is missing before the first sample.
+pub const BATTERY_NOT_READ: &str = "The battery has not been read yet.";

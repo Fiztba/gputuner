@@ -43,3 +43,6 @@ public sealed class TileViewModel : ObservableObject
 }
 
 public sealed record CapabilityRow(string Name, string State, string Reason, bool IsUnverified);
+
+/// <summary>Something a GPU does not give, with the service's reason.</summary>
+public sealed record MissingRow(string Name, string Reason);

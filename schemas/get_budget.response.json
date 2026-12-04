@@ -6,35 +6,20 @@
       "enabled": false,
       "adapter_rating_mw": null,
       "total_draw_limit_mw": null,
-      "floor_draw_seen_mw": null,
-      "clamp": {
-        "status": "off",
-        "reason": null,
-        "allowance_mw": null,
-        "cpu_mw": null,
-        "gpus_mw": null,
-        "cap_mhz": null,
-        "over_by_mw": null,
-        "fitting_sustained_mw": null,
-        "gpu_limits_mw": null,
-        "cpu_share_mw": null,
-        "standing_cap_mhz": null,
-        "fitting_none": null
-      },
+      "limit_in_use_mw": null,
       "reserve": null,
-      "cpu_minimum": null,
-      "cpu_curve": [],
-      "curve_margin_percent": 15,
-      "curve_rise_end_mhz": null,
+      "missing": [
+        "No adapter rating.",
+        "No system reserve."
+      ],
       "calibration": null,
       "last_calibration": null,
-      "limit_in_use_mw": null,
       "guard": {
         "status": "off",
         "reason": null,
-        "learned": null,
+        "hold": null,
+        "last_drain": null,
         "last_sag": null,
-        "not_learned": null,
         "settling_until_unix_s": null,
         "battery_aside": null
       }

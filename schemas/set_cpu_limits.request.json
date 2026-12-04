@@ -1,0 +1,11 @@
+{
+  "id": 63,
+  "method": "set_cpu_cap",
+  "params": {
+    "limits": [
+      { "class": 2, "mhz": 4500 },
+      { "class": 1, "mhz": null },
+      { "class": 0, "mhz": 3000 }
+    ]
+  }
+}

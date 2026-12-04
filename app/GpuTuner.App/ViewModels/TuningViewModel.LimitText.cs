@@ -36,10 +36,26 @@ public sealed partial class TuningViewModel
             ? $"{kind.InSentence} at {kind.Show(value)}, above its factory maximum of {kind.Show(known)}"
             : $"{kind.InSentence} at {kind.Show(value)}, whose factory maximum is not known here";
 
-    /// <summary>The one question before a slider goes above its factory maximum for the first time.</summary>
-    internal static string AboveFactoryQuestion(LimitKind kind, long value, long max) =>
-        $"Set {kind.InSentence} to {kind.Show(value)}, above its factory maximum of {kind.Show(max)}? " +
-        SafetyWarningWords + " Nothing is changed until you press Apply.";
+    internal const string AboveTitle = "Apply above the factory maximum?";
+
+    internal const string AboveGoLabel = "Apply";
+
+    /// <summary>
+    /// The one question Apply asks before it sends limits above their factory maximum, within the
+    /// maximum in force: a line for each such limit, and how it is undone. The safety sentence is
+    /// under "More details".
+    /// </summary>
+    internal static Question AboveQuestion(IReadOnlyList<(LimitKind Kind, long Value, long Factory)> above) => new(
+        AboveTitle,
+        [
+            .. above.Select(a => GoesToWords(a.Kind, a.Value, a.Factory)),
+            above.Count == 1 ? "Put back returns it at once." : "Put back returns them at once.",
+        ],
+        AboveGoLabel)
+    {
+        Details = SafetyWarningWords,
+        IsCaution = true,
+    };
 
     /// <summary>The line under the buttons while a moved slider stands above its factory maximum.</summary>
     internal static string AboveNeedsElevation(LimitKind kind, long value, long max)
@@ -73,8 +89,9 @@ public sealed partial class TuningViewModel
 
     /// <summary>
     /// What the service applied of <paramref name="sent"/>, as the answer gives it; then which
-    /// of them were confirmed for the first time; then the limits that stay applied from before.
-    /// <paramref name="lead"/> is the start of the line ("Applied and read back").
+    /// of them were confirmed for the first time. <paramref name="lead"/> is the start of the
+    /// line ("Applied and read back"). What stays applied from before is not said here: each
+    /// limit's row shows what is applied on it (the owner's item 5: the outcome is one line).
     /// </summary>
     private static string AppliedWords(string lead, ApplyResult? result, IReadOnlyList<LimitKind> sent)
     {
@@ -91,13 +108,6 @@ public sealed partial class TuningViewModel
         {
             text += " This is the first confirmed change of " +
                     LimitKinds.Join(confirmed.Select(kind => kind.InSentence).ToList()) + " on this GPU and driver.";
-        }
-
-        var kept = applied.Where(v => !sent.Contains(v.Kind)).ToList();
-        if (kept.Count > 0)
-        {
-            text += " Still applied from before: " +
-                    LimitKinds.Join(kept.Select(v => v.Kind.Name + " " + v.Kind.Show(v.Value)).ToList()) + ".";
         }
 
         return text;

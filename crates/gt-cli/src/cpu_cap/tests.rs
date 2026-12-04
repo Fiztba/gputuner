@@ -161,7 +161,7 @@ fn each_refusal_of_a_change_is_said_in_its_words() {
         for code in ["out_of_range", "not_available", "readback_mismatch"] {
             let mut fake = service();
             fake.refuse(method, code, "the cap is not set in Safe Mode");
-            let refused = error(&mut fake, action);
+            let refused = error(&mut fake, action.clone());
             assert_eq!(refused.to_string(), "the cap is not set in Safe Mode", "{code}");
         }
     }
@@ -245,6 +245,58 @@ fn a_reply_without_a_state_is_unexpected_data() {
     }
 }
 
+/// The groups form: the kinds are mapped to the classes `get_cpu_cap`
+/// names, and the request is the `limits` example's.
+#[test]
+fn a_limit_for_each_group_is_sent_by_class_after_the_groups_are_read() {
+    use gt_core::cpu_cap::CoreGroupKind::{Efficiency, Middle, Performance};
+    let mut fake = service();
+    let limited = example("set_cpu_limits.response.json")["result"].clone();
+    fake.answer(Method::SetCpuCap, Answer::Result(limited));
+    let asked = Action::SetGroups(vec![(Performance, Some(4500)), (Middle, None), (Efficiency, Some(3000))]);
+    let shown = text(&mut fake, asked.clone());
+    let request = example("set_cpu_limits.request.json");
+    assert_eq!(
+        fake.calls,
+        vec![(Method::GetCpuCap, json!({})), (Method::SetCpuCap, request["params"].clone())]
+    );
+    assert!(shown.contains("\n  Performance cores (2): limit 4500 MHz; the plan held no limit before\n"), "{shown}");
+    assert!(shown.contains("\n  Middle cores (2): no limit; the plan held no limit before\n"), "{shown}");
+    assert!(shown.contains("\n  Efficiency cores (4): limit 3000 MHz; the plan held no limit before\n"), "{shown}");
+    let json = json_of(&mut service(), asked);
+    assert_eq!(json["action"], "set");
+}
+
+#[test]
+fn a_group_the_machine_lacks_is_refused_with_the_groups_it_has() {
+    let mut fake = service();
+    let mut two = example("get_cpu_cap.response.json")["result"].clone();
+    two["state"]["groups"].as_array_mut().unwrap().remove(1);
+    fake.answer(Method::GetCpuCap, Answer::Result(two));
+    let refused = error(&mut fake, Action::SetGroups(vec![(gt_core::cpu_cap::CoreGroupKind::Middle, Some(3000))]));
+    assert_eq!(refused.to_string(), "this machine has no group 'middle'; it has: performance, efficiency");
+    assert_eq!(fake.calls, vec![(Method::GetCpuCap, json!({}))], "nothing is set");
+    // A service that names no groups.
+    let mut older = example("get_cpu_cap.response.json")["result"].clone();
+    older["state"].as_object_mut().unwrap().remove("groups");
+    let mut fake = service();
+    fake.answer(Method::GetCpuCap, Answer::Result(older));
+    let refused = error(&mut fake, Action::SetGroups(vec![(gt_core::cpu_cap::CoreGroupKind::All, None)]));
+    assert!(refused.to_string().contains("names no groups of cores"), "{refused}");
+}
+
+#[test]
+fn a_hold_in_force_is_shown_beside_the_limit() {
+    let mut state = state_of("set_cpu_limits.response.json");
+    state["groups"][0]["guard_mhz"] = json!(2800);
+    state["groups"][0]["written_mhz"] = json!(2800);
+    let shown = text::show("service", &state, NOW);
+    assert!(
+        shown.contains("\n  Performance cores (2): limit 4500 MHz; held to 2800 MHz for now; the plan held no limit before\n"),
+        "{shown}"
+    );
+}
+
 #[test]
 fn a_refusal_because_the_budget_owns_the_cap_is_printed_as_the_service_said_it() {
     // While the adapter power budget is on it owns the cap, and the service
@@ -256,7 +308,7 @@ fn a_refusal_because_the_budget_owns_the_cap_is_printed_as_the_service_said_it()
         for code in ["not_available", "out_of_range"] {
             let mut fake = service();
             fake.refuse(method, code, sentence);
-            let refused = error(&mut fake, action);
+            let refused = error(&mut fake, action.clone());
             assert!(matches!(refused, CliError::Refused(_)), "{code}: {refused:?}");
             assert_eq!(refused.to_string(), sentence, "{code}");
             assert_eq!(crate::failure_code(&refused), 1);

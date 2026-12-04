@@ -82,32 +82,28 @@ public sealed class PowerLimitsTextTests
     }
 
     [Fact]
-    public void TheCardHasNoControlThatChangesAnythingAndNamesItsToggleAndButton()
+    public void TheCardHasNoControlAtAllNotEvenAReadAgainButton()
     {
         var xaml = XDocument.Load(Path.Combine(
             FakeService.RepositoryFolder("app"), "GpuTuner.App", "PowerLimitsView.xaml"));
 
+        // The owner's item 6: the window reads the power policies again by itself.
         Assert.Empty(xaml.Descendants(Wpf + "Slider"));
         Assert.Empty(xaml.Descendants(Wpf + "TextBox"));
-        var button = Assert.Single(xaml.Descendants(Wpf + "Button"));
-        Assert.Equal("Read again", (string?)button.Attribute("Content"));
-        Assert.Equal("Read the power limits again", (string?)button.Attribute("AutomationProperties.Name"));
-        var toggle = Assert.Single(xaml.Descendants(Wpf + "CheckBox"));
-        Assert.Equal("Show the power policies", (string?)toggle.Attribute("AutomationProperties.Name"));
-        Assert.Equal("Show the power policies", PowerLimitsViewModel.ShowPoliciesText);
+        Assert.Empty(xaml.Descendants(Wpf + "Button"));
+        Assert.Empty(xaml.Descendants(Wpf + "CheckBox"));
     }
 
     [Fact]
     public async Task TheRealCardBindsALaptopReadingAndLaysItOutWithoutClipping()
     {
-        await using var session = await TuningSession.StartAsync(ui: WpfHost.Ui);
+        await using var session = await TuningSession.StartAsync(ui: WpfHost.Ui, page: MainViewModel.LimitsPageIndex);
         await session.Ui.Until(
-            () => session.Window.PowerLimitsCard is { HasReading: true, CanReadAgain: true }, "the card has a reading");
+            () => session.Window.PowerLimitsCard is { HasReading: true, CanRead: true }, "the card has a reading");
 
-        var (texts, toggleName, buttonEnabled, clipped) = await session.Ui.RunAsync(async () =>
+        var (texts, clipped) = await session.Ui.RunAsync(async () =>
         {
             var card = session.Window.PowerLimitsCard;
-            card.ShowPolicies = true;
             var view = new PowerLimitsView { DataContext = card, Width = 704 };
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             view.Measure(new Size(704, 2000));
@@ -116,19 +112,16 @@ public sealed class PowerLimitsTextTests
             var shown = new List<string>();
             var clips = new List<string>();
             Walk(view, shown, clips);
-            var toggle = (CheckBox)view.FindName("PoliciesToggle");
-            var button = (Button)view.FindName("ReadAgainButton");
-            return (shown, AutomationProperties.GetName(toggle), button.IsEnabled, clips);
+            return (shown, clips);
         });
 
-        Assert.Contains("Power limits", texts);
+        // The table is shown whole: it is in Details already.
+        Assert.Contains("Power policies", texts);
         Assert.Contains("115.0 W and 140.0 W", texts);
         Assert.Contains(PowerLimitsViewModel.TargetBoundsNote, texts);
         Assert.Contains("none of its own", texts);
         Assert.Contains("Placeholders, meaning no limit: 0.", texts);
         Assert.Contains("policy_16: channel 40 is not among the channels the driver describes.", texts);
-        Assert.Equal("Show the power policies", toggleName);
-        Assert.True(buttonEnabled);
         Assert.Empty(clipped);
     }
 

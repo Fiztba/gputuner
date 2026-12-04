@@ -211,6 +211,12 @@ fn check_override_state(state: &OverrideState) {
     assert_eq!(state.status, OverrideStatus::None, "this build writes no override");
     // There is a map, or the reason there is none: never both, never neither.
     assert_eq!(state.map.is_some(), state.no_map_reason.is_none());
+    // A read from the driver is possible, or the sentence says why not.
+    assert_eq!(state.image_read.possible, state.image_read.reason.is_none());
+    // With values in the key it is never possible.
+    if !state.key_values.is_empty() {
+        assert!(!state.image_read.possible);
+    }
     if let Some(image) = &state.image {
         assert_eq!(image.sha256.len(), 64);
         assert!(image.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
@@ -286,6 +292,16 @@ fn every_schema_file_round_trips_through_its_type() {
     let power = check_method::<GetPowerPolicies>(&mut seen);
     let ceiling = check_method::<GetOverride>(&mut seen).state;
     let taken = check_method::<PutFirmwareImage>(&mut seen);
+    let read = check_method::<gt_ipc::methods::ReadFirmwareImage>(&mut seen);
+    // The read kept an image from the driver, which says so; the state is
+    // what a taken image gives otherwise.
+    assert!(read.read);
+    check_override_state(&read.state);
+    let from_driver = read.state.image.as_ref().expect("the image that was read");
+    assert_eq!(from_driver.source, gt_core::ImageSource::Driver);
+    let mut as_a_file = read.state.clone();
+    as_a_file.image.as_mut().unwrap().source = gt_core::ImageSource::File;
+    assert_eq!(Some(&as_a_file), taken.state.as_ref());
     let written = check_method::<gt_ipc::methods::ApplyOverride>(&mut seen).state;
     let removed = check_method::<gt_ipc::methods::RemoveOverride>(&mut seen);
     // What was written is the app's own, and is in the key byte for byte.
@@ -383,11 +399,47 @@ fn every_schema_file_round_trips_through_its_type() {
     assert_eq!(capped.before_mhz, cap.mains_mhz, "what a put-back writes is what was there");
     let cleared = check_method::<gt_ipc::methods::ClearCpuCap>(&mut seen).state;
     assert_eq!(cleared, cap, "cleared is as before");
+    // A limit for each group of cores (since 2026-12-03): one asked for by
+    // class, one taken away; the class without a limit is not written.
+    let name = "set_cpu_limits.request.json";
+    let request: Request = round_trip(name, &load(name));
+    assert_eq!(Method::from_name(&request.method), Some(Method::SetCpuCap));
+    let params: gt_ipc::methods::SetCpuCapParams = round_trip(name, &request.params);
+    let Ok(gt_ipc::methods::CpuCapAsk::Limits(asked)) = params.ask() else {
+        panic!("{name}: limits are expected")
+    };
+    let mut limits_examples = vec![name.to_owned()];
+    let name = "set_cpu_limits.response.json";
+    let response: Response = round_trip(name, &load(name));
+    assert_eq!(response.id, request.id, "{name}: id must match the request");
+    let result = response.outcome.unwrap_or_else(|e| panic!("{name}: {}", e.message));
+    let limited: gt_ipc::methods::SetCpuCapResult = round_trip(name, &result);
+    let groups = limited.state.groups.expect("the groups of cores");
+    for limit in &asked {
+        let group = groups.iter().find(|group| group.class == limit.class).expect("a group");
+        assert_eq!(group.limit_mhz, limit.mhz);
+        assert_eq!(group.written_mhz, limit.mhz);
+    }
+    limits_examples.push(name.to_owned());
+    // A state with holds: the plan holds the lower of the limit and the hold.
+    let name = "get_cpu_cap_held.response.json";
+    let response: Response = round_trip(name, &load(name));
+    let result = response.outcome.unwrap_or_else(|e| panic!("{name}: {}", e.message));
+    let held: gt_ipc::methods::GetCpuCapResult = round_trip(name, &result);
+    for group in held.state.groups.expect("the groups of cores") {
+        let lower = match (group.limit_mhz, group.guard_mhz) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        assert_eq!(group.written_mhz, lower, "class {}", group.class);
+    }
+    limits_examples.push(name.to_owned());
     // The budget's numbers: nothing measured yet; a calibration of the
     // reserve begun; one cancelled; a reserve the user entered.
     use gt_core::budget::{CalibrationPhase, CalibrationStep, ReserveOrigin};
     let budget = check_method::<gt_ipc::methods::GetBudget>(&mut seen).state;
-    assert!(budget.reserve.is_none() && budget.cpu_minimum.is_none() && budget.calibration.is_none());
+    assert!(budget.reserve.is_none() && budget.calibration.is_none() && budget.measured.is_none());
+    assert_eq!(budget.missing, ["No adapter rating.", "No system reserve."]);
     let begun = check_method::<gt_ipc::methods::StartCalibration>(&mut seen).state;
     let run = begun.calibration.expect("a calibration is under way");
     assert_eq!((run.step, run.phase), (CalibrationStep::Reserve, CalibrationPhase::Idle));
@@ -398,34 +450,74 @@ fn every_schema_file_round_trips_through_its_type() {
     let entered = check_method::<gt_ipc::methods::SetSystemReserve>(&mut seen).state;
     let reserve = entered.reserve.expect("a reserve is stored");
     assert_eq!((reserve.mw, reserve.origin), (35_000, ReserveOrigin::Entered));
-    // The clamp: off until it is switched on; switched on, holding the CPU
-    // down; and a total draw limit of the user's own.
-    use gt_core::budget::ClampStatus;
-    assert!(!budget.enabled && budget.clamp.status == ClampStatus::Off);
+    // Switched on: the guard watches; a total draw limit of the user's own,
+    // and the guard settling after it.
+    use gt_core::guard::{DrainSign, GuardStatus};
+    assert!(!budget.enabled && budget.guard.status == GuardStatus::Off);
     let on = check_method::<gt_ipc::methods::SetBudgetEnabled>(&mut seen).state;
-    assert!(on.enabled);
-    assert_eq!(on.clamp.status, ClampStatus::Holding);
-    assert_eq!(on.clamp.allowance_mw, gt_core::budget::allowance_mw(330_000, 31_000));
-    assert!(on.clamp.cap_mhz.is_some() && on.clamp.over_by_mw.is_none());
+    assert!(on.enabled && on.missing.is_empty());
+    assert_eq!((on.guard.status, on.limit_in_use_mw), (GuardStatus::Watching, Some(330_000)));
     let limited = check_method::<gt_ipc::methods::SetTotalDrawLimit>(&mut seen).state;
-    assert_eq!(limited.total_draw_limit_mw, Some(300_000));
-    assert_eq!(limited.clamp.allowance_mw, gt_core::budget::allowance_mw(300_000, 31_000));
-    // The drain guard: watching with nothing learned; a limit it learned
-    // and holds the allowance to; and that limit forgotten.
-    use gt_core::guard::{GuardProof, GuardStatus};
-    assert_eq!(on.guard.status, GuardStatus::Watching);
-    assert!(on.guard.learned.is_none() && on.limit_in_use_mw == Some(330_000));
-    assert_eq!(budget.guard.status, GuardStatus::Off);
-    let forgotten = check_method::<gt_ipc::methods::ForgetLearnedLimit>(&mut seen).state;
-    assert!(forgotten.guard.learned.is_none());
-    assert_eq!(forgotten.limit_in_use_mw, Some(300_000));
-    assert_eq!(forgotten.clamp.allowance_mw, gt_core::budget::allowance_mw(300_000, 31_000));
+    assert_eq!((limited.total_draw_limit_mw, limited.limit_in_use_mw), (Some(300_000), Some(300_000)));
+    assert_eq!(limited.guard.status, GuardStatus::Settling);
+    assert!(limited.guard.settling_until_unix_s.is_some());
+    // Every measured total in an example is the sum of its parts.
+    for state in [&entered, &on, &limited] {
+        let m = state.measured.as_ref().expect("a measured total");
+        assert_eq!(m.total_mw, Some(m.cpu_mw.unwrap() + m.gpus_mw.unwrap() + m.reserve_mw));
+        assert_eq!(Some(m.limit_mw), state.limit_in_use_mw);
+    }
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
+    seen.extend(limits_examples);
+    // The guard's states (rules 13 to 19): stepping down, holding with a
+    // doubled wait, rising, cannot watch, and a newest drain after a hold
+    // that reached the floor and set a raised limit aside.
+    let guard_state = |name: &str| -> gt_core::budget::BudgetState {
+        let response: Response = round_trip(name, &load(name));
+        let result = response.outcome.unwrap_or_else(|e| panic!("{name}: {}", e.message));
+        round_trip::<gt_ipc::methods::GetBudgetResult>(name, &result).state
+    };
+    let stepping = guard_state("get_budget_stepping_down.response.json");
+    assert_eq!(stepping.guard.status, GuardStatus::SteppingDown);
+    let hold = stepping.guard.hold.as_ref().expect("a hold");
+    assert_eq!(hold.stay_s, gt_core::guard::HOLD_STAY_SECONDS);
+    assert_eq!(stepping.guard.last_drain.as_ref().map(|drain| drain.sign), Some(DrainSign::Sag));
+    let holding = guard_state("get_budget_holding.response.json");
+    assert_eq!(holding.guard.status, GuardStatus::Holding);
+    let hold = holding.guard.hold.as_ref().expect("a hold");
+    assert_eq!(hold.stay_s, gt_core::guard::doubled_stay_s(gt_core::guard::HOLD_STAY_SECONDS));
+    assert!(hold.rises_at_unix_s.is_some());
+    let rising = guard_state("get_budget_rising.response.json");
+    assert_eq!(rising.guard.status, GuardStatus::Rising);
+    assert!(rising.guard.hold.as_ref().is_some_and(|hold| hold.rises_at_unix_s.is_none()));
+    let blind = guard_state("get_budget_cannot_watch.response.json");
+    assert_eq!(blind.guard.status, GuardStatus::CannotWatch);
+    assert!(blind.guard.reason.is_some());
+    let unknown = blind.measured.expect("a measured total");
+    assert!(unknown.total_mw.is_none() && !unknown.gpus_unknown.is_empty());
+    let drained = guard_state("get_budget_drain.response.json");
+    assert_eq!(drained.guard.status, GuardStatus::Watching);
+    let drain = drained.guard.last_drain.expect("a newest drain");
+    assert_eq!(drain.sign, DrainSign::Discharging);
+    assert!(drain.lowest.iter().all(|hold| hold.mhz == gt_core::guard::HOLD_FLOOR_MHZ));
+    assert!(drained.guard.battery_aside.is_some_and(|aside| aside.put_back));
+    let at_limit = drained.measured.expect("a measured total");
+    assert!(!at_limit.gpus_at_limit.is_empty());
+    for name in [
+        "get_budget_stepping_down.response.json",
+        "get_budget_holding.response.json",
+        "get_budget_rising.response.json",
+        "get_budget_cannot_watch.response.json",
+        "get_budget_drain.response.json",
+    ] {
+        seen.insert(name.to_owned());
+    }
     // The `override` event's example was checked above, beside the state it carries.
     seen.insert("override.event.json".to_owned());
     seen.insert("override_reload_guard.event.json".to_owned());
-    // The `budget` event: a calibration that ended with both numbers stored.
+    // The `budget` event: a calibration that ended with the reserve stored;
+    // off, with everything stored, and the measured total shown.
     let name = "budget.event.json";
     let event: Event = round_trip(name, &load(name));
     assert_eq!(event.event, gt_ipc::methods::BUDGET_EVENT);
@@ -433,31 +525,18 @@ fn every_schema_file_round_trips_through_its_type() {
     let measured = data.state.reserve.expect("the event's example carries a measured reserve");
     assert_eq!(measured.origin, ReserveOrigin::Measured);
     assert_eq!(Some(measured.mw), measured.idle_mw.max(measured.loaded_mw), "the higher figure is stored");
-    assert!(data.state.cpu_minimum.is_some() && data.state.last_calibration.is_some_and(|last| last.stored));
-    // The event's example also carries a limit the guard learned, a sag
-    // that has ended and a proof it did not learn from; the limit in use
-    // is the learned one, and the would-hold allowance is worked from it.
-    let guard = &data.state.guard;
-    let learned = guard.learned.expect("the event's example carries a learned limit");
-    assert_eq!(learned.proof, GuardProof::SecondSag);
-    assert_eq!(
-        Some(learned.mw),
-        gt_core::guard::learned_limit_mw(learned.draw_mw, measured.mw, 330_000),
-        "the example's learned limit follows the rule"
-    );
-    assert_eq!(data.state.limit_in_use_mw, Some(learned.mw));
-    assert_eq!(data.state.clamp.allowance_mw, gt_core::budget::allowance_mw(learned.mw, measured.mw));
-    let share = data.state.clamp.cpu_share_mw.expect("a share is left under the learned limit");
-    // The band is that of the example's own limit in use, the learned one.
-    let band = gt_core::budget::clamp_band_mw(learned.mw);
-    assert_eq!(
-        gt_core::budget::standing_cap(&data.state.cpu_curve, share, band),
-        data.state.clamp.standing_cap_mhz.map(gt_core::budget::StandingCap::Cap),
-        "the example's standing cap follows the learned limit"
-    );
-    let sag = guard.last_sag.expect("the event's example carries a sag");
-    assert!(sag.fall_mv >= gt_core::guard::sag_mv(sag.resting_mv) && sag.ended_at_unix_s.is_some());
-    assert_eq!(guard.not_learned.map(|not| not.proof), Some(GuardProof::Discharging));
+    assert!(data.state.last_calibration.is_some_and(|last| last.stored));
+    assert!(!data.state.enabled && data.state.missing.is_empty());
+    assert_eq!(data.state.guard.status, GuardStatus::Off);
+    let total = data.state.measured.as_ref().expect("off, the measured total is shown");
+    assert_eq!(total.reserve_mw, measured.mw);
+    // No example names a field this step removed.
+    for removed in ["clamp", "cpu_minimum", "cpu_curve", "floor_draw_seen_mw", "curve_margin_percent", "curve_rise_end_mhz"] {
+        assert!(event.data["state"].get(removed).is_none(), "{removed}");
+    }
+    for removed in ["learned", "not_learned"] {
+        assert!(event.data["state"]["guard"].get(removed).is_none(), "{removed}");
+    }
     // A numbers' file that was read: no `file_unread` in any example, as an
     // older service sends none. One that could not be read: its reason.
     assert_eq!(data.state.file_unread, None);
@@ -644,8 +723,7 @@ fn access_levels_follow_the_contract() {
             | Method::CancelCalibration
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
-            | Method::SetTotalDrawLimit
-            | Method::ForgetLearnedLimit => Access::Configure,
+            | Method::SetTotalDrawLimit => Access::Configure,
             // The two methods that change hardware, within its own limits,
             // and the three that change the stored profiles.
             Method::Apply
@@ -657,6 +735,7 @@ fn access_levels_follow_the_contract() {
             | Method::ClearCpuCap => Access::Tune,
             // The first step towards a change beyond factory limits.
             Method::PutFirmwareImage
+            | Method::ReadFirmwareImage
             | Method::ApplyOverride
             | Method::RemoveOverride
             | Method::KeepOverride
@@ -680,6 +759,7 @@ fn access_levels_follow_the_contract() {
         Method::ALL.into_iter().filter(|m| m.access() == Access::Override).collect();
     let expected = [
         Method::PutFirmwareImage,
+        Method::ReadFirmwareImage,
         Method::ApplyOverride,
         Method::RemoveOverride,
         Method::KeepOverride,
@@ -770,4 +850,44 @@ fn set_adapter_rating_needs_the_field_but_accepts_null() {
     assert!(parse(r#"{"rating_mw":-1}"#).is_err());
     let cleared = SetAdapterRatingParams { rating_mw: None };
     assert_eq!(serde_json::to_string(&cleared).unwrap(), r#"{"rating_mw":null}"#);
+}
+
+/// `read_firmware_image` on the wire: `{gpu}` in, `{read, state}` out, the
+/// state's `image` with `source`, and `image_read` always there.
+#[test]
+fn read_firmware_image_has_its_fixed_wire_shape() {
+    use gt_core::ImageSource;
+    use gt_ipc::methods::{ReadFirmwareImage, ReadFirmwareImageParams, ReadFirmwareImageResult};
+    assert_eq!(ReadFirmwareImage::NAME, "read_firmware_image");
+    assert_eq!(Method::from_name("read_firmware_image"), Some(Method::ReadFirmwareImage));
+    assert_eq!(Method::ReadFirmwareImage.access(), Access::Override);
+
+    let request = load("read_firmware_image.request.json");
+    let keys: BTreeSet<&str> =
+        request["params"].as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, BTreeSet::from(["gpu"]));
+    let params: ReadFirmwareImageParams = round_trip("read params", &request["params"]);
+    assert_eq!(params.gpu, GpuId::new("pci-10de-2860-0100"));
+    assert!(serde_json::from_value::<ReadFirmwareImageParams>(serde_json::json!({})).is_err());
+
+    let result = load("read_firmware_image.response.json")["result"].clone();
+    let keys: BTreeSet<&str> = result.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, BTreeSet::from(["read", "state"]));
+    let read = &result["state"]["image_read"];
+    assert_eq!(read, &serde_json::json!({ "possible": true, "reason": null }));
+    assert_eq!(result["state"]["image"]["source"], Value::from("driver"));
+    // Nothing read: `read` is false, and the state is as it was.
+    let mut held = result.clone();
+    held["read"] = Value::from(false);
+    let typed: ReadFirmwareImageResult = round_trip("nothing read", &held);
+    assert!(!typed.read);
+
+    // An older answer without `source` and `image_read` reads as a file's,
+    // with nothing said about a read.
+    let mut older = result.clone();
+    older["state"]["image"].as_object_mut().unwrap().remove("source");
+    older["state"].as_object_mut().unwrap().remove("image_read");
+    let older: ReadFirmwareImageResult = serde_json::from_value(older).unwrap();
+    assert_eq!(older.state.image.unwrap().source, ImageSource::File);
+    assert!(!older.state.image_read.possible && older.state.image_read.reason.is_none());
 }

@@ -111,6 +111,7 @@ public sealed partial class MainViewModel
     {
         foreach (var gpu in Gpus) gpu.MarkStale();
         PowerCard.MarkStale();
+        IsStale = true;
         Status = $"Connected to service {ServiceVersion}, but no readings have arrived for " +
                  $"{StaleAfter(intervalMs).TotalSeconds:0} seconds. The values shown are stale.";
     }
@@ -135,6 +136,7 @@ public sealed partial class MainViewModel
         CpuCapCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
+        IsStale = false;
         IsConnected = false;
         WaitingReason = string.Empty;
     }
@@ -154,6 +156,7 @@ public sealed partial class MainViewModel
         BudgetCard.SetClient(null);
         CpuCapCard.SetClient(null);
         Status = reason;
+        IsStale = false;
         IsConnected = false;
         WaitingReason = reason;
     }
@@ -172,8 +175,15 @@ public sealed partial class MainViewModel
         EventHandler<SystemTelemetryEvent> onSystemTelemetry = (_, e) => PostEvent(() => OnSystemTelemetry(e));
         // Attached before the session is read, so that a change made while it is being read
         // is not missed: the card notes it and reads that GPU again once it has the connection.
-        EventHandler<TuningEvent> onTuning = (_, e) =>
-            PostEvent(() => TuningCard.OnTuningEvent(e.State));
+        // A change heard of moves the power limit in force too; the Limits page reads the power
+        // policies again. One that comes during the card's own call is that call's: the card
+        // says so itself once the call is answered (TuningViewModel.Changed).
+        EventHandler<TuningEvent> onTuning = (_, e) => PostEvent(() =>
+        {
+            var own = TuningCard.IsCalling;
+            TuningCard.OnTuningEvent(e.State);
+            if (!own) PowerLimitsCard.OnChange(e.State?.Gpu);
+        });
         // The same for the stored profiles. The card is told which connection the list came
         // from: it shows a list only from the connection it holds, and asks again otherwise.
         EventHandler<ProfilesEvent> onProfiles = (_, e) =>
@@ -187,11 +197,11 @@ public sealed partial class MainViewModel
             PostEvent(() => OverrideCard.OnOverrideEvent(e.State));
         client.ProfilesChanged += onProfiles;
         client.OverrideChanged += onOverride;
-        // The budget's state comes whole with its event too, the clamp's live figures with it.
+        // The budget's state comes whole with its event too, the measured total with it.
         EventHandler<BudgetEvent> onBudget = (_, e) => PostEvent(() => BudgetCard.OnBudgetEvent(e.State));
         client.BudgetChanged += onBudget;
-        // The CPU frequency cap's state comes whole with its event: a cap set from the command
-        // line, or an incident, shows while the page is open.
+        // The CPU limits' state comes whole with its event: a limit set from the command line,
+        // the battery guard's hold, or an incident, shows on the Limits page as it comes.
         EventHandler<CpuCapEvent> onCpuCap = (_, e) => PostEvent(() => CpuCapCard.OnCpuCapEvent(e.State));
         client.CpuCapChanged += onCpuCap;
         try
@@ -217,8 +227,8 @@ public sealed partial class MainViewModel
             // The budget page reads the budget now, and any call of its own that goes
             // unanswered ends the session in the same way.
             BudgetCard.SetClient(client, ex => lost.TrySetResult(ex));
-            // The CPU frequency cap's block reads the cap now; an unanswered read ends the
-            // session in the same way.
+            // The CPU limits are read now; an unanswered read or call ends the session in the
+            // same way.
             CpuCapCard.SetClient(client, ex => lost.TrySetResult(ex));
             // The window's own calls (the compatibility report) end the session in the same way.
             _dropSession = ex => lost.TrySetResult(ex);
@@ -226,6 +236,7 @@ public sealed partial class MainViewModel
                 ? data.Hello.ServiceVersion
                 : $"{data.Hello.ServiceVersion} ({data.Hello.Build})";
             Status = $"Connected to service {ServiceVersion}. Updating every {subscription.IntervalMs} ms.";
+            IsStale = false;
             WaitingReason = string.Empty;
             IsConnected = true;
             Raise(nameof(HasNoGpus));
@@ -244,7 +255,11 @@ public sealed partial class MainViewModel
                 var silent = Environment.TickCount64 - Interlocked.Read(ref _lastEventTicks)
                              >= (long)staleAfter.TotalMilliseconds;
                 if (silent && !stale) MarkStale(subscription.IntervalMs);
-                else if (!silent && stale) Status = connectedStatus;
+                else if (!silent && stale)
+                {
+                    Status = connectedStatus;
+                    IsStale = false;
+                }
                 stale = silent;
             }
 
@@ -277,7 +292,7 @@ public sealed partial class MainViewModel
     {
         if (e?.Sample is not { } sample) return;
         PowerCard.ApplyEvent(sample);
-        BudgetCard.ObservePowerSource(sample.OnAc);
+        BudgetCard.ObserveSystem(sample);
     }
 
     /// <summary>A pushed GPU sample, for the GPU it names.</summary>

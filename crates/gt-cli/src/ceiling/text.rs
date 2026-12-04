@@ -212,12 +212,28 @@ pub(crate) fn image_words(image: &FirmwareImageInfo) -> String {
     } else {
         "held in memory only, not stored"
     };
+    let source = match image.source {
+        gt_core::ImageSource::File => "",
+        gt_core::ImageSource::Driver => ", read from the driver",
+    };
     format!(
-        "{} bytes, SHA-256 {}, taken {}, {kept}",
+        "{} bytes, SHA-256 {}, taken {}{source}, {kept}",
         image.bytes,
         image.sha256,
         when::utc(image.taken_at_unix_s)
     )
+}
+
+/// Whether the service can read the firmware image from the driver now, in
+/// the words of a state line; said where no image is held. Pure.
+pub(crate) fn image_read_words(state: &OverrideState) -> String {
+    match (&state.image_read.reason, state.image_read.possible) {
+        (_, true) => "possible: 'gputuner override image' from an administrator terminal asks \
+                      the service to read it"
+            .to_owned(),
+        (Some(why), false) => format!("not possible now: {why}"),
+        (None, false) => "not known: the service did not say".to_owned(),
+    }
 }
 
 /// A policy's name in a sentence: `the total board power policy`, or
@@ -392,6 +408,7 @@ pub(crate) fn state_lines(out: &mut String, label: &str, state: &OverrideState) 
         }
         None => {
             let _ = writeln!(out, "  firmware image: none has been given; {HOW_TO_GIVE}");
+            let _ = writeln!(out, "  read from the driver: {}", image_read_words(state));
         }
     }
     match (&state.map, &state.no_map_reason) {

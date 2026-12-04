@@ -6,9 +6,9 @@ public sealed partial class TuningViewModel
 {
     /// <summary>
     /// Asks the user the one question before a profile is deleted and returns the answer. The
-    /// window sets it; with nobody to ask, nothing is deleted.
+    /// window sets it; with nobody to ask, or a question that cannot be shown, nothing is deleted.
     /// </summary>
-    public Func<string, bool>? ConfirmDelete { get; set; }
+    public Func<Question, Answer>? AskDelete { get; set; }
 
     /// <summary>
     /// Reads the stored profiles, the whole list or none of it. An older service and any
@@ -131,7 +131,7 @@ public sealed partial class TuningViewModel
     {
         if (Row(id) is not { CanDelete: true } row) return;
         var name = row.Name;
-        if (ConfirmDelete?.Invoke(DeleteQuestion(name)) != true) return;
+        if (Question.AskOrCancel(AskDelete, DeleteQuestion(name, row.ApplyAtStart)) != Answer.Go) return;
 
         // The question may have stood open for a while. A read of the card's own is waited
         // for; after that the profile must still be one that can be deleted.

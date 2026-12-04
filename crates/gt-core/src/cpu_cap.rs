@@ -1,11 +1,14 @@
 //! The cap on the processor's frequency: the CPU's lever of the adapter power
-//! budget (`docs/ARCHITECTURE.md`, "The CPU's lever").
+//! budget (`docs/ARCHITECTURE.md`, "The CPU's lever"), and since 2026-12-03
+//! one limit for each group of cores ("The adapter budget without its rule,
+//! and CPU limits for each group of cores").
 //!
 //! The cap is the mains value of Windows' power setting "Maximum processor
-//! frequency" in the active power plan, the same number for each of the
-//! efficiency classes Windows has the setting for. This module holds what
-//! every crate agrees on: the state on the wire, the range this app offers,
-//! and the rule that a request only ever lowers. It reads and writes nothing.
+//! frequency" in the active power plan, one value for each efficiency class
+//! of the processor's cores. A *group* is a class that has cores on the
+//! machine. This module holds what every crate agrees on: the state on the
+//! wire, the groups and their names, the range this app offers, and the rule
+//! that a request only ever lowers. It reads and writes nothing.
 
 use serde::{Deserialize, Serialize};
 
@@ -160,6 +163,184 @@ pub struct CpuCapState {
     /// older service never sends it, and every class was there for it.
     #[serde(default)]
     pub absent_classes: Vec<usize>,
+    /// The groups of cores, one for each efficiency class that has cores on
+    /// the machine, from the highest class down. `None` when they could not
+    /// be read, and from an older service, which never sends them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<CpuGroupState>>,
+}
+
+/// A logical processor as Windows numbers it: its processor group and its
+/// number within that group (the counters name it `<group>,<number>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct LogicalProcessor {
+    /// The processor group.
+    pub group: u16,
+    /// The number within the group.
+    pub number: u8,
+}
+
+/// One efficiency class of the processor's cores, as Windows reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreGroup {
+    /// The efficiency class (`0` is the most efficient).
+    pub class: usize,
+    /// How many cores are of this class.
+    pub cores: u32,
+    /// Their logical processors, in order.
+    pub logical_processors: Vec<LogicalProcessor>,
+}
+
+/// What this app calls a group of cores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreGroupKind {
+    /// The only class there is.
+    All,
+    /// The highest class that has cores.
+    Performance,
+    /// The lowest class that has cores.
+    Efficiency,
+    /// A class between the two.
+    Middle,
+}
+
+impl CoreGroupKind {
+    /// The word a user types for it on the command line.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Performance => "performance",
+            Self::Efficiency => "efficiency",
+            Self::Middle => "middle",
+        }
+    }
+
+    /// The kind a word names, in any letter case.
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::All, Self::Performance, Self::Efficiency, Self::Middle]
+            .into_iter()
+            .find(|kind| kind.word().eq_ignore_ascii_case(word))
+    }
+
+    /// The group's name for people: "Performance cores".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "All cores",
+            Self::Performance => "Performance cores",
+            Self::Efficiency => "Efficiency cores",
+            Self::Middle => "Middle cores",
+        }
+    }
+}
+
+/// The kind of the group of `class` among the classes that have cores,
+/// `classes`: `all` where there is one; otherwise the highest is
+/// `performance`, the lowest `efficiency`, one between `middle`. Pure.
+pub fn group_kind(class: usize, classes: &[usize]) -> CoreGroupKind {
+    let (Some(&low), Some(&high)) = (classes.iter().min(), classes.iter().max()) else {
+        return CoreGroupKind::All;
+    };
+    if low == high {
+        CoreGroupKind::All
+    } else if class >= high {
+        CoreGroupKind::Performance
+    } else if class <= low {
+        CoreGroupKind::Efficiency
+    } else {
+        CoreGroupKind::Middle
+    }
+}
+
+/// One group of cores as the service sees it now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CpuGroupState {
+    /// The efficiency class.
+    pub class: usize,
+    /// What this app calls the group.
+    pub kind: CoreGroupKind,
+    /// How many cores it has.
+    pub cores: u32,
+    /// Its logical processors.
+    pub logical_processors: Vec<LogicalProcessor>,
+    /// The user's limit, in megahertz; `None`: no limit.
+    pub limit_mhz: Option<u32>,
+    /// The battery guard's hold, in megahertz; `None`: no hold.
+    pub guard_mhz: Option<u32>,
+    /// What the plan holds from this app for the class, the lower of the
+    /// two; `None`: nothing of this app's.
+    pub written_mhz: Option<u32>,
+    /// What the plan held for the class before this app's first change
+    /// (`0`: no limit); while nothing is applied, what it holds now. `None`
+    /// when the plan could not be read.
+    pub before_mhz: Option<u32>,
+    /// The top of the clients' sliders: the highest frequency the processor
+    /// names for a core of the group, rounded up to 100 MHz, else
+    /// [`CPU_TOP_DEFAULT_MHZ`].
+    pub top_mhz: u32,
+}
+
+/// One class's limit in a request: `mhz` `None` takes the limit away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CpuLimit {
+    /// The efficiency class.
+    pub class: usize,
+    /// The limit in megahertz; `None`: no limit.
+    pub mhz: Option<u32>,
+}
+
+/// A limit, or none, for each efficiency class Windows has the setting for.
+pub type ClassLimits = [Option<u32>; CPU_CAP_CLASSES];
+
+/// The top of a group's range where the processor names none, in megahertz.
+pub const CPU_TOP_DEFAULT_MHZ: u32 = 6_000;
+
+/// A group's top from the highest frequency the processor names for it
+/// (CPUID leaf 16h's maximum, in megahertz): rounded up to a whole
+/// [`CPU_CAP_STEP_MHZ`]; [`CPU_TOP_DEFAULT_MHZ`] for none or `0`. Pure.
+pub fn group_top(named_mhz: Option<u32>) -> u32 {
+    match named_mhz {
+        Some(mhz) if mhz > 0 && mhz <= CPU_CAP_SANITY_MHZ => mhz.div_ceil(CPU_CAP_STEP_MHZ) * CPU_CAP_STEP_MHZ,
+        _ => CPU_TOP_DEFAULT_MHZ,
+    }
+}
+
+/// The highest speed each efficiency class's cores ran at in one reading,
+/// in megahertz: one place per class; `None` where none was read.
+pub type ClassSpeeds = [Option<u32>; CPU_CAP_CLASSES];
+
+/// The highest speed of each class among `speeds` (one reading of each
+/// logical processor, in megahertz), with the classes from `groups`. A
+/// logical processor of no group, or of a class Windows has no setting
+/// for, is left out. Pure.
+pub fn class_speeds(groups: &[CoreGroup], speeds: &[(LogicalProcessor, u32)]) -> ClassSpeeds {
+    let mut out: ClassSpeeds = [None; CPU_CAP_CLASSES];
+    for (processor, mhz) in speeds {
+        let Some(group) = groups.iter().find(|group| group.logical_processors.contains(processor)) else {
+            continue;
+        };
+        if let Some(slot) = out.get_mut(group.class) {
+            *slot = Some(slot.map_or(*mhz, |known| known.max(*mhz)));
+        }
+    }
+    out
+}
+
+/// Checks a limit of `asked` MHz for one class against the range and
+/// against `before`, what the plan held for that class before this app's
+/// first change (`0`: no limit). Pure.
+pub fn check_class_limit(asked: u32, before: u32) -> Result<(), CpuCapRefusal> {
+    check_cpu_cap(asked, &[before, 0, 0])
+}
+
+/// Classes as words: `class 2`, `classes 0 and 1`. Pure.
+pub fn classes_words(classes: &[usize]) -> String {
+    let numbers = classes.iter().map(usize::to_string).collect::<Vec<_>>().join(" and ");
+    if classes.len() == 1 {
+        format!("class {numbers}")
+    } else {
+        format!("classes {numbers}")
+    }
 }
 
 /// Why a cap is refused before anything is written.
@@ -199,6 +380,20 @@ pub enum CpuCapRefusal {
         asked: u32,
         /// The lowest cap the plan holds.
         existing: u32,
+    },
+    /// A class that has no cores on this machine.
+    #[error("this processor has no cores of efficiency class {class}; it has {has}")]
+    NoSuchGroup {
+        /// The class asked for.
+        class: usize,
+        /// The classes it has, in words.
+        has: String,
+    },
+    /// The same class named twice in one request.
+    #[error("efficiency class {class} is named twice")]
+    Repeated {
+        /// The class.
+        class: usize,
     },
 }
 
@@ -279,18 +474,91 @@ mod tests {
             highest_mhz: None,
             last_incident: None,
             absent_classes: vec![2],
+            groups: None,
         };
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["status"], "applied");
         assert_eq!(json["mains_mhz"], serde_json::json!([3000, 3000, 3000]));
         assert_eq!(json["absent_classes"], serde_json::json!([2]));
         assert!(json["highest_mhz"].is_null() && json["last_incident"].is_null());
+        assert!(json.get("groups").is_none(), "groups not read are not said");
         assert_eq!(serde_json::from_value::<CpuCapState>(json.clone()).unwrap(), state);
         // An older service sends no list: every class is there.
         let mut older = json;
         older.as_object_mut().unwrap().remove("absent_classes");
         let read = serde_json::from_value::<CpuCapState>(older).unwrap();
         assert!(read.absent_classes.is_empty());
+        assert!(read.groups.is_none());
+    }
+
+    #[test]
+    fn groups_are_named_by_their_place_among_the_classes_with_cores() {
+        assert_eq!(group_kind(1, &[1]), CoreGroupKind::All);
+        assert_eq!(group_kind(0, &[0]), CoreGroupKind::All);
+        assert_eq!(group_kind(1, &[0, 1]), CoreGroupKind::Performance);
+        assert_eq!(group_kind(0, &[0, 1]), CoreGroupKind::Efficiency);
+        assert_eq!(group_kind(2, &[0, 1, 2]), CoreGroupKind::Performance);
+        assert_eq!(group_kind(1, &[0, 1, 2]), CoreGroupKind::Middle);
+        assert_eq!(group_kind(0, &[0, 2]), CoreGroupKind::Efficiency);
+        assert_eq!(CoreGroupKind::from_word("Performance"), Some(CoreGroupKind::Performance));
+        assert_eq!(CoreGroupKind::from_word("big"), None);
+        assert_eq!(serde_json::to_value(CoreGroupKind::Middle).unwrap(), "middle");
+    }
+
+    #[test]
+    fn a_group_top_is_rounded_up_and_has_a_default() {
+        assert_eq!(group_top(Some(5_400)), 5_400);
+        assert_eq!(group_top(Some(5_401)), 5_500);
+        assert_eq!(group_top(Some(3_750)), 3_800);
+        assert_eq!(group_top(Some(0)), CPU_TOP_DEFAULT_MHZ);
+        assert_eq!(group_top(None), CPU_TOP_DEFAULT_MHZ);
+        assert_eq!(group_top(Some(90_000)), CPU_TOP_DEFAULT_MHZ);
+    }
+
+    #[test]
+    fn a_class_limit_only_lowers_that_class() {
+        assert_eq!(check_class_limit(4_500, 0), Ok(()));
+        assert_eq!(check_class_limit(3_000, 3_000), Ok(()));
+        assert_eq!(
+            check_class_limit(3_100, 3_000),
+            Err(CpuCapRefusal::WouldRaise { asked: 3_100, existing: 3_000 })
+        );
+        assert!(check_class_limit(900, 0).is_err());
+        assert_eq!(classes_words(&[2]), "class 2");
+        assert_eq!(classes_words(&[0, 1]), "classes 0 and 1");
+    }
+
+    #[test]
+    fn the_speeds_come_to_the_highest_of_each_class() {
+        let lp = |number| LogicalProcessor { group: 0, number };
+        let groups = vec![
+            CoreGroup { class: 1, cores: 1, logical_processors: vec![lp(0), lp(1)] },
+            CoreGroup { class: 0, cores: 2, logical_processors: vec![lp(2), lp(3)] },
+        ];
+        let read = [(lp(0), 4_300), (lp(1), 4_500), (lp(2), 3_000), (lp(3), 2_900), (lp(9), 9_000)];
+        assert_eq!(class_speeds(&groups, &read), [Some(3_000), Some(4_500), None]);
+        assert_eq!(class_speeds(&groups, &[]), [None, None, None]);
+    }
+
+    #[test]
+    fn a_group_state_and_a_limit_round_trip() {
+        let group = CpuGroupState {
+            class: 1,
+            kind: CoreGroupKind::Performance,
+            cores: 8,
+            logical_processors: vec![LogicalProcessor { group: 0, number: 0 }],
+            limit_mhz: Some(4_500),
+            guard_mhz: None,
+            written_mhz: Some(4_500),
+            before_mhz: Some(0),
+            top_mhz: 5_400,
+        };
+        let json = serde_json::to_value(&group).unwrap();
+        assert!(json["guard_mhz"].is_null());
+        assert_eq!(json["logical_processors"][0], serde_json::json!({ "group": 0, "number": 0 }));
+        assert_eq!(serde_json::from_value::<CpuGroupState>(json).unwrap(), group);
+        let limit: CpuLimit = serde_json::from_str(r#"{"class":0,"mhz":null}"#).unwrap();
+        assert_eq!(limit, CpuLimit { class: 0, mhz: None });
     }
 
     #[test]

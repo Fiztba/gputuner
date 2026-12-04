@@ -9,6 +9,11 @@
 //!   hands it to the service (`put_firmware_image`, in pieces), which needs
 //!   the `override` level: an elevated administrator. With `--direct` the
 //!   in-process engine builds the map from it and nothing is stored.
+//! - `override image [--gpu <id>]`, with no file, asks the service to read
+//!   the firmware image from the driver itself and keep it
+//!   (`read_firmware_image`; see [`image::read`]). Needs the `override`
+//!   level, like the file; it has no `--direct` form: only the service reads
+//!   the image, and the file stays the other way in.
 //! - `override plan ... [--gpu <id>]` asks what a request would write and
 //!   what stands in the way (`plan_override`; see [`plan`]). It only reads.
 //! - `override apply ... [--yes] [--gpu <id>]` takes the same request.
@@ -45,7 +50,9 @@
 //! `--json` prints `{"gpus": [ ... ], "settings": ..., "settings_error": ...}`
 //! for `override` (one `get_override` state per GPU, and the machine settings
 //! or why they could not be read) and `{"gpus": [ ... ]}` for `override
-//! image`; for `override plan`, and for `override apply` without `--yes`,
+//! image <file>`; `{"gpus": [ ... ], "read": ...}` for `override image`
+//! without a file, the state and whether this request read the image; for
+//! `override plan`, and for `override apply` without `--yes`,
 //! the plan; for `override remove-foreign` without `--yes`, `{"gpu": ...,
 //! "foreign": [ ... ]}`, the values it would remove; for `override apply
 //! --yes`, `override remove`, `override remove-foreign --yes`, `override
@@ -101,6 +108,8 @@ pub enum Action {
     Show,
     /// Hand the firmware image in this file over.
     Image(PathBuf),
+    /// Ask the service to read the firmware image from the driver itself.
+    ReadImage,
     /// Print what this request would write, and what stands in the way.
     Plan(OverrideRequest),
     /// Write this request, when `write` (`--yes`) says so; otherwise only
@@ -183,7 +192,7 @@ impl Override {
     /// service and checks the terminal's rights itself.
     pub fn override_command(&self) -> Option<&'static str> {
         match self.action {
-            Action::Image(_) => Some(IMAGE_COMMAND),
+            Action::Image(_) | Action::ReadImage => Some(IMAGE_COMMAND),
             Action::Apply { .. } | Action::ApplyNow { .. } => Some(apply::APPLY_COMMAND),
             Action::Remove | Action::RemoveNow { .. } => Some(remove::REMOVE_COMMAND),
             Action::Reload { .. } => Some(reload::RELOAD_COMMAND),
@@ -210,12 +219,14 @@ impl Override {
     }
 
     /// The command as the user types it, when it has no `--direct` form:
-    /// `override apply`, `override remove`, `override remove-foreign`,
-    /// `override keep` and `override allow-unvalidated`, which only the
-    /// service carries out.
+    /// `override image` without a file (only the service reads the image
+    /// from the driver), `override apply`, `override remove`, `override
+    /// remove-foreign`, `override keep` and `override allow-unvalidated`,
+    /// which only the service carries out.
     pub fn service_only(&self) -> Option<&'static str> {
         match self.action {
-            Action::Apply { .. }
+            Action::ReadImage
+            | Action::Apply { .. }
             | Action::ApplyNow { .. }
             | Action::Remove
             | Action::RemoveNow { .. }
@@ -292,17 +303,12 @@ pub fn parse(
         ["allow-unvalidated", ..] => {
             return Err(usage("too many arguments for 'override allow-unvalidated'"))
         }
-        ["image"] => {
-            return Err(usage(
-                "override image needs the firmware image file (for example: gputuner override \
-                 image C:\\firmware.rom)",
-            ))
-        }
+        ["image"] => Action::ReadImage,
         ["image", file] => Action::Image(PathBuf::from(file)),
         ["image", ..] => return Err(usage("too many arguments for 'override image'")),
         [other, ..] => {
             return Err(usage(format!(
-                "unknown override action '{other}' (use: image <file>, plan, apply, remove, \
+                "unknown override action '{other}' (use: image [<file>], plan, apply, remove, \
                  remove-foreign, keep, reload, allow-unvalidated <on|off>)"
             )))
         }
@@ -408,6 +414,10 @@ pub(crate) fn run_in(
             let gpu = the_one(gpus, wanted, IMAGE_COMMAND)?;
             image::run(source, &gpu, path, json)
         }
+        Action::ReadImage => {
+            let gpu = the_one(gpus, wanted, IMAGE_COMMAND)?;
+            image::read(source, &gpu, json)
+        }
         Action::Plan(request) => {
             let gpu = the_one(gpus, wanted, plan::PLAN_COMMAND)?;
             plan::run(source, &gpu, request, json)
@@ -487,6 +497,8 @@ fn show(source: &mut dyn Source, gpus: &[Gpu], json: bool) -> Result<String, Cli
 mod check_tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod read_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]

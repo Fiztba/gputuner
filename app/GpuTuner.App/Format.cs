@@ -73,6 +73,33 @@ public static class Format
         }
     }
 
+    /// <summary>The local date of a moment the service gives in Unix seconds: "2025-11-10"; "n/a" as <see cref="LocalTime"/>.</summary>
+    public static string LocalDate(long? unixSeconds)
+    {
+        var time = LocalTime(unixSeconds);
+        return time.Length >= 10 && time != NotAvailable ? time[..10] : time;
+    }
+
+    /// <summary>
+    /// How long ago a moment the service gives in Unix seconds was, rounded for people (the
+    /// design's rule 7): "just now", "5 minutes ago", "2 hours ago", "yesterday", "3 days ago".
+    /// The date and time go in a tooltip (<see cref="LocalTime"/>). A moment ahead of
+    /// <paramref name="nowUnixSeconds"/> (a clock set back) counts as just now. Empty when there
+    /// is no moment.
+    /// </summary>
+    public static string Ago(long? unixSeconds, long nowUnixSeconds)
+    {
+        if (unixSeconds is not { } then) return string.Empty;
+        var seconds = Math.Max(0, nowUnixSeconds - then);
+        if (seconds < 60) return "just now";
+        var minutes = seconds / 60;
+        if (minutes < 60) return minutes == 1 ? "1 minute ago" : minutes.ToString(Inv) + " minutes ago";
+        var hours = minutes / 60;
+        if (hours < 24) return hours == 1 ? "1 hour ago" : hours.ToString(Inv) + " hours ago";
+        var days = hours / 24;
+        return days == 1 ? "yesterday" : days.ToString(Inv) + " days ago";
+    }
+
     /// <summary>
     /// A message of the service as a sentence of its own: the service writes them without a
     /// capital or a full stop, so that they can follow a colon.
@@ -140,16 +167,4 @@ public static class Format
         LimiterReason.BoardLimit => "Board limit",
         _ => Words(reason.ToString()),
     };
-
-    public static string Modification(ExternalModification m)
-    {
-        var kind = m.Kind switch
-        {
-            ModificationKind.RomOverridePresent => "A VBIOS/ROM override is present",
-            ModificationKind.OtherToolState => "Another tuning tool has left settings applied",
-            ModificationKind.ValueDiffersFromDefault => "A current value differs from the reported default",
-            _ => "Other modification",
-        };
-        return $"{kind}: {m.Description} (evidence: {m.Evidence})";
-    }
 }

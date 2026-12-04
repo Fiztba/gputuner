@@ -69,9 +69,17 @@ public sealed partial class TuningViewModel
 
     /// <summary>
     /// The name box. Whatever is typed is sent as it is: the service decides whether a name is
-    /// empty, too long or already used, and its sentence is shown.
+    /// too long or already used, and its sentence is shown. Nothing is sent without a name:
+    /// "Save as profile" is off until one is typed.
     /// </summary>
-    public string ProfileName { get => _profileName; set => Set(ref _profileName, value ?? string.Empty); }
+    public string ProfileName
+    {
+        get => _profileName;
+        set
+        {
+            if (Set(ref _profileName, value ?? string.Empty)) Raise(nameof(CanSaveProfile));
+        }
+    }
 
     /// <summary>
     /// True while a name may be typed: a slider has a value of the user's choosing to store
@@ -83,11 +91,13 @@ public sealed partial class TuningViewModel
         && _profiles is { Kind: ProfilesLoadKind.Loaded };
 
     /// <summary>
-    /// True while "Save as profile" may be pressed: there is something to store, and no call is
-    /// running. Where the temperature limit cannot be set, nothing is applied by this app and no
-    /// slider was moved, there is nothing; <see cref="SaveProfileNote"/> then says so.
+    /// True while "Save as profile" may be pressed: there is something to store, a name is typed
+    /// (blanks alone are none), and no call is running. Where the temperature limit cannot be
+    /// set, nothing is applied by this app and no slider was moved, there is nothing to store;
+    /// <see cref="SaveProfileNote"/> then says so.
     /// </summary>
-    public bool CanSaveProfile => CanNameProfile && HasProfileValues && !_calling && !_reading;
+    public bool CanSaveProfile =>
+        CanNameProfile && HasProfileValues && !string.IsNullOrWhiteSpace(_profileName) && !_calling && !_reading;
 
     /// <summary>
     /// Under the name box, while the box may be typed in but there is nothing to store: why
@@ -108,6 +118,8 @@ public sealed partial class TuningViewModel
         {
             if (!Set(ref _profileMessage, value)) return;
             Raise(nameof(HasProfileMessage));
+            Raise(nameof(KeepMessage));
+            Raise(nameof(HasKeepMessage));
         }
     }
 
@@ -181,7 +193,28 @@ public sealed partial class TuningViewModel
         ProfilesNote = note;
         ShowProfileSave = shown is { Kind: ProfilesLoadKind.Loaded };
         ShowProfiles = shown is not null;
+        Raise(nameof(ProfilesWaitingText));
+        Raise(nameof(HasProfilesWaiting));
+        Raise(nameof(ShowsNoProfiles));
+        Raise(nameof(ProfilesNoteIsProblem));
     }
+
+    /// <summary>
+    /// What the Profiles page says while it has no section to show: that the installed service
+    /// is older than this window, or that the profiles are being read. Empty once they are.
+    /// </summary>
+    public string ProfilesWaitingText =>
+        ShowProfiles ? string.Empty
+        : Selected()?.Kind == TuningLoadKind.OlderService ? OlderService
+        : ReadingProfiles;
+
+    public bool HasProfilesWaiting => ProfilesWaitingText.Length > 0;
+
+    /// <summary>True when the list was read and holds no profile for this GPU's model: the page's empty state.</summary>
+    public bool ShowsNoProfiles => ShowProfileSave && Profiles.Count == 0;
+
+    /// <summary>True when the note under the title says the section cannot work: it is a problem bar.</summary>
+    public bool ProfilesNoteIsProblem => HasProfilesNote && ProfilesNoteIsCaution;
 
     /// <summary>Puts in place what each listed profile's buttons may do now.</summary>
     private void ShowProfileSwitches(TuningLoad? load)

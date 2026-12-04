@@ -1,25 +1,22 @@
-//! The adapter power budget's numbers, their calibration and the clamp ("The
-//! calibration" and "The clamp" in `docs/ARCHITECTURE.md`): `get_budget`,
-//! which only reads and is open to every client, and `start_calibration`,
-//! `cancel_calibration`, `set_system_reserve`, `set_budget_enabled`,
-//! `set_total_draw_limit` and `forget_learned_limit`, for a client that
-//! holds `configure`.
+//! The adapter power budget's numbers, the calibration of the reserve and
+//! the drain guard (`docs/ARCHITECTURE.md`, "The adapter budget without its
+//! rule"): `get_budget`, which only reads memory and is open to every
+//! client, and `start_calibration`, `cancel_calibration`,
+//! `set_system_reserve`, `set_budget_enabled` and `set_total_draw_limit`,
+//! for a client that holds `configure`.
 //!
 //! - `start_calibration` and `cancel_calibration` pass through the gate for
 //!   changes to hardware ([`crate::slot::EngineSlot::change_hardware`]): a
-//!   calibration **keeps every core busy** and sets the cap on the
-//!   processor's frequency, which **writes the power plan**, and a cancel
-//!   takes it away again. Once the service has begun to stop, and
-//!   throughout a run in Safe Mode, neither is done.
+//!   calibration **keeps every core busy**, and its start ends a hold of
+//!   the guard's, which **writes the power plan**. Once the service has
+//!   begun to stop, and throughout a run in Safe Mode, neither is done.
 //! - `set_system_reserve` writes the service's own numbers' file and
 //!   nothing else, on the engine in use while that engine cannot be
-//!   replaced, like `set_adapter_rating`; so do `set_total_draw_limit` and
-//!   `forget_learned_limit` (the drain guard's learned limit; the standing
-//!   cap follows the limit in use at the clamp's next pass).
+//!   replaced, like `set_adapter_rating`; so does `set_total_draw_limit`.
 //! - `set_budget_enabled` passes through the gate for changes to hardware:
-//!   switching the budget off takes away the cap it holds, which **writes
-//!   the power plan**, and once on, the clamp's moves (made by the watch's
-//!   passes) write it too.
+//!   switching the budget off ends a hold of the guard's, which **writes
+//!   the power plan**, and once on, the guard's hold (made by the watch's
+//!   passes) writes it too.
 //!
 //! The answers are as the wire examples in `schemas/` have them; the errors
 //! are [`failure_for`]'s. Every request leaves a line in the log, followed
@@ -59,12 +56,13 @@ pub(super) fn get_budget(engine: &Engine, params: Value) -> Result<Value, Failur
 ///
 /// - A calibration under way (one at a time, and no reserve entered
 ///   meanwhile), the wrong power state, a battery whose rate cannot be read,
-///   that shows no discharge or holds too little, and a cap of this app's
-///   applied by hand are `not_available`: what is asked for cannot be done
-///   now, nothing was changed, and the sentence says what to do.
-/// - What cannot be done here at all (no energy meter, the cap unavailable,
-///   Safe Mode, no data folder, a numbers' file that cannot be read) is
-///   `not_available` too, as for a control that cannot be written.
+///   or that shows no discharge or holds too little are `not_available`:
+///   what is asked for cannot be done now, nothing was changed, and the
+///   sentence says what to do.
+/// - What cannot be done here at all (no energy meter, Safe Mode, no data
+///   folder, a numbers' file that cannot be read, what switching on still
+///   misses) is `not_available` too, as for a control that cannot be
+///   written.
 /// - A reserve outside the bounds is `out_of_range`, with its sentence; so
 ///   is a total draw limit above the adapter's rating, one that leaves
 ///   nothing beside the reserve, or one with no rating to stay within.
@@ -73,10 +71,9 @@ pub(super) fn get_budget(engine: &Engine, params: Value) -> Result<Value, Failur
 ///   none, and `internal` otherwise, as for the cap's journal.
 pub fn failure_for(error: &BudgetError, service: Option<&TokenFacts>) -> Failure {
     let code = match error {
-        BudgetError::Underway(_)
-        | BudgetError::WrongState(_)
-        | BudgetError::NotAvailable(_)
-        | BudgetError::CapApplied(_) => ErrorCode::NotAvailable,
+        BudgetError::Underway(_) | BudgetError::WrongState(_) | BudgetError::NotAvailable(_) => {
+            ErrorCode::NotAvailable
+        }
         BudgetError::OutOfRange(_) | BudgetError::LimitRefused(_) => ErrorCode::OutOfRange,
         BudgetError::Store(cause) => {
             if access::lacks_rights_for(cause.needs_administrator_rights(), service) {
@@ -120,7 +117,7 @@ impl Session {
     pub(super) fn budget_write(&self, method: Method, params: Value) -> Result<Value, Failure> {
         let call = format!("{} by {}", method.name(), self.who());
         let topic = match method {
-            Method::SetBudgetEnabled | Method::SetTotalDrawLimit | Method::ForgetLearnedLimit => "budget",
+            Method::SetBudgetEnabled | Method::SetTotalDrawLimit => "budget",
             _ => "calibration",
         };
         let Some(engine) = self.engine() else {
@@ -133,7 +130,6 @@ impl Session {
             Method::SetSystemReserve => self.set_system_reserve(&call, params),
             Method::SetBudgetEnabled => self.set_budget_enabled(&engine, &call, params),
             Method::SetTotalDrawLimit => self.set_total_draw_limit(&call, params),
-            Method::ForgetLearnedLimit => self.forget_learned_limit(&call, params),
             // `dispatch` sends no other method here.
             _ => Err((
                 format!("{call}: not attempted: this method does not change the budget"),
@@ -153,8 +149,9 @@ impl Session {
     }
 
     /// Starts the calibration the client asked for. **Keeps every core
-    /// busy**, and for the CPU minimum later **writes the power plan**,
-    /// through [`Engine::start_calibration`] and the gate for changes.
+    /// busy** in its second phase, and ends a hold of the guard's (**which
+    /// writes the power plan**), through [`Engine::start_calibration`] and
+    /// the gate for changes.
     fn start_calibration(&self, engine: &Engine, call: &str, params: Value) -> Written {
         let p = parse::<m::StartCalibration>(params).map_err(|failure| unread(call, failure))?;
         let step = serde_json::to_value(p.step).ok();
@@ -172,8 +169,7 @@ impl Session {
         Ok((line, reply::<m::StartCalibration>(result).map_err(|failure| unsent(&asked, failure))?))
     }
 
-    /// Cancels the calibration under way. Stops the load and **writes the
-    /// power plan** where the calibration set the cap, through
+    /// Cancels the calibration under way. Stops the load, through
     /// [`Engine::cancel_calibration`] and the gate for changes.
     fn cancel_calibration(&self, engine: &Engine, call: &str, params: Value) -> Written {
         parse::<m::CancelCalibration>(params).map_err(|failure| unread(call, failure))?;
@@ -213,7 +209,7 @@ impl Session {
 
     /// Switches the budget on or off, through [`Engine::set_budget_enabled`]
     /// and the gate for changes: switching off **writes the power plan**
-    /// where the budget holds a cap.
+    /// where the guard holds the CPU.
     fn set_budget_enabled(&self, engine: &Engine, call: &str, params: Value) -> Written {
         let p = parse::<m::SetBudgetEnabled>(params).map_err(|failure| unread(call, failure))?;
         let asked = format!("{call} to {}", if p.enabled { "on" } else { "off" });
@@ -246,26 +242,5 @@ impl Session {
         let line = format!("{asked}: stored");
         let result = m::SetTotalDrawLimitResult { state: change.state };
         Ok((line, reply::<m::SetTotalDrawLimit>(result).map_err(|failure| unsent(&asked, failure))?))
-    }
-
-    /// Forgets the limit the drain guard learned, in the numbers' file and
-    /// nothing else, on the engine in use while it cannot be replaced, as
-    /// `set_total_draw_limit` does.
-    fn forget_learned_limit(&self, call: &str, params: Value) -> Written {
-        parse::<m::ForgetLearnedLimit>(params).map_err(|failure| unread(call, failure))?;
-        let had = self.engine().and_then(|engine| engine.budget_state().guard.learned);
-        let change = self
-            .change_settings(|engine| engine.forget_learned_limit(self.who()))
-            .ok_or_else(|| (format!("{call}: not attempted: {STARTING_MESSAGE}"), starting()))?
-            .map_err(|error| failed(call, &error))?;
-        log_engine_lines(&change.lines);
-        let line = match had {
-            Some(learned) if change.state.guard.learned.is_none() => {
-                format!("{call}: the learned limit of {} mW was forgotten", learned.mw)
-            }
-            _ => format!("{call}: nothing was learned, so nothing was changed"),
-        };
-        let result = m::ForgetLearnedLimitResult { state: change.state };
-        Ok((line, reply::<m::ForgetLearnedLimit>(result).map_err(|failure| unsent(call, failure))?))
     }
 }

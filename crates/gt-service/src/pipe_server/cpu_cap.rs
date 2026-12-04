@@ -127,11 +127,18 @@ impl Session {
     /// [`Engine::set_cpu_cap`]: validated, journal first, read back after.
     fn set_cpu_cap(&self, engine: &Engine, call: &str, params: Value) -> Written {
         let p = parse::<m::SetCpuCap>(params).map_err(|failure| unread(call, failure))?;
-        let asked = format!("{call} to {} MHz", p.mhz);
+        let ask = p.ask().map_err(|why| unread(call, (ErrorCode::InvalidParams, why)))?;
+        let asked = match &ask {
+            m::CpuCapAsk::Every(mhz) => format!("{call} to {mhz} MHz"),
+            m::CpuCapAsk::Limits(limits) => format!("{call} to {}", limits_words(limits)),
+        };
         let change = self
             .ctx
             .slot
-            .change_hardware(|| engine.set_cpu_cap(p.mhz, self.who()))
+            .change_hardware(|| match &ask {
+                m::CpuCapAsk::Every(mhz) => engine.set_cpu_cap(*mhz, self.who()),
+                m::CpuCapAsk::Limits(limits) => engine.set_cpu_limits(limits, self.who()),
+            })
             .map_err(|why| not_made(&asked, why))?
             .map_err(|error| failed(&asked, "not applied", &error))?;
         let plan = change.state.plan.as_deref().unwrap_or("that cannot be read now");
@@ -161,6 +168,19 @@ impl Session {
         let result = m::ClearCpuCapResult { state: change.state };
         Ok((line, reply::<m::ClearCpuCap>(result).map_err(|failure| unsent(call, failure))?))
     }
+}
+
+/// The limits of a request in the words of the log: `class 1: 4500 MHz,
+/// class 0: no limit`. Pure.
+pub fn limits_words(limits: &[gt_core::cpu_cap::CpuLimit]) -> String {
+    limits
+        .iter()
+        .map(|limit| match limit.mhz {
+            Some(mhz) => format!("class {}: {mhz} MHz", limit.class),
+            None => format!("class {}: no limit", limit.class),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Logs the engine's lines about a change of the cap: every write and

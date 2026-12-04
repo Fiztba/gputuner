@@ -24,11 +24,12 @@ public sealed partial class TuningViewModel
     public bool HasLimits => Limits.Count > 0;
 
     /// <summary>
-    /// Asks the user the one question before a slider goes above its factory maximum for the
-    /// first time, and returns the answer. The window sets it; with nobody to ask, the answer
-    /// is "No".
+    /// Asks the one question Apply asks before it sends a limit above its factory maximum, within
+    /// the maximum in force, that is not yet confirmed (docs/ARCHITECTURE.md, "The questions",
+    /// rule 3). The window sets it; with nobody to ask, or a question that cannot be shown,
+    /// nothing is sent.
     /// </summary>
-    public Func<string, bool>? ConfirmAboveFactory { get; set; }
+    public Func<Question, Answer>? AskAbove { get; set; }
 
     /// <summary>Whether this window runs as an elevated administrator. Tests put their own answer here.</summary>
     public Func<bool> IsElevated { get; set; } = () => Elevation.IsElevated;
@@ -49,9 +50,9 @@ public sealed partial class TuningViewModel
     public Func<string?> ElevatedFromUnprotectedPlace { get; set; } = () => Elevation.ElevatedFromUnprotectedPlace;
 
     /// <summary>
-    /// The standing line at the top of the dashboard of a window that runs as administrator
-    /// from a folder that is not protected; empty otherwise. It changes nothing else: the user
-    /// started the window that way.
+    /// The line, in Overview's Details, of a window that runs as administrator from a folder
+    /// that is not protected; empty otherwise. It changes nothing else: the user started the
+    /// window that way.
     /// </summary>
     public string UnprotectedPlaceLine
     {
@@ -129,8 +130,19 @@ public sealed partial class TuningViewModel
         {
             if (!Set(ref _restartMessage, value)) return;
             Raise(nameof(HasRestartMessage));
+            Raise(nameof(RestartShort));
         }
     }
+
+    /// <summary>
+    /// <see cref="RestartMessage"/> in one short line, for the bar above the page: the two
+    /// short outcomes as they are, and the refusal of a place that is not protected as what
+    /// to do about it (its whole account, with the path, is the bar's tooltip).
+    /// </summary>
+    public string RestartShort =>
+        _restartMessage.Length == 0 ? string.Empty
+        : _restartMessage is Elevation.DeclinedText or Elevation.FailedText ? _restartMessage
+        : Elevation.NotProtectedShort;
 
     /// <summary>True while <see cref="RestartMessage"/> has something to say.</summary>
     public bool HasRestartMessage => _restartMessage.Length > 0;
@@ -214,28 +226,14 @@ public sealed partial class TuningViewModel
     }
 
     /// <summary>
-    /// Asked before a slider goes above its factory maximum: once per control and GPU for as
-    /// long as the window runs, a "Yes" is remembered. Without a question to ask, the answer
-    /// is "No".
+    /// The moved limits Apply asks about: above their factory maximum, within the maximum in
+    /// force, and not confirmed for <paramref name="gpu"/> since the window started.
     /// </summary>
-    private bool MayGoAbove(LimitRowViewModel row, long value)
-    {
-        if (_gpu is not { } gpu || row.Range is not { } range) return false;
-        if (_raiseConfirmed.Contains((gpu, row.Id))) return true;
-        bool yes;
-        try
-        {
-            yes = ConfirmAboveFactory?.Invoke(AboveFactoryQuestion(row.Kind, value, range.Max)) == true;
-        }
-        // Deliberately broad: a question that could not be asked was not answered "Yes".
-        catch (Exception)
-        {
-            yes = false;
-        }
-
-        if (yes) _raiseConfirmed.Add((gpu, row.Id));
-        return yes;
-    }
+    private List<LimitRowViewModel> AboveUnconfirmed(string gpu) =>
+        MovedLimits()
+            .Where(row => row.Range is { } range && range.IsAbove(row.Value) && !range.WouldRaise(row.Value)
+                          && !_raiseConfirmed.Contains((gpu, row.Id)))
+            .ToList();
 
     /// <summary>A slider of a limit moved: Apply and the line about rights follow it.</summary>
     private void OnLimitMoved()
@@ -246,6 +244,10 @@ public sealed partial class TuningViewModel
         Raise(nameof(SaveProfileNote));
         Raise(nameof(HasSaveProfileNote));
         ShowElevationLine();
+        // The input current a power limit needs follows the power slider as it moves.
+        ShowCurrentHint();
+        // A slider above the maximum in force: the line beside Apply, or the bar of what stands in the way.
+        foreach (var name in RaiseProperties) Raise(name);
     }
 
     /// <summary>
@@ -265,14 +267,23 @@ public sealed partial class TuningViewModel
             {
                 Limits.Add(known.TryGetValue(control.Id, out var row)
                     ? row
-                    : new LimitRowViewModel(LimitKinds.Row(control.Id)!, MayGoAbove, OnLimitMoved));
+                    : new LimitRowViewModel(LimitKinds.Row(control.Id)!, OnLimitMoved));
             }
 
             Raise(nameof(HasLimits));
             Raise(nameof(HasApplyNote));
         }
 
-        for (var i = 0; i < listed.Count; i++) Limits[i].Show(listed[i]);
+        // Each row's value from before this app's first change: what Put back returns it to.
+        var before = load is { IsApplied: true, State: { } state } ? state.Before : null;
+        // How far each slider reaches while a raise could be asked for (TuningViewModel.Raise.cs).
+        var ends = EndsNow(listed);
+        for (var i = 0; i < listed.Count; i++)
+        {
+            Limits[i].Show(listed[i], LimitValues.Get(before, Limits[i].Kind), ends.TryGetValue(listed[i].Id, out var end) ? end : null);
+        }
+
+        HoldRaised();
 
         // Said once for the card, and not again where the note at the top says it already.
         var notes = Limits.Select(row => row.TestNote).OfType<string>().Distinct(StringComparer.Ordinal)
@@ -285,6 +296,7 @@ public sealed partial class TuningViewModel
     {
         var mayAct = _client is not null && !_calling;
         foreach (var row in Limits) row.Allow(mayAct);
+        _cpu?.Allow(mayAct && _raise is null);
         ShowElevationLine();
     }
 
@@ -307,5 +319,7 @@ public sealed partial class TuningViewModel
             : string.Empty;
         ShowIncidentRestart = !elevated && !_unknown
                               && Selected()?.State?.LastIncident is { Kind: TuningIncidentKind.SetAside };
+        Raise(nameof(RightsNote));
+        Raise(nameof(HasRightsNote));
     }
 }

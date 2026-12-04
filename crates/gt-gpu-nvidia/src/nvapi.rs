@@ -1,14 +1,19 @@
 //! NVAPI access: identity queries here, sensor queries in [`sensors`], the
 //! power policy queries in [`power`] with the call that sets a policy's
 //! limit in [`power::write`], the platform power controller's client in
-//! [`platform`], and the call that sets the GPU temperature limit in
-//! [`tuning`].
+//! [`platform`], the call that sets the GPU temperature limit in
+//! [`tuning`], and the call that hands over the driver's copy of the
+//! firmware image in [`image`].
 //!
 //! `nvapi64.dll` is loaded at runtime from the System32 directory by full path;
 //! it is never linked. Functions are resolved through the exported
 //! `nvapi_QueryInterface` using ids from the project's verified table. Only
 //! get/query entries are resolved here, in [`sensors`] and in the policy
 //! queries of [`power`]: nothing in them changes device or driver state.
+//! The firmware image read in [`image`] sets nothing either, but it wakes a
+//! sleeping GPU, so it is resolved and called there alone, only when a user
+//! asks for the read; anywhere else its id is only looked up, to say whether
+//! the read can be asked for.
 //! Three entries change driver state, and each is resolved and called in one
 //! place and nowhere else: the one that sets the GPU temperature limit, in
 //! [`tuning`]; the one that sets a power policy's limit, in
@@ -102,6 +107,10 @@ pub enum NvapiError {
     /// refusal says why.
     #[error(transparent)]
     PolicyLimitRefused(#[from] power::PolicyLimitRefusal),
+    /// The firmware image read answered that the image does not fit, or
+    /// gave a length that cannot be; nothing of the image is used.
+    #[error(transparent)]
+    FirmwareImage(#[from] image::ImageReadError),
     /// The libraries were closed because the graphics adapter is
     /// restarting, and nothing was called. What a closed backend answers.
     #[error("{}", crate::backend::ADAPTER_RESTARTING)]
@@ -487,6 +496,10 @@ pub mod platform;
 /// The NVAPI call that sets the GPU temperature limit.
 #[path = "nvapi_tuning.rs"]
 pub mod tuning;
+
+/// The NVAPI call that hands over the driver's copy of the firmware image.
+#[path = "nvapi_image.rs"]
+pub mod image;
 
 #[cfg(test)]
 mod tests {

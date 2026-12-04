@@ -10,9 +10,10 @@ using Xunit;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The line that says something went wrong, in the real main window's layout: above the status
-/// bar, wrapped and not clipped at the window's smallest size, with its button to close it. The
-/// window is built and laid out, never shown, and connects to nothing.
+/// The bar that says something went wrong, in the real main window's layout: above the page, one
+/// short line on the main level, the full line in its Details, wrapped and not clipped at the
+/// window's smallest size, with its button to close it. The window is built and laid out, never
+/// shown, and connects to nothing.
 /// Set the environment variable GPUTUNER_TEST_SHOTS to a folder to have a picture saved there.
 /// </summary>
 public sealed class ProblemLineLayoutTests
@@ -20,9 +21,9 @@ public sealed class ProblemLineLayoutTests
     private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 
     [Theory]
-    [InlineData(720, 480)]
-    [InlineData(1100, 720)]
-    public async Task TheLineWrapsAboveTheStatusBarAndClosesWithItsButton(double width, double height)
+    [InlineData(704, 441)]
+    [InlineData(1084, 681)]
+    public async Task TheBarStandsAboveThePageItsDetailsWrapAndItClosesWithItsButton(double width, double height)
     {
         await WpfHost.Ui.RunAsync(async () =>
         {
@@ -31,8 +32,10 @@ public sealed class ProblemLineLayoutTests
             {
                 var model = (MainViewModel)window.DataContext;
                 var root = (FrameworkElement)window.Content;
-                var area = (Border)window.FindName("ProblemArea");
-                var text = (TextBlock)window.FindName("ProblemText");
+                var area = (StackPanel)window.Shell.FindName("ProblemArea");
+                var bar = (Controls.InfoBar)window.Shell.FindName("ProblemBar");
+                var details = (Expander)window.Shell.FindName("ProblemDetails");
+                var text = (TextBlock)window.Shell.FindName("ProblemText");
 
                 void Layout()
                 {
@@ -49,6 +52,14 @@ public sealed class ProblemLineLayoutTests
                 Layout();
 
                 Assert.Equal(Visibility.Visible, area.Visibility);
+                Assert.Equal(Controls.StateKind.Problem, bar.Kind);
+                Assert.Equal(MainViewModel.ProblemTitleText, bar.Title);
+                Assert.Equal(MainViewModel.EventProblemShort, bar.Message);
+                Assert.True(MainViewModel.EventProblemShort.Length <= 110);
+                Assert.False(details.IsExpanded);
+                details.IsExpanded = true;
+                await Idle();
+                Layout();
                 Assert.Equal(model.ProblemLine, text.Text);
                 var box = text.TransformToAncestor(root).TransformBounds(new Rect(text.RenderSize));
                 Assert.True(box.Left >= 0 && box.Right <= width, $"the line runs past the window: {box}");
@@ -61,8 +72,7 @@ public sealed class ProblemLineLayoutTests
                     Save(root, width, height, folder, $"problem-line-{width}");
                 }
 
-                var close = area.Child is DockPanel panel ? panel.Children.OfType<Button>().Single() : null;
-                Assert.NotNull(close);
+                var close = (Button)window.Shell.FindName("DismissProblemButton");
                 Assert.Equal("Close", close.Content);
                 close.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 await Idle();

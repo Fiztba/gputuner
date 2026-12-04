@@ -1,0 +1,273 @@
+<UserControl x:Class="GpuTuner.App.OverviewView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:GpuTuner.App.Controls">
+    <!-- Overview: what the selected GPU and the machine are doing now. Its DataContext is the
+         window's MainViewModel. On the main level: the GPU's name and one state word, the live
+         readings as tiles, the power source and battery, and at most three bars of what needs
+         attention. Everything else is in the Details below, closed at first. It changes
+         nothing; its buttons only show another page. -->
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel x:Name="PageRoot" Margin="32,24,32,32" MaxWidth="1040" HorizontalAlignment="Stretch"
+                    DataContext="{Binding Overview}">
+            <!-- The GPU and its state word -->
+            <WrapPanel x:Name="Header" Margin="0,0,0,4">
+                <TextBlock x:Name="GpuName" Text="{Binding GpuName}" Style="{StaticResource PageTitle}"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           Margin="0,0,12,4" />
+                <ui:StateBadge x:Name="StateBadge" Kind="{Binding StateKind}" Text="{Binding StateWord}" Margin="0,0,0,4" />
+            </WrapPanel>
+            <TextBlock x:Name="StateReason" Text="{Binding StateReason}" Style="{StaticResource Body}"
+                       Foreground="{DynamicResource MutedTextBrush}" Margin="0,0,0,4"
+                       Visibility="{Binding HasStateReason, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- What needs attention: at most three bars, the most serious first -->
+            <ItemsControl x:Name="BarList" ItemsSource="{Binding Bars}" IsTabStop="False" Margin="0,16,0,0"
+                          Visibility="{Binding HasBars, Converter={StaticResource BoolToVisibility}}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <ui:InfoBar Kind="{Binding Kind}" Title="{Binding Title}" Message="{Binding Message}">
+                            <Button Content="{Binding ActionLabel}" Style="{StaticResource QuietButton}" Click="OnOpenBar"
+                                    MinHeight="28" Padding="12,2" Background="{DynamicResource ControlBrush}"
+                                    BorderBrush="{DynamicResource ControlBorderBrush}"
+                                    AutomationProperties.Name="{Binding ActionName}"
+                                    Visibility="{Binding HasAction, Converter={StaticResource BoolToVisibility}}" />
+                        </ui:InfoBar>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- The live readings, one tile each; a reading the GPU does not give is left out -->
+            <ui:TilePanel x:Name="TileGrid" Least="200" ColumnGap="12" RowGap="12" Margin="0,16,0,0"
+                          Visibility="{Binding ShowsReadings, Converter={StaticResource BoolToVisibility}}">
+                <ui:ReadingTile x:Name="PowerTile" DataContext="{Binding Power}" Label="{Binding Label}" Value="{Binding Value}"
+                                Caption="{Binding Caption}"
+                                Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+                <ui:ReadingTile DataContext="{Binding Temperature}" Label="{Binding Label}" Value="{Binding Value}"
+                                Caption="{Binding Caption}"
+                                Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+                <ui:ReadingTile DataContext="{Binding Load}" Label="{Binding Label}" Value="{Binding Value}"
+                                Caption="{Binding Caption}"
+                                Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+                <ui:ReadingTile DataContext="{Binding Memory}" Label="{Binding Label}" Value="{Binding Value}"
+                                Caption="{Binding Caption}"
+                                Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+                <ui:ReadingTile DataContext="{Binding Clock}" Label="{Binding Label}" Value="{Binding Value}"
+                                Caption="{Binding Caption}"
+                                Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+                <ui:ReadingTile DataContext="{Binding Fans}" Label="{Binding Label}" Value="{Binding Value}"
+                                Caption="{Binding Caption}"
+                                Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+            </ui:TilePanel>
+
+            <!-- This machine's power: where it comes from, the battery, the CPU, and the budget's
+                 way to its page. Facts inside the card, not cards: no card holds another. -->
+            <Border x:Name="PowerPanel" Style="{StaticResource Card}" Margin="0,16,0,24">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <Button x:Name="BudgetPageButton" DockPanel.Dock="Right" Style="{StaticResource LinkButton}"
+                                Click="OnShowBudgetPage" Margin="0,-4,-8,0"
+                                AutomationProperties.Name="Open the Power budget page">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Power budget" VerticalAlignment="Center" />
+                                <TextBlock Style="{StaticResource Icon}" FontSize="12" Text="&#xE76C;" Margin="8,1,0,0" />
+                            </StackPanel>
+                        </Button>
+                        <!-- Not "Power": that is the first tile's label -->
+                        <TextBlock Text="This machine" Style="{StaticResource BodyStrong}" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <ui:TilePanel x:Name="FactGrid" Least="150" ColumnGap="16" RowGap="12">
+                        <ui:ReadingTile Style="{StaticResource Fact}" DataContext="{Binding Source}" Label="{Binding Label}"
+                                        Value="{Binding Value}" Caption="{Binding Caption}"
+                                        Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+                        <ui:ReadingTile Style="{StaticResource Fact}" DataContext="{Binding Battery}" Label="{Binding Label}"
+                                        Value="{Binding Value}" Caption="{Binding Caption}"
+                                        Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+                        <ui:ReadingTile Style="{StaticResource Fact}" DataContext="{Binding Cpu}" Label="{Binding Label}"
+                                        Value="{Binding Value}" Caption="{Binding Caption}"
+                                        Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+                        <ui:ReadingTile Style="{StaticResource Fact}" DataContext="{Binding Budget}" Label="{Binding Label}"
+                                        Value="{Binding Value}" Caption="{Binding Caption}"
+                                        Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
+                    </ui:TilePanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Details: closed at first. The service's sentences and everything the page does
+                 not need at a glance. Bound straight to the cards that hold them. -->
+            <TextBlock Text="Details" Style="{StaticResource BodyStrong}" Margin="0,0,0,8" />
+
+            <!-- What this window itself is: said only when it runs as administrator from a folder
+                 that is not protected -->
+            <Expander x:Name="WindowDetails" Header="This window"
+                      Visibility="{Binding DataContext.TuningCard.HasUnprotectedPlaceLine, Mode=OneTime, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock x:Name="UnprotectedPlacePanel" Style="{StaticResource Body}"
+                           Text="{Binding DataContext.TuningCard.UnprotectedPlaceLine, Mode=OneTime, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+            </Expander>
+
+            <!-- Every reading the service sends, as it says them -->
+            <Expander x:Name="ReadingDetails" Header="All readings"
+                      DataContext="{Binding DataContext.SelectedGpu, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                <StackPanel x:Name="GpuPanel">
+                    <TextBlock x:Name="KeptAwakeLine" Text="{Binding KeptAwakeText}" Style="{StaticResource Body}"
+                               Margin="0,0,0,8" Foreground="{DynamicResource MutedTextBrush}"
+                               Visibility="{Binding HasKeptAwakeText, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock x:Name="LeftAloneText" Text="{Binding StateText}" Style="{StaticResource Body}" Margin="0,0,0,8"
+                               Visibility="{Binding IsLeftAlone, Converter={StaticResource BoolToVisibility}}" />
+                    <ItemsControl x:Name="TileList" ItemsSource="{Binding Tiles}" IsTabStop="False"
+                                  Visibility="{Binding ShowsReadings, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Body}"
+                                               Foreground="{DynamicResource MutedTextBrush}" Margin="0,0,12,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding Value}" Style="{StaticResource Body}" />
+                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding SampleNote}" Style="{StaticResource Caption}" Margin="0,4,0,0" />
+                </StackPanel>
+            </Expander>
+
+            <!-- Power, battery, the CPU and the budget, as the cards say them -->
+            <Expander x:Name="PowerDetails" Header="Power and battery">
+                <StackPanel x:Name="PowerLines" DataContext="{Binding DataContext.PowerCard, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="180" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Battery" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Column="1" Text="{Binding BatteryLine}" Style="{StaticResource Body}" Margin="0,0,0,4" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding VoltageNoteText}" Style="{StaticResource Caption}"
+                                   Margin="0,0,0,4"
+                                   Visibility="{Binding HasVoltage, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock Grid.Row="2" Text="CPU package" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding CpuLine}" Margin="0,0,0,4">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding CpuLineIsQuiet}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                    <TextBlock Text="{Binding CombinedLine}" Style="{StaticResource Body}" Margin="0,4,0,0"
+                               Visibility="{Binding HasCombined, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding StaleNote}" Style="{StaticResource Body}" Margin="0,4,0,0"
+                               Visibility="{Binding HasStaleNote, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding UnavailableNote}" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                               Visibility="{Binding HasUnavailableNote, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding AssistState}" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                               Visibility="{Binding IsNotBatteryAssist, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding AssistDetail}" Style="{StaticResource Body}" Margin="0,8,0,0"
+                               Visibility="{Binding IsBatteryAssist, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding AssistShare}" Style="{StaticResource Caption}" Margin="0,4,0,0" />
+                    <TextBlock Text="{Binding GpuShare}" Style="{StaticResource Body}" Margin="0,8,0,0"
+                               Visibility="{Binding HasRating, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock x:Name="BudgetLine" Margin="0,8,0,0" Style="{StaticResource Body}"
+                               DataContext="{Binding DataContext.BudgetCard, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                               Text="{Binding CardLine}" />
+                    <TextBlock Text="CPU temperature limit (read-only)" Style="{StaticResource BodyStrong}" Margin="0,16,0,4" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="180" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="CPU maximum temperature" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource Body}">
+                            <Run Text="{Binding DataContext.CpuTempLimit, Mode=OneWay, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                            <Run Text=" (reading it needs the privileged module, which is not part of this release)"
+                                 Foreground="{DynamicResource MutedTextBrush}" />
+                        </TextBlock>
+                    </Grid>
+                    <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0"
+                               Text="{Binding DataContext.TempLimitNote, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                </StackPanel>
+            </Expander>
+
+            <!-- The baseline: what the GPU reported when it was first seen -->
+            <Expander x:Name="BaselineDetails" Header="Baseline"
+                      DataContext="{Binding DataContext.SelectedGpu, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                <!-- One line for the state, and one for each thing found. Nothing else: the
+                     page's bar has said what it means. -->
+                <StackPanel>
+                    <TextBlock x:Name="BaselineLine" Text="{Binding BaselineLine}" Style="{StaticResource Body}" />
+                    <ItemsControl x:Name="BaselineFindings" ItemsSource="{Binding BaselineFindings}" IsTabStop="False"
+                                  Visibility="{Binding HasBaselineFindings, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" Style="{StaticResource Caption}" Margin="0,4,0,0" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Expander>
+
+            <!-- Who the GPU is, and what the service can do with it -->
+            <Expander x:Name="GpuDetails" Header="About this GPU"
+                      DataContext="{Binding DataContext.SelectedGpu, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="180" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition /><RowDefinition /><RowDefinition />
+                            <RowDefinition /><RowDefinition />
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Text="Vendor" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Vendor}" Style="{StaticResource Body}" />
+                        <TextBlock Grid.Row="1" Text="VBIOS" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Vbios}" Style="{StaticResource Body}" />
+                        <TextBlock Grid.Row="2" Text="Driver" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Driver}" Style="{StaticResource Body}" />
+                        <TextBlock Grid.Row="3" Text="PCI IDs" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Pci}" Style="{StaticResource Body}" />
+                        <TextBlock Grid.Row="4" Text="Backend" Style="{StaticResource Label}" />
+                        <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Backend}" Style="{StaticResource Body}" />
+                    </Grid>
+                    <!-- Only what this GPU does not give, with why. What it does give is on the
+                         page as a reading or a control; the whole list is in the report. -->
+                    <StackPanel x:Name="MissingPanel"
+                                Visibility="{Binding HasMissing, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Text="Not available on this GPU" Style="{StaticResource BodyStrong}" Margin="0,16,0,8" />
+                        <ItemsControl ItemsSource="{Binding Missing}" IsTabStop="False">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Name}" Style="{StaticResource Label}" Margin="0,0,12,0" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Reason}" Style="{StaticResource Body}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                    <TextBlock x:Name="UnverifiedLine" Text="{Binding UnverifiedNotice}" Style="{StaticResource Body}" Margin="0,12,0,0"
+                               Visibility="{Binding HasUnverified, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

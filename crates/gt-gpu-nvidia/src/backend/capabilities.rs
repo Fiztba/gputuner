@@ -3,7 +3,6 @@
 
 use gt_core::capability::{CapabilityId, CapabilitySet, CapabilityState};
 
-use super::power::OVERRIDE_NOT_BUILT;
 use super::{NvidiaBackend, FANS_BY_LAPTOP};
 
 impl NvidiaBackend {
@@ -55,11 +54,15 @@ impl NvidiaBackend {
             Err(e) => CapabilityState::unavailable(e.to_string()),
         };
         set.set(C::VfCurve, curve);
+        // One read of the driver key answers both: the modifications are
+        // the override values found in it, and the override can be read
+        // when the key can be opened for reading on this GPU.
         let mods = self.read_modifications();
         let reason = mods.errors.first().map(|e| e.error.to_string()).unwrap_or_default();
-        set.set(C::ExternalModifications, read_only_if(mods.is_complete(), reason));
+        let key = read_only_if(mods.is_complete(), reason);
+        set.set(C::ExternalModifications, key.clone());
         set.set(C::PowerPolicies, self.read_policies_capability());
-        set.set(C::PowerCeilingOverride, CapabilityState::unavailable(OVERRIDE_NOT_BUILT));
+        set.set(C::PowerCeilingOverride, key);
         set
     }
 }

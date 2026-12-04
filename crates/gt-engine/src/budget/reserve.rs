@@ -1,6 +1,8 @@
 //! The system reserve a user enters, or forgets: stored in the numbers'
 //! file with the origin `entered`, beside a measured one's two figures; and
-//! what refuses a measurement of the reserve at its start.
+//! what refuses a measurement of the reserve at its start. A reserve the
+//! user forgets while the budget is on leaves the guard on, with the
+//! reserve named as missing.
 
 use gt_core::budget::{
     check_reserve_mw, watts_text, Reserve, ReserveOrigin, CALIBRATION_BATTERY_MIN_PERCENT,
@@ -21,10 +23,8 @@ impl Budget {
         mw: Option<u32>,
         who: &str,
     ) -> Result<BudgetChange, BudgetError> {
-        let fetched = self.fetch_for_request(ctx);
         let (_op, ctx) = self.begin(ctx);
         let ctx = &ctx;
-        self.keep_if(fetched);
         if self.under_way() {
             return Err(BudgetError::Underway(
                 "a calibration is under way: a reserve can be entered once it has ended".to_owned(),

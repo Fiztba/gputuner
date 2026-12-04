@@ -205,9 +205,10 @@ fn every_method_is_decided_by_its_own_level() {
         assert_eq!(decide(admin, method.access()).is_err(), beyond, "{method:?}");
         assert!(decide(elevated, method.access()).is_ok(), "{method:?}");
         assert!(decide(system, method.access()).is_ok(), "{method:?}");
-        // The seven methods of this build that need override.
+        // The eight methods of this build that need override.
         let override_methods = [
             Method::PutFirmwareImage,
+            Method::ReadFirmwareImage,
             Method::ApplyOverride,
             Method::RemoveOverride,
             Method::KeepOverride,
@@ -219,6 +220,7 @@ fn every_method_is_decided_by_its_own_level() {
     }
     assert_eq!(Method::GetOverride.access(), READ);
     assert_eq!(Method::PutFirmwareImage.access(), OVERRIDE);
+    assert_eq!(Method::ReadFirmwareImage.access(), OVERRIDE);
     assert_eq!(Method::SetAdapterRating.access(), CONFIGURE);
     // Reading the controls and the state is open to every client; changing
     // hardware needs tune.

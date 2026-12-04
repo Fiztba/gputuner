@@ -1,0 +1,74 @@
+{
+  "id": 63,
+  "ok": true,
+  "result": {
+    "state": {
+      "status": "applied",
+      "reason": null,
+      "plan": "381b4222-f694-41f0-9685-ff5bb260df2e",
+      "mains_mhz": [
+        3000,
+        0,
+        4500
+      ],
+      "applied_mhz": 4500,
+      "before_mhz": [
+        0,
+        0,
+        0
+      ],
+      "applied_at_unix_s": 1762790470,
+      "floor_mhz": 1000,
+      "step_mhz": 100,
+      "highest_mhz": null,
+      "last_incident": null,
+      "absent_classes": [],
+      "groups": [
+        {
+          "class": 2,
+          "kind": "performance",
+          "cores": 2,
+          "logical_processors": [
+            { "group": 0, "number": 0 },
+            { "group": 0, "number": 1 }
+          ],
+          "limit_mhz": 4500,
+          "guard_mhz": null,
+          "written_mhz": 4500,
+          "before_mhz": 0,
+          "top_mhz": 6000
+        },
+        {
+          "class": 1,
+          "kind": "middle",
+          "cores": 2,
+          "logical_processors": [
+            { "group": 0, "number": 2 },
+            { "group": 0, "number": 3 }
+          ],
+          "limit_mhz": null,
+          "guard_mhz": null,
+          "written_mhz": null,
+          "before_mhz": 0,
+          "top_mhz": 6000
+        },
+        {
+          "class": 0,
+          "kind": "efficiency",
+          "cores": 4,
+          "logical_processors": [
+            { "group": 0, "number": 4 },
+            { "group": 0, "number": 5 },
+            { "group": 0, "number": 6 },
+            { "group": 0, "number": 7 }
+          ],
+          "limit_mhz": 3000,
+          "guard_mhz": null,
+          "written_mhz": 3000,
+          "before_mhz": 0,
+          "top_mhz": 6000
+        }
+      ]
+    }
+  }
+}

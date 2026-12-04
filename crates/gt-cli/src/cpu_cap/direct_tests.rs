@@ -40,6 +40,14 @@ impl PowerPlan for FakePlan {
     fn nominal_mhz(&self) -> Option<u32> {
         Some(2_400)
     }
+
+    fn core_groups(&self) -> Result<Vec<gt_core::cpu_cap::CoreGroup>, String> {
+        Ok(gt_engine::testing::laptop_groups())
+    }
+
+    fn top_mhz(&self, _: usize) -> Option<u32> {
+        None
+    }
 }
 
 /// Direct mode with no GPU, over `plan`: an engine that only reads, as the

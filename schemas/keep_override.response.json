@@ -5,11 +5,16 @@
     "state": {
       "gpu": "pci-10de-2860-0100",
       "status": "kept",
+      "image_read": {
+        "possible": false,
+        "reason": "the GPU's driver key holds override values (romOverride00), and the driver's copy of the image carries what it loaded from them. Remove the values and restart Windows, then ask again; or the image can be given as a file"
+      },
       "image": {
         "sha256": "5f2c1d0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d",
         "bytes": 262148,
         "stored": true,
-        "taken_at_unix_s": 1762790400
+        "taken_at_unix_s": 1762790400,
+        "source": "file"
       },
       "map": {
         "firmware_version": "95.06.25.00.4A",

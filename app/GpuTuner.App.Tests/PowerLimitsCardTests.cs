@@ -23,9 +23,8 @@ internal sealed record PowerShot(
     string Placeholders,
     string PoliciesNote,
     bool HasAnyPolicy,
-    bool Expanded,
     string Errors,
-    bool CanReadAgain)
+    bool CanRead)
 {
     public static PowerShot Of(PowerLimitsViewModel card) => new(
         card.StatusLine, card.StatusIsCaution, card.HasReading, card.IsOld, card.LimitText,
@@ -33,8 +32,8 @@ internal sealed record PowerShot(
         card.TargetBoundsText, card.PlatformNote,
         string.Join(" | ", card.Policies.Select(r =>
             $"{r.Index}; {r.Role}; {r.Minimum}; {r.Default}; {r.Maximum}; {r.InForce}")),
-        card.PlaceholderLine, card.PoliciesNote, card.HasAnyPolicy, card.PoliciesExpanded,
-        string.Join(" | ", card.ErrorLines), card.CanReadAgain);
+        card.PlaceholderLine, card.PoliciesNote, card.HasAnyPolicy,
+        string.Join(" | ", card.ErrorLines), card.CanRead);
 }
 
 /// <summary>
@@ -120,10 +119,13 @@ public sealed class PowerLimitsCardTests
         await session.Ui.Until(() => Card(session).Reading.IsCompleted, "the card has finished reading");
     }
 
-    /// <summary>Starts the window, and waits until the card has read the selected GPU once.</summary>
+    /// <summary>
+    /// Starts the window on the Limits page, whose Details hold the card, and waits until the
+    /// card has read the selected GPU once.
+    /// </summary>
     private static async Task<TuningSession> StartAsync(Action<TuningSession>? stage = null)
     {
-        var session = await TuningSession.StartAsync(stage);
+        var session = await TuningSession.StartAsync(stage, page: MainViewModel.LimitsPageIndex);
         await session.Ui.Until(
             () => session.Tuning.Count(Methods.GetPowerPolicies) > 0, "the card has asked for the power limits");
         await Settled(session);
@@ -133,7 +135,7 @@ public sealed class PowerLimitsCardTests
     private static Task ReadAgain(TuningSession session) => session.Ui.RunAsync(() => Card(session).ReadAgainAsync());
 
     [Fact]
-    public async Task ALaptopReadingShowsTheTargetInForceTheBudgetAndTheTableCollapsed()
+    public async Task ALaptopReadingShowsTheTargetInForceTheBudgetAndTheTable()
     {
         await using var session = await StartAsync();
 
@@ -161,16 +163,10 @@ public sealed class PowerLimitsCardTests
                 Placeholders: "Placeholders, meaning no limit: 0.",
                 PoliciesNote: "",
                 HasAnyPolicy: true,
-                Expanded: false,
                 Errors: "policy_16: channel 40 is not among the channels the driver describes.",
-                CanReadAgain: true),
+                CanRead: true),
             await Shot(session));
         Assert.Equal(Gpu, GpuOf(Assert.Single(session.Tuning.Requests(Methods.GetPowerPolicies))));
-
-        // The toggle opens the table; it changes nothing else.
-        await session.Ui.Run(() => Card(session).ShowPolicies = true);
-        Assert.True((await Shot(session)).Expanded);
-        Assert.Equal(1, session.Tuning.Count(Methods.GetPowerPolicies));
     }
 
     [Fact]
@@ -232,9 +228,6 @@ public sealed class PowerLimitsCardTests
         Assert.Equal("", shot.Rows);
         // The example's platform_power_budget is read-only: the budget was simply not read.
         Assert.Equal("The platform power budget was not read this time.", shot.PlatformNote);
-
-        await session.Ui.Run(() => Card(session).ShowPolicies = true);
-        Assert.False((await Shot(session)).Expanded);
     }
 
     [Fact]
@@ -264,7 +257,7 @@ public sealed class PowerLimitsCardTests
         Assert.Equal(TuningViewModel.OlderService, shot.Status);
         Assert.True(shot.StatusIsCaution);
         Assert.False(shot.HasReading);
-        Assert.False(shot.CanReadAgain);
+        Assert.False(shot.CanRead);
 
         // The window stays connected, and the Tuning card still shows its control.
         Assert.True(await session.Ui.Run(() => session.Window.IsConnected));
@@ -316,7 +309,7 @@ public sealed class PowerLimitsCardTests
         Assert.DoesNotContain("earlier reading", shot.Status);
         Assert.True(shot.StatusIsCaution);
         Assert.False(shot.HasReading);
-        Assert.True(shot.CanReadAgain);
+        Assert.True(shot.CanRead);
     }
 
     [Fact]
@@ -348,7 +341,7 @@ public sealed class PowerLimitsCardTests
 
         Assert.Equal("100.5 W", (await Shot(session)).Limit);
         Assert.Equal(2, session.Tuning.Count(Methods.GetPowerPolicies));
-        // Nothing polls: without a press or a selection nothing more is asked.
+        // Nothing polls: without a change, an opening or a selection nothing more is asked.
         await Task.Delay(300);
         Assert.Equal(2, session.Tuning.Count(Methods.GetPowerPolicies));
     }
@@ -391,7 +384,7 @@ public sealed class PowerLimitsCardTests
         Assert.True(shot.IsOld);
         Assert.True(shot.HasReading);
         Assert.Equal("115.0 W", shot.Limit);
-        Assert.False(shot.CanReadAgain);
+        Assert.False(shot.CanRead);
     }
 
     [Fact]
@@ -404,7 +397,7 @@ public sealed class PowerLimitsCardTests
                 if (request["method"]!.GetValue<string>() != Methods.GetPowerPolicies || !hang) return null;
                 await Task.Delay(TimeSpan.FromSeconds(3));
                 return null;
-            });
+            }, page: MainViewModel.LimitsPageIndex);
         await session.Ui.Until(() => Card(session).HasReading, "the first reading is shown");
         await session.Ui.Run(() => Card(session).CallTimeout = TimeSpan.FromMilliseconds(200));
 

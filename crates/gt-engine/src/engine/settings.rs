@@ -72,11 +72,6 @@ impl Engine {
     /// anywhere else, and when there is no folder it may go to (the data
     /// folder could not be located, or the engine only reads) the call fails
     /// too.
-    ///
-    /// A rating other than the one stored before (cleared included) also
-    /// makes the adapter budget forget the limit its drain guard learned:
-    /// see [`Engine::store_adapter_rating`], which gives the lines for the
-    /// log as well.
     pub fn set_adapter_rating(
         &self,
         rating_mw: Option<u32>,
@@ -84,23 +79,15 @@ impl Engine {
         self.store_adapter_rating(rating_mw).map(|(settings, _)| settings)
     }
 
-    /// As [`Engine::set_adapter_rating`], with the lines for the log: once a
-    /// rating other than the one before is stored, the total draw limit the
-    /// drain guard learned is forgotten (it was learned for the adapter
-    /// before), which writes the budget's numbers' file too. Storing the
-    /// same rating again forgets nothing.
+    /// As [`Engine::set_adapter_rating`], with the lines for the log. Since
+    /// P54-R2 nothing is learned, so a new rating forgets nothing and there
+    /// are no lines; the budget judges by the new rating from its next pass.
     pub fn store_adapter_rating(
         &self,
         rating_mw: Option<u32>,
     ) -> Result<(MachineSettings, Vec<String>), SetAdapterRatingError> {
-        let before = self.settings().adapter_rating_mw;
         let settings = self.change_settings(|next| next.set_adapter_rating_mw(rating_mw))?;
-        let lines = if settings.adapter_rating_mw == before {
-            Vec::new()
-        } else {
-            self.forget_learned_for_rating(before)
-        };
-        Ok((settings, lines))
+        Ok((settings, Vec::new()))
     }
 
     /// Switches "allow unvalidated overrides" on (`true`) or off (`false`)

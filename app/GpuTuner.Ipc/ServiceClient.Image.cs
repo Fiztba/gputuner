@@ -55,6 +55,21 @@ public sealed partial class ServiceClient
         return last?.State;
     }
 
+    /// <summary>
+    /// Asks the service to read the firmware image of <paramref name="gpu"/> from the driver and
+    /// keep it, with the same checks as a file. Nothing is read while a usable image is held
+    /// (the answer's <c>Read</c> is false). Throws <see cref="NotPermittedException"/> for a
+    /// client without the <c>override</c> level, <see cref="ServiceErrorException"/> with the
+    /// service's sentence when it refuses or the read fails (then it keeps what it held), and
+    /// <see cref="OlderServiceException"/> from a service that does not know the method.
+    /// </summary>
+    public Task<ReadFirmwareImageResult> ReadFirmwareImageAsync(string gpu, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(gpu);
+        return CallAsync<ReadFirmwareImageParams, ReadFirmwareImageResult>(
+            Methods.ReadFirmwareImage, new ReadFirmwareImageParams(gpu), ct);
+    }
+
     /// <summary>The SHA-256 of <paramref name="bytes"/> as lower-case hexadecimal, as the wire carries it.</summary>
     public static string Sha256Hex(ReadOnlySpan<byte> bytes) => LowerHex(SHA256.HashData(bytes));
 

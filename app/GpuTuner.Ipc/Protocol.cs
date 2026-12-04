@@ -112,6 +112,12 @@ public static class Methods
     /// </summary>
     public const string PutFirmwareImage = "put_firmware_image";
 
+    /// <summary>
+    /// Asks the service to read one GPU's firmware image from the driver and keep it
+    /// (<c>override</c> level). Reads nothing while a usable image is held.
+    /// </summary>
+    public const string ReadFirmwareImage = "read_firmware_image";
+
     /// <summary>What an override request would write, and what stands in the way. Only reads.</summary>
     public const string PlanOverride = "plan_override";
 
@@ -133,16 +139,16 @@ public static class Methods
     /// <summary>The cap on the processor's frequency. Open to every client.</summary>
     public const string GetCpuCap = "get_cpu_cap";
 
-    /// <summary>Cap the processor's frequency on mains. Needs <c>tune</c>.</summary>
+    /// <summary>Set the limits on the processor's frequency on mains, one for each group of cores named. Needs <c>tune</c>.</summary>
     public const string SetCpuCap = "set_cpu_cap";
 
-    /// <summary>Put back what the power plan held before the cap. Needs <c>tune</c>.</summary>
+    /// <summary>Take every limit on the processor's frequency away. Needs <c>tune</c>.</summary>
     public const string ClearCpuCap = "clear_cpu_cap";
 
     /// <summary>The adapter power budget's numbers. Open to every client.</summary>
     public const string GetBudget = "get_budget";
 
-    /// <summary>Start measuring the CPU minimum or the system reserve. Needs <c>configure</c>.</summary>
+    /// <summary>Start measuring the system reserve. Needs <c>configure</c>.</summary>
     public const string StartCalibration = "start_calibration";
 
     /// <summary>End a calibration under way. Needs <c>configure</c>.</summary>
@@ -156,9 +162,6 @@ public static class Methods
 
     /// <summary>Store or forget the user's own total draw limit. Needs <c>configure</c>.</summary>
     public const string SetTotalDrawLimit = "set_total_draw_limit";
-
-    /// <summary>Forget the limit the drain guard learned. Needs <c>configure</c>.</summary>
-    public const string ForgetLearnedLimit = "forget_learned_limit";
 
     /// <summary>The machine switch "allow unvalidated overrides" (<c>override</c> level).</summary>
     public const string SetAllowUnvalidatedOverrides = "set_allow_unvalidated_overrides";

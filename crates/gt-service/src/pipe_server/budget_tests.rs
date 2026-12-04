@@ -1,5 +1,5 @@
-//! The adapter power budget's numbers and their calibration over a real
-//! pipe, on a private pipe name per test: each method against its wire
+//! The adapter power budget's numbers and the reserve's calibration over a
+//! real pipe, on a private pipe name per test: each method against its wire
 //! example, who may call which, the error codes, the `budget` event and the
 //! log's lines. The power plan, the load and the clock are fakes: no real
 //! power plan is read or written, no core is kept busy, and every file goes
@@ -31,9 +31,8 @@ use crate::testing::{
 };
 
 /// A server whose engine has one GPU, `g0`, with the development laptop's
-/// controls (a power limit of 175 W in force, whose highest is 175 W), as
-/// the wire examples have it, a power plan, a load and a clock in memory,
-/// its folder in a temporary folder.
+/// controls, a power plan, a load and a clock in memory, its folder in a
+/// temporary folder.
 struct Rig {
     dir: PathBuf,
     plan: FakePowerPlan,
@@ -57,18 +56,22 @@ impl Rig {
     }
 
     /// Hands the engine `sample` as the sampler's pass at `unix_s`, after
-    /// the sample of `g0`, idle (it draws nothing that counts) under its
-    /// limit of 175 W.
-    fn pass(&self, unix_s: u64, sample: SystemSample) -> Vec<String> {
+    /// the sample of `g0` drawing `gpu` under its limit of 175 W.
+    fn pass_with(&self, unix_s: u64, gpu: u32, sample: SystemSample) -> Vec<String> {
         self.clock.store(unix_s * 1_000, Ordering::SeqCst);
-        let gpu = TelemetrySample {
-            power_mw: Some(0),
+        let draw = TelemetrySample {
+            power_mw: Some(gpu),
             power_limit_mw: Some(175_000),
             ..TelemetrySample::empty(unix_s * 1_000)
         };
-        assert!(self.engine().calibration_sample(&SampleEvent::Gpu { gpu: GpuId::new("g0"), sample: gpu }).is_empty());
+        assert!(self.engine().calibration_sample(&SampleEvent::Gpu { gpu: GpuId::new("g0"), sample: draw }).is_empty());
         let sample = SystemSample { timestamp_ms: unix_s * 1_000, ..sample };
         self.engine().calibration_sample(&SampleEvent::System { sample })
+    }
+
+    /// As [`Rig::pass_with`], `g0` drawing nothing.
+    fn pass(&self, unix_s: u64, sample: SystemSample) -> Vec<String> {
+        self.pass_with(unix_s, 0, sample)
     }
 
     /// Moves the clock to `unix_s`.
@@ -83,7 +86,12 @@ impl Rig {
 }
 
 fn mains(cpu: u32) -> SystemSample {
-    SystemSample { on_ac: Some(true), cpu_package_power_mw: Some(cpu), ..SystemSample::empty(0) }
+    SystemSample {
+        on_ac: Some(true),
+        battery_present: Some(true),
+        cpu_package_power_mw: Some(cpu),
+        ..SystemSample::empty(0)
+    }
 }
 
 fn battery(rate: i32, cpu: u32) -> SystemSample {
@@ -119,6 +127,8 @@ fn budget_event_with(client: &mut Client, wanted: &Value) -> Event {
 #[test]
 fn get_budget_answers_as_its_wire_example_for_every_client() {
     let rig = Rig::start("budget-get", standard_user("S-1-5-21-8-8-8-1001"));
+    // The battery is read; nothing else is known.
+    rig.pass(1_762_790_500, mains(9_800));
     let mut client = rig.server.connect();
     let raw = client.call(m::GetBudget::NAME, schema("get_budget.request.json")["params"].clone());
     assert_eq!(raw.outcome.unwrap(), schema("get_budget.response.json")["result"]);
@@ -128,7 +138,7 @@ fn get_budget_answers_as_its_wire_example_for_every_client() {
 }
 
 #[test]
-fn start_and_cancel_answer_as_their_wire_examples_and_log_the_start_and_the_end() {
+fn start_cancel_and_the_reserve_answer_as_their_wire_examples_and_are_logged() {
     const WHO: &str = "S-1-5-21-8-8-8-2001";
     let rig = Rig::start("budget-start-cancel", administrator(WHO));
     rig.engine().set_adapter_rating(Some(330_000)).unwrap();
@@ -154,22 +164,15 @@ fn start_and_cancel_answer_as_their_wire_examples_and_log_the_start_and_the_end(
     // Again: nothing under way, nothing changed, and the log says so.
     client.ok::<m::CancelCalibration>(json!({}));
     assert_eq!(lines(WHO, "no calibration was under way").len(), 1);
-    rig.finish();
-}
 
-#[test]
-fn set_system_reserve_answers_as_its_wire_example() {
-    const WHO: &str = "S-1-5-21-8-8-8-3001";
-    let rig = Rig::start("budget-reserve", administrator(WHO));
-    rig.engine().set_adapter_rating(Some(330_000)).unwrap();
-    rig.at(1_762_790_700);
-    let mut client = rig.server.connect();
+    // A reserve entered, after a pass on mains.
+    rig.pass_with(1_762_790_700, 4_200, mains(9_800));
     let params = schema("set_system_reserve.request.json")["params"].clone();
     let raw = client.call(m::SetSystemReserve::NAME, params).outcome.unwrap();
     assert_eq!(raw, schema("set_system_reserve.response.json")["result"]);
-    let stored = lines(WHO, "set_system_reserve by S-1-5-21-8-8-8-3001 to 35000 mW: stored");
+    let stored = lines(WHO, "set_system_reserve by S-1-5-21-8-8-8-2001 to 35000 mW: stored");
     assert_eq!(stored.len(), 1, "{stored:?}");
-    assert_eq!(lines(WHO, "the system reserve is 35.0 W, entered by").len(), 1);
+    assert_eq!(lines(WHO, "budget: the system reserve is 35.0 W, entered by").len(), 1);
     // `null` forgets it.
     let state = client.ok::<m::SetSystemReserve>(json!({ "mw": null })).state;
     assert_eq!(state.reserve, None);
@@ -183,7 +186,7 @@ fn a_standard_user_reads_the_budget_and_may_change_nothing() {
     let mut client = rig.server.connect();
     assert_eq!(client.ok::<m::GetBudget>(json!({})).state.calibration, None);
     for (method, params) in [
-        (m::StartCalibration::NAME, json!({ "step": "cpu_minimum" })),
+        (m::StartCalibration::NAME, json!({ "step": "reserve" })),
         (m::CancelCalibration::NAME, json!({})),
         (m::SetSystemReserve::NAME, json!({ "mw": 30_000 })),
     ] {
@@ -210,22 +213,23 @@ fn every_refusal_has_its_code_and_its_sentence_and_is_logged() {
     assert_eq!(error.code, ErrorCode::NotAvailable);
     assert!(error.message.contains("unplug the power adapter"), "{}", error.message);
     // One at a time.
-    client.ok::<m::StartCalibration>(json!({ "step": "cpu_minimum" }));
-    assert!(rig.load.running());
-    let error = client.refused(m::StartCalibration::NAME, json!({ "step": "cpu_minimum" }));
+    rig.pass(1_762_790_601, battery(-40_000, 16_000));
+    client.ok::<m::StartCalibration>(json!({ "step": "reserve" }));
+    let error = client.refused(m::StartCalibration::NAME, json!({ "step": "reserve" }));
     assert_eq!(error.code, ErrorCode::NotAvailable);
     assert!(error.message.contains("under way"), "{}", error.message);
     let error = client.refused(m::SetSystemReserve::NAME, json!({ "mw": 30_000 }));
     assert_eq!(error.code, ErrorCode::NotAvailable);
     client.ok::<m::CancelCalibration>(json!({}));
-    assert!(!rig.load.running());
     // Out of bounds.
     let error = client.refused(m::SetSystemReserve::NAME, json!({ "mw": 1_999 }));
     assert_eq!(error.code, ErrorCode::OutOfRange);
     assert!(error.message.contains("2 W"), "{}", error.message);
-    // A step that is no step.
-    let error = client.refused(m::StartCalibration::NAME, json!({ "step": "gpu" }));
-    assert_eq!(error.code, ErrorCode::InvalidParams);
+    // A step that is no step: the CPU minimum is gone too.
+    for step in ["gpu", "cpu_minimum", "curve"] {
+        let error = client.refused(m::StartCalibration::NAME, json!({ "step": step }));
+        assert_eq!(error.code, ErrorCode::InvalidParams, "{step}");
+    }
     let refused = lines(WHO, "refused:");
     assert_eq!(refused.len(), 4, "{refused:?}");
     assert!(refused.iter().all(|line| line.contains("calibration: ")), "{refused:?}");
@@ -250,82 +254,40 @@ fn every_refusal_has_its_code_and_its_sentence_and_is_logged() {
         BudgetError::Underway("u".into()),
         BudgetError::WrongState("w".into()),
         BudgetError::NotAvailable("n".into()),
-        BudgetError::CapApplied("c".into()),
     ] {
         assert_eq!(failure_for(&error, None).0, ErrorCode::NotAvailable);
     }
 }
 
 #[test]
-fn every_subscriber_is_sent_the_budget_event_and_both_numbers_end_as_the_wire_example() {
+fn every_subscriber_is_sent_the_budget_event_and_a_whole_reserve_ends_as_the_wire_example() {
     const WHO: &str = "S-1-5-21-8-8-8-6001";
     let rig = Rig::start("budget-event", administrator(WHO));
     rig.engine().set_adapter_rating(Some(330_000)).unwrap();
-    // A reserve entered first, so that the curve has an allowance (299 W) to
-    // keep its headroom to; the measured one replaces it.
-    rig.engine().set_system_reserve(Some(31_000), WHO).unwrap();
     let mut listener = rig.server.connect();
     listener.ok::<m::Subscribe>(json!({ "gpus": [] }));
     let mut client = rig.server.connect();
 
-    // The lines the passes give, which the service's watch logs.
+    // The reserve: 24 W idle, 31 W with every core busy; the pass that ends
+    // it has the package at 11.2 W and the GPU at rest.
     let mut said = Vec::new();
-    let said_with = |said: &[String], part: &str| {
-        said.iter().filter(|line| line.contains(WHO) && line.contains(part)).count()
-    };
-    // The curve, as the wire example has it; at 5000 MHz the package draws
-    // 290 W, within 15 W of the allowance, so the curve ends at 4500 MHz.
-    let draw = |cap: Option<u32>| match cap.unwrap_or(0) {
-        1_000 => 26_000,
-        1_500 => 34_000,
-        2_000 => 47_000,
-        2_500 => 66_000,
-        3_000 => 87_000,
-        3_500 => 120_000,
-        4_000 => 152_000,
-        4_500 => 153_000,
-        _ => 290_000,
-    };
-    const T0: u64 = 1_762_790_449;
-    rig.pass(T0, mains(16_000));
-    client.ok::<m::StartCalibration>(json!({ "step": "cpu_minimum" }));
-    for second in 1..=60 {
-        let cap = rig.engine().cpu_cap_entry().map(|entry| entry.applied_mhz);
-        said.extend(rig.pass(T0 + second, mains(draw(cap))));
-    }
-    assert_eq!(said_with(&said, "raised to 1500 MHz"), 1, "{said:?}");
-    assert_eq!(said_with(&said, "ended: the CPU's curve is stored with 8 points"), 1, "{said:?}");
-    assert!(rig.plan.writes().len() >= 2, "the cap was set and taken away");
-    assert_eq!(rig.engine().cpu_cap_entry(), None);
-
-    // The reserve: 24 W idle, 31 W with every core busy.
-    rig.pass(1_762_790_700, battery(-40_000, 16_000));
+    const T0: u64 = 1_762_790_700;
+    rig.pass(T0, battery(-40_000, 16_000));
     client.ok::<m::StartCalibration>(json!({ "step": "reserve" }));
     for second in 0..=90 {
-        let (rate, cpu) = if second < 45 { (-40_000, 16_000) } else { (-181_000, 150_000) };
-        said.extend(rig.pass(1_762_790_700 + second, battery(rate, cpu)));
+        let (rate, cpu) = match second {
+            90 => (-40_000, 11_200),
+            45.. => (-181_000, 150_000),
+            _ => (-40_000, 16_000),
+        };
+        said.extend(rig.pass(T0 + second, battery(rate, cpu)));
     }
-    assert_eq!(said_with(&said, "the idle phase is over"), 1, "{said:?}");
-    assert_eq!(said_with(&said, "ended: the system reserve is 31.0 W"), 1, "{said:?}");
+    let said_with = |part: &str| said.iter().filter(|line| line.contains(WHO) && line.contains(part)).count();
+    assert_eq!(said_with("idle phase over"), 1, "{said:?}");
+    assert_eq!(said_with("ended: the system reserve is 31.0 W"), 1, "{said:?}");
     assert!(!rig.load.running());
 
-    // The example is the rich one: beside these numbers it has a limit the
-    // drain guard learned, and a sag and a proof from the service's memory.
-    // Here nothing was learned, so the limit in use is the rating and the
-    // would-hold figures are worked from it; the rest is the example's.
-    // (`budget_guard_tests` reads the example's guard, learned limit and
-    // would-hold figures as the engine gives them.)
-    let mut example = schema("budget.event.json");
-    let wanted = &mut example["data"]["state"];
-    wanted["guard"] = json!({
-        "status": "off", "reason": null, "learned": null, "last_sag": null, "not_learned": null,
-        "settling_until_unix_s": null, "battery_aside": null
-    });
-    wanted["limit_in_use_mw"] = json!(330_000);
-    for (field, mw) in [("allowance_mw", 299_000), ("fitting_sustained_mw", 124_000), ("cpu_share_mw", 124_000)] {
-        wanted["clamp"][field] = json!(mw);
-    }
-    wanted["clamp"]["standing_cap_mhz"] = json!(3_200);
+    let example = schema("budget.event.json");
     let event = budget_event_with(&mut listener, &example["data"]["state"]);
     assert_eq!(event.event, example["event"]);
     assert_eq!(event.data, example["data"]);

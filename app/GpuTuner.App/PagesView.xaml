@@ -1,70 +1,346 @@
 <UserControl x:Class="GpuTuner.App.PagesView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:GpuTuner.App">
-    <!-- The strip under the menu and the three pages. Its DataContext is the window's
-         MainViewModel. A real tab control: Tab reaches the strip, the arrow keys and
-         Ctrl+Tab move between the pages, Alt+D, Alt+B and Alt+A choose one, and a screen
-         reader hears each by name. The page shown is the window's SelectedPage, so that the
-         dashboard's Power card can lead to the budget's page. -->
+             xmlns:local="clr-namespace:GpuTuner.App"
+             xmlns:ui="clr-namespace:GpuTuner.App.Controls">
+    <!-- The window's frame: the sidebar (the GPU, the five pages, and at its foot the
+         connection, "Run as administrator", the report, the safety information and the
+         version), and the page beside it, with a bar above it when something went wrong and an
+         empty state in its place while there is no connection. Its DataContext is the window's
+         MainViewModel. The pages are a real tab control without its strip: the sidebar's list
+         chooses the page, the arrow keys move in the list, Ctrl+Tab moves between pages, and a
+         screen reader hears each by name. Below about 900 pixels the sidebar shows icons only,
+         each with its name as a tool tip. -->
     <UserControl.Resources>
-        <Style TargetType="TabControl">
+        <!-- The pages without the strip: the sidebar is the strip -->
+        <Style x:Key="PageHost" TargetType="TabControl">
             <Setter Property="Background" Value="Transparent" />
+            <!-- A page's logical parent is its TabItem, and the system's own TabItem look sets the
+                 control text colour (black); each TabItem below sets the theme's, so that the pages'
+                 unstyled texts take it. -->
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="0" />
+            <Setter Property="Focusable" Value="False" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TabControl">
-                        <DockPanel KeyboardNavigation.TabNavigation="Local">
-                            <Border DockPanel.Dock="Top" Background="{StaticResource SurfaceBrush}"
-                                    BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1"
-                                    Padding="12,0">
-                                <TabPanel x:Name="HeaderPanel" IsItemsHost="True" KeyboardNavigation.TabIndex="1"
-                                          Background="Transparent" />
+                        <Grid>
+                            <!-- Present for the control's own workings; never shown -->
+                            <TabPanel x:Name="HeaderPanel" IsItemsHost="True" Visibility="Collapsed" />
+                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- A page's entry in the sidebar: its icon and its name; the name only as a tip when narrow -->
+        <Style x:Key="PageEntry" TargetType="ListBoxItem" BasedOn="{StaticResource NavItem}">
+            <Setter Property="ToolTipService.IsEnabled" Value="False" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=local:PagesView}}" Value="True">
+                    <Setter Property="ToolTipService.IsEnabled" Value="True" />
+                    <Setter Property="Padding" Value="10,0" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="FootButton" TargetType="Button" BasedOn="{StaticResource NavButton}">
+            <Setter Property="ToolTipService.IsEnabled" Value="False" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=local:PagesView}}" Value="True">
+                    <Setter Property="ToolTipService.IsEnabled" Value="True" />
+                    <Setter Property="Padding" Value="10,0" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- The words beside an icon in the sidebar: gone when narrow -->
+        <Style x:Key="SideLabel" TargetType="TextBlock">
+            <Setter Property="Margin" Value="12,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=local:PagesView}}" Value="True">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="SideIcon" TargetType="TextBlock" BasedOn="{StaticResource Icon}">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="TextAlignment" Value="Center" />
+        </Style>
+        <!-- The GPU picker, narrow: its icon only; the list opens as wide as the names -->
+        <ControlTemplate x:Key="CompactPicker" TargetType="ComboBox">
+            <Grid>
+                <ToggleButton x:Name="Toggle" Focusable="False" ClickMode="Press"
+                              IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                    <ToggleButton.Template>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border x:Name="Back" Background="Transparent" CornerRadius="4">
+                                <TextBlock Style="{StaticResource SideIcon}" Text="&#xE7F4;" HorizontalAlignment="Center" />
                             </Border>
-                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"
-                                              KeyboardNavigation.TabIndex="2" />
-                        </DockPanel>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style TargetType="TabItem">
-            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="TabItem">
-                        <Border x:Name="Tab" Padding="14,8" Margin="0,0,2,0" Background="Transparent"
-                                BorderBrush="Transparent" BorderThickness="0,0,0,3">
-                            <ContentPresenter x:Name="Header" ContentSource="Header" RecognizesAccessKey="True" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Tab" Property="Background" Value="{StaticResource RaisedBrush}" />
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Tab" Property="Background" Value="{StaticResource RaisedBrush}" />
-                            </Trigger>
-                            <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Tab" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                                <Setter TargetName="Header" Property="TextElement.FontWeight" Value="SemiBold" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Back" Property="Background" Value="{DynamicResource RaisedBrush}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </ToggleButton.Template>
+                </ToggleButton>
+                <Popup x:Name="PART_Popup" Placement="Right" AllowsTransparency="True" Focusable="False"
+                       IsOpen="{TemplateBinding IsDropDownOpen}" HorizontalOffset="4">
+                    <Border MinWidth="240" MaxHeight="{TemplateBinding MaxDropDownHeight}" Padding="4"
+                            Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource ControlBorderBrush}"
+                            BorderThickness="1" CornerRadius="8">
+                        <ScrollViewer>
+                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                        </ScrollViewer>
+                    </Border>
+                </Popup>
+            </Grid>
+        </ControlTemplate>
     </UserControl.Resources>
-    <TabControl x:Name="Pages" SelectedIndex="0" SelectionChanged="OnPageChosen" AutomationProperties.Name="Pages">
-        <TabItem x:Name="DashboardTab" Header="_Dashboard" AutomationProperties.Name="Dashboard">
-            <local:DashboardView x:Name="Dashboard" />
-        </TabItem>
-        <TabItem x:Name="OverrideTab" Header="_Beyond factory limits" AutomationProperties.Name="Beyond factory limits">
-            <local:OverrideView x:Name="OverridePage" DataContext="{Binding OverrideCard}" />
-        </TabItem>
-        <TabItem x:Name="BudgetTab" Header="_Adapter budget" AutomationProperties.Name="Adapter budget">
-            <local:BudgetView x:Name="BudgetPage" DataContext="{Binding BudgetCard}" />
-        </TabItem>
-    </TabControl>
+
+    <Grid x:Name="Frame">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="SidebarColumn" Width="240" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- The sidebar -->
+        <Border x:Name="Sidebar" Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="0,0,1,0">
+            <DockPanel Margin="0,8,0,8">
+                <!-- The GPU, when there is more than one to choose from -->
+                <ComboBox x:Name="GpuPicker" DockPanel.Dock="Top" Margin="8,4,8,8" ItemsSource="{Binding Gpus}"
+                          SelectedItem="{Binding SelectedGpu}" AutomationProperties.Name="GPU"
+                          ToolTip="{Binding SelectedGpu.Name}">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                    <ComboBox.Style>
+                        <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+                            <Setter Property="ToolTipService.IsEnabled" Value="False" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Gpus.Count}" Value="0">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Gpus.Count}" Value="1">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=local:PagesView}}" Value="True">
+                                    <Setter Property="Template" Value="{StaticResource CompactPicker}" />
+                                    <Setter Property="Height" Value="36" />
+                                    <Setter Property="Margin" Value="4,4,4,8" />
+                                    <Setter Property="ToolTipService.IsEnabled" Value="True" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ComboBox.Style>
+                </ComboBox>
+
+                <!-- The foot: the connection, the ways out, the version -->
+                <StackPanel x:Name="Foot" DockPanel.Dock="Bottom">
+                    <Border Height="1" Margin="12,8" Background="{DynamicResource BorderBrush}" />
+                    <Button x:Name="RunAsAdministratorButton" Style="{StaticResource FootButton}" Click="OnRunAsAdministrator"
+                            ToolTip="{Binding RunAsAdministratorText}" AutomationProperties.Name="{Binding RunAsAdministratorText}"
+                            Visibility="{Binding ShowRunAsAdministrator, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xE7EF;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="{Binding RunAsAdministratorText}" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="ExportButton" Style="{StaticResource FootButton}" Click="OnExportReport"
+                            IsEnabled="{Binding IsConnected}"
+                            ToolTip="Export compatibility report" AutomationProperties.Name="Export compatibility report">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xEDE1;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Export compatibility report" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="SafetyButton" Style="{StaticResource FootButton}" Click="OnSafetyInformation"
+                            ToolTip="Safety information" AutomationProperties.Name="Safety information">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xEA18;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Safety information" />
+                        </StackPanel>
+                    </Button>
+                    <!-- The connection in a word; the tip says it in full -->
+                    <StackPanel x:Name="ConnectionLine" Orientation="Horizontal" Margin="16,8,12,0" Background="Transparent"
+                                ToolTip="{Binding Status}" AutomationProperties.Name="{Binding ConnectionWord}">
+                        <Grid Width="16" Height="16" VerticalAlignment="Center">
+                            <TextBlock x:Name="ConnectionIcon" FontSize="14" HorizontalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Icon}">
+                                        <Setter Property="Text" Value="&#xE946;" />
+                                        <Setter Property="Foreground" Value="{DynamicResource InfoBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ConnectionKind}" Value="{x:Static ui:StateKind.Fine}">
+                                                <Setter Property="Text" Value="&#xE73E;" />
+                                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ConnectionKind}" Value="{x:Static ui:StateKind.Attention}">
+                                                <Setter Property="Text" Value="&#xE7BA;" />
+                                                <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ConnectionKind}" Value="{x:Static ui:StateKind.Problem}">
+                                                <Setter Property="Text" Value="&#xEA39;" />
+                                                <Setter Property="Foreground" Value="{DynamicResource ProblemBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                        <TextBlock x:Name="ConnectionText" Style="{StaticResource SideLabel}" Text="{Binding ConnectionWord}"
+                                   FontSize="12" Margin="8,0,0,0" />
+                    </StackPanel>
+                    <TextBlock x:Name="VersionLine" Text="{Binding WindowVersionText}" ToolTip="{Binding VersionTip}"
+                               Margin="40,4,12,4" FontSize="12" Foreground="{DynamicResource MutedTextBrush}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=local:PagesView}}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+
+                <!-- The five pages -->
+                <ListBox x:Name="PageList" Background="Transparent" BorderThickness="0" Padding="0"
+                         ItemContainerStyle="{StaticResource PageEntry}" AutomationProperties.Name="Pages"
+                         SelectedIndex="{Binding SelectedIndex, ElementName=Pages, Mode=TwoWay}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         KeyboardNavigation.DirectionalNavigation="Cycle">
+                    <ListBox.Template>
+                        <ControlTemplate TargetType="ListBox">
+                            <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
+                                <ItemsPresenter />
+                            </ScrollViewer>
+                        </ControlTemplate>
+                    </ListBox.Template>
+                    <ListBoxItem x:Name="OverviewEntry" ToolTip="Overview" AutomationProperties.Name="Overview">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xE80F;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Overview" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="LimitsEntry" ToolTip="Limits" AutomationProperties.Name="Limits">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xE9E9;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Limits" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="ProfilesEntry" ToolTip="Profiles" AutomationProperties.Name="Profiles">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xE8FD;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Profiles" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="BudgetEntry" ToolTip="Power budget" AutomationProperties.Name="Power budget">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xE945;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Power budget" />
+                        </StackPanel>
+                    </ListBoxItem>
+                </ListBox>
+            </DockPanel>
+        </Border>
+
+        <!-- The page, with what stands above it or in its place -->
+        <DockPanel x:Name="ContentArea" Grid.Column="1">
+            <!-- Something went wrong that nothing expected: one bar, until it is closed -->
+            <StackPanel x:Name="ProblemArea" DockPanel.Dock="Top" Margin="32,16,32,0"
+                        Visibility="{Binding HasProblemLine, Converter={StaticResource BoolToVisibility}}">
+                <ui:InfoBar x:Name="ProblemBar" Kind="Problem" Title="{Binding ProblemTitle}" Message="{Binding ProblemShort}"
+                            Margin="0,0,0,4">
+                    <Button x:Name="DismissProblemButton" Content="{Binding DismissProblemText}" Click="OnDismissProblem"
+                            MinHeight="28" Padding="12,2" />
+                </ui:InfoBar>
+                <Expander x:Name="ProblemDetails" Header="Details" Margin="0">
+                    <TextBlock x:Name="ProblemText" Text="{Binding ProblemLine}" Style="{StaticResource Body}" />
+                </Expander>
+            </StackPanel>
+
+            <!-- What came of "Run as administrator" when it did not happen: one bar above the
+                 page, at every width (the narrow sidebar has no room for words). In a few
+                 words; the whole account is its tooltip. -->
+            <ui:InfoBar x:Name="RestartBar" DockPanel.Dock="Top" Margin="32,16,32,0" Kind="Attention"
+                        Title="Not restarted"
+                        Message="{Binding TuningCard.RestartShort}" ToolTip="{Binding TuningCard.RestartMessage}"
+                        Visibility="{Binding TuningCard.HasRestartMessage, Converter={StaticResource BoolToVisibility}}" />
+
+            <Grid>
+                <!-- The service is not running: what to do, with the command to copy -->
+                <ScrollViewer x:Name="NotRunningState" VerticalScrollBarVisibility="Auto" Focusable="False"
+                              Visibility="{Binding IsNotRunning, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel MaxWidth="600" Margin="32" VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <TextBlock Style="{StaticResource Icon}" FontSize="32" Text="&#xEA39;" HorizontalAlignment="Left"
+                                   Foreground="{DynamicResource ProblemBrush}" Margin="0,0,0,12" />
+                        <TextBlock Text="{Binding NotRunningTitleText}" Style="{StaticResource PageTitle}" Margin="0,0,0,8" />
+                        <TextBlock Text="{Binding InstallInstructionText}" Style="{StaticResource Body}" Margin="0,0,0,12" />
+                        <DockPanel Margin="0,0,0,8">
+                            <Button x:Name="CopyCommandButton" DockPanel.Dock="Right" Click="OnCopyCommand" Margin="8,0,0,0"
+                                    AutomationProperties.Name="Copy the command" ToolTip="Copy the command">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource Icon}" FontSize="14" Text="&#xE8C8;" />
+                                    <TextBlock x:Name="CopyLabel" Text="Copy" Margin="8,0,0,0" />
+                                </StackPanel>
+                            </Button>
+                            <TextBox x:Name="InstallCommandBox" Text="{Binding InstallCommandText, Mode=OneWay}" IsReadOnly="True"
+                                     FontFamily="Consolas" AutomationProperties.Name="Install command" />
+                        </DockPanel>
+                        <TextBlock Text="{Binding RetryShort}" Style="{StaticResource Caption}" Margin="0,0,0,16" />
+                        <Expander x:Name="NotRunningDetails" Header="Details">
+                            <StackPanel>
+                                <TextBlock Text="{Binding NotRunningReason}" Style="{StaticResource Body}" Margin="0,0,0,8" />
+                                <TextBlock Text="{Binding DevelopmentNoteText}" Style="{StaticResource Body}" Margin="0,0,0,8" />
+                                <TextBlock Text="{Binding NoRightsNoteText}" Style="{StaticResource Body}" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- The service answers but is still starting, or has no free connection -->
+                <StackPanel x:Name="WaitingState" MaxWidth="600" Margin="32" VerticalAlignment="Center" HorizontalAlignment="Center"
+                            Visibility="{Binding IsWaiting, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource Icon}" FontSize="32" Text="&#xE916;" HorizontalAlignment="Left"
+                               Foreground="{DynamicResource InfoBrush}" Margin="0,0,0,12" />
+                    <TextBlock Text="{Binding WaitingTitleText}" Style="{StaticResource PageTitle}" Margin="0,0,0,8" />
+                    <TextBlock x:Name="WaitingText" Text="{Binding WaitingReason}" Style="{StaticResource Body}" />
+                </StackPanel>
+
+                <!-- Connected, but nothing to show -->
+                <StackPanel x:Name="NoGpusState" MaxWidth="600" Margin="32" VerticalAlignment="Center" HorizontalAlignment="Center"
+                            Visibility="{Binding HasNoGpus, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource Icon}" FontSize="32" Text="&#xE946;" HorizontalAlignment="Left"
+                               Foreground="{DynamicResource InfoBrush}" Margin="0,0,0,12" />
+                    <TextBlock Text="{Binding NoGpusTitleText}" Style="{StaticResource PageTitle}" Margin="0,0,0,8" />
+                    <TextBlock x:Name="NoGpusText" Text="{Binding NoGpusLine}" Style="{StaticResource Body}" />
+                </StackPanel>
+
+                <!-- The pages -->
+                <TabControl x:Name="Pages" Style="{StaticResource PageHost}" SelectedIndex="0" SelectionChanged="OnPageChosen"
+                            AutomationProperties.Name="Pages"
+                            Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}">
+                    <TabItem Foreground="{DynamicResource TextBrush}" x:Name="OverviewTab" Header="Overview" AutomationProperties.Name="Overview">
+                        <local:OverviewView x:Name="Overview" />
+                    </TabItem>
+                    <TabItem Foreground="{DynamicResource TextBrush}" x:Name="LimitsTab" Header="Limits" AutomationProperties.Name="Limits">
+                        <local:LimitsView x:Name="Limits" />
+                    </TabItem>
+                    <TabItem Foreground="{DynamicResource TextBrush}" x:Name="ProfilesTab" Header="Profiles" AutomationProperties.Name="Profiles">
+                        <local:ProfilesView x:Name="Profiles" />
+                    </TabItem>
+                    <TabItem Foreground="{DynamicResource TextBrush}" x:Name="BudgetTab" Header="Power budget" AutomationProperties.Name="Power budget">
+                        <local:BudgetView x:Name="BudgetPage" DataContext="{Binding BudgetCard}" />
+                    </TabItem>
+                </TabControl>
+            </Grid>
+        </DockPanel>
+    </Grid>
 </UserControl>

@@ -172,14 +172,19 @@ public sealed class TuningLimitsTests
         Assert.Equal("", power.AppliedText);
 
         // With no slider moved, Apply does what it did before: the temperature limit's value.
-        // What was applied to the others stays applied, and the line says so.
+        // What was applied to the others stays applied: the outcome is one line about what was
+        // sent, and each row says what is applied on it (the owner's item 5).
         await session.ApplyAsync();
         Assert.Equal("{\"gpu_temp_limit_mc\":87000}", Sent(session)!.ToJsonString());
         Assert.Equal(
             "Applied and read back: the GPU temperature limit is now 87 °C. This is the first confirmed " +
-            "change on this GPU and driver. Still applied from before: power limit 100 W and core rail " +
-            "current limit 100.0 A.",
+            "change on this GPU and driver.",
             (await session.Shot()).Message);
+        Assert.Equal(
+            ["Applied · before 115 W", "Applied · before 120.0 A"],
+            await session.Ui.Run(() => session.Card.Limits
+                .Where(row => row.Id is ControlId.PowerLimit or ControlId.CoreRailCurrentLimit)
+                .Select(row => row.AppliedCaption).ToList()));
 
         // The temperature limit moved together with a limit: both are sent, in one apply.
         await session.MoveSlider(80);

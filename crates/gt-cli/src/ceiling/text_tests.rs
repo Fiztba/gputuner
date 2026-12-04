@@ -32,6 +32,7 @@ pub(crate) fn bare() -> OverrideState {
         reload_begun_at_unix_s: None,
         keep_possible_in_s: None,
         foreign_removed: None,
+        image_read: gt_core::ImageRead::default(),
     }
 }
 

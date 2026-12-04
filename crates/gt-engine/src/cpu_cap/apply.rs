@@ -1,14 +1,17 @@
-//! Setting the cap, clearing it, and every put-back: the journal first, the
-//! write, the read-back, and putting back what was there before.
+//! Setting the limits, clearing them, the guard's hold, and every put-back:
+//! the journal first, the write class by class, the read-back, and putting
+//! back what was there before.
 
 use gt_core::cpu_cap::{
-    check_cpu_cap, ClassPresence, CpuCapIncident, CpuCapIncidentKind, PlanCaps, NO_CLASS_ZERO,
+    check_class_limit, check_cpu_cap, classes_words, ClassCaps, ClassLimits, ClassPresence,
+    CpuCapIncident, CpuCapIncidentKind, CpuCapRefusal, CpuLimit, PlanCaps, CPU_CAP_CLASSES,
+    NO_CLASS_ZERO,
 };
 
 use super::state::{read_plan, unavailable, CAP_SAFE_MODE, NO_POWER_PLAN};
 use super::{
-    before_caps, caps_text, put_back_target, CapEntry, CpuCap, CpuCapChange, CpuCapError, Ctx,
-    PowerPlan,
+    before_caps, caps_text, changes, put_back_entry_target, written_text, CapEntry, CpuCap,
+    CpuCapChange, CpuCapError, Ctx, PowerPlan,
 };
 use crate::tuning::store::Phase;
 use crate::tuning::unix_now;
@@ -31,6 +34,28 @@ pub(super) enum PutBack {
     },
 }
 
+/// Which classes a put-back takes for this app's.
+#[derive(Clone, Copy)]
+pub(super) enum Whose {
+    /// Those that hold a value this app wrote there.
+    Ours,
+    /// Every class: a write of this app's that has just failed, so whatever
+    /// a class reads, it is what that write left.
+    Every,
+}
+
+/// What a request asks of the limits.
+#[derive(Debug, Clone)]
+pub(crate) enum Request {
+    /// The same limit for every group (the single number of an older client,
+    /// and the budget's cap).
+    Every(u32),
+    /// A limit, or none, for the classes named; the others are left.
+    Limits(Vec<CpuLimit>),
+    /// The guard's hold, or none, for the classes named. Never stored.
+    Hold(Vec<CpuLimit>),
+}
+
 /// An incident of `kind`, now.
 pub(super) fn incident(kind: CpuCapIncidentKind, detail: String) -> CpuCapIncident {
     CpuCapIncident { at_unix_s: unix_now(), kind, detail }
@@ -41,18 +66,35 @@ fn power<'a>(ctx: &Ctx<'a>) -> Result<&'a dyn PowerPlan, CpuCapError> {
     ctx.plan.ok_or_else(|| CpuCapError::NotAvailable(NO_POWER_PLAN.to_owned()))
 }
 
+/// The lower of two limits, where there are any.
+fn lower(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (one, None) | (None, one) => one,
+    }
+}
+
+/// Which classes have cores, from the machine's groups.
+pub(super) fn with_cores(power: &dyn PowerPlan) -> Result<ClassPresence, String> {
+    let groups = power.core_groups()?;
+    Ok(std::array::from_fn(|class| groups.iter().any(|group| group.class == class && group.cores > 0)))
+}
+
+/// Why no class can be limited here.
+const NO_GROUP: &str = "no group of cores can be limited on this machine";
+
 impl CpuCap {
     /// Puts back what `entry` recorded from before, in its plan, where the
-    /// plan still holds one of the values this app wrote (`ours`), or in
-    /// every class with `None` (a write of this app's that has just failed:
-    /// whatever a class reads, it is what that write left), and reads it
-    /// back. **Writes the power plan** when anything is to change. `Err` is
-    /// a sentence that says what the plan holds.
+    /// plan still holds one of the values this app wrote ([`Whose::Ours`]),
+    /// or in every class ([`Whose::Every`]), and reads it back. Only the
+    /// classes that change are written. **Writes the power plan** when
+    /// anything is to change. `Err` is a sentence that says what the plan
+    /// holds.
     pub(super) fn put_back_entry(
         &self,
         ctx: &Ctx<'_>,
         entry: &CapEntry,
-        ours: Option<&[u32]>,
+        whose: Whose,
     ) -> Result<PutBack, String> {
         let power = ctx.plan.ok_or_else(|| NO_POWER_PLAN.to_owned())?;
         let plan = &entry.plan;
@@ -61,14 +103,14 @@ impl CpuCap {
         })?;
         // A class that is absent is never written and never expected back,
         // whatever the entry holds for it.
-        let to = match ours {
-            Some(ours) => put_back_target(&now, ours, &entry.before_mhz),
-            None => before_caps(entry, now.present),
+        let to = match whose {
+            Whose::Ours => put_back_entry_target(&now, entry),
+            Whose::Every => before_caps(entry, now.present),
         };
         if to == now {
             return Ok(PutBack::Nothing { now });
         }
-        if let Err(why) = power.write_mains_caps(plan, &to) {
+        if let Err(why) = power.write_mains_caps(plan, &changes(&now, &to)) {
             let holds = power.mains_caps(plan).map_or_else(
                 |error| format!("cannot be read ({error})"),
                 |caps| format!("holds {} on mains", caps_text(&caps)),
@@ -115,40 +157,43 @@ impl CpuCap {
         let _ = self.record(ctx, next);
     }
 
-    /// Writes `entry` to the journal first (flushed), then its cap to every
-    /// class of its plan that is in `present`, and reads it back. **Writes
-    /// the power plan.** On
-    /// success the entry is marked applied. A write that Windows refused or
-    /// that does not read back is put back in every class (what was there
-    /// before this app's first change), the entry closed and the incident
-    /// `apply_failed` recorded;
-    /// when the put-back fails too, the entry stays for the next start and
-    /// the incident is `put_back_failed`. `Ok` holds a line for the log when
-    /// the journal could not be marked applied. `on_failure`, when given, is
+    /// Writes `entry` to the journal first (flushed), then `wanted` to the
+    /// classes of its plan in `wanted.present`, and reads them back. **Writes
+    /// the power plan.** On success the entry is marked applied. A write that
+    /// Windows refused or that does not read back is put back in every class
+    /// (what was there before this app's first change), the entry closed,
+    /// every hold ended and the incident `apply_failed` recorded; when the
+    /// put-back fails too, the entry stays for the next start and the
+    /// incident is `put_back_failed`. `Ok` holds a line for the log when the
+    /// journal could not be marked applied. `on_failure`, when given, is
     /// called after a write that failed and before anything is put back.
     pub(super) fn write_entry(
         &self,
         ctx: &Ctx<'_>,
         entry: CapEntry,
-        present: ClassPresence,
+        wanted: PlanCaps,
         on_failure: Option<&dyn Fn()>,
     ) -> Result<Option<String>, CpuCapError> {
         let power = power(ctx)?;
-        if !present[0] {
-            return Err(CpuCapError::NotAvailable(NO_CLASS_ZERO.to_owned()));
-        }
         let mut next = self.file().map_err(CpuCapError::NotAvailable)?;
         next.entry = Some(entry.clone());
         self.commit(ctx, next.clone())?;
-        let (plan, mhz) = (&entry.plan, entry.applied_mhz);
-        let wanted = PlanCaps::every(mhz, present);
-        let written = power.write_mains_caps(plan, &wanted);
+        let plan = &entry.plan;
+        let what = format!("a cap of {}", written_text(&entry.written(), &wanted_present(&wanted, &entry)));
+        let written = if wanted.present.iter().any(|&class| class) {
+            power.write_mains_caps(plan, &wanted)
+        } else {
+            Ok(())
+        };
         let back = power.mains_caps(plan);
+        let reads_back = |back: &PlanCaps| {
+            (0..CPU_CAP_CLASSES).filter(|&class| wanted.present[class]).all(|class| back.mhz[class] == wanted.mhz[class])
+        };
         let cause = match (&written, &back) {
-            (Ok(()), Ok(back)) if *back == wanted => {
+            (Ok(()), Ok(back)) if reads_back(back) => {
                 if let Some(held) = next.entry.as_mut() {
                     held.phase = Phase::Applied;
-                    // Every class reads the new cap: no earlier one is left.
+                    // Every class reads the new values: no earlier one is left.
                     held.earlier_mhz.clear();
                 }
                 let unsaved = self.record(ctx, next).map(|why| {
@@ -160,14 +205,14 @@ impl CpuCap {
                 return Ok(unsaved);
             }
             (Err(why), _) => CpuCapError::Windows(format!(
-                "Windows refused the write of a cap of {mhz} MHz in the power plan {plan}: {why}"
+                "Windows refused the write of {what} in the power plan {plan}: {why}"
             )),
             (Ok(()), Ok(back)) => CpuCapError::ReadbackMismatch(format!(
-                "a cap of {mhz} MHz written to the power plan {plan} reads back as {}",
+                "{what} written to the power plan {plan} reads back as {}",
                 caps_text(back)
             )),
             (Ok(()), Err(why)) => CpuCapError::ReadbackMismatch(format!(
-                "a cap of {mhz} MHz written to the power plan {plan} cannot be read back: {why}"
+                "{what} written to the power plan {plan} cannot be read back: {why}"
             )),
         };
         if let Some(on_failure) = on_failure {
@@ -189,7 +234,7 @@ impl CpuCap {
             CpuCapError::ReadbackMismatch(_) => CpuCapError::ReadbackMismatch(text),
             _ => CpuCapError::Windows(text),
         };
-        match self.put_back_entry(ctx, entry, None) {
+        match self.put_back_entry(ctx, entry, Whose::Every) {
             Ok(done) => {
                 let held = match done {
                     PutBack::Done { to, .. } | PutBack::Nothing { now: to } => to,
@@ -200,6 +245,7 @@ impl CpuCap {
                 );
                 let failed = incident(CpuCapIncidentKind::ApplyFailed, detail.clone());
                 let _ = self.close(ctx, Some(failed));
+                self.end_holds();
                 rebuild(detail)
             }
             Err(why) => {
@@ -213,47 +259,74 @@ impl CpuCap {
         }
     }
 
-    /// Sets a cap of `mhz` on every class of the active plan that this
-    /// Windows has the setting for, for the client
-    /// `who`. **Writes the power plan.** See the module documentation. A
-    /// request that fails after it changed something on the way (it put
-    /// back a cap a run left, or the watch it ran first moved or dropped
-    /// the cap) keeps the lines about that for the next look of the watch.
-    pub(crate) fn set(
+    /// Carries out `request` for `who`, with the operation held, calling
+    /// `on_failure` (when given) as soon as a write has failed, before what
+    /// was there before is put back. **Writes the power plan.** A request
+    /// that fails after it changed something on the way keeps the lines
+    /// about that for the next look of the watch. Nothing is stored here:
+    /// [`CpuCap::user`] stores.
+    pub(crate) fn request(
         &self,
         ctx: &Ctx<'_>,
-        mhz: u32,
-        who: &str,
-    ) -> Result<CpuCapChange, CpuCapError> {
-        self.set_guarded(ctx, mhz, who, None)
-    }
-
-    /// [`CpuCap::set`], calling `on_failure` (when given) as soon as the
-    /// write of the cap has failed, before what was there before is put
-    /// back: a calibration stops its load there, so that a failed write
-    /// never leaves its load running with no cap. **Writes the power plan.**
-    pub(crate) fn set_guarded(
-        &self,
-        ctx: &Ctx<'_>,
-        mhz: u32,
+        request: Request,
         who: &str,
         on_failure: Option<&dyn Fn()>,
     ) -> Result<CpuCapChange, CpuCapError> {
         let _op = self.begin();
         let mut lines = Vec::new();
-        let outcome = self.set_locked(ctx, mhz, who, on_failure, &mut lines);
+        let outcome = self.set_locked(ctx, request, who, on_failure, &mut lines);
         if outcome.is_err() {
             self.keep_unlogged(lines);
         }
         outcome
     }
 
-    /// [`CpuCap::set`], with the operation held; `lines` gathers the lines
-    /// for the log.
-    fn set_locked(
+    /// A request of the user's (`set_cpu_cap`): carried out, then the
+    /// user's limits stored, so that a start of the service applies them
+    /// again. A class a request of limits does not name keeps its stored
+    /// limit. **Writes the power plan** and the limits' file.
+    pub(crate) fn user(&self, ctx: &Ctx<'_>, request: Request, who: &str) -> Result<CpuCapChange, CpuCapError> {
+        let _op = self.begin();
+        // The new limits are in memory before the state is published, so
+        // that one event says all; put back if the request fails.
+        let earlier = self.limits();
+        let mut stored = earlier;
+        match &request {
+            Request::Every(mhz) => stored = [Some(*mhz); CPU_CAP_CLASSES],
+            Request::Limits(named) => {
+                for limit in named {
+                    if let Some(slot) = stored.get_mut(limit.class) {
+                        *slot = limit.mhz;
+                    }
+                }
+            }
+            Request::Hold(_) => {}
+        }
+        self.mem().limits = stored;
+        let mut lines = Vec::new();
+        let outcome = self.set_locked(ctx, request.clone(), who, None, &mut lines);
+        let mut change = match outcome {
+            Ok(change) => change,
+            Err(error) => {
+                self.mem().limits = earlier;
+                self.keep_unlogged(lines);
+                return Err(error);
+            }
+        };
+        if let Request::Every(_) = request {
+            // Only the groups got the number.
+            stored = self.entry().map_or([None; CPU_CAP_CLASSES], |entry| entry.asked());
+        }
+        change.lines.extend(self.store_limits(ctx, stored, who));
+        Ok(change)
+    }
+
+    /// [`CpuCap::request`], with the operation held; `lines` gathers the
+    /// lines for the log.
+    pub(super) fn set_locked(
         &self,
         ctx: &Ctx<'_>,
-        mhz: u32,
+        request: Request,
         who: &str,
         on_failure: Option<&dyn Fn()>,
         lines: &mut Vec<String>,
@@ -294,46 +367,125 @@ impl CpuCap {
         if !now.present[0] {
             return Err(CpuCapError::NotAvailable(NO_CLASS_ZERO.to_owned()));
         }
+        let cores = with_cores(power).map_err(|why| {
+            not_read(format!("the processor's groups of cores cannot be read: {why}"))
+        })?;
+        let settable: ClassPresence = std::array::from_fn(|class| cores[class] && now.present[class]);
         let in_force = |entry: &CapEntry| entry.phase == Phase::Applied && entry.plan == active;
         let held = self.entry().filter(in_force);
-        let before = held.as_ref().map_or(now, |entry| before_caps(entry, now.present));
-        check_cpu_cap(mhz, &before.mhz)?;
-        // The cap this one replaces stays this app's until the new one has
-        // read back whole: a write that fails part way, with a put-back that
-        // fails too, leaves it in some classes, and every put-back, at the
-        // next start too, must take those back as well.
+        let present_only = |caps: ClassCaps| -> ClassCaps {
+            std::array::from_fn(|class| if now.present[class] { caps[class] } else { 0 })
+        };
+        let prev_written = held.as_ref().map_or([0; CPU_CAP_CLASSES], |entry| present_only(entry.written()));
+        let prev_asked: ClassLimits = held.as_ref().map_or([None; CPU_CAP_CLASSES], CapEntry::asked);
+        // What a class held before this app's first change: the journal's
+        // value while this app's is in it, else what it holds now.
+        let before: ClassCaps = std::array::from_fn(|class| match &held {
+            Some(entry) if prev_written[class] != 0 => entry.before_mhz[class],
+            _ => now.mhz[class],
+        });
+        let mut holds = self.holds();
+        let (asked, touched) = decide(&request, &cores, &settable, &now, &before, prev_asked, &mut holds)?;
+        // The plan holds, for each class, the lower of the asked limit and
+        // the hold; a hold never raises what the class held before.
+        let new_written: ClassCaps = std::array::from_fn(|class| {
+            if !settable[class] {
+                return 0;
+            }
+            let hold = holds[class].map(|hold| if before[class] != 0 { hold.min(before[class]) } else { hold });
+            lower(asked[class], hold).unwrap_or(0)
+        });
+        let values: ClassCaps =
+            std::array::from_fn(|class| if new_written[class] != 0 { new_written[class] } else { before[class] });
+        // One number for every class writes each of them, as it always did;
+        // a limit by class writes a class only when its value changes.
+        let every = matches!(request, Request::Every(_));
+        let write: ClassPresence = std::array::from_fn(|class| {
+            now.present[class]
+                && ((touched[class] && settable[class] && (every || values[class] != now.mhz[class]))
+                    || new_written[class] != prev_written[class])
+        });
+        self.mem().holds = holds;
+        if !write.iter().any(|&class| class) && new_written == prev_written {
+            return Ok(CpuCapChange { state: self.publish(ctx), lines: std::mem::take(lines) });
+        }
+        if new_written.iter().all(|&mhz| mhz == 0) {
+            return self.release(ctx, held, who, lines);
+        }
+        let wanted = PlanCaps::new(values, write);
         let earlier_mhz = held.as_ref().map_or_else(Vec::new, |entry| {
-            entry.ours().into_iter().filter(|&earlier| earlier != mhz).collect()
+            entry.ours().into_iter().filter(|mhz| !new_written.contains(mhz)).collect()
         });
         let entry = CapEntry {
             plan: active.clone(),
-            before_mhz: before.mhz,
-            applied_mhz: mhz,
+            before_mhz: before,
+            applied_mhz: new_written.iter().copied().max().unwrap_or(0),
+            asked_mhz: Some(asked),
+            written_mhz: Some(new_written),
             phase: Phase::Pending,
             applied_at_unix_s: unix_now(),
             boot_session: ctx.boot_session,
-            who: who.to_owned(),
+            who: held.as_ref().filter(|_| matches!(request, Request::Hold(_))).map_or_else(|| who.to_owned(), |entry| entry.who.clone()),
             process: crate::ceiling::process_token(),
             earlier_mhz,
         };
-        let outcome = self.write_entry(ctx, entry, now.present, on_failure);
+        let outcome = self.write_entry(ctx, entry, wanted, on_failure);
         let state = self.publish(ctx);
         let unsaved = outcome?;
+        let after: ClassCaps = std::array::from_fn(|class| if write[class] { values[class] } else { now.mhz[class] });
+        // One value in every class reads as it did before groups were known.
+        let text = written_text(&new_written, &settable_or_present(&settable, &now.present));
+        let what = if text.contains('/') {
+            format!("{text} written by class to")
+        } else {
+            format!("{text} written to every class of")
+        };
         lines.push(format!(
-            "cap: {mhz} MHz written to every class of the power plan {active} on mains, for {who}: \
-             {} -> {}; what a put-back writes: {}",
+            "cap: {what} the power plan {active} on mains, for {who}: {} -> {}; what a \
+             put-back writes: {}",
             caps_text(&now),
-            caps_text(&PlanCaps::every(mhz, now.present)),
-            caps_text(&before)
+            caps_text(&PlanCaps::new(after, now.present)),
+            caps_text(&PlanCaps::new(before, now.present))
         ));
         lines.extend(unsaved);
         Ok(CpuCapChange { state, lines: std::mem::take(lines) })
     }
 
+    /// Nothing of this app's is wanted in the plan any more: the classes
+    /// that still hold its values are put back and the entry closed. With
+    /// nothing held, nothing is written.
+    fn release(
+        &self,
+        ctx: &Ctx<'_>,
+        held: Option<CapEntry>,
+        who: &str,
+        lines: &mut Vec<String>,
+    ) -> Result<CpuCapChange, CpuCapError> {
+        let Some(entry) = held else {
+            return Ok(CpuCapChange { state: self.publish(ctx), lines: std::mem::take(lines) });
+        };
+        match self.put_back_entry(ctx, &entry, Whose::Ours) {
+            Ok(done) => {
+                lines.push(format!("cap: {}, for {who}", put_back_words(&entry, &done)));
+                lines.extend(self.close(ctx, None));
+                Ok(CpuCapChange { state: self.publish(ctx), lines: std::mem::take(lines) })
+            }
+            Err(why) => {
+                let detail = format!(
+                    "the cap of {} MHz could not be put back in the power plan {}: {why}",
+                    entry.applied_mhz, entry.plan
+                );
+                self.note(ctx, incident(CpuCapIncidentKind::PutBackFailed, detail.clone()));
+                let _ = self.publish(ctx);
+                Err(CpuCapError::Windows(format!("{detail}; it is still applied")))
+            }
+        }
+    }
+
     /// Puts back an entry a run left, or one whose put-back failed, before
     /// a new cap is set. `Err` when it cannot be: nothing new is written.
     fn settle_stale(&self, ctx: &Ctx<'_>, entry: &CapEntry) -> Result<String, CpuCapError> {
-        match self.put_back_entry(ctx, entry, Some(&entry.ours())) {
+        match self.put_back_entry(ctx, entry, Whose::Ours) {
             Ok(done) => {
                 let line = format!("cap: {}, before a new cap is set", put_back_words(entry, &done));
                 let unsaved = self.close(ctx, None);
@@ -353,11 +505,30 @@ impl CpuCap {
     }
 
     /// Puts back what was there before this app's first change and closes
-    /// the entry, for the client `who`. **Writes the power plan** where it
-    /// still holds this app's cap. With nothing applied it changes nothing
-    /// and answers the state.
-    pub(crate) fn clear(&self, ctx: &Ctx<'_>, who: &str) -> Result<CpuCapChange, CpuCapError> {
+    /// the entry, for the client `who`, and forgets the stored limits.
+    /// **Writes the power plan** where it still holds this app's cap, and
+    /// the limits' file. With nothing applied it changes nothing and
+    /// answers the state. While the guard holds a class, the hold stays in
+    /// the plan: only the asked limits go.
+    pub(crate) fn user_clear(&self, ctx: &Ctx<'_>, who: &str) -> Result<CpuCapChange, CpuCapError> {
         let _op = self.begin();
+        let earlier = self.limits();
+        self.mem().limits = [None; CPU_CAP_CLASSES];
+        let mut change = match self.clear_locked(ctx, who) {
+            Ok(change) => change,
+            Err(error) => {
+                self.mem().limits = earlier;
+                return Err(error);
+            }
+        };
+        if earlier.iter().any(Option::is_some) {
+            change.lines.extend(self.store_limits(ctx, [None; CPU_CAP_CLASSES], who));
+        }
+        Ok(change)
+    }
+
+    /// [`CpuCap::clear`], with the operation held.
+    fn clear_locked(&self, ctx: &Ctx<'_>, who: &str) -> Result<CpuCapChange, CpuCapError> {
         if ctx.safe_mode {
             return Err(CpuCapError::NotAvailable(CAP_SAFE_MODE.to_owned()));
         }
@@ -368,7 +539,20 @@ impl CpuCap {
             return Ok(CpuCapChange { state: self.state(ctx), lines: Vec::new() });
         };
         power(ctx)?;
-        let outcome = self.put_back_entry(ctx, &entry, Some(&entry.ours()));
+        if self.holds().iter().any(Option::is_some) {
+            // Only the asked limits go; the hold stays in the plan.
+            let none: Vec<CpuLimit> = (0..CPU_CAP_CLASSES)
+                .filter(|&class| entry.asked()[class].is_some())
+                .map(|class| CpuLimit { class, mhz: None })
+                .collect();
+            let mut lines = Vec::new();
+            let outcome = self.set_locked(ctx, Request::Limits(none), who, None, &mut lines);
+            if outcome.is_err() {
+                self.keep_unlogged(lines);
+            }
+            return outcome;
+        }
+        let outcome = self.put_back_entry(ctx, &entry, Whose::Ours);
         let lines = match outcome {
             Ok(done) => {
                 let mut lines = vec![format!("cap: {}, for {who}", put_back_words(&entry, &done))];
@@ -388,11 +572,22 @@ impl CpuCap {
         Ok(CpuCapChange { state: self.publish(ctx), lines })
     }
 
+    /// Gives or takes away the guard's hold for the classes named (`mhz`
+    /// `None` takes it away), for `who`. The plan then holds, for each
+    /// class, the lower of the asked limit and the hold, through the same
+    /// journal, read-back and watch. **Writes the power plan.** A hold is
+    /// never stored.
+    pub(crate) fn hold(&self, ctx: &Ctx<'_>, holds: Vec<CpuLimit>, who: &str) -> Result<CpuCapChange, CpuCapError> {
+        self.request(ctx, Request::Hold(holds), who, None)
+    }
+
     /// Puts the cap back for a stop of the service or a shutdown of Windows
     /// (`why` says which, for the log). **Writes the power plan** where it
-    /// still holds this app's cap. Returns the lines for the log.
+    /// still holds this app's cap. Returns the lines for the log. The
+    /// user's stored limits stay stored; every hold ends.
     pub(crate) fn put_back_for_stop(&self, ctx: &Ctx<'_>, why: &str) -> Vec<String> {
         let _op = self.begin();
+        self.mem().holds = [None; CPU_CAP_CLASSES];
         let entry = match self.file() {
             Err(error) => {
                 return vec![format!(
@@ -414,7 +609,7 @@ impl CpuCap {
                 entry.applied_mhz, entry.plan
             )];
         }
-        let lines = match self.put_back_entry(ctx, &entry, Some(&entry.ours())) {
+        let lines = match self.put_back_entry(ctx, &entry, Whose::Ours) {
             Ok(done) => {
                 let mut lines = vec![format!("cap: {}, {why}", put_back_words(&entry, &done))];
                 lines.extend(self.close(ctx, None));
@@ -432,6 +627,93 @@ impl CpuCap {
         let _ = self.publish(ctx);
         lines
     }
+}
+
+/// The classes the words of a write speak of: those with cores where there
+/// are any, else those that are there.
+fn settable_or_present(settable: &ClassPresence, present: &ClassPresence) -> ClassPresence {
+    if settable.iter().any(|&class| class) {
+        *settable
+    } else {
+        *present
+    }
+}
+
+/// The classes the words of an entry's write speak of: those it writes to,
+/// or those written at all.
+fn wanted_present(wanted: &PlanCaps, entry: &CapEntry) -> ClassPresence {
+    let written = entry.written();
+    std::array::from_fn(|class| wanted.present[class] || written[class] != 0)
+}
+
+/// What `request` asks for each class, and which classes it names; the
+/// holds are changed in `holds`. Refuses a class twice, a class without
+/// cores, a class Windows has no setting for, and a value outside the range
+/// or above what the class held before. Pure.
+fn decide(
+    request: &Request,
+    cores: &ClassPresence,
+    settable: &ClassPresence,
+    now: &PlanCaps,
+    before: &ClassCaps,
+    prev_asked: ClassLimits,
+    holds: &mut ClassLimits,
+) -> Result<(ClassLimits, ClassPresence), CpuCapError> {
+    let mut asked = prev_asked;
+    let mut touched = [false; CPU_CAP_CLASSES];
+    match request {
+        Request::Every(mhz) => {
+            if !settable.iter().any(|&class| class) {
+                return Err(CpuCapError::NotAvailable(NO_GROUP.to_owned()));
+            }
+            // The lowest value from before among the groups bounds the one
+            // number, as it did when one cap was written to every class.
+            let lowest = (0..CPU_CAP_CLASSES).filter(|&class| settable[class]).map(|class| before[class]);
+            let bounds: ClassCaps = {
+                let mut bounds = [0; CPU_CAP_CLASSES];
+                for (slot, value) in bounds.iter_mut().zip(lowest) {
+                    *slot = value;
+                }
+                bounds
+            };
+            check_cpu_cap(*mhz, &bounds)?;
+            for class in 0..CPU_CAP_CLASSES {
+                asked[class] = settable[class].then_some(*mhz);
+                touched[class] = settable[class];
+            }
+        }
+        Request::Limits(named) | Request::Hold(named) => {
+            let has: Vec<usize> = (0..CPU_CAP_CLASSES).filter(|&class| cores[class]).collect();
+            let mut seen = Vec::new();
+            for limit in named {
+                if seen.contains(&limit.class) {
+                    return Err(CpuCapRefusal::Repeated { class: limit.class }.into());
+                }
+                seen.push(limit.class);
+                if limit.class >= CPU_CAP_CLASSES || !cores[limit.class] {
+                    return Err(CpuCapRefusal::NoSuchGroup { class: limit.class, has: classes_words(&has) }.into());
+                }
+                if !now.present[limit.class] {
+                    return Err(CpuCapError::NotAvailable(format!(
+                        "Windows has no setting for efficiency class {} here, so its cores get no limit",
+                        limit.class
+                    )));
+                }
+                if let Some(mhz) = limit.mhz {
+                    match request {
+                        Request::Hold(_) => check_cpu_cap(mhz, &[0; CPU_CAP_CLASSES])?,
+                        _ => check_class_limit(mhz, before[limit.class])?,
+                    }
+                }
+                touched[limit.class] = true;
+                match request {
+                    Request::Hold(_) => holds[limit.class] = limit.mhz,
+                    _ => asked[limit.class] = limit.mhz,
+                }
+            }
+        }
+    }
+    Ok((asked, touched))
 }
 
 /// A put-back in the words of the log: the plan, what this app's cap was,

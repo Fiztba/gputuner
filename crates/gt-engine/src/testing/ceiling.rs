@@ -60,6 +60,10 @@ struct CeilingState {
     key_reads: usize,
     encoding: Option<GpuError>,
     encoded: Vec<Vec<(u32, u32)>>,
+    driver_image: Option<Result<Vec<u8>, GpuError>>,
+    image_lookups: usize,
+    image_reads: usize,
+    arrive_with_read: Option<Vec<OverrideValue>>,
 }
 
 impl CeilingState {
@@ -110,6 +114,10 @@ impl FakeCeiling {
             key_reads: 0,
             encoding: None,
             encoded: Vec::new(),
+            driver_image: None,
+            image_lookups: 0,
+            image_reads: 0,
+            arrive_with_read: None,
         };
         Self { state: Arc::new(Mutex::new(state)) }
     }
@@ -335,6 +343,54 @@ impl FakeCeiling {
         }
         state.interfere();
         Ok(())
+    }
+
+    /// Says what a read of the firmware image from the driver comes to from
+    /// now on: `None` is a backend without such a read (the default; it
+    /// answers as a backend that does not override the trait's calls), and
+    /// `Some` the image the driver hands over, or why it does not.
+    pub fn set_driver_image(&self, answer: Option<Result<Vec<u8>, GpuError>>) {
+        self.lock().driver_image = answer;
+    }
+
+    /// Somebody else puts `values` into the key while the next read of the
+    /// firmware image from the driver runs, so that they are there when the
+    /// key is read again after it. Once.
+    pub fn values_arrive_with_read(&self, values: Vec<OverrideValue>) {
+        self.lock().arrive_with_read = Some(values);
+    }
+
+    /// How often the backend was asked whether it can read the firmware
+    /// image at all (a lookup, no call into the driver).
+    pub fn image_lookups(&self) -> usize {
+        self.lock().image_lookups
+    }
+
+    /// How often the firmware image was read from the driver: the call that
+    /// wakes a sleeping GPU.
+    pub fn image_reads(&self) -> usize {
+        self.lock().image_reads
+    }
+
+    pub(super) fn can_read_image(&self) -> Result<(), GpuError> {
+        let mut state = self.lock();
+        state.image_lookups += 1;
+        match &state.driver_image {
+            Some(_) => Ok(()),
+            None => Err(GpuError::not_supported(gt_core::backend::IMAGE_READ_NOT_SUPPORTED)),
+        }
+    }
+
+    pub(super) fn read_image(&self) -> Result<Vec<u8>, GpuError> {
+        let mut state = self.lock();
+        state.image_reads += 1;
+        for value in state.arrive_with_read.take().unwrap_or_default() {
+            upsert(&mut state.key, value);
+        }
+        match &state.driver_image {
+            Some(answer) => answer.clone(),
+            None => Err(GpuError::not_supported(gt_core::backend::IMAGE_READ_NOT_SUPPORTED)),
+        }
     }
 
     pub(super) fn build_map(&self, image: &[u8]) -> Result<PowerMap, MapError> {

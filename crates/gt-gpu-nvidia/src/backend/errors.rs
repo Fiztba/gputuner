@@ -68,6 +68,8 @@ impl From<NvapiError> for GpuError {
                     GpuError::other(refusal.to_string())
                 }
             },
+            // Nothing of the image was used; the text says why.
+            NvapiError::FirmwareImage(refusal) => GpuError::other(refusal.to_string()),
             NvapiError::AdapterRestarting => super::restarting(),
             NvapiError::Other(status) => GpuError::vendor_call("NVAPI", i64::from(status)),
         }

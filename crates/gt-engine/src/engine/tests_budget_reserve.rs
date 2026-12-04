@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicU64;
 
 use gt_core::budget::{CalibrationPhase, CalibrationStep, Reserve, ReserveOrigin};
 
-use super::tests_budget::{budget_engine, on_battery, on_mains, BudgetRig, START_MS, WHO};
+use super::tests_budget::{budget_engine, on_battery, BudgetRig, START_MS, WHO};
 use super::tests::test_trust;
 use super::*;
 use crate::budget::{file, BudgetError, BudgetFile};
@@ -31,7 +31,7 @@ fn run_reserve(
     }
     let (rate, cpu) = loaded(45);
     let lines = rig.pass(45, on_battery(Some(rate), Some(cpu), 80));
-    assert!(lines[0].contains("idle phase is over"), "{lines:?}");
+    assert!(lines[0].contains("idle phase over"), "{lines:?}");
     assert!(rig.load.running());
     assert_eq!(rig.engine.budget_state().calibration.unwrap().phase, CalibrationPhase::Loaded);
     for second in 46..90 {
@@ -238,8 +238,8 @@ fn a_new_engine_reads_the_numbers_back_and_a_file_that_cannot_be_read_stores_not
     let error = broken.set_system_reserve(Some(30_000), WHO).unwrap_err();
     assert!(matches!(error, BudgetError::NotAvailable(_)));
     assert!(error.to_string().contains("cannot be used"), "{error}");
-    broken.calibration_sample(&SampleEvent::System { sample: on_mains(Some(150_000)) });
-    let error = broken.start_calibration(CalibrationStep::CpuMinimum, WHO).unwrap_err();
+    broken.calibration_sample(&SampleEvent::System { sample: on_battery(Some(-40_000), Some(16_000), 80) });
+    let error = broken.start_calibration(CalibrationStep::Reserve, WHO).unwrap_err();
     assert!(matches!(error, BudgetError::NotAvailable(_)));
     assert_eq!(std::fs::read(dir.join(crate::BUDGET_FILE)).unwrap(), b"{ not json");
     assert!(file::load(&dir, &test_trust()).is_err());

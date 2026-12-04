@@ -1,0 +1,192 @@
+<UserControl x:Class="GpuTuner.App.ProfilesView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:GpuTuner.App.Controls"
+             xmlns:vm="clr-namespace:GpuTuner.App.ViewModels">
+    <!-- Profiles: named sets of limits for the selected GPU's model. Its DataContext is the
+         window's MainViewModel; the page is bound to the Tuning card (TuningViewModel). On the main
+         level: one list of profiles, each with its state word where it has one, what it sets in
+         short, its start-with-Windows switch and Apply, Keep and Delete; then the box that saves
+         the limits as a new profile. Each profile's values in full, and the rules for starting with
+         Windows, are in the Details below. The service stores the profiles; the window asks it
+         to store, apply, keep or delete one, and shows what it answers. -->
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel x:Name="PageRoot" Margin="32,24,32,32" MaxWidth="1040" DataContext="{Binding TuningCard}">
+            <TextBlock Text="Profiles" Style="{StaticResource PageTitle}" Margin="0,0,0,4" />
+            <!-- Before the profiles are read, or a service older than this window -->
+            <TextBlock x:Name="WaitingLine" Text="{Binding ProfilesWaitingText}" Style="{StaticResource Body}"
+                       TextWrapping="Wrap" Foreground="{DynamicResource MutedTextBrush}" Margin="0,8,0,0"
+                       Visibility="{Binding HasProfilesWaiting, Converter={StaticResource BoolToVisibility}}" />
+
+            <StackPanel x:Name="ProfilesPanel"
+                        Visibility="{Binding ShowProfiles, Converter={StaticResource BoolToVisibility}}">
+                <!-- The profiles could not be read, or the service does not know them -->
+                <ui:InfoBar x:Name="ProblemBar" Kind="Problem" Title="Profiles not available"
+                            Message="{Binding ProfilesNote}" Margin="0,16,0,0"
+                            Visibility="{Binding ProfilesNoteIsProblem, Converter={StaticResource BoolToVisibility}}" />
+
+                <!-- None stored yet for this model: what a profile is made from -->
+                <StackPanel x:Name="EmptyState" Margin="0,16,0,0"
+                            Visibility="{Binding ShowsNoProfiles, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding ProfilesNote}" Style="{StaticResource BodyStrong}" TextWrapping="Wrap" />
+                    <TextBlock Text="{x:Static vm:TuningViewModel.HowToSave}" Style="{StaticResource Body}"
+                               TextWrapping="Wrap" Foreground="{DynamicResource MutedTextBrush}" Margin="0,4,0,0" />
+                </StackPanel>
+
+                <!-- One list of the profiles of this GPU's model -->
+                <Border x:Name="ListCard" Style="{StaticResource Card}" Margin="0,16,0,0" Grid.IsSharedSizeScope="True"
+                        Visibility="{Binding HasProfiles, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <!-- The switches' column says what they do, once -->
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="AtStart" />
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="Buttons" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="1" Text="Start with Windows" Style="{StaticResource Caption}"
+                                       HorizontalAlignment="Center" Margin="12,0" />
+                        </Grid>
+                        <ItemsControl x:Name="ProfileList" ItemsSource="{Binding Profiles}" IsTabStop="False">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,12">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" SharedSizeGroup="AtStart" />
+                                                <ColumnDefinition Width="Auto" SharedSizeGroup="Buttons" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <WrapPanel>
+                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource BodyStrong}"
+                                                               TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,2" />
+                                                    <ui:StateBadge Kind="{Binding BadgeKind}" Text="{Binding Badge}" Margin="0,0,0,2"
+                                                                   Visibility="{Binding HasBadge, Converter={StaticResource BoolToVisibility}}" />
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding ShortValues}" Style="{StaticResource Caption}" TextWrapping="Wrap" />
+                                                <!-- Apply or the switch needs rights: said in a few words, the
+                                                     whole sentence is in Details -->
+                                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
+                                                            Visibility="{Binding NeedsElevation, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="12"
+                                                               Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                                    <TextBlock Text="{Binding RightsNote}" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                            <!-- Shows what the service has stored; a click asks it -->
+                                            <CheckBox Grid.Column="1" Style="{StaticResource Switch}" Click="OnProfileAtStart"
+                                                      IsChecked="{Binding ApplyAtStart, Mode=OneWay}"
+                                                      IsEnabled="{Binding CanSetAtStart}" HorizontalAlignment="Center"
+                                                      VerticalAlignment="Center" Margin="12,0"
+                                                      AutomationProperties.Name="{Binding AtStartLabel}" ToolTip="{Binding AtStartLabel}" />
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <!-- The page's primary button while this profile is on trial -->
+                                                <Button Content="Keep" Click="OnKeepProfile" Style="{StaticResource PrimaryButton}"
+                                                        IsEnabled="{Binding CanKeep}" Margin="0,0,8,0" MinWidth="72"
+                                                        AutomationProperties.Name="{Binding KeepLabel}"
+                                                        Visibility="{Binding ShowsKeep, Converter={StaticResource BoolToVisibility}}" />
+                                                <Button Content="Apply" Click="OnApplyProfile" IsDefault="False"
+                                                        IsEnabled="{Binding CanApply}" Margin="0,0,8,0" MinWidth="72"
+                                                        AutomationProperties.Name="{Binding ApplyLabel}" />
+                                                <Button Content="Delete" Click="OnDeleteProfile" MinWidth="72"
+                                                        IsEnabled="{Binding CanDelete}"
+                                                        AutomationProperties.Name="{Binding DeleteLabel}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- What the last request about a profile came to -->
+                <TextBlock x:Name="ProfileOutcome" Text="{Binding ProfileMessage}" TextWrapping="Wrap" Margin="0,8,0,0"
+                           Visibility="{Binding HasProfileMessage, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding ProfileMessageIsError}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource ProblemBrush}" />
+                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+
+                <!-- Save as profile: stores the limits under a name. The length limit only keeps a
+                     pasted page of text out of the request: it is far above what the service
+                     allows, so that a name that is too long still gets the service's own sentence.
+                     "Save as profile" is the page's primary button, except while a profile is on
+                     trial: then Keep is. -->
+                <StackPanel x:Name="SavePanel" Margin="0,24,0,0"
+                            Visibility="{Binding ShowProfileSave, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="New profile" Style="{StaticResource BodyStrong}" Margin="0,0,0,8" />
+                    <WrapPanel>
+                        <TextBox x:Name="ProfileNameBox" Width="240" MaxLength="256" Margin="0,0,8,8"
+                                 Text="{Binding ProfileName, UpdateSourceTrigger=PropertyChanged}"
+                                 IsEnabled="{Binding CanNameProfile}" VerticalContentAlignment="Center"
+                                 AutomationProperties.Name="Profile name" />
+                        <Button x:Name="SaveButton" Content="Save as profile" Click="OnSaveProfile" Style="{StaticResource PrimaryButton}"
+                                IsEnabled="{Binding CanSaveProfile}" Margin="0,0,0,8"
+                                Visibility="{Binding ApplyIsPrimary, Converter={StaticResource BoolToVisibility}}" />
+                        <Button x:Name="SaveDuringTrial" Content="Save as profile" Click="OnSaveProfile"
+                                IsEnabled="{Binding CanSaveProfile}" Margin="0,0,0,8"
+                                Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}" />
+                    </WrapPanel>
+                    <TextBlock Text="{Binding SaveProfileNote}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                               Visibility="{Binding HasSaveProfileNote, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+
+                <!-- Details: closed at first -->
+                <TextBlock Text="Details" Style="{StaticResource BodyStrong}" Margin="0,24,0,8"
+                           Visibility="{Binding HasProfiles, Converter={StaticResource BoolToVisibility}}" />
+                <!-- Each profile's values in full, its state with the service's sentence, and why
+                     Apply needs rights -->
+                <Expander x:Name="ValuesDetails" Header="Profiles in full"
+                          Visibility="{Binding HasProfiles, Converter={StaticResource BoolToVisibility}}">
+                    <ItemsControl ItemsSource="{Binding Profiles}" IsTabStop="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="160" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Name}" Style="{StaticResource Label}" TextWrapping="Wrap" Margin="0,0,12,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding ValuesText}" Style="{StaticResource Body}" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding StateText}" TextWrapping="Wrap" Margin="0,2,0,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding StateIsCaution}" Value="True">
+                                                            <Setter Property="Foreground" Value="{DynamicResource CautionBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <TextBlock Text="{Binding ElevationText}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                   Visibility="{Binding NeedsElevation, Converter={StaticResource BoolToVisibility}}" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Expander>
+                <!-- The rules for starting with Windows -->
+                <Expander x:Name="AtStartDetails" Header="Starting with Windows"
+                          Visibility="{Binding HasProfiles, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding AtStartNoteText}" Style="{StaticResource Body}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding RaisedAtStartNoteText}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                   Visibility="{Binding HasRaisedProfile, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

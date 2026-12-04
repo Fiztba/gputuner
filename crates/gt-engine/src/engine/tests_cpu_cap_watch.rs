@@ -22,6 +22,9 @@ fn left_by_another_run(mhz: u32) -> CapFile {
         plan: BALANCED.to_owned(),
         before_mhz: [0, 0, 0],
         applied_mhz: mhz,
+        // The older form: one cap in every class.
+        asked_mhz: None,
+        written_mhz: None,
         phase: Phase::Applied,
         applied_at_unix_s: 1_764_050_000,
         boot_session: Some(1),

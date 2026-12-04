@@ -5,7 +5,8 @@
 //!
 //! - `firmware-<ids>.rom`: the image file, byte for byte as it was given;
 //! - `firmware-<ids>.json`: its record: the model, the image's SHA-256 and
-//!   size, and when it was taken.
+//!   size, when it was taken, and where it came from (a file a user gave, or
+//!   the driver; a record without it is a file's).
 //!
 //! `<ids>` is the vendor, device, subsystem vendor and subsystem device id
 //! (four hexadecimal digits each) and the revision (two), in lowercase,
@@ -27,7 +28,7 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use gt_core::{FirmwareImageInfo, PciIds, FIRMWARE_IMAGE_MAX_BYTES};
+use gt_core::{FirmwareImageInfo, ImageSource, PciIds, FIRMWARE_IMAGE_MAX_BYTES};
 use gt_platform::hash;
 use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,12 @@ pub struct ImageRecord {
     pub bytes: u32,
     /// When the image was taken, in seconds since the Unix epoch.
     pub taken_at_unix_s: u64,
+    /// Where the image came from: a file a user gave, or the driver. A
+    /// record written before this was recorded has none and is a file's;
+    /// [`IMAGE_RECORD_VERSION`] did not change for it, so such a record is
+    /// still used.
+    #[serde(default)]
+    pub source: ImageSource,
 }
 
 impl ImageRecord {
@@ -121,6 +128,7 @@ impl ImageRecord {
             bytes: self.bytes,
             stored: true,
             taken_at_unix_s: self.taken_at_unix_s,
+            source: self.source,
         }
     }
 }
@@ -238,11 +246,11 @@ fn in_the_way(dir: &Path, name: &str, trust: &Trust) -> Result<(), TuningStoreEr
 }
 
 /// Keeps `image` for `model` in `dir`, in place of the one kept before:
-/// the image file first, then its record. `sha256` is the image's SHA-256.
-/// The folder is created protected when it is missing and must pass the
-/// trust check either way; never the old app's folders. Returns what the
-/// record now says. When the call fails before the image file was replaced,
-/// the pair kept before is untouched.
+/// the image file first, then its record. `sha256` is the image's SHA-256
+/// and `source` where it came from. The folder is created protected when
+/// it is missing and must pass the trust check either way; never the old
+/// app's folders. Returns what the record now says. When the call fails
+/// before the image file was replaced, the pair kept before is untouched.
 pub(crate) fn write(
     dir: &Path,
     trust: &Trust,
@@ -250,6 +258,7 @@ pub(crate) fn write(
     image: &[u8],
     sha256: String,
     taken_at_unix_s: u64,
+    source: ImageSource,
 ) -> Result<FirmwareImageInfo, TuningStoreError> {
     let (image_name, record_name) = (image_file_name(model), record_file_name(model));
     let within = image.len() <= FIRMWARE_IMAGE_MAX_BYTES;
@@ -260,7 +269,8 @@ pub(crate) fn write(
         return Err(TuningStoreError::Io { path, source: SecureDirError::TooLarge { size, max } });
     };
     let version = IMAGE_RECORD_VERSION;
-    let record = ImageRecord { version, gpu_model: *model, sha256, bytes, taken_at_unix_s };
+    let record =
+        ImageRecord { version, gpu_model: *model, sha256, bytes, taken_at_unix_s, source };
     let json = serde_json::to_vec_pretty(&record).map_err(|source| TuningStoreError::Encode {
         path: trusted::file_in(dir, &record_name),
         source,

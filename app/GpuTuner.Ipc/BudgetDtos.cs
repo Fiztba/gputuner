@@ -1,9 +1,14 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace GpuTuner.Ipc;
 
-/// <summary>One of the two things a calibration measures. <see cref="Other"/>: a newer service's.</summary>
-public enum CalibrationStep { CpuMinimum, Reserve, Other }
+/// <summary>
+/// What a calibration measures: since the budget lost its rule (docs/ARCHITECTURE.md, "The adapter
+/// budget without its rule"), only the system reserve. <see cref="Other"/>: any other step, such as
+/// an older service's curve.
+/// </summary>
+public enum CalibrationStep { Reserve, Other }
 
 /// <summary>What a calibration is doing at the moment. <see cref="Other"/>: a newer service's.</summary>
 public enum CalibrationPhase { Idle, Loaded, Other }
@@ -20,73 +25,62 @@ public enum ReserveOrigin { Measured, Entered, Other }
 public sealed record Reserve(
     long Mw, ReserveOrigin Origin, long AtUnixS, long? IdleMw, long? LoadedMw, bool GpuUncounted);
 
-/// <summary>
-/// The CPU minimum as stored: the package's draw with every core busy and the cap on its
-/// frequency at its floor, with the cap it was measured at and the draw without it.
-/// </summary>
-public sealed record CpuMinimum(long Mw, long AtUnixS, long CapMhz, long UncappedMw);
-
 /// <summary>A calibration that is under way.</summary>
-public sealed record CalibrationRun(
-    CalibrationStep Step, CalibrationPhase Phase, long StartedAtUnixS, long EndsAtUnixS,
-    long? CapMhz = null, CurvePoint? LastPoint = null);
+public sealed record CalibrationRun(CalibrationStep Step, CalibrationPhase Phase, long StartedAtUnixS, long EndsAtUnixS);
 
 /// <summary>How the newest calibration ended, in the service's sentence.</summary>
 public sealed record CalibrationOutcome(CalibrationStep Step, long AtUnixS, bool Stored, string Text);
 
-/// <summary>What the clamp is doing. <see cref="Other"/>: a newer service's.</summary>
-public enum ClampStatus { Off, Unavailable, OnBattery, Idle, Holding, AtFloor, LetGo, Other }
-
 /// <summary>
-/// Why the clamp gives no sustained CPU limit (<see cref="ClampState.FittingNone"/>).
-/// <see cref="Other"/>: a newer service's.
+/// The measured total against the limit, from the newest sample: the CPU package's draw, the
+/// GPUs' draws and the reserve. <see cref="CpuMw"/>, <see cref="GpusMw"/> and
+/// <see cref="TotalMw"/> are each null when not read. <see cref="GpusAtLimit"/> names the GPUs
+/// counted at their limit in force because their draw cannot be read; <see cref="GpusUnknown"/>
+/// the GPUs for which neither is known (the total is then null). Both are left out when empty.
 /// </summary>
-public enum FittingNone { NothingLeft, LimitNotKnown, AllowanceNotKnown, Other }
+public sealed record MeasuredTotal(long? CpuMw, long? GpusMw, long? ReserveMw, long? TotalMw, long? LimitMw)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? GpusAtLimit { get; init; }
 
-/// <summary>
-/// The clamp as the service sees it: the allowance (the total draw limit less the system
-/// reserve), the draws it steers by, the cap it holds, by how much the draw is over with the
-/// cap at its floor, and the sustained CPU limit that would fit beside the GPUs' limits.
-/// <see cref="FittingNone"/> says why that limit is null: nothing is left, or a figure is not
-/// known; null while it holds a figure, and from an older service, which did not say.
-/// </summary>
-public sealed record ClampState(
-    ClampStatus Status,
-    string? Reason,
-    long? AllowanceMw,
-    long? CpuMw,
-    long? GpusMw,
-    long? CapMhz,
-    long? OverByMw,
-    long? FittingSustainedMw,
-    long? GpuLimitsMw = null,
-    long? CpuShareMw = null,
-    long? StandingCapMhz = null,
-    FittingNone? FittingNone = null);
-
-/// <summary>
-/// One point of the CPU's curve: what the package draws with every core busy at one cap on the
-/// processor's frequency.
-/// </summary>
-public sealed record CurvePoint(long CapMhz, long Mw);
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? GpusUnknown { get; init; }
+}
 
 /// <summary>The adapter power budget's numbers, as the service holds them.</summary>
+/// <remarks>
+/// An older service (before 2026-12-03) sends its budget with <c>clamp</c> and never with
+/// <c>measured</c> or <c>missing</c>; its guard's status is one of <c>off</c>, <c>not_watching</c>,
+/// <c>watching</c>, <c>trimming</c>. <see cref="IsFromOlderService"/> tells it from the answer.
+/// </remarks>
 public sealed record BudgetState(
     bool Enabled,
     long? AdapterRatingMw,
     long? TotalDrawLimitMw,
-    long? FloorDrawSeenMw,
-    ClampState? Clamp,
+    long? LimitInUseMw,
     Reserve? Reserve,
-    CpuMinimum? CpuMinimum,
-    IReadOnlyList<CurvePoint>? CpuCurve,
     CalibrationRun? Calibration,
     CalibrationOutcome? LastCalibration,
-    long CurveMarginPercent = 0,
-    long? CurveRiseEndMhz = null,
-    long? LimitInUseMw = null,
-    GuardState? Guard = null)
+    GuardState? Guard)
 {
+    /// <summary>The measured total; absent until the rating and a reserve are stored.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MeasuredTotal? Measured { get; init; }
+
+    /// <summary>
+    /// The service's short sentences of what switching on still needs ("No adapter rating.",
+    /// "No system reserve.", "No battery found."); absent when nothing is.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Missing { get; init; }
+
+    /// <summary>
+    /// The clamp an older service sends, kept only as it came: its presence says that the service
+    /// is the older one. The window reads nothing in it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Clamp { get; init; }
+
     /// <summary>
     /// Why the service could not read the budget's numbers' file (budget.json), as its sentence,
     /// while it cannot: the figures that file holds are then not known, and every field above that
@@ -96,49 +90,60 @@ public sealed record BudgetState(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FileUnread { get; init; }
+
+    /// <summary>
+    /// True for the state of a service from before the budget lost its rule: it sends a clamp,
+    /// has no guard at all, or names a guard status only the older guard had.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsFromOlderService =>
+        Clamp is not null || Guard is null || Guard.Status is GuardStatus.NotWatching or GuardStatus.Trimming;
 }
 
-/// <summary>What the drain guard is doing. <see cref="Other"/>: a newer service's.</summary>
-public enum GuardStatus { Off, NotWatching, Watching, Trimming, Other }
+/// <summary>
+/// What the battery guard is doing. <see cref="NotWatching"/> and <see cref="Trimming"/> are an
+/// older service's only. <see cref="Other"/>: a newer service's.
+/// </summary>
+public enum GuardStatus { Off, Settling, Watching, SteppingDown, Holding, Rising, CannotWatch, NotWatching, Trimming, Other }
 
-/// <summary>What proved that the battery helps on mains. <see cref="Other"/>: a newer service's.</summary>
-public enum GuardProof { Discharging, ChargeFell, SecondSag, Other }
-
-/// <summary>The limit the drain guard learned and keeps.</summary>
-public sealed record LearnedLimit(long Mw, long AtUnixS, long DrawMw, GuardProof Proof);
-
-/// <summary>One sag of the battery's voltage under load on mains.</summary>
-public sealed record Sag(
-    long AtUnixS,
-    long RestingMv,
-    long FallMv,
-    long DrawMw,
-    long? TrimmedToMhz = null,
-    long? EndedAtUnixS = null);
-
-/// <summary>A proof the guard did not learn from: the machine drew too little.</summary>
-public sealed record NotLearned(long AtUnixS, long DrawMw, GuardProof Proof);
+/// <summary>What showed that the battery drained on mains. <see cref="Other"/>: a newer service's.</summary>
+public enum DrainSign { Sag, Discharging, Other }
 
 /// <summary>
-/// A setting aside the safeguard made for a proof of the drain guard's that came with the CPU's
-/// cap at its floor already: when, the GPUs whose limit above the factory maximum was set aside,
-/// and whether it is put back (false while the put-back fails and is tried again at every pass
-/// of the sampler: the limit may still be in place).
+/// One group of cores, by its efficiency class, at a frequency in megahertz, with what the group
+/// is called; null from a service before 2026-12-04 and in a drain it stored before then.
+/// </summary>
+public sealed record ClassMhz(int Class, long Mhz, CoreGroupKind? Kind = null);
+
+/// <summary>
+/// The guard's hold: the groups it holds now (a group that has risen back to its limit is no
+/// longer listed), the wait after the sign ends, and while it holds, when it begins to rise.
+/// </summary>
+public sealed record GuardHold(IReadOnlyList<ClassMhz>? Classes, long StayS, long? RisesAtUnixS);
+
+/// <summary>The newest drain the guard saw: when, by which sign, the measured total before it, and how low the hold went.</summary>
+public sealed record LastDrain(long AtUnixS, DrainSign Sign, long? TotalMw, IReadOnlyList<ClassMhz>? Lowest);
+
+/// <summary>One sag of the battery's voltage under load on mains (the running service's memory only).</summary>
+public sealed record Sag(long AtUnixS, long RestingMv, long FallMv, long DrawMw, long? EndedAtUnixS = null);
+
+/// <summary>
+/// A setting aside the safeguard made for a proof of the guard's that came with every group
+/// already at its floor: when, the GPUs whose limit above the factory maximum was set aside, and
+/// whether it is put back (false while the put-back fails and is tried again).
 /// </summary>
 public sealed record BatteryAside(long AtUnixS, IReadOnlyList<string> Gpus, bool PutBack);
 
 /// <summary>
-/// The drain guard as the service sees it now. <see cref="SettlingUntilUnixS"/> is set while
-/// the guard settles (it gathers the battery's resting voltage and judges nothing), with the
-/// status <c>watching</c>; <see cref="BatteryAside"/> is the newest setting aside for the
-/// battery since the service started. Both are null from an older service.
+/// The battery guard as the service sees it now. <see cref="Reason"/> says why it cannot watch;
+/// <see cref="SettlingUntilUnixS"/> until when it settles.
 /// </summary>
 public sealed record GuardState(
     GuardStatus Status,
     string? Reason = null,
-    LearnedLimit? Learned = null,
+    GuardHold? Hold = null,
+    LastDrain? LastDrain = null,
     Sag? LastSag = null,
-    NotLearned? NotLearned = null,
     long? SettlingUntilUnixS = null,
     BatteryAside? BatteryAside = null);
 

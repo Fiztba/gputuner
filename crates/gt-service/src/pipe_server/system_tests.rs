@@ -96,6 +96,8 @@ fn wide_sample(index: u64) -> SystemSample {
         battery_assist: None,
         cpu_package_power_mw: Some(u32::MAX),
         battery_voltage_mv: Some(u32::MAX),
+        // The reader takes no speed above the sanity bound.
+        cpu_class_mhz: Some([Some(gt_core::cpu_cap::CPU_CAP_SANITY_MHZ); gt_core::cpu_cap::CPU_CAP_CLASSES]),
     }
     .with_derived_battery_assist()
 }

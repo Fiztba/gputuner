@@ -38,7 +38,7 @@ public sealed partial class GpuViewModel
         null => string.Empty,
         KeepsAwake.Applied =>
             KeptAwakeStart + "a tuning of GPUTuner's is applied to it. Put it back (Put back, on the " +
-            "Tuning card) to let the GPU sleep.",
+            "Limits page) to let the GPU sleep.",
         KeepsAwake.Override =>
             KeptAwakeStart + "a power ceiling of GPUTuner's is in its driver's settings, and GPUTuner " +
             "watches the GPU for as long as that is there.",
@@ -46,8 +46,8 @@ public sealed partial class GpuViewModel
             KeptAwakeStart + "what was applied when Windows started is still being checked. That takes " +
             "a minute or two.",
         KeepsAwake.Budget =>
-            KeptAwakeStart + "the adapter budget is switched on, and it steers by every GPU's draw. " +
-            "Switch it off (on the Adapter budget page) to let the GPU sleep.",
+            KeptAwakeStart + "the battery guard counts every GPU's draw. Switch it off (on the Power " +
+            "budget page) to let the GPU sleep.",
         KeepsAwake.Calibration => KeptAwakeStart + "a calibration is under way.",
         _ => KeptAwakeStart + "something this version of the window does not know.",
     };

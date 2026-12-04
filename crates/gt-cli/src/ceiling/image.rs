@@ -1,5 +1,6 @@
 //! `gputuner override image <file>`: reads one firmware image file and
-//! hands it over.
+//! hands it over; and `gputuner override image` without a file, which asks
+//! the service to read the image from the driver itself ([`read`]).
 //!
 //! The file is read once, whole, and refused before anything is sent when
 //! it cannot be read, is empty, or is longer than
@@ -141,4 +142,69 @@ pub(crate) fn run(
         return Ok(pretty(&json!({ "gpus": [state] })));
     }
     Ok(text::taken(source.name() == DIRECT, &gpu.label(), &typed))
+}
+
+/// What the user is told when the service refuses `read_firmware_image`.
+///
+/// - `unknown_method`: the installed service is older than this command,
+///   which is said; the file stays the way in.
+/// - `access_denied`: this account does not hold `override`; reported as a
+///   terminal that is not elevated is (exit code 3), as for the file.
+/// - Any other refusal: `Not read: ` and the service's sentence, which ends
+///   in the file as the other way in.
+/// - A connection lost before the answer: whether the image was read is not
+///   known.
+pub(crate) fn explain_read_image(error: CliError) -> CliError {
+    match error {
+        CliError::Service { method, code, .. } if code == "unknown_method" => {
+            CliError::ImageReadServiceTooOld { method }
+        }
+        CliError::Service { code, message, .. } if code == "access_denied" => {
+            CliError::OverrideNeedsElevation { command: super::IMAGE_COMMAND, said: Some(message) }
+        }
+        CliError::Service { message, .. } => CliError::Refused(not_read(&message)),
+        CliError::Pipe(reason) => CliError::Pipe(format!(
+            "{reason}. Whether the firmware image was read is not known: 'gputuner override' \
+             shows it"
+        )),
+        other => other,
+    }
+}
+
+/// The line of a read the service refused or that failed. Pure.
+pub(crate) fn not_read(said: &str) -> String {
+    format!("Not read: {said}")
+}
+
+/// The first line of a read the service answered: what it read, or that it
+/// read nothing because an image is held. Pure.
+pub(crate) fn read_line(read: bool, state: &gt_core::OverrideState) -> String {
+    match (&state.image, read) {
+        (Some(image), true) => format!("Read from the driver: {} bytes.", image.bytes),
+        (None, true) => "Read from the driver, but the state shows no image.".to_owned(),
+        (_, false) => "A firmware image is already held; nothing was read.".to_owned(),
+    }
+}
+
+/// `override image` without a file, for `gpu`: asks the service to read the
+/// firmware image from the driver, then prints what came of it and the
+/// state, as after a file was taken. Only the service reads it: `--direct`
+/// never gets here.
+pub(crate) fn read(source: &mut dyn Source, gpu: &Gpu, json: bool) -> Result<String, CliError> {
+    let reply =
+        source.call(Method::ReadFirmwareImage, json!({ "gpu": gpu.id })).map_err(explain_read_image)?;
+    let typed = state_of(&reply, &gpu.id)?;
+    let Some(read) = reply["read"].as_bool() else {
+        return Err(CliError::Data(format!(
+            "the answer to the firmware image read of {} does not say whether it read",
+            gpu.id
+        )));
+    };
+    if json {
+        return Ok(pretty(&json!({ "gpus": [reply["state"].clone()], "read": read })));
+    }
+    let mut out = read_line(read, &typed);
+    out.push('\n');
+    out.push_str(&text::taken(false, &gpu.label(), &typed));
+    Ok(out)
 }
