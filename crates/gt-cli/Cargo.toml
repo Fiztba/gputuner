@@ -24,18 +24,25 @@ thiserror = { workspace = true }
 # Only for the install lock file and the write-through move of an installed
 # program (src/service/winfile.rs), and for taking Ctrl+C while a calibration
 # is watched (src/budget/interrupt.rs); everything else goes through
-# gt-platform.
+# gt-platform. The Start menu's shortcut (src/service/shell_link.rs) needs
+# COM and the shell's interfaces.
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
 ] }
 
 [dev-dependencies]
-# The pipe client's tests serve a private pipe of their own.
-windows = { workspace = true, features = ["Win32_System_Pipes"] }
+# The pipe client's tests serve a private pipe of their own. The tests of the
+# window's libraries map a copy of a system library as an image resource (no
+# code of it runs), which is how a library a running window has loaded
+# behaves: it can be renamed, not removed.
+windows = { workspace = true, features = ["Win32_System_LibraryLoader", "Win32_System_Pipes"] }
 # The engine's fake backends, for the tests of direct mode's `tune`: a GPU
 # temperature limit that lives in memory. They touch no hardware.
 gt-engine = { workspace = true, features = ["testing"] }

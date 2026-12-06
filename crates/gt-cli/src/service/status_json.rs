@@ -8,6 +8,7 @@ use gt_svcctl::{exit_code_name, Registration, State};
 use serde_json::{json, Value};
 
 use super::env::PipeState;
+use super::shortcut::Found;
 use super::status::{FolderView, Judged, Server, ServiceView, StatusReport};
 use super::text::LogTail;
 
@@ -134,6 +135,33 @@ pub fn to_json(report: &StatusReport) -> Value {
             })
         })
         .collect();
+    let libraries: Vec<Value> = report
+        .libraries
+        .iter()
+        .map(|library| {
+            let (exists, passes, problem) = judged_json(&library.check);
+            json!({
+                "name": library.name,
+                "path": program_dir.map(|dir: &Path| dir.join(library.name).display().to_string()),
+                "exists": exists,
+                "passes_file_check": passes,
+                "problem": problem,
+                "optional": library.optional,
+            })
+        })
+        .collect();
+    let start_menu = &report.start_menu;
+    let (shortcut_exists, plain_file, shortcut_problem) = match &start_menu.found {
+        Some(Found::PlainFile) => (json!(true), json!(true), Value::Null),
+        Some(Found::Missing) => (json!(false), Value::Null, Value::Null),
+        Some(Found::Other) => (json!(true), json!(false), Value::Null),
+        Some(Found::Unreadable(reason)) => (Value::Null, Value::Null, json!(reason)),
+        None => (Value::Null, Value::Null, Value::Null),
+    };
+    let (shortcut_path, shortcut_path_problem) = match &start_menu.path {
+        Ok(path) => (json!(path.display().to_string()), Value::Null),
+        Err(reason) => (Value::Null, json!(reason)),
+    };
     let log_path = report
         .data_folder
         .path
@@ -175,6 +203,16 @@ pub fn to_json(report: &StatusReport) -> Value {
         },
         "program_folder": folder_json(&report.program_folder),
         "programs": programs,
+        // The window's libraries, judged as the window is; a build may come
+        // without them, and their being missing is not a fault.
+        "window_libraries": libraries,
+        "start_menu_shortcut": {
+            "path": shortcut_path,
+            "path_problem": shortcut_path_problem,
+            "exists": shortcut_exists,
+            "plain_file": plain_file,
+            "problem": shortcut_problem,
+        },
         "staging_folder": folder_json(&report.staging_folder),
         "data_folder": folder_json(&report.data_folder),
         "log": {

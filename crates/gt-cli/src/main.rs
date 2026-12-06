@@ -47,6 +47,10 @@ mod usage_text;
 
 use std::process::ExitCode;
 
+use windows::Win32::System::LibraryLoader::{
+    SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+
 use source::{CliError, Direct, Source};
 
 use usage_text::USAGE;
@@ -531,7 +535,27 @@ fn failure_code(error: &CliError) -> u8 {
     }
 }
 
+/// Limits where this process looks for libraries it loads later to the
+/// system directory, as the service does: a library planted beside
+/// `gputuner.exe` or in the working folder is not picked up.
+///
+/// Microsoft Learn, `SetDefaultDllDirectories`:
+/// <https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-setdefaultdlldirectories>
+fn restrict_dll_search() -> windows::core::Result<()> {
+    // SAFETY: a plain call with a constant flag; it changes only the DLL
+    // search order of this process.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }
+}
+
 fn main() -> ExitCode {
+    // First, before anything can load a library. A failure is said and the
+    // command runs on, as the service runs on and logs it.
+    if let Err(error) = restrict_dll_search() {
+        eprintln!(
+            "gputuner: the DLL search of this process could not be limited to the system \
+             directory: {error}"
+        );
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(code) => ExitCode::from(code),

@@ -11,7 +11,8 @@ use gt_platform::{PIPE_NAME, SERVICE_LOG_NAME, SERVICE_NAME};
 use gt_svcctl::{FailureActions, Registration, Status, TYPE_OWN_PROCESS};
 
 use super::env::PipeState;
-use super::status::{FolderView, Judged, PipeView, Server, ServiceView, StatusReport};
+use super::shortcut::{self, Found};
+use super::status::{FolderView, Judged, PipeView, ProgramView, Server, ServiceView, StatusReport};
 use super::text::{self, printable, LogTail};
 
 fn judged_text(check: &Judged, missing: &str) -> String {
@@ -182,6 +183,62 @@ fn safe_mode_text(out: &mut String, report: &StatusReport) {
     let _ = writeln!(out, "Safe Mode: {line}");
 }
 
+/// The one line about the window's libraries: how many are there and
+/// whether they pass the file check, with what is wrong with any that do
+/// not. Pure.
+fn libraries_text(libraries: &[ProgramView]) -> String {
+    let head = "the window's libraries:";
+    if let Some(Judged::NotChecked(reason)) = libraries.first().map(|library| &library.check) {
+        return format!("{head} not checked ({reason})");
+    }
+    let total = libraries.len();
+    let missing: Vec<&str> = libraries
+        .iter()
+        .filter(|library| library.check == Judged::Missing)
+        .map(|library| library.name)
+        .collect();
+    if missing.len() == total {
+        return format!(
+            "{head} none installed (not a fault: only a window that carries .NET has them)"
+        );
+    }
+    let passing = libraries.iter().filter(|library| library.check == Judged::Passes).count();
+    let mut line = if passing == total - missing.len() {
+        format!("{head} {} of {total} there, and they pass the file check", total - missing.len())
+    } else {
+        format!(
+            "{head} {} of {total} there, {passing} of them pass the file check",
+            total - missing.len()
+        )
+    };
+    for library in libraries {
+        if !matches!(library.check, Judged::Passes | Judged::Missing) {
+            line.push_str(&format!("; {}: {}", library.name, judged_text(&library.check, "")));
+        }
+    }
+    if !missing.is_empty() {
+        line.push_str(&format!("; missing: {}", missing.join(", ")));
+    }
+    line
+}
+
+/// The one line about the Start menu's shortcut. Pure.
+fn shortcut_text(view: &shortcut::View) -> String {
+    let path = match &view.path {
+        Ok(path) => path.display().to_string(),
+        Err(reason) => return format!("Start menu shortcut: cannot be located ({reason})"),
+    };
+    let state = match &view.found {
+        Some(Found::PlainFile) => "there".to_owned(),
+        Some(Found::Missing) | None => "not there".to_owned(),
+        Some(Found::Other) => {
+            "NOT a plain file: a folder or a link stands under its name".to_owned()
+        }
+        Some(Found::Unreadable(reason)) => format!("could not be looked at ({reason})"),
+    };
+    format!("Start menu shortcut {path}: {state}")
+}
+
 /// The report as text for people.
 pub fn to_text(report: &StatusReport) -> String {
     let mut out = String::new();
@@ -220,6 +277,8 @@ pub fn to_text(report: &StatusReport) -> String {
         };
         let _ = writeln!(out, "  {}: {check}", program.name);
     }
+    let _ = writeln!(out, "  {}", libraries_text(&report.libraries));
+    let _ = writeln!(out, "{}", shortcut_text(&report.start_menu));
     let folder = &report.staging_folder;
     let _ = writeln!(
         out,

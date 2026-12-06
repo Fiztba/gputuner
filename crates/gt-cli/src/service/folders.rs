@@ -36,12 +36,14 @@ pub const SET_ASIDE_ATTEMPTS: u32 = 3;
 /// What an entry of the program folder is, judged by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
-    /// One of the two programs.
+    /// One of the programs: the two of every build and the window.
     Program,
+    /// One of the window's libraries.
+    Library,
     /// The lock file.
     Lock,
-    /// A leftover of an earlier install: `<program>.new` or
-    /// `<program>.old.<number>`.
+    /// A leftover of an earlier install: `<file>.new` or
+    /// `<file>.old.<number>`, of a program or a library.
     Leftover,
     /// Anything else.
     Unexpected,
@@ -54,12 +56,13 @@ pub fn classify(name: &str) -> Entry {
     if name == LOCK_FILE_NAME {
         return Entry::Lock;
     }
-    for program in programs::ALL_PROGRAM_NAMES {
-        let Some(rest) = name.strip_prefix(program) else {
+    for file in programs::installed_names() {
+        let Some(rest) = name.strip_prefix(file) else {
             continue;
         };
         let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
         return match rest {
+            "" if programs::is_library(file) => Entry::Library,
             "" => Entry::Program,
             ".new" => Entry::Leftover,
             _ if rest.strip_prefix(".old.").is_some_and(digits) => Entry::Leftover,
@@ -84,8 +87,8 @@ fn entries(dir: &Path) -> std::io::Result<Vec<(String, Entry)>> {
     Ok(found)
 }
 
-/// What is in the program folder besides the two programs, the lock file
-/// and install's own leftovers. A folder that another program holds open
+/// What is in the program folder besides the programs, the window's
+/// libraries, the lock file and install's own leftovers. A folder that another program holds open
 /// without letting it be listed is said to be so.
 pub fn unexpected_entries(dir: &Path) -> Result<Vec<String>, String> {
     let all = entries(dir).map_err(|e| {
@@ -209,12 +212,12 @@ fn folder_refused(what: &str, dir: &Path, error: &SecureDirError) -> String {
 }
 
 /// Step 2. Creates the program folder protected, or confirms that an
-/// existing one passes the trust check and holds nothing but the two
-/// programs and install's own leftovers. Then takes the lock file, which
-/// the caller holds until the action ends. When install is going to copy
-/// (it runs from another folder), `replacing` names the installed programs
-/// it will replace, in the order of the moves (the window only when the
-/// build holds one), and it looks whether each can be replaced at all
+/// existing one passes the trust check and holds nothing but the programs,
+/// the window's libraries and install's own leftovers. Then takes the lock
+/// file, which the caller holds until the action ends. When install is
+/// going to copy (it runs from another folder), `replacing` names the
+/// installed files it will replace or take away, in order
+/// (`programs::Build::touched`), and it looks whether each can be replaced at all
 /// (`programs::check_replaceable`), so that an upgrade another program
 /// blocks stops here, before the service is stopped. Then it narrows the
 /// folder's own access list, when an earlier build wrote a wider one (on
@@ -232,8 +235,8 @@ pub fn prepare_program_folder(
     if !unexpected.is_empty() {
         return Err(format!(
             "The program folder {} holds what install did not put there: {}. Install uses the \
-             folder only when it holds nothing but its programs ({}). Remove these entries (or \
-             the folder), then run install again.",
+             folder only when it holds nothing but its programs ({}) and the window's \
+             libraries. Remove these entries (or the folder), then run install again.",
             dir.display(),
             unexpected.join(", "),
             programs::names_in_words(&programs::ALL_PROGRAM_NAMES)

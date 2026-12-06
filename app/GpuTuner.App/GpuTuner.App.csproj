@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <AssemblyName>GPUTuner</AssemblyName>
     <RootNamespace>GpuTuner.App</RootNamespace>
@@ -22,12 +22,14 @@
   <!--
     The window as one file, to be installed as gputuner-window.exe in the program folder:
       dotnet publish app/GpuTuner.App/GpuTuner.App.csproj -p:PublishProfile=Window
-    gives app/GpuTuner.App/bin/Window/GPUTuner.exe (Release, win-x64, framework-dependent).
-    Every managed assembly, the .deps.json and the .runtimeconfig.json are inside the file and
-    are read from it in memory. Nothing is extracted (IncludeNativeLibrariesForSelfExtract and
-    IncludeAllContentForSelfExtract stay false: extraction would go under %TEMP%\.net, which
-    the user can write); WPF's native libraries are not in the app at all but in the
-    Microsoft.WindowsDesktop.App framework of the .NET install. The settings are in
+    gives app/GpuTuner.App/bin/Window/GPUTuner.exe (Release, win-x64, with .NET inside it
+    since 2026-12-06, so that the machine needs no .NET of its own).
+    Every managed assembly, the runtime, the .deps.json and the .runtimeconfig.json are inside
+    the file and are read from it in memory. Nothing is extracted
+    (IncludeNativeLibrariesForSelfExtract and IncludeAllContentForSelfExtract stay false:
+    extraction would go under %TEMP%\.net, which the user can write); the five native
+    libraries .NET does not put inside the file lie beside it and are installed with it
+    (gt_platform::WINDOW_LIBRARY_NAMES). The settings are in
     Properties/PublishProfiles/Window.pubxml.
   -->
 

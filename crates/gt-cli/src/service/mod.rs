@@ -25,9 +25,15 @@
 //! and 7, and the removal of this app's override values and of that
 //! registration in uninstall), `stage` (with `staging`, the staging
 //! folder's path and contents), `install`, `uninstall`, `startstop` and
-//! `status` (with `status_text` and `status_json`). `text` holds the wording they share. `real` builds the
+//! `status` (with `status_text` and `status_json`), and `shortcut` (step 9
+//! of install, the Start menu's shortcut, which uninstall removes and
+//! `status` reports). `text` holds the wording they share. `real` builds the
 //! one real `Env`; `winfile` holds the two file calls that need the Windows
-//! API directly.
+//! API directly, and `shell_link` the real Start menu (its judged programs
+//! folder and the shell's interfaces that write a shortcut).
+//!
+//! The window's libraries (`gt_platform::WINDOW_LIBRARY_NAMES`) follow the
+//! window through every action: `programs::Build` says what a build holds.
 
 mod carry;
 mod checks;
@@ -37,6 +43,8 @@ mod install;
 mod programs;
 mod real;
 mod safe_mode;
+mod shell_link;
+mod shortcut;
 mod stage;
 mod staging;
 mod startstop;
@@ -64,8 +72,9 @@ pub enum Action {
         /// Print one JSON object instead of text.
         json: bool,
     },
-    /// Copy the two programs (and the window, when the build holds one)
-    /// into the staging folder and report their SHA-256 values.
+    /// Copy the two programs (and the window with its libraries, when the
+    /// build holds them) into the staging folder and report their SHA-256
+    /// values.
     Stage {
         /// Print one JSON object instead of text.
         json: bool,
@@ -194,7 +203,8 @@ pub fn run(action: &Action) -> u8 {
         _ => real::RealHooks::machine(),
     };
     let ways_out = real::RealWaysOut;
-    let env = real::env(&control, &hooks, &ways_out, &clock);
+    let start_menu = shell_link::RealStartMenu;
+    let env = real::env(&control, &hooks, &ways_out, &start_menu, &clock);
     let result = match action {
         Action::Status { json } => {
             let report = status::status(&env);

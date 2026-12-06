@@ -149,6 +149,28 @@ pub trait WaysOut {
     fn remove_own_overrides(&self, data_dir: &Path) -> Removal;
 }
 
+/// The file name of the shortcut install writes into the Start menu.
+pub const SHORTCUT_NAME: &str = "GPUTuner.lnk";
+
+/// The Start menu entry that install writes (step 9) and uninstall
+/// removes: where it goes, and the writing of a shortcut file. Everything
+/// else (whether one is there, its removal) is plain file work on that path
+/// in `shortcut.rs`. The real one (`shell_link.rs`) asks Windows for the
+/// programs folder of the Start menu for all users and writes through the
+/// shell's own interfaces; [`StartMenu::write_shortcut`] **WRITES THE FILE
+/// IT IS GIVEN**, on a real machine in the Start menu. Tests use a fake
+/// whose folder is under the temp directory.
+pub trait StartMenu {
+    /// The full path of the shortcut, [`SHORTCUT_NAME`] in the programs
+    /// folder of the Start menu for all users, or why it cannot be worked
+    /// out. Read-only.
+    fn shortcut_path(&self) -> Result<PathBuf, String>;
+    /// Writes the shortcut file `link`, created or replacing a file of that
+    /// name, which starts `target` with `working_dir` as its working
+    /// folder.
+    fn write_shortcut(&self, link: &Path, target: &Path, working_dir: &Path) -> Result<(), String>;
+}
+
 /// Everything an action works with.
 pub struct Env<'a> {
     /// The service control manager's view of the one service.
@@ -157,6 +179,8 @@ pub struct Env<'a> {
     pub hooks: &'a dyn Hooks,
     /// The Safe Mode registration and the offline removal.
     pub ways_out: &'a dyn WaysOut,
+    /// The Start menu's shortcut.
+    pub start_menu: &'a dyn StartMenu,
     /// The clock every wait is measured on.
     pub clock: &'a dyn Clock,
     /// The program folder, or why its path could not be worked out.

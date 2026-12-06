@@ -204,6 +204,35 @@ pub fn program_dir() -> Result<PathBuf, DirsError> {
     Ok(checked_parent(PathBuf::from(path))?.join(PROGRAM_DIR_NAME))
 }
 
+/// The folders between `\ProgramData` and the all-users Start menu's
+/// programs folder.
+const START_MENU_LEVELS: [&str; 3] = ["Microsoft", "Windows", "Start Menu"];
+
+/// Name of the all-users Start menu's programs folder, in `Start Menu`.
+const START_MENU_PROGRAMS_NAME: &str = "Programs";
+
+/// The all-users Start menu's programs folder, where install writes the
+/// Start menu shortcut: `\ProgramData\Microsoft\Windows\Start Menu\Programs`
+/// on the Windows volume, built from `\ProgramData` as the data folder's
+/// path is (no known-folder API, no environment variable). Every level is
+/// judged, read-only: `\ProgramData`, `Microsoft`, `Windows` and
+/// `Start Menu` must pass [`secure_dir::check_parent`], so that no other
+/// account can remove or swap the level below; `Programs` itself must pass
+/// [`secure_dir::check_shortcut_folder`], which tolerates other accounts'
+/// delete rights there and nothing else that changes it. A level that fails
+/// is the error, with that level's path and the reason.
+pub fn common_start_menu_programs() -> Result<PathBuf, DirsError> {
+    let mut path = machine_root()?;
+    for name in START_MENU_LEVELS {
+        path = checked_parent(path.join(name))?;
+    }
+    let programs = path.join(START_MENU_PROGRAMS_NAME);
+    match secure_dir::check_shortcut_folder(&programs) {
+        Ok(()) => Ok(programs),
+        Err(source) => Err(DirsError::Parent { path: programs, source }),
+    }
+}
+
 /// Whether `a` and `b` are the same file or folder, judged by identity (the
 /// volume serial number and the file index), not by the text of the paths:
 /// another spelling, a short name or a path through a junction all lead to

@@ -165,3 +165,43 @@ fn files_are_compared_by_identity_not_by_spelling() {
     fs::remove_dir(&link).unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Full name of the Start menu helper below, as the harness filters by it.
+const START_MENU_CHILD_TEST: &str = "dirs::tests::child_prints_the_start_menu_folder";
+
+/// The real all-users Start menu's programs folder on this machine passes
+/// every level's judgment, read as an ordinary user. Only reads.
+#[test]
+fn the_real_start_menu_programs_folder_passes_and_is_under_program_data() {
+    let programs = common_start_menu_programs().unwrap();
+    let shown = programs.display().to_string();
+    assert!(shown.ends_with(r"\ProgramData\Microsoft\Windows\Start Menu\Programs"), "{shown}");
+    // On the Windows volume, beside the data folder.
+    let data = machine_data_dir().unwrap();
+    assert_eq!(programs.ancestors().nth(4), data.parent(), "{shown}");
+}
+
+/// Not a test of its own: the next test runs it in a child process whose
+/// environment points everywhere else.
+#[test]
+#[ignore = "run by the_environment_does_not_move_the_start_menu_folder"]
+fn child_prints_the_start_menu_folder() {
+    println!("{MARK}{:?}", common_start_menu_programs());
+}
+
+#[test]
+fn the_environment_does_not_move_the_start_menu_folder() {
+    let elsewhere = std::env::temp_dir().join("gt-platform-not-a-start-menu");
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", START_MENU_CHILD_TEST, "--ignored", "--nocapture"]);
+    for var in ["ProgramData", "ALLUSERSPROFILE", "SystemDrive"] {
+        child.env(var, &elsewhere);
+    }
+    let output = child.stdin(Stdio::null()).stderr(Stdio::null()).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let seen = stdout.lines().find_map(|line| line.split_once(MARK).map(|(_, dir)| dir.trim()));
+    let here = format!("{:?}", common_start_menu_programs());
+    assert_eq!(seen, Some(here.as_str()), "{stdout}");
+    assert!(here.starts_with("Ok("), "the comparison above was not between two errors: {here}");
+}

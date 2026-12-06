@@ -41,11 +41,15 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
          gputuner-service.exe: not there\n  \
          gputuner.exe: not there\n  \
          gputuner-window.exe: no window is installed (not a fault: a build may come without \
-         one)\n\
+         one)\n  \
+         the window's libraries: none installed (not a fault: only a window that carries .NET \
+         has them)\n\
+         Start menu shortcut {}: not there\n\
          Staging folder {}-staged: none (only 'gputuner service stage' makes one)\n\
          Data folder {}: does not exist\n\
          Service log (service.log): none yet\n",
         machine.program_dir.display(),
+        machine.start_menu.dir.join("GPUTuner.lnk").display(),
         machine.program_dir.display(),
         machine.data_dir.display()
     );
@@ -415,7 +419,9 @@ fn live_status_agrees_with_the_real_service_control_manager_and_changes_nothing(
     let hooks = super::super::real::RealHooks::machine();
     // Only the read of the Safe Mode registration is real; the rest panics.
     let ways_out = ReadOnlyWaysOut;
-    let env = super::super::real::env(&control, &hooks, &ways_out, &clock);
+    // The Start menu is only looked at: its path, and what stands there.
+    let start_menu = super::super::shell_link::RealStartMenu;
+    let env = super::super::real::env(&control, &hooks, &ways_out, &start_menu, &clock);
     let report = status(&env);
     let text = to_text(&report);
     eprintln!("{text}");

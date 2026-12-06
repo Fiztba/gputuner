@@ -1,6 +1,7 @@
 //! `gputuner service status`: what is registered, what state it is in, who
-//! serves the pipe, and whether the folders and the installed programs pass
-//! the trust check. Needs no rights and changes nothing: every call here
+//! serves the pipe, whether the folders and the installed programs (the
+//! window's libraries among them) pass the trust check, and whether the
+//! Start menu's shortcut is there. Needs no rights and changes nothing: every call here
 //! only reads. `status_text` and `status_json` turn the report into output.
 
 use std::path::PathBuf;
@@ -12,7 +13,8 @@ use gt_svcctl::{Registration, State, Status};
 use super::env::{desired, wanted_failure_actions, Env, PipeState};
 use super::folders::Guarded;
 use super::programs::ALL_PROGRAM_NAMES;
-use gt_platform::WINDOW_EXE_NAME;
+use gt_platform::{WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
+use super::shortcut;
 use super::staging;
 use super::text::{self, LogTail};
 
@@ -139,6 +141,11 @@ pub struct StatusReport {
     /// The installed programs: the service, the command line program and
     /// the window, in that order.
     pub programs: Vec<ProgramView>,
+    /// The window's libraries, judged as the window is, in the order of
+    /// `WINDOW_LIBRARY_NAMES`; each is optional.
+    pub libraries: Vec<ProgramView>,
+    /// The Start menu's shortcut: where it goes and what stands there.
+    pub start_menu: shortcut::View,
     /// The staging folder `gputuner service stage` fills, beside the
     /// program folder: whether it is there and passes the trust check.
     pub staging_folder: FolderView,
@@ -271,20 +278,19 @@ pub fn status(env: &Env<'_>) -> StatusReport {
             .ok_or_else(|| format!("the program folder {} has no name of its own", dir.display()))
     });
     let staging_folder = folder_view(env, &staging_path, Some(Guarded::Staging));
-    let programs = ALL_PROGRAM_NAMES
-        .iter()
-        .map(|&name| {
-            let optional = name == WINDOW_EXE_NAME;
-            let check = match (&program_folder.path, &program_folder.check) {
-                (Ok(dir), Judged::Passes) => {
-                    judged(secure_dir::check_file(&dir.join(name), &env.trust))
-                }
-                (_, Judged::Missing) => Judged::Missing,
-                (_, other) => Judged::NotChecked(not_looked_inside("program", other)),
-            };
-            ProgramView { name, optional, check }
-        })
-        .collect();
+    let installed = |name: &'static str, optional: bool| {
+        let check = match (&program_folder.path, &program_folder.check) {
+            (Ok(dir), Judged::Passes) => {
+                judged(secure_dir::check_file(&dir.join(name), &env.trust))
+            }
+            (_, Judged::Missing) => Judged::Missing,
+            (_, other) => Judged::NotChecked(not_looked_inside("program", other)),
+        };
+        ProgramView { name, optional, check }
+    };
+    let programs =
+        ALL_PROGRAM_NAMES.iter().map(|&name| installed(name, name == WINDOW_EXE_NAME)).collect();
+    let libraries = WINDOW_LIBRARY_NAMES.iter().map(|&name| installed(name, true)).collect();
     let log = match (&data_folder.path, &data_folder.check) {
         (Ok(dir), Judged::Passes) => text::log_tail(env, dir),
         (_, Judged::Missing) => LogTail::Missing,
@@ -297,6 +303,8 @@ pub fn status(env: &Env<'_>) -> StatusReport {
         pipe,
         program_folder,
         programs,
+        libraries,
+        start_menu: shortcut::view(env),
         staging_folder,
         data_folder,
         log,

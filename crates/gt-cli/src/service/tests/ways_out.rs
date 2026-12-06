@@ -57,7 +57,8 @@ fn a_safe_mode_registration_that_fails_stops_install_before_the_start() {
     );
     assert_eq!(
         aftermath[0],
-        "Install stopped before: step 7 (start and verify), step 8 (failure actions)."
+        "Install stopped before: step 7 (start and verify), step 8 (failure actions), and so \
+         before writing the Start menu shortcut (step 9)."
     );
     // Nothing of it was made, so nothing is undone; the rest is put back as
     // for any later step.

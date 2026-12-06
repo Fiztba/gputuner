@@ -129,6 +129,52 @@ pub fn judge_parent(security: &Security) -> Result<(), SecureDirError> {
     Ok(())
 }
 
+/// The rights that no account but SYSTEM, Administrators and TrustedInstaller
+/// may hold on the all-users Start menu's programs folder: every one of
+/// [`WRITE_RIGHTS`] except the two delete rights. That is `FILE_ADD_FILE`,
+/// `FILE_ADD_SUBDIRECTORY`, `FILE_WRITE_EA`, `FILE_WRITE_ATTRIBUTES`,
+/// `WRITE_DAC`, `WRITE_OWNER`, `GENERIC_ALL` and `GENERIC_WRITE`
+/// (`0x500c0116`).
+pub const SHORTCUT_FOLDER_FORBIDDEN_RIGHTS: u32 = WRITE_RIGHTS & !(0x0040 | 0x0001_0000);
+
+/// Judges the folder the Start menu shortcut is written into, the all-users
+/// Start menu's programs folder. The owner must be SYSTEM, Administrators or
+/// TrustedInstaller, and no other account may hold any of
+/// [`SHORTCUT_FOLDER_FORBIDDEN_RIGHTS`] through an entry that applies to the
+/// folder itself (inherit-only entries are ignored): no other account may
+/// add an entry to it or change its security. Deny entries are passed over
+/// and an entry of another kind is refused, as in [`judge_parent`].
+///
+/// `DELETE` and `FILE_DELETE_CHILD` held by another account are tolerated
+/// here, and only here. An account that can delete entries there but cannot
+/// add one can remove the shortcut (or the folder) and can put nothing in
+/// its place, so it cannot make install's write or uninstall's removal land
+/// on anything else. On the development machine Windows' own folder carries
+/// exactly such a grant for the signed-in user (`DELETE` and
+/// `FILE_DELETE_CHILD`, inherited from an inherit-only entry on
+/// `Start Menu`), read on 2026-12-06. Pure.
+pub fn judge_shortcut_folder(security: &Security) -> Result<(), SecureDirError> {
+    let trusted =
+        |sid: &str| [LOCAL_SYSTEM_SID, ADMINISTRATORS_GROUP_SID, TRUSTED_INSTALLER_SID].contains(&sid);
+    if !trusted(&security.owner_sid) {
+        return Err(SecureDirError::ParentOwner { sid: security.owner_sid.clone() });
+    }
+    let entries = security.dacl.as_ref().ok_or(SecureDirError::NoDacl)?;
+    for entry in entries.iter().filter(|entry| entry.flags & INHERIT_ONLY_ACE == 0) {
+        match entry.ace_type {
+            ACCESS_DENIED_ACE_TYPE => {}
+            ACCESS_ALLOWED_ACE_TYPE => {
+                if entry.mask & SHORTCUT_FOLDER_FORBIDDEN_RIGHTS != 0 && !trusted(&entry.sid) {
+                    let (sid, mask) = (entry.sid.clone(), entry.mask);
+                    return Err(SecureDirError::Writable { sid, mask });
+                }
+            }
+            ace_type => return Err(SecureDirError::UnknownAce { ace_type }),
+        }
+    }
+    Ok(())
+}
+
 /// Reads the owner and DACL of the file or directory behind `handle`, which
 /// must have been opened with `READ_CONTROL`.
 pub(super) fn read_security(handle: HANDLE) -> Result<Security, SecureDirError> {
@@ -247,4 +293,11 @@ pub fn check_dir(path: &Path, trust: &Trust) -> Result<(), SecureDirError> {
 /// Read-only.
 pub fn check_parent(path: &Path) -> Result<(), SecureDirError> {
     judge_parent(&dir_security(path)?)
+}
+
+/// Confirms that `path`, the folder the Start menu shortcut is written
+/// into, is a real directory (not a junction or any other reparse point)
+/// that passes [`judge_shortcut_folder`]. Read-only.
+pub fn check_shortcut_folder(path: &Path) -> Result<(), SecureDirError> {
+    judge_shortcut_folder(&dir_security(path)?)
 }

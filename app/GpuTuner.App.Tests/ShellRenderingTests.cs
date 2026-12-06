@@ -369,7 +369,7 @@ public sealed class ShellRenderingTests
                 return (pages.View.IsCompact, ((FrameworkElement)pages.View.FindName("Sidebar")).ActualWidth,
                     labels.Count > 0 && labels.All(l => l.Visibility == Visibility.Visible),
                     entries.Select(e => AutomationProperties.GetName(e)).ToList(),
-                    entries.Select(e => e.ToolTip as string).ToList(), foot);
+                    entries.Select(e => e.ToolTip as string ?? string.Empty).ToList(), foot);
             });
 
             Assert.Equal(["Overview", "Limits", "Profiles", "Power budget"], names);

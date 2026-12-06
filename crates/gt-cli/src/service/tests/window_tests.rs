@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::super::folders::{classify, Entry};
 use super::super::install::install;
-use super::super::programs::{self, move_order, no_window_line};
+use super::super::programs::{self, move_order, no_window_line, Build};
 use super::super::stage::{stage, to_json as stage_json, Staged};
 use super::super::status::{status, Judged};
 use super::super::status_json::to_json as status_json;
@@ -24,6 +24,9 @@ use super::super::status_text::to_text;
 use super::super::uninstall::uninstall;
 use super::super::{winfile, Progress};
 use super::{failure, Machine, NEW_CLI_BYTES, NEW_SERVICE_BYTES};
+
+/// A build whose window comes without its libraries.
+const ALONE: Build = Build::WindowAlone;
 
 /// What the window in the folder a build was unpacked to holds.
 const NEW_WINDOW_BYTES: &[u8] = b"window, new build";
@@ -245,7 +248,7 @@ fn step_5_moves_the_window_first() {
     ));
     let env = machine.env();
     let copy = |progress: &mut Progress<'_>| {
-        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, true, progress)
+        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, ALONE, progress)
     };
     let mut progress = Progress::new(env.hooks);
     let service = machine.program_dir.join(SERVICE_EXE_NAME);
@@ -273,7 +276,7 @@ fn step_5_moves_the_window_first() {
     let cli = machine.program_dir.join(CLI_EXE_NAME);
     let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&cli).unwrap();
     let message =
-        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, true, &mut progress)
+        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, ALONE, &mut progress)
             .unwrap_err();
     drop(held);
     assert!(
@@ -292,7 +295,7 @@ fn step_5_moves_the_window_first() {
     let window = machine.program_dir.join(WINDOW_EXE_NAME);
     let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&window).unwrap();
     let message =
-        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, true, &mut progress)
+        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, ALONE, &mut progress)
             .unwrap_err();
     drop(held);
     assert!(message.contains("keeps it from being replaced or renamed"), "{message}");

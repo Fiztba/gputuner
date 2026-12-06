@@ -24,6 +24,18 @@
 //! is (install does not delete a program the user starts) and says that it
 //! is from an earlier install and may not match the service.
 //!
+//! **The window's libraries** (`gt_platform::WINDOW_LIBRARY_NAMES`), which
+//! .NET leaves beside a window that carries its runtime, follow the window
+//! (see [`Build`]): a build holds no window, the window alone (a
+//! development build, which needs the machine's own runtime), or the window
+//! with all of them. Each library is treated as the window is: the same
+//! source check, one read, `<name>.new` with the window's access list, read
+//! back, and moved into place before the window. When the build holds the
+//! window alone, the libraries of an earlier install are taken away in the
+//! same step, before the window is moved (renamed aside when in use), so
+//! that a window does not run beside another build's libraries. A build
+//! without a window leaves them where they are, with the window.
+//!
 //! Then, whether or not anything was copied, the installed programs' access
 //! lists are narrowed to what a new install writes (`secure_dir::narrow_file`),
 //! so that a machine installed by an earlier build, on which Users could
@@ -34,16 +46,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
 
 use super::env::Env;
 use super::{winfile, Progress};
 
 /// The name of this step in messages.
 pub const STEP: &str = "Step 5 (programs)";
-
-/// The two programs every build holds, the service first.
-pub const PROGRAM_NAMES: [&str; 2] = [SERVICE_EXE_NAME, CLI_EXE_NAME];
 
 /// Every program the program folder may hold: the two of every build and
 /// the window, which a build may come without. The service first.
@@ -69,6 +78,128 @@ pub fn build_programs(window: bool) -> Vec<&'static str> {
     ALL_PROGRAM_NAMES.into_iter().filter(|name| window || *name != WINDOW_EXE_NAME).collect()
 }
 
+/// Every file name the program folder may hold besides the lock and
+/// install's leftovers: the programs, the service first, then the window's
+/// libraries. Pure.
+pub fn installed_names() -> impl Iterator<Item = &'static str> {
+    ALL_PROGRAM_NAMES.into_iter().chain(WINDOW_LIBRARY_NAMES)
+}
+
+/// Whether `name` is one of the window's libraries, without regard to
+/// case. Pure.
+pub fn is_library(name: &str) -> bool {
+    WINDOW_LIBRARY_NAMES.iter().any(|library| library.eq_ignore_ascii_case(name))
+}
+
+/// What a build holds besides the two programs every build has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Build {
+    /// No window, and so none of its libraries.
+    NoWindow,
+    /// The window alone: a development build, which needs the machine's own
+    /// .NET runtime.
+    WindowAlone,
+    /// The window with every one of its libraries: it carries .NET.
+    WindowWithLibraries,
+}
+
+impl Build {
+    /// Whether the build holds the window.
+    pub fn window(self) -> bool {
+        self != Self::NoWindow
+    }
+
+    /// Whether the build holds the window's libraries.
+    pub fn libraries(self) -> bool {
+        self == Self::WindowWithLibraries
+    }
+
+    /// The files of the build: the programs, the service first, then the
+    /// libraries in the order of `WINDOW_LIBRARY_NAMES`.
+    pub fn files(self) -> Vec<&'static str> {
+        let mut names = build_programs(self.window());
+        if self.libraries() {
+            names.extend(WINDOW_LIBRARY_NAMES);
+        }
+        names
+    }
+
+    /// The order in which the files are moved into place: the libraries
+    /// first, then the programs in [`MOVE_ORDER`].
+    pub fn move_order(self) -> Vec<&'static str> {
+        let mut names = if self.libraries() { WINDOW_LIBRARY_NAMES.to_vec() } else { Vec::new() };
+        names.extend(move_order(self.window()));
+        names
+    }
+
+    /// The installed files that this build takes away: the libraries, when
+    /// it holds the window alone.
+    pub fn takes_away(self) -> &'static [&'static str] {
+        if self == Self::WindowAlone {
+            &WINDOW_LIBRARY_NAMES
+        } else {
+            &[]
+        }
+    }
+
+    /// Every installed file that install replaces or takes away for this
+    /// build, in the order it does so: what step 2 looks at.
+    pub fn touched(self) -> Vec<&'static str> {
+        let mut names = self.takes_away().to_vec();
+        names.extend(self.move_order());
+        names
+    }
+}
+
+/// A small count in words ("two", "eight"), digits above twelve. Pure.
+pub fn count_in_words(count: usize) -> String {
+    const WORDS: [&str; 13] = [
+        "no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve",
+    ];
+    WORDS.get(count).map_or_else(|| count.to_string(), |word| (*word).to_owned())
+}
+
+/// What a build in `dir` is, from whether it holds the window and which of
+/// the window's libraries (`libraries`, names from `WINDOW_LIBRARY_NAMES`)
+/// it holds. Libraries without the window are refused, and so is a part of
+/// them; the refusal names what is there and what is missing, and that the
+/// build is not `done` ("installed", "staged"). Pure.
+pub fn build_of(
+    dir: &Path,
+    window: bool,
+    libraries: &[&str],
+    done: &str,
+) -> Result<Build, String> {
+    let all = WINDOW_LIBRARY_NAMES.len();
+    let shapes = format!(
+        "A build holds the window with all {} of its libraries, the window alone, or no window.",
+        count_in_words(all)
+    );
+    if libraries.is_empty() {
+        return Ok(if window { Build::WindowAlone } else { Build::NoWindow });
+    }
+    if !window {
+        return Err(format!(
+            "{} holds libraries of the window ({}) but no {WINDOW_EXE_NAME}, so it is not {done}: \
+             libraries without the window are refused. {shapes}",
+            dir.display(),
+            names_in_words(libraries)
+        ));
+    }
+    let missing: Vec<&str> =
+        WINDOW_LIBRARY_NAMES.into_iter().filter(|name| !libraries.contains(name)).collect();
+    if missing.is_empty() {
+        return Ok(Build::WindowWithLibraries);
+    }
+    Err(format!(
+        "{} holds {WINDOW_EXE_NAME} with only part of its libraries, so it is not {done}: missing \
+         {}. {shapes}",
+        dir.display(),
+        names_in_words(&missing)
+    ))
+}
+
 /// The program names as a list in words: "a and b", "a, b and c". Pure.
 pub fn names_in_words(names: &[&str]) -> String {
     match names {
@@ -79,9 +210,9 @@ pub fn names_in_words(names: &[&str]) -> String {
 }
 
 /// What a program in the program folder is, for its access list: the
-/// service program, or a program users run (the command line program and
-/// the window). Its `.new` file takes the kind of the program it becomes.
-/// Pure.
+/// service program, or a program users run (the command line program, the
+/// window and the window's libraries, which the window loads). Its `.new`
+/// file takes the kind of the program it becomes. Pure.
 pub fn program_kind(name: &str) -> Kind {
     if name.eq_ignore_ascii_case(SERVICE_EXE_NAME) {
         Kind::ServiceProgram
@@ -183,9 +314,10 @@ fn is_sharing_error(error: &SecureDirError) -> bool {
 }
 
 /// Step 2, before the service is stopped, when install is going to copy:
-/// whether each installed program that is to be replaced (`names`, in the
-/// order of the moves: the window only when the build holds one) and is
-/// there can be renamed or replaced now. Each is opened, the entry itself,
+/// whether each installed file that is to be replaced or taken away
+/// (`names`, [`Build::touched`]: the window only when the build holds one,
+/// the window's libraries with it) and is there can be renamed or replaced
+/// now. Each is opened, the entry itself,
 /// for `DELETE` with
 /// every kind of sharing and closed again. A sharing violation is tried
 /// again a few times, as [`move_with_retries`] does (a virus scanner looks
@@ -208,9 +340,13 @@ pub fn check_replaceable(env: &Env<'_>, program_dir: &Path, names: &[&str]) -> R
                     env.clock.sleep(Duration::from_millis(100));
                 }
                 Err(winfile::ERROR_SHARING_VIOLATION) => {
+                    // A library is replaced, or taken away when the build's
+                    // window comes alone.
+                    let kept_from =
+                        if is_library(name) { "replaced or taken away" } else { "replaced" };
                     return Err(format!(
                         "{} Nothing was changed.",
-                        winfile::held_open(&path, "replaced")
+                        winfile::held_open(&path, kept_from)
                     ));
                 }
                 Ok(()) | Err(_) => break,
@@ -236,15 +372,15 @@ fn narrowed_to(kind: Kind) -> &'static str {
 /// registration is written: narrows the access list of each installed
 /// program that grants other accounts more than a new install writes,
 /// on a handle that passes the file check, and says each one that was
-/// narrowed. The window is one of them, whether this build brought it or an
-/// earlier install did. A program that is not there is left to the other
-/// checks.
+/// narrowed. The window and its libraries are among them, whether this
+/// build brought them or an earlier install did. A file that is not there
+/// is left to the other checks.
 pub fn narrow_installed(
     env: &Env<'_>,
     program_dir: &Path,
     progress: &mut Progress<'_>,
 ) -> Result<(), String> {
-    for name in ALL_PROGRAM_NAMES {
+    for name in installed_names() {
         let path = program_dir.join(name);
         let kind = program_kind(name);
         match secure_dir::narrow_file(&path, &env.trust, kind) {
@@ -265,6 +401,78 @@ pub fn narrow_installed(
         }
     }
     Ok(())
+}
+
+/// Renames the file `name` in `dir`, which is in use, aside to
+/// `<name>.old.<unix ms>` (the entry itself, replacing nothing) and returns
+/// that name. `kept_from` says what a sharing violation keeps it from (a
+/// participle), `action` what to run again.
+fn rename_aside(
+    env: &Env<'_>,
+    dir: &Path,
+    name: &str,
+    kept_from: &str,
+    action: &str,
+) -> Result<String, String> {
+    let target = dir.join(name);
+    let mut stamp = env.hooks.unix_ms();
+    loop {
+        let aside = format!("{name}.old.{stamp}");
+        match secure_dir::rename_entry_aside(&target, &aside) {
+            Ok(()) => return Ok(aside),
+            Err(SecureDirError::AlreadyExists) if stamp < env.hooks.unix_ms() + 16 => stamp += 1,
+            Err(e) if is_sharing_error(&e) => {
+                return Err(format!(
+                    "{} Then run {action} again.",
+                    winfile::held_open(&target, kept_from)
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "{} is in use and could not be renamed aside: it {e}. Close the program \
+                     that has it open, then run {action} again.",
+                    target.display()
+                ))
+            }
+        }
+    }
+}
+
+/// What became of a file that was taken away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TakenAway {
+    /// It was removed.
+    Removed,
+    /// It was in use and was renamed aside under this name, to be removed
+    /// by a later run.
+    SetAside(String),
+}
+
+/// Takes the file `name` away from `dir`, a folder that passed the trust
+/// check and whose entry under that name is a plain file: removed, or,
+/// when it is in use (a library a running window has loaded can be renamed,
+/// not removed), renamed aside to `<name>.old.<unix ms>`. `None` when
+/// nothing of that name is there. `action` is what to run again after a
+/// failure.
+pub fn take_away(
+    env: &Env<'_>,
+    dir: &Path,
+    name: &str,
+    action: &str,
+) -> Result<Option<TakenAway>, String> {
+    let path = dir.join(name);
+    match std::fs::remove_file(&path) {
+        Ok(()) => return Ok(Some(TakenAway::Removed)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            let code = e.raw_os_error().and_then(|code| u32::try_from(code).ok());
+            if !code.is_some_and(winfile::is_in_use) {
+                return Err(format!("{} could not be removed: {e}.", path.display()));
+            }
+        }
+    }
+    let aside = rename_aside(env, dir, name, "removed or renamed", action)?;
+    Ok(Some(TakenAway::SetAside(aside)))
 }
 
 /// Moves `<name>.new` over `<name>`. A short sharing violation is tried
@@ -289,27 +497,7 @@ fn move_into_place(
         ));
     }
     // In use: a program that is running can be renamed, not replaced.
-    let mut stamp = env.hooks.unix_ms();
-    let aside = loop {
-        let aside = format!("{name}.old.{stamp}");
-        match secure_dir::rename_entry_aside(&target, &aside) {
-            Ok(()) => break aside,
-            Err(SecureDirError::AlreadyExists) if stamp < env.hooks.unix_ms() + 16 => stamp += 1,
-            Err(e) if is_sharing_error(&e) => {
-                return Err(format!(
-                    "{} Then run install again.",
-                    winfile::held_open(&target, "replaced or renamed")
-                ));
-            }
-            Err(e) => {
-                return Err(format!(
-                    "{} is in use and could not be renamed aside: it {e}. Close the program \
-                     that has it open, then run install again.",
-                    target.display()
-                ))
-            }
-        }
-    };
+    let aside = rename_aside(env, program_dir, name, "replaced or renamed", "install")?;
     if let Err(code) = move_with_retries(env, &new, &target) {
         // The name must not be left without a program: the old file goes
         // back under it. Nothing is there to replace, the move just failed.
@@ -362,21 +550,91 @@ pub fn is_there(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
+/// What step 5 had changed when it stopped at `name`, which was not
+/// `verb` ("replaced", "removed"), for its message. Pure.
+fn copy_state(removed: &[&str], replaced: &[&str], name: &str, verb: &str) -> String {
+    if removed.is_empty() && replaced.is_empty() {
+        return "The installed programs were not changed.".to_owned();
+    }
+    let mut parts = Vec::new();
+    if !removed.is_empty() {
+        parts.push(format!("Already taken away: {}", removed.join(", ")));
+    }
+    if !replaced.is_empty() {
+        parts.push(format!("Already replaced: {}", replaced.join(", ")));
+    }
+    format!("{}; not {verb}: {name}.", parts.join("; "))
+}
+
+/// What a failure of step 5 left besides what [`copy_state`] says: the
+/// files renamed aside before it (`set_aside`), and an installed window
+/// that no longer starts because libraries were taken away (`removed`) or
+/// replaced (libraries among `moved`) and the window itself was not
+/// replaced. Empty, or sentences each starting with a space. Only reads.
+fn after_failure(
+    program_dir: &Path,
+    removed: &[&str],
+    moved: &[&str],
+    set_aside: &[String],
+) -> String {
+    let mut text = String::new();
+    if !set_aside.is_empty() {
+        text.push_str(&format!(
+            " Renamed aside before the failure, and removed by a later install or uninstall: {}.",
+            set_aside.join(", ")
+        ));
+    }
+    let window = program_dir.join(WINDOW_EXE_NAME);
+    if moved.contains(&WINDOW_EXE_NAME) || !is_there(&window) {
+        return text;
+    }
+    if !removed.is_empty() {
+        text.push_str(&format!(
+            " The installed window {} now lacks its libraries and will not start until install \
+             is run again.",
+            window.display()
+        ));
+    } else if moved.iter().any(|name| is_library(name)) {
+        text.push_str(&format!(
+            " The installed window {} is still the earlier one and now lies beside this build's \
+             libraries; it may not start until install is run again.",
+            window.display()
+        ));
+    }
+    text
+}
+
+/// The installed window's libraries that are in `program_dir`. Only reads.
+pub fn installed_libraries(program_dir: &Path) -> Vec<&'static str> {
+    WINDOW_LIBRARY_NAMES.into_iter().filter(|name| is_there(&program_dir.join(name))).collect()
+}
+
+/// What is installed in `program_dir`, judged as a build is
+/// ([`build_of`]): a window with only part of its libraries, or libraries
+/// without a window, is the error, which says that this is not a whole
+/// install. Only reads.
+pub fn installed_build(program_dir: &Path) -> Result<Build, String> {
+    let window = is_there(&program_dir.join(WINDOW_EXE_NAME));
+    build_of(program_dir, window, &installed_libraries(program_dir), "a whole install")
+}
+
 /// Step 5 when install runs from another folder than the program folder.
-/// `window` is whether the build holds a window, as the checks of step 1
-/// found it. Every `.new` file is written before any is moved over the old
-/// file; then they are moved in [`MOVE_ORDER`]: the window, the command
-/// line program, the service program. Without a window in the build, one
-/// that an earlier install put in the program folder is left where it is
-/// and said.
+/// `build` is what the build holds, as the checks of step 1 found it.
+/// Every `.new` file is written before anything is moved or taken away;
+/// then, when the build holds the window alone, the libraries of an
+/// earlier install are taken away (removed, or renamed aside when in use);
+/// then the files are moved in [`Build::move_order`]: the window's
+/// libraries, the window, the command line program, the service program.
+/// Without a window in the build, a window and libraries that an earlier
+/// install put in the program folder are left where they are and said.
 pub fn copy_programs(
     env: &Env<'_>,
     source_dir: &Path,
     program_dir: &Path,
-    window: bool,
+    build: Build,
     progress: &mut Progress<'_>,
 ) -> Result<(), String> {
-    let names = build_programs(window);
+    let names = build.files();
     let mut contents = Vec::new();
     for &name in &names {
         contents.push((name, read_source(source_dir, name, &env.trust)?));
@@ -396,9 +654,29 @@ pub fn copy_programs(
             return Err(format!("{message} The installed programs were not changed."));
         }
     }
-    let mut moved: Vec<&str> = Vec::new();
+    let mut removed: Vec<&str> = Vec::new();
     let mut set_aside = Vec::new();
-    for name in move_order(window) {
+    // Where the libraries are moved first, a window that comes alone has
+    // the earlier ones taken away first.
+    for &name in build.takes_away() {
+        match take_away(env, program_dir, name, "install") {
+            Ok(None) => {}
+            Ok(Some(gone)) => {
+                removed.push(name);
+                if let TakenAway::SetAside(aside) = gone {
+                    set_aside.push(aside);
+                }
+            }
+            Err(message) => {
+                remove_new_files();
+                let state = copy_state(&removed, &[], name, "taken away");
+                let after = after_failure(program_dir, &removed, &[], &set_aside);
+                return Err(format!("{message} {state}{after}"));
+            }
+        }
+    }
+    let mut moved: Vec<&str> = Vec::new();
+    for name in build.move_order() {
         match move_into_place(env, program_dir, name) {
             Ok(aside) => {
                 moved.push(name);
@@ -406,12 +684,9 @@ pub fn copy_programs(
             }
             Err(message) => {
                 remove_new_files();
-                let state = if moved.is_empty() {
-                    "The installed programs were not changed.".to_owned()
-                } else {
-                    format!("Already replaced: {}; not replaced: {name}.", moved.join(", "))
-                };
-                return Err(format!("{message} {state}"));
+                let state = copy_state(&removed, &moved, name, "replaced");
+                let after = after_failure(program_dir, &removed, &moved, &set_aside);
+                return Err(format!("{message} {state}{after}"));
             }
         }
     }
@@ -429,10 +704,27 @@ pub fn copy_programs(
         ));
     }
     progress.say(line);
-    if !window {
+    if !removed.is_empty() {
+        progress.say(format!(
+            "This build's window comes without its libraries (it needs the machine's own .NET \
+             runtime), so the libraries an earlier install put beside it were taken away from {}: \
+             {}.",
+            program_dir.display(),
+            names_in_words(&removed)
+        ));
+    }
+    if !build.window() {
         let installed = program_dir.join(WINDOW_EXE_NAME);
         let earlier = is_there(&installed).then_some((installed.as_path(), true));
         progress.say(no_window_line(source_dir, earlier));
+        let libraries = installed_libraries(program_dir);
+        if !libraries.is_empty() {
+            progress.say(format!(
+                "The window's libraries an earlier install put in {} were left where they are: {}.",
+                program_dir.display(),
+                names_in_words(&libraries)
+            ));
+        }
     }
     Ok(())
 }

@@ -6,7 +6,39 @@ This is the build contract. Code and this file must agree; change both together.
 
 A Windows GPU tuning app, laptop-first, for public release. NVIDIA is first-class.
 AMD and Intel GPUs get every feature that is viable on them; the rest is shown as
-unavailable, never hidden failures. Closed source for now, with a no-warranty notice.
+unavailable, never hidden failures. Open source, with a no-warranty notice; the
+packaged installer is sold.
+
+**Open source, and the installer sold (owner, 2026-12-06).** Until this date this
+paragraph said "Closed source for now". The owner: "I intentionally made the repo open,
+and do intend for it to be open source. But I also intend to sell packaged installers
+once it is ready, for people who don't want to compile the project themselves, or just
+want to support development. Something akin to how Aseprite and other 'paid' open
+source projects work." And: "Don't send the installer to github as a release."
+
+- The source is public at `github.com/Fiztba/gputuner`. Whoever wants the app for
+  nothing builds it.
+- **Nothing built is published there**: no release, no file attached to a release, no
+  built program, payload or setup committed, no build service that keeps what it
+  builds where others can fetch it. The setup and its payload are made under `local/`,
+  which git ignores. Read 2026-12-06: the repository has no release, no tag and no
+  build service.
+- A test build goes from the owner to a tester directly.
+
+*Open, the owner's to decide.*
+
+- *The licence.* The repository has none (read 2026-12-06), which gives a reader no
+  right to build, change or pass on the code. Which licence decides whether others may
+  give away installers of their own: a permissive or copyleft licence allows it; a
+  licence that allows building for one's own use and forbids passing on built programs
+  does not, and is then "source available" rather than open source as the term is
+  usually defined.
+- *Notices.* The installer carries .NET, WPF and the Rust crates in built form. Their
+  licences (MIT, Apache-2.0, BSD, Zlib) allow selling and ask that their notices go
+  with what is passed on. No notices file is made or installed yet.
+- *Signing* weighs more for a file people pay for: unsigned, Windows names no
+  publisher and warns about the download.
+- *Where it is sold*, and how a buyer gets updates.
 
 It is for a large audience and many machines, not for the one it is developed on (owner,
 2026-11-26): a rule or a figure that rests on the development laptop's readings is said
@@ -47,7 +79,7 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
 |---|---|---|
 | `gputuner-service.exe` | Rust | Owns all hardware access. Samples telemetry in the background, keeps the baseline, serves clients over a named pipe. Installed, it is a Windows service that runs as LocalSystem and starts with Windows; `--console` runs it in the foreground for development. |
 | `gputuner.exe` | Rust | Command line client. Talks to the service; with `--direct` it runs the same engine in-process for read-only commands when no service is running. `gputuner service ...` installs and manages the service. |
-| `GPUTuner.exe` (installed as `gputuner-window.exe`) | C# / WPF / .NET 8 (the move to .NET 10 is on the roadmap) | The window. A pipe client only: no hardware access, runs unelevated. What needs the `override` level is disabled there with the reason and a "Restart as administrator" button, which starts a second, elevated window after Windows has asked the user. |
+| `GPUTuner.exe` (installed as `gputuner-window.exe`) | C# / WPF / .NET 10 (since 2026-12-06; the runtime is inside the window, "The setup program") | The window. A pipe client only: no hardware access, runs unelevated. What needs the `override` level is disabled there with the reason and a "Restart as administrator" button, which starts a second, elevated window after Windows has asked the user. |
 | overlay hook (later) | Rust | Native code drawn inside games. Reads draw data the service publishes. |
 
 The service is small and native because it runs during games: no runtime to load,
@@ -418,6 +450,317 @@ type, names the exit codes, and says which process serves the pipe and who owns 
 **Not in this stage:** a packaged installer (it will run the same steps), adding
 anything to PATH, trimming LocalSystem's privileges, code signing, and a
 pinned hash of the service program.
+
+**A setup program is required (owner, 2026-12-06).** Asked what another person needs in
+order to try the app, the lead listed the three programs, the .NET 8 Desktop Runtime and
+two commands in an administrator PowerShell. The owner: "When people are eventually
+downloading this, it needs to be made much simpler than telling people to run commands
+in powershell. It needs to be a simple .exe they can click on to install the app." So
+the packaged installer is no longer only "not in this stage": a release to other people
+needs it. Nothing of it is designed or built yet. What is known:
+
+- *Measured (2026-12-06, this build):* the three programs are 13.6 MB, 4.7 MB compressed.
+  The window published with .NET 8 inside it is 256 files, 169 MB, 69 MB compressed, so
+  a setup that carries the runtime is a download of about 74 MB against about 5 MB.
+- *The window's one-file rule stands in the way of the easy form.* The window is one
+  file from which nothing is extracted before it starts, because it can run elevated
+  and the extraction folder is the user's to write. A window that carries .NET and is
+  still one file extracts its native libraries there. Carried inside, the runtime
+  therefore lies as files in the program folder, under that folder's access list.
+- *.NET 8 is past its support* (Microsoft's support policy: it ended in November 2026).
+  The move to .NET 10 is on the roadmap and wants to come before a setup that ships a
+  runtime.
+- *Unsigned,* a downloaded setup program is met by Windows SmartScreen's warning, and
+  the way past it is not obvious to most people. Code signing is the owner's to decide
+  and to pay for.
+- *The runtime (owner, 2026-12-06):* "An installer should install any dependencies
+  automatically." So the person who installs is never sent to fetch anything, and a
+  setup that only says the runtime is needed is ruled out. Two forms meet it and the
+  choice between them is open: the runtime carried inside the app, or Microsoft's own
+  runtime installer carried by the setup and run when the machine lacks the runtime
+  (the window then stays one file, and Microsoft keeps the runtime patched, at the
+  price of a second installer whose failures are not ours).
+- *.NET 10 comes with the setup (owner, 2026-12-06):* asked whether the move should
+  come with it, "Yes."
+- *Built now (owner, 2026-12-06):* "Lets do that now." The design follows, under
+  "The setup program".
+
+*The first other machine (owner, 2026-12-06):* a laptop with an Intel Core Ultra 9
+275HX and an RTX 5080, "a good way to ensure it works on 50 series, and potentially a
+different driver, in addition to feedback about the UI". What the lead asks of it: the
+compatibility report exported from the window (it holds the machine's maker, model,
+BIOS and Windows versions, the processor, and each GPU with what it can do; no serial
+number, user name or computer name), and nothing raised above a factory maximum, which
+has been done on the development laptop only.
+
+**The setup program (design, 2026-12-06).** One file, `GPUTuner-Setup.exe`, that a
+person starts by clicking it. Three decisions are the lead's and the owner's to reverse:
+
+- *The runtime is carried inside the app,* not installed beside it by Microsoft's
+  installer. Both meet the owner's "install any dependencies automatically"; this one
+  leaves nothing on the machine that uninstall does not take away, needs no second
+  installer whose failures are not ours, and runs the window on the runtime it was
+  tested with. Its price: the runtime is updated only when GPUTuner is.
+- *The setup adds nothing of its own to the machine.* It unpacks the build into a
+  folder only administrators can change and runs `gputuner service install` from
+  there: the same steps, by the same code. What an installed GPUTuner should have
+  (a Start menu entry) is a step of install, so that the command line gives it too
+  and uninstall takes it away.
+- *Two slices.* The first: the window carries .NET, the setup installs and updates,
+  install writes a Start menu entry. The second: removal by a click (an entry under
+  Windows' "Installed apps"), an "Open GPUTuner" button at the end, an icon and a
+  version on the file. Until the second, removal is `gputuner service uninstall`.
+
+*The window carries .NET.* It is published with the runtime inside, still as one file
+from which nothing is extracted. .NET then leaves a few native libraries beside it,
+**the window's libraries**: `D3DCompiler_47_cor3.dll`,
+`PenImc_cor3.dll`, `PresentationNative_cor3.dll`, `vcruntime140_cor3.dll` and
+`wpfgfx_cor3.dll`, the same five with .NET 8 and with .NET 10. The list is a
+constant beside the programs' names (`WINDOW_LIBRARY_NAMES`).
+
+*The move to .NET 10 (done 2026-12-06, SDK 10.0.404).* The four projects target
+.NET 10. Two things in the tests had to follow: WPF now has a type of its own named
+`ThemeMode`, so the tests name the window's by an alias, and one list of tooltips
+needed its null case written out. Nothing in the window changed. All 1,106 window
+tests pass, and of the 314 renderings 310 are the same file byte for byte as on
+.NET 8; the other four show a time of day. Published with the runtime inside, the
+window is 133 MB and the five libraries 8 MB (59 MB compressed with the three
+programs' 5 MB beside them: a download of roughly 60 MB). The lead started that window
+once for six seconds: it runs, and loads its libraries from beside itself.
+
+For every action of "Service install" the libraries follow the window:
+
+- A build holds the window with all five libraries, or the window alone (a development
+  build, which needs the machine's own runtime), or no window. Libraries without a
+  window, and some of the five without the others, are refused.
+- `stage` and install treat a library as they treat the window: the same source check,
+  one read, `<name>.new` created new with the window's access list (Users read and
+  run), read back, then moved into place. The libraries are moved first, then the
+  window, the command line, the service.
+- When the build holds a window, an installed library that the build does not bring is
+  taken away in the same step (renamed aside when in use), so that a window never runs
+  beside another build's libraries. A build without a window leaves them all.
+- The program folder and the staging folder may hold them and their `.new` and
+  `.old.*` leftovers; uninstall removes them by name; `status` judges them as it
+  judges the window.
+- The 256 MiB cap on one program stays. Install reads a build whole before it writes,
+  so it now holds about 153 MB, and about 286 MB while the window is read back. Left
+  as it is.
+
+*Step 9 of install, the Start menu (new).* When a window is installed, install writes
+the shortcut "GPUTuner" into the Start menu's programs folder for all users, pointing to
+the installed window by its full path, written anew by every install. *(As first
+written this said "Windows' known folder for common programs; only administrators can
+write there". Both halves were wrong: see "Where the shortcut goes" under "The setup as
+built".)* A shortcut that
+cannot be written is said and does not fail the install. Uninstall removes that
+shortcut when it is a plain file there; it follows no link.
+
+*The setup's own steps.* It asks Windows for administrator rights through its manifest,
+so Windows' own prompt comes before it starts; it raises rights in no other way.
+
+1. *Before anything:* the search for libraries loaded from here on is narrowed to the
+   system folder. Rights are checked as install checks them; without them it says so
+   and ends. Every name in the payload must be one of the programs or the window's
+   libraries, with the two programs every build holds among them.
+2. *The question.* Cancel ends it with nothing changed.
+3. *Unpack.* A new folder beside the program folder, `GPUTuner2-setup.` and sixteen
+   random hex digits, created new with the staging folder's owner and access list;
+   a folder of that name already there stops the setup. Each file is created new,
+   written from the payload, flushed, read back and compared by SHA-256 with the
+   payload's own value. No file is held whole in memory.
+4. *Install.* `gputuner.exe service install` is started from that folder, with no
+   console window, its output kept. The setup waits up to ten minutes; past that it
+   says so and ends, and ends no process.
+5. *Clear up.* The files it wrote are removed by name, then the folder. Folders an
+   interrupted setup left (`GPUTuner2-setup.*` beside the program folder) are removed
+   at step 3 when they pass the trust check and hold nothing but payload names;
+   any other is named in the details and left.
+6. *The result.* The setup's exit code is 0 when install's was, 1 when it failed and 2
+   when the person cancelled.
+
+*The payload* is part of the setup's own image, compiled in: for each file its name,
+length, SHA-256 and its bytes, compressed in pieces of a few MiB by Windows' own
+Compression API (LZMS), so that no crate is added and no file is whole in memory. It is
+never read from the setup's
+file by path, which another program could have swapped since Windows loaded it. A
+developer's tool, `gputuner-pack`, makes it from a folder that holds a build and
+refuses a name that is not a program or a window's library; the setup is then built
+with that payload. A setup built without one says so and installs nothing.
+
+*The words.* One dialog of Windows' own (a task dialog), by the rules of "The questions
+as built": the title is the question, at most three short lines, the rest under "More
+details", verbs on the buttons. Install is the default button here, not Cancel: the
+person has just started the setup and answered Windows' prompt.
+
+| When | Title | Lines | Buttons |
+|---|---|---|---|
+| Nothing installed | Install GPUTuner *version*? | "Adds the GPUTuner app and a service that starts with Windows." "It comes without warranty. Changing power limits is at your own risk." | Install, Cancel |
+| A service program is in the program folder | Update GPUTuner to *version*? | "GPUTuner is already installed. Your settings and profiles are kept." and the warranty line | Update, Cancel |
+| While it works | Installing GPUTuner | a moving bar | Close, greyed out: a task dialog cannot be without a button |
+| Done | GPUTuner is installed | "Open it from the Start menu." | Close |
+| Failed | GPUTuner was not installed | "The details say what was changed and what was not." | Copy details, Close |
+
+"More details" of the question: where the programs and the data go, that the service
+runs as SYSTEM and also starts in Safe Mode, the command that removes it all. Of the
+end: install's own output, word for word.
+
+*What it cannot close.* The setup is started, with administrator rights, from a folder
+the person's own account can write (Downloads): the first install's position, as
+"A program cannot vouch for the folder it was itself started from" describes it. What
+is done about it: the libraries the setup names in its import table are held to a list
+that a test reads from the built file; the payload is in the image. The list: `ntdll`,
+API sets, the names Windows is configured to treat as known (the values of
+`Session Manager\KnownDLLs`: `kernel32`, `advapi32`, `user32`, `gdi32`, `shell32`,
+`ole32`, `combase`, `oleaut32` and the like), and `bcryptprimitives`, which Rust's own
+runtime names and which is not on that list (on the development machine, Windows 11
+26H2, a known library imports it, so Windows holds it as known too; read on
+2026-12-06 from the registry and the import tables, not from Windows' own directory of
+known libraries). Every other library is loaded at run time, after step 1, from the
+system folder: the one that draws the dialog (`comctl32`, version 6 through the
+manifest) and the one that decompresses (`cabinet`). SHA-256 is the setup's own few
+lines, written from the standard, because Windows' (`bcrypt`) is not a known library.
+What stays open until the setup is signed: a library planted beside it
+under a name Windows resolves before the setup's first instruction, and a setup that
+was wrong before it was downloaded. Unsigned, it is also met by SmartScreen's warning
+and by "Unknown publisher" in Windows' prompt.
+
+*Tests.* Against fakes, as everything here: the dialogs, the started install and the
+Start menu behind traits; folders under the temporary directory. No test shows a
+dialog, runs elevated or runs the real install. A second program,
+`gputuner-setup-preview`, without the manifest's request for rights, shows the dialogs
+with sample text and closes each by itself after a moment: the lead runs it once to see
+that the dialog's library loads, since no test can.
+
+*Not in either slice:* a silent mode, code signing, checking a published hash, a
+choice of folder, a desktop shortcut.
+
+**The setup as built (first slice, 2026-12-06).** Built by two builders against fakes,
+then read by two reviewers who had not built it, and corrected. 2,715 Rust tests (10
+ignored) and 1,106 window tests pass. The lead ran three things for real, none
+elevated: the preview of the dialog; the new command line's `service status` and
+`status --direct`; the same `service status` under the environment the setup gives
+install. The setup itself only the owner can start; that run is below, and was
+the first time install was started from the unpack folder, the first Start menu
+shortcut, and the first install of a window that carries .NET.
+
+*The file.* `local\setup\GPUTuner-Setup.exe`, 57,002,845 bytes, from the build of
+2026-12-06 13:55 (eight files, 153 MB; the payload is 56 MB). The payload lies in it
+whole and once; the file passes the test of its import table and its manifest.
+How it is made: publish the window; copy the eight files into an empty folder (the
+window as `gputuner-window.exe`); `gputuner-pack --from <folder> --out <payload>`;
+build `gt-setup` with the feature `payload` and `GPUTUNER_SETUP_PAYLOAD` set; run the
+image test on the result with `GT_SETUP_VERIFY_IMAGE` set. The pack tool prints the
+last two commands.
+
+*The owner's run (2026-12-06, 17:15): "It worked".* The owner started that file on the
+development machine, over the build installed that morning. Read afterwards through
+the installed command line and the folders: the service runs and is the one answering
+the pipe; the program folder holds the eight files, which are the build's (compared by
+SHA-256, the service program apart, which ordinary users cannot read); the five
+libraries pass the file check; the shortcut is in the Start menu; no unpack folder is
+left beside the program folder. So install does take the unpack folder as its source
+and runs under the nine variables. Not seen by this run: a first install on a machine
+without GPUTuner, a machine without .NET, a failure and its page, and Windows'
+warning for a downloaded file.
+
+*What the code is.* `crates/gt-setup`: a library (the payload's format, SHA-256, the
+steps behind traits, the dialog's decisions as a small state machine, the words) and
+three programs: `gputuner-setup`, `gputuner-setup-preview`, `gputuner-pack`. One crate
+was added, for the build only: `embed-manifest` (MIT), because the GNU toolchain has
+no resource compiler the build may rely on. The build script links each manifest into
+its own program and keeps the toolchain's default manifest out; a test reads each
+built program and fails unless it carries exactly one manifest, its own. This is for
+the GNU toolchain only.
+
+*Departures from the design, each read by the reviewer and left.*
+
+- The names in the payload are judged in step 1; the full check (every piece
+  decompressed, every hash compared, about two seconds) runs at the start of step 3,
+  after the question and before anything is changed, so that nothing sits unexplained
+  on the screen after Windows' prompt.
+- Past the ten minutes the unpack folder stays, because install still runs from it. A
+  later setup clears it.
+- The working page has one button, Close, greyed out; every click on that page is
+  refused.
+- Pages the design's table has no row for, in the builder's words: no administrator
+  rights ("GPUTuner Setup needs administrator rights"), a setup without a payload
+  ("This setup has nothing to install"), a damaged payload ("This setup is damaged",
+  "Nothing was changed. Download the setup again."), a second setup ("GPUTuner Setup
+  is already running"). Without a window in the payload the end says "The service and
+  the command line are installed."
+- The end's details are install's output, word for word, then the setup's own notes.
+- The test of the import table judges a release build: without optimisation Rust's
+  own library names more libraries than the list allows.
+
+*What the reviews found, and what was done.*
+
+1. *Where the shortcut goes.* Step 9 asked Windows for its known folder. Windows keeps
+   that folder as `%ProgramData%\...` and fills the variable in from the caller's
+   environment, which a program without rights can set for a later elevated one: the
+   rule the data folder already follows was not followed. Install would have written
+   the shortcut, and uninstall deleted it, wherever such a program pointed. Now the
+   folder is `\ProgramData\Microsoft\Windows\Start Menu\Programs` on the Windows
+   volume, built without the environment (`dirs::common_start_menu_programs`). The
+   three folders above the last pass the check of a parent. The last one has a rule of
+   its own: a real folder, owned by SYSTEM, Administrators or TrustedInstaller, in
+   which no other account may add an entry or change the folder's security (rights
+   mask `0x500C0116`). Rights to delete are tolerated there and only there: **on the
+   development machine Windows' own folder lets the signed-in user delete entries in
+   it** (read 2026-12-06), so "only administrators can write there" was not true
+   either. An account that can delete and cannot add can take the shortcut away and
+   put nothing in its place.
+2. *The environment of the started install.* The setup passed its own, which comes
+   from the person's account. It now passes nine variables built from Windows' folder
+   and nothing else (`SystemRoot`, `windir`, `SystemDrive`, `PATH` as the system
+   folder and Windows' folder, `ProgramData`, `ALLUSERSPROFILE`, `TEMP`, `TMP`,
+   `ComSpec`). And `gputuner.exe` now narrows its own library search first thing, as
+   the service does, which also covers an install from an administrator terminal.
+   What that cannot cover is unchanged and recorded above: `dxgi` and `pdh` are named
+   in its import table and looked for beside it before its first instruction, which is
+   harmless where only administrators can write.
+3. *Two setups at once.* The second one's clearing of leftovers would have deleted the
+   first one's files while its install ran. A setup now holds a lock (a mutex in the
+   global namespace) from before the question; a second one says so and ends. And a
+   leftover folder is left whole when its `gputuner.exe` cannot be deleted, which a
+   running install always prevents.
+4. *The page on the screen.* Moving to a page is not finished when it is asked for.
+   The dialog judged clicks by the page last asked for, so an install that failed
+   within a fifth of a second could have let the result be closed unseen. It now
+   judges by the page Windows has reported as shown and takes no new page while one
+   is on its way. (The preview had shown the same cause: it ran through its pages in
+   under a second.)
+5. *Install's messages.* A failure while libraries are taken away now says that the
+   installed window lacks its libraries and will not start until install is run again,
+   and names what was renamed aside. Install run from the program folder says when
+   what is installed there is not whole, goes on (the service must stay repairable)
+   and writes no shortcut to a window that cannot start. Stage takes old libraries
+   away before it moves anything. A failed earlier step names the shortcut among what
+   was not reached.
+6. Smaller: a payload that fails its hash check gets the "damaged" page; each
+   library in status' JSON has `optional`; tests were added for the access list of the
+   unpack folder and its files, links at the unpack name and in leftovers, the
+   parser's limits, the read-back, and a round trip at the real piece size.
+
+*Left open.*
+
+- *An older shortcut of the same name.* If the old app ever put `GPUTuner.lnk` into
+  the all-users Start menu, install overwrites it and uninstall removes it. There is
+  none on the development machine; the owner has been asked.
+- *Whether install needs a tenth variable.* `service status` runs under the nine; the
+  real install under them has not run.
+- *A navigation Windows never reports* would leave the dialog on its page; nothing
+  times that out.
+- *The real mutex* and the fallback to message boxes have no test.
+- "Service install" above still says "both programs" and "the two programs" in places
+  where a build is now up to eight files, and numbers eight steps where there are
+  nine.
+- One test that reads the machine's live power plan
+  (`a_setting_windows_does_not_define_reads_as_file_not_found`) failed once in a
+  builder's run and passed in every run since; it is in code nobody changed.
+- The lead's first pictures of the preview were copied from the screen and caught a
+  strip of another window of the owner's; they were deleted at once, the owner was
+  told, and pictures are now asked of the window itself.
 
 ## The service at run time
 
@@ -972,7 +1315,8 @@ Tests after all of it: 2,571 Rust tests (5 ignored) and 265 and 609 in the windo
 ### The sixth round (2026-12-02): leftovers from the audit's list
 
 The owner asked for the work to go on after the fifth round was committed and pushed
-(the source is in a private repository on GitHub since this date). This round took
+(the source is in a private repository on GitHub since this date; the owner has since
+made it public, see "Product"). This round took
 ten items from the fifth round's list "could be built against fakes, without a
 decision". Each was first shown by a test that failed, by the lead or by one of two
 builders; where the list above still names one of them as open, this section is the

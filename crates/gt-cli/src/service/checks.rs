@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use gt_platform::secure_dir::{self, SecureDirError};
 use gt_platform::token::TokenFacts;
-use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, SERVICE_NAME, WINDOW_EXE_NAME};
+use gt_platform::{
+    dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, SERVICE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
+};
 use gt_svcctl::{Registration, State, Status, SvcError};
 
 use super::env::{Env, PipeState};
@@ -30,16 +32,24 @@ pub struct Checked {
 #[derive(Debug)]
 pub enum Source {
     /// Install runs from the program folder itself: nothing is copied.
-    ProgramFolder,
+    ProgramFolder {
+        /// What is wrong with the shape of what is installed (a window with
+        /// only part of its libraries, or libraries without a window), as
+        /// [`programs::installed_build`] says it; `None` when it is whole.
+        /// It does not stop install, which must still be able to put the
+        /// service right.
+        problem: Option<String>,
+    },
     /// Install runs from another folder, which passed the source check
     /// under the same trust as the program folder (`Env::trust`).
     Folder {
         /// The folder.
         dir: PathBuf,
-        /// Whether the folder holds the window (`gputuner-window.exe`),
-        /// which passed the same checks as the two programs. A build may
-        /// come without one.
-        window: bool,
+        /// What the folder holds besides the two programs: the window
+        /// (`gputuner-window.exe`) with or without its libraries, or no
+        /// window. What is there passed the same checks as the two
+        /// programs.
+        build: programs::Build,
     },
 }
 
@@ -160,15 +170,15 @@ pub fn source_problem(path: &Path, found: &str, advice: &StageAdvice) -> String 
     match &advice.by_installed {
         Some(installed) => {
             message.push_str(
-                " The GPUTuner that is installed can copy the two programs into a staging folder \
-                 that only administrators can change. It reads them as files and runs nothing \
-                 from this folder; in this administrator terminal:",
+                " The GPUTuner that is installed can copy the build's files into a staging \
+                 folder that only administrators can change. It reads them as files and runs \
+                 nothing from this folder; in this administrator terminal:",
             );
             lines(&mut message, installed);
             message.push_str(
                 "\nIt prints their SHA-256 values and the command that installs from there. If \
                  the installed GPUTuner is an older one that does not know 'stage', compare the \
-                 SHA-256 of both files with the published values first, with Windows' own \
+                 SHA-256 of each file with the published values first, with Windows' own \
                  Get-FileHash, and then run this program's own:",
             );
             lines(&mut message, &advice.by_this);
@@ -176,7 +186,7 @@ pub fn source_problem(path: &Path, found: &str, advice: &StageAdvice) -> String 
         None => {
             message.push_str(
                 " No GPUTuner is installed on this machine yet, so no program here can be \
-                 trusted to check these files for you: compare the SHA-256 of both with the \
+                 trusted to check these files for you: compare the SHA-256 of each with the \
                  published values first, with Windows' own Get-FileHash. Then copy them into a \
                  staging folder that only administrators can change, with 'gputuner service \
                  stage' from this folder in this administrator terminal:",
@@ -202,14 +212,16 @@ fn staging_folder_untrusted(dir: &Path, found: &str) -> String {
 
 /// The folder install runs from, compared with the program folder by file
 /// identity, not by the text of the paths. Unless it is the program folder
-/// itself, that folder and both programs in it (and the window, when the
-/// build holds one) must be real (not a junction or symbolic link), and
-/// pass the same trust as the program folder
+/// itself, that folder and both programs in it (and the window and its
+/// libraries, when the build holds them) must be real (not a junction or
+/// symbolic link), and pass the same trust as the program folder
 /// (`env.trust`: owned by SYSTEM or Administrators and writable by nobody
 /// else, the caller's own account included). A program there may have a
 /// second name (a hard link), as every build tool's output has: see
 /// `secure_dir::check_source_file`. A refusal names `gputuner service stage`,
-/// which puts the programs into such a folder.
+/// which puts the programs into such a folder. Libraries of the window
+/// without the window, or only a part of them, are refused here too
+/// ([`programs::build_of`]).
 pub fn source(
     env: &Env<'_>,
     token: &TokenFacts,
@@ -234,7 +246,11 @@ pub fn source(
             programs::check_service_file(env, program_dir)
                 .map_err(|problem| failed(format!("{problem} Nothing was changed.")))?;
         }
-        return Ok(Source::ProgramFolder);
+        // The window and its libraries are judged as a build is, and a
+        // wrong shape is said, not refused: repairing the service stays
+        // possible.
+        let problem = programs::installed_build(program_dir).err();
+        return Ok(Source::ProgramFolder { problem });
     }
     let is_staging = is_staging_dir(dir, program_dir);
     let stage = stage_advice(env, program_dir, dir);
@@ -248,12 +264,17 @@ pub fn source(
     };
     secure_dir::check_dir(dir, &env.trust).map_err(|e| refuse(dir, &e))?;
     let mut window = false;
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_EXE_NAME] {
+    let mut libraries: Vec<&str> = Vec::new();
+    let names = [SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_EXE_NAME].into_iter();
+    for name in names.chain(WINDOW_LIBRARY_NAMES) {
         let path = dir.join(name);
+        // The window and its libraries are optional in a build.
+        let optional = name == WINDOW_EXE_NAME || programs::is_library(name);
         match secure_dir::check_source_file(&path, &env.trust) {
-            Ok(_) => window |= name == WINDOW_EXE_NAME,
-            // The window is optional in a build.
-            Err(error) if error.is_not_found() && name == WINDOW_EXE_NAME => {}
+            Ok(_) if name == WINDOW_EXE_NAME => window = true,
+            Ok(_) if optional => libraries.push(name),
+            Ok(_) => {}
+            Err(error) if error.is_not_found() && optional => {}
             Err(error) if error.is_not_found() => {
                 return Err(failed(format!(
                     "{} is missing. Install needs gputuner.exe and gputuner-service.exe side by \
@@ -264,7 +285,9 @@ pub fn source(
             Err(error) => return Err(refuse(&path, &error)),
         }
     }
-    Ok(Source::Folder { dir: dir.to_path_buf(), window })
+    let build = programs::build_of(dir, window, &libraries, "installed")
+        .map_err(|problem| failed(format!("{problem} Nothing was changed.")))?;
+    Ok(Source::Folder { dir: dir.to_path_buf(), build })
 }
 
 /// Opens the service control manager and an existing registration with

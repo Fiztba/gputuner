@@ -4,6 +4,8 @@ docs/reference/spec/
 # Build output
 target/
 bin/
+# ...but a crate's src/bin holds source (its programs' entry points)
+!/crates/*/src/bin/
 obj/
 *.user
 .vs/

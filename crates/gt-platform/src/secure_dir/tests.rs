@@ -428,3 +428,106 @@ fn random_suffixes_are_sixteen_hex_digits_and_differ() {
     let distinct: std::collections::HashSet<&String> = all.iter().collect();
     assert_eq!(distinct.len(), all.len());
 }
+
+/// The Start menu programs folder as Windows leaves it on the development
+/// machine (read on 2026-12-06): SYSTEM and Administrators full control,
+/// Users and Everyone read and run, all inherited, and the signed-in user
+/// `DELETE | FILE_DELETE_CHILD`, inherited too.
+fn start_menu_programs(extra: Vec<AccessEntry>) -> Security {
+    let inherited = |sid: &str, mask: u32| AccessEntry {
+        ace_type: ACCESS_ALLOWED_ACE_TYPE,
+        flags: INHERITS | INHERITED,
+        mask,
+        sid: sid.to_owned(),
+    };
+    let mut entries = vec![
+        inherited(USER, 0x0001_0040),
+        inherited(LOCAL_SYSTEM_SID, FULL),
+        inherited(ADMINISTRATORS_GROUP_SID, FULL),
+        inherited(USERS, READ_EXECUTE),
+        inherited("S-1-1-0", READ_EXECUTE),
+    ];
+    entries.extend(extra);
+    security(LOCAL_SYSTEM_SID, entries)
+}
+
+#[test]
+fn the_shortcut_folder_rule_tolerates_delete_rights_and_nothing_else_that_changes_it() {
+    assert_eq!(SHORTCUT_FOLDER_FORBIDDEN_RIGHTS, 0x500c_0116);
+    // Windows' own folder, with the delete-only grant: passes.
+    judge_shortcut_folder(&start_menu_programs(vec![])).unwrap();
+    // Delete-only for another account directly on the folder: passes.
+    judge_shortcut_folder(&start_menu_programs(vec![allow(USERS, 0x0001_0040)])).unwrap();
+    // Owned by TrustedInstaller or Administrators: passes.
+    for owner in [TRUSTED_INSTALLER_SID, ADMINISTRATORS_GROUP_SID] {
+        let mut found = start_menu_programs(vec![]);
+        found.owner_sid = owner.to_owned();
+        judge_shortcut_folder(&found).unwrap();
+    }
+    // Each right that adds an entry or changes the folder's security, held
+    // by another account, fails; so do GENERIC_WRITE and GENERIC_ALL.
+    let named = [
+        ("add a file", 0x0002),
+        ("add a subfolder", 0x0004),
+        ("write extended attributes", 0x0010),
+        ("write attributes", 0x0100),
+        ("write the access list", 0x0004_0000),
+        ("take ownership", 0x0008_0000),
+        ("generic all", 0x1000_0000),
+        ("generic write", 0x4000_0000),
+    ];
+    for (what, mask) in named {
+        let refused = judge_shortcut_folder(&start_menu_programs(vec![allow(USER, mask)]));
+        assert!(
+            matches!(&refused, Err(SecureDirError::Writable { sid, mask: m }) if sid == USER && *m == mask),
+            "{what}: {refused:?}"
+        );
+    }
+    // An add grant that is inherit-only says nothing about the folder: passes.
+    let inherit_only = AccessEntry {
+        ace_type: ACCESS_ALLOWED_ACE_TYPE,
+        flags: INHERITS | INHERIT_ONLY_ACE,
+        mask: 0x0002 | 0x0004,
+        sid: USER.to_owned(),
+    };
+    judge_shortcut_folder(&start_menu_programs(vec![inherit_only])).unwrap();
+    // A deny entry is passed over; an entry of an unknown kind is refused.
+    let deny = AccessEntry { ace_type: ACCESS_DENIED_ACE_TYPE, ..allow(USER, FULL) };
+    judge_shortcut_folder(&start_menu_programs(vec![deny])).unwrap();
+    let odd = AccessEntry { ace_type: 9, ..allow(USER, 0) };
+    let refused = judge_shortcut_folder(&start_menu_programs(vec![odd]));
+    assert!(matches!(refused, Err(SecureDirError::UnknownAce { ace_type: 9 })), "{refused:?}");
+    // An untrusted owner fails; no access list fails.
+    let mut found = start_menu_programs(vec![]);
+    found.owner_sid = USER.to_owned();
+    let refused = judge_shortcut_folder(&found);
+    assert!(matches!(&refused, Err(SecureDirError::ParentOwner { sid }) if sid == USER), "{refused:?}");
+    let no_dacl = Security { owner_sid: LOCAL_SYSTEM_SID.to_owned(), dacl: None };
+    let refused = judge_shortcut_folder(&no_dacl);
+    assert!(matches!(refused, Err(SecureDirError::NoDacl)), "{refused:?}");
+}
+
+#[test]
+fn the_shortcut_folder_check_refuses_a_junction_and_a_folder_this_user_owns() {
+    let (_, me) = me();
+    let scratch = Scratch::new("shortcutfolder");
+    // A folder made under the temporary folder, with a delete-only grant
+    // for Users set by the test: owned by this user, so it fails on the
+    // owner (unless the test runs elevated, when Administrators own it).
+    let dir = scratch.join("Programs");
+    let sddl = format!("O:{me}D:P(A;OICI;FA;;;{me})(A;OICI;0x10040;;;{USERS})");
+    assert!(create_dir_with_sddl(&dir, &sddl).unwrap());
+    let found = dir_security(&dir).unwrap();
+    assert_eq!(granted(&found)[1], (USERS, 0x0001_0040, INHERITS));
+    if crate::elevation::is_elevated() == Some(false) {
+        let refused = check_shortcut_folder(&dir);
+        assert!(matches!(&refused, Err(SecureDirError::ParentOwner { sid }) if *sid == me), "{refused:?}");
+    }
+    // A junction at the last level fails as a link, before its owner or
+    // access list is looked at.
+    let link = scratch.join("Programs link");
+    junction(&link, &dir);
+    let refused = check_shortcut_folder(&link);
+    assert!(matches!(refused, Err(SecureDirError::ReparsePoint { .. })), "{refused:?}");
+    fs::remove_dir(&link).unwrap();
+}

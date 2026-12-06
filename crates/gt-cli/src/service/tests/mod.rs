@@ -4,8 +4,8 @@
 //! protected for the account the tests run as.
 //!
 //! Nothing here touches the real service control manager, the real pipe,
-//! `\ProgramData` or the Program Files folder, except the one live test in
-//! `status_tests.rs`, which only queries.
+//! `\ProgramData`, the Program Files folder or the real Start menu, except
+//! the one live test in `status_tests.rs`, which only queries.
 
 mod carry_tests;
 mod data_folder;
@@ -19,6 +19,8 @@ mod install_tests;
 mod other_actions;
 mod stage_tests;
 mod status_tests;
+mod library_tests;
+mod shortcut_tests;
 mod waits;
 mod ways_out;
 mod window_tests;
@@ -35,7 +37,8 @@ use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{Clock, State};
 
 use super::env::{
-    ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session, WaysOut,
+    ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session, StartMenu, WaysOut,
+    SHORTCUT_NAME,
 };
 use super::ActionError;
 use crate::ceiling::offline::Removal;
@@ -329,6 +332,41 @@ impl WaysOut for FakeWaysOut {
     }
 }
 
+/// The Start menu, fake: its programs folder is a folder under the
+/// machine's temp folder, and a shortcut is a plain file that holds its
+/// target and working folder, one per line. Nothing here touches the real
+/// Start menu.
+pub struct FakeStartMenu {
+    /// The folder that stands for the Start menu's programs folder.
+    pub dir: PathBuf,
+    /// When set, the path cannot be worked out, for this reason.
+    pub path_fails: RefCell<Option<String>>,
+    /// When set, writing fails with this.
+    pub write_fails: RefCell<Option<String>>,
+    /// Every shortcut written: the link, its target and its working folder.
+    pub written: RefCell<Vec<(PathBuf, PathBuf, PathBuf)>>,
+}
+
+impl StartMenu for FakeStartMenu {
+    fn shortcut_path(&self) -> Result<PathBuf, String> {
+        match self.path_fails.borrow().clone() {
+            Some(why) => Err(why),
+            None => Ok(self.dir.join(SHORTCUT_NAME)),
+        }
+    }
+
+    fn write_shortcut(&self, link: &Path, target: &Path, working_dir: &Path) -> Result<(), String> {
+        if let Some(why) = self.write_fails.borrow().clone() {
+            return Err(why);
+        }
+        let text = format!("{}\n{}", target.display(), working_dir.display());
+        std::fs::write(link, text).map_err(|e| e.to_string())?;
+        let written = (link.to_path_buf(), target.to_path_buf(), working_dir.to_path_buf());
+        self.written.borrow_mut().push(written);
+        Ok(())
+    }
+}
+
 /// A machine for one test: folders under the temp directory, removed when
 /// the test ends, and the fakes.
 pub struct Machine {
@@ -338,6 +376,7 @@ pub struct Machine {
     pub control: Rc<FakeControl>,
     pub hooks: FakeHooks,
     pub ways_out: FakeWaysOut,
+    pub start_menu: FakeStartMenu,
     pub trust: Trust,
     pub token: Option<TokenFacts>,
     /// The folder install runs from, holding both programs.
@@ -369,7 +408,9 @@ impl Machine {
         protected(&root);
         let (programs, data, source_dir) =
             (root.join("Program Files"), root.join("ProgramData"), root.join("unpacked"));
-        for dir in [&programs, &data, &source_dir] {
+        let start_menu = root.join("Start Menu");
+        let start_programs = start_menu.join("Programs");
+        for dir in [&programs, &data, &source_dir, &start_menu, &start_programs] {
             protected(dir);
         }
         std::fs::write(source_dir.join(SERVICE_EXE_NAME), NEW_SERVICE_BYTES).unwrap();
@@ -384,6 +425,12 @@ impl Machine {
             control,
             hooks,
             ways_out,
+            start_menu: FakeStartMenu {
+                dir: start_programs,
+                path_fails: RefCell::new(None),
+                write_fails: RefCell::new(None),
+                written: RefCell::new(Vec::new()),
+            },
             trust,
             // An elevated administrator, with the tests' real account, so
             // that what they own counts as the caller's.
@@ -417,6 +464,7 @@ impl Machine {
             control: &*self.control,
             hooks: &self.hooks,
             ways_out: &self.ways_out,
+            start_menu: &self.start_menu,
             clock: &self.clock,
             program_dir: Ok(self.program_dir.clone()),
             data_dir: Ok(self.data_dir.clone()),

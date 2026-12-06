@@ -19,7 +19,7 @@ use gt_svcctl::{Clock, ServiceControl};
 use serde_json::{json, Value};
 
 use super::env::{
-    ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session, WaysOut,
+    ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session, StartMenu, WaysOut,
 };
 use super::text;
 use crate::ceiling::offline::{real::remove_own_overrides, Removal};
@@ -29,17 +29,20 @@ use crate::pipe;
 const ANSWER_LIMIT: Duration = Duration::from_secs(5);
 
 /// Builds the [`Env`] for this machine. Read-only: the folders' paths are
-/// worked out and the process token is read; nothing is created.
+/// worked out and the process token is read; nothing is created. The Start
+/// menu is `shell_link::RealStartMenu` for the real machine.
 pub fn env<'a>(
     control: &'a dyn ServiceControl,
     hooks: &'a dyn Hooks,
     ways_out: &'a dyn WaysOut,
+    start_menu: &'a dyn StartMenu,
     clock: &'a dyn Clock,
 ) -> Env<'a> {
     Env {
         control,
         hooks,
         ways_out,
+        start_menu,
         clock,
         program_dir: dirs::program_dir().map_err(|e| e.to_string()),
         data_dir: dirs::machine_data_dir().map_err(|e| e.to_string()),

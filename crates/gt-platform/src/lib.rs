@@ -80,6 +80,20 @@ pub const CLI_EXE_NAME: &str = "gputuner.exe";
 /// may come without it.
 pub const WINDOW_EXE_NAME: &str = "gputuner-window.exe";
 
+/// File names of the window's libraries, in lower case: the native
+/// libraries .NET leaves beside a window that carries its runtime (its
+/// publish with .NET 10.0, read on 2026-12-06; .NET 8 left the same five).
+/// They lie beside the window in the program folder and follow it through
+/// stage, install and uninstall. A build's window comes with all of them
+/// or, when it needs the machine's own runtime, with none.
+pub const WINDOW_LIBRARY_NAMES: [&str; 5] = [
+    "d3dcompiler_47_cor3.dll",
+    "penimc_cor3.dll",
+    "presentationnative_cor3.dll",
+    "vcruntime140_cor3.dll",
+    "wpfgfx_cor3.dll",
+];
+
 /// File name of the service log in the data folder.
 pub const SERVICE_LOG_NAME: &str = "service.log";
 

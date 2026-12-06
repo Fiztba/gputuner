@@ -17,10 +17,13 @@ use gt_svcctl::{State, SvcError};
 use super::super::env::LOCK_FILE_NAME;
 use super::super::folders;
 use super::super::install::install;
-use super::super::programs::{self, new_name};
+use super::super::programs::{self, new_name, Build};
 use super::super::uninstall::uninstall;
 use super::super::{verify, Progress};
 use super::{failure, Machine, NEW_CLI_BYTES, NEW_SERVICE_BYTES};
+
+/// A build of the two programs alone.
+const NO_WINDOW: Build = Build::NoWindow;
 
 /// `FILE_READ_DATA`, `FILE_EXECUTE` and every right that changes a file.
 const OPEN_OR_WRITE: u32 = 0x0001 | 0x0020 | secure_dir::WRITE_RIGHTS;
@@ -194,7 +197,7 @@ fn step_5_moves_the_command_line_program_first_and_the_service_program_second() 
     let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&service).unwrap();
     let mut progress = Progress::new(env.hooks);
     let message =
-        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, false, &mut progress)
+        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, NO_WINDOW, &mut progress)
             .unwrap_err();
     drop(held);
     for part in [
@@ -221,7 +224,7 @@ fn step_5_moves_the_command_line_program_first_and_the_service_program_second() 
     let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&cli).unwrap();
     let mut progress = Progress::new(env.hooks);
     let message =
-        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, false, &mut progress)
+        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, NO_WINDOW, &mut progress)
             .unwrap_err();
     drop(held);
     assert!(message.ends_with("The installed programs were not changed."), "{message}");
@@ -229,7 +232,7 @@ fn step_5_moves_the_command_line_program_first_and_the_service_program_second() 
     machine.old_build_is_still_installed();
 
     // Free: both are replaced and the line names both.
-    programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, false, &mut progress)
+    programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, NO_WINDOW, &mut progress)
         .unwrap();
     assert_eq!(std::fs::read(&cli).unwrap(), NEW_CLI_BYTES);
     assert_eq!(std::fs::read(machine.program_dir.join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);

@@ -93,7 +93,7 @@ fn a_source_the_caller_owns_is_refused_with_the_new_rule_and_the_stage_command()
         "Nothing was changed.",
         // Nothing is installed on this machine: a first install.
         "No GPUTuner is installed on this machine yet, so no program here can be trusted to \
-         check these files for you: compare the SHA-256 of both with the published values \
+         check these files for you: compare the SHA-256 of each with the published values \
          first, with Windows' own Get-FileHash.",
         "with 'gputuner service stage' from this folder in this administrator terminal:",
         "\nIt prints the command that installs from there.",
@@ -125,11 +125,11 @@ fn an_upgrade_is_sent_to_the_installed_program_which_only_reads_the_build() {
     );
     let message = source_problem(Path::new(r"C:\Builds\new"), "is owned by someone", &advice);
     for part in [
-        "Nothing was changed. The GPUTuner that is installed can copy the two programs into a \
+        "Nothing was changed. The GPUTuner that is installed can copy the build's files into a \
          staging folder that only administrators can change. It reads them as files and runs \
          nothing from this folder; in this administrator terminal:",
         "If the installed GPUTuner is an older one that does not know 'stage', compare the \
-         SHA-256 of both files with the published values first, with Windows' own Get-FileHash, \
+         SHA-256 of each file with the published values first, with Windows' own Get-FileHash, \
          and then run this program's own:",
     ] {
         assert!(message.contains(part), "{part:?} missing from: {message}");

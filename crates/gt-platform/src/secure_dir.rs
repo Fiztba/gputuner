@@ -88,6 +88,7 @@ pub use check::{
     Security, ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, INHERIT_ONLY_ACE,
     PARENT_FORBIDDEN_RIGHTS, TRUSTED_INSTALLER_SID,
 };
+pub use check::{check_shortcut_folder, judge_shortcut_folder, SHORTCUT_FOLDER_FORBIDDEN_RIGHTS};
 pub use create::{create_new_file, create_protected_dir, ensure_dir};
 pub use file::{
     check_file, check_open_file, check_source_file, file_security, open_source_file,

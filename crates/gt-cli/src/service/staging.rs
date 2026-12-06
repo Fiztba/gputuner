@@ -1,7 +1,7 @@
-//! The staging folder: where `gputuner service stage` puts the two programs
-//! so that install can take them from a folder only administrators can
-//! change. It sits beside the program folder and is named after it, with
-//! `-staged` added (`C:\Program Files\GPUTuner2-staged` on a real machine).
+//! The staging folder: where `gputuner service stage` puts the programs
+//! (and the window's libraries, when the build holds them) so that install
+//! can take them from a folder only administrators can change. It sits
+//! beside the program folder and is named after it, with `-staged` added (`C:\Program Files\GPUTuner2-staged` on a real machine).
 //!
 //! It is created with the owner and the protected access list that the
 //! environment's trust gives a folder of [`Kind::Data`]: the trusted
@@ -19,7 +19,7 @@ use gt_platform::secure_dir::{self, Kind};
 use gt_platform::dirs;
 
 use super::env::Env;
-use super::programs::ALL_PROGRAM_NAMES;
+use super::programs::{installed_names, is_library};
 use super::{folders, Progress};
 
 /// What is added to the program folder's name to name the staging folder.
@@ -46,8 +46,13 @@ pub enum Entry {
     /// An earlier copy of one of the programs: the two of every build and
     /// the window, which a build may come without.
     Program,
-    /// `<program>.new`, which an interrupted stage leaves.
+    /// An earlier copy of one of the window's libraries.
+    Library,
+    /// `<file>.new`, which an interrupted stage leaves.
     New,
+    /// `<library>.old.<number>`: an earlier copy of one of the window's
+    /// libraries that was in use when a stage took it away, renamed aside.
+    Aside,
     /// The lock file, which a power failure during a stage leaves.
     Lock,
     /// Anything else.
@@ -55,19 +60,26 @@ pub enum Entry {
 }
 
 /// Sorts a name in the staging folder. Names compare without regard to
-/// case, as the file system does. Pure.
+/// case, as the file system does. Stage renames only a library aside, so
+/// `.old.<number>` belongs here only after a library's name. Pure.
 pub fn classify(name: &str) -> Entry {
     let name = name.to_ascii_lowercase();
     if name == STAGE_LOCK_NAME {
         return Entry::Lock;
     }
-    for program in ALL_PROGRAM_NAMES {
-        if name == program {
-            return Entry::Program;
-        }
-        if name.strip_prefix(program) == Some(".new") {
-            return Entry::New;
-        }
+    for file in installed_names() {
+        let Some(rest) = name.strip_prefix(file) else {
+            continue;
+        };
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let library = is_library(file);
+        return match rest {
+            "" if library => Entry::Library,
+            "" => Entry::Program,
+            ".new" => Entry::New,
+            _ if library && rest.strip_prefix(".old.").is_some_and(digits) => Entry::Aside,
+            _ => Entry::Unexpected,
+        };
     }
     Entry::Unexpected
 }
@@ -93,8 +105,9 @@ pub fn unexpected(entries: &[(String, Entry)]) -> Vec<String> {
 }
 
 /// Uninstall's removal of the staging folder: only when it passes the trust
-/// check and holds nothing but the two programs (and what an interrupted
-/// stage leaves); the files are removed by name, then the folder. Anything
+/// check and holds nothing but the programs and the window's libraries
+/// (and what an interrupted stage leaves, and libraries renamed aside); the
+/// files are removed by name, then the folder. Anything
 /// else is left as it is and said. A folder that is not there is not
 /// mentioned. Returns whether a staging folder is still there.
 pub fn remove(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) -> bool {

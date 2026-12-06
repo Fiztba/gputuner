@@ -1,0 +1,68 @@
+[package]
+name = "gt-setup"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "GPUTuner-Setup.exe: the setup program, its preview, and the developer's tool that packs a build into it"
+
+[lints]
+workspace = true
+
+[features]
+# Compiles the payload into the setup's image: the absolute path of a file
+# made by `gputuner-pack` is given at build time in GPUTUNER_SETUP_PAYLOAD.
+# Without it the setup says that it carries nothing to install.
+payload = []
+
+# The two dialog programs have no tests of their own (everything testable
+# is in the library), and must not get a test harness: the setup's manifest,
+# linked into its harness too, asks for administrator rights, so `cargo test`
+# could not start it (Windows refuses with error 740 without elevation), and
+# the preview's harness would carry a dialog program's manifest.
+[[bin]]
+name = "gputuner-setup"
+path = "src/bin/setup.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "gputuner-setup-preview"
+path = "src/bin/preview.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "gputuner-pack"
+path = "src/bin/pack.rs"
+
+[dependencies]
+gt-platform = { workspace = true }
+# Types, constants and the functions of the libraries the setup may name in
+# its import table (kernel32, advapi32, user32). The task dialog's library
+# (comctl32) and the decompression library (cabinet) are loaded at run time
+# by name, never through these bindings' functions, which would put their
+# names in the import table; their types and constants are used.
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_Compression",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# For the tests only: reading a folder's or file's security descriptor as
+# text, to compare it with the staging folder's.
+windows = { workspace = true, features = ["Win32_Security_Authorization"] }
+
+[build-dependencies]
+# Turns each manifest file into an object linked into its program; see
+# build.rs. Licence MIT (docs/DEPENDENCIES.md).
+embed-manifest = { workspace = true }

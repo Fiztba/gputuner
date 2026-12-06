@@ -155,7 +155,8 @@ fn an_unexpected_file_in_the_program_folder_stops_install_with_the_list() {
         [
             "Install stopped before: step 3 (data folder), step 4 (stop the old service), step 5 \
              (programs), step 6 (registration), step 6b (Safe Mode registration), step 7 (start \
-             and verify), step 8 (failure actions).",
+             and verify), step 8 (failure actions), and so before writing the Start menu \
+             shortcut (step 9).",
             "The service, its registration and the installed programs are as they were.",
         ]
     );

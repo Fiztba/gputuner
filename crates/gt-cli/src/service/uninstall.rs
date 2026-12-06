@@ -1,8 +1,10 @@
 //! `gputuner service uninstall`: stops the service, removes this app's
 //! power-ceiling override values (the offline removal without `all`, once
 //! the service is stopped and before it is deleted), the registration, the
-//! Safe Mode registration, the installed programs and the staging folder
-//! that `stage` fills (when it is trusted and holds nothing else). Keeps the data folder:
+//! Safe Mode registration, the installed programs (with the window's
+//! libraries), the Start menu's shortcut (when it is a plain file) and the
+//! staging folder that `stage` fills (when it is trusted and holds nothing
+//! else). Keeps the data folder:
 //! the baseline in it is the record of the machine before anything was
 //! changed. Safe to repeat, also when the registration is already gone.
 //!
@@ -18,9 +20,10 @@ use gt_platform::{dirs, SERVICE_NAME};
 use gt_svcctl::SvcError;
 
 use super::env::Env;
-use super::programs::ALL_PROGRAM_NAMES;
+use super::programs::installed_names;
 use super::{
-    checks, folders, safe_mode, staging, stop, verify, winfile, ActionError, Progress, Report,
+    checks, folders, safe_mode, shortcut, staging, stop, verify, winfile, ActionError, Progress,
+    Report,
 };
 use crate::ceiling::offline::Removal;
 
@@ -150,8 +153,9 @@ fn remove_registration(
 }
 
 /// Removes the programs (the service program, the command line program
-/// and the window, where one is installed) and install's leftovers from the
-/// program folder, by name, and then the folder if it is empty. `lock` is the lock
+/// and the window with its libraries, where they are installed) and
+/// install's leftovers from the program folder, by name, and then the
+/// folder if it is empty. `lock` is the lock
 /// file held in that folder; it is released (and so deleted) before the
 /// folder is removed. Returns the full paths of what is left.
 fn remove_programs(
@@ -163,7 +167,7 @@ fn remove_programs(
     let (mut removed, kept) = folders::remove_leftovers(program_dir);
     let mut left: Vec<PathBuf> = kept.iter().map(|name| program_dir.join(name)).collect();
     let own_exe = env.own_exe.as_ref().ok();
-    for name in ALL_PROGRAM_NAMES {
+    for name in installed_names() {
         let path = program_dir.join(name);
         // This program cannot delete the file it is running from.
         let is_self = own_exe.is_some_and(|exe| dirs::same_file(exe, &path).unwrap_or(false));
@@ -276,8 +280,11 @@ pub fn uninstall(env: &Env<'_>) -> Result<Report, ActionError> {
             progress.say(line);
         }
     }
+    // The Start menu's shortcut goes when it is a plain file; anything else
+    // is left and said.
+    let shortcut_left = shortcut::remove(env, &mut progress);
     // The staging folder goes too, when it is trusted and holds nothing but
-    // the two programs; otherwise it is left and said.
+    // what stage puts there; otherwise it is left and said.
     let staging_left = staging::remove(env, program_dir, &mut progress);
 
     let service = if still_listed {
@@ -291,6 +298,9 @@ pub fn uninstall(env: &Env<'_>) -> Result<Report, ActionError> {
         "part of the program folder is still there (see above)"
     };
     progress.say(format!("{service}; {programs}."));
+    if shortcut_left {
+        progress.say("Something is still there under the Start menu shortcut's name (see above).");
+    }
     if staging_left {
         progress.say("The staging folder is still there (see above).");
     }

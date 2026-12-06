@@ -7,6 +7,14 @@
 //! one line; the window of an earlier stage is then removed, as stage
 //! replaces the folder's contents.
 //!
+//! The window's libraries (`gt_platform::WINDOW_LIBRARY_NAMES`) follow the
+//! window, as `programs::Build` describes: staged with it when the build
+//! holds all of them, refused before anything is changed when the build
+//! holds some without the window or only a part of them. Libraries an
+//! earlier stage put there that this build does not bring are taken away
+//! (renamed aside to `<name>.old.<unix ms>` when in use), so that the
+//! folder holds one build.
+//!
 //! Staging checks nothing about where the files came from: that is the
 //! administrator's to compare, between this command and install, which it
 //! does not run itself. Nothing but the staging folder is touched: no
@@ -23,7 +31,7 @@
 //! read whole up to [`MAX_PROGRAM_BYTES`]; what is written is exactly what
 //! was read and hashed. Each copy is written to `<name>.new`, created new
 //! with the staging folder's owner and access list, and flushed; only when
-//! both are written is each moved over the earlier copy. Then each staged
+//! all are written is each moved over the earlier copy. Then each staged
 //! file is opened through the file check, read back and its SHA-256
 //! compared.
 //!
@@ -47,7 +55,7 @@ use std::path::{Path, PathBuf};
 
 use gt_platform::hash::sha256_hex;
 use gt_platform::secure_dir::{self, SecureDirError};
-use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME};
+use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
 use serde_json::{json, Value};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
@@ -58,8 +66,8 @@ use windows::Win32::Storage::FileSystem::{
 
 use super::env::Env;
 use super::programs::{
-    is_there, move_order, move_with_retries, names_in_words, new_name,
-    no_window_line, ALL_PROGRAM_NAMES, MAX_PROGRAM_BYTES, PROGRAM_NAMES,
+    build_of, count_in_words, installed_names, is_library, is_there, move_with_retries,
+    names_in_words, new_name, no_window_line, take_away, Build, TakenAway, MAX_PROGRAM_BYTES,
 };
 use super::staging::{self, Entry, STAGE_LOCK_NAME, STAGING_KIND};
 use super::folders::Guarded;
@@ -99,8 +107,11 @@ pub struct Staged {
     /// Whether the build holds the window (`gputuner-window.exe`) and it
     /// was staged. Without one, a window of an earlier stage was removed.
     pub window: bool,
-    /// The programs, the service first, then the command line program,
-    /// then the window when the build holds one.
+    /// Whether the build holds the window's libraries and they were
+    /// staged. Without them, libraries of an earlier stage were taken away.
+    pub libraries: bool,
+    /// The files, the service first, then the command line program, then
+    /// the window and its libraries when the build holds them.
     pub files: Vec<StagedFile>,
     /// The command that installs from the staging folder: one line, or one
     /// line per kind of terminal when the path needs quotes.
@@ -239,25 +250,47 @@ fn prepare(env: &Env<'_>, dir: &Path) -> Result<(bool, File), String> {
             strangers.join(", ")
         ));
     }
-    // What an interrupted stage left is removed by name.
+    // What an interrupted stage left is removed by name; a library renamed
+    // aside that is still in use stays, and install never reads it.
     for (name, kind) in &found {
         if *kind == Entry::New {
             std::fs::remove_file(dir.join(name))
                 .map_err(|e| format!("{} could not be removed: {e}.", dir.join(name).display()))?;
         }
+        if *kind == Entry::Aside {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
     }
-    let replaced = found.iter().any(|(_, kind)| *kind == Entry::Program);
+    let replaced = found.iter().any(|(_, kind)| matches!(kind, Entry::Program | Entry::Library));
     Ok((replaced, lock))
 }
 
-/// Puts the programs, already read, into the staging folder: every `.new`
-/// file first, then each moved over the earlier copy, in the order install
-/// moves them (the window, when the build holds one, first). Without a
-/// window in the build, the window of an earlier stage is removed last, so
-/// that the folder holds one build; returns whether it was.
-fn put_in_place(env: &Env<'_>, dir: &Path, contents: &[(&str, Vec<u8>)]) -> Result<bool, String> {
+/// What [`put_in_place`] took away of an earlier stage.
+struct TakenFromEarlier {
+    /// Whether the window of an earlier stage was removed.
+    window: bool,
+    /// The libraries of an earlier stage that were taken away.
+    libraries: Vec<&'static str>,
+    /// Those of them that were in use and renamed aside, under their new
+    /// names.
+    set_aside: Vec<String>,
+}
+
+/// Puts the files, already read, into the staging folder: every `.new`
+/// file first; then the libraries of an earlier stage that this build does
+/// not bring are taken away; then each file is moved over the earlier
+/// copy, in the order install moves them ([`Build::move_order`]: the
+/// window's libraries first, then the window, when the build holds them);
+/// last, a window of an earlier stage is removed when this build has none.
+/// So the folder holds one build; returns what was taken away.
+fn put_in_place(
+    env: &Env<'_>,
+    dir: &Path,
+    contents: &[(&str, Vec<u8>)],
+    build: Build,
+) -> Result<TakenFromEarlier, String> {
     let remove_new_files = || {
-        for name in ALL_PROGRAM_NAMES {
+        for name in installed_names() {
             let _ = std::fs::remove_file(dir.join(new_name(name)));
         }
     };
@@ -267,9 +300,44 @@ fn put_in_place(env: &Env<'_>, dir: &Path, contents: &[(&str, Vec<u8>)]) -> Resu
             return Err(format!("{message} The staging folder holds what it held before."));
         }
     }
-    let window = contents.iter().any(|(name, _)| *name == WINDOW_EXE_NAME);
+    let window = build.window();
+    // The libraries of an earlier stage that this build does not bring go
+    // before anything is moved, as the libraries move first: a failure
+    // part way leaves the earlier copies with part of their libraries,
+    // which install refuses, never a new window beside earlier libraries.
+    let mut taken =
+        TakenFromEarlier { window: false, libraries: Vec::new(), set_aside: Vec::new() };
+    if !build.libraries() {
+        for name in WINDOW_LIBRARY_NAMES {
+            let gone = match take_away(env, dir, name, "stage") {
+                Ok(gone) => gone,
+                Err(message) => {
+                    remove_new_files();
+                    let state = if taken.libraries.is_empty() {
+                        "The staging folder holds what it held before.".to_owned()
+                    } else {
+                        format!(
+                            "Already taken away: {}. The staging folder holds the earlier copies \
+                             with part of their libraries, which install refuses; run stage \
+                             again.",
+                            taken.libraries.join(", ")
+                        )
+                    };
+                    return Err(format!("{message} {state}"));
+                }
+            };
+            match gone {
+                None => {}
+                Some(TakenAway::Removed) => taken.libraries.push(name),
+                Some(TakenAway::SetAside(aside)) => {
+                    taken.libraries.push(name);
+                    taken.set_aside.push(aside);
+                }
+            }
+        }
+    }
     let mut moved: Vec<&str> = Vec::new();
-    for name in move_order(window) {
+    for name in build.move_order() {
         let (new, target) = (dir.join(new_name(name)), dir.join(name));
         if let Err(code) = move_with_retries(env, &new, &target) {
             remove_new_files();
@@ -290,23 +358,23 @@ fn put_in_place(env: &Env<'_>, dir: &Path, contents: &[(&str, Vec<u8>)]) -> Resu
         }
         moved.push(name);
     }
+    let new_files = names_in_words(&build.files());
     let earlier_window = dir.join(WINDOW_EXE_NAME);
-    let remove_earlier = !window && is_there(&earlier_window);
-    if remove_earlier {
+    taken.window = !window && is_there(&earlier_window);
+    if taken.window {
         std::fs::remove_file(&earlier_window).map_err(|e| {
             format!(
                 "The window an earlier stage put there, {}, could not be removed: {e}. The \
-                 staging folder now holds the new {} and that older window: do not install from \
-                 it before stage has run again.",
+                 staging folder now holds the new {new_files} and that older window: do not \
+                 install from it before stage has run again.",
                 earlier_window.display(),
-                names_in_words(&PROGRAM_NAMES)
             )
         })?;
     }
-    Ok(remove_earlier)
+    Ok(taken)
 }
 
-/// Stages the two programs from the folder this program is in. Needs
+/// Stages the build from the folder this program is in. Needs
 /// administrator rights, as install does; without them nothing is touched.
 /// The tests' short form of [`stage_from`] without a folder.
 #[cfg(test)]
@@ -314,7 +382,8 @@ pub fn stage(env: &Env<'_>) -> Result<Staged, ActionError> {
     stage_from(env, None)
 }
 
-/// Stages the two programs from `from`, or from the folder this program is
+/// Stages the build (the two programs, and the window with its libraries
+/// where the build holds them) from `from`, or from the folder this program is
 /// in when there is none.
 ///
 /// With `from`, a program that is already trusted (the GPUTuner that is
@@ -379,14 +448,14 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
         )));
     }
 
-    // Each program is read once and whole; that is what is written.
+    // Each file is read once and whole; that is what is written.
     let mut contents: Vec<(&'static str, Vec<u8>)> = Vec::new();
     let mut hashes = Vec::new();
-    // The window is optional in a build; where it is there, it is read and
-    // judged as the other two are.
-    for name in ALL_PROGRAM_NAMES {
+    // The window and its libraries are optional in a build; where they are
+    // there, they are read and judged as the other two are.
+    for name in installed_names() {
         let path = source_dir.join(name);
-        let read = if name == WINDOW_EXE_NAME {
+        let read = if name == WINDOW_EXE_NAME || is_library(name) {
             read_program_if_there(&path)
         } else {
             read_program(&path).map(Some)
@@ -398,6 +467,10 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
         contents.push((name, bytes));
     }
     let window = contents.iter().any(|(name, _)| *name == WINDOW_EXE_NAME);
+    let libraries: Vec<&str> =
+        contents.iter().map(|(name, _)| *name).filter(|name| is_library(name)).collect();
+    let build = build_of(source_dir, window, &libraries, "staged")
+        .map_err(|problem| failed(format!("{problem} Nothing was changed.")))?;
 
     // A staging folder that fails the trust check is set aside, never used
     // or changed; each one set aside is said at once, so that it is named
@@ -414,7 +487,7 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     let (replaced, lock) =
         prepare(env, &dir).map_err(|message| failed(format!("{message} {unchanged}")))?;
     let created = fresh.created;
-    let removed_window = put_in_place(env, &dir, &contents).map_err(failed)?;
+    let taken = put_in_place(env, &dir, &contents, build).map_err(failed)?;
 
     // Read back through the file check: the staged file must be what was read.
     let mut files = Vec::new();
@@ -452,9 +525,25 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     }
     if !window {
         let earlier = dir.join(WINDOW_EXE_NAME);
-        progress.say(no_window_line(source_dir, removed_window.then_some((earlier.as_path(), false))));
+        let earlier = taken.window.then_some((earlier.as_path(), false));
+        progress.say(no_window_line(source_dir, earlier));
     }
-    progress.say(trust_note(window));
+    if !taken.libraries.is_empty() {
+        let mut line = format!(
+            "This build holds none of the window's libraries, so those an earlier stage put in {} \
+             were taken away: {}.",
+            dir.display(),
+            names_in_words(&taken.libraries)
+        );
+        if !taken.set_aside.is_empty() {
+            line.push_str(&format!(
+                " In use, and so renamed aside until a later stage or uninstall removes them: {}.",
+                taken.set_aside.join(", ")
+            ));
+        }
+        progress.say(line);
+    }
+    progress.say(trust_note(build));
     progress
         .say("When they match, install from the staging folder in this administrator terminal:");
     for line in &install_command {
@@ -487,18 +576,30 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
         replaced,
         set_aside: fresh.set_aside,
         window,
+        libraries: build.libraries(),
         files,
         install_command,
         report: progress.into_report(),
     })
 }
 
-/// What the staged files are and what to compare, for the text and the
-/// JSON: the two programs install registers to run as SYSTEM and, when the
-/// build holds one, the window, which can be started with administrator
-/// rights. Pure.
-fn trust_note(window: bool) -> String {
-    if window {
+/// What the staged files are and what to compare, for the text: the two
+/// programs install registers to run as SYSTEM and, when the build holds
+/// one, the window, which can be started with administrator rights, with
+/// its libraries, which it loads. Pure.
+fn trust_note(build: Build) -> String {
+    let count = count_in_words(build.files().len());
+    if build.libraries() {
+        format!(
+            "These {count} files are what install will put in the program folder: \
+             {SERVICE_EXE_NAME}, which it registers to run as SYSTEM, {CLI_EXE_NAME} and \
+             {WINDOW_EXE_NAME}, which administrators run with their rights, and the window's \
+             {} libraries, which the window loads. Staging checks nothing about where they came \
+             from, so this is the moment to compare the {count} SHA-256 values with the ones \
+             published for the release, or with a build you trust.",
+            count_in_words(WINDOW_LIBRARY_NAMES.len())
+        )
+    } else if build.window() {
         format!(
             "These three files are what install will put in the program folder: \
              {SERVICE_EXE_NAME}, which it registers to run as SYSTEM, and {CLI_EXE_NAME} and \
@@ -543,10 +644,18 @@ pub fn to_json(staged: &Staged) -> Value {
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>(),
         "window_in_build": staged.window,
+        "window_libraries_in_build": staged.libraries,
         "files": files,
         "install_command": staged.install_command,
         "checked_origin": false,
-        "note": if staged.window {
+        "note": if staged.libraries {
+            "These files are what install will put in the program folder: the service program, \
+             which it registers to run as SYSTEM, the command line program and the window, which \
+             administrators run with their rights, and the window's libraries, which the window \
+             loads. Staging checks nothing about where they came from: compare the SHA-256 \
+             values with the ones published for the release, or with a build you trust, before \
+             install."
+        } else if staged.window {
             "These three files are what install will put in the program folder: the service \
              program, which it registers to run as SYSTEM, and the command line program and the \
              window, which administrators run with their rights. Staging checks nothing about \
