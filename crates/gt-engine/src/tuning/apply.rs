@@ -458,6 +458,11 @@ impl Tuning {
 
         // 2. The present values, read just now.
         let present = present_values(&read, values)?;
+        // A value that is already there reads back whether or not the driver
+        // takes values, so writing it shows nothing: only a control whose
+        // value this apply changes can be confirmed by it.
+        let unverified: Vec<ControlId> =
+            unverified.into_iter().filter(|id| values.value(*id) != present.value(*id)).collect();
         let journal = self.journal().unwrap_or_default();
         let previous = journal.entry(target.id);
         // An entry that names another GPU model under this id is not built on.

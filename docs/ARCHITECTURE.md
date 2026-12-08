@@ -5768,7 +5768,9 @@ first change" always is.
 and driver branch on which this app has never completed a write that read back correctly.
 The first such write is announced as a test. After it the control is `available`, and
 that fact is stored in the data folder. A control whose write fails or does not read
-back falls to `read_only` with the reason.
+back falls to `read_only` with the reason. A write of the value that is already there
+does not count: it reads back whether or not the driver takes values (since 2026-12-08,
+see "The first writes on the development laptop").
 
 **Apply.** One function in the engine applies a set of values, for the window, the CLI
 and start-up alike:
@@ -6066,6 +6068,46 @@ building the row).* Built against the tests' fake service; not seen in a real wi
   quarter of the way, which can read as a quarter of something. A fill outward from 0
   would be new slider work.
 - Renderings: `local/shots/p60` (not in the repository).
+
+*The first writes on the development laptop (2026-12-08, 13:35).* A setup was packed
+from commit `d38d514` at 13:33 (57,557,111 bytes, SHA-256
+`f54bc7d25af82f7e6b5fd51c92b90681c6a945443074134a93f7379c29f8aed2`) and the owner ran
+it as an update over the build of 12:05. The owner had been told what would be written,
+how it is put back and what to do if the screen did not come back, and answered
+"Installed, go ahead". Everything went through the installed service from an ordinary
+terminal, on mains, the GPU idle at about 40 W, the raised ceiling on trial throughout
+and untouched by any of it.
+
+| Time | Command | What happened |
+|---|---|---|
+| 13:35:48 | `tune set mem-clock-offset 0` | Accepted and read back as 0. The driver takes the set call from the service's account, with the range fields handed back as it gave them |
+| 13:35:54 | `tune set mem-clock-offset +100` | Read back as +100 MHz at once, through the service and through the library's get call from a separate process. Still there after twenty seconds of the service's checks |
+| 13:36:16 | `tune revert` | 0 MHz again, through both; nothing applied |
+
+- **One MHz of offset moves the memory clock that telemetry reports by half a MHz:** it
+  read 9001 MHz before, 9051 MHz with +100, 9001 MHz after. The row says nothing about
+  the clock that results, and that stays; but a user who sets +100 and sees +50 on the
+  Overview has a question nobody answers. Open with the owner.
+- The get call reported the +100 for the performance states 0, 8 and 15 alike, though it
+  was set for state 0. As the library reports it, the offset is not one per state.
+- **A fault this showed, in "Confirmed writes", for every control:** the write of 0 over
+  0 counted as the first write that read back, and the control went from `unverified`
+  to `available` on it. A write of the value that is already there shows nothing about
+  whether the driver takes a value. It should confirm only when what was written
+  differs from what was read before. The harm is small (a later write that does not
+  take still fails its read-back and is put back), but the announcement "the first
+  change is a test" is spent on a change that was none. **Fixed the same day** on the
+  owner's "Yes, fix it": an apply confirms only the controls whose value it changes,
+  compared with what was read just before the write. Two tests showed the fault first
+  (a write of 0 over 0; three controls written of which one changes). No existing test
+  had relied on it. 2,926 Rust tests. The installed service is the build before the
+  fix; on the development laptop the offset is already recorded as confirmed, and the
+  +100 MHz that followed did confirm it properly.
+- Still not known: whether every whole MHz is taken, anything under load, what a
+  reload of the driver or a restart of Windows does with an offset, and what happens at
+  an offset the memory cannot hold. The last is not for a live test here: the tests
+  check the software, not this laptop's limits.
+- The window's row has not been used for real.
 
 *The two points left open before clocks may be applied* (above, "Left open, to be settled
 before slice 3") stay as they are, by the lead's judgement: a control whose write failed

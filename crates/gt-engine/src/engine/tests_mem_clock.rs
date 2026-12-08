@@ -315,3 +315,43 @@ fn a_gpu_without_the_offset_or_without_a_way_to_set_it_refuses_it_with_the_reaso
     assert!(!ids.contains(&MEM));
     rig.finish();
 }
+
+/// Seen on the development laptop on 2026-12-08: a write of 0 MHz over
+/// 0 MHz counted as the control's first confirmed write. A value that was
+/// already there reads back whether or not the driver takes values.
+#[test]
+fn a_write_of_the_value_already_there_confirms_nothing() {
+    let rig = mem_rig("mem-same-value");
+    let same = rig.apply(mem(0)).unwrap();
+
+    // It is written, read back and applied like any other.
+    assert_eq!(rig.written(), [(MEM, 0)]);
+    assert_eq!(same.state.status, TuningStatus::Applied);
+    assert_eq!(rig.control(MEM).applied, Some(0));
+    // And it shows nothing: the control is as unverified as before.
+    assert!(same.first_confirmed.is_empty());
+    assert!(rig.confirmed().writes.is_empty());
+    let info = rig.control(MEM);
+    assert_eq!(info.state, CapabilityState::Unverified);
+    assert_eq!(info.note.as_deref(), Some(UNVERIFIED_NOTE));
+
+    // The first write that changes the value is the control's test.
+    let changed = rig.apply(mem(100_000)).unwrap();
+    assert_eq!(changed.first_confirmed, [MEM]);
+    assert_eq!(rig.control(MEM).state, CapabilityState::Available);
+    rig.finish();
+}
+
+/// Of several controls written together, only those whose value changes
+/// are confirmed.
+#[test]
+fn only_the_controls_whose_value_changes_are_confirmed() {
+    let rig = mem_rig("mem-some-change");
+    // The power limit moves; the budget and the offset are written as they are.
+    let applied = rig.apply(all_three(100_000, 305_000, 0)).unwrap();
+    assert_eq!(applied.first_confirmed, [LIMIT]);
+    assert_eq!(rig.control(LIMIT).state, CapabilityState::Available);
+    assert_eq!(rig.control(BUDGET).state, CapabilityState::Unverified);
+    assert_eq!(rig.control(MEM).state, CapabilityState::Unverified);
+    rig.finish();
+}
