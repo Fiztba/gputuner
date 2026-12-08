@@ -1,13 +1,13 @@
 //! The value options of `profile save`: `--temp-limit <degrees C>`,
 //! `--power-limit <watts>`, `--core-current <amperes>`, `--input-current
-//! <amperes>`, `--memory-current <amperes>` and `--platform-budget <watts>`,
-//! as typed. Only their form is checked here; the service judges every
-//! value.
+//! <amperes>`, `--memory-current <amperes>`, `--platform-budget <watts>`
+//! and `--mem-clock-offset <MHz>`, as typed. Only their form is checked
+//! here; the service judges every value.
 
 use gt_core::{ControlId, TuningValues};
 
 use crate::source::CliError;
-use crate::tune::words::{not_a_value, parse_value, what};
+use crate::tune::words::{is_negative_number, not_a_value, parse_value, what};
 use crate::usage;
 
 /// The example the messages of `profile save` give.
@@ -15,13 +15,14 @@ pub(super) const EXAMPLE: &str = "for example: gputuner profile save Quiet --tem
 
 /// The value options, with the control each sets, in the order the usage
 /// text lists them.
-const OPTIONS: [(&str, ControlId); 6] = [
+const OPTIONS: [(&str, ControlId); 7] = [
     ("--temp-limit", ControlId::GpuTempLimit),
     ("--power-limit", ControlId::PowerLimit),
     ("--core-current", ControlId::CoreRailCurrentLimit),
     ("--input-current", ControlId::InputCurrentLimit),
     ("--memory-current", ControlId::MemoryRailCurrentLimit),
     ("--platform-budget", ControlId::PlatformEnvelope),
+    ("--mem-clock-offset", ControlId::MemClockOffset),
 ];
 
 /// The value options as they were typed, before they are read.
@@ -45,14 +46,18 @@ impl<'a> ValueOptions<'a> {
     }
 
     /// Takes `value` as the value of the option at `index`. The option needs
-    /// a value, which is never another option, and may be given once.
+    /// a value, which is never another option (a negative memory clock
+    /// offset such as `-200` is a value), and may be given once.
     pub fn take(&mut self, index: usize, value: Option<&'a str>) -> Result<(), CliError> {
         let Some(((name, id), slot)) = OPTIONS.iter().zip(self.typed.iter_mut()).nth(index)
         else {
             return Err(usage("unknown value option"));
         };
         let value = value
-            .filter(|value| !value.is_empty() && !value.starts_with('-'))
+            .filter(|value| {
+                let offset = *id == ControlId::MemClockOffset && is_negative_number(value);
+                !value.is_empty() && (!value.starts_with('-') || offset)
+            })
             .ok_or_else(|| usage(format!("{name} needs {} ({EXAMPLE})", what(*id))))?;
         if slot.replace(value).is_some() {
             return Err(usage(format!("{name} was given more than once")));

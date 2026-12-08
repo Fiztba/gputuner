@@ -3,12 +3,16 @@
 //! [`NvidiaBackend`] implements [`gt_core::GpuBackend`]. It makes get and
 //! query calls, reads the driver's power policies and the platform power
 //! controller's values, and reads the power-ceiling override values in the
-//! GPU's driver key. It has three writes to the driver and the hardware,
+//! GPU's driver key. It has four writes to the driver and the hardware,
 //! all reached only through [`gt_core::GpuBackend::write_control`]: the GPU
-//! temperature limit ([`nvapi::tuning`]), the power limit as the
-//! `total_board_power` policy's own limit ([`nvapi::power::write`]), and the
+//! temperature limit ([`nvapi::tuning`]), the power limit and the current
+//! limits as their power policies' own limits ([`nvapi::power::write`]), the
 //! platform power budget as the envelope of the platform power controller's
-//! packet ([`nvapi::platform`]). It has two writes to the registry, reached
+//! packet ([`nvapi::platform`]), and the memory clock offset through NVML's
+//! one set call ([`nvml::write`]); and a fifth, the platform controller's GPU
+//! target, reached only through
+//! [`gt_core::GpuBackend::write_platform_target`]. It has two writes to the
+//! registry, reached
 //! only through [`gt_core::GpuBackend::write_override_values`] and
 //! [`gt_core::GpuBackend::delete_override_values`]: the override values
 //! `romOverride00` to `romOverride09` in its own GPU's driver key, created

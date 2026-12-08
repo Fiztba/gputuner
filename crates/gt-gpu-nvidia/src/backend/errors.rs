@@ -16,6 +16,13 @@ impl From<NvmlError> for GpuError {
             }
             NvmlError::FunctionUnavailable(f) => GpuError::not_supported(f),
             NvmlError::NotSupported => GpuError::not_supported("NVML query"),
+            NvmlError::InvalidArgument => GpuError::InvalidArgument {
+                what: "the graphics driver refused an argument of an NVML call".into(),
+            },
+            // An answer, not a failure: it will be the same every time.
+            NvmlError::VersionNotAccepted => GpuError::not_supported(
+                "the graphics driver does not accept this app's version of an NVML call",
+            ),
             NvmlError::NoPermission => GpuError::AccessDenied { what: "NVML query".into() },
             NvmlError::DeviceNotFound | NvmlError::GpuLost => GpuError::DeviceNotFound,
             NvmlError::MalformedData => GpuError::other("NVML returned malformed data"),

@@ -6,6 +6,8 @@ target/
 bin/
 # ...but a crate's src/bin holds source (its programs' entry points)
 !/crates/*/src/bin/
+# ...and so does a module that happens to be called `target`
+!/crates/*/src/**/target/
 obj/
 *.user
 .vs/

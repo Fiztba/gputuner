@@ -31,7 +31,15 @@ pub const POWER_STEP_MW: i64 = 1_000;
 /// grid.
 pub const CURRENT_STEP_MA: i64 = 100;
 
+/// The step of the memory clock offset, in kHz: whole MHz, because that is
+/// what the vendor library takes. A property of the library's interface, not
+/// of any machine.
+pub const MEM_CLOCK_OFFSET_STEP_KHZ: i64 = 1_000;
+
 /// Identifier of one control. Serialised as a plain `snake_case` string.
+///
+/// The order of the variants is the order the controls are written in
+/// ([`ControlId::ALL`]), so that sorting by control sorts in that order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlId {
@@ -39,8 +47,6 @@ pub enum ControlId {
     GpuTempLimit,
     /// The voltage/frequency curve, which owns the core frequency.
     VfCurve,
-    /// The memory clock offset.
-    MemClockOffset,
     /// The board power limit.
     PowerLimit,
     /// The limit of the current on the GPU core supply rail.
@@ -52,21 +58,25 @@ pub enum ControlId {
     /// The budget a laptop's platform controller shares between CPU and
     /// GPU.
     PlatformEnvelope,
+    /// The memory clock offset: written after the limits and the platform
+    /// power budget.
+    MemClockOffset,
     /// Fan control.
     Fans,
 }
 
 impl ControlId {
-    /// Every control, in the fixed order they are written in.
+    /// Every control, in the fixed order they are written in: the memory
+    /// clock offset after the limits and the platform power budget.
     pub const ALL: [ControlId; 9] = [
         ControlId::GpuTempLimit,
         ControlId::VfCurve,
-        ControlId::MemClockOffset,
         ControlId::PowerLimit,
         ControlId::CoreRailCurrentLimit,
         ControlId::InputCurrentLimit,
         ControlId::MemoryRailCurrentLimit,
         ControlId::PlatformEnvelope,
+        ControlId::MemClockOffset,
         ControlId::Fans,
     ];
 
@@ -128,7 +138,8 @@ impl ControlId {
     /// force) is of the same kind, and the service adds its own rule for it:
     /// the mark needs the `override` level and a profile that is `kept`.
     /// Fan settings join them when they can be set; clocks and voltage only
-    /// once validation exists.
+    /// once validation exists. The memory clock offset is a clock: it can
+    /// make the GPU unstable, and is not of this kind.
     pub const fn safe_for_start_up(self) -> bool {
         match self {
             ControlId::GpuTempLimit
@@ -166,14 +177,28 @@ pub enum ControlUnit {
 
 impl ControlUnit {
     /// A value in this unit as text for a message, in the unit people use:
-    /// `87.0 C`, `150.0 W`, `0.001 W`, `12.434 A`, `2235000 kHz`, `40 %`.
+    /// `87.0 C`, `150.0 W`, `0.001 W`, `12.434 A`, `+150 MHz`, `40 %`.
+    /// Kilohertz are the unit of the clock offsets, so they are shown in MHz
+    /// with their sign: `+150 MHz`, `-200 MHz`, `0 MHz`, `+150.5 MHz`.
     pub fn format(self, value: i64) -> String {
         match self {
             ControlUnit::MillidegreesC => format_temp_mc(value),
             ControlUnit::Milliwatts => format!("{} W", format_thousandths(value)),
             ControlUnit::Milliamperes => format!("{} A", format_thousandths(value)),
-            ControlUnit::Kilohertz => format!("{value} kHz"),
+            ControlUnit::Kilohertz => {
+                let sign = if value > 0 { "+" } else { "" };
+                format!("{sign}{} MHz", format_whole_or_thousandths(value))
+            }
             ControlUnit::Percent => format!("{value} %"),
+        }
+    }
+
+    /// A step between values in this unit as text: as [`ControlUnit::format`],
+    /// without the sign an offset carries (`1 MHz`, not `+1 MHz`).
+    pub fn format_step(self, step: i64) -> String {
+        match self {
+            ControlUnit::Kilohertz => format!("{} MHz", format_whole_or_thousandths(step)),
+            other => other.format(step),
         }
     }
 }
@@ -203,6 +228,10 @@ pub struct TuningValues {
     /// The platform power budget for CPU and GPU together, in milliwatts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_envelope_mw: Option<u32>,
+    /// The memory clock offset, in kHz, signed. Whole MHz only (a multiple
+    /// of [`MEM_CLOCK_OFFSET_STEP_KHZ`]): the engine refuses anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_clock_offset_khz: Option<i32>,
 }
 
 impl TuningValues {
@@ -214,7 +243,7 @@ impl TuningValues {
     /// Every value with the control it belongs to, in the order the controls
     /// are written in. Taken apart field by field, so that a field added to
     /// the set later cannot be left out of anything that goes by control.
-    fn fields(&self) -> [(ControlId, Option<i64>); 6] {
+    fn fields(&self) -> [(ControlId, Option<i64>); 7] {
         let Self {
             gpu_temp_limit_mc,
             power_limit_mw,
@@ -222,6 +251,7 @@ impl TuningValues {
             input_current_limit_ma,
             memory_rail_current_limit_ma,
             platform_envelope_mw,
+            mem_clock_offset_khz,
         } = *self;
         [
             (ControlId::GpuTempLimit, gpu_temp_limit_mc.map(i64::from)),
@@ -230,6 +260,7 @@ impl TuningValues {
             (ControlId::InputCurrentLimit, input_current_limit_ma.map(i64::from)),
             (ControlId::MemoryRailCurrentLimit, memory_rail_current_limit_ma.map(i64::from)),
             (ControlId::PlatformEnvelope, platform_envelope_mw.map(i64::from)),
+            (ControlId::MemClockOffset, mem_clock_offset_khz.map(i64::from)),
         ]
     }
 
@@ -257,7 +288,10 @@ impl TuningValues {
                 self.memory_rail_current_limit_ma = Some(unsigned?);
             }
             ControlId::PlatformEnvelope => self.platform_envelope_mw = Some(unsigned?),
-            ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => return None,
+            ControlId::MemClockOffset => {
+                self.mem_clock_offset_khz = Some(i32::try_from(value).ok()?);
+            }
+            ControlId::VfCurve | ControlId::Fans => return None,
         }
         Some(self)
     }
@@ -441,7 +475,7 @@ pub enum ValueError {
     /// reports for the control.
     #[error(
         "{} is not a whole multiple of {}, the step of {}",
-        .control.unit().format(*.value), .control.unit().format(*.step), .control.label()
+        .control.unit().format(*.value), .control.unit().format_step(*.step), .control.label()
     )]
     NotOnStep {
         /// The control.
@@ -484,6 +518,13 @@ fn format_thousandths(value: i64) -> String {
     let digits = format!("{fraction:03}");
     let digits = digits.trim_end_matches('0');
     format!("{sign}{whole}.{}", if digits.is_empty() { "0" } else { digits })
+}
+
+/// Thousandths as a whole number where they make one, and otherwise with
+/// no more decimals than are needed: `150`, `-200`, `0`, `150.5`, `0.001`.
+fn format_whole_or_thousandths(value: i64) -> String {
+    let text = format_thousandths(value);
+    text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
 }
 
 /// Milli-degrees C as degrees with at least one decimal and no more than

@@ -138,15 +138,16 @@ fn any_client_reads_the_controls_as_the_wire_example_shows_them() {
     // The machine of the example: a power limit of 35 to 140 W at 115 W
     // whose factory maximum of 140 W a power ceiling of 150 W in force
     // raised (the driver reports 150 W), a core rail current limit of 120 A
-    // whose writes an earlier run confirmed, and no platform power
-    // controller.
+    // whose writes an earlier run confirmed, no platform power controller,
+    // and a memory clock offset of -2000 to +6000 MHz at 0.
     let no_controller = GpuError::not_supported("this machine has no platform power controller");
     let core_rail = FakeLimit::current_limit(CORE, 1, 120_000, 120_000, 120_000);
     let controls = FakeControls::new()
         .with(FakeLimit::laptop())
         .with(FakeLimit::power(35_000, 115_000, 150_000, 115_000))
         .with(core_rail)
-        .without(BUDGET, no_controller);
+        .without(BUDGET, no_controller)
+        .with(FakeLimit::laptop_mem_clock());
     // A standard user: read access and nothing more.
     let ceiling = (140_000, 150_000);
     let rig = Rig::raised("power-read", controls, &[CORE], ceiling, standard_user(USER_SID));
@@ -159,7 +160,7 @@ fn any_client_reads_the_controls_as_the_wire_example_shows_them() {
 
     let listed = client.ok::<m::GetControls>(rig.params()).controls;
     let ids: Vec<ControlId> = listed.iter().map(|control| control.id).collect();
-    assert_eq!(ids, [ControlId::GpuTempLimit, LIMIT, CORE, BUDGET]);
+    assert_eq!(ids, [ControlId::GpuTempLimit, LIMIT, CORE, BUDGET, ControlId::MemClockOffset]);
     assert_eq!(listed[1].state, CapabilityState::Unverified);
     assert_eq!((listed[1].max, listed[1].ceiling), (Some(140_000), Some(150_000)));
     assert_eq!(listed[2].state, CapabilityState::Available, "confirmed by the earlier run");

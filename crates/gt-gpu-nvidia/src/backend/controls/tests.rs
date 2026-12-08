@@ -156,6 +156,30 @@ fn reading_the_controls_of_this_machine_is_consistent() {
             }
         }
 
+        // Last, the memory clock offset, where NVML answers its get call:
+        // a range in whole MHz with the value in force, and a default of 0.
+        // Writable only where the set call is exported. One that has no
+        // reading says why.
+        let (rest, mem_clock) = match rest {
+            [rest @ .., last] if last.id == ControlId::MemClockOffset => (rest, Some(last)),
+            rest => (rest, None),
+        };
+        match mem_clock {
+            Some(mem) => {
+                assert_eq!(mem.default, Some(0));
+                let (min, max) = (mem.min.unwrap(), mem.max.unwrap());
+                assert!(min <= max && min % 1000 == 0 && max % 1000 == 0, "{mem:?}");
+                assert!(mem.current.is_some_and(|now| now % 1000 == 0), "{mem:?}");
+                let offers_set = {
+                    let libs = b.lock();
+                    b.nvml_device(&libs).is_ok_and(|d| d.can_set_clock_offsets())
+                };
+                assert_eq!(mem.writable, offers_set);
+                assert!(said(ControlId::MemClockOffset).is_none());
+            }
+            None => assert!(said(ControlId::MemClockOffset).is_some()),
+        }
+
         let can_write = b.lock().platform.as_ref().is_ok_and(PlatformClient::can_write);
         match rest {
             [] => assert!(said(ControlId::PlatformEnvelope).is_some()),
@@ -168,7 +192,7 @@ fn reading_the_controls_of_this_machine_is_consistent() {
                 assert_eq!(budget.writable, can_write);
                 assert!(said(ControlId::PlatformEnvelope).is_none());
             }
-            more => panic!("nothing after the platform power budget: {more:?}"),
+            more => panic!("nothing else after the platform power budget: {more:?}"),
         }
 
         // The capability list still says read-only: controls carry the
@@ -215,7 +239,9 @@ fn a_backend_without_its_libraries_explains_every_control_and_shows_no_zero() {
     for item in ["core_rail_current_limit", "input_current_limit", "memory_rail_current_limit"] {
         assert_eq!(said(item), [&nvapi], "{item}");
     }
-    assert_eq!(read.errors.len(), 8);
+    // The memory clock offset has no reading, and says NVML is missing.
+    assert_eq!(said("mem_clock_offset"), [&nvml]);
+    assert_eq!(read.errors.len(), 9);
 
     // A machine that simply has no platform controller: that is an answer,
     // given in the sentence the capability gives, and said for the budget
@@ -326,6 +352,32 @@ fn the_refusal_comes_before_anything_is_written() {
     // answer, before the temperature limit is set.
     let with_power = TuningValues { gpu_temp_limit_mc: Some(80_000), ..power_limit(150_000) };
     assert_eq!(b.write_control(b.id(), &with_power), Err(no_nvapi));
+}
+
+#[test]
+fn a_memory_clock_offset_without_nvml_is_refused_before_anything_is_written() {
+    // There is no NVML to read the range from or to set through: the refusal
+    // names the library, and nothing was called. What the two calls do is
+    // tried through their fakes in `backend::mem_clock`.
+    let b = without_libraries(PlatformUnavailable::NoController);
+    let no_nvml = GpuError::LibraryUnavailable { library: "nvml.dll".into() };
+    let none = TuningValues::default();
+    for offset_khz in [150_000, -200_000, 0] {
+        let mem = TuningValues { mem_clock_offset_khz: Some(offset_khz), ..none };
+        assert_eq!(b.write_control(b.id(), &mem), Err(no_nvml.clone()), "{offset_khz}");
+        // Another GPU's id is refused before the values are looked at.
+        let other = GpuId::new("someone-else");
+        assert_eq!(b.write_control(&other, &mem), Err(GpuError::DeviceNotFound));
+    }
+    // Named with a budget that has no lever, the budget's refusal comes
+    // first, because it needs no call at all; named with the temperature
+    // limit, the GPU that is not there is the answer, before either is set.
+    let mem = TuningValues { mem_clock_offset_khz: Some(150_000), ..none };
+    let no_lever = GpuError::not_supported("this machine has no platform power controller");
+    assert_eq!(b.write_control(b.id(), &budget(250_000).overlaid_with(&mem)), Err(no_lever));
+    let no_nvapi = GpuError::LibraryUnavailable { library: "nvapi64.dll".into() };
+    let with_temp = TuningValues { gpu_temp_limit_mc: Some(80_000), ..mem };
+    assert_eq!(b.write_control(b.id(), &with_temp), Err(no_nvapi));
 }
 
 #[test]

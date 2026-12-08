@@ -23,7 +23,8 @@ pub const NO_MEMORY_RAIL_POLICY: &str =
 
 /// The controls of a [`super::Fake`] backend that hold one number each, all
 /// in memory: any of the GPU temperature limit, the power limit, the three
-/// current limits and the platform power budget, each a [`FakeLimit`] that
+/// current limits, the platform power budget and the memory clock offset,
+/// each a [`FakeLimit`] that
 /// can be read, written, made to fail or to read back differently on its
 /// own.
 ///
@@ -147,6 +148,17 @@ impl FakeControls {
     /// The platform power budget; panics when these controls have none.
     pub fn budget(&self) -> FakeLimit {
         self.expect(ControlId::PlatformEnvelope)
+    }
+
+    /// The memory clock offset; panics when these controls have none.
+    pub fn mem_clock(&self) -> FakeLimit {
+        self.expect(ControlId::MemClockOffset)
+    }
+
+    /// [`FakeControls::laptop`] with the development laptop's memory clock
+    /// offset as well ([`FakeLimit::laptop_mem_clock`]).
+    pub fn laptop_with_mem_clock() -> Self {
+        Self::laptop().with(FakeLimit::laptop_mem_clock())
     }
 
     /// Makes a platform power budget written below `floor` read back as

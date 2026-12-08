@@ -19,12 +19,16 @@
 //!   platform controller's client ([`crate::nvapi::platform`]). Its
 //!   minimum is the controller's GPU target: the lowest envelope the
 //!   controller keeps.
+//! - *The memory clock offset.* Read with NVML's get call and written with
+//!   NVML's set call, for the memory clock at performance state 0
+//!   ([`super::mem_clock`], [`crate::nvml::write`]). It is written last,
+//!   after the limits and the platform power budget.
 //!
-//! Those writes and the one in [`crate::nvapi::tuning`] are three of the
-//! four places in this crate that change driver state, and `write_controls`
-//! here is the only caller of any of them. The fourth, the platform
-//! controller's GPU target, is no control: it is written for the engine
-//! through `write_platform_target` alone ([`super::target`]).
+//! Those writes and the one in [`crate::nvapi::tuning`] are four of the five
+//! places in this crate that change driver state, and `write_controls` here
+//! is the only caller of any of them. The fifth, the platform controller's
+//! GPU target, is no control: it is written for the engine through
+//! `write_platform_target` alone ([`super::target`]).
 
 use gt_core::backend::{ItemError, Partial};
 use gt_core::control::{ControlId, ControlReading, TuningValues};
@@ -32,6 +36,9 @@ use gt_core::error::GpuError;
 
 use super::currents::{current_limit_readings, names_a_current, plan_current_writes};
 use super::lever::{plan_policy_write, power_limit_state, PolicyWrite};
+use super::mem_clock::{
+    mem_clock_reading, plan_mem_clock_write, read_mem_clock, write_mem_clock_offset,
+};
 use super::power::{
     power_inputs, power_limits, read_platform, read_policies, PlatformUnavailable, PowerInputs,
 };
@@ -207,7 +214,7 @@ pub(super) fn failed_write(what: &str, error: NvapiError) -> GpuError {
 
 impl NvidiaBackend {
     /// Reads the controls as they are now. Get calls only, and what was
-    /// looked up about the three set calls: nothing is set.
+    /// looked up about the four set calls: nothing is set.
     pub(super) fn read_control_readings(&self) -> Partial<Vec<ControlReading>> {
         let libs = self.lock();
         let gpu = self.nvapi_gpu(&libs);
@@ -228,22 +235,31 @@ impl NvidiaBackend {
         let power = power_control_readings(range, default, &inputs, set_calls);
         // The same read of the policy table as the power limit's.
         let currents = current_limit_readings(&inputs.policies, set_calls.policy);
+        // The memory clock offset, through NVML's get call.
+        let mem_clock = match &dev {
+            Ok(dev) => read_mem_clock(dev),
+            Err(error) => mem_clock_reading(Err(error.clone()), false),
+        };
         read.value.extend(power.value);
         read.value.extend(currents.value);
+        read.value.extend(mem_clock.value);
         // In the order they are written in: the current limits come between
-        // the power limit and the platform power budget. The sort is stable
-        // and every control has one reading at most.
+        // the power limit and the platform power budget, and the memory
+        // clock offset last. The sort is stable and every control has one
+        // reading at most.
         read.value.sort_by_key(|reading| reading.id);
         read.errors.extend(power.errors);
         read.errors.extend(currents.errors);
+        read.errors.extend(mem_clock.errors);
         read
     }
 
     /// Writes the controls `values` names, in the fixed order of
     /// `ControlId::ALL`: the GPU temperature limit, the power limit, the
     /// core rail, input and memory rail current limits, the platform power
-    /// budget. **Writes to the driver and to the platform controller.** Only
-    /// `write_control` calls this, for the engine's apply.
+    /// budget, the memory clock offset. **Writes to the driver and to the
+    /// platform controller.** Only `write_control` calls this, for the
+    /// engine's apply. It is the only caller of NVML's set call.
     ///
     /// The power limit and each current limit go to their policy's own
     /// limit: the policies are read once, at that moment, for all of them,
@@ -258,9 +274,14 @@ impl NvidiaBackend {
     /// current limit, or a value outside the range its policy reports now;
     /// no client that can write the envelope, or an envelope the packet read
     /// now refuses (zero, below the GPU target, or a packet that holds no
-    /// value). The library lock is held from the first read to the last set
-    /// call, so no other call of this backend comes between a read and its
-    /// write.
+    /// value); no NVML set call, or a memory clock offset that is not whole
+    /// MHz or lies outside the range the get call answers now. The library
+    /// lock is held from the first read to the last set call, so no other
+    /// call of this backend comes between a read and its write.
+    ///
+    /// The memory clock offset is written last. Its get call is made once
+    /// before the first write, for the check, and again immediately before
+    /// its set call, whose structure is the one that second read filled.
     pub(super) fn write_controls(&self, values: &TuningValues) -> Result<(), GpuError> {
         // Taken apart field by field, so that a control added to the set
         // later cannot be passed over here without a decision. The current
@@ -272,10 +293,13 @@ impl NvidiaBackend {
             input_current_limit_ma: _,
             memory_rail_current_limit_ma: _,
             platform_envelope_mw,
+            mem_clock_offset_khz,
         } = *values;
         let currents_named = names_a_current(values);
         let through_policies = power_limit_mw.is_some() || currents_named;
-        if gpu_temp_limit_mc.is_none() && !through_policies && platform_envelope_mw.is_none() {
+        let named_through_nvapi =
+            gpu_temp_limit_mc.is_some() || through_policies || platform_envelope_mw.is_some();
+        if !named_through_nvapi && mem_clock_offset_khz.is_none() {
             return Ok(());
         }
         let libs = self.lock();
@@ -319,6 +343,17 @@ impl NvidiaBackend {
             }
             _ => None,
         };
+        // The memory clock offset: the set call is exported, and the value
+        // is whole MHz within the range read now. That read is dropped: the
+        // write reads again right before its set call.
+        let mem_clock = match mem_clock_offset_khz {
+            Some(offset_khz) => {
+                let dev = self.nvml_device(&libs)?;
+                plan_mem_clock_write(&dev, offset_khz)?;
+                Some((dev, offset_khz))
+            }
+            None => None,
+        };
 
         if let (Some(limit_mc), Some(gpu)) = (gpu_temp_limit_mc, &gpu) {
             gpu.set_thermal_policy_limit_mc(limit_mc)?;
@@ -335,6 +370,10 @@ impl NvidiaBackend {
         if let Some((client, envelope_mw)) = envelope {
             let set = client.write(envelope_mw);
             set.map_err(|error| write_error(ControlId::PlatformEnvelope, error))?;
+        }
+        // Last: NVML's set call, after its get call.
+        if let Some((dev, offset_khz)) = mem_clock {
+            write_mem_clock_offset(&dev, offset_khz)?;
         }
         Ok(())
     }

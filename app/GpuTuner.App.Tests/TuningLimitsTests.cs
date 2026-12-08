@@ -35,7 +35,9 @@ public sealed class TuningLimitsTests
         // Under the temperature limit, in the order of the service's answer; see the tests below.
         var example = FakeService.Example(Methods.GetControls)["result"]!["controls"]!.AsArray();
         Assert.Equal(
-            ["gpu_temp_limit", "power_limit", "core_rail_current_limit", "platform_envelope"],
+            // The memory clock offset is in the service's answer; the window has no row for it yet
+            // (the test below shows the rows it does make).
+            ["gpu_temp_limit", "power_limit", "core_rail_current_limit", "platform_envelope", "mem_clock_offset"],
             example.Select(c => c!["id"]!.GetValue<string>()));
     }
 

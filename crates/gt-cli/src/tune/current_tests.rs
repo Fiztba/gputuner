@@ -40,7 +40,7 @@ fn each_current_can_be_set_alone_and_amperes_become_milliamperes() {
 }
 
 #[test]
-fn all_six_controls_go_together_in_any_order() {
+fn all_seven_controls_go_together_in_any_order() {
     let all = TuningValues {
         gpu_temp_limit_mc: Some(80_000),
         power_limit_mw: Some(150_000),
@@ -48,19 +48,22 @@ fn all_six_controls_go_together_in_any_order() {
         input_current_limit_ma: Some(12_400),
         memory_rail_current_limit_ma: Some(40_000),
         platform_envelope_mw: Some(250_000),
+        mem_clock_offset_khz: Some(-200_000),
     };
     for words in [
         [
             "temp-limit", "80", "power-limit", "150", "core-current", "180", "input-current",
-            "12.4", "memory-current", "40", "platform-budget", "250",
+            "12.4", "memory-current", "40", "platform-budget", "250", "mem-clock-offset", "-200",
         ],
         [
-            "memory-current", "40", "platform-budget", "250", "input-current", "12.4",
-            "temp-limit", "80", "core-current", "180", "power-limit", "150",
+            "memory-current", "40", "mem-clock-offset", "-200", "platform-budget", "250",
+            "input-current", "12.4", "temp-limit", "80", "core-current", "180", "power-limit",
+            "150",
         ],
         [
-            "input-current", "12.4", "core-current", "180", "platform-budget", "250",
-            "power-limit", "150", "memory-current", "40", "temp-limit", "80",
+            "mem-clock-offset", "-200", "input-current", "12.4", "core-current", "180",
+            "platform-budget", "250", "power-limit", "150", "memory-current", "40", "temp-limit",
+            "80",
         ],
     ] {
         assert_eq!(set(&words), all, "{words:?}");

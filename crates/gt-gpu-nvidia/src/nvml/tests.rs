@@ -18,6 +18,8 @@ fn return_codes_map_to_typed_errors() {
     assert_eq!(map_return_code(6), Err(NvmlError::DeviceNotFound));
     assert_eq!(map_return_code(13), Err(NvmlError::NotSupported));
     assert_eq!(map_return_code(15), Err(NvmlError::GpuLost));
+    assert_eq!(map_return_code(2), Err(NvmlError::InvalidArgument));
+    assert_eq!(map_return_code(25), Err(NvmlError::VersionNotAccepted));
     assert_eq!(map_return_code(1), Err(NvmlError::Other(1)));
     assert_eq!(map_return_code(999), Err(NvmlError::Other(999)));
 }

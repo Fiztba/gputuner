@@ -174,6 +174,13 @@ elevated administrator terminal; up to 140.0 W an ordinary terminal is enough)
       step: 0.1 A
     platform power budget:
       state: unavailable (this machine has no platform power controller)
+    memory clock offset:
+      state: unverified (not yet confirmed on this GPU model and driver: the first change is \
+a test that is read back and can be put back)
+      now: 0 MHz
+      applied by GPUTuner: nothing
+      range: -2000 MHz to +6000 MHz
+      step: 1 MHz
 ";
 
 #[test]
@@ -256,7 +263,11 @@ fn what_is_applied_is_shown_with_what_was_there_before_since_when_and_who_asked(
          applied by GPUTuner: nothing\n      range: 0.001 A to 120.0 A\n      \
          step: 0.1 A\n    \
          platform power budget:\n      \
-         state: unavailable (this machine has no platform power controller)\n  \
+         state: unavailable (this machine has no platform power controller)\n    \
+         memory clock offset:\n      state: unverified (not yet confirmed on this GPU model \
+         and driver: the first change is a test that is read back and can be put back)\n      \
+         now: 0 MHz\n      applied by GPUTuner: nothing\n      \
+         range: -2000 MHz to +6000 MHz\n      step: 1 MHz\n  \
          applied: GPU temperature limit 80.0 C\n    \
          before GPUTuner's first change: GPU temperature limit 87.0 C\n    \
          since: 2025-11-10 16:00:01 UTC (12 min ago)\n    requested: by hand (manual)\n  \
@@ -509,11 +520,11 @@ fn what_a_newer_service_says_is_shown_by_its_wire_name_and_never_dropped() {
     let expected = format!(
         "GPUTuner tuning (source: service)\n\nGPU {NVIDIA_LABEL}\n  controls:\n    \
          memory clock offset:\n      state: read_only (this build does not set it yet)\n      \
-         now: 0 kHz\n      applied by GPUTuner: nothing\n      \
-         range: -500000 kHz to 1500000 kHz\n      step: 1000 kHz\n    \
+         now: 0 MHz\n      applied by GPUTuner: nothing\n      \
+         range: -500 MHz to +1500 MHz\n      step: 1 MHz\n    \
          rgb lights:\n      state: available\n      now: 7 lumens\n      \
          applied by GPUTuner: 7 lumens\n      range: n/a\n      step: n/a\n  \
-         applied: GPU temperature limit 80.5 C, memory clock offset 150000 kHz\n    \
+         applied: GPU temperature limit 80.5 C, memory clock offset +150 MHz\n    \
          status: on_trial\n    before GPUTuner's first change: GPU temperature limit 87.0 C\n    \
          since: 2025-11-10 16:13:35 UTC\n    requested: by the service when it started, from \
          the profile marked to apply at start (start_up)\n  \

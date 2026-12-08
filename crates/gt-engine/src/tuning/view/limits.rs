@@ -296,7 +296,7 @@ fn recorded_max(baseline: &Baseline, name: &str) -> Option<i64> {
 
 /// What the backend says about a control that is listed only when it says
 /// something.
-enum Reported<'r> {
+pub(super) enum Reported<'r> {
     /// A reading that holds the current value.
     Read(&'r ControlReading),
     /// The control is there and cannot be read: what clients see of it.
@@ -311,7 +311,10 @@ enum Reported<'r> {
 /// machine has no platform power controller"); any other error is a read
 /// that failed. A reading without a current value is `unavailable` too:
 /// there would be nothing to put back.
-fn reported(read: &Partial<Vec<ControlReading>>, id: ControlId) -> Option<Reported<'_>> {
+pub(super) fn reported(
+    read: &Partial<Vec<ControlReading>>,
+    id: ControlId,
+) -> Option<Reported<'_>> {
     let Some(reading) = reading_of(read, id) else {
         let reason = match own_error(read, id)? {
             GpuError::NotSupported { what } if !what.trim().is_empty() => what.clone(),

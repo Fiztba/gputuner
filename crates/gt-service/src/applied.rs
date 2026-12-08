@@ -715,6 +715,8 @@ mod calibration_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
+mod mem_clock_tests;
+#[cfg(test)]
 mod override_tests;
 #[cfg(test)]
 mod power_tests;

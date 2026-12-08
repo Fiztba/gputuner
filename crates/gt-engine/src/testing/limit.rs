@@ -206,6 +206,19 @@ impl FakeLimit {
         Self::of(ControlId::PlatformEnvelope, (Some(min_mw), None, None), mw)
     }
 
+    /// A memory clock offset, in kHz: the library reports
+    /// `min_khz..=max_khz` with the default 0, and `current_khz` is in
+    /// force.
+    pub fn mem_clock_offset(min_khz: i64, max_khz: i64, current_khz: i64) -> Self {
+        Self::of(ControlId::MemClockOffset, (Some(min_khz), Some(0), Some(max_khz)), current_khz)
+    }
+
+    /// The memory clock offset of the development laptop, as read on
+    /// 2026-12-08: -2000 to +6000 MHz, at 0.
+    pub fn laptop_mem_clock() -> Self {
+        Self::mem_clock_offset(-2_000_000, 6_000_000, 0)
+    }
+
     fn lock(&self) -> MutexGuard<'_, LimitState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -3,15 +3,17 @@ use super::*;
 #[test]
 fn control_ids_have_their_wire_names_in_write_order() {
     let names: Vec<&str> = ControlId::ALL.iter().map(|id| id.as_str()).collect();
+    // The memory clock offset is written after the limits and the platform
+    // power budget.
     let expected = [
         "gpu_temp_limit",
         "vf_curve",
-        "mem_clock_offset",
         "power_limit",
         "core_rail_current_limit",
         "input_current_limit",
         "memory_rail_current_limit",
         "platform_envelope",
+        "mem_clock_offset",
         "fans",
     ];
     assert_eq!(names, expected);
@@ -51,7 +53,7 @@ fn tuning_values_leave_out_what_is_not_touched() {
     assert_eq!(serde_json::from_str::<TuningValues>(&json).unwrap(), some);
     // A control this build does not know is refused, not silently dropped.
     assert!(serde_json::from_str::<TuningValues>(r#"{"core_voltage_uv":900000}"#).is_err());
-    let mixed = r#"{"gpu_temp_limit_mc":80000,"mem_clock_offset_khz":500000}"#;
+    let mixed = r#"{"gpu_temp_limit_mc":80000,"core_clock_offset_khz":500000}"#;
     assert!(serde_json::from_str::<TuningValues>(mixed).is_err());
     // A fraction of a milli-degree, or text, is not a value.
     assert!(serde_json::from_str::<TuningValues>(r#"{"gpu_temp_limit_mc":80000.5}"#).is_err());
@@ -180,11 +182,15 @@ fn the_current_limits_are_controls_in_milliamperes_between_power_limit_and_budge
     }
     let json: serde_json::Value = serde_json::to_value(all).unwrap();
     assert_eq!(json.as_object().unwrap().len(), all.controls().len());
-    assert_eq!(all.controls().len(), 6);
+    assert_eq!(all.controls().len(), 7);
     let in_order: Vec<ControlId> =
         ControlId::ALL.into_iter().filter(|id| all.value(*id).is_some()).collect();
     assert_eq!(all.controls(), in_order);
-    assert!(all.safe_for_start_up());
+    // The memory clock offset is among them, and is not of the safe kind.
+    assert!(!all.safe_for_start_up());
+    let mut limits = all;
+    limits.mem_clock_offset_khz = None;
+    assert!(limits.safe_for_start_up());
     // Newer values replace older ones control by control.
     let newer = none.with(ControlId::InputCurrentLimit, 11_500).unwrap();
     let merged = all.overlaid_with(&newer);
@@ -250,8 +256,81 @@ fn refusals_of_a_power_value_are_plain_sentences_in_watts() {
     assert_eq!(ControlUnit::Milliwatts.format(175_000), "175.0 W");
     assert_eq!(ControlUnit::Milliwatts.format(1), "0.001 W");
     assert_eq!(ControlUnit::MillidegreesC.format(87_000), "87.0 C");
-    assert_eq!(ControlUnit::Kilohertz.format(2_235_000), "2235000 kHz");
     assert_eq!(ControlUnit::Percent.format(40), "40 %");
+}
+
+#[test]
+fn the_memory_clock_offset_is_a_signed_control_in_khz_written_last() {
+    let id = ControlId::MemClockOffset;
+    assert_eq!(id.unit(), ControlUnit::Kilohertz);
+    assert_eq!(id.label(), "the memory clock offset");
+    assert!(!id.reduce_only() && !id.safe_for_start_up());
+    assert_eq!(ControlId::ALL[ControlId::ALL.len() - 2], id);
+    assert!(id > ControlId::PlatformEnvelope && id < ControlId::Fans);
+
+    let none = TuningValues::default();
+    let up = none.with(id, 150_000).unwrap();
+    assert_eq!(up.mem_clock_offset_khz, Some(150_000));
+    assert_eq!(up.controls(), [id]);
+    assert_eq!(up.value(id), Some(150_000));
+    assert_eq!(up.only(id), up);
+    assert_eq!(up.only(ControlId::PowerLimit), none);
+    // Below zero is a value like any other.
+    let down = none.with(id, -200_000).unwrap();
+    assert_eq!(down.value(id), Some(-200_000));
+    assert_eq!(none.with(id, 0).unwrap().value(id), Some(0));
+    assert_eq!(none.with(id, i64::from(i32::MAX) + 1), None);
+    assert_eq!(none.with(id, i64::from(i32::MIN) - 1), None);
+    // On the wire it carries its unit in its name, signed.
+    let json = serde_json::to_string(&down).unwrap();
+    assert_eq!(json, r#"{"mem_clock_offset_khz":-200000}"#);
+    assert_eq!(serde_json::from_str::<TuningValues>(&json).unwrap(), down);
+    // Written after the limits and the platform power budget.
+    let mut values = up;
+    values.gpu_temp_limit_mc = Some(80_000);
+    values.platform_envelope_mw = Some(230_000);
+    let order = [ControlId::GpuTempLimit, ControlId::PlatformEnvelope, id];
+    assert_eq!(values.controls(), order);
+    // A profile that holds it cannot be applied at start, whatever else it holds.
+    assert!(!values.safe_for_start_up() && !up.safe_for_start_up());
+    // Newer values replace older ones control by control.
+    let merged = values.overlaid_with(&down);
+    assert_eq!(merged.mem_clock_offset_khz, Some(-200_000));
+    assert_eq!(merged.gpu_temp_limit_mc, Some(80_000));
+}
+
+#[test]
+fn an_offset_reads_in_signed_mhz_and_must_be_whole_mhz() {
+    let unit = ControlUnit::Kilohertz;
+    assert_eq!(unit.format(150_000), "+150 MHz");
+    assert_eq!(unit.format(-200_000), "-200 MHz");
+    assert_eq!(unit.format(0), "0 MHz");
+    assert_eq!(unit.format(150_500), "+150.5 MHz");
+    assert_eq!(unit.format(-1), "-0.001 MHz");
+    assert_eq!(unit.format(6_000_000), "+6000 MHz");
+    // A step carries no sign.
+    assert_eq!(unit.format_step(MEM_CLOCK_OFFSET_STEP_KHZ), "1 MHz");
+    assert_eq!(ControlUnit::Milliwatts.format_step(1_000), "1.0 W");
+
+    let id = ControlId::MemClockOffset;
+    let check = |value| {
+        validate_value(id, value, -2_000_000, 6_000_000, MEM_CLOCK_OFFSET_STEP_KHZ, &[])
+    };
+    for good in [-2_000_000, -200_000, 0, 150_000, 6_000_000] {
+        assert_eq!(check(good), Ok(()), "{good}");
+    }
+    let off = check(150_500).unwrap_err();
+    assert_eq!(off, ValueError::NotOnStep { control: id, value: 150_500, step: 1_000 });
+    assert_eq!(
+        off.to_string(),
+        "+150.5 MHz is not a whole multiple of 1 MHz, the step of the memory clock offset"
+    );
+    let out = check(6_001_000).unwrap_err();
+    assert_eq!(
+        out.to_string(),
+        "+6001 MHz is outside the -2000 MHz to +6000 MHz this GPU allows for the memory clock \
+         offset"
+    );
 }
 
 #[test]

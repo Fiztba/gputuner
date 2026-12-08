@@ -56,6 +56,19 @@
         "reduce_only": false,
         "note": null,
         "ceiling": null
+      },
+      {
+        "id": "mem_clock_offset",
+        "state": "unverified",
+        "unit": "kilohertz",
+        "min": -2000000,
+        "max": 6000000,
+        "step": 1000,
+        "current": 0,
+        "applied": null,
+        "reduce_only": false,
+        "note": "not yet confirmed on this GPU model and driver: the first change is a test that is read back and can be put back",
+        "ceiling": null
       }
     ]
   }

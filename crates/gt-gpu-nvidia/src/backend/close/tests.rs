@@ -137,6 +137,13 @@ fn a_closed_backend_answers_every_method_without_a_library() {
     let values = TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() };
     assert_eq!(b.write_control(&id, &values), Err(write_refused()));
     assert_eq!(b.write_control(&GpuId::new("other"), &values), Err(write_refused()));
+    let mem = TuningValues { mem_clock_offset_khz: Some(150_000), ..TuningValues::default() };
+    assert_eq!(b.write_control(&id, &mem), Err(write_refused()));
+    // Not whole MHz: refused all the same, before anything.
+    let odd = TuningValues { mem_clock_offset_khz: Some(150_500), ..TuningValues::default() };
+    assert_eq!(b.write_control(&id, &odd), Err(write_refused()));
+    // Its reading is said with the others, in the same words.
+    assert!(controls.error_for("mem_clock_offset").is_some_and(says_restarting));
     assert_eq!(b.write_platform_target(&id, 175_000), Err(write_refused()));
     assert_eq!(b.write_platform_target(&id, 0), Err(write_refused()));
     assert_eq!(b.write_override_values(&id, &[a_value()]), Err(write_refused()));

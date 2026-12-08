@@ -5,9 +5,11 @@
 //! [`crate::nvapi::tuning`]), the power limit through the
 //! `total_board_power` policy's own limit and the three current limits each
 //! through its own policy's limit (see [`crate::nvapi::power::write`]),
-//! and the platform power budget through the envelope of the platform power
-//! controller's packet (see [`crate::nvapi::platform`]); the `controls`
-//! submodule holds all three. [`GpuBackend::write_platform_target`] sets the
+//! the platform power budget through the envelope of the platform power
+//! controller's packet (see [`crate::nvapi::platform`]), and the memory
+//! clock offset through NVML's one set call (see [`crate::nvml::write`] and
+//! the `mem_clock` submodule); the `controls` submodule holds all four.
+//! [`GpuBackend::write_platform_target`] sets the
 //! platform controller's GPU target through the same packet (the `target`
 //! submodule): only the engine calls it, for an apply of the power limit
 //! above the factory maximum, its put-back and the hold, and no test or
@@ -62,6 +64,7 @@ mod errors;
 mod identity;
 mod lever;
 mod limiter;
+mod mem_clock;
 pub mod policies;
 pub mod power;
 mod readings;
@@ -214,8 +217,9 @@ fn keep<T>(errors: &mut Vec<ItemError>, item: CapabilityId, r: Result<T, GpuErro
 /// Backend for one NVIDIA GPU. It reads, and writes to the driver and the
 /// hardware through [`GpuBackend::write_control`] alone: the GPU
 /// temperature limit, the power limit in the `total_board_power` policy,
-/// the current limits in their own policies, and the platform power budget
-/// in the platform controller's packet; and through
+/// the current limits in their own policies, the platform power budget in
+/// the platform controller's packet, and the memory clock offset through
+/// NVML; and through
 /// [`GpuBackend::write_platform_target`], the platform controller's GPU
 /// target. To the registry it writes the override values in its own GPU's
 /// driver key alone, through the trait's two override writes.
@@ -579,8 +583,9 @@ impl GpuBackend for NvidiaBackend {
 
     /// One reading for each control this GPU has, in the order they are
     /// written in: the GPU temperature limit, the power limit, each current
-    /// limit whose policy the driver reports, and the platform power budget
-    /// on a machine whose platform controller answers (see the `controls`
+    /// limit whose policy the driver reports, the platform power budget on a
+    /// machine whose platform controller answers, and the memory clock
+    /// offset where NVML answers its get call (see the `controls`
     /// submodule). Read-only.
     fn read_controls(&self, gpu: &GpuId) -> Partial<Vec<ControlReading>> {
         match self.check(gpu) {
@@ -591,8 +596,8 @@ impl GpuBackend for NvidiaBackend {
 
     /// Sets what `values` names: the GPU temperature limit, the power limit
     /// through the `total_board_power` policy, the current limits through
-    /// their own policies, and the platform power budget through the
-    /// platform controller's envelope.
+    /// their own policies, the platform power budget through the platform
+    /// controller's envelope, and the memory clock offset through NVML.
     /// **Writes to the driver and to the platform controller.** Only the
     /// engine's apply calls this, after it has validated the values and
     /// written its journal.

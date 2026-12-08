@@ -48,6 +48,7 @@ public sealed class TuningClientTests
                 ControlId.PowerLimit,
                 ControlId.CoreRailCurrentLimit,
                 ControlId.PlatformEnvelope,
+                ControlId.MemClockOffset,
             ],
             result.Controls.Select(c => c.Id));
 

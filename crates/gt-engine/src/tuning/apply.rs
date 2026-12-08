@@ -111,7 +111,10 @@ fn blocked_by(error: &TuningStoreError) -> String {
 /// minimum the driver reports up to the factory maximum, in whole watts or
 /// tenths of an ampere; for the platform power budget, from the
 /// lowest envelope the platform controller keeps up to the value that was
-/// there before this app's first change.
+/// there before this app's first change; for the memory clock offset, the
+/// range the library reports now, in whole MHz and nothing off that grid
+/// (a value that is not whole MHz is refused as out of range, in a sentence
+/// that says so).
 ///
 /// Above the factory maximum a value is accepted only while the control has
 /// a ceiling, up to that ceiling and on the step (the ceiling itself

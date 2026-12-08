@@ -5748,13 +5748,15 @@ current value, and the value this app applied, if any.
 |---|---|---|---|
 | GPU temperature limit | m°C | From the lowest value the GPU reports up to its factory value; never above (rule 6) | 75 to 87 °C |
 | V/F curve | kHz of offset per curve point | Per point, the offsets the GPU reports as allowed, for the points it marks as adjustable. The curve owns core frequency: there is no separate core clock slider, and a uniform shift is an edit of the curve. | 127 points |
-| Memory clock offset | kHz | As the GPU reports | To be read |
+| Memory clock offset | kHz | As the GPU reports | -2000 to +6000 MHz, at 0 (read on 2026-12-08, see "The memory clock offset and the fans" below) |
 | Power limit | mW | As the GPU reports | Settable through the driver's power policies (built, and applied on the laptop on 2026-11-19; this row said "not settable" until 2026-12-02) |
 | Fans | percent or curve | As the GPU reports | Not exposed (laptop firmware owns them) |
 
 Power limit and fan control are written only when there is hardware to test them on.
 Until then they stay as they are in milestone 1. (The power limit has been written
-since 2026-11-19; this still holds for the fans.)
+since 2026-11-19. For the fans the owner decided otherwise on 2026-12-08: they are
+built for desktop cards although there is none to test on; see "The memory clock
+offset and the fans" below.)
 
 *Factory value when the baseline is not trusted.* A reported default is then not a
 factory value (rule 2). The upper bound of a reduce-only control is the lowest of the
@@ -5934,6 +5936,233 @@ manufacturer-specific ACPI device. That driver's interface and the meaning of th
 controller's values are not documented. Driving the fans from this app therefore needs a
 privileged component and a source for that map that the provenance rules allow; it is a
 milestone 4 question, listed with the other open ones.
+
+**The memory clock offset and the fans (2026-12-08).** The owner, asked what was left to
+build: "There are still more major features planned that haven't been added, no? We don't
+need to wait on feedback from other people to continue." Slice 3 and the fans are next.
+Looking at what the vendor documents for them changed how both are reached.
+
+*What the NVML reference documents* (docs.nvidia.com, NVML API reference, "Device
+Queries" and "Device Commands", read on 2026-12-08; every function named here is
+exported by the `nvml.dll` installed on the development laptop):
+
+| Function | What the reference says |
+|---|---|
+| `nvmlDeviceGetClockOffsets(device, info)` | Returns the lowest, the highest and the present offset of one clock domain at one performance state. Maxwell or newer |
+| `nvmlDeviceSetClockOffsets(device, info)` | Sets that offset |
+| `nvmlClockOffset_v1_t` | Six 32-bit fields in this order: `version`, `type` (the clock domain), `pstate`, `clockOffsetMHz`, `minClockOffsetMHz`, `maxClockOffsetMHz` |
+| `nvmlDeviceGetMemClkVfOffset`, `...GpcClkVfOffset`, their `MinMax` and `Set` forms | Marked to be deprecated in favour of the two above |
+| `nvmlDeviceGetNumFans`, `nvmlDeviceGetMinMaxFanSpeed`, `nvmlDeviceGetTargetFanSpeed`, `nvmlDeviceGetFanControlPolicy_v2` | The number of fans, the lowest and highest speed a user can set, the speed asked for, and whether the driver or the caller decides |
+| `nvmlDeviceSetFanSpeed_v2(device, fan, speed)` | Sets one fan, counted from 0, to 0 to 100 percent of its maximum. It puts the fan under the caller's control: the reference warns that the caller must then watch the temperature, and that a speed set too low can damage the GPU |
+| `nvmlDeviceSetDefaultFanSpeed_v2(device, fan)` | Gives the fan back to the driver |
+
+The reference says of the whole "Device Commands" chapter that its functions need
+administrator rights. The service has them.
+
+*What the development laptop answers* (2026-12-08, RTX 4090 Laptop GPU, query calls only,
+from an ordinary process, the override on trial):
+
+- `nvmlDeviceGetClockOffsets` with a version word of the structure's size, 24, and the
+  version 1 in the top byte (`0x01000018`) is accepted.
+- Memory clock: -2000 to +6000 MHz, now 0. Graphics clock: -1000 to +1000 MHz, now 0.
+  The answer is the same for the performance states 0, 8 and 15.
+- The older `nvmlDeviceGetMemClkVfOffset` and `nvmlDeviceGetGpcClkVfOffset`, and their
+  `MinMax` forms, answer "not supported" (3).
+- `nvmlDeviceGetNumFans` answers 0, as before.
+
+Not established, and not to be assumed: what one MHz of the memory offset does to the
+memory clock that telemetry reports (9001 MHz on the laptop at the time); whether an
+offset set for state 0 is the one that counts under load; whether the graphics offset
+here and the per-point offsets of the V/F curve table are one value or two (it decides
+who owns core frequency, rule 5, and what the baseline must compare); what the driver
+does with an offset when it reloads.
+
+*The memory clock offset: design.* It is the control of the table above, reached through
+the two documented calls and no others.
+
+- Wire name `mem_clock_offset`, in kHz like the curve; the values are whole MHz, because
+  that is what the library takes. The range is what the library reports for the memory
+  clock at performance state 0, read at the time of use (rule 1). The factory value is 0.
+- It is read with the get call and written with the set call for the memory clock at
+  state 0, then read back with the get call. It takes part in the one apply path: journal
+  first, read-back, put back when a later control fails, on trial, dropped when the value
+  is gone, put back when the service stops. It is written after the limits.
+- Where the library does not offer the calls, or answers "not supported", the control is
+  `unavailable` with that reason. A range whose two ends are equal is `read_only`.
+- It can make the GPU unstable. So it is not of the safe kind: a profile that holds it
+  is refused the "apply at start" mark, as the design of 2026-11-12 has it for clocks,
+  until validation exists.
+- (Corrected after the build.) The design said here that an offset other than 0 when the
+  baseline is taken counts as a modification by another tool, "like any other value that
+  is not at its default". The baseline has no such notion for any control: the kind of
+  finding exists and nothing produces it, and the NVIDIA backend does not report clock
+  offsets among the limits a baseline stores. So an offset another tool left is not
+  noticed today. Open, with the same question for every other control.
+- A first write on a GPU model and driver branch is announced as a test ("Confirmed
+  writes"). The first on the development laptop is asked for first (the owner's rule on
+  clocks and voltage), with what is written and how it is put back.
+- The window shows it on Limits as one more slider, in MHz, signed, at 0 by default.
+  It says nothing about the clock that results; the live memory clock is on the Overview.
+
+*The memory clock offset as built (2026-12-08; service and command line, against
+fakes).* The window has no row for it yet, and no write has been made on any machine.
+
+- The get call and its structure are in `gt-gpu-nvidia/src/nvml/clock_offsets.rs`. The
+  set call is alone in `nvml/write.rs`: this crate's one NVML write, reachable only
+  from the backend's `write_controls`. No test calls it; the tests of the write fake
+  both calls.
+- A write reads with the get call, refuses a value that is not whole MHz or lies outside
+  the range just read, and hands the structure back with only the offset changed. The
+  apply reads back, as for every control.
+- It is written last, after the limits and the platform power budget. (Step 4 of
+  "Apply" above names "temperature limit, curve, memory clock": the limits built since
+  come between the first and the others.) The order of the controls in `get_controls`
+  follows: the offset comes after the platform power budget.
+- The apply path, the journal, the trial, the put-back at a stop, the three cases after
+  a crash, profiles and the refusal of "apply at start" needed no change; tests show
+  each with the offset.
+- Values in kHz read as signed MHz to a user and in the log: `+150 MHz`, `-200 MHz`,
+  `0 MHz`. That holds for the V/F curve's unit too.
+- Command line: `gputuner tune set mem-clock-offset +150` (or `-200`, `0`) and
+  `gputuner profile save ... --mem-clock-offset +150`.
+- The library's answers 2 (invalid argument) and 25 (the version of a structure is not
+  accepted) have errors of their own, for every NVML call. "No permission" to the set
+  call is reported as access denied.
+- `gputuner status` shows no controls and so not the offset; `gputuner tune` does.
+- The suite's existing test of this machine's controls now also makes the get call on
+  the machine that runs it. It reads only.
+- Read on the development laptop through the built code (2026-12-08): -2000 to
+  +6000 MHz, now 0, and the set call is exported.
+- Not known until a first write: what the driver does with the range fields handed back,
+  whether a read-back straight after the set shows the new value, whether every whole
+  MHz is taken, and what one MHz does to the memory clock that telemetry reports.
+- 2,924 Rust tests (13 ignored), 287 + 822 window tests. Three window tests that pinned
+  the list of controls in the wire example were brought up to it.
+
+*The two points left open before clocks may be applied* (above, "Left open, to be settled
+before slice 3") stay as they are, by the lead's judgement: a control whose write failed
+stays `read_only` until the service restarts, and a journal this build cannot read blocks
+applying. Both fail towards writing nothing, which is the right side for a clock.
+
+*The fans: proposal, not agreed.* The owner (2026-12-08): "I'd just make it work on
+desktops as you suggested for the time being." A desktop card's fans are reached through
+the documented calls above. Nobody at hand has such a card: the development laptop and the
+tester's laptop both report no fans. So this is built against fakes only, every card
+starts `unverified`, and the first write on a user's card is announced to that user as a
+test. That replaces "written only when there is hardware to test them on" for the fans,
+on the owner's decision.
+
+- Proposed first form: one speed in percent for all of the GPU's fans, within the range
+  the library reports, or "automatic" (the driver's own control). No fan curve of this
+  app's yet: a curve is a loop in the service that must keep running, and belongs after
+  the fixed speed has been seen to work on a real card.
+- A fixed speed is held only while the service watches it. The service gives the fans
+  back to the driver when it stops (as with every applied value) and when it finds a
+  speed of its own left behind at start.
+- Proposed guard, because the reference's warning is about exactly this: while a fixed
+  speed is held and the GPU's temperature comes within 5 °C of the temperature limit in
+  force, the service gives the fans back to the driver, records the incident and shows
+  it. The owner decides whether there is a guard and where it sits.
+- Fans are of the safe kind for "apply at start" only with that guard.
+
+*The V/F curve* keeps its design: written through the vendor library's table call (the
+function id and buffer size are interface facts from the old-app spec; the table is
+already read through its get calls), an editor in the window shown as renderings first,
+and the first live write asked for first. It follows the memory clock offset, which
+exercises the same apply path for a clock with a far smaller surface.
+
+**A laptop's fans without a kernel driver of this app's: what the development laptop
+offers (2026-12-08).** The owner, told that a route through Windows' management interface
+had never been looked for: "Check if it can work on my laptop. Even if it can, it
+wouldn't let it work on everyone's, but it would at least open the door to allowing wider
+access on models where the kernel driver wasn't needed."
+
+*How it was looked at.* Under the owner's decision of the same day on examining
+software ("Provenance rules"). Read: the definitions of the classes in `root\WMI` (no
+instance queried, no method called); the firmware's ACPI tables as Windows keeps them in
+the registry for any user to read, with a small reader written for this and kept outside
+the repository; the names and values of the named constants in the maker's service
+program, from its metadata, loaded for inspection only so that none of its code ran; the
+names of its routines; the form of its fan table files. Not read: the code of the
+maker's program. **No firmware method was called and nothing was written.** The tables
+and the notes are under `local/analysis/fans`, which is not in the repository.
+
+*The machine.* The firmware names it ELUKTRONICS HYDROC-16, firmware N.1.09ELUK. Its
+control centre and that program's service and driver come from Uniwill.
+
+*What the firmware offers.*
+
+- Its ACPI-WMI device `ACPI\PNP0C14\TestDev` registers the block
+  `{ABBC0F6F-8EA1-11D1-00A0-C90629100000}` with ten instances. Windows serves it with
+  its own `WmiAcpi` driver as the class `AcpiTest_MULong` in `root\WMI`. (The class
+  names and GUIDs are those of Microsoft's sample for ACPI-WMI; the firmware reuses
+  them.)
+- Method 4 of that class, `GetSetULong(UInt64 Data) -> UInt32`, is a general exchange
+  with the embedded controller. As the firmware's code reads: the eight bytes are copied
+  to a buffer, the handler acts on the upper four, and the lower four of the buffer are
+  the answer.
+
+  | Upper four bytes | What the firmware does |
+  |---|---|
+  | `0x00000100` | Reads the controller's memory at the 16-bit address in bytes 0 and 1. The value comes back in byte 0 of the answer |
+  | `0` or `1` | **Writes** bytes 2 and 3 to the address in bytes 0 and 1 |
+  | `0x00000200` | Sends byte 0 to the controller as a command |
+  | `0x00000300` | The switch between the two graphics adapters |
+
+  An exchange the controller does not complete answers `0xFEFEFEFE`. The exchanges are
+  serialised by a mutex and a busy flag of the firmware's.
+- An ordinary process is refused even the list of the block's instances ("Access
+  denied"). The service's account has the rights.
+- Windows' own fan devices (`PNP0C0B`, five of them) have none of the ACPI methods that
+  report or set a speed. There is nothing to be had there.
+
+*What the maker's program names.* It has routines whose names say that they read and
+write the controller's memory through WMI, and it names `GetSetULong`: so the call above
+is a way in that the maker uses, not a leftover. Its constants name, in the controller's
+memory: the two fans' speeds (`0x464`, `0x465` and `0x46B`, `0x46C`), their duties
+(`0x75B`, `0x75C`), a fan control byte (`0x751`), and fan tables from `0xF00`: for the
+CPU sixteen temperatures going up, sixteen going down and sixteen duties, the same for
+the GPU from `0xF30`, and a control byte at `0xF5F`. It also names a second layout of
+the same addresses (a table for each of three fans, with CPU and GPU temperatures and
+one column of duties), so the layout differs between models. Its fan table files hold sixteen rows of "up at", "down at" and
+"duty" for each of the two. So the maker's custom fan control is **a table the
+controller itself runs**: a curve written there goes on working when the program that
+wrote it is gone.
+
+*What follows.* There is a route on this laptop that needs no kernel driver of this
+app's: the firmware's own call, through a driver that is part of Windows, with the
+rights the service has. The paragraph "Laptop fans" above named the maker's kernel
+driver as the way in; it is one way, not the only one. And the shape is a better one
+for this app than a fixed speed held by a service: the curve lives in the controller.
+
+*Not established, and not to be assumed.*
+
+- That the call answers as its code reads. It has never been called.
+- What the maker's program does to make the controller follow a table of the user's
+  (which bits of which control byte, in what order), what the controller does with a
+  table that makes no sense, and which of the two layouts this model uses. The names
+  and addresses do not say; the program's code would, and so would reading the bytes
+  before and after its own switch is used.
+- Where a fan's duty really is. The firmware's own table of the controller's memory
+  names a duty and a mode bit for each fan at `0xE8C` and `0xE9D`, and a speed at
+  `0xE1C`, which no method of the firmware uses; the maker's program names other
+  addresses. Reading both settles it.
+- What happens with two writers. The maker's service is running and owns these bytes
+  (rule 5).
+- Which other models answer the same way. The call and the addresses are this
+  firmware's. A machine is offered this only when its firmware's identity is one that
+  was tried, never because the block is present.
+
+*The hazard in the call.* The same call writes when the upper four bytes are 0 or 1. A
+read whose upper half is lost on the way is a write of zero to that address. So the
+first reads go only to addresses the controller itself keeps rewriting (a fan's speed),
+and their answers are checked before anything else is read.
+
+*Next, and the owner's:* a read-only trial from an administrator terminal, run by the
+owner, of the fans' speeds, duties and control bytes; then the same bytes read while the
+owner changes the fan mode in the maker's program. A write to the controller is not
+made until the owner has agreed to that one write, told what is written and how it is
+put back. The controller also runs charging and thermal protection.
 
 ## Milestones 4 and 6: power limits, the laptop power budget and the power-ceiling override
 
@@ -8293,6 +8522,18 @@ Open questions that block later milestones:
   interface nor the controller's values are documented. It needs the privileged
   component above and a source for that map which the provenance rules allow:
   manufacturer documentation, or a description of the interface written by the owner.
+  **Decided on 2026-12-08: desktop cards only, for the time being.** The owner: "I'd
+  just make it work on desktops as you suggested for the time being." Fans are driven
+  where the GPU itself reports them, through the vendor's driver interface, as the
+  controls table of milestone 2 has it; a laptop's fans stay out. The source of the
+  map is no longer the obstacle (see the owner's decision under "Provenance rules").
+  What remains: the controller's interface differs from maker to maker and from model
+  to model; nothing checks a write to an embedded controller, which also runs charging
+  and thermal protection; and writing its registers directly needs the privileged
+  component the owner decided against on 2026-11-25. Whether the development laptop
+  offers a route without one (methods its maker exposes through Windows' management
+  interface) was looked at the same day on the owner's word: it does. See "A laptop's
+  fans without a kernel driver of this app's" under milestone 2.
 - The laptop power-budget module and the power-ceiling override. Their design is in
   "Milestones 4 and 6" above (2026-11-14, from requirements; spec pages 9 to 18 were read
   for behaviour and interface facts only). Its first two slices, which only read, are
@@ -8338,6 +8579,15 @@ This is a rewrite because a small part of the old app derived from another proje
   answer (owner, 2026-11-14, for reaching the platform controller). What is learned is
   written into this document as facts. No code is copied from them, and this does not extend
   to other vendors' or manufacturers' software without a decision of its own.
+- That decision (owner, 2026-12-08, asked about a laptop's fan controller): "Examining
+  software to help implement features is fine when necessary." So a manufacturer's or
+  another vendor's own software on the machine (a laptop maker's control program and its
+  driver, for instance) may be examined in the same way, where a feature cannot be built
+  otherwise. The same holds as for the vendor's libraries: only interface facts are
+  taken, they are written into this document, and no code is copied. The first rule
+  stands as it is: the source of other tuning, overclocking or monitoring tools, and of
+  wrappers around vendor APIs, is not opened. (That last sentence is the lead's reading:
+  the owner spoke of a manufacturer's software and was not asked about those tools.)
 - The byte patterns in the old-app spec that locate code inside the vendor's library came
   from the other project (owner, 2026-11-14). They are not used.
 - Dependencies: MIT, Apache-2.0, BSD or Zlib licences only, from crates.io or NuGet,

@@ -11,7 +11,8 @@
 //!
 //! - the GPU temperature limit ([`temp_limit_info`]), here;
 //! - the limits with a factory maximum (the power limit and the three
-//!   current limits), and the platform power budget, in `limits`.
+//!   current limits), and the platform power budget, in `limits`;
+//! - the memory clock offset, in `offset`.
 
 use gt_core::baseline::BaselineValueId;
 use gt_core::{
@@ -22,6 +23,7 @@ use gt_core::{
 use super::write::error_about;
 
 mod limits;
+mod offset;
 
 pub(crate) use limits::{raisable, raised_factory, raised_value, wants_map, Raised};
 
@@ -255,9 +257,9 @@ pub(crate) fn temp_limit_info(
 ///
 /// The GPU temperature limit is always there, `unavailable` when the
 /// backend has nothing to say about it. The power limit, the three current
-/// limits and the platform power budget are each there when the backend
-/// reported a reading for it, or an error under its wire name; a backend
-/// that says nothing about one has no such control.
+/// limits, the platform power budget and the memory clock offset are each
+/// there when the backend reported a reading for it, or an error under its
+/// wire name; a backend that says nothing about one has no such control.
 ///
 /// `known` gives what the engine knows about each control. `map` is the map
 /// of the firmware image held for the GPU, built now; the caller builds it
@@ -271,6 +273,7 @@ pub(crate) fn all<'k>(
     let mut seen = vec![Seen { info: temp_limit, own: None }];
     seen.extend(limits::factory_limits(read, &known, map));
     seen.extend(limits::platform_budget(read, &known(ControlId::PlatformEnvelope)));
+    seen.extend(offset::mem_clock_offset(read, &known(ControlId::MemClockOffset)));
     // In the order the controls are written in, whoever worked them out.
     seen.sort_by_key(|one| ControlId::ALL.iter().position(|id| *id == one.info.id));
     seen

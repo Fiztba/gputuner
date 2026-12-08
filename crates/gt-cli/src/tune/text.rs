@@ -141,7 +141,13 @@ fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
     if !control["ceiling"].is_null() {
         ceiling_line(out, control, &value("ceiling"), &value("max"));
     }
-    let _ = writeln!(out, "      step: {}", value("step"));
+    // A step has no sign, also where the values do (`1 MHz`).
+    let read: Option<ControlUnit> = serde_json::from_value(unit.clone()).ok();
+    let step = match (known(id).and(read), control["step"].as_i64()) {
+        (Some(unit), Some(step)) => unit.format_step(step),
+        _ => value("step"),
+    };
+    let _ = writeln!(out, "      step: {step}");
     if control["reduce_only"] == true {
         let _ = writeln!(
             out,

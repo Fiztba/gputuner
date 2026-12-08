@@ -340,7 +340,15 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
                     || usage("--from needs the folder that holds the build to stage"),
                 )?);
             }
-            flag if flag.starts_with('-') => return Err(usage(format!("unknown option '{flag}'"))),
+            // A negative memory clock offset (`tune set mem-clock-offset
+            // -200`) is a value, not an option; anywhere else a leading `-`
+            // is an option, as it always was.
+            flag if flag.starts_with('-')
+                && !(tune::words::is_negative_number(flag)
+                    && words.last() == Some(&tune::words::MEM_CLOCK_WORD)) =>
+            {
+                return Err(usage(format!("unknown option '{flag}'")))
+            }
             word => words.push(word),
         }
     }

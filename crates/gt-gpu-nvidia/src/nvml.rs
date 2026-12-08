@@ -4,6 +4,12 @@
 //! is never linked. Only query functions from NVIDIA's published NVML reference
 //! are resolved here. Nothing in this module changes device state.
 //!
+//! The one exception is a submodule of its own, [`write`]: it holds this
+//! crate's one NVML write, `nvmlDeviceSetClockOffsets`, which sets the
+//! memory clock offset. Only the backend's `write_controls` calls it. The
+//! get call it pairs with is a query, and lives with the others in
+//! [`clock_offsets`].
+//!
 //! The library is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: whatever it
 //! imports is then looked for in the system directory only, never in the
 //! program folder, the current directory or the `PATH`.
@@ -20,13 +26,18 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 
+pub mod clock_offsets;
+pub mod write;
+
 /// NVML return codes used by the mapping (values from the NVML reference).
 const NVML_SUCCESS: u32 = 0;
+const NVML_ERROR_INVALID_ARGUMENT: u32 = 2;
 const NVML_ERROR_NOT_SUPPORTED: u32 = 3;
 const NVML_ERROR_NO_PERMISSION: u32 = 4;
 const NVML_ERROR_NOT_FOUND: u32 = 6;
 const NVML_ERROR_FUNCTION_NOT_FOUND: u32 = 13;
 const NVML_ERROR_GPU_IS_LOST: u32 = 15;
+const NVML_ERROR_ARGUMENT_VERSION_MISMATCH: u32 = 25;
 
 /// `NVML_TEMPERATURE_GPU`: the on-die GPU temperature sensor.
 const NVML_TEMPERATURE_GPU: u32 = 0;
@@ -43,6 +54,13 @@ pub enum NvmlError {
     /// The device or driver does not support this query.
     #[error("not supported by this device")]
     NotSupported,
+    /// The library refused an argument of the call (code 2).
+    #[error("the driver refused an argument of the call")]
+    InvalidArgument,
+    /// The library does not accept the version of the structure this app
+    /// handed it (code 25): an answer that will be the same every time.
+    #[error("the driver does not accept this app's version of the call")]
+    VersionNotAccepted,
     /// The caller lacks the rights for this query.
     #[error("no permission")]
     NoPermission,
@@ -71,6 +89,8 @@ pub type NvmlResult<T> = Result<T, NvmlError>;
 pub fn map_return_code(code: u32) -> NvmlResult<()> {
     match code {
         NVML_SUCCESS => Ok(()),
+        NVML_ERROR_INVALID_ARGUMENT => Err(NvmlError::InvalidArgument),
+        NVML_ERROR_ARGUMENT_VERSION_MISMATCH => Err(NvmlError::VersionNotAccepted),
         NVML_ERROR_NOT_SUPPORTED => Err(NvmlError::NotSupported),
         NVML_ERROR_NO_PERMISSION => Err(NvmlError::NoPermission),
         NVML_ERROR_NOT_FOUND => Err(NvmlError::DeviceNotFound),

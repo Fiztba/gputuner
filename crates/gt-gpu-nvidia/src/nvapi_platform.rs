@@ -44,14 +44,15 @@
 //!
 //! # The writes
 //!
-//! This file holds one of the three function ids of this crate that change
-//! driver state: the call that sets the controller's packet. The others set
-//! the GPU temperature limit (see [`crate::nvapi::tuning`]) and a power
-//! policy's limit (see [`crate::nvapi::power::write`]). The packet's set
-//! call is used for two fields, through two writes, so the crate has four
-//! places that change state: the temperature limit, a policy's limit, the
-//! envelope (`PlatformClient::write`) and the GPU target
-//! (`PlatformClient::write_target`).
+//! This file holds one of the three NVAPI function ids of this crate that
+//! change driver state: the call that sets the controller's packet. The
+//! others set the GPU temperature limit (see [`crate::nvapi::tuning`]) and a
+//! power policy's limit (see [`crate::nvapi::power::write`]). The packet's
+//! set call is used for two fields, through two writes, and NVML's one set
+//! call (see [`crate::nvml::write`]) sets the memory clock offset, so the
+//! crate has five places that change state: the temperature limit, a
+//! policy's limit, the envelope (`PlatformClient::write`), the GPU target
+//! (`PlatformClient::write_target`) and the memory clock offset.
 //!
 //! Each write changes its one field and nothing else in the packet: the two
 //! values beside the target, and everything this build does not know, are
@@ -108,7 +109,7 @@ const ID_INITIALIZE_MODE: u32 = 0xAD29_8D3F;
 const ID_UNINITIALIZE_MODE: u32 = 0xD7C6_1344;
 const ID_READ_PACKET: u32 = 0x9345_6591;
 /// The function id that sets the packet: the only one in this file that
-/// writes, and one of the three in this crate.
+/// writes, and one of the three NVAPI ones in this crate.
 const ID_SET_PACKET: u32 = 0xB787_34AB;
 
 // What the four calls are called in errors.
