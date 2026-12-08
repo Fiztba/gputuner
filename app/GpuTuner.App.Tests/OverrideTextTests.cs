@@ -371,7 +371,7 @@ public sealed class OverrideTextTests
         var foreign = Result<RemoveForeignOverrideResult>(Methods.RemoveForeignOverride).State!;
         Assert.StartsWith("Removal pending: GPUTuner has deleted values another program wrote", OverrideViewModel.StatusText(foreign));
         Assert.Equal(
-            ["It lets go of the values that were removed.", "The screen goes black for a few seconds, and a running game may close."],
+            ["It lets go of the values that were removed.", "The screen may go black for a few seconds, and a running game may close."],
             OverrideViewModel.ReloadQuestion(foreign, null).Lines);
         Assert.StartsWith(
             "The service then checks that the driver reports the factory values again.",

@@ -63,7 +63,7 @@ pub(crate) fn status_words(state: &OverrideState) -> &'static str {
         OverrideStatus::RemovalPending if state.foreign_removed.is_some() => {
             "removal pending: it has deleted override values it did not write, but the driver holds \
              what it loaded from them until it loads again: gputuner override reload, which \
-             reloads the graphics driver now (the screen goes black for a moment), or the next \
+             reloads the graphics driver now (the screen may go black for a moment), or the next \
              restart of Windows (removal_pending)"
         }
         OverrideStatus::RemovedExternally if state.key_values.iter().any(|value| value.own) => {
@@ -75,7 +75,7 @@ pub(crate) fn status_words(state: &OverrideState) -> &'static str {
         OverrideStatus::RemovalPending => {
             "removal pending: it has deleted its override values, but the driver holds the values \
              it loaded until it loads again: gputuner override reload, which reloads the graphics \
-             driver now (the screen goes black for a moment), or the next restart of Windows \
+             driver now (the screen may go black for a moment), or the next restart of Windows \
              (removal_pending)"
         }
         OverrideStatus::OnTrial if proof_on_trial(state) => {
@@ -163,7 +163,7 @@ pub(crate) fn own_kind(own: &OwnOverride) -> &'static str {
 /// The two ways to have the graphics driver load again, in a sentence's
 /// words: a reload now, or the next restart of Windows.
 pub(crate) const BOTH_WAYS: &str = "gputuner override reload, which reloads the graphics driver \
-                                    now (the screen goes black for a moment), or the next restart \
+                                    now (the screen may go black for a moment), or the next restart \
                                     of Windows";
 
 /// The load of the driver that puts written values in effect, in words:

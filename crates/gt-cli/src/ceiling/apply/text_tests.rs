@@ -28,7 +28,7 @@ byte as it wrote them (written)
 
 Nothing changes for the GPU until the driver loads again: it reads these values only when it \
 loads. It loads again with gputuner override reload, which reloads the graphics driver now (the \
-screen goes black for a moment), or the next restart of Windows.
+screen may go black for a moment), or the next restart of Windows.
 {TAKE_BACK}
 
 {RECOVERY}

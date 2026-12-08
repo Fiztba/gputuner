@@ -14,7 +14,7 @@ use crate::tune::when;
 /// What a reload does, said before every one.
 pub(crate) const RELOAD_DOES: &str = "What a reload does: the service restarts the GPU's display \
                                       adapter, so that the graphics driver loads again and reads \
-                                      the values in its key. The screen goes black for a moment, \
+                                      the values in its key. The screen may go black for a moment, \
                                       and a program that is using the GPU at that moment may lose \
                                       its picture or end: save its work, or close it, first.";
 

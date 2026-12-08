@@ -39,7 +39,7 @@ public sealed partial class OverrideViewModel
 
     internal const string LetsGoLine = "It lets go of the values that were removed.";
 
-    internal const string ScreenBlackLine = "The screen goes black for a few seconds, and a running game may close.";
+    internal const string ScreenBlackLine = "The screen may go black for a few seconds, and a running game may close.";
 
     internal const string LoadCheck =
         "The service then checks what the driver reports. If it is not exactly the planned change, the service removes the values by itself.";

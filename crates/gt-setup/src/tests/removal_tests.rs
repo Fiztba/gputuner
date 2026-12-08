@@ -524,7 +524,7 @@ fn answer_0_asks_with_the_reload_line_and_the_warning_sign_and_reloads() {
         [
             "Removes the GPUTuner app and its service.",
             "Your settings and profiles are kept.",
-            "The graphics driver reloads: the screen goes black for a few seconds, and a running \
+            "The graphics driver reloads: the screen may go black for a few seconds, and a running \
              game may close.",
         ]
     );

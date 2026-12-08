@@ -217,7 +217,7 @@ byte as it wrote them (written)
       bytes 950625004af4a3080004f81e0200
   load of the driver: still needed: nothing has changed for the GPU yet, because the driver \
 reads these values only when it loads; it loads again with gputuner override reload, which reloads \
-the graphics driver now (the screen goes black for a moment), or the next restart of Windows
+the graphics driver now (the screen may go black for a moment), or the next restart of Windows
   firmware image: 262148 bytes, SHA-256 \
 5f2c1d0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d, taken 2025-11-10 16:00:00 UTC, \
 kept in the data folder
@@ -253,7 +253,7 @@ fn each_status_is_said_in_words_with_its_wire_name() {
             OverrideStatus::RemovalPending,
             "removal pending: it has deleted its override values, but the driver holds the values \
              it loaded until it loads again: gputuner override reload, which reloads the graphics \
-             driver now (the screen goes black for a moment), or the next restart of Windows \
+             driver now (the screen may go black for a moment), or the next restart of Windows \
              (removal_pending)\n",
         ),
         (

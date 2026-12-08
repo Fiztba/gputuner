@@ -1,7 +1,7 @@
 //! Restarting a display adapter's device, so that its driver loads again.
 //!
 //! **This changes the machine:** [`restart_display_adapter`] asks Windows to
-//! stop one display adapter and start it again. The screen goes black for a
+//! stop one display adapter and start it again. The screen may go black for a
 //! moment, and a program that is using the GPU can lose its picture. The
 //! service calls it for the power-ceiling override alone, on request, after
 //! it has closed the vendor's libraries (`docs/ARCHITECTURE.md`, "Without a

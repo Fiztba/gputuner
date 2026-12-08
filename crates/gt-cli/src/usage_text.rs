@@ -116,7 +116,7 @@ Commands:
   override reload [--yes]
                      reload the graphics driver, so that it loads the override written to its
                      key, or lets go of one that was removed, without a restart of Windows:
-                     the service restarts the GPU's display adapter, the screen goes black for
+                     the service restarts the GPU's display adapter, the screen may go black for
                      a moment, and a program that is using the GPU may lose its picture or
                      end (needs the service and an elevated administrator terminal; with
                      several GPUs, --gpu <id>; no --direct form). Without --yes it changes
@@ -195,7 +195,7 @@ The Windows service (all but status need an administrator terminal):
                      program folder is removed at that restart if it is empty then. With
                      --reload-driver, where the graphics driver holds GPUTuner's override
                      values, the service first removes them and reloads the driver (the
-                     screen goes black for a moment), so that no restart is needed for them
+                     screen may go black for a moment), so that no restart is needed for them
   service uninstall --will-reload
                      only says whether uninstall with --reload-driver would reload the
                      graphics driver now; needs no rights. Exit code 0 it would, 1 nothing

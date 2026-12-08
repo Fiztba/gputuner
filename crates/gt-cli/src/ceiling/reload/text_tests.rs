@@ -27,7 +27,7 @@ adapter is being restarted, and what came of it is said here once the driver has
       bytes 950625004af4a3080004f81e0200
   load of the driver: still needed: nothing has changed for the GPU yet, because the driver \
 reads these values only when it loads; it loads again with gputuner override reload, which reloads \
-the graphics driver now (the screen goes black for a moment), or the next restart of Windows
+the graphics driver now (the screen may go black for a moment), or the next restart of Windows
 "
     );
     assert!(out.starts_with(&expected), "{out}");
@@ -60,7 +60,7 @@ fn reload_failed_is_said_in_words_with_its_wire_name() {
 fn waiting_on_the_driver_gives_both_ways() {
     assert_eq!(
         BOTH_WAYS,
-        "gputuner override reload, which reloads the graphics driver now (the screen goes black \
+        "gputuner override reload, which reloads the graphics driver now (the screen may go black \
          for a moment), or the next restart of Windows"
     );
     assert!(restart_words(true).ends_with(&format!("it loads again with {BOTH_WAYS}")));
@@ -71,14 +71,14 @@ fn waiting_on_the_driver_gives_both_ways() {
         status_words(&state),
         "removal pending: it has deleted its override values, but the driver holds the values it \
          loaded until it loads again: gputuner override reload, which reloads the graphics driver \
-         now (the screen goes black for a moment), or the next restart of Windows \
+         now (the screen may go black for a moment), or the next restart of Windows \
          (removal_pending)"
     );
     assert_eq!(
         PENDING,
         "The removal is pending: the driver holds the values it loaded until it loads again. To be \
          back at the factory values: gputuner override reload, which reloads the graphics driver \
-         now (the screen goes black for a moment), or the next restart of Windows."
+         now (the screen may go black for a moment), or the next restart of Windows."
     );
 }
 
@@ -86,7 +86,7 @@ fn waiting_on_the_driver_gives_both_ways() {
 fn what_a_reload_does_and_how_busy_the_gpu_is() {
     for part in [
         "restarts the GPU's display adapter",
-        "The screen goes black for a moment",
+        "The screen may go black for a moment",
         "a program that is using the GPU at that moment may lose its picture or end",
     ] {
         assert!(RELOAD_DOES.contains(part), "{part:?}");

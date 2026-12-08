@@ -375,7 +375,7 @@ pub fn damaged(details: String) -> Page {
 /// driver ("The removal reloads the graphics driver" in
 /// docs/ARCHITECTURE.md).
 pub const RELOAD_LINE: &str =
-    "The graphics driver reloads: the screen goes black for a few seconds, and a running game \
+    "The graphics driver reloads: the screen may go black for a few seconds, and a running game \
      may close.";
 
 /// The remove program's question. Remove is the default button: the person

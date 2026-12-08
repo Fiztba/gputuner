@@ -30,7 +30,7 @@ pub const REMOVE_COMMAND: &str = "override remove";
 pub(crate) const PENDING: &str = "The removal is pending: the driver holds the values it loaded \
                                   until it loads again. To be back at the factory values: \
                                   gputuner override reload, which reloads the graphics driver now \
-                                  (the screen goes black for a moment), or the next restart of \
+                                  (the screen may go black for a moment), or the next restart of \
                                   Windows.";
 
 /// `override remove` for `gpu`: asks the service to delete this app's

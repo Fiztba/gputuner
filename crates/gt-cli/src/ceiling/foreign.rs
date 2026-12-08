@@ -53,7 +53,7 @@ pub(crate) const RESTART_AFTER: &str = "Afterwards the driver has to load again:
                                         loaded from them until it next loads, and GPUTuner writes \
                                         no override before that. Without an override of GPUTuner's \
                                         beside them, gputuner override reload does that at once \
-                                        (the screen goes black for a moment); otherwise a restart \
+                                        (the screen may go black for a moment); otherwise a restart \
                                         of Windows does.";
 
 /// The restart, said after values were removed.
@@ -66,7 +66,7 @@ pub(crate) const RESTART_NOW: &str = "Restart Windows now: the driver holds the 
 pub(crate) const LOAD_NOW: &str = "The driver holds what it loaded from them until it next loads, \
                                    and GPUTuner writes no override before that. Load it again \
                                    with gputuner override reload, which reloads the graphics \
-                                   driver now (the screen goes black for a moment), or with the \
+                                   driver now (the screen may go black for a moment), or with the \
                                    next restart of Windows.";
 
 /// Said after values were removed when the driver already reports the

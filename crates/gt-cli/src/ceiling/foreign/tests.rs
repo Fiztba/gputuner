@@ -364,7 +364,7 @@ They were saved first, to saved-overrides-1763640000000.json in the service's da
 GPU {NVIDIA_LABEL}
   what this app has done: removal pending: it has deleted override values it did not write, but \
 the driver holds what it loaded from them until it loads again: gputuner override reload, which \
-reloads the graphics driver now (the screen goes black for a moment), or the next restart of \
+reloads the graphics driver now (the screen may go black for a moment), or the next restart of \
 Windows (removal_pending)
   values GPUTuner did not write, removed at 2025-11-20 12:00:00 UTC: romOverride00, romOverride01
   load of the driver after that removal: still needed: the driver holds what it loaded from them \

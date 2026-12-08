@@ -1246,6 +1246,51 @@ black screen at a reload, so the sentence stays as it is for now; that it was no
 this once, and the warning's line neither, stays open for the next removal with an
 override loaded.
 
+*The restart after it (owner, 2026-12-08, 02:11).* The first start of Windows since
+2026-12-06, with the deletions of both removals still registered: the files renamed
+aside (no longer there) and, twice, the program folder, which by then held the install
+of 01:55. Read afterwards, without rights: the program folder holds its nine files,
+the three an ordinary user can read being the build's by SHA-256; Windows' list of
+pending deletions names nothing of GPUTuner's any more; the service was started by
+Windows and its registration is as install writes it; the baseline is trusted and no
+override is written. So a folder registered for deletion and filled again before the
+restart is left alone, as Microsoft's documentation of `MoveFileExW` says, and an
+install made between a removal and the restart survives it. The owner started the
+window after the restart.
+
+*Why no black screen was seen (owner, 2026-12-08, 03:00).* The owner raised the power
+ceiling again from the window and again saw no reload, though Windows gives 03:00:39
+as the NVIDIA adapter's last arrival and the override is on trial. Their explanation:
+"Earlier when my screen would go blank, my laptop was in dgpu-only mode, it is now in
+hybrid, so it's likely just using the igpu while the dgpu driver reloads." Read,
+without rights: the built-in panel's parent device is the Intel adapter
+(`PCI\VEN_8086&DEV_A788`), not the NVIDIA one. So whether a reload blanks the screen
+depends on which adapter drives it: in a hybrid mode, with no display on the NVIDIA
+GPU, nothing visible happens. This settles the black screen of the removal of 01:44.
+It does not settle the warning's line there, which the owner did not see either.
+The sentence "the screen goes black for a few seconds" (the remove program's
+question, the window's "Raise the factory maximum?", the command line's texts) was
+true only where the NVIDIA GPU drives a screen.
+
+*"May go black" (owner, 2026-12-08: "Yes, change it").* Every text of the product
+that said the screen goes black at a reload now says it may: the remove program's
+question ("The graphics driver reloads: the screen may go black for a few seconds, and
+a running game may close."), the window's two sentences (`ScreenBlackLine`, the
+raise's question) and the command line's ("the screen may go black for a moment").
+Where an earlier section of this document quotes the old sentence, it quotes what was
+built then. 2,882 Rust tests and 1,106 window tests pass with it. The setup is
+`local\setup-p58\GPUTuner-Setup.exe`, 57,562,317 bytes, built 2026-12-08 03:07 with a
+window published the same night (SHA-256 `f9525ef1...59dc`).
+
+*The warning's line is there (owner, 2026-12-08, 03:05).* With the raise on trial the
+owner started the removal from "Installed apps" and sent the picture of the question:
+the warning sign, the two lines and the reload's line, Remove and Cancel. "This does
+come up when I uninstall, I guess that I just glazed over without fully reading
+before, but what was much more noticeable was the lack of the screen going black for
+a few seconds." So both points the removal of 01:44 left open are closed. What stays
+as a thought, not a fault: a person who glazes over the line is told nothing more
+when the screen does not go black.
+
 *The file.* `local\setup-p58\GPUTuner-Setup.exe`, 57,532,515 bytes, built 2026-12-08
 00:57 with both changes above (nine files; SHA-256 `061ab9b8...9763`). The owner's run
 of 00:18 and the removal of 00:40 were of the build before them (57,522,060 bytes).

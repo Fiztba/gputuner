@@ -61,7 +61,7 @@ public sealed class OverrideReloadTests
     {
         Assert.Equal("Reload the graphics driver?", question.Title);
         Assert.Equal(
-            ["It loads the values that were written.", "The screen goes black for a few seconds, and a running game may close."],
+            ["It loads the values that were written.", "The screen may go black for a few seconds, and a running game may close."],
             question.Lines);
         Assert.Equal(("Reload", "Cancel"), (question.GoLabel, question.CancelLabel));
         Assert.Null(question.OtherLabel);
@@ -250,7 +250,7 @@ public sealed class OverrideReloadTests
         var question = OverrideViewModel.ReloadQuestion(pending, null);
         Assert.Equal("Reload the graphics driver?", question.Title);
         Assert.Equal(
-            ["It lets go of the values that were removed.", "The screen goes black for a few seconds, and a running game may close."],
+            ["It lets go of the values that were removed.", "The screen may go black for a few seconds, and a running game may close."],
             question.Lines);
         Assert.Equal(
             "The service then checks that the driver reports the factory values again.\n\n" +

@@ -3,7 +3,7 @@
 //! key or lets go of one that was removed, without a restart of Windows.
 //!
 //! - Without `--yes` nothing is changed: it shows the state, what a reload
-//!   does (the display adapter is restarted, the screen goes black for a
+//!   does (the display adapter is restarted, the screen may go black for a
 //!   moment, a program using the GPU may lose its picture or end), the GPU's
 //!   utilisation from the latest telemetry when it is not idle, and how to
 //!   go on.

@@ -131,7 +131,7 @@ fn the_usage_text_lists_the_new_forms_within_100_columns() {
         "\n                 [--acknowledge <warning>]... [--now] [--yes]\n",
         "\n  override remove --now [--yes]\n",
         "\n  override reload [--yes]\n",
-        "the screen goes black for\n                     a moment",
+        "the screen may go black for\n                     a moment",
         "--proof --now runs the whole proof",
         "With --yes it reloads and waits up to 90 s for what came of it",
     ] {
@@ -254,7 +254,7 @@ fn without_yes_nothing_is_sent_but_what_reads() {
     let sent: Vec<Method> = script.methods().into_iter().map(|(_, m)| m).collect();
     assert_eq!(sent, [Method::GetSystem, Method::GetTelemetry, Method::PlanOverride]);
     assert!(text.contains("\nWith --now the whole proof runs at once:"), "{text}");
-    assert!(text.contains("The screen goes black for a moment"), "{text}");
+    assert!(text.contains("The screen may go black for a moment"), "{text}");
     assert!(text.contains("graphics 12 %"), "{text}");
     assert!(text.ends_with("\n  gputuner override apply --proof --now --yes\n"), "{text}");
 

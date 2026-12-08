@@ -20,7 +20,7 @@ public sealed partial class TuningViewModel
     internal const string RaiseGoLabel = "Raise and reload";
 
     internal const string ReloadWords =
-        "The graphics driver reloads: the screen goes black for a few seconds, and a running game may close.";
+        "The graphics driver reloads: the screen may go black for a few seconds, and a running game may close.";
 
     internal const string FirstTimeWords =
         "The first time takes about a minute: the change is checked on this GPU first, with two more reloads.";
