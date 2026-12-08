@@ -74,10 +74,20 @@ public sealed class ProfileTextTests
         // Values of a newer service are at least mentioned, never dropped.
         Assert.Equal(
             "GPU temperature limit 80 °C and values this window does not show",
-            TuningViewModel.DescribeProfileValues(Values("{\"gpu_temp_limit_mc\":80000,\"mem_clock_offset_khz\":250000}")));
+            TuningViewModel.DescribeProfileValues(Values("{\"gpu_temp_limit_mc\":80000,\"fan_speed_percent\":60}")));
         Assert.Equal(
             "Values this window does not show",
-            TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":250000}")));
+            TuningViewModel.DescribeProfileValues(Values("{\"fan_speed_percent\":60}")));
+        // The memory clock offset is named, in MHz with its sign, as the service says it.
+        Assert.Equal(
+            "GPU temperature limit 80 °C, memory clock offset +250 MHz",
+            TuningViewModel.DescribeProfileValues(Values("{\"gpu_temp_limit_mc\":80000,\"mem_clock_offset_khz\":250000}")));
+        Assert.Equal("Memory clock offset +150 MHz", TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":150000}")));
+        Assert.Equal("Memory clock offset -200 MHz", TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":-200000}")));
+        Assert.Equal("Memory clock offset 0 MHz", TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":0}")));
+        Assert.Equal(
+            "Temperature 80 °C · Memory clock offset +150 MHz",
+            TuningViewModel.ShortProfileValues(Values("{\"gpu_temp_limit_mc\":80000,\"mem_clock_offset_khz\":150000}")));
         Assert.Equal("Sets no value", TuningViewModel.DescribeProfileValues(new TuningValues()));
         Assert.Equal("Sets no value", TuningViewModel.DescribeProfileValues(null));
         Assert.Null(TuningViewModel.DescribeValues(new TuningValues()));

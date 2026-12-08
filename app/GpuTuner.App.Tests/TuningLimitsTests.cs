@@ -35,8 +35,8 @@ public sealed class TuningLimitsTests
         // Under the temperature limit, in the order of the service's answer; see the tests below.
         var example = FakeService.Example(Methods.GetControls)["result"]!["controls"]!.AsArray();
         Assert.Equal(
-            // The memory clock offset is in the service's answer; the window has no row for it yet
-            // (the test below shows the rows it does make).
+            // Each control after the temperature limit has its row, the memory clock offset last
+            // (the test below shows each row).
             ["gpu_temp_limit", "power_limit", "core_rail_current_limit", "platform_envelope", "mem_clock_offset"],
             example.Select(c => c!["id"]!.GetValue<string>()));
     }
@@ -47,7 +47,7 @@ public sealed class TuningLimitsTests
         await using var session = await StartAsync();
 
         Assert.Equal(
-            [ControlId.PowerLimit, ControlId.CoreRailCurrentLimit, ControlId.PlatformEnvelope],
+            [ControlId.PowerLimit, ControlId.CoreRailCurrentLimit, ControlId.PlatformEnvelope, ControlId.MemClockOffset],
             await session.Ui.Run(() => session.Card.Limits.Select(row => row.Id).ToList()));
 
         Assert.Equal(
@@ -75,6 +75,28 @@ public sealed class TuningLimitsTests
             "Platform power budget: not available on this GPU: this machine has no platform power controller.",
             envelope.UnavailableText);
         Assert.False(envelope.CanMove);
+        // The memory clock offset: from the service's minimum to its maximum in its step, at 0,
+        // every value in MHz with its sign; no factory maximum, so none of the raise's parts.
+        Assert.Equal(
+            new LimitShot(
+                Name: "Memory clock offset", IsUnavailable: false, UnavailableText: "", HasSlider: true,
+                Minimum: -2000000, Maximum: 6000000, Position: 0, ValueText: "0 MHz",
+                MinimumText: "-2000 MHz", MaximumText: "+6000 MHz", CurrentText: "Now: 0 MHz", AppliedText: "",
+                Note: "", CanMove: true, HasRaise: false, CautionFrom: 1, CautionTo: 1,
+                FactoryMaximumText: "", IsAboveFactory: false),
+            await session.LimitRow(ControlId.MemClockOffset));
+        var (step, large, factory, isMain, caption, testNote) = await session.Ui.Run(() =>
+        {
+            var row = session.Card.Limits.Single(r => r.Id == ControlId.MemClockOffset);
+            return (row.SliderStep, row.SliderLargeStep, row.FactoryText, row.IsMain, row.AppliedCaption, row.TestNote);
+        });
+        Assert.Equal(1000, step);
+        Assert.Equal(10000, large);
+        Assert.Equal("-2000 MHz to +6000 MHz", factory);
+        Assert.True(isMain);
+        Assert.Equal("", caption);
+        // Unverified, with the service's note, which is the power limit's: said once for the page.
+        Assert.Equal(FirstChangeNote, testNote);
 
         // The temperature limit and the power limit both say the first change is a test: the
         // note at the top says it, and it is not said again.
@@ -285,7 +307,7 @@ public sealed class TuningLimitsTests
         });
 
         Assert.Equal(
-            [ControlId.PowerLimit, ControlId.CoreRailCurrentLimit, ControlId.PlatformEnvelope],
+            [ControlId.PowerLimit, ControlId.CoreRailCurrentLimit, ControlId.PlatformEnvelope, ControlId.MemClockOffset],
             await session.Ui.Run(() => session.Card.Limits.Select(row => row.Id).ToList()));
         Assert.Equal("Now: 115 W", (await session.LimitRow(ControlId.PowerLimit)).CurrentText);
         var shot = await session.Shot();

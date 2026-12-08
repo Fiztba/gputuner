@@ -117,11 +117,27 @@ public sealed class LimitRangeTests
         Assert.Equal("0.001 A", LimitKinds.MemoryRail.Show(1));
         Assert.Equal("80 °C", LimitKinds.Temp.Show(80000));
         Assert.Equal("n/a", LimitKinds.Power.Show(null));
+        // The memory clock offset in MHz with its sign, as the service and the command line show it.
+        Assert.Equal("+150 MHz", LimitKinds.MemClockOffset.Show(150000));
+        Assert.Equal("-200 MHz", LimitKinds.MemClockOffset.Show(-200000));
+        Assert.Equal("0 MHz", LimitKinds.MemClockOffset.Show(0));
+        Assert.Equal("+6000 MHz", LimitKinds.MemClockOffset.Show(6000000));
+        Assert.Equal("-2000 MHz", LimitKinds.MemClockOffset.Show(-2000000));
+        Assert.Equal("+1 MHz", LimitKinds.MemClockOffset.Show(1000));
+        Assert.Equal("+150.5 MHz", LimitKinds.MemClockOffset.Show(150500));
+        Assert.Equal("n/a", LimitKinds.MemClockOffset.Show(null));
 
         // The names are the command line's.
         Assert.Equal(
-            ["Power limit", "Core rail current limit", "Input current limit", "Memory rail current limit", "Platform power budget"],
+            ["Power limit", "Core rail current limit", "Input current limit", "Memory rail current limit", "Platform power budget",
+             "Memory clock offset"],
             LimitKinds.Rows.Select(kind => kind.Heading));
+        Assert.Equal("mem_clock_offset_khz", LimitKinds.MemClockOffset.Key);
+        Assert.Equal(LimitKinds.MemClockOffset, LimitKinds.Row(ControlId.MemClockOffset));
+        // It rests at 0, and none of the raise applies to it; the limits have no such value.
+        Assert.Equal(0, LimitKinds.MemClockOffset.Neutral);
+        Assert.Null(LimitKinds.Power.Neutral);
+        Assert.False(LimitKinds.MemClockOffset.Raisable);
         Assert.Equal("the GPU temperature limit", LimitKinds.Temp.InSentence);
         Assert.Equal(
             [ControlId.PowerLimit, ControlId.CoreRailCurrentLimit, ControlId.InputCurrentLimit],
@@ -145,9 +161,17 @@ public sealed class LimitRangeTests
 
         // Read from the wire as a newer service sends it, with a field this window does not know.
         var read = System.Text.Json.JsonSerializer.Deserialize<TuningValues>(
-            "{\"platform_envelope_mw\":300000,\"mem_clock_offset_khz\":250000}", JsonOptions.Wire)!;
+            "{\"platform_envelope_mw\":300000,\"fan_speed_percent\":60}", JsonOptions.Wire)!;
         Assert.Equal([(LimitKinds.Envelope, 300000L)], LimitValues.Known(read));
         Assert.True(LimitValues.HasUnknown(read));
+        // The memory clock offset is known: signed, and below zero too.
+        var offset = System.Text.Json.JsonSerializer.Deserialize<TuningValues>(
+            "{\"platform_envelope_mw\":300000,\"mem_clock_offset_khz\":-200000}", JsonOptions.Wire)!;
+        Assert.Equal([(LimitKinds.Envelope, 300000L), (LimitKinds.MemClockOffset, -200000L)], LimitValues.Known(offset));
+        Assert.False(LimitValues.HasUnknown(offset));
+        Assert.Equal(
+            "{\"mem_clock_offset_khz\":-200000}",
+            System.Text.Json.JsonSerializer.Serialize(LimitValues.Make([(LimitKinds.MemClockOffset, -200000)]), JsonOptions.Wire));
         Assert.True(LimitValues.IsEmpty(new TuningValues()));
         Assert.True(LimitValues.IsEmpty(null));
     }

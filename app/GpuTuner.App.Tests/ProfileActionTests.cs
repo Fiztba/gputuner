@@ -309,8 +309,8 @@ public sealed class ProfileActionTests
         await using var session = await TuningSession.StartAsync(s =>
         {
             s.Tuning.AddProfile("Quiet", 80000, "kept");
-            // A profile of a later slice: it also changes a clock, so the service does not
-            // allow it at start.
+            // It also changes the memory clock offset, a clock, so the service does not allow
+            // it at start.
             s.Tuning.AddProfile("Fast", 85000, "kept");
             s.Tuning.Profile("Fast", profile =>
             {
@@ -322,7 +322,7 @@ public sealed class ProfileActionTests
         var fast = await session.Row("Fast");
         Assert.False(fast.CanSetAtStart);
         Assert.False(fast.AtStart);
-        Assert.Equal("GPU temperature limit 85 °C and values this window does not show", fast.Values);
+        Assert.Equal("GPU temperature limit 85 °C, memory clock offset +250 MHz", fast.Values);
         Assert.True((await session.Row("Quiet")).CanSetAtStart);
 
         // Clicking the box anyway sends nothing.

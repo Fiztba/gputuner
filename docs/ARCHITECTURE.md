@@ -6005,7 +6005,8 @@ the two documented calls and no others.
   It says nothing about the clock that results; the live memory clock is on the Overview.
 
 *The memory clock offset as built (2026-12-08; service and command line, against
-fakes).* The window has no row for it yet, and no write has been made on any machine.
+fakes).* No write has been made on any machine. (The window's row followed the same
+day; see below.)
 
 - The get call and its structure are in `gt-gpu-nvidia/src/nvml/clock_offsets.rs`. The
   set call is alone in `nvml/write.rs`: this crate's one NVML write, reachable only
@@ -6038,6 +6039,33 @@ fakes).* The window has no row for it yet, and no write has been made on any mac
   MHz is taken, and what one MHz does to the memory clock that telemetry reports.
 - 2,924 Rust tests (13 ignored), 287 + 822 window tests. Three window tests that pinned
   the list of controls in the wire example were brought up to it.
+
+*Its row in the window (2026-12-08; the owner: "Yes, both", to committing the above and
+building the row).* Built against the tests' fake service; not seen in a real window.
+
+- "Memory clock offset" is the last of the GPU's rows on Limits, before "Processor": the
+  service's order. Its values read `+150 MHz`, `-200 MHz`, `0 MHz` everywhere: the row,
+  "Now", "Applied · before 0 MHz", the outcome lines and a profile's text.
+- It is a limit's row with nothing of the raise: no factory maximum, no band, no end
+  above factory, no question. With no value known it rests at 0, not at the top.
+- An exact value is set with the keyboard on the slider, as on every row: the arrows
+  move one MHz, Page Up and Page Down ten, Home and End go to the ends. A test carries
+  out the slider's commands for those keys on the laid-out page and checks what Apply
+  sends. (It first raised key events and failed once in fourteen runs of the suite; a
+  raised key is matched against the real keyboard's modifier keys, which is the likely
+  cause and was not shown. The failure's message was not kept.)
+- 287 + 839 window tests.
+- Apply, Put back, Keep and profiles needed no code of their own. What the service
+  refuses is shown in the service's sentence.
+- An older service sends no such control: no row, and the page is as it was.
+- No sentence was added. Left as they are, though the offset is no limit: the page's
+  name, "Limits that cannot be changed" under Details, "No limit can be changed on this
+  GPU.", and the Overview's "Limits applied" when only the offset is applied. Open with
+  the owner, together with where clocks belong once the V/F curve has an editor.
+- Also open with the owner: at 0 the slider's filled part runs from the left end, a
+  quarter of the way, which can read as a quarter of something. A fill outward from 0
+  would be new slider work.
+- Renderings: `local/shots/p60` (not in the repository).
 
 *The two points left open before clocks may be applied* (above, "Left open, to be settled
 before slice 3") stay as they are, by the lead's judgement: a control whose write failed

@@ -21,11 +21,28 @@ internal sealed record LimitKind(ControlId Id, string Key, string Unit, string N
     /// </summary>
     public bool Raisable => Id is ControlId.PowerLimit or ControlId.CoreRailCurrentLimit or ControlId.InputCurrentLimit;
 
-    /// <summary>A value of this control with its unit and no more digits than it has: "175 W", "12.434 A".</summary>
+    /// <summary>
+    /// The value that changes nothing, where the control has one: 0 for the memory clock offset
+    /// (contract, "The memory clock offset: design": "The factory value is 0"). A slider with
+    /// nothing applied and no value now rests there instead of at its top. Null for a limit.
+    /// </summary>
+    public long? Neutral => IsOffset ? 0 : null;
+
+    /// <summary>
+    /// True for an offset (the memory clock's): a signed shift with no factory maximum to go
+    /// above, so that none of the raise's parts (ceiling, band, question) apply to it.
+    /// </summary>
+    public bool IsOffset => Unit == ControlUnits.Kilohertz;
+
+    /// <summary>
+    /// A value of this control with its unit and no more digits than it has: "175 W", "12.434 A";
+    /// an offset in MHz with its sign, as the service says it: "+150 MHz", "-200 MHz", "0 MHz".
+    /// </summary>
     public string Show(long? value) => Unit switch
     {
         ControlUnits.Milliwatts => Format.LimitWatts(value),
         ControlUnits.Milliamperes => Format.Amperes(value),
+        ControlUnits.Kilohertz => Format.SignedMegahertz(value),
         _ => Format.Degrees(value),
     };
 }
@@ -53,8 +70,16 @@ internal static class LimitKinds
     public static readonly LimitKind Envelope =
         new(ControlId.PlatformEnvelope, "platform_envelope_mw", ControlUnits.Milliwatts, "platform power budget");
 
-    /// <summary>The limits that get a row of their own under the temperature limit.</summary>
-    public static IReadOnlyList<LimitKind> Rows { get; } = [Power, CoreRail, Input, MemoryRail, Envelope];
+    /// <summary>
+    /// The memory clock offset: one signed number of kHz, whole MHz, 0 for none. Not a limit and
+    /// not raisable: it has no factory maximum to go above (contract, "The memory clock offset
+    /// and the fans (2026-12-08)"). The service lists it after the platform power budget.
+    /// </summary>
+    public static readonly LimitKind MemClockOffset =
+        new(ControlId.MemClockOffset, "mem_clock_offset_khz", ControlUnits.Kilohertz, "memory clock offset");
+
+    /// <summary>The controls that get a row of their own under the temperature limit.</summary>
+    public static IReadOnlyList<LimitKind> Rows { get; } = [Power, CoreRail, Input, MemoryRail, Envelope, MemClockOffset];
 
     /// <summary>Every control whose value the card can name, the temperature limit first.</summary>
     public static IReadOnlyList<LimitKind> All { get; } = [Temp, .. Rows];

@@ -43,6 +43,15 @@ public static class Format
 
     public static string Megahertz(long? kilohertz) => Scaled(kilohertz, 1000.0, "0", "MHz");
 
+    /// <summary>
+    /// A clock offset from kilohertz, in MHz with its sign, as the service and the command line
+    /// show it: "+150 MHz", "-200 MHz", "0 MHz"; a value that is not whole MHz keeps its digits
+    /// ("+150.5 MHz").
+    /// </summary>
+    public static string SignedMegahertz(long? kilohertz) =>
+        kilohertz is not { } khz ? NotAvailable
+        : ((decimal)khz / 1000m).ToString("+0.###;-0.###;0", Inv) + " MHz";
+
     public static string Volts(long? microvolts) => Scaled(microvolts, 1_000_000.0, "0.000", "V");
 
     public static string Percent(long? percent) =>

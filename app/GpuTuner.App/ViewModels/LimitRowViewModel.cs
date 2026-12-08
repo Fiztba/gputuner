@@ -313,11 +313,15 @@ public sealed partial class LimitRowViewModel : ObservableObject
         _control = control;
         _before = before;
         _end = end;
-        var range = LimitRange.From(control, Kind.Unit, end);
+        // An offset has no factory maximum to go above: a ceiling is not offered for it, so
+        // none of the raise's parts can show on its row.
+        var range = LimitRange.From(Kind.IsOffset ? control with { Ceiling = null } : control, Kind.Unit, Kind.IsOffset ? null : end);
         _canChange = range is not null && control.State is CapabilityState.Available or CapabilityState.Unverified;
         if (range is { } offered)
         {
-            var resting = control.Applied ?? control.Current;
+            // With nothing known, a control with a neutral value (an offset's 0) rests there;
+            // a limit rests at its factory maximum, the end that changes least.
+            var resting = control.Applied ?? control.Current ?? Kind.Neutral;
             _value = Moved && _canChange ? offered.Snap(_value)
                 : resting is { } value ? offered.Snap(value)
                 : offered.Max;

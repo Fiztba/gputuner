@@ -78,6 +78,12 @@ internal sealed partial class FakeTuning
         lock (_gate) _limits.Add(control);
     }
 
+    /// <summary>Takes the control <paramref name="id"/> off the list, as an older service would not send it.</summary>
+    public void RemoveControl(string id)
+    {
+        lock (_gate) _limits.RemoveAll(c => c["id"]!.GetValue<string>() == id);
+    }
+
     /// <summary>Changes the temperature-limit control the fake reports.</summary>
     public void Control(Action<JsonObject> change)
     {
@@ -256,6 +262,8 @@ internal sealed partial class FakeTuning
     /// The service's refusal of <paramref name="values"/>, or null when it would apply them: a
     /// control it does not list, a value outside the range (up to the ceiling when one is above
     /// the factory maximum), or a value above the factory maximum without the override level.
+    /// The memory clock offset has no ceiling, and a value of it that is not a whole multiple of
+    /// its step is refused too.
     /// </summary>
     private JsonNode? RefuseLocked(JsonObject values)
     {
@@ -269,6 +277,25 @@ internal sealed partial class FakeTuning
             var value = Long(node!);
             var max = Long(control["max"]!);
             var top = (control["ceiling"] is { } high ? Long(high) : (long?)null) is { } ceiling && ceiling > max ? ceiling : max;
+            if (key == MemClockOffsetKey)
+            {
+                // The offset in the service's own sentences (gt-core, control.rs), in signed MHz.
+                var min = Long(control["min"]!);
+                if (value < min || value > max)
+                {
+                    return Refusal("out_of_range",
+                        $"{Mhz(value)} is outside the {Mhz(min)} to {Mhz(max)} this GPU allows for the memory clock offset");
+                }
+
+                if (control["step"] is { } stepNode && Long(stepNode) is var step && step > 0 && value % step != 0)
+                {
+                    return Refusal("invalid_params",
+                        $"{Mhz(value)} is not a whole multiple of {step / 1000} MHz, the step of the memory clock offset");
+                }
+
+                continue;
+            }
+
             if (value < Long(control["min"]!) || value > top) return FakeService.Error("out_of_range");
             if (value > max && !OverrideLevel)
             {
@@ -336,6 +363,12 @@ internal sealed partial class FakeTuning
         state["gpu"] = gpu;
         return state;
     }
+
+    /// <summary>The field of the memory clock offset in a set of values.</summary>
+    public const string MemClockOffsetKey = "mem_clock_offset_khz";
+
+    /// <summary>A value of kHz in signed MHz, as the service writes it in its sentences.</summary>
+    private static string Mhz(long khz) => Format.SignedMegahertz(khz);
 
     /// <summary>A whole number of a node, whether it was read from the wire or put there by a test.</summary>
     private static long Long(JsonNode node) => long.Parse(node.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture);

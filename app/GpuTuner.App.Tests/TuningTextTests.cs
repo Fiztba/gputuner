@@ -26,12 +26,16 @@ public sealed class TuningTextTests
 
     private static TuningValues Limit(long mc) => new() { GpuTempLimitMc = mc };
 
+    /// <summary>Values of a newer service that this window does not know (the memory clock offset is known since P60).</summary>
     private static TuningValues OtherValues(long? limitMc = null) =>
         System.Text.Json.JsonSerializer.Deserialize<TuningValues>(
             limitMc is null
-                ? "{\"mem_clock_offset_khz\":250000}"
-                : "{\"gpu_temp_limit_mc\":" + limitMc + ",\"mem_clock_offset_khz\":250000}",
+                ? "{\"fan_speed_percent\":60}"
+                : "{\"gpu_temp_limit_mc\":" + limitMc + ",\"fan_speed_percent\":60}",
             JsonOptions.Wire)!;
+
+    private static TuningValues Offset(long khz) =>
+        System.Text.Json.JsonSerializer.Deserialize<TuningValues>("{\"mem_clock_offset_khz\":" + khz + "}", JsonOptions.Wire)!;
 
     /// <summary>A card that shows <paramref name="load"/> for the selected GPU, with no connection.</summary>
     private static TuningViewModel Card(TuningLoad load)
@@ -167,6 +171,20 @@ public sealed class TuningTextTests
         Assert.Equal(
             "Put back: the values from before this app's first change are in force again.",
             TuningViewModel.RestoredMessage(new RevertResult(State(), OtherValues())));
+        // The memory clock offset, in MHz with its sign, applied and put back.
+        Assert.Equal(
+            "Applied and read back: the memory clock offset is now -200 MHz. " +
+            "This is the first confirmed change on this GPU and driver.",
+            TuningViewModel.AppliedMessage(
+                new ApplyResult(State(TuningStatus.Applied, Offset(-200000), Offset(0)), [ControlId.MemClockOffset]),
+                [LimitKinds.MemClockOffset]));
+        Assert.Equal(
+            "Applied and read back: the memory clock offset is now +150 MHz.",
+            TuningViewModel.AppliedMessage(
+                new ApplyResult(State(TuningStatus.Applied, Offset(150000), Offset(0)), []), [LimitKinds.MemClockOffset]));
+        Assert.Equal(
+            "Put back: the memory clock offset is 0 MHz again, as it was before this app's first change.",
+            TuningViewModel.RestoredMessage(new RevertResult(State(), Offset(0))));
         Assert.Equal(TuningViewModel.NothingToPutBack, TuningViewModel.RestoredMessage(new RevertResult(State(), null)));
         Assert.Equal(
             TuningViewModel.NothingToPutBack,
