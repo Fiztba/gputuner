@@ -1,13 +1,14 @@
 //! The value options of `profile save`: `--temp-limit <degrees C>`,
 //! `--power-limit <watts>`, `--core-current <amperes>`, `--input-current
-//! <amperes>`, `--memory-current <amperes>`, `--platform-budget <watts>`
-//! and `--mem-clock-offset <MHz>`, as typed. Only their form is checked
-//! here; the service judges every value.
+//! <amperes>`, `--memory-current <amperes>`, `--platform-budget <watts>`,
+//! `--mem-clock-offset <MHz>` and `--fans <setting>`, as typed. Only their
+//! form is checked here, by the parsers `tune set` uses; the service judges
+//! every value.
 
 use gt_core::{ControlId, TuningValues};
 
 use crate::source::CliError;
-use crate::tune::words::{is_negative_number, not_a_value, parse_value, what};
+use crate::tune::words::{add_typed, is_negative_number, what};
 use crate::usage;
 
 /// The example the messages of `profile save` give.
@@ -15,7 +16,7 @@ pub(super) const EXAMPLE: &str = "for example: gputuner profile save Quiet --tem
 
 /// The value options, with the control each sets, in the order the usage
 /// text lists them.
-const OPTIONS: [(&str, ControlId); 7] = [
+const OPTIONS: [(&str, ControlId); 8] = [
     ("--temp-limit", ControlId::GpuTempLimit),
     ("--power-limit", ControlId::PowerLimit),
     ("--core-current", ControlId::CoreRailCurrentLimit),
@@ -23,6 +24,7 @@ const OPTIONS: [(&str, ControlId); 7] = [
     ("--memory-current", ControlId::MemoryRailCurrentLimit),
     ("--platform-budget", ControlId::PlatformEnvelope),
     ("--mem-clock-offset", ControlId::MemClockOffset),
+    ("--fans", ControlId::Fans),
 ];
 
 /// The value options as they were typed, before they are read.
@@ -77,8 +79,7 @@ impl<'a> ValueOptions<'a> {
         let mut values = TuningValues::default();
         for ((_, id), typed) in OPTIONS.iter().zip(self.typed) {
             let Some(text) = typed else { continue };
-            let value = parse_value(*id, text).ok_or_else(|| not_a_value(*id, text, EXAMPLE))?;
-            values = values.with(*id, value).ok_or_else(|| not_a_value(*id, text, EXAMPLE))?;
+            values = add_typed(values, *id, text, EXAMPLE)?;
         }
         Ok(values)
     }

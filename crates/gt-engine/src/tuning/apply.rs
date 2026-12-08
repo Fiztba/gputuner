@@ -14,8 +14,9 @@
 //! handed in with the request; the engine never works it out.
 
 use gt_core::{
-    validate_gpu_temp_limit, validate_value, Applied, CapabilityState, ControlId, ControlInfo,
-    ControlReading, Partial, Profile, TuningSource, TuningValues,
+    fans_in_place, fans_present, validate_fans, validate_gpu_temp_limit, validate_value, Applied,
+    CapabilityState, ControlId, ControlInfo, ControlReading, ControlValue, FanBounds, FanPolicy,
+    FanSetting, FansReading, InPlace, Partial, Present, Profile, TuningSource, TuningValues,
 };
 
 use super::boot::BootSession;
@@ -120,9 +121,40 @@ fn blocked_by(error: &TuningStoreError) -> String {
 /// a ceiling, up to that ceiling and on the step (the ceiling itself
 /// whatever the grid); such a value is returned, for the check of the
 /// client's level. Without a ceiling, or above it, it is out of range.
-fn check_value(seen: &Seen, value: i64) -> Result<Option<AboveMax>, TuningError> {
+///
+/// The fans are checked by their own rules ([`validate_fans`]) against
+/// their range and `temps`: a refusal of a value is out of range; a speed
+/// this app would hold where the GPU's temperature or its limit cannot be
+/// read is not available.
+fn check_value(
+    seen: &Seen,
+    value: ControlValue,
+    temps: &Temps,
+) -> Result<Option<AboveMax>, TuningError> {
     let info = &seen.info;
     let refused = |refusal: String| TuningError::OutOfRange(refusal);
+    let value = match value {
+        ControlValue::Number(value) => value,
+        ControlValue::Fans(setting) => {
+            let Some(own) = &seen.own else {
+                let why =
+                    view::why_not_writable(info).unwrap_or_else(|| view::NO_RANGE_NOTE.to_owned());
+                return Err(not_available(info.id, &why));
+            };
+            let bounds = FanBounds {
+                min_percent: own.min,
+                max_percent: own.max,
+                temp_mc: temps.temp_mc,
+                limit_mc: temps.limit_mc,
+                to_apply: temps.to_apply,
+            };
+            return match validate_fans(&setting, &bounds) {
+                Ok(()) => Ok(None),
+                Err(refusal) if refusal.is_out_of_range() => Err(refused(refusal.to_string())),
+                Err(refusal) => Err(TuningError::NotAvailable(refusal.to_string())),
+            };
+        }
+    };
     if info.id == ControlId::GpuTempLimit {
         let (Some(min), Some(upper), Some(step)) = (info.min, info.max, info.step) else {
             return Err(not_available(info.id, view::NO_RANGE_NOTE));
@@ -160,13 +192,15 @@ fn check_value(seen: &Seen, value: i64) -> Result<Option<AboveMax>, TuningError>
 ///
 /// Returns the controls named whose write would be their first test, and
 /// the values above their factory maximum. Pure: `seen` is what the engine
-/// sees of each control in `read`.
+/// sees of each control in `read`, and `temps` what a fan setting is
+/// checked against besides its range.
 fn validate(
     seen: &[Seen],
     read: &Partial<Vec<ControlReading>>,
     values: &TuningValues,
-    to_apply: bool,
+    temps: &Temps,
 ) -> Result<Checked, TuningError> {
+    let to_apply = temps.to_apply;
     let find = |id: ControlId| seen.iter().find(|one| one.info.id == id);
     let mut unverified = Vec::new();
     for (id, _) in named(values) {
@@ -188,10 +222,85 @@ fn validate(
     let mut above = Vec::new();
     for (id, value) in named(values) {
         if let Some(one) = find(id) {
-            above.extend(check_value(one, value)?);
+            above.extend(check_value(one, value, temps)?);
         }
     }
     Ok(Checked { unverified, above })
+}
+
+/// What a fan setting is checked against besides its range: the GPU's
+/// temperature and its temperature limit, and whether the check is for an
+/// apply (only an apply needs the two to be read).
+#[derive(Debug, Clone, Copy, Default)]
+struct Temps {
+    /// The GPU's temperature now, in milli-degrees C.
+    temp_mc: Option<i64>,
+    /// The GPU temperature limit: the one named in the same values, else
+    /// the one in force.
+    limit_mc: Option<i64>,
+    /// Whether the check is for an apply.
+    to_apply: bool,
+    /// The highest speed the fans were driven to in the same sample, in
+    /// percent: where a temperature target starts when the fans are not
+    /// under manual control.
+    fan_duty: Option<u32>,
+}
+
+/// The first speed of a setting the fan loop runs, written by the apply
+/// itself, in percent, within the card's range in `reading`: a curve at the
+/// temperature of the apply's sample (its maximum when there is none); a
+/// target at the fans' current speed (the speed they are driven to where
+/// every fan is under manual control, else the speed the sample says they
+/// were driven to, else the card's maximum), kept between the target's floor
+/// and the card's maximum. `None` for every other setting, which is written
+/// as such. Pure.
+fn first_speed(setting: &FanSetting, reading: &FansReading, temps: &Temps) -> Option<u32> {
+    let (min, max) = (reading.min_percent, reading.max_percent.max(reading.min_percent));
+    match setting {
+        FanSetting::Curve { points } => {
+            let at = temps.temp_mc.and_then(|temp| points.percent_at(temp));
+            Some(at.unwrap_or(max).clamp(min, max))
+        }
+        FanSetting::Target { floor_percent, .. } => {
+            let manual = !reading.fans.is_empty()
+                && reading.fans.iter().all(|fan| matches!(fan.policy, Ok(FanPolicy::Manual)));
+            let commanded = reading.fans.iter().map(|fan| fan.target_percent.as_ref().ok().copied());
+            let commanded: Option<Vec<u32>> = commanded.collect();
+            let now = commanded
+                .filter(|_| manual)
+                .and_then(|speeds| speeds.into_iter().max())
+                .or(temps.fan_duty)
+                .unwrap_or(max);
+            let floor = floor_percent.unwrap_or(min).clamp(min, max);
+            Some(now.clamp(floor, max))
+        }
+        FanSetting::Automatic | FanSetting::Fixed { .. } | FanSetting::Max => None,
+    }
+}
+
+/// What `values` are checked against for the fans on `target`. Asks the
+/// backend for nothing unless `values` name a fan setting that needs the
+/// temperature: then the temperature is taken from a sample made now
+/// (`core_temp_mc`), and the limit is the one `values` names, else the
+/// GPU temperature limit read now in `read`, else the sample's. Reads only.
+fn temps_for(
+    target: &Target<'_>,
+    read: &Partial<Vec<ControlReading>>,
+    values: &TuningValues,
+    to_apply: bool,
+) -> Temps {
+    let named_limit = values.gpu_temp_limit_mc.map(i64::from);
+    let needs = values.fans.is_some_and(|setting| setting.needs_temperature());
+    if !needs || !to_apply {
+        let limit_mc = named_limit.or_else(|| current_of(read, ControlId::GpuTempLimit).ok());
+        return Temps { temp_mc: None, limit_mc, to_apply, fan_duty: None };
+    }
+    let sample = target.backend.sample(target.id, 0).value;
+    let limit_mc = named_limit
+        .or_else(|| current_of(read, ControlId::GpuTempLimit).ok())
+        .or(sample.temp_limit_mc.map(i64::from));
+    let fan_duty = sample.fans.iter().filter_map(|fan| fan.duty_percent).max();
+    Temps { temp_mc: sample.core_temp_mc.map(i64::from), limit_mc, to_apply, fan_duty }
 }
 
 /// What this apply does with the platform controller's GPU target
@@ -235,18 +344,57 @@ fn plan_target(
     Ok(plan)
 }
 
+/// What the hardware holds now for the controls an apply names.
+struct PresentValues {
+    /// The values, as the journal records them as what was there before.
+    values: TuningValues,
+    /// The controls whose value the apply would not change: a number that is
+    /// there already, or fans that hold one setting and hold the one asked
+    /// for already. Writing them shows nothing, so they cannot be confirmed
+    /// by this apply.
+    unchanged: Vec<ControlId>,
+}
+
 /// The values the hardware holds now for the controls `values` names.
+///
+/// The fans are read through the backend's read of the fans. Where they
+/// hold one setting (`automatic`, or `fixed` at one speed) that setting is
+/// recorded; where they hold none, `automatic` is recorded, which is what
+/// any put-back gives them anyway, and any apply over them counts as a
+/// change. Fans that cannot be read cannot be changed.
 fn present_values(
+    target: &Target<'_>,
     read: &Partial<Vec<ControlReading>>,
     values: &TuningValues,
-) -> Result<TuningValues, TuningError> {
+) -> Result<PresentValues, TuningError> {
     let mut present = TuningValues::default();
-    for (id, _) in named(values) {
-        let now = current_of(read, id).map_err(|why| not_available(id, &why))?;
-        let held = present.with(id, now);
-        present = held.ok_or_else(|| not_available(id, "its value is out of range"))?;
+    let mut unchanged = Vec::new();
+    for (id, wanted) in named(values) {
+        match wanted {
+            ControlValue::Number(wanted) => {
+                let now = current_of(read, id).map_err(|why| not_available(id, &why))?;
+                let held = present.with(id, now);
+                present = held.ok_or_else(|| not_available(id, "its value is out of range"))?;
+                if now == wanted {
+                    unchanged.push(id);
+                }
+            }
+            ControlValue::Fans(wanted) => {
+                let reading = target.backend.read_fans(target.id);
+                let reading = reading.map_err(|error| not_available(id, &error.to_string()))?;
+                let (now, one) = match fans_present(&reading) {
+                    Present::One(setting) => (setting, true),
+                    Present::NotOne(_) => (FanSetting::Automatic, false),
+                    Present::Unread(why) => return Err(not_available(id, &why)),
+                };
+                present.fans = Some(now);
+                if one && matches!(fans_in_place(&wanted, &reading), InPlace::Yes(_)) {
+                    unchanged.push(id);
+                }
+            }
+        }
     }
-    Ok(present)
+    Ok(PresentValues { values: present, unchanged })
 }
 
 impl Tuning {
@@ -275,6 +423,9 @@ impl Tuning {
         } else {
             (None, Vec::new())
         };
+        // The fans' own read, where the backend reports them as a control.
+        let has_fans = read.value.iter().any(|reading| reading.id == ControlId::Fans);
+        let fans = has_fans.then(|| target.backend.read_fans(target.id));
         let mem = self.mem();
         let journal = mem.journal.as_ref();
         let entry = journal.ok().and_then(|journal| journal.entry(target.id));
@@ -292,12 +443,18 @@ impl Tuning {
         });
         let blocked =
             home.folder().err().or(unknown).or(not_seen).or_else(|| mem.blocked.clone());
+        let fan_loop =
+            self.fan_loop_info(target.id, applied.and_then(|entry| entry.applied.fans).as_ref());
         let known = |id: ControlId| {
             let failed =
                 mem.failed.iter().find(|(gpu, control, _)| gpu == target.id && *control == id);
             Known {
                 baseline: target.baseline.as_ref(),
                 applied: applied.and_then(|entry| entry.applied.value(id)),
+                applied_fans: applied
+                    .filter(|_| id == ControlId::Fans)
+                    .and_then(|entry| entry.applied.fans),
+                fan_loop: (id == ControlId::Fans).then_some(&fan_loop),
                 before: applied.and_then(|entry| entry.before.value(id)),
                 confirmed: mem.confirmed.as_ref().is_ok_and(|c| c.holds(pci, branch, id)),
                 failed: failed.map(|(_, _, reason)| reason.as_str()),
@@ -307,7 +464,7 @@ impl Tuning {
                 raised_factory: view::raised_factory(id, &raised),
             }
         };
-        view::all(read, known, map.as_ref())
+        view::all(read, fans.as_ref(), known, map.as_ref())
     }
 
     /// Checks `values` against what `target` allows now, the way an apply
@@ -326,7 +483,8 @@ impl Tuning {
     ) -> Result<Vec<AboveMax>, TuningError> {
         let read = target.backend.read_controls(target.id);
         let seen = self.seen(home, target, &read);
-        validate(&seen, &read, values, false).map(|checked| checked.above)
+        let temps = temps_for(target, &read, values, false);
+        validate(&seen, &read, values, &temps).map(|checked| checked.above)
     }
 
     /// The values of `values` above their control's factory maximum on
@@ -449,20 +607,46 @@ impl Tuning {
         // 1. Validate against what the hardware reports now.
         let read = target.backend.read_controls(target.id);
         let seen = self.seen(home, target, &read);
-        let Checked { unverified, above } = validate(&seen, &read, values, true)?;
+        let temps = temps_for(target, &read, values, true);
+        let Checked { unverified, above } = validate(&seen, &read, values, &temps)?;
         if request.level < ApplyLevel::Override {
             if let Some(first) = above.first() {
                 return Err(needs_override(first));
             }
         }
+        // A fan setting of this app's is run by the fan loop from here on,
+        // within the card's range read now. A curve or a target is never
+        // written as such: the apply writes its first speed, and the journal
+        // records the setting.
+        let guarded = values.fans.filter(FanSetting::guarded);
+        let fans_now = match guarded {
+            Some(_) => Some(
+                target
+                    .backend
+                    .read_fans(target.id)
+                    .map_err(|error| not_available(ControlId::Fans, &error.to_string()))?,
+            ),
+            None => None,
+        };
+        let first = guarded.zip(fans_now.as_ref()).and_then(|(setting, now)| match setting {
+            FanSetting::Fixed { percent } => Some(percent),
+            _ => first_speed(&setting, now, &temps),
+        });
+        let written = match (values.fans, first) {
+            (Some(setting), Some(percent)) if setting.run_by_loop() => {
+                TuningValues { fans: Some(FanSetting::Fixed { percent }), ..*values }
+            }
+            _ => *values,
+        };
+        let range = fans_now.as_ref().map(|now| (now.min_percent, now.max_percent.max(now.min_percent)));
 
         // 2. The present values, read just now.
-        let present = present_values(&read, values)?;
+        let PresentValues { values: present, unchanged } = present_values(target, &read, &written)?;
         // A value that is already there reads back whether or not the driver
         // takes values, so writing it shows nothing: only a control whose
         // value this apply changes can be confirmed by it.
         let unverified: Vec<ControlId> =
-            unverified.into_iter().filter(|id| values.value(*id) != present.value(*id)).collect();
+            unverified.into_iter().filter(|id| !unchanged.contains(id)).collect();
         let journal = self.journal().unwrap_or_default();
         let previous = journal.entry(target.id);
         // An entry that names another GPU model under this id is not built on.
@@ -515,8 +699,16 @@ impl Tuning {
         // 4. Write and read back: the platform controller's GPU target
         //    first, when it is to be made right, then control by control in
         //    the fixed order.
-        match write_with_target(target, values, plan.write) {
-            Ok(()) => Ok(self.finish(home, target, entry, unverified)),
+        //    A setting the fan loop runs is written as its first speed.
+        match write_with_target(target, &written, plan.write) {
+            Ok(notes) => {
+                let applied = self.finish(home, target, entry, unverified, notes);
+                // The loop starts at the speed written and read back; an
+                // apply of `max` or `automatic` ends the one that ran.
+                let temps = (temps.limit_mc, temps.temp_mc);
+                self.fans_applied(target.id, values, first, range, temps);
+                Ok(applied)
+            }
             Err(Stopped { failure, .. }) => Err(self.undo(home, target, &entry, failure)),
         }
     }

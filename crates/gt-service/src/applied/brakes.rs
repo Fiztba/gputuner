@@ -22,12 +22,29 @@ use crate::slot::EngineSlot;
 /// nothing raised applied each costs one look at memory. Returns how many
 /// samples were handed on.
 ///
+/// Each sample is also handed to the fan loop ([`Engine::fan_event`]) in
+/// the same pass through the gate: while a fan setting of this app's is
+/// applied, it **writes the fans** when the speed wanted changes, and lets
+/// them go to the driver when it must. Its lines are logged (the guard
+/// taking hold and letting go, the loop letting go, a fan setting applied
+/// again), and a fan setting found gone is logged as the watch logs a drop;
+/// a loop that works says nothing.
+///
 /// A sample whose handling panics is that sample's loss only; the panic is
 /// in the log.
 pub fn feed_brakes(engine: &Engine, slot: &EngineSlot, samples: &Receiver<SampleEvent>) -> usize {
     let mut fed = 0;
     for event in samples.try_iter() {
-        let counted = || slot.change_hardware(|| engine.brake_event(&event)).ok();
+        let counted = || {
+            slot.change_hardware(|| {
+                let mut lines = engine.brake_event(&event);
+                let fans = engine.fan_event(&event);
+                lines.extend(fans.lines);
+                lines.extend(fans.dropped.iter().map(super::dropped_line));
+                lines
+            })
+            .ok()
+        };
         let lines = catch_unwind(AssertUnwindSafe(counted)).ok().flatten();
         if let Some(lines) = lines {
             fed += 1;

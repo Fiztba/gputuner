@@ -239,6 +239,7 @@ public sealed partial class TuningViewModel
     private void OnLimitMoved()
     {
         Raise(nameof(CanApply));
+        Raise(nameof(CanApplyPending));
         Raise(nameof(CanNameProfile));
         Raise(nameof(CanSaveProfile));
         Raise(nameof(SaveProfileNote));
@@ -296,14 +297,17 @@ public sealed partial class TuningViewModel
     {
         var mayAct = _client is not null && !_calling;
         foreach (var row in Limits) row.Allow(mayAct);
+        // The fans' choice waits out a raise as the CPU limits do: its apply is under way.
+        Fans.Allow(mayAct && _raise is null);
         _cpu?.Allow(mayAct && _raise is null);
         ShowElevationLine();
     }
 
-    /// <summary>Puts every limit's slider back on what the service reports.</summary>
+    /// <summary>Puts every limit's slider, and the fans' choice, back on what the service reports.</summary>
     private void RestLimits()
     {
         foreach (var row in Limits) row.Rest();
+        Fans.Rest();
     }
 
     /// <summary>

@@ -177,7 +177,7 @@ impl Tuning {
         }
         let target = targets.iter().find(|target| target.id == gpu);
         let target = target.ok_or("the GPU is not there to be read")?;
-        in_place(target, values)
+        in_place(target, values, self.commanded_for(gpu, values))
     }
 
     /// Notes that what was applied to `gpu` at start was taken away on

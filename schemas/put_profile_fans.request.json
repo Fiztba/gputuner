@@ -1,0 +1,32 @@
+{
+  "id": 33,
+  "method": "put_profile",
+  "params": {
+    "profile": {
+      "id": null,
+      "name": "Quiet curve",
+      "gpu": "pci-10de-2860-0100",
+      "values": {
+        "power_limit_mw": 120000,
+        "fans": {
+          "mode": "curve",
+          "points": [
+            {
+              "temp_mc": 40000,
+              "percent": 30
+            },
+            {
+              "temp_mc": 60000,
+              "percent": 55
+            },
+            {
+              "temp_mc": 80000,
+              "percent": 100
+            }
+          ]
+        }
+      },
+      "apply_at_start": false
+    }
+  }
+}

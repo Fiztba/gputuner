@@ -42,6 +42,9 @@ public partial class PagesView : UserControl
     public PagesView()
     {
         InitializeComponent();
+        // The Fans entry is listed only while the GPU has the page.
+        PageList.Items.Remove(FansEntry);
+        PageList.SelectedItem = EntryOf(Pages.SelectedIndex);
         DataContextChanged += (_, _) => Follow(DataContext as MainViewModel);
         Follow(DataContext as MainViewModel);
         SizeChanged += (_, e) => IsCompact = e.NewSize.Width < CompactBelow;
@@ -65,6 +68,46 @@ public partial class PagesView : UserControl
 
     internal BudgetView BudgetViewPage => BudgetPage;
 
+    internal FansView FansViewPage => FansPage;
+
+    /// <summary>The page each entry of the sidebar leads to, by the page's index.</summary>
+    private int PageOf(ListBoxItem entry) =>
+        ReferenceEquals(entry, OverviewEntry) ? MainViewModel.OverviewPageIndex
+        : ReferenceEquals(entry, LimitsEntry) ? MainViewModel.LimitsPageIndex
+        : ReferenceEquals(entry, FansEntry) ? MainViewModel.FansPageIndex
+        : ReferenceEquals(entry, ProfilesEntry) ? MainViewModel.ProfilesPageIndex
+        : MainViewModel.BudgetPageIndex;
+
+    private ListBoxItem EntryOf(int page) => page switch
+    {
+        MainViewModel.OverviewPageIndex => OverviewEntry,
+        MainViewModel.LimitsPageIndex => LimitsEntry,
+        MainViewModel.FansPageIndex => FansEntry,
+        MainViewModel.ProfilesPageIndex => ProfilesEntry,
+        _ => BudgetEntry,
+    };
+
+    /// <summary>Lists the Fans entry after Limits, or takes it away; the page shown follows.</summary>
+    private void ShowFansEntry(bool shown)
+    {
+        var listed = PageList.Items.Contains(FansEntry);
+        if (shown && !listed) PageList.Items.Insert(PageList.Items.IndexOf(LimitsEntry) + 1, FansEntry);
+        if (!shown && listed)
+        {
+            if (Pages.SelectedIndex == MainViewModel.FansPageIndex) Pages.SelectedIndex = MainViewModel.LimitsPageIndex;
+            PageList.Items.Remove(FansEntry);
+        }
+
+        PageList.SelectedItem = EntryOf(Pages.SelectedIndex);
+    }
+
+    private void OnEntryChosen(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.OriginalSource, PageList) || PageList.SelectedItem is not ListBoxItem entry) return;
+        var page = PageOf(entry);
+        if (Pages.SelectedIndex != page) Pages.SelectedIndex = page;
+    }
+
     private static void OnCompactChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         var view = (PagesView)d;
@@ -78,16 +121,27 @@ public partial class PagesView : UserControl
         _window = window;
         if (window is null) return;
         window.PropertyChanged += OnWindowChanged;
+        ShowFansEntry(window.HasFansPage);
         // The frame shows the page the window is on (the first, when it opens).
-        if (window.SelectedPage >= 0 && window.SelectedPage < Pages.Items.Count) Pages.SelectedIndex = window.SelectedPage;
+        if (Shows(window.SelectedPage)) Pages.SelectedIndex = window.SelectedPage;
         else window.SelectedPage = Pages.SelectedIndex;
     }
 
+    /// <summary>True when <paramref name="page"/> is one the frame shows now: Fans only while it is listed.</summary>
+    private bool Shows(int page) =>
+        page >= 0 && page < Pages.Items.Count && (page != MainViewModel.FansPageIndex || PageList.Items.Contains(FansEntry));
+
     private void OnWindowChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (_window is not { } window) return;
+        if (e.PropertyName == nameof(MainViewModel.HasFansPage))
+        {
+            ShowFansEntry(window.HasFansPage);
+            return;
+        }
+
         if (e.PropertyName != nameof(MainViewModel.SelectedPage)) return;
-        if (_window is { } window && window.SelectedPage != Pages.SelectedIndex
-            && window.SelectedPage >= 0 && window.SelectedPage < Pages.Items.Count)
+        if (window.SelectedPage != Pages.SelectedIndex && Shows(window.SelectedPage))
         {
             Pages.SelectedIndex = window.SelectedPage;
         }
@@ -96,17 +150,21 @@ public partial class PagesView : UserControl
     private void OnPageChosen(object sender, SelectionChangedEventArgs e)
     {
         // Only the pages' own choice: a list on a page raises the same event as it bubbles.
-        if (!ReferenceEquals(e.OriginalSource, Pages) || _window is null) return;
+        if (!ReferenceEquals(e.OriginalSource, Pages)) return;
+        PageList.SelectedItem = EntryOf(Pages.SelectedIndex);
+        if (_window is null) return;
         _window.SelectedPage = Pages.SelectedIndex;
     }
 
-    /// <summary>Ctrl+Tab and Ctrl+Shift+Tab move to the next or the previous page, as a tab strip did.</summary>
+    /// <summary>Ctrl+Tab and Ctrl+Shift+Tab move to the next or the previous page in the sidebar's order, as a tab strip did.</summary>
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Tab || (Keyboard.Modifiers & ModifierKeys.Control) == 0 || !Pages.IsVisible) return;
         var back = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
-        var count = Pages.Items.Count;
-        Pages.SelectedIndex = (Pages.SelectedIndex + (back ? count - 1 : 1)) % count;
+        var count = PageList.Items.Count;
+        var at = PageList.Items.IndexOf(EntryOf(Pages.SelectedIndex));
+        var next = (ListBoxItem)PageList.Items[(at + (back ? count - 1 : 1)) % count];
+        Pages.SelectedIndex = PageOf(next);
         e.Handled = true;
     }
 

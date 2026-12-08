@@ -6,9 +6,11 @@
 //! `total_board_power` policy's own limit and the three current limits each
 //! through its own policy's limit (see [`crate::nvapi::power::write`]),
 //! the platform power budget through the envelope of the platform power
-//! controller's packet (see [`crate::nvapi::platform`]), and the memory
-//! clock offset through NVML's one set call (see [`crate::nvml::write`] and
-//! the `mem_clock` submodule); the `controls` submodule holds all four.
+//! controller's packet (see [`crate::nvapi::platform`]), the memory clock
+//! offset through NVML's clock offsets' set call (see [`crate::nvml::write`]
+//! and the `mem_clock` submodule), and the fans through NVML's two fan set
+//! calls (the same module, and the `fans` submodule); the `controls`
+//! submodule holds all five.
 //! [`GpuBackend::write_platform_target`] sets the
 //! platform controller's GPU target through the same packet (the `target`
 //! submodule): only the engine calls it, for an apply of the power limit
@@ -61,6 +63,7 @@ mod close;
 mod controls;
 mod currents;
 mod errors;
+mod fans;
 mod identity;
 mod lever;
 mod limiter;
@@ -82,8 +85,9 @@ pub use power::PlatformUnavailable;
 
 /// PCI vendor id of NVIDIA.
 const NVIDIA_VENDOR_ID: u16 = 0x10DE;
-/// Reason given for fans when the driver exposes none.
-pub const FANS_BY_LAPTOP: &str = "fans are controlled by the laptop";
+/// Reason given for the fans, and for fan control, when the driver reports
+/// none: true of a laptop's GPU and of a card cooled by something else.
+pub const NO_FANS_OF_ITS_OWN: &str = gt_core::fans::NO_FANS_OF_ITS_OWN;
 /// Prefix of the registry values that mark a power-ceiling override.
 pub const ROM_OVERRIDE_PREFIX: &str = "romOverride";
 
@@ -584,9 +588,9 @@ impl GpuBackend for NvidiaBackend {
     /// One reading for each control this GPU has, in the order they are
     /// written in: the GPU temperature limit, the power limit, each current
     /// limit whose policy the driver reports, the platform power budget on a
-    /// machine whose platform controller answers, and the memory clock
-    /// offset where NVML answers its get call (see the `controls`
-    /// submodule). Read-only.
+    /// machine whose platform controller answers, the memory clock offset
+    /// where NVML answers its get call, and the fans' range where the GPU
+    /// reports fans (see the `controls` submodule). Read-only.
     fn read_controls(&self, gpu: &GpuId) -> Partial<Vec<ControlReading>> {
         match self.check(gpu) {
             Ok(()) => self.read_control_readings(),
@@ -594,10 +598,34 @@ impl GpuBackend for NvidiaBackend {
         }
     }
 
+    /// The fans' range and every fan's control policy and target speed,
+    /// through NVML's get calls (see the `fans` submodule). Read-only.
+    fn read_fans(&self, gpu: &GpuId) -> Result<gt_core::fans::FansReading, GpuError> {
+        self.check(gpu)?;
+        let libs = self.lock();
+        let dev = self.nvml_device(&libs)?;
+        fans::read_fans(&dev)
+    }
+
+    /// Sets every fan to `percent` through NVML, after the checks the fans'
+    /// write makes (the set call is exported, the GPU reports fans, the
+    /// speed lies within the range read now), every fan tried (see the
+    /// `fans` submodule). **Writes to the driver.** Only the engine's fan
+    /// loop calls this, for a GPU whose journal holds a fan setting of this
+    /// app's as applied.
+    fn set_fan_speed(&self, gpu: &GpuId, percent: u32) -> Result<(), GpuError> {
+        self.refuse_write_if_closed()?;
+        self.check(gpu)?;
+        let libs = self.lock();
+        let dev = self.nvml_device(&libs)?;
+        fans::write_fan_speed(&dev, percent)
+    }
+
     /// Sets what `values` names: the GPU temperature limit, the power limit
     /// through the `total_board_power` policy, the current limits through
     /// their own policies, the platform power budget through the platform
-    /// controller's envelope, and the memory clock offset through NVML.
+    /// controller's envelope, and the memory clock offset and the fans
+    /// through NVML.
     /// **Writes to the driver and to the platform controller.** Only the
     /// engine's apply calls this, after it has validated the values and
     /// written its journal.

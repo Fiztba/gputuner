@@ -80,13 +80,6 @@ public sealed partial class TuningViewModel
               "to run as administrator.");
     }
 
-    /// <summary>"the power limit is now 145 W and the GPU temperature limit is now 80 °C"; null for nothing.</summary>
-    private static string? NowWords(IEnumerable<(LimitKind Kind, long Value)> values)
-    {
-        var parts = values.Select(v => $"{v.Kind.InSentence} is now {v.Kind.Show(v.Value)}").ToList();
-        return parts.Count == 0 ? null : LimitKinds.Join(parts);
-    }
-
     /// <summary>
     /// What the service applied of <paramref name="sent"/>, as the answer gives it; then which
     /// of them were confirmed for the first time. <paramref name="lead"/> is the start of the
@@ -97,7 +90,10 @@ public sealed partial class TuningViewModel
     {
         var applied = LimitValues.Known(result?.State?.Applied);
         var named = applied.Where(v => sent.Contains(v.Kind)).ToList();
-        var text = NowWords(named) is { } now ? lead + ": " + now + "." : lead + ".";
+        var parts = named.Select(v => $"{v.Kind.InSentence} is now {v.Kind.Show(v.Value)}").ToList();
+        // The fans, when they were sent, in the words of the setting the service says is applied.
+        if (sent.Contains(LimitKinds.Fans) && FanText.Now(LimitValues.Fans(result?.State?.Applied)) is { } fans) parts.Add(fans);
+        var text = parts.Count > 0 ? lead + ": " + LimitKinds.Join(parts) + "." : lead + ".";
 
         var confirmed = sent.Where(kind => (result?.FirstConfirmed ?? []).Contains(kind.Id)).ToList();
         if (confirmed.Count == 1 && sent.Count == 1)
@@ -115,5 +111,5 @@ public sealed partial class TuningViewModel
 
     /// <summary>The kinds a set of values names, the ones this window knows, in the order the service writes them.</summary>
     internal static IReadOnlyList<LimitKind> KindsOf(TuningValues? values) =>
-        LimitValues.Known(values).Select(v => v.Kind).ToList();
+        [.. LimitValues.Known(values).Select(v => v.Kind), .. LimitValues.Fans(values) is null ? [] : new[] { LimitKinds.Fans }];
 }

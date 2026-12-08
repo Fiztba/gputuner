@@ -83,6 +83,8 @@ pub(crate) fn values(set: &Value) -> String {
         let unit = known(name).map(ControlId::unit).filter(|unit| key.ends_with(suffix(*unit)));
         let shown = match (unit, value.as_i64()) {
             (Some(unit), Some(number)) => unit.format(number),
+            // The fans hold a setting in words: `fixed 60 %`.
+            _ if key == ControlId::Fans.as_str() => fan_setting(value),
             _ => scalar(key, value),
         };
         format!("{} {shown}", heading(name))
@@ -104,11 +106,23 @@ pub(crate) fn values(set: &Value) -> String {
     }
 }
 
+/// A fan setting as the wire carries it, in words: `automatic`, `fixed 60
+/// %`, `maximum`, `curve 40 C 30 %, 60 C 55 %, 80 C 100 %`, `target 70 C,
+/// floor 30 %`. One this build cannot read keeps the generic rendering.
+fn fan_setting(value: &Value) -> String {
+    match serde_json::from_value::<gt_core::FanSetting>(value.clone()) {
+        Ok(setting) => setting.text(),
+        Err(_) => scalar("fans", value),
+    }
+}
+
 /// The lines of one control: its state with the reason or the note, the
 /// value now, the value this app applied, the range, the ceiling when a
 /// raised one is in force, and the step.
 /// `applied_known` is false when what is applied could not be read: a
 /// control that names no applied value is then not said to have none.
+/// The fans have no one number: their setting now and the one applied come
+/// from `fans`, followed by a line for each fan.
 fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
     let unit = &control["unit"];
     let id = control["id"].as_str().unwrap_or("unnamed control");
@@ -127,12 +141,38 @@ fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
     if control["state"] == "unavailable" {
         return;
     }
-    let _ = writeln!(out, "      now: {}", value("current"));
-    let applied = match &control["applied"] {
-        Value::Null if applied_known => "nothing".to_owned(),
+    let fans = &control["fans"];
+    let now = match &fans["setting"] {
+        _ if fans.is_null() => value("current"),
+        Value::Null => "not at one setting".to_owned(),
+        setting => fan_setting(setting),
+    };
+    let _ = writeln!(out, "      now: {now}");
+    let applied = match (&control["applied"], &fans["applied"]) {
+        (_, setting) if !setting.is_null() => fan_setting(setting),
+        (Value::Null, _) if applied_known => "nothing".to_owned(),
         _ => value("applied"),
     };
     let _ = writeln!(out, "      applied by GPUTuner: {applied}");
+    // A fan setting the service holds: the speed it commands now, and the
+    // guard only while it holds.
+    if let Some(percent) = fans["commanded_percent"].as_u64() {
+        let _ = writeln!(out, "      speed now: {percent} %");
+    }
+    if fans["guard_holds"] == true {
+        let _ = writeln!(
+            out,
+            "      guard: every fan is at maximum, because the GPU came within 5 C of its \
+             temperature limit"
+        );
+    }
+    if let Some(why) = fans["not_given_back"].as_str() {
+        let _ = writeln!(
+            out,
+            "      the fans could not be given back to the driver's own control yet ({why}); the \
+             service tries again every few seconds"
+        );
+    }
     if control["min"].is_null() && control["max"].is_null() {
         let _ = writeln!(out, "      range: {NA}");
     } else {
@@ -155,6 +195,30 @@ fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
              above it"
         );
     }
+    for fan in list(&fans["fans"]) {
+        fan_line(out, fan);
+    }
+}
+
+/// The line of one fan beside the control `fans`: who controls it and the
+/// speed it is driven to, `fan 0: manual, 60 %`; `n/a` for what could not
+/// be read.
+fn fan_line(out: &mut String, fan: &Value) {
+    let index = scalar("index", &fan["index"]);
+    let policy = match &fan["policy"] {
+        Value::String(policy) if policy == "driver" => "the driver's control".to_owned(),
+        Value::String(policy) => policy.replace('_', " "),
+        Value::Object(other) => match other.get("unknown") {
+            Some(raw) => format!("a policy this build does not know ({raw})"),
+            None => scalar("policy", &fan["policy"]),
+        },
+        other => scalar("policy", other),
+    };
+    let speed = match fan["target_percent"].as_i64() {
+        Some(percent) => format!("{percent} %"),
+        None => NA.to_owned(),
+    };
+    let _ = writeln!(out, "      fan {index}: {policy}, {speed}");
 }
 
 /// The line of a control whose ceiling a raised override has put above its

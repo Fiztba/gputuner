@@ -8,8 +8,18 @@
 //! Controls are written one at a time, in the fixed order of
 //! [`ControlId::ALL`], wherever values are written or put back. No control
 //! depends on another, so the order never changes.
+//!
+//! Every control holds one number but the fans, whose setting is read back
+//! through the backend's own read of the fans ([`check`]): `automatic` is in
+//! place where every fan is under the driver's control, a speed where every
+//! fan is under manual control at the speed commanded, one percent either
+//! way included. A put-back of the fans always gives them back to the
+//! driver ([`handed_back`]), whatever they held before.
 
-use gt_core::{ControlId, ControlReading, GpuError, Partial, TuningValues};
+use gt_core::{
+    fans_in_place, fans_in_place_commanded, Commanded, ControlId, ControlReading, ControlValue,
+    FanSetting, GpuError, InPlace, Partial, TuningValues,
+};
 
 use super::target::{plan_for_put_back, target_now, write_target, TargetFault};
 use super::Target;
@@ -20,10 +30,16 @@ pub(super) fn show(id: ControlId, value: i64) -> String {
     id.unit().format(value)
 }
 
-/// The controls `values` names, each with its value.
-pub(super) fn named(values: &TuningValues) -> Vec<(ControlId, i64)> {
-    let pair = |id: ControlId| values.value(id).map(|value| (id, value));
-    values.controls().into_iter().filter_map(pair).collect()
+/// The controls `values` names, each with its value: the fans with their
+/// setting.
+pub(super) fn named(values: &TuningValues) -> Vec<(ControlId, ControlValue)> {
+    values.settings()
+}
+
+/// `values` as a put-back writes them: the fans, whatever they held, given
+/// back to the driver (`automatic`). Every other value as it is.
+pub(crate) fn handed_back(values: &TuningValues) -> TuningValues {
+    TuningValues { fans: values.fans.map(|_| FanSetting::Automatic), ..*values }
 }
 
 /// The current value of `id` in what a backend read, or why there is none.
@@ -50,13 +66,76 @@ pub(super) fn error_about(
     read.error_for(id.as_str()).or_else(general)
 }
 
+/// What a control reads now against a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Check {
+    /// It holds the value. For the fans, a note for the log when a fan's
+    /// speed reads one percent off.
+    Holds(Option<String>),
+    /// It holds something else: what it reads, as text.
+    Differs(String),
+    /// It could not be read: why.
+    Unread(String),
+}
+
+/// Whether control `id` holds `value` now: a number against `read`, the
+/// fans through a read of the fans of their own. Reads only.
+pub(super) fn check(
+    target: &Target<'_>,
+    read: &Partial<Vec<ControlReading>>,
+    id: ControlId,
+    value: ControlValue,
+) -> Check {
+    check_with(target, read, id, value, None)
+}
+
+/// [`check`], with the fans judged against what the fan loop last commanded
+/// when `commanded` names it ([`gt_core::fans_in_place_commanded`]): a
+/// setting the loop runs is in place where every fan is under manual
+/// control at that speed, one percent either way included. Without it a
+/// curve or a target is judged by the loose rule of [`fans_in_place`].
+/// Reads only.
+pub(super) fn check_with(
+    target: &Target<'_>,
+    read: &Partial<Vec<ControlReading>>,
+    id: ControlId,
+    value: ControlValue,
+    commanded: Option<Commanded>,
+) -> Check {
+    if let (ControlValue::Fans(_), Some(commanded)) = (value, commanded) {
+        return match target.backend.read_fans(target.id) {
+            Err(error) => Check::Unread(error.to_string()),
+            Ok(reading) => match fans_in_place_commanded(commanded, &reading) {
+                InPlace::Yes(note) => Check::Holds(note),
+                InPlace::No(now) => Check::Differs(now),
+                InPlace::Unread(why) => Check::Unread(why),
+            },
+        };
+    }
+    match value {
+        ControlValue::Number(wanted) => match current_of(read, id) {
+            Ok(now) if now == wanted => Check::Holds(None),
+            Ok(now) => Check::Differs(show(id, now)),
+            Err(why) => Check::Unread(why),
+        },
+        ControlValue::Fans(setting) => match target.backend.read_fans(target.id) {
+            Err(error) => Check::Unread(error.to_string()),
+            Ok(reading) => match fans_in_place(&setting, &reading) {
+                InPlace::Yes(note) => Check::Holds(note),
+                InPlace::No(now) => Check::Differs(now),
+                InPlace::Unread(why) => Check::Unread(why),
+            },
+        },
+    }
+}
+
 /// How the write of one control went wrong.
 pub(super) enum Failure {
     /// The backend's write call failed.
-    Call { control: ControlId, wanted: i64, error: GpuError },
+    Call { control: ControlId, wanted: ControlValue, error: GpuError },
     /// The value did not read back as it was written; `found` is what it
-    /// reads now, or why it could not be read.
-    Mismatch { control: ControlId, wanted: i64, found: Result<i64, String> },
+    /// reads now as text, or why it could not be read.
+    Mismatch { control: ControlId, wanted: ControlValue, found: Result<String, String> },
     /// The value to put back is outside the range the hardware reports
     /// now. Nothing was written.
     OutsideRange { control: ControlId, value: i64, min: i64, max: i64 },
@@ -79,9 +158,15 @@ impl Failure {
     }
 
     /// Whether the driver refused the write outright, so that nothing it
-    /// was asked for changed.
+    /// was asked for changed. A write of the fans that failed may have
+    /// changed the fans before the one that failed, so it is never such a
+    /// refusal.
     pub(super) fn refused(&self) -> bool {
-        matches!(self, Self::Call { .. } | Self::Target(TargetFault::Call { .. }))
+        match self {
+            Self::Call { control, .. } => *control != ControlId::Fans,
+            Self::Target(TargetFault::Call { .. }) => true,
+            _ => false,
+        }
     }
 
     /// The failure as a sentence about one control out of several: it
@@ -96,8 +181,8 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Call { error, .. } => write!(f, "the driver did not accept the write ({error})"),
-            Self::Mismatch { control, found: Ok(found), .. } => {
-                write!(f, "it reads {} after the write", show(*control, *found))
+            Self::Mismatch { found: Ok(found), .. } => {
+                write!(f, "it reads {found} after the write")
             }
             Self::Mismatch { found: Err(why), .. } => {
                 write!(f, "it could not be read after the write ({why})")
@@ -136,7 +221,7 @@ pub(super) fn write_with_target(
     target: &Target<'_>,
     values: &TuningValues,
     target_first: Option<u32>,
-) -> Result<(), Stopped> {
+) -> Result<Vec<String>, Stopped> {
     if let Some(wanted) = target_first {
         if let Err(fault) = write_target(target.backend, target.id, wanted) {
             return Err(Stopped { failure: Failure::Target(fault), written: Vec::new() });
@@ -147,14 +232,20 @@ pub(super) fn write_with_target(
 
 /// **Writes to hardware.** Writes `values` control by control and reads
 /// each one back before the next is written. Stops at the first that fails
-/// or does not read back exactly, and says which were written before it.
+/// or does not read back, and says which were written before it. A number
+/// must read back exactly; the fans as [`check`] says. Returns the notes
+/// of the read-back for the log (a fan speed one percent off), once each.
 ///
 /// The order is the fixed one of [`ControlId::ALL`].
 ///
 /// Only apply and the three ways of putting values back call this, each
 /// with the journal already written.
-pub(super) fn write_and_verify(target: &Target<'_>, values: &TuningValues) -> Result<(), Stopped> {
+pub(super) fn write_and_verify(
+    target: &Target<'_>,
+    values: &TuningValues,
+) -> Result<Vec<String>, Stopped> {
     let mut written = Vec::new();
+    let mut notes = Vec::new();
     for (control, wanted) in named(values) {
         let one = values.only(control);
         if let Err(error) = target.backend.write_control(target.id, &one) {
@@ -162,15 +253,22 @@ pub(super) fn write_and_verify(target: &Target<'_>, values: &TuningValues) -> Re
             return Err(Stopped { failure, written });
         }
         let after = target.backend.read_controls(target.id);
-        match current_of(&after, control) {
-            Ok(found) if found == wanted => written.push(control),
-            found => {
-                let failure = Failure::Mismatch { control, wanted, found };
+        match check(target, &after, control, wanted) {
+            Check::Holds(note) => {
+                notes.extend(note);
+                written.push(control);
+            }
+            Check::Differs(now) => {
+                let failure = Failure::Mismatch { control, wanted, found: Ok(now) };
+                return Err(Stopped { failure, written });
+            }
+            Check::Unread(why) => {
+                let failure = Failure::Mismatch { control, wanted, found: Err(why) };
                 return Err(Stopped { failure, written });
             }
         }
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// How putting values back went.
@@ -197,12 +295,13 @@ pub(super) fn without(values: &TuningValues, settled: &[ControlId]) -> TuningVal
 }
 
 /// **Writes to hardware** when something differs. Makes the hardware hold
-/// `before` again. Reads first, and writes only the controls that differ or
-/// could not be read: a control that already holds its value is left alone.
-/// A value outside the range the hardware reports now is not written, not
-/// even to put it back: what was there before may have been put there by a
-/// tool that knew no limit. Each write is read back, in the order of
-/// [`write_and_verify`].
+/// `before` again, with the fans given back to the driver whatever `before`
+/// holds for them ([`handed_back`]). Reads first, and writes only the
+/// controls that differ or could not be read: a control that already holds
+/// its value is left alone. A value outside the range the hardware reports
+/// now is not written, not even to put it back: what was there before may
+/// have been put there by a tool that knew no limit. Each write is read
+/// back, in the order of [`write_and_verify`].
 ///
 /// **Writes to the platform controller** when `target_before` names the
 /// GPU target recorded for the entry and `before` names the power limit:
@@ -217,6 +316,7 @@ pub(super) fn put_back(
     before: &TuningValues,
     target_before: Option<u32>,
 ) -> PutBack {
+    let before = &handed_back(before);
     let mut target_written = false;
     if let Some(recorded) = target_before.filter(|_| before.power_limit_mw.is_some()) {
         let now = target_now(target.backend, target.id).ok();
@@ -228,7 +328,8 @@ pub(super) fn put_back(
                 let settled = named(before)
                     .into_iter()
                     .filter(|(id, value)| {
-                        *id != ControlId::PowerLimit && current_of(&read, *id) == Ok(*value)
+                        *id != ControlId::PowerLimit
+                            && matches!(check(target, &read, *id, *value), Check::Holds(_))
                     })
                     .map(|(id, _)| id)
                     .collect();
@@ -238,9 +339,9 @@ pub(super) fn put_back(
         }
     }
     let read = target.backend.read_controls(target.id);
-    let holds = |(id, value): &(ControlId, i64)| {
+    let holds = |(id, value): &(ControlId, ControlValue)| {
         let cleared = target_written && *id == ControlId::PowerLimit;
-        !cleared && current_of(&read, *id) == Ok(*value)
+        !cleared && matches!(check(target, &read, *id, *value), Check::Holds(_))
     };
     let (held, owed): (Vec<_>, Vec<_>) = named(before).into_iter().partition(holds);
     if owed.is_empty() {
@@ -248,7 +349,9 @@ pub(super) fn put_back(
     }
     let mut settled: Vec<ControlId> = held.into_iter().map(|(id, _)| id).collect();
     // Nothing is written at all when one of the values may not be written.
+    // Giving the fans back to the driver has no range.
     for (control, value) in owed {
+        let Some(value) = value.number() else { continue };
         let reading = read.value.iter().find(|reading| reading.id == control);
         if let Some((min, max)) = reading.and_then(|reading| reading.min.zip(reading.max)) {
             if value < min || value > max {
@@ -258,7 +361,7 @@ pub(super) fn put_back(
         }
     }
     match write_and_verify(target, &without(before, &settled)) {
-        Ok(()) => PutBack::Done,
+        Ok(_) => PutBack::Done,
         Err(Stopped { failure, written }) => {
             settled.extend(written);
             PutBack::Failed { failure, settled }
@@ -267,22 +370,27 @@ pub(super) fn put_back(
 }
 
 /// Whether the hardware holds `values` right now, from a fresh read of the
-/// controls. `Err` says which control does not, or could not be read. Reads
-/// only.
-pub(crate) fn in_place(target: &Target<'_>, values: &TuningValues) -> Result<(), String> {
+/// controls (and of the fans, where `values` names them). `Err` says which
+/// control does not, and what it reads, or that it could not be read.
+/// `commanded` is what the fan loop last commanded, where one runs the fan
+/// setting of `values` ([`check_with`]). Reads only.
+pub(crate) fn in_place(
+    target: &Target<'_>,
+    values: &TuningValues,
+    commanded: Option<Commanded>,
+) -> Result<(), String> {
     let read = target.backend.read_controls(target.id);
     for (id, value) in named(values) {
-        match current_of(&read, id) {
-            Ok(now) if now == value => {}
-            Ok(now) => {
+        match check_with(target, &read, id, value, commanded) {
+            Check::Holds(_) => {}
+            Check::Differs(now) => {
                 return Err(format!(
-                    "{} reads {} where {} was applied",
+                    "{} reads {now} where {} was applied",
                     id.label(),
-                    show(id, now),
-                    show(id, value)
+                    value.show(id)
                 ))
             }
-            Err(why) => return Err(format!("{} could not be read ({why})", id.label())),
+            Check::Unread(why) => return Err(format!("{} could not be read ({why})", id.label())),
         }
     }
     Ok(())

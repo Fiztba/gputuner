@@ -32,8 +32,9 @@
 //! own; its detail says what recovery did ([`super::safeguard`]).
 
 use gt_core::{
-    ControlId, ControlReading, IncidentKind, Partial, Profile, ProfileEvent, ProfileState,
-    TuningIncident, TuningSource, TuningValues,
+    fans_in_place, fans_present, ControlId, ControlReading, ControlValue, FanSetting, InPlace,
+    IncidentKind, Partial, Present, Profile, ProfileEvent, ProfileState, TuningIncident,
+    TuningSource, TuningValues,
 };
 
 use super::boot::BootSession;
@@ -41,7 +42,7 @@ use super::revert::settled_out;
 use super::safeguard::{Aside, Done};
 use super::store::{Journal, JournalEntry, Phase, RaisedValue};
 use super::target::{plan_for_put_back, show as target_show, target_now, write_target, TargetFault};
-use super::write::{current_of, named, put_back, show, PutBack};
+use super::write::{current_of, handed_back, named, put_back, show, PutBack};
 use super::{unix_now, Home, Target, Tuning};
 
 /// Why a profile is `failed` after its values were found gone at start.
@@ -77,10 +78,61 @@ enum Found {
     Other(String),
 }
 
-/// Sorts what `read` holds into the cases of "After a crash". Pure.
-fn classify(read: &Partial<Vec<ControlReading>>, entry: &JournalEntry) -> Found {
+/// Where the fans stand against an entry that applied `applied` to them:
+/// still in place, gone (under the driver's control, as a restart leaves
+/// them, or at what the entry records from before), or something else.
+/// Reads the fans only.
+fn classify_fans(target: &Target<'_>, applied: FanSetting, before: Option<FanSetting>) -> FanFound {
+    let label = ControlId::Fans.label();
+    let reading = match target.backend.read_fans(target.id) {
+        Ok(reading) => reading,
+        Err(error) => return FanFound::Unreadable(format!("{label} could not be read ({error})")),
+    };
+    if let InPlace::Yes(_) = fans_in_place(&applied, &reading) {
+        return FanFound::Still;
+    }
+    match fans_present(&reading) {
+        Present::Unread(why) => FanFound::Unreadable(format!("{label} could not be read ({why})")),
+        Present::One(now) if now == FanSetting::Automatic || Some(now) == before => {
+            FanFound::Gone(format!("{label} reads {}", now.text()))
+        }
+        now => {
+            let before = before.map_or_else(|| "not recorded".to_owned(), |b| b.text());
+            FanFound::Other(format!(
+                "{label} reads {}, which is neither what was applied ({}) nor what was there \
+                 before ({before})",
+                now.text(),
+                applied.text()
+            ))
+        }
+    }
+}
+
+/// Where the fans stand at start ([`classify_fans`]).
+enum FanFound {
+    Still,
+    Gone(String),
+    Unreadable(String),
+    Other(String),
+}
+
+/// Sorts what `read` (and, for the fans, a read of the fans) holds into the
+/// cases of "After a crash". Reads only.
+fn classify(target: &Target<'_>, read: &Partial<Vec<ControlReading>>, entry: &JournalEntry) -> Found {
     let (mut still, mut gone) = (Vec::new(), Vec::new());
     for (id, applied) in named(&entry.applied) {
+        let applied = match applied {
+            ControlValue::Number(applied) => applied,
+            ControlValue::Fans(applied) => {
+                match classify_fans(target, applied, entry.before.fans) {
+                    FanFound::Still => still.push(id),
+                    FanFound::Gone(text) => gone.push(text),
+                    FanFound::Unreadable(text) => return Found::Unreadable(text),
+                    FanFound::Other(text) => return Found::Other(text),
+                }
+                continue;
+            }
+        };
         let label = id.label();
         let now = match current_of(read, id) {
             Ok(now) => now,
@@ -115,9 +167,14 @@ fn classify(read: &Partial<Vec<ControlReading>>, entry: &JournalEntry) -> Found 
 
 /// The values of a set as text, every control named with its value in its
 /// unit: `the GPU temperature limit of 80.0 C`, or `the power limit of
-/// 150.0 W, the platform power budget of 250.0 W`.
+/// 150.0 W, the platform power budget of 250.0 W`. The fans are named with
+/// their setting, in the singular the sentences around it use: `fan control
+/// set to fixed 60 %`.
 pub(crate) fn describe(values: &TuningValues) -> String {
-    let part = |(id, value): (ControlId, i64)| format!("{} of {}", id.label(), show(id, value));
+    let part = |(id, value): (ControlId, ControlValue)| match value {
+        ControlValue::Number(number) => format!("{} of {}", id.label(), show(id, number)),
+        ControlValue::Fans(setting) => format!("{} set to {}", id.label(), setting.text()),
+    };
     let text = named(values).into_iter().map(part).collect::<Vec<_>>().join(", ");
     if text.is_empty() {
         "nothing".to_owned()
@@ -132,7 +189,7 @@ pub(crate) fn describe(values: &TuningValues) -> String {
 /// would not say which is which.
 pub(crate) fn plain(values: &TuningValues) -> String {
     match named(values)[..] {
-        [(id, value)] => show(id, value),
+        [(id, value)] => value.show(id),
         _ => describe(values),
     }
 }
@@ -368,7 +425,7 @@ impl Tuning {
         }
         let read = target.backend.read_controls(gpu);
         let Agreeing { is, was, it, they } = agreeing_with(&entry.applied);
-        match classify(&read, entry) {
+        match classify(target, &read, entry) {
             Found::Unreadable(why) => unknown(why),
             Found::Other(why) => match target_back(target, entry) {
                 Ok(written) => unresolved_and(why, &written),
@@ -395,7 +452,8 @@ impl Tuning {
                 }
             }
             Found::StillThere => {
-                let before = plain(&entry.before);
+                // The fans are given back to the driver, whatever they held.
+                let before = plain(&handed_back(&entry.before));
                 let outcome = put_back(target, &entry.before, entry.platform_target_before_mw);
                 self.profile_at_start(home, entry, ProfileEvent::StillThereAtStart, LEFT_UNWATCHED);
                 match outcome {
@@ -451,7 +509,7 @@ impl Tuning {
              nothing was written and the journal entry is kept. It is looked at again once the \
              GPU can be read, and putting back what was there before ({}) settles it too",
             describe(&entry.applied),
-            plain(&entry.before)
+            plain(&handed_back(&entry.before))
         );
         let kind = IncidentKind::UnknownAtStart;
         let incident = TuningIncident { at_unix_s: unix_now(), kind, detail: detail.clone() };

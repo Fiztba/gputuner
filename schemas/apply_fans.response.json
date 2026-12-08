@@ -1,0 +1,27 @@
+{
+  "id": 24,
+  "ok": true,
+  "result": {
+    "state": {
+      "gpu": "pci-10de-2860-0100",
+      "status": "applied",
+      "applied": {
+        "fans": {
+          "mode": "fixed",
+          "percent": 60
+        }
+      },
+      "before": {
+        "fans": {
+          "mode": "automatic"
+        }
+      },
+      "applied_at_unix_s": 1762790401,
+      "source": "manual",
+      "last_incident": null
+    },
+    "first_confirmed": [
+      "fans"
+    ]
+  }
+}

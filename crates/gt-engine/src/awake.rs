@@ -14,7 +14,7 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+use windows::Win32::System::WindowsProgramming::{QueryInterruptTime, QueryUnbiasedInterruptTime};
 
 /// A moment on the clock that only runs while the machine is awake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,6 +52,27 @@ impl AwakeInstant {
     pub(crate) fn since(&self, earlier: Self) -> Duration {
         Duration::from_nanos(self.ticks.saturating_sub(earlier.ticks).saturating_mul(100))
     }
+}
+
+/// How long the machine has spent asleep or hibernating since Windows
+/// started, in units of 100 nanoseconds: the interrupt time, which runs on
+/// across a sleep, less the unbiased interrupt time, which does not. It
+/// grows by the time suspended at every waking, and only then (the two are
+/// read one after the other, so it can jitter by a few units). Read-only.
+///
+/// Reference (Microsoft Learn): `QueryInterruptTime` "gets the current
+/// interrupt-time count", which includes time in sleep or hibernation;
+/// `QueryUnbiasedInterruptTime` (above) does not.
+pub(crate) fn suspended_ticks() -> u64 {
+    let mut unbiased = 0u64;
+    // SAFETY: as in `AwakeInstant::now`.
+    let answered = unsafe { QueryUnbiasedInterruptTime(&mut unbiased) }.as_bool();
+    // SAFETY: the call takes no argument and only returns the count.
+    let biased = unsafe { QueryInterruptTime() };
+    if !answered {
+        return 0;
+    }
+    biased.saturating_sub(unbiased)
 }
 
 /// A moment on the clock that only runs while the machine is awake, for the
@@ -117,6 +138,17 @@ mod tests {
         assert!(first.elapsed() >= waited);
         // The wrong way round is zero, not a wrap-around.
         assert_eq!(first.since(second), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_time_suspended_is_read_and_does_not_grow_while_awake() {
+        // Read-only calls of Windows; nobody sleeps the machine in a test.
+        let first = suspended_ticks();
+        std::thread::sleep(Duration::from_millis(20));
+        let second = suspended_ticks();
+        // A few units of jitter between the two reads, no more than a
+        // tenth of a second either way.
+        assert!(second.abs_diff(first) < 1_000_000, "{first} then {second}");
     }
 
     #[test]

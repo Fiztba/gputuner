@@ -9,7 +9,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gt_core::{
     BackendDescription, BackendHealth, CapabilitySet, ControlReading, ExternalModification,
-    GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor, ItemError, MapError,
+    FansReading, GpuBackend, GpuError, GpuId, GpuIdentity, GpuLimits, GpuVendor, ItemError, MapError,
     OverrideValue, Partial, PowerMap, PowerReading, SystemInfo, TelemetrySample, TuningValues,
     VfCurve,
 };
@@ -171,6 +171,19 @@ impl GpuBackend for Guarded {
 
     fn read_controls(&self, gpu: &GpuId) -> Partial<Vec<ControlReading>> {
         self.partial("controls", || self.inner.read_controls(gpu))
+    }
+
+    /// A panic while the fans are read comes back as fans that could not be
+    /// read: nothing is concluded about them, so they cannot be applied.
+    fn read_fans(&self, gpu: &GpuId) -> Result<FansReading, GpuError> {
+        guard("fans", || self.inner.read_fans(gpu)).and_then(|result| result)
+    }
+
+    /// **Writes to the driver**, through the backend: the fan loop's one
+    /// speed for every fan. A panic inside the write comes back as a failed
+    /// write: the loop then reads the fans back and counts it as one.
+    fn set_fan_speed(&self, gpu: &GpuId, percent: u32) -> Result<(), GpuError> {
+        guard("fan speed write", || self.inner.set_fan_speed(gpu, percent)).and_then(|result| result)
     }
 
     /// A panic inside the write comes back as a failed write: the engine
@@ -473,6 +486,39 @@ mod tests {
         let broken = Guarded::new(Box::new(Fake { panics: true, ..Fake::default() }));
         let error = broken.write_platform_target(&gpu, 180_000).unwrap_err();
         assert!(error.to_string().contains("panicked in platform target write"), "{error}");
+    }
+
+    #[test]
+    fn the_wrapper_passes_the_fans_read_on_and_contains_a_panic_in_it() {
+        use crate::testing::FakeFans;
+        let gpu = GpuId::new("g0");
+        let fake = Fake { fans: Some(FakeFans::new(2)), ..Fake::default() };
+        // Without this the engine would only ever reach the trait's default,
+        // which says there are no fans to control.
+        let reading = Guarded::new(Box::new(fake)).read_fans(&gpu).unwrap();
+        assert_eq!((reading.min_percent, reading.max_percent, reading.fans.len()), (30, 100, 2));
+        let broken = Guarded::new(Box::new(Fake { panics: true, ..Fake::default() }));
+        let error = broken.read_fans(&gpu).unwrap_err();
+        assert!(error.to_string().contains("panicked in fans"), "{error}");
+    }
+
+    #[test]
+    fn the_wrapper_passes_the_fan_loops_write_on_and_contains_a_panic_in_it() {
+        use crate::testing::FakeFans;
+        let gpu = GpuId::new("g0");
+        let fans = FakeFans::new(2);
+        let fake = Fake { fans: Some(fans.clone()), ..Fake::default() };
+        // Without this the loop would only ever reach the trait's default,
+        // which refuses: every real card's loop would fail its writes.
+        Guarded::new(Box::new(fake)).set_fan_speed(&gpu, 55).unwrap();
+        assert_eq!(fans.now(), [(1, 55), (1, 55)]);
+        assert_eq!(fans.calls(), [(0, Some(55)), (1, Some(55))]);
+        // A backend without fans answers as the trait does.
+        let plain = Guarded::new(Box::new(Fake::default()));
+        assert!(matches!(plain.set_fan_speed(&gpu, 55), Err(GpuError::NotSupported { .. })));
+        let broken = Guarded::new(Box::new(Fake { panics: true, ..Fake::default() }));
+        let error = broken.set_fan_speed(&gpu, 55).unwrap_err();
+        assert!(error.to_string().contains("panicked in fan speed write"), "{error}");
     }
 
     #[test]

@@ -25,7 +25,7 @@
 //! so that an engine a discovery has just built, and that nobody has taken
 //! into use yet, can be closed as well.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
@@ -129,12 +129,18 @@ pub(super) struct Closing {
     backends: Vec<Closable>,
     /// One close at a time.
     one: Mutex<()>,
+    /// Raised at the first close: the count of adapter restarts the fan
+    /// loop shares with every engine of the same tuning state, so that a fan
+    /// setting found gone after one may be applied again (brief P61-B).
+    restarts: Arc<AtomicU64>,
 }
 
 impl Closing {
-    /// The closing of these backends, with the sampler's flag.
+    /// The closing of these backends, with the sampler's flag and the count
+    /// of restarts the first close raises.
     pub(super) fn new(
         flag: Arc<AtomicBool>,
+        restarts: Arc<AtomicU64>,
         backends: impl IntoIterator<Item = (GpuId, String, Arc<Guarded>)>,
     ) -> Self {
         let backends = backends
@@ -146,7 +152,7 @@ impl Closing {
                 closed: AtomicBool::new(false),
             })
             .collect();
-        Self { flag, backends, one: Mutex::new(()) }
+        Self { flag, backends, one: Mutex::new(()), restarts }
     }
 
     fn is_closed(&self) -> bool {
@@ -194,6 +200,9 @@ impl Closing {
         let begun = Instant::now();
         // From here on the sampler and every tick return at once.
         let was_closed = self.flag.swap(true, Ordering::SeqCst);
+        if !was_closed {
+            self.restarts.fetch_add(1, Ordering::SeqCst);
+        }
         let Some(_one) = self.one_within(begun.checked_add(limit)) else {
             let mut report = CloseReport { behind_another: true, ..CloseReport::default() };
             for one in &self.backends {

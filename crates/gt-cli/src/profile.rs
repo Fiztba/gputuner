@@ -96,8 +96,9 @@ fn name_of(typed: &str) -> Result<String, CliError> {
 
 /// The value options of `profile save`, with what each takes, for messages.
 const VALUE_OPTIONS: &str = "--temp-limit <degrees C>, --power-limit <watts>, --core-current \
-                             <amperes>, --input-current <amperes>, --memory-current <amperes> \
-                             or --platform-budget <watts>";
+                             <amperes>, --input-current <amperes>, --memory-current <amperes>, \
+                             --platform-budget <watts>, --mem-clock-offset <MHz> or --fans \
+                             <setting>";
 
 /// Parses what follows `profile`. `gpu` is the value of `--gpu` and
 /// `options` the value options, as they were given.

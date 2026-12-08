@@ -74,6 +74,7 @@ public sealed partial class TuningViewModel
     internal static string ShortProfileValues(TuningValues? values)
     {
         var parts = LimitValues.Known(values).Select(v => ShortName(v.Kind) + " " + v.Kind.Show(v.Value)).ToList();
+        if (FanText.Heading(LimitValues.Fans(values)) is { } fans) parts.Add(fans);
         if (parts.Count == 0) return LimitValues.IsEmpty(values) ? "Sets no value" : "Values this window does not show";
         return string.Join(" · ", parts);
     }

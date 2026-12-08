@@ -66,6 +66,7 @@ public sealed partial class TuningViewModel
 
         RaiseEnabled();
         Pump();
+        StartFansPoll();
     }
 
     /// <summary>
@@ -112,7 +113,7 @@ public sealed partial class TuningViewModel
             foreach (var row in above) _raiseConfirmed.Add((gpu, row.Id));
         }
 
-        if (await SendApply(client, gpu, sent)) await FollowWithCpuAsync(client);
+        if (await SendApply(client, gpu, sent, FansSending())) await FollowWithCpuAsync(client);
     }
 
     /// <summary>After a GPU apply that ended well: the moved CPU limits, as one clause of its line.</summary>
@@ -121,15 +122,20 @@ public sealed partial class TuningViewModel
         if (CpuMoved && ReferenceEquals(_client, client)) await CpuAsync(clear: false, gpuLine: Message);
     }
 
-    /// <summary>One apply of <paramref name="sent"/>; its outcome is the line under the buttons. True when it ended well.</summary>
-    private Task<bool> SendApply(ServiceClient client, string gpu, IReadOnlyList<(LimitKind Kind, long Value)> sent)
+    /// <summary>
+    /// One apply of <paramref name="sent"/> and, when it is given, the fan setting
+    /// <paramref name="fans"/>; its outcome is the line under the buttons. True when it ended well.
+    /// </summary>
+    private Task<bool> SendApply(
+        ServiceClient client, string gpu, IReadOnlyList<(LimitKind Kind, long Value)> sent, FanSetting? fans)
     {
         // A refusal of a value above the factory maximum is given in the service's words: it
         // says what it needs, which the window's sentence about tuning rights would not.
         var raised = sent.Any(entry => Limits.FirstOrDefault(row => row.Kind == entry.Kind) is { Range: { } range }
                                        && range.IsAbove(entry.Value));
-        var values = LimitValues.Make(sent);
+        var values = LimitValues.Make(sent, fans);
         var kinds = sent.Select(entry => entry.Kind).ToList();
+        if (fans is not null) kinds.Add(LimitKinds.Fans);
         return RunAsync(client, gpu, new CardCall(
             Methods.Apply,
             async (service, ct) =>
@@ -204,7 +210,8 @@ public sealed partial class TuningViewModel
                 .Select(group => group.First())
                 .ToList();
             return TuningLoad.Loaded(
-                controls.Controls.FirstOrDefault(c => c is { Id: ControlId.GpuTempLimit }), state, limits);
+                controls.Controls.FirstOrDefault(c => c is { Id: ControlId.GpuTempLimit }), state, limits,
+                controls.Controls.FirstOrDefault(c => c is { Id: ControlId.Fans }));
         }
         catch (OlderServiceException)
         {
@@ -443,7 +450,8 @@ public sealed partial class TuningViewModel
     /// </summary>
     private void Pump()
     {
-        if (_reading || _calling || _client is null || (_stale.Count == 0 && !_profilesStale)) return;
+        // An ask for the fans that is out is waited for: one place asks at a time.
+        if (_reading || _calling || _polling || _client is null || (_stale.Count == 0 && !_profilesStale)) return;
         _reading = true;
         RaiseEnabled();
         Reading = ReadStaleAsync();

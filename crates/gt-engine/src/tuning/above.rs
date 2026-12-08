@@ -56,10 +56,12 @@ pub(super) fn needs_override(above: &AboveMax) -> TuningError {
 /// and the input current limit); no other control has a value above its
 /// factory maximum to speak of. A control that `seen` does not list, or
 /// whose factory maximum is not known, counts as above it (`max` is then
-/// `None`): whoever asks decides whether to fail closed. Pure.
+/// `None`): whoever asks decides whether to fail closed. The fans are not
+/// raisable and hold no number: they are never above anything. Pure.
 pub(crate) fn above_factory_max(seen: &[Seen], values: &TuningValues) -> Vec<AboveMax> {
     let mut above = Vec::new();
-    for (id, value) in named(values).into_iter().filter(|(id, _)| view::raisable(*id)) {
+    let numbers = named(values).into_iter().filter_map(|(id, value)| Some((id, value.number()?)));
+    for (id, value) in numbers.filter(|(id, _)| view::raisable(*id)) {
         let max = seen.iter().find(|one| one.info.id == id).and_then(|one| one.info.max);
         if max.is_none_or(|max| value > max) {
             above.push(AboveMax { id, value, max });

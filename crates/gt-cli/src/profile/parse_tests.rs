@@ -88,8 +88,8 @@ fn bad_profile_arguments_are_usage_errors() {
     };
     said(&["profile", "save"], "profile save needs a name and one or more of --temp-limit");
     let options = "--temp-limit <degrees C>, --power-limit <watts>, --core-current <amperes>, \
-                   --input-current <amperes>, --memory-current <amperes> or --platform-budget \
-                   <watts>";
+                   --input-current <amperes>, --memory-current <amperes>, --platform-budget \
+                   <watts>, --mem-clock-offset <MHz> or --fans <setting>";
     said(&["profile", "save"], options);
     said(&["profile", "save", "Quiet"], "profile save needs the values to store: one or more");
     said(&["profile", "save", "Quiet"], options);

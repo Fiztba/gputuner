@@ -48,11 +48,12 @@
 //! change driver state: the call that sets the controller's packet. The
 //! others set the GPU temperature limit (see [`crate::nvapi::tuning`]) and a
 //! power policy's limit (see [`crate::nvapi::power::write`]). The packet's
-//! set call is used for two fields, through two writes, and NVML's one set
-//! call (see [`crate::nvml::write`]) sets the memory clock offset, so the
-//! crate has five places that change state: the temperature limit, a
-//! policy's limit, the envelope (`PlatformClient::write`), the GPU target
-//! (`PlatformClient::write_target`) and the memory clock offset.
+//! set call is used for two fields, through two writes, and NVML's three set
+//! calls (see [`crate::nvml::write`]) set the memory clock offset and the
+//! fans, so the crate has six places that change state: the temperature
+//! limit, a policy's limit, the envelope (`PlatformClient::write`), the GPU
+//! target (`PlatformClient::write_target`), the memory clock offset and the
+//! fans.
 //!
 //! Each write changes its one field and nothing else in the packet: the two
 //! values beside the target, and everything this build does not know, are

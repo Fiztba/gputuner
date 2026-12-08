@@ -8,6 +8,9 @@
 //! when the service started: the values from before are written, read back,
 //! and the entry is gone.
 //!
+//! The fans are always given back to the driver (`automatic`), whatever the
+//! journal records as what they held before.
+//!
 //! An entry may name several controls, and they are put back one by one.
 //! When one of them cannot be put back, the entry stays for that one and
 //! for those not yet tried, and no longer names the ones that are back: the
@@ -19,7 +22,7 @@ use gt_core::{ControlId, IncidentKind, Reverted, TuningValues};
 use super::above::{above_factory_max, AboveMax};
 use super::finish::left_behind;
 use super::store::JournalEntry;
-use super::write::{put_back, show, without, Failure, PutBack};
+use super::write::{handed_back, put_back, without, Failure, PutBack};
 use super::{Home, Target, Tuning, TuningError};
 
 impl Tuning {
@@ -97,6 +100,8 @@ impl Tuning {
         let outcome = put_back(target, &entry.before, entry.platform_target_before_mw);
         let (failure, settled) = match outcome {
             PutBack::NotNeeded | PutBack::Done => {
+                // The fans are the driver's again: no loop runs them.
+                self.fan_loops.stop(target.id);
                 self.record(home, |journal| {
                     journal.close_entry(target.id);
                 });
@@ -104,14 +109,15 @@ impl Tuning {
                 // the listeners hear of that before they hear of the revert.
                 self.replaced(home, Some(&entry), None);
                 let state = self.publish(home, target.id);
-                return Ok(Reverted { state, restored: entry.before });
+                // What was put back: the fans given back to the driver.
+                return Ok(Reverted { state, restored: handed_back(&entry.before) });
             }
             PutBack::Failed { failure, settled } => (failure, settled),
         };
         // The entry stays: what was applied may still be in place, and a
         // revert can be tried again.
         let stuck = failure.control();
-        let to = entry.before.value(stuck).map(|value| show(stuck, value));
+        let to = handed_back(&entry.before).setting(stuck).map(|value| value.show(stuck));
         let detail = format!(
             "{} could not be put back to {}: {failure}; what was applied may still be in place{}",
             stuck.label(),

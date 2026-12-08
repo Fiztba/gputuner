@@ -200,18 +200,20 @@ public sealed partial class TuningViewModel
     /// <summary>
     /// What a new profile stores: what the GPU would hold after Apply. The temperature limit's
     /// slider where it can be set; the limits this app has applied now; the moved sliders,
-    /// whose value wins.
+    /// whose value wins. The fans as the Fans page would send them, else as this app applied them.
     /// </summary>
     private TuningValues ProfileValues()
     {
         var entries = new List<(LimitKind Kind, long Value)>();
+        FanSetting? fans = null;
         if (_canChange && _range is not null) entries.Add((LimitKinds.Temp, _sliderMc));
         if (Selected() is { IsApplied: true, State: { } state })
         {
             entries.AddRange(LimitValues.Known(state.Applied).Where(v => v.Kind != LimitKinds.Temp));
+            fans = LimitValues.Fans(state.Applied);
         }
 
         entries.AddRange(MovedLimits().Select(row => (row.Kind, row.Value)));
-        return LimitValues.Make(entries);
+        return LimitValues.Make(entries, FansSending() ?? fans);
     }
 }

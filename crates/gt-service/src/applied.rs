@@ -68,7 +68,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use gt_core::{ControlId, IncidentKind, TuningState, TuningValues};
+use gt_core::{ControlId, ControlValue, IncidentKind, TuningState, TuningValues};
 use gt_engine::{Engine, OverrideTick, Settle};
 
 use crate::log;
@@ -102,12 +102,13 @@ fn value_text(id: ControlId, value: i64) -> String {
 
 /// A set of values as text for the log, every control by its wire name
 /// with its value in its unit, like `gpu_temp_limit 80.0 C` or `power_limit
-/// 150.0 W, platform_envelope 250.0 W`; "no values" for a set that names no
-/// control. Pure.
+/// 150.0 W, platform_envelope 250.0 W`, and the fans with their setting in
+/// words (`fans fixed 60 %`); "no values" for a set that names no control.
+/// Pure.
 pub fn values_text(values: &TuningValues) -> String {
-    let named = values.controls().into_iter().filter_map(|id| {
-        let value = values.value(id)?;
-        Some(format!("{id} {}", value_text(id, value)))
+    let named = values.settings().into_iter().map(|(id, value)| match value {
+        ControlValue::Number(number) => format!("{id} {}", value_text(id, number)),
+        ControlValue::Fans(_) => format!("{id} {}", value.show(id)),
     });
     let text = named.collect::<Vec<_>>().join(", ");
     if text.is_empty() {
@@ -636,6 +637,14 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
         write_what_is_behind(&engine, true);
         return;
     }
+    // Fans the fan loop let go of and could not give back yet: one more try,
+    // unless Windows is shutting down (nothing is written then).
+    if stopping != Stopping::Shutdown {
+        let handed = catch_unwind(AssertUnwindSafe(|| engine.hand_back_owed_fans()));
+        for line in handed.unwrap_or_default() {
+            log::line(&format!("stopping: {line}"));
+        }
+    }
     let applied = applied_states(&engine);
     if applied.is_empty() {
         log::line("stopping: the service has nothing applied, so nothing has to be put back");
@@ -712,6 +721,8 @@ pub fn note_left_applied(slot: &EngineSlot) {
 
 #[cfg(test)]
 mod calibration_tests;
+#[cfg(test)]
+mod fans_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]

@@ -1,0 +1,13 @@
+{
+  "id": 24,
+  "method": "apply",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "values": {
+      "fans": {
+        "mode": "fixed",
+        "percent": 60
+      }
+    }
+  }
+}

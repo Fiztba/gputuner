@@ -12,16 +12,19 @@
 //! - the GPU temperature limit ([`temp_limit_info`]), here;
 //! - the limits with a factory maximum (the power limit and the three
 //!   current limits), and the platform power budget, in `limits`;
-//! - the memory clock offset, in `offset`.
+//! - the memory clock offset, in `offset`;
+//! - the fans, whose setting is not one number, in `fans`: their range is
+//!   in percent, and what they hold is shown beside it.
 
 use gt_core::baseline::BaselineValueId;
 use gt_core::{
     reduce_only_upper_bound, Baseline, CapabilityState, ControlId, ControlInfo, ControlReading,
-    GpuError, Partial, PowerMap, GPU_TEMP_LIMIT_STEP_MC,
+    FanSetting, FansReading, GpuError, Partial, PowerMap, GPU_TEMP_LIMIT_STEP_MC,
 };
 
 use super::write::error_about;
 
+mod fans;
 mod limits;
 mod offset;
 
@@ -49,6 +52,12 @@ pub(crate) struct Known<'a> {
     pub baseline: Option<&'a Baseline>,
     /// The value this app has applied, when something is applied.
     pub applied: Option<i64>,
+    /// For the fans, whose setting is not one number: the setting this app
+    /// has applied, when it has applied one.
+    pub applied_fans: Option<FanSetting>,
+    /// For the fans: what the fan loop shows of the setting it runs, and a
+    /// hand-back that is owed.
+    pub fan_loop: Option<&'a super::LoopInfo>,
     /// What the control held before this app's first change, when this app
     /// has the control applied.
     pub before: Option<i64>,
@@ -138,6 +147,7 @@ fn unavailable(id: ControlId, reason: String) -> ControlInfo {
         reduce_only: id.reduce_only(),
         note: None,
         ceiling: None,
+        fans: None,
     }
 }
 
@@ -249,6 +259,7 @@ pub(crate) fn temp_limit_info(
         reduce_only: id.reduce_only(),
         note,
         ceiling: None,
+        fans: None,
     }
 }
 
@@ -260,12 +271,15 @@ pub(crate) fn temp_limit_info(
 /// limits, the platform power budget and the memory clock offset are each
 /// there when the backend reported a reading for it, or an error under its
 /// wire name; a backend that says nothing about one has no such control.
+/// So are the fans, whose setting comes from `fans`, the read of the fans
+/// made beside `read` (`None` when it was not made).
 ///
 /// `known` gives what the engine knows about each control. `map` is the map
 /// of the firmware image held for the GPU, built now; the caller builds it
 /// only when [`wants_map`] says that this read can use it.
 pub(crate) fn all<'k>(
     read: &Partial<Vec<ControlReading>>,
+    fans: Option<&Result<FansReading, GpuError>>,
     known: impl Fn(ControlId) -> Known<'k>,
     map: Option<&PowerMap>,
 ) -> Vec<Seen> {
@@ -274,6 +288,7 @@ pub(crate) fn all<'k>(
     seen.extend(limits::factory_limits(read, &known, map));
     seen.extend(limits::platform_budget(read, &known(ControlId::PlatformEnvelope)));
     seen.extend(offset::mem_clock_offset(read, &known(ControlId::MemClockOffset)));
+    seen.extend(fans::fans(read, fans, &known(ControlId::Fans)));
     // In the order the controls are written in, whoever worked them out.
     seen.sort_by_key(|one| ControlId::ALL.iter().position(|id| *id == one.info.id));
     seen

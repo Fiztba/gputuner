@@ -327,14 +327,14 @@ fn a_control_the_backend_says_nothing_about_is_not_listed() {
     assert!(factory_limits(&temp_only, &|_| confirmed(), None).is_empty());
     assert!(platform_budget(&temp_only, &confirmed()).is_none());
     let listed = |read: &Partial<Vec<ControlReading>>| -> Vec<ControlId> {
-        all(read, |_| confirmed(), None).into_iter().map(|seen| seen.info.id).collect()
+        all(read, None, |_| confirmed(), None).into_iter().map(|seen| seen.info.id).collect()
     };
     assert_eq!(listed(&temp_only), [ControlId::GpuTempLimit]);
     assert_eq!(listed(&Partial::complete(Vec::new())), [ControlId::GpuTempLimit]);
     // A read that failed as a whole says nothing about which controls the
     // GPU has: only the temperature limit, which is always listed, shows it.
     let failed: Partial<Vec<ControlReading>> = Partial::failed("controls", GpuError::DeviceNotFound);
-    let seen = all(&failed, |_| confirmed(), None);
+    let seen = all(&failed, None, |_| confirmed(), None);
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].info.state.reason(), Some("it could not be read: GPU not found"));
     // A value named for a control that is not listed is refused with what
@@ -346,7 +346,7 @@ fn a_control_the_backend_says_nothing_about_is_not_listed() {
     laptop.value.insert(0, temp);
     assert_eq!(listed(&laptop), [ControlId::GpuTempLimit, LIMIT, BUDGET]);
     // What is known is asked for control by control.
-    let seen = all(&laptop, |id| Known { applied: Some(id as i64), ..confirmed() }, None);
+    let seen = all(&laptop, None, |id| Known { applied: Some(id as i64), ..confirmed() }, None);
     let applied: Vec<Option<i64>> = seen.iter().map(|one| one.info.applied).collect();
     assert_eq!(applied, [Some(ControlId::GpuTempLimit as i64), Some(LIMIT as i64), Some(BUDGET as i64)]);
 }
@@ -538,14 +538,14 @@ fn an_error_about_one_control_is_not_blamed_on_another() {
     };
     let mut read = Partial::complete(vec![temp, limit_reading(FACTORY, Some(175_000))]);
     read.push_error("platform_envelope", GpuError::not_supported("no controller here"));
-    let seen = all(&read, |_| confirmed(), None);
+    let seen = all(&read, None, |_| confirmed(), None);
     let [temp_limit, limit, budget] = &seen[..] else { panic!("three controls: {seen:?}") };
     assert_eq!(temp_limit.info.note.as_deref(), Some(NO_RANGE_NOTE), "{:?}", temp_limit.info);
     assert_eq!(limit.info.state, CapabilityState::Available);
     assert_eq!(budget.info.state.reason(), Some("no controller here"));
     // An error of its own is still named.
     read.push_error("gpu_temp_limit", GpuError::vendor_call("NVAPI", -5));
-    let seen = all(&read, |_| confirmed(), None);
+    let seen = all(&read, None, |_| confirmed(), None);
     assert_eq!(
         seen[0].info.note.as_deref(),
         Some("the driver does not report its range: NVAPI failed with vendor status -5")

@@ -40,6 +40,7 @@ use crate::sampler::{CpuMeter, SystemSource};
 mod ceiling;
 mod controls;
 mod cpu;
+mod fans;
 mod idle;
 mod limit;
 mod load;
@@ -56,6 +57,7 @@ pub use ceiling::{
 };
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use cpu::FakeCpuMeter;
+pub use fans::{FakeFans, FanDriver};
 pub use idle::{discrete, switched_off, FakeAsked, FakeWindows};
 pub use voltage::FakeVoltageMeter;
 pub use limit::FakeLimit;
@@ -205,6 +207,10 @@ pub struct Fake {
     /// number: see [`FakeControls`]. A control of the kind `limit` already
     /// is must not be among them.
     pub controls: Option<FakeControls>,
+    /// The fans this backend reads and writes, and the temperature its
+    /// samples carry: see [`FakeFans`]. `None` is a backend that says
+    /// nothing about fans.
+    pub fans: Option<FakeFans>,
     /// What a read of the power side returns; `None` is a backend with no
     /// power policies, no platform controller and no limit to report.
     pub power: Option<Partial<PowerReading>>,
@@ -346,6 +352,10 @@ impl GpuBackend for Fake {
         }
         let mut sample = TelemetrySample::empty(timestamp_ms);
         sample.limiter = self.limiter.as_ref().and_then(FakeLimiter::now);
+        if let Some(fans) = &self.fans {
+            (sample.core_temp_mc, sample.temp_limit_mc) = fans.temps();
+            sample.fans = fans.sample_fans();
+        }
         Partial::complete(sample)
     }
     fn read_limits(&self, _: &GpuId) -> Partial<GpuLimits> {
@@ -484,13 +494,37 @@ impl GpuBackend for Fake {
             read.value.extend(more.value);
             read.errors.extend(more.errors);
         }
+        if let Some(fans) = &self.fans {
+            let more = fans.read_control();
+            read.value.extend(more.value);
+            read.errors.extend(more.errors);
+        }
         read
+    }
+    fn read_fans(&self, _: &GpuId) -> Result<gt_core::FansReading, GpuError> {
+        self.trip();
+        match &self.fans {
+            Some(fans) => fans.read(),
+            None => Err(GpuError::not_supported("fan control")),
+        }
+    }
+    fn set_fan_speed(&self, _: &GpuId, percent: u32) -> Result<(), GpuError> {
+        self.trip();
+        match &self.fans {
+            Some(fans) => fans.set_speed(percent),
+            None => Err(GpuError::not_supported("fan control")),
+        }
     }
     fn write_control(&self, _: &GpuId, values: &TuningValues) -> Result<(), GpuError> {
         self.trip();
         // In the fixed order, stopping at the first that fails, as the
         // trait asks. The engine names one control per call.
         for id in values.controls() {
+            if let Some(setting) = values.fans.filter(|_| id == ControlId::Fans) {
+                let written = self.fans.as_ref().map(|fans| fans.write(setting));
+                written.unwrap_or_else(|| Err(GpuError::not_supported("writing the fans")))?;
+                continue;
+            }
             let Some(value) = values.value(id) else { continue };
             let own = self.limit.as_ref().filter(|limit| limit.id() == id);
             let written = match (own, &self.controls) {

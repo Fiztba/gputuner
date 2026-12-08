@@ -3,8 +3,9 @@
 //! This file holds one of the three NVAPI function ids of this crate that
 //! change driver state, `ThermalPoliciesSetLimit`; the others set a power
 //! policy's limit (see [`crate::nvapi::power::write`]) and the platform power
-//! controller's packet (see [`crate::nvapi::platform`]). The crate's one NVML
-//! write, the memory clock offset, is in [`crate::nvml::write`]. It takes the
+//! controller's packet (see [`crate::nvapi::platform`]). The crate's NVML
+//! writes, the memory clock offset and the fans, are in
+//! [`crate::nvml::write`]. It takes the
 //! same buffer the get call `ThermalPoliciesGetLimit` returns (see
 //! [`crate::nvapi::sensors`]).
 //!

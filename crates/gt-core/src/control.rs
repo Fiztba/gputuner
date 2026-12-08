@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::capability::CapabilityState;
+use crate::fans::{FanSetting, FansInfo};
 
 /// The step of the GPU temperature limit, in milli-degrees C: whole degrees.
 /// A property of the driver's fixed-point format, not of any machine: a
@@ -137,9 +138,13 @@ impl ControlId {
     /// limit above the factory maximum (with a power-ceiling override in
     /// force) is of the same kind, and the service adds its own rule for it:
     /// the mark needs the `override` level and a profile that is `kept`.
-    /// Fan settings join them when they can be set; clocks and voltage only
-    /// once validation exists. The memory clock offset is a clock: it can
-    /// make the GPU unstable, and is not of this kind.
+    /// Clocks and voltage join them only once validation exists. The memory
+    /// clock offset is a clock: it can make the GPU unstable, and is not of
+    /// this kind. Fan settings are of the safe kind: the GPU's own
+    /// protections stay in force in every mode, and in `fixed`, `curve` and
+    /// `target` the service's guard sends every fan to maximum within 5 C of
+    /// the temperature limit, while a loop that cannot read the temperature
+    /// or write the fans hands them back to the driver.
     pub const fn safe_for_start_up(self) -> bool {
         match self {
             ControlId::GpuTempLimit
@@ -147,8 +152,9 @@ impl ControlId {
             | ControlId::CoreRailCurrentLimit
             | ControlId::InputCurrentLimit
             | ControlId::MemoryRailCurrentLimit
-            | ControlId::PlatformEnvelope => true,
-            ControlId::VfCurve | ControlId::MemClockOffset | ControlId::Fans => false,
+            | ControlId::PlatformEnvelope
+            | ControlId::Fans => true,
+            ControlId::VfCurve | ControlId::MemClockOffset => false,
         }
     }
 }
@@ -203,6 +209,44 @@ impl ControlUnit {
     }
 }
 
+/// The value of one control in a set of values: one number for every
+/// control but the fans, whose setting is not one number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlValue {
+    /// The value of a control that holds one number, in its unit.
+    Number(i64),
+    /// The setting of the fans.
+    Fans(FanSetting),
+}
+
+impl ControlValue {
+    /// The number, for a control that holds one.
+    pub fn number(self) -> Option<i64> {
+        match self {
+            ControlValue::Number(value) => Some(value),
+            ControlValue::Fans(_) => None,
+        }
+    }
+
+    /// The fan setting, for the fans.
+    pub fn fans(self) -> Option<FanSetting> {
+        match self {
+            ControlValue::Fans(setting) => Some(setting),
+            ControlValue::Number(_) => None,
+        }
+    }
+
+    /// The value as text for a message, in the unit people use for `id`
+    /// (`87.0 C`, `150.0 W`, `+150 MHz`), or the fan setting in words
+    /// (`fixed 60 %`).
+    pub fn show(self, id: ControlId) -> String {
+        match self {
+            ControlValue::Number(value) => id.unit().format(value),
+            ControlValue::Fans(setting) => setting.text(),
+        }
+    }
+}
+
 /// A set of values to apply, or the values that were there. A control that
 /// is `None` is not touched. On the wire an absent field is `None`, and a
 /// `None` field is left out. A field this build does not know is refused
@@ -232,6 +276,9 @@ pub struct TuningValues {
     /// of [`MEM_CLOCK_OFFSET_STEP_KHZ`]): the engine refuses anything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_clock_offset_khz: Option<i32>,
+    /// The setting of every fan of the GPU together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fans: Option<FanSetting>,
 }
 
 impl TuningValues {
@@ -243,7 +290,7 @@ impl TuningValues {
     /// Every value with the control it belongs to, in the order the controls
     /// are written in. Taken apart field by field, so that a field added to
     /// the set later cannot be left out of anything that goes by control.
-    fn fields(&self) -> [(ControlId, Option<i64>); 7] {
+    fn fields(&self) -> [(ControlId, Option<ControlValue>); 8] {
         let Self {
             gpu_temp_limit_mc,
             power_limit_mw,
@@ -252,31 +299,64 @@ impl TuningValues {
             memory_rail_current_limit_ma,
             platform_envelope_mw,
             mem_clock_offset_khz,
+            fans,
         } = *self;
+        let number = |value: Option<i64>| value.map(ControlValue::Number);
         [
-            (ControlId::GpuTempLimit, gpu_temp_limit_mc.map(i64::from)),
-            (ControlId::PowerLimit, power_limit_mw.map(i64::from)),
-            (ControlId::CoreRailCurrentLimit, core_rail_current_limit_ma.map(i64::from)),
-            (ControlId::InputCurrentLimit, input_current_limit_ma.map(i64::from)),
-            (ControlId::MemoryRailCurrentLimit, memory_rail_current_limit_ma.map(i64::from)),
-            (ControlId::PlatformEnvelope, platform_envelope_mw.map(i64::from)),
-            (ControlId::MemClockOffset, mem_clock_offset_khz.map(i64::from)),
+            (ControlId::GpuTempLimit, number(gpu_temp_limit_mc.map(i64::from))),
+            (ControlId::PowerLimit, number(power_limit_mw.map(i64::from))),
+            (ControlId::CoreRailCurrentLimit, number(core_rail_current_limit_ma.map(i64::from))),
+            (ControlId::InputCurrentLimit, number(input_current_limit_ma.map(i64::from))),
+            (
+                ControlId::MemoryRailCurrentLimit,
+                number(memory_rail_current_limit_ma.map(i64::from)),
+            ),
+            (ControlId::PlatformEnvelope, number(platform_envelope_mw.map(i64::from))),
+            (ControlId::MemClockOffset, number(mem_clock_offset_khz.map(i64::from))),
+            (ControlId::Fans, fans.map(ControlValue::Fans)),
         ]
     }
 
-    /// The controls that are named, in the order they are written in.
+    /// The controls that are named, in the order they are written in: the
+    /// fans among them.
     pub fn controls(&self) -> Vec<ControlId> {
         self.fields().into_iter().filter_map(|(id, value)| value.map(|_| id)).collect()
     }
 
-    /// The value named for a control that holds one number; `None` when the
-    /// control is not named, or holds no single number.
-    pub fn value(&self, id: ControlId) -> Option<i64> {
+    /// Every control named with its value, in the order they are written
+    /// in: the fans with their setting.
+    pub fn settings(&self) -> Vec<(ControlId, ControlValue)> {
+        self.fields().into_iter().filter_map(|(id, value)| Some((id, value?))).collect()
+    }
+
+    /// The value named for `id`, whatever it holds; `None` when the control
+    /// is not named.
+    pub fn setting(&self, id: ControlId) -> Option<ControlValue> {
         self.fields().into_iter().find(|(field, _)| *field == id).and_then(|(_, value)| value)
     }
 
+    /// The value named for a control that holds one number; `None` when the
+    /// control is not named, or holds no single number (the fans: see
+    /// [`TuningValues::setting`]).
+    pub fn value(&self, id: ControlId) -> Option<i64> {
+        self.setting(id).and_then(ControlValue::number)
+    }
+
+    /// These values with `id` set to `value`, whatever it holds. `None` when
+    /// the value is not of the control's kind or does not fit its type.
+    pub fn with_setting(self, id: ControlId, value: ControlValue) -> Option<TuningValues> {
+        match (id, value) {
+            (ControlId::Fans, ControlValue::Fans(setting)) => {
+                Some(TuningValues { fans: Some(setting), ..self })
+            }
+            (_, ControlValue::Number(number)) => self.with(id, number),
+            (_, ControlValue::Fans(_)) => None,
+        }
+    }
+
     /// These values with the value of `id` set to `value`. `None` when the
-    /// control holds no single number, or `value` does not fit its type.
+    /// control holds no single number (the fans: see
+    /// [`TuningValues::with_setting`]), or `value` does not fit its type.
     pub fn with(mut self, id: ControlId, value: i64) -> Option<TuningValues> {
         let unsigned = u32::try_from(value).ok();
         match id {
@@ -306,18 +386,20 @@ impl TuningValues {
         !named.is_empty() && named.into_iter().all(ControlId::safe_for_start_up)
     }
 
-    /// These values with every control `newer` names replaced by its value.
+    /// These values with every control `newer` names replaced by its value,
+    /// the fans' setting included.
     pub fn overlaid_with(&self, newer: &TuningValues) -> TuningValues {
-        let named = newer.fields().into_iter().filter_map(|(id, value)| Some((id, value?)));
         // A value that came out of a field fits that field again.
-        named.fold(*self, |merged, (id, value)| merged.with(id, value).unwrap_or(merged))
+        newer.settings().into_iter().fold(*self, |merged, (id, value)| {
+            merged.with_setting(id, value).unwrap_or(merged)
+        })
     }
 
-    /// Only the value of `id`: what one write of that control carries.
-    /// Empty when these values do not name it.
+    /// Only the value of `id`, whatever it holds: what one write of that
+    /// control carries. Empty when these values do not name it.
     pub fn only(&self, id: ControlId) -> TuningValues {
         let none = TuningValues::default();
-        self.value(id).and_then(|value| none.with(id, value)).unwrap_or(none)
+        self.setting(id).and_then(|value| none.with_setting(id, value)).unwrap_or(none)
     }
 }
 
@@ -374,6 +456,12 @@ pub struct ControlInfo {
     /// above `max`, which stays the factory maximum. `None` otherwise.
     #[serde(default)]
     pub ceiling: Option<i64>,
+    /// For the control `fans`, whose setting is not one number: the setting
+    /// they hold now, the one this app applied and every fan as read
+    /// (`current` and `applied` are then `null`). Left out on the wire for
+    /// every other control, and where the fans could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fans: Option<FansInfo>,
 }
 
 /// The upper bound of a reduce-only control: the machine's own factory

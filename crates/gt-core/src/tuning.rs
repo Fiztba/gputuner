@@ -159,6 +159,11 @@ pub struct Applied {
     /// The controls this apply confirmed for the first time on this GPU
     /// model and driver branch: its write was their test.
     pub first_confirmed: Vec<ControlId>,
+    /// Lines for the service's log about this apply that change nothing of
+    /// its outcome, such as a fan speed read back one percent off. Not on
+    /// the wire.
+    #[serde(skip)]
+    pub notes: Vec<String>,
 }
 
 /// The outcome of a revert that succeeded.
@@ -263,9 +268,11 @@ mod tests {
         let applied = Applied {
             state: TuningState::none(GpuId::new("g0")),
             first_confirmed: vec![ControlId::GpuTempLimit],
+            notes: Vec::new(),
         };
         let json = serde_json::to_value(&applied).unwrap();
         assert_eq!(json["first_confirmed"], serde_json::json!(["gpu_temp_limit"]));
+        assert!(json.get("notes").is_none(), "the log's notes are not on the wire");
         assert_eq!(serde_json::from_value::<Applied>(json).unwrap(), applied);
         let reverted = Reverted {
             state: TuningState::none(GpuId::new("g0")),

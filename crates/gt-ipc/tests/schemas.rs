@@ -167,6 +167,61 @@ fn check_profile_examples(
     assert!(all.iter().all(|profile| profile.id != asked));
 }
 
+/// The fans' examples: an `apply` of a fixed speed and its answer, the
+/// control `fans` as `get_controls` shows it after that apply, and a profile
+/// that holds a fan curve. Each is a message of a method that has its own
+/// examples already, so each is checked here by hand.
+fn check_fans_examples(seen: &mut BTreeSet<String>) {
+    use gt_core::{FanPolicy, FanSetting};
+    let result = |name: &str| -> Value {
+        let response: Response = round_trip(name, &load(name));
+        response.outcome.unwrap_or_else(|e| panic!("{name}: {}", e.message))
+    };
+
+    let name = "apply_fans.request.json";
+    let request: Request = round_trip(name, &load(name));
+    assert_eq!(Method::from_name(&request.method), Some(Method::Apply));
+    let params: ApplyParams = round_trip(name, &request.params);
+    let ApplyWhat::Values(values) = params.what else { panic!("{name}: values are expected") };
+    let fixed = FanSetting::Fixed { percent: 60 };
+    assert_eq!(values, TuningValues { fans: Some(fixed), ..TuningValues::default() });
+    seen.insert(name.to_owned());
+
+    let name = "apply_fans.response.json";
+    let applied: ApplyResult = round_trip(name, &result(name));
+    assert_eq!(applied.state.applied, Some(values));
+    let before = applied.state.before.expect("what was there");
+    assert_eq!(before.fans, Some(FanSetting::Automatic));
+    assert_eq!(applied.first_confirmed, [ControlId::Fans]);
+    seen.insert(name.to_owned());
+
+    let name = "get_controls_fans.response.json";
+    let controls: gt_ipc::methods::GetControlsResult = round_trip(name, &result(name));
+    let [fans] = controls.controls.as_slice() else { panic!("{name}: the control `fans` alone") };
+    assert_eq!((fans.id, fans.unit, fans.step), (ControlId::Fans, ControlId::Fans.unit(), Some(1)));
+    // The fans have no one number: what they hold is in `fans`.
+    assert_eq!((fans.current, fans.applied), (None, None));
+    let info = fans.fans.as_ref().expect("what the fans hold");
+    assert_eq!((info.setting, info.applied), (Some(fixed), Some(fixed)));
+    assert!(info.fans.iter().all(|fan| fan.policy == Some(FanPolicy::Manual)));
+    assert!(info.fans.iter().all(|fan| fan.target_percent == Some(60)));
+    // The service's loop holds the speed it commanded; the guard never acted.
+    assert_eq!((info.commanded_percent, info.guard_holds, info.guard_times), (Some(60), false, 0));
+    assert_eq!((info.guard_last_at_unix_s, info.not_given_back.as_deref()), (None, None));
+    seen.insert(name.to_owned());
+
+    let name = "put_profile_fans.request.json";
+    let request: Request = round_trip(name, &load(name));
+    assert_eq!(Method::from_name(&request.method), Some(Method::PutProfile));
+    let draft = round_trip::<PutProfileParams>(name, &request.params).profile;
+    let curve = draft.values.fans.expect("a fan setting");
+    assert!(matches!(curve, FanSetting::Curve { .. }), "{curve:?}");
+    // A profile may hold a curve, which the service's loop runs; with the
+    // guard watching it, it may be applied at start.
+    assert!(!draft.apply_at_start && draft.values.safe_for_start_up());
+    seen.insert(name.to_owned());
+}
+
 /// The rules a power reading obeys whatever machine it comes from.
 fn check_power_reading(power: &PowerReading) {
     // The limit in force and its source come together, and the source holds
@@ -694,6 +749,8 @@ fn every_schema_file_round_trips_through_its_type() {
     let data: SystemTelemetryEvent = round_trip(name, &event.data);
     assert_eq!(data.sample.with_derived_battery_assist(), data.sample);
     seen.insert(name.to_owned());
+
+    check_fans_examples(&mut seen);
 
     // A file nobody checks would be an untested example.
     let on_disk: BTreeSet<String> = std::fs::read_dir(schemas_dir())

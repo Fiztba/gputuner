@@ -46,11 +46,14 @@ impl NvidiaBackend {
             s.memory_used_bytes = Some(m.used_bytes);
             s.memory_total_bytes = Some(m.total_bytes);
         }
-        // Zero fans is a valid answer (the laptop drives them), not an error.
+        // Zero fans is a valid answer (the GPU reports no fans of its own),
+        // not an error. A failed RPM call is no error of the sample: the
+        // field stays empty.
         let count = keep(e, C::Fans, via(&dev, |d| d.fan_count())).unwrap_or(0);
         for index in 0..count.min(16) {
             let duty = keep(e, C::Fans, via(&dev, |d| d.fan_speed_percent(index)));
-            s.fans.push(FanReading { index, speed_rpm: None, duty_percent: duty });
+            let speed_rpm = via(&dev, |d| d.fan_speed_rpm(index)).ok();
+            s.fans.push(FanReading { index, speed_rpm, duty_percent: duty });
         }
         let mask = keep(e, C::LimiterReasons, via(&dev, |d| d.clocks_event_reasons()));
         s.limiter = mask.map(decode_limiter_mask);

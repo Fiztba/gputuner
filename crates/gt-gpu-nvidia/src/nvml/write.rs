@@ -1,15 +1,25 @@
-//! This crate's one NVML write: `nvmlDeviceSetClockOffsets`, which sets the
-//! offset of one clock domain at one performance state. It is used for the
-//! memory clock offset alone (the memory clock at performance state 0).
+//! This crate's three NVML writes:
 //!
-//! **It changes device state: the memory clock offset the driver applies.**
-//! Who may call it: the NVIDIA backend's `write_controls`
-//! (`backend/controls.rs`, through `backend/mem_clock.rs`), for the engine's
-//! apply and its put-backs, and nothing else. It cannot be reached from
-//! outside this crate, and no test or example calls it: the tests of the
-//! write go through the backend's fakes of these calls.
+//! - `nvmlDeviceSetClockOffsets`, which sets the offset of one clock domain
+//!   at one performance state. It is used for the memory clock offset alone
+//!   (the memory clock at performance state 0).
+//! - `nvmlDeviceSetFanSpeed_v2`, which sets one fan's speed in percent and
+//!   puts that fan under manual control.
+//! - `nvmlDeviceSetDefaultFanSpeed_v2`, which gives one fan back to the
+//!   driver's own control.
 //!
-//! The write is a read-modify-write (hard rule 4 of `docs/ARCHITECTURE.md`):
+//! **They change device state: the memory clock offset the driver applies,
+//! and the speed and control of the fans.** Who may call them: the NVIDIA
+//! backend's `write_controls` (`backend/controls.rs`, through
+//! `backend/mem_clock.rs` and `backend/fans.rs`), for the engine's apply and
+//! its put-backs; and, for the fan speed alone, the backend's
+//! `set_fan_speed` (through `backend/fans.rs`), for the engine's fan loop.
+//! Nothing else. They cannot be reached from outside this
+//! crate, and no test or example calls them: the tests of the writes go
+//! through the backend's fakes of these calls. `nvmlDeviceSetFanControlPolicy`
+//! is never resolved.
+//!
+//! The clock offset's write is a read-modify-write (hard rule 4 of `docs/ARCHITECTURE.md`):
 //! it takes the structure the get call ([`super::clock_offsets`]) filled
 //! immediately before and hands it back exactly as it was filled, with only
 //! `clockOffsetMHz` changed ([`clock_offsets_to_send`]). What the set call
@@ -26,11 +36,16 @@
 use std::ffi::c_void;
 
 use super::clock_offsets::{ClockOffsets, CLOCK_OFFSET_LEN, PRESENT_OFFSET};
-use super::{map_return_code, Device, FnBuf, NvmlResult, OutBuf, RawFn};
+use super::{map_return_code, Device, FnBuf, FnSetArg, FnSetArgU32, NvmlResult, OutBuf, RawFn};
 
-/// The name of the set call, as the library exports it: the only NVML
-/// function this crate resolves that changes anything.
+/// The name of the clock offsets' set call, as the library exports it: one
+/// of the three NVML functions this crate resolves that change anything.
 pub const SET_CLOCK_OFFSETS: &str = "nvmlDeviceSetClockOffsets";
+/// The name of the call that sets a fan's speed and puts it under manual
+/// control.
+pub const SET_FAN_SPEED: &str = "nvmlDeviceSetFanSpeed_v2";
+/// The name of the call that gives a fan back to the driver's control.
+pub const SET_DEFAULT_FAN_SPEED: &str = "nvmlDeviceSetDefaultFanSpeed_v2";
 
 /// The structure to hand the set call: `read`, exactly as the get call
 /// filled it, with the present offset replaced by `offset_mhz`. Only the
@@ -66,6 +81,43 @@ impl Device<'_> {
         // of `nvmlClockOffset_v1_t`, whose version word (as the get call
         // accepted it) says that size, so the library reads inside it.
         map_return_code(unsafe { f(self.raw, (&raw mut send).cast::<c_void>()) })
+    }
+
+    /// Whether the library exports the call that sets a fan's speed. Only
+    /// looks the function up; nothing is called or changed.
+    pub fn can_set_fan_speed(&self) -> bool {
+        self.nvml.symbol(SET_FAN_SPEED).is_ok()
+    }
+
+    /// Whether the library exports the call that gives a fan back to the
+    /// driver. Only looks the function up; nothing is called or changed.
+    pub fn can_set_default_fan_speed(&self) -> bool {
+        self.nvml.symbol(SET_DEFAULT_FAN_SPEED).is_ok()
+    }
+
+    /// Sets fan `fan` to `percent` of its maximum speed and puts it under
+    /// manual control. **Writes to the driver.** No range is checked here
+    /// and nothing is read back: both are the caller's. Only the backend's
+    /// `write_controls` and `set_fan_speed` call this.
+    pub(crate) fn set_fan_speed(&self, fan: u32, percent: u32) -> NvmlResult<()> {
+        let f = self.nvml.symbol(SET_FAN_SPEED)?;
+        // SAFETY: the reference documents the call as
+        // `nvmlReturn_t (nvmlDevice_t, unsigned int fan, unsigned int speed)`.
+        let f: FnSetArgU32 = unsafe { std::mem::transmute::<RawFn, FnSetArgU32>(f) };
+        // SAFETY: live handle; both arguments are passed by value.
+        map_return_code(unsafe { f(self.raw, fan, percent) })
+    }
+
+    /// Gives fan `fan` back to the driver's own control. **Writes to the
+    /// driver.** Nothing is read back here. Only the backend's
+    /// `write_controls` calls this.
+    pub(crate) fn set_default_fan_speed(&self, fan: u32) -> NvmlResult<()> {
+        let f = self.nvml.symbol(SET_DEFAULT_FAN_SPEED)?;
+        // SAFETY: the reference documents the call as
+        // `nvmlReturn_t (nvmlDevice_t, unsigned int fan)`.
+        let f: FnSetArg = unsafe { std::mem::transmute::<RawFn, FnSetArg>(f) };
+        // SAFETY: live handle; the argument is passed by value.
+        map_return_code(unsafe { f(self.raw, fan) })
     }
 }
 

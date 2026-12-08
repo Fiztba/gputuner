@@ -115,6 +115,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         TuningCard.Cpu = CpuCapCard;
         BudgetCard.CpuCap = CpuCapCard;
         PowerCard.RatingStored += (_, _) => BudgetCard.ReadAfterRating();
+        TuningCard.PropertyChanged += OnTuningCardChanged;
         Overview = new OverviewViewModel(this);
     }
 
@@ -243,10 +244,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             PowerLimitsCard.SetShown(value == LimitsPageIndex);
             // The power budget's page reads when it is opened, and follows events while it is.
             if (value == BudgetPageIndex) BudgetCard.ReadOnOpen();
+            // The Fans page asks for the fans while it is shown and a setting it watches is applied.
+            TuningCard.SetFansShown(value == FansPageIndex);
         }
     }
 
-    /// <summary>The indexes of the four pages, in the sidebar's order.</summary>
+    /// <summary>The indexes of the pages. The sidebar lists Fans after Limits, and only while the GPU has the page.</summary>
     public const int OverviewPageIndex = 0;
 
     public const int LimitsPageIndex = 1;
@@ -254,6 +257,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public const int ProfilesPageIndex = 2;
 
     public const int BudgetPageIndex = 3;
+
+    public const int FansPageIndex = 4;
+
+    /// <summary>True while the selected GPU has a Fans page: its control <c>fans</c> is listed and not unavailable.</summary>
+    public bool HasFansPage => TuningCard.HasFans;
+
+    /// <summary>The Fans page went while it was shown: the window shows Limits in its place.</summary>
+    private void OnTuningCardChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(TuningViewModel.HasFans)) return;
+        Raise(nameof(HasFansPage));
+        if (!TuningCard.HasFans && SelectedPage == FansPageIndex) SelectedPage = LimitsPageIndex;
+    }
 
     /// <summary>Overview's way to the budget's page.</summary>
     public void ShowBudgetPage() => SelectedPage = BudgetPageIndex;

@@ -78,6 +78,13 @@ internal static class LimitKinds
     public static readonly LimitKind MemClockOffset =
         new(ControlId.MemClockOffset, "mem_clock_offset_khz", ControlUnits.Kilohertz, "memory clock offset");
 
+    /// <summary>
+    /// The fans: one setting for all of a GPU's fans, which is no number (<see cref="FanText"/>
+    /// says it in words). It has a page of its own, not a row: it is in neither <see cref="Rows"/>
+    /// nor <see cref="All"/>, and names the fans in the sentences the limits share.
+    /// </summary>
+    public static readonly LimitKind Fans = new(ControlId.Fans, "fans", ControlUnits.Percent, "fans");
+
     /// <summary>The controls that get a row of their own under the temperature limit.</summary>
     public static IReadOnlyList<LimitKind> Rows { get; } = [Power, CoreRail, Input, MemoryRail, Envelope, MemClockOffset];
 

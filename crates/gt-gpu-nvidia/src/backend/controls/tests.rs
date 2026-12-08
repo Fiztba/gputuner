@@ -241,7 +241,9 @@ fn a_backend_without_its_libraries_explains_every_control_and_shows_no_zero() {
     }
     // The memory clock offset has no reading, and says NVML is missing.
     assert_eq!(said("mem_clock_offset"), [&nvml]);
-    assert_eq!(read.errors.len(), 9);
+    // So have the fans.
+    assert_eq!(said("fans"), [&nvml]);
+    assert_eq!(read.errors.len(), 10);
 
     // A machine that simply has no platform controller: that is an answer,
     // given in the sentence the capability gives, and said for the budget

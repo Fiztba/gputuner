@@ -5,10 +5,12 @@
 //! are resolved here. Nothing in this module changes device state.
 //!
 //! The one exception is a submodule of its own, [`write`]: it holds this
-//! crate's one NVML write, `nvmlDeviceSetClockOffsets`, which sets the
-//! memory clock offset. Only the backend's `write_controls` calls it. The
-//! get call it pairs with is a query, and lives with the others in
-//! [`clock_offsets`].
+//! crate's three NVML writes, `nvmlDeviceSetClockOffsets`, which sets the
+//! memory clock offset, and `nvmlDeviceSetFanSpeed_v2` and
+//! `nvmlDeviceSetDefaultFanSpeed_v2`, which set a fan's speed and give it
+//! back to the driver. Only the backend's `write_controls` calls them. The
+//! get calls they pair with are queries, and live with the others here, in
+//! [`clock_offsets`] and in [`fans`].
 //!
 //! The library is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`: whatever it
 //! imports is then looked for in the system directory only, never in the
@@ -27,6 +29,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 pub mod clock_offsets;
+pub mod fans;
 pub mod write;
 
 /// NVML return codes used by the mapping (values from the NVML reference).
@@ -122,6 +125,8 @@ type FnU32Pair = unsafe extern "C" fn(RawDevice, *mut u32, *mut u32) -> u32;
 type FnArgU32 = unsafe extern "C" fn(RawDevice, u32, *mut u32) -> u32;
 type FnU64 = unsafe extern "C" fn(RawDevice, *mut u64) -> u32;
 type FnBuf = unsafe extern "C" fn(RawDevice, *mut c_void) -> u32;
+type FnSetArgU32 = unsafe extern "C" fn(RawDevice, u32, u32) -> u32;
+type FnSetArg = unsafe extern "C" fn(RawDevice, u32) -> u32;
 type FnString = unsafe extern "C" fn(RawDevice, *mut c_char, u32) -> u32;
 
 /// Zeroed, 8-byte-aligned scratch space for NVML output structures.

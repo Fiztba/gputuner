@@ -87,7 +87,7 @@ public sealed partial class TuningViewModel
     /// box does not lose the keyboard while a name is being typed.
     /// </summary>
     public bool CanNameProfile =>
-        _client is not null && (_canChange || Limits.Any(row => row.CanChange))
+        _client is not null && (_canChange || Limits.Any(row => row.CanChange) || Fans.CanChange)
         && _profiles is { Kind: ProfilesLoadKind.Loaded };
 
     /// <summary>

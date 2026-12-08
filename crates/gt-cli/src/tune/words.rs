@@ -1,12 +1,12 @@
 //! Values as they are typed on the command line: a temperature in whole
 //! degrees C, a power in watts, a current in amperes, an offset in whole
-//! MHz with its sign, and the control words of `tune set` that name them.
-//! Shared by `tune set` and `profile save`.
+//! MHz with its sign, a fan setting, and the control words of `tune set`
+//! that name them. Shared by `tune set` and `profile save`.
 //!
 //! Only the form of what was typed is checked here: no range is built in.
 //! The range comes from the GPU, and the service judges every value by it.
 
-use gt_core::{ControlId, ControlUnit, TuningValues};
+use gt_core::{ControlId, ControlUnit, ControlValue, FanCurve, FanPoint, FanSetting, TuningValues};
 
 use crate::source::CliError;
 use crate::usage;
@@ -17,7 +17,7 @@ pub(crate) const MEM_CLOCK_WORD: &str = "mem-clock-offset";
 
 /// The control words of `tune set`, with the control each names, in the
 /// order the usage text lists them.
-pub(crate) const CONTROL_WORDS: [(&str, ControlId); 7] = [
+pub(crate) const CONTROL_WORDS: [(&str, ControlId); 8] = [
     ("temp-limit", ControlId::GpuTempLimit),
     ("power-limit", ControlId::PowerLimit),
     ("core-current", ControlId::CoreRailCurrentLimit),
@@ -25,12 +25,21 @@ pub(crate) const CONTROL_WORDS: [(&str, ControlId); 7] = [
     ("memory-current", ControlId::MemoryRailCurrentLimit),
     ("platform-budget", ControlId::PlatformEnvelope),
     (MEM_CLOCK_WORD, ControlId::MemClockOffset),
+    ("fans", ControlId::Fans),
 ];
 
 /// The control words with what each takes, for messages.
 const CONTROLS: &str = "temp-limit <degrees C>, power-limit <watts>, core-current <amperes>, \
                         input-current <amperes>, memory-current <amperes>, platform-budget \
-                        <watts>, mem-clock-offset <MHz>";
+                        <watts>, mem-clock-offset <MHz>, fans <setting>";
+
+/// The forms of a fan setting, for messages.
+const FAN_FORMS: &str = "automatic, max, a speed in percent such as 60, \
+                         curve:40=30,60=55,80=100 (degrees C = percent) or target:70 \
+                         (target:70,floor=30 with a lowest speed)";
+
+/// The example the messages of `tune set` give for a fan setting.
+const FANS_EXAMPLE: &str = "for example: gputuner tune set fans 60";
 
 /// The example the messages of `tune set` give for an offset in MHz.
 const MHZ_EXAMPLE: &str = "for example: gputuner tune set mem-clock-offset +150";
@@ -115,6 +124,51 @@ pub(crate) fn is_negative_number(arg: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Reads a speed in whole percent, with or without its `%` ("60", "60%").
+/// Digits only otherwise. `None` for anything else.
+fn parse_percent(text: &str) -> Option<u32> {
+    let digits = text.strip_suffix('%').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Reads a fan setting as it is typed, by `tune set fans` and by `profile
+/// save --fans`: `automatic`; `max`; a speed in whole percent (`60`,
+/// `60%`); `curve:40=30,60=55,80=100`, points of whole degrees C and a
+/// speed in percent; `target:70`, a temperature in whole degrees C, with
+/// `,floor=30` for a lowest speed. `None` for anything else, and for a
+/// curve of more points than a curve holds. Only the form is checked: the
+/// service judges the numbers against the GPU's range and its temperature
+/// limit.
+pub(crate) fn parse_fans(text: &str) -> Option<FanSetting> {
+    if text == "automatic" {
+        return Some(FanSetting::Automatic);
+    }
+    if text == "max" {
+        return Some(FanSetting::Max);
+    }
+    if let Some(points) = text.strip_prefix("curve:") {
+        let points = points
+            .split(',')
+            .map(|point| {
+                let (temp, percent) = point.split_once('=')?;
+                Some(FanPoint { temp_mc: parse_degrees(temp)?, percent: parse_percent(percent)? })
+            })
+            .collect::<Option<Vec<FanPoint>>>()?;
+        return FanCurve::new(&points).map(|points| FanSetting::Curve { points });
+    }
+    if let Some(target) = text.strip_prefix("target:") {
+        let (temp, floor) = match target.split_once(',') {
+            Some((temp, floor)) => (temp, Some(parse_percent(floor.strip_prefix("floor=")?)?)),
+            None => (target, None),
+        };
+        return Some(FanSetting::Target { temp_mc: parse_degrees(temp)?, floor_percent: floor });
+    }
+    parse_percent(text).map(|percent| FanSetting::Fixed { percent })
+}
+
 /// The value typed for `id`, in the control's unit on the wire. `None`
 /// when it is not a value of the form that control takes.
 pub(crate) fn parse_value(id: ControlId, text: &str) -> Option<i64> {
@@ -125,9 +179,34 @@ pub(crate) fn parse_value(id: ControlId, text: &str) -> Option<i64> {
         | ControlId::InputCurrentLimit
         | ControlId::MemoryRailCurrentLimit => parse_amperes(text).map(i64::from),
         ControlId::MemClockOffset => parse_mhz(text).map(i64::from),
-        // No control word or option names these.
+        // The fans hold a setting, not a number: see `parse_setting`. No
+        // control word or option names the curve.
         ControlId::VfCurve | ControlId::Fans => None,
     }
+}
+
+/// What was typed for `id`, as the value the wire carries: a number in the
+/// control's unit, or the fans' setting. `None` when it is not of the form
+/// that control takes.
+pub(crate) fn parse_setting(id: ControlId, text: &str) -> Option<ControlValue> {
+    match id {
+        ControlId::Fans => parse_fans(text).map(ControlValue::Fans),
+        _ => parse_value(id, text).map(ControlValue::Number),
+    }
+}
+
+/// `values` with what was typed for `id` added, or the usage error for
+/// `text`; `example` ends the message. Shared by `tune set` and `profile
+/// save`.
+pub(crate) fn add_typed(
+    values: TuningValues,
+    id: ControlId,
+    text: &str,
+    example: &str,
+) -> Result<TuningValues, CliError> {
+    parse_setting(id, text)
+        .and_then(|value| values.with_setting(id, value))
+        .ok_or_else(|| not_a_value(id, text, example))
 }
 
 /// The unit a value of `id` is typed in, in words: `watts`, `amperes`,
@@ -146,6 +225,9 @@ fn typed_unit(id: ControlId) -> Option<&'static str> {
 /// degrees C`, `the power limit in watts`, `the input current limit in
 /// amperes`, `the memory clock offset in whole MHz`.
 pub(crate) fn what(id: ControlId) -> String {
+    if id == ControlId::Fans {
+        return format!("a fan setting: {FAN_FORMS}");
+    }
     match typed_unit(id) {
         Some(unit) => format!("{} in {unit}", id.label()),
         None => "the limit in whole degrees C".to_owned(),
@@ -154,6 +236,9 @@ pub(crate) fn what(id: ControlId) -> String {
 
 /// The example the messages of `tune set` give for a value of `id`.
 fn example_for(id: ControlId) -> &'static str {
+    if id == ControlId::Fans {
+        return FANS_EXAMPLE;
+    }
     match id.unit() {
         ControlUnit::Milliwatts => WATTS_EXAMPLE,
         ControlUnit::Milliamperes => AMPERES_EXAMPLE,
@@ -165,6 +250,9 @@ fn example_for(id: ControlId) -> &'static str {
 /// The usage error for `text`, typed as a value of `id` and not of its
 /// form. `example` ends the message.
 pub(crate) fn not_a_value(id: ControlId, text: &str, example: &str) -> CliError {
+    if id == ControlId::Fans {
+        return usage(format!("'{text}' is not a fan setting: give {FAN_FORMS} ({example})"));
+    }
     let label = id.label();
     let kind = label.strip_prefix("the ").unwrap_or(label);
     let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
@@ -217,7 +305,7 @@ pub(crate) fn parse_set(words: &[&str]) -> Result<TuningValues, CliError> {
             }
             return Err(usage(format!("unknown control '{word}' (use: {CONTROLS})")));
         };
-        if values.value(id).is_some() {
+        if values.setting(id).is_some() {
             return Err(usage(format!(
                 "{word} was named more than once: each control is given once in a 'tune set'"
             )));
@@ -226,8 +314,7 @@ pub(crate) fn parse_set(words: &[&str]) -> Result<TuningValues, CliError> {
         let [text, tail @ ..] = tail else {
             return Err(usage(format!("tune set {word} needs {} ({example})", what(id))));
         };
-        let value = parse_value(id, text).ok_or_else(|| not_a_value(id, text, example))?;
-        values = values.with(id, value).ok_or_else(|| not_a_value(id, text, example))?;
+        values = add_typed(values, id, text, example)?;
         previous = Some(word);
         rest = tail;
     }

@@ -225,6 +225,7 @@ fn assemble(
     }));
     let closing = Closing::new(
         sampler.closed_flag(),
+        tuning.fan_loops.restarts(),
         gpus.iter().map(|gpu| {
             (gpu.identity.id.clone(), gpu.backend_name.clone(), Arc::clone(&gpu.backend))
         }),

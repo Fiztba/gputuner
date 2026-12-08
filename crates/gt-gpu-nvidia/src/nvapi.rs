@@ -19,8 +19,9 @@
 //! [`tuning`]; the one that sets a power policy's limit, in
 //! [`power::write`]; and the one that sets the platform controller's packet,
 //! in [`platform`], which also opens and closes the library's
-//! platform-controller client and reads through it. (The crate's one other
-//! call that changes driver state is NVML's, in [`crate::nvml::write`].)
+//! platform-controller client and reads through it. (The crate's three other
+//! calls that change driver state are NVML's, in [`crate::nvml::write`]:
+//! the memory clock offset and the fans.)
 //!
 //! Besides those, the library's own initialise and its inverse, the unload,
 //! are called: the first in [`Nvapi::load`], the second when the last share

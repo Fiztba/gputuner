@@ -34,6 +34,12 @@ Commands:
   tune set mem-clock-offset <MHz>
                      set the memory clock offset, in whole MHz, with or without its sign
                      (+150, -200, 0)
+  tune set fans <setting>
+                     set every fan of the GPU: automatic (the driver's own control), max, a
+                     speed in percent (60 or 60%), curve:40=30,60=55,80=100 (degrees C =
+                     percent) or target:70 (degrees C; target:70,floor=30 with a lowest
+                     speed). Curves and targets can be stored in a profile but not applied
+                     yet. A put-back always gives the fans to the driver
                      Several go in one command, in any order, and are checked and applied
                      together (needs the service; with several GPUs, --gpu <id>):
                      tune set power-limit 150 core-current 180 input-current 12
@@ -45,7 +51,7 @@ Commands:
   profile save <name> [--temp-limit <degrees C>] [--power-limit <watts>]
                      [--core-current <amperes>] [--input-current <amperes>]
                      [--memory-current <amperes>] [--platform-budget <watts>]
-                     [--mem-clock-offset <MHz>]
+                     [--mem-clock-offset <MHz>] [--fans <setting>]
                      store a profile for the GPU's model with one or more of these values,
                      or change those values of the one with that name
   profile apply <name>

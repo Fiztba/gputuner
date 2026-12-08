@@ -8,7 +8,7 @@ use gt_core::{Applied, ControlId, IncidentKind, ProfileEvent, TuningSource, Tuni
 use super::recover::describe;
 use super::revert::settled_out;
 use super::store::{self, JournalEntry, Phase};
-use super::write::{named, put_back, show, Failure, PutBack};
+use super::write::{handed_back, named, put_back, Failure, PutBack};
 use super::{unix_now, Home, Target, Tuning, TuningError};
 
 /// The controls of `before` that were not put back after `stuck`, the one
@@ -19,7 +19,9 @@ pub(super) fn left_behind(
     stuck: ControlId,
     settled: &[ControlId],
 ) -> String {
-    let left = |(id, _): (ControlId, i64)| (id != stuck && !settled.contains(&id)).then_some(id);
+    let left = |(id, _): (ControlId, gt_core::ControlValue)| {
+        (id != stuck && !settled.contains(&id)).then_some(id)
+    };
     let labels: Vec<&str> =
         named(before).into_iter().filter_map(left).map(ControlId::label).collect();
     match labels.len() {
@@ -32,7 +34,8 @@ pub(super) fn left_behind(
 /// The end of the sentence about an apply that failed and could then not be
 /// undone: which control could not be put back, to what and why, and which
 /// were not put back after it. `failed` is the control whose write made the
-/// apply fail: when the same one cannot be put back, it is "it".
+/// apply fail: when the same one cannot be put back, it is "it". The fans
+/// are put back to `automatic`, whatever they held before.
 fn not_put_back(
     before: &TuningValues,
     failed: ControlId,
@@ -41,7 +44,7 @@ fn not_put_back(
 ) -> String {
     let stuck = again.control();
     let subject = if stuck == failed { "it" } else { stuck.label() };
-    let to = before.value(stuck).map(|value| show(stuck, value));
+    let to = handed_back(before).setting(stuck).map(|value| value.show(stuck));
     let to = to.unwrap_or_else(|| "what was there before".to_owned());
     let also = left_behind(before, stuck, settled);
     format!("; {subject} could not be put back to {to}: {again}{also}")
@@ -88,6 +91,7 @@ impl Tuning {
         target: &Target<'_>,
         mut entry: JournalEntry,
         unverified: Vec<ControlId>,
+        notes: Vec<String>,
     ) -> Applied {
         entry.phase = Phase::Applied;
         let (profile, at) = (entry.profile.clone(), entry.applied_at_unix_s);
@@ -100,7 +104,7 @@ impl Tuning {
             self.profiles.note(home, id, ProfileEvent::Applied, None, at);
         }
         let first_confirmed = self.confirm(home, target, unverified);
-        Applied { state: self.publish(home, target.id), first_confirmed }
+        Applied { state: self.publish(home, target.id), first_confirmed, notes }
     }
 
     /// Records `controls` as confirmed on this GPU model and driver branch.
@@ -211,13 +215,10 @@ impl Tuning {
                 (TuningError::OutOfRange(detail.clone()), detail)
             }
             Failure::Mismatch { control, wanted, found } => {
-                let wanted = show(control, wanted);
+                let wanted = wanted.show(control);
                 let label = control.label();
                 let start = match found {
-                    Ok(found) => format!(
-                        "{label} was written as {wanted} but reads back as {}",
-                        show(control, found)
-                    ),
+                    Ok(found) => format!("{label} was written as {wanted} but reads back as {found}"),
                     Err(why) => format!(
                         "{label} was written as {wanted} but could not be read back ({why})"
                     ),
@@ -227,7 +228,7 @@ impl Tuning {
             }
             Failure::Call { control, wanted, error } => {
                 let asked =
-                    format!("{} could not be set to {}", control.label(), show(control, wanted));
+                    format!("{} could not be set to {}", control.label(), wanted.show(control));
                 let detail =
                     format!("{asked}: the driver did not accept the write ({error}){ending}");
                 // When the way back failed too, the client is told what

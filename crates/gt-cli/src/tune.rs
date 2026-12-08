@@ -431,6 +431,8 @@ mod direct_tests;
 #[cfg(test)]
 mod error_tests;
 #[cfg(test)]
+mod fans_tests;
+#[cfg(test)]
 mod mem_clock_tests;
 #[cfg(test)]
 mod parse_tests;

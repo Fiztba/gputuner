@@ -226,6 +226,8 @@ fn before_text(state: &TuningState) -> String {
 /// the controls, and writes nothing.
 fn above_text(engine: &Engine, gpu: &GpuId, values: &TuningValues) -> String {
     let Ok(controls) = engine.controls(gpu) else { return String::new() };
+    // The fans hold no number and have no factory maximum: `value` passes
+    // them over on purpose.
     let above = |id: ControlId| {
         let value = values.value(id)?;
         let max = controls.iter().find(|control| control.id == id)?.max?;
@@ -372,10 +374,15 @@ impl Session {
             (ApplyLevel::Override, Some(values)) => above_text(engine, &p.gpu, &values),
             _ => String::new(),
         };
+        // What the read-back noticed without failing (a fan speed one
+        // percent off), once per apply.
+        let notes: String = applied.notes.iter().map(|note| format!("; {note}")).collect();
         let line = match &p.what {
-            m::ApplyWhat::Values(_) => format!("{asked}: applied; before: {before}{first}{above}"),
+            m::ApplyWhat::Values(_) => {
+                format!("{asked}: applied; before: {before}{first}{above}{notes}")
+            }
             m::ApplyWhat::Profile(id) => format!(
-                "{asked}: applied {}; before: {before}{first}{above}{}",
+                "{asked}: applied {}; before: {before}{first}{above}{notes}{}",
                 applied.state.applied.as_ref().map_or_else(|| "no values".to_owned(), values_text),
                 state_after_text(engine, id)
             ),

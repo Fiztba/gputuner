@@ -54,6 +54,7 @@ internal sealed class LaidOutPages
         MainViewModel.OverviewPageIndex => View.OverviewPage.FindName("PageRoot"),
         MainViewModel.LimitsPageIndex => View.LimitsPage.FindName("PageRoot"),
         MainViewModel.ProfilesPageIndex => View.ProfilesPage.FindName("PageRoot"),
+        MainViewModel.FansPageIndex => View.FansViewPage.FindName("PageRoot"),
         _ => View.BudgetViewPage.FindName("PageRoot"),
     });
 

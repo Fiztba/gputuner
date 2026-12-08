@@ -210,10 +210,12 @@
                     </TextBlock>
                 </StackPanel>
 
-                <!-- The five pages -->
+                <!-- The pages. Fans is listed after Limits only while the GPU has that page (the
+                     code-behind adds and removes its entry), so the entries and the pages follow
+                     each other in the code-behind, not by their positions. -->
                 <ListBox x:Name="PageList" Background="Transparent" BorderThickness="0" Padding="0"
                          ItemContainerStyle="{StaticResource PageEntry}" AutomationProperties.Name="Pages"
-                         SelectedIndex="{Binding SelectedIndex, ElementName=Pages, Mode=TwoWay}"
+                         SelectionChanged="OnEntryChosen"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          KeyboardNavigation.DirectionalNavigation="Cycle">
                     <ListBox.Template>
@@ -233,6 +235,12 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource SideIcon}" Text="&#xE9E9;" />
                             <TextBlock Style="{StaticResource SideLabel}" Text="Limits" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="FansEntry" ToolTip="Fans" AutomationProperties.Name="Fans">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xE9CA;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Fans" />
                         </StackPanel>
                     </ListBoxItem>
                     <ListBoxItem x:Name="ProfilesEntry" ToolTip="Profiles" AutomationProperties.Name="Profiles">
@@ -338,6 +346,10 @@
                     </TabItem>
                     <TabItem Foreground="{DynamicResource TextBrush}" x:Name="BudgetTab" Header="Power budget" AutomationProperties.Name="Power budget">
                         <local:BudgetView x:Name="BudgetPage" DataContext="{Binding BudgetCard}" />
+                    </TabItem>
+                    <!-- Last among the pages, listed after Limits in the sidebar while the GPU has it -->
+                    <TabItem Foreground="{DynamicResource TextBrush}" x:Name="FansTab" Header="Fans" AutomationProperties.Name="Fans">
+                        <local:FansView x:Name="FansPage" />
                     </TabItem>
                 </TabControl>
             </Grid>

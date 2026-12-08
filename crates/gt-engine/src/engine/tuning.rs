@@ -4,7 +4,9 @@
 //! These are thin: each hands the GPU and the engine's data folder to
 //! [`crate::tuning`], where the rules are. `apply`, `revert` and (only to
 //! put back values left applied with nobody watching) recovery are the
-//! engine's only calls that write to hardware.
+//! engine's only calls here that write to hardware; the fan loop's calls
+//! ([`Engine::fan_sample`], and the watch's part for the fans) write the
+//! fans of a setting this app holds.
 
 use std::sync::mpsc::Receiver;
 
@@ -283,10 +285,16 @@ impl Engine {
     /// while an apply or revert is running it looks again at the next call
     /// instead of waiting.
     ///
-    /// One exception to "nothing is written": an apply that holds a value
+    /// Exceptions to "nothing is written": an apply that holds a value
     /// above its control's factory maximum, found changed, is set aside by
     /// the safeguard ([`Engine::check_applied_logged`] says how, and gives
-    /// the lines for the log).
+    /// the lines for the log); and the fans (brief P61-B): a hand-back the
+    /// fan loop owes is tried again, a fan setting of this app's that no
+    /// loop runs is handed to the driver, fans still at a setting of this
+    /// app's when the rest of their apply drops are handed to the driver,
+    /// and a kept fan setting found gone after a waking or an adapter's
+    /// restart is applied again, once. A drop that wrote the fans is in the
+    /// lines of [`Engine::check_applied_logged`], not among the states.
     pub fn check_applied(&self) -> Vec<TuningState> {
         self.check_applied_logged().0
     }

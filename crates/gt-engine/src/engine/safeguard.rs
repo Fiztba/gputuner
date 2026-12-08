@@ -5,9 +5,10 @@
 //! Only [`Engine::brake_sample`] writes to hardware, and only to put back a
 //! limit above the factory maximum.
 
-use gt_core::{GpuBackend, GpuId, LimiterReasons, OverrideStatus};
+use gt_core::{GpuBackend, GpuId, LimiterReasons, OverrideStatus, TelemetrySample};
 
 use super::Engine;
+use crate::tuning::FanStep;
 use crate::ceiling::state;
 use crate::sampler::SampleEvent;
 
@@ -41,6 +42,51 @@ impl Engine {
         match event {
             SampleEvent::Gpu { gpu, sample } => self.brake_sample(gpu, sample.limiter.as_ref()),
             SampleEvent::System { .. } => Vec::new(),
+        }
+    }
+
+    /// Hands the fan loop one sample of `gpu` (brief P61-B): while a fan
+    /// setting of this app's (`fixed`, `curve`, `target`) is applied to the
+    /// GPU, the loop and its guard take the speed wanted from the sample's
+    /// temperature and, **when it changes, write it to the driver**, after
+    /// checking that the fans still hold what the loop last commanded.
+    /// Three samples in a row without a temperature, or three writes in a
+    /// row that fail, let the loop go: the fans are handed to the driver. A
+    /// kept fan setting found gone after the machine woke or an adapter
+    /// restarted is applied again, once. Returns what to log: the states of
+    /// the GPUs whose values were found gone and dropped (logged as the
+    /// watch's drops are), and every other line; nothing while the loop
+    /// works.
+    ///
+    /// To be called by the service for every sample, on the thread that
+    /// already hands the engine every sample. A closed engine does nothing;
+    /// while an apply or a revert runs the step is skipped; with no loop on
+    /// the GPU it costs one look at memory.
+    pub fn fan_sample(&self, gpu: &GpuId, sample: &TelemetrySample) -> FanStep {
+        if self.is_closed() {
+            return FanStep::default();
+        }
+        self.tuning.fan_sample(&self.tuning_home(), &self.tuning_targets(), gpu, sample)
+    }
+
+    /// Tries once more to hand to the driver the fans of every GPU whose
+    /// hand-back failed when the fan loop let go of them (the watch tries
+    /// at every look): **writes to the driver**. For the service's stop.
+    /// Returns a line for each that worked and each that failed again. A
+    /// closed engine tries nothing.
+    pub fn hand_back_owed_fans(&self) -> Vec<String> {
+        if self.is_closed() {
+            return Vec::new();
+        }
+        self.tuning.hand_back_owed(&self.tuning_targets(), true)
+    }
+
+    /// [`Engine::fan_sample`] for one event of the sampler: a GPU's sample
+    /// is stepped; a system sample is not.
+    pub fn fan_event(&self, event: &SampleEvent) -> FanStep {
+        match event {
+            SampleEvent::Gpu { gpu, sample } => self.fan_sample(gpu, sample),
+            SampleEvent::System { .. } => FanStep::default(),
         }
     }
 

@@ -87,9 +87,15 @@ fn only_values_that_cannot_make_the_gpu_unstable_are_safe_for_start_up() {
         ControlId::InputCurrentLimit,
         ControlId::MemoryRailCurrentLimit,
         ControlId::PlatformEnvelope,
+        // With the guard of the fans' second slice.
+        ControlId::Fans,
     ];
     assert_eq!(safe, expected);
     let none = TuningValues::default();
+    let fans = Some(crate::fans::FanSetting::Target { temp_mc: 70_000, floor_percent: None });
+    assert!(TuningValues { fans, ..none }.safe_for_start_up());
+    let clock = TuningValues { fans, mem_clock_offset_khz: Some(100_000), ..none };
+    assert!(!clock.safe_for_start_up(), "a clock beside them is not");
     assert!(TuningValues { gpu_temp_limit_mc: Some(80_000), ..none }.safe_for_start_up());
     // Whatever the value: the range is the engine's to check, not this rule's.
     assert!(TuningValues { gpu_temp_limit_mc: Some(i32::MAX), ..none }.safe_for_start_up());
@@ -347,6 +353,7 @@ fn control_info_is_flat_on_the_wire_and_keeps_its_nulls() {
         reduce_only: true,
         note: Some("the first change is a test".into()),
         ceiling: None,
+        fans: None,
     };
     let json = serde_json::to_value(&info).unwrap();
     assert_eq!(
@@ -371,6 +378,7 @@ fn control_info_is_flat_on_the_wire_and_keeps_its_nulls() {
         reduce_only: false,
         note: None,
         ceiling: None,
+        fans: None,
     };
     let json = serde_json::to_value(&gone).unwrap();
     assert_eq!(json["state"], "unavailable");

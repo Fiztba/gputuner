@@ -58,7 +58,7 @@ pub use sampler::{
     CpuMeter, PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig,
     SystemSource, VoltageMeter, NO_BUSY_METER, NO_CPU_METER, NO_VOLTAGE_METER,
 };
-pub use tuning::{ApplyLevel, TuningError, TuningStoreError};
+pub use tuning::{ApplyLevel, FanStep, TuningError, TuningStoreError};
 
 /// Fake backends for tests: this crate's own, and (with the `testing`
 /// feature) those of the crates that run this engine. They touch no

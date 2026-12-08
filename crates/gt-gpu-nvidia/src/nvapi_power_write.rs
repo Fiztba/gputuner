@@ -4,7 +4,7 @@
 //! change driver state: the call that sets power policy limits. The other
 //! two set the GPU temperature limit (see [`crate::nvapi::tuning`]) and the
 //! platform power controller's packet (see [`crate::nvapi::platform`]); the
-//! crate's one NVML write, the memory clock offset, is in
+//! crate's NVML writes, the memory clock offset and the fans, are in
 //! [`crate::nvml::write`]. It takes the
 //! buffer of the policy limits get call (see [`crate::nvapi::power`]): the
 //! same length and the same version word.

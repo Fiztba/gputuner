@@ -13,6 +13,7 @@ use crate::ceiling::{MapError, OverrideValue, PowerMap};
 use crate::control::{ControlReading, TuningValues};
 use crate::curve::VfCurve;
 use crate::error::GpuError;
+use crate::fans::FansReading;
 use crate::identity::{GpuId, GpuVendor};
 use crate::limits::GpuLimits;
 use crate::power_policy::PowerReading;
@@ -326,9 +327,41 @@ pub trait GpuBackend: Send + Sync {
         Partial::complete(Vec::new())
     }
 
+    /// Reads the fans of `gpu` for the engine: the range a user can set and,
+    /// for every fan, who controls it and the speed it is driven to. What
+    /// [`ControlReading`] cannot hold, since the fans' setting is not one
+    /// number: the engine reads it where it compares a fan setting with the
+    /// hardware (the read-back, the watch, recovery, and what clients are
+    /// shown). Read-only. `Err` when the fans cannot be read at all; a fan
+    /// whose policy or speed could not be read says so in its own fields.
+    /// The default is a backend without fan control.
+    fn read_fans(&self, gpu: &GpuId) -> Result<FansReading, GpuError> {
+        let _ = gpu;
+        Err(GpuError::not_supported("fan control"))
+    }
+
+    /// Sets every fan of `gpu` to `percent` of its maximum, under manual
+    /// control, without a journal entry of its own. **Writes to the
+    /// driver.** The speed is checked against the range the fans report at
+    /// that moment, and refused before any fan is touched when it lies
+    /// outside; every fan is then tried, even after one fan's call failed,
+    /// and the first failure is the answer. Nothing is read back here.
+    ///
+    /// Who may call it: the engine's fan loop, for a GPU whose journal
+    /// holds a fan setting of this app's as applied (`fixed`, `curve` or
+    /// `target`), to move the speed with the temperature or to send the
+    /// fans to maximum for the guard; it reads the fans back itself. Nobody
+    /// else. The default refuses: a backend without fan control.
+    fn set_fan_speed(&self, gpu: &GpuId, percent: u32) -> Result<(), GpuError> {
+        let _ = (gpu, percent);
+        Err(GpuError::not_supported("fan control"))
+    }
+
     /// Writes every control `values` names to the hardware, in the fixed
     /// order of [`crate::control::ControlId::ALL`], and stops at the first
-    /// that fails. The only method that changes hardware.
+    /// that fails. The only method that changes hardware, with
+    /// [`GpuBackend::set_fan_speed`] for the fan loop and
+    /// `write_platform_target` for the platform controller.
     ///
     /// It checks nothing beyond what encoding the value needs: the caller
     /// (the engine's apply) validates the values against ranges read just

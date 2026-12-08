@@ -76,7 +76,7 @@ public sealed class WarningAndCapabilityTests
                 Listed(CapabilityId.Identity, CapabilityState.ReadOnly),
                 Listed(CapabilityId.PowerLimit, CapabilityState.ReadOnly),
                 Listed(CapabilityId.TempMemory, CapabilityState.Unavailable, "no memory temperature query is used"),
-                Listed(CapabilityId.Fans, CapabilityState.Unavailable, "fans are controlled by the laptop"),
+                Listed(CapabilityId.Fans, CapabilityState.Unavailable, "this GPU reports no fans of its own"),
                 Listed(CapabilityId.VfCurve, CapabilityState.Available),
                 // Its own page says what the override can do here; the list's word for it is not shown.
                 Listed(CapabilityId.PowerCeilingOverride, CapabilityState.Unavailable, "not built yet"),
@@ -88,7 +88,7 @@ public sealed class WarningAndCapabilityTests
         Assert.Equal(
             [
                 new MissingRow("Memory temperature", "no memory temperature query is used"),
-                new MissingRow("Fans", "fans are controlled by the laptop"),
+                new MissingRow("Fans", "this GPU reports no fans of its own"),
             ],
             shown.Missing);
         Assert.True(shown.HasMissing);

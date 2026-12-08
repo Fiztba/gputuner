@@ -27,6 +27,7 @@ pub mod control;
 pub mod curve;
 pub mod decode;
 pub mod error;
+pub mod fans;
 pub mod guard;
 pub mod identity;
 pub mod idle;
@@ -63,8 +64,14 @@ pub use ceiling_plan::{
 };
 pub use control::{
     format_temp_mc, reduce_only_upper_bound, validate_gpu_temp_limit, validate_value, ControlId,
-    ControlInfo, ControlReading, ControlUnit, TempLimitError, TuningValues, ValueError,
-    CURRENT_STEP_MA, GPU_TEMP_LIMIT_STEP_MC, MEM_CLOCK_OFFSET_STEP_KHZ, POWER_STEP_MW,
+    ControlInfo, ControlReading, ControlUnit, ControlValue, TempLimitError, TuningValues,
+    ValueError, CURRENT_STEP_MA, GPU_TEMP_LIMIT_STEP_MC, MEM_CLOCK_OFFSET_STEP_KHZ, POWER_STEP_MW,
+};
+pub use fans::{
+    in_place as fans_in_place, in_place_commanded as fans_in_place_commanded,
+    present as fans_present, validate_fans, Commanded, FanBounds, FanCurve, FanNow, FanPoint,
+    FanPolicy, FanRead, FanRefusal, FanSetting, FansInfo, FansReading, InPlace, Present,
+    NO_FANS_OF_ITS_OWN, RUN_BY_THE_LOOP,
 };
 pub use curve::{VfCurve, VfPoint};
 pub use error::GpuError;

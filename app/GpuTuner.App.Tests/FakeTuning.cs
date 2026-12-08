@@ -237,6 +237,8 @@ internal sealed partial class FakeTuning
                     });
                 default:
                     var restored = _state["before"]?.DeepClone();
+                    // The service reports the fans as handed to the driver: what it wrote, not what was there.
+                    if (restored is JsonObject named && named.ContainsKey(FansKey)) named[FansKey] = new JsonObject { ["mode"] = "automatic" };
                     if (restored is not null)
                     {
                         TakeOffTrialLocked();
@@ -254,6 +256,7 @@ internal sealed partial class FakeTuning
     /// <summary>The control a field of a set of values belongs to: <c>power_limit_mw</c> is <c>power_limit</c>'s.</summary>
     private JsonObject? ControlOfLocked(string key)
     {
+        if (key == FansKey) return FansControlLocked();
         var id = key[..key.LastIndexOf('_')];
         return id == "gpu_temp_limit" ? _control : _limits.FirstOrDefault(c => c["id"]!.GetValue<string>() == id);
     }
@@ -272,6 +275,12 @@ internal sealed partial class FakeTuning
             if (ControlOfLocked(key) is not { } control || control["max"] is null)
             {
                 return Refusal("not_available", $"{key} cannot be changed here");
+            }
+
+            if (key == FansKey)
+            {
+                if (RefuseFansLocked(control, node!, values) is { } fansRefusal) return fansRefusal;
+                continue;
             }
 
             var value = Long(node!);
@@ -322,8 +331,17 @@ internal sealed partial class FakeTuning
         foreach (var (key, node) in values)
         {
             var control = ControlOfLocked(key)!;
-            var value = Long(node!);
             if (control["state"]!.GetValue<string>() == "unverified") first.Add(control["id"]!.GetValue<string>());
+            if (key == FansKey)
+            {
+                // The journal records what the fans held; a put back hands them to the driver all the same.
+                if (!before.ContainsKey(key)) before[key] = control[FansKey]?["setting"]?.DeepClone() ?? new JsonObject { ["mode"] = "automatic" };
+                applied[key] = node!.DeepClone();
+                ApplyFansLocked(control, node!);
+                continue;
+            }
+
+            var value = Long(node!);
             if (!before.ContainsKey(key)) before[key] = control["current"]?.DeepClone();
             applied[key] = value;
             control["current"] = value;
@@ -344,8 +362,10 @@ internal sealed partial class FakeTuning
     private void PutBackLocked(JsonObject? before)
     {
         foreach (var control in _limits.Prepend(_control)) control["applied"] = null;
+        HandFansBackLocked();
         foreach (var (key, node) in before ?? [])
         {
+            if (key == FansKey) continue;
             if (ControlOfLocked(key) is { } control && node is not null) control["current"] = Long(node);
         }
     }

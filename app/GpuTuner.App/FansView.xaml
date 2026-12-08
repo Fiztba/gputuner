@@ -1,0 +1,247 @@
+<UserControl x:Class="GpuTuner.App.FansView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:GpuTuner.App.Controls"
+             xmlns:vm="clr-namespace:GpuTuner.App.ViewModels">
+    <!-- Fans: the selected GPU's fans, only while its control "fans" is listed and not
+         unavailable. Its DataContext is the window's MainViewModel; the page is bound to the Tuning
+         card, whose Apply, Put back, trial and Keep it shares with the Limits page. On the page:
+         the speed now, large, with each fan's RPM and the GPU's temperature; the mode, one of five;
+         the chosen mode's own controls; Apply and Put back with the outcome of the last press.
+         No sentence says what a mode does. -->
+    <UserControl.Resources>
+        <!-- One of the five modes: a segment of the row, the chosen one as the sidebar marks its page -->
+        <Style x:Key="ModeChoice" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="Background" Value="{DynamicResource ControlBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MinWidth" Value="84" />
+            <Setter Property="Padding" Value="14,5" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="GroupName" Value="FanMode" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Back" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="4" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Border x:Name="Pill" Width="16" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" Margin="0,0,0,2"
+                                        Background="{DynamicResource AccentBrush}" Visibility="Collapsed" />
+                                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Pill" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource DisabledTextBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource StrongBorderBrush}" />
+                    <Setter Property="Foreground" Value="{DynamicResource SelectedTextBrush}" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <!-- The small named buttons of the curve -->
+        <Style x:Key="SmallButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Padding" Value="10,2" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Margin" Value="8,0,0,0" />
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel x:Name="PageRoot" Margin="32,24,32,32" MaxWidth="1040" DataContext="{Binding TuningCard}">
+            <!-- The page's title and its state word -->
+            <WrapPanel x:Name="Header" Margin="0,0,0,4">
+                <TextBlock Text="{x:Static vm:FanText.Name}" Style="{StaticResource PageTitle}" VerticalAlignment="Center" Margin="0,0,12,4" />
+                <ui:StateBadge x:Name="StateBadge" Kind="{Binding Fans.Kind}" Text="{Binding Fans.Word}" Margin="0,0,0,4"
+                               Visibility="{Binding Fans.HasWord, Converter={StaticResource BoolToVisibility}}" />
+            </WrapPanel>
+
+            <!-- The tuning could not be read, or the service is older than this window -->
+            <ui:InfoBar x:Name="ProblemBar" Kind="Problem" Title="{Binding ProblemTitle}" Message="{Binding ProblemMessage}"
+                        Margin="0,16,0,0"
+                        Visibility="{Binding HasProblem, Converter={StaticResource BoolToVisibility}}" />
+            <!-- The fans could not be handed back to the driver yet: the service's sentence -->
+            <ui:InfoBar x:Name="NotGivenBackBar" Kind="Problem" Title="{x:Static vm:FanText.Name}" Message="{Binding Fans.NotGivenBack}"
+                        Margin="0,16,0,0"
+                        Visibility="{Binding Fans.HasNotGivenBack, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- A profile or a raise on trial, and Keep: the Limits page's bar -->
+            <ui:InfoBar x:Name="TrialBar" Kind="Attention" Title="{Binding TrialTitle}"
+                        Message="{Binding TrialText}" Margin="0,16,0,0"
+                        Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}">
+                <Button x:Name="KeepTrialButton" Content="Keep" Style="{StaticResource PrimaryButton}" Click="OnKeepTrial"
+                        IsEnabled="{Binding CanKeepTrial}" MinWidth="80"
+                        AutomationProperties.Name="{Binding TrialTitle}" />
+            </ui:InfoBar>
+            <TextBlock x:Name="KeepMessageLine" Text="{Binding KeepMessage}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                       Margin="0,8,0,0"
+                       Visibility="{Binding HasKeepMessage, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- What the fans do now: the speed, large; each fan's RPM small beside it; the GPU's temperature -->
+            <Border x:Name="NowPanel" Style="{StaticResource Card}" Margin="0,16,0,0">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="SpeedText" Text="{Binding Fans.SpeedText}" Style="{StaticResource Display}"
+                                   VerticalAlignment="Bottom" AutomationProperties.Name="{Binding Fans.SpeedText}" />
+                        <TextBlock x:Name="RpmText" Grid.Column="1" Text="{Binding Fans.RpmText}" Style="{StaticResource Caption}"
+                                   VerticalAlignment="Bottom" Margin="12,0,12,6" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                   Visibility="{Binding Fans.HasRpm, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock x:Name="TempText" Grid.Column="2" Text="{Binding Fans.TempText}" FontSize="20" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Bottom" Margin="0,0,0,3" />
+                    </Grid>
+                    <!-- The guard holds the fans at maximum: one line, while it does -->
+                    <StackPanel x:Name="GuardLine" Orientation="Horizontal" Margin="0,8,0,0"
+                                Visibility="{Binding Fans.GuardHolds, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="14"
+                                   Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <TextBlock x:Name="GuardText" Text="{Binding Fans.GuardLine}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource CautionBrush}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- The mode, its own controls, and Apply and Put back -->
+            <Border x:Name="ModePanel" Style="{StaticResource Card}" Margin="0,12,0,0">
+                <StackPanel>
+                    <ItemsControl x:Name="ModeRow" ItemsSource="{Binding Fans.Options}" IsTabStop="False"
+                                  AutomationProperties.Name="{x:Static vm:FanText.Name}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <RadioButton Style="{StaticResource ModeChoice}" Content="{Binding Label}"
+                                             IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                             IsEnabled="{Binding DataContext.Fans.CanChoose, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                             AutomationProperties.Name="{Binding Label}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <!-- What is applied and what was there before, as a limit's row says it -->
+                    <TextBlock x:Name="ModeCaption" Text="{Binding Fans.Caption}" Style="{StaticResource Caption}" Margin="0,2,0,0"
+                               Visibility="{Binding Fans.HasCaption, Converter={StaticResource BoolToVisibility}}" />
+
+                    <!-- Fixed: one speed over the card's range -->
+                    <Grid x:Name="FixedPart" Margin="0,16,0,0" Visibility="{Binding Fans.IsFixed, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="72" />
+                        </Grid.ColumnDefinitions>
+                        <!-- Ends are bound before the position, which must lie between them -->
+                        <Slider x:Name="FixedSlider" VerticalAlignment="Center"
+                                Minimum="{Binding Fans.RangeMin, Mode=OneWay}" Maximum="{Binding Fans.RangeMax, Mode=OneWay}"
+                                SmallChange="1" LargeChange="5" IsMoveToPointEnabled="True"
+                                Value="{Binding Fans.FixedPercent, Mode=TwoWay}" IsEnabled="{Binding Fans.CanChoose}"
+                                AutomationProperties.Name="Fixed" />
+                        <TextBlock x:Name="FixedText" Grid.Column="1" Text="{Binding Fans.FixedText}" FontSize="20" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <!-- Target: the temperature, and under it, smaller, the lowest speed -->
+                    <StackPanel x:Name="TargetPart" Margin="0,16,0,0" Visibility="{Binding Fans.IsTarget, Converter={StaticResource BoolToVisibility}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="72" />
+                            </Grid.ColumnDefinitions>
+                            <Slider x:Name="TargetSlider" VerticalAlignment="Center"
+                                    Minimum="{Binding Fans.TargetMin, Mode=OneWay}" Maximum="{Binding Fans.TargetMax, Mode=OneWay}"
+                                    SmallChange="1" LargeChange="5" IsMoveToPointEnabled="True"
+                                    Value="{Binding Fans.TargetDegrees, Mode=TwoWay}" IsEnabled="{Binding Fans.CanChoose}"
+                                    AutomationProperties.Name="Target" />
+                            <TextBlock x:Name="TargetText" Grid.Column="1" Text="{Binding Fans.TargetText}" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBlock Text="{x:Static vm:FanText.LowestSpeed}" Style="{StaticResource Caption}" Margin="0,12,0,0" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="72" />
+                            </Grid.ColumnDefinitions>
+                            <Slider x:Name="FloorSlider" VerticalAlignment="Center"
+                                    Minimum="{Binding Fans.RangeMin, Mode=OneWay}" Maximum="{Binding Fans.RangeMax, Mode=OneWay}"
+                                    SmallChange="1" LargeChange="5" IsMoveToPointEnabled="True"
+                                    Value="{Binding Fans.FloorPercent, Mode=TwoWay}" IsEnabled="{Binding Fans.CanChoose}"
+                                    AutomationProperties.Name="{x:Static vm:FanText.LowestSpeed}" />
+                            <TextBlock x:Name="FloorText" Grid.Column="1" Text="{Binding Fans.FloorText}" Style="{StaticResource Body}"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- Curve: the editor; under it the selected point's values and the two small buttons -->
+                    <StackPanel x:Name="CurvePart" Margin="0,16,0,0" Visibility="{Binding Fans.IsCurve, Converter={StaticResource BoolToVisibility}}">
+                        <ui:FanCurveEditor x:Name="CurveEditor" Curve="{Binding Fans.Curve}" />
+                        <DockPanel Margin="0,8,0,0">
+                            <Button x:Name="RemovePointButton" DockPanel.Dock="Right" Style="{StaticResource SmallButton}"
+                                    Content="{x:Static vm:FanText.RemovePoint}" Click="OnRemovePoint"
+                                    IsEnabled="{Binding Fans.Curve.CanRemove}" />
+                            <Button x:Name="AddPointButton" DockPanel.Dock="Right" Style="{StaticResource SmallButton}"
+                                    Content="{x:Static vm:FanText.AddPoint}" Click="OnAddPoint"
+                                    IsEnabled="{Binding Fans.Curve.CanAdd}" />
+                            <TextBlock x:Name="SelectedPointText" Text="{Binding Fans.Curve.SelectedText}" Style="{StaticResource Body}"
+                                       VerticalAlignment="Center" />
+                        </DockPanel>
+                    </StackPanel>
+
+                    <!-- Read-only, or not yet confirmed: the Limits page's words -->
+                    <TextBlock x:Name="NoteLine" Text="{Binding Fans.Note}" Style="{StaticResource Caption}" Margin="0,16,0,0"
+                               Visibility="{Binding Fans.HasNote, Converter={StaticResource BoolToVisibility}}" />
+
+                    <!-- Apply and Put back: the Limits page's own -->
+                    <WrapPanel Margin="0,16,0,0">
+                        <Button x:Name="ApplyButton" Content="Apply" Click="OnApply" Style="{StaticResource PrimaryButton}"
+                                IsEnabled="{Binding CanApplyPending}" MinWidth="96" Margin="0,0,8,4"
+                                Visibility="{Binding ApplyIsPrimary, Converter={StaticResource BoolToVisibility}}" />
+                        <Button x:Name="ApplyDuringTrial" Content="Apply" Click="OnApply"
+                                IsEnabled="{Binding CanApplyPending}" MinWidth="96" Margin="0,0,8,4"
+                                Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}" />
+                        <Button x:Name="PutBackButton" Content="Put back" Click="OnPutBack" MinWidth="96"
+                                IsEnabled="{Binding CanPutBack}" Margin="0,0,16,4" />
+                    </WrapPanel>
+                    <!-- What the last Apply or Put back came to, a refusal in the service's words -->
+                    <TextBlock x:Name="OutcomeLine" Text="{Binding OutcomeText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                               Visibility="{Binding HasOutcome, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding OutcomeIsError}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource ProblemBrush}" />
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

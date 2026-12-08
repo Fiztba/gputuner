@@ -3,7 +3,7 @@
 
 use gt_core::capability::{CapabilityId, CapabilitySet, CapabilityState};
 
-use super::{NvidiaBackend, FANS_BY_LAPTOP};
+use super::{NvidiaBackend, NO_FANS_OF_ITS_OWN};
 
 impl NvidiaBackend {
     /// Detects the capabilities: each is readable when its read works now,
@@ -40,7 +40,7 @@ impl NvidiaBackend {
         }
         let fans = match sample.error_for(C::Fans.as_str()) {
             Some(e) => CapabilityState::unavailable(e.to_string()),
-            None if sample.value.fans.is_empty() => CapabilityState::unavailable(FANS_BY_LAPTOP),
+            None if sample.value.fans.is_empty() => CapabilityState::unavailable(NO_FANS_OF_ITS_OWN),
             None => CapabilityState::ReadOnly,
         };
         set.set(C::Fans, fans);

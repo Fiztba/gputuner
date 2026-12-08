@@ -385,6 +385,8 @@ mod tuning_current_tests;
 #[cfg(test)]
 mod tuning_fault_tests;
 #[cfg(test)]
+mod tuning_fans_tests;
+#[cfg(test)]
 mod tuning_mem_clock_tests;
 #[cfg(test)]
 mod tuning_power_tests;

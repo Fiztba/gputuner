@@ -199,7 +199,7 @@ fn reading_of(read: &Partial<Vec<ControlReading>>, id: ControlId) -> Option<&Con
 /// control, or something about it, could not be read: a read that failed
 /// before an answer of "not supported", which a backend also records there
 /// for each source that does not exist on the machine.
-fn own_error(read: &Partial<Vec<ControlReading>>, id: ControlId) -> Option<&GpuError> {
+pub(super) fn own_error(read: &Partial<Vec<ControlReading>>, id: ControlId) -> Option<&GpuError> {
     let own = || read.errors.iter().filter(|e| e.item == id.as_str()).map(|e| &e.error);
     let failed = own().find(|error| !matches!(error, GpuError::NotSupported { .. }));
     failed.or_else(|| own().next())
@@ -383,6 +383,7 @@ impl FactoryLimit {
             reduce_only: id.reduce_only(),
             note,
             ceiling,
+            fans: None,
         };
         // What the hardware itself reports for the control is accepted as
         // it is, and so is the ceiling.
@@ -454,6 +455,7 @@ pub(super) fn platform_budget(
         reduce_only: id.reduce_only(),
         note,
         ceiling: None,
+        fans: None,
     };
     // Both ends are accepted as they are: the controller's target and the
     // value from before are whatever the hardware held, off the grid or not.

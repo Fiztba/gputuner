@@ -141,7 +141,11 @@ public sealed partial class MainViewModel
 
         foreach (var entry in data.Snapshot.Gpus ?? [])
             Gpus.FirstOrDefault(g => g.Id == entry.Gpu)?.ApplySample(entry.Sample);
-        foreach (var gpu in Gpus) TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
+        foreach (var gpu in Gpus)
+        {
+            TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
+            TuningCard.ObserveSample(gpu.Id, gpu.LatestSample);
+        }
         PowerCard.SetGpuPower(SelectedGpu?.PowerMw, SelectedGpu?.State ?? GpuState.Awake);
         PowerCard.ShowSample(data.Snapshot.System);
         BudgetCard.ObserveSystem(data.Snapshot.System);

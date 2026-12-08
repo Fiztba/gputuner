@@ -92,9 +92,12 @@ public sealed partial class TuningViewModel
         }
 
         var known = LimitValues.Known(restored);
-        if (known.Count == 0) return "Put back: the values from before this app's first change are in force again.";
-        var what = LimitKinds.Join(known.Select(v => $"{v.Kind.InSentence} is {v.Kind.Show(v.Value)}").ToList());
-        return known.Count == 1
+        var parts = known.Select(v => $"{v.Kind.InSentence} is {v.Kind.Show(v.Value)}").ToList();
+        // The fans are handed back to the driver by every put back: said as what was written.
+        if (FanText.Again(LimitValues.Fans(restored)) is { } fans) parts.Add(fans);
+        if (parts.Count == 0) return "Put back: the values from before this app's first change are in force again.";
+        var what = LimitKinds.Join(parts);
+        return known.Count == 1 && parts.Count == 1
             ? $"Put back: {what} again, as it was before this app's first change."
             : $"Put back: {what} again, as they were before this app's first change.";
     }
@@ -213,6 +216,8 @@ public sealed partial class TuningViewModel
                 ? v.Value > max ? text + $" (above the factory maximum of {v.Kind.Show(max)})" : text
                 : text + " (its factory maximum is not known here)";
         }).ToList();
+        // The fans are written last, as the service writes them.
+        if (FanText.InList(LimitValues.Fans(values)) is { } fans) parts.Add(fans);
         var known = parts.Count == 0 ? null : string.Join(", ", parts);
         if (!LimitValues.HasUnknown(values)) return known;
         return known is null ? "values this window does not show" : known + " and values this window does not show";

@@ -1,0 +1,49 @@
+{
+  "id": 25,
+  "ok": true,
+  "result": {
+    "gpu": "pci-10de-2860-0100",
+    "controls": [
+      {
+        "id": "fans",
+        "state": "available",
+        "unit": "percent",
+        "min": 30,
+        "max": 100,
+        "step": 1,
+        "current": null,
+        "applied": null,
+        "reduce_only": false,
+        "note": null,
+        "ceiling": null,
+        "fans": {
+          "setting": {
+            "mode": "fixed",
+            "percent": 60
+          },
+          "applied": {
+            "mode": "fixed",
+            "percent": 60
+          },
+          "fans": [
+            {
+              "index": 0,
+              "policy": "manual",
+              "target_percent": 60
+            },
+            {
+              "index": 1,
+              "policy": "manual",
+              "target_percent": 60
+            }
+          ],
+          "commanded_percent": 60,
+          "guard_holds": false,
+          "guard_times": 0,
+          "guard_last_at_unix_s": null,
+          "not_given_back": null
+        }
+      }
+    ]
+  }
+}

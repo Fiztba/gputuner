@@ -2457,6 +2457,7 @@ compatibility report" and the version. Each page has one job:
 |---|---|---|---|
 | Overview | what the GPU and the machine are doing now | the GPU's name and one state word; the live readings as large numbers with their limits (power, temperature, load, memory, clocks, fans); the power source and battery; at most three "needs attention" bars, one line each | the GPU's identity (vendor, firmware, driver, ids, backend), the baseline's findings, unverified hardware, why a resting GPU is kept awake |
 | Limits | change what the GPU is allowed, above the factory maximum too, and what the processor's groups of cores are allowed | one row per limit that can be changed: name, slider, value; under them a caption "Processor" and one row for each group of cores; what is applied and whether it is on trial; Apply and Put back; above the factory maximum one line beside Apply, one question, and the raise's Keep | limits that are read-only or unavailable, each with its reason; the last incident; factory values; the raise (what was written, the checks, the proof, the driver key's values, the switch); the firmware image |
+| Fans (since 2026-12-08; only for a GPU that reports fans of its own) | set how the GPU's fans run | the speed now as the one large number, with each fan's RPM and the GPU's temperature; one choice of five modes (Automatic, Fixed, Max, Curve, Target); the chosen mode's own controls and nothing else; Apply and Put back | nothing: a guard that holds is one line by the speed, shown only while it holds |
 | Profiles | save and reuse limits | the list with Apply, Keep and Delete, the start-with-Windows switch, the box to save one | a profile's values in full, why one is suspect or refused |
 | Power budget | see what the machine draws against its adapter, and have the battery guarded | one state word; the measured total against the limit with its three parts; one switch, "Battery guard", with what it holds and the newest drain; the three numbers (adapter, total draw limit, reserve) as rows with Edit and "Measure..." | how the total is counted; the guard's five numbers and a raised limit it set aside; the reserve's measurement |
 
@@ -5750,7 +5751,7 @@ current value, and the value this app applied, if any.
 | V/F curve | kHz of offset per curve point | Per point, the offsets the GPU reports as allowed, for the points it marks as adjustable. The curve owns core frequency: there is no separate core clock slider, and a uniform shift is an edit of the curve. | 127 points |
 | Memory clock offset | kHz | As the GPU reports | -2000 to +6000 MHz, at 0 (read on 2026-12-08, see "The memory clock offset and the fans" below) |
 | Power limit | mW | As the GPU reports | Settable through the driver's power policies (built, and applied on the laptop on 2026-11-19; this row said "not settable" until 2026-12-02) |
-| Fans | percent or curve | As the GPU reports | Not exposed (laptop firmware owns them) |
+| Fans | a setting: automatic, a speed in percent, maximum, a curve or a temperature target | The speeds within what the GPU reports | Unavailable where the GPU reports no fans of its own (a laptop's firmware owns them); see "The fans: design" |
 
 Power limit and fan control are written only when there is hardware to test them on.
 Until then they stay as they are in milestone 1. (The power limit has been written
@@ -5782,7 +5783,8 @@ and start-up alike:
 3. *Journal first.* Before any write, a journal entry is stored and flushed in the data
    folder: what is about to be applied, what was there before, and the boot session.
 4. *Write and read back,* control by control in a fixed order (temperature limit, curve,
-   memory clock). A value that does not read back as written, or a call that fails,
+   the limits and the platform power budget, memory clock, fans). A value that does not
+   read back as written, or a call that fails,
    stops the apply; the controls already written are put back, and the result says which
    control failed and how.
 5. *On trial.* The journal entry is marked applied. While something is applied, the
@@ -5869,7 +5871,7 @@ here), `readback_mismatch`, `gpu_mismatch`.
    guard.
 3. The V/F curve (write path and the editor in the window) and the memory clock offset.
 4. Power limit and fan control, when there is hardware to test them on. (The power limit
-   is built; the fans are not.)
+   is built; the fans' first slice is built against fakes, since 2026-12-08.)
 
 Slice 1 is built (2026-11-12), and its first real writes were made on the development
 laptop the same day, through the upgraded installed service: the GPU temperature limit
@@ -6011,16 +6013,14 @@ fakes).* No write has been made on any machine. (The window's row followed the s
 day; see below.)
 
 - The get call and its structure are in `gt-gpu-nvidia/src/nvml/clock_offsets.rs`. The
-  set call is alone in `nvml/write.rs`: this crate's one NVML write, reachable only
-  from the backend's `write_controls`. No test calls it; the tests of the write fake
+  set call is in `nvml/write.rs` with the crate's other NVML writes (the fans' two set
+  calls, since 2026-12-08), reachable only from the backend's `write_controls`. No test calls it; the tests of the write fake
   both calls.
 - A write reads with the get call, refuses a value that is not whole MHz or lies outside
   the range just read, and hands the structure back with only the offset changed. The
   apply reads back, as for every control.
-- It is written last, after the limits and the platform power budget. (Step 4 of
-  "Apply" above names "temperature limit, curve, memory clock": the limits built since
-  come between the first and the others.) The order of the controls in `get_controls`
-  follows: the offset comes after the platform power budget.
+- It is written after the limits and the platform power budget; only the fans come
+  after it (since 2026-12-08). The order of the controls in `get_controls` follows.
 - The apply path, the journal, the trial, the put-back at a stop, the three cases after
   a crash, profiles and the refusal of "apply at start" needed no change; tests show
   each with the offset.
@@ -6114,26 +6114,268 @@ before slice 3") stay as they are, by the lead's judgement: a control whose writ
 stays `read_only` until the service restarts, and a journal this build cannot read blocks
 applying. Both fail towards writing nothing, which is the right side for a clock.
 
-*The fans: proposal, not agreed.* The owner (2026-12-08): "I'd just make it work on
-desktops as you suggested for the time being." A desktop card's fans are reached through
-the documented calls above. Nobody at hand has such a card: the development laptop and the
-tester's laptop both report no fans. So this is built against fakes only, every card
-starts `unverified`, and the first write on a user's card is announced to that user as a
-test. That replaces "written only when there is hardware to test them on" for the fans,
-on the owner's decision.
+*The fans: design (2026-12-08).* The owner, on fans for desktop cards: "I'd just make it
+work on desktops as you suggested for the time being." And, asked about their first form:
+"I'd like it to be as robust as possible. Preferably fixed speed, max, curve, and
+temperature targets should all be possible. By temperature targets I mean, not just
+TJMax, but like, telling it you target 70C, and then fans ramp up as much as needed to
+try and remain at 70C." So the fans get five modes, and the earlier proposal (one fixed
+speed first, a curve later) is withdrawn.
 
-- Proposed first form: one speed in percent for all of the GPU's fans, within the range
-  the library reports, or "automatic" (the driver's own control). No fan curve of this
-  app's yet: a curve is a loop in the service that must keep running, and belongs after
-  the fixed speed has been seen to work on a real card.
-- A fixed speed is held only while the service watches it. The service gives the fans
-  back to the driver when it stops (as with every applied value) and when it finds a
-  speed of its own left behind at start.
-- Proposed guard, because the reference's warning is about exactly this: while a fixed
-  speed is held and the GPU's temperature comes within 5 °C of the temperature limit in
-  force, the service gives the fans back to the driver, records the incident and shows
-  it. The owner decides whether there is a guard and where it sits.
-- Fans are of the safe kind for "apply at start" only with that guard.
+A desktop card's fans are reached through the documented calls above. Nobody at hand has
+such a card: the development laptop and the tester's laptop both report no fans. So this
+is built against fakes only, every card starts `unverified`, and the first change on a
+user's card is announced to that user as a test. That replaces "written only when there
+is hardware to test them on" for the fans, on the owner's decision.
+
+Interface facts added for it, from NVIDIA's `nvml.h` (the vendor's published header; read
+as distributed in NVIDIA's own repository for its Go bindings, of which nothing else was
+read) and the NVML reference:
+
+- `nvmlFanControlPolicy_t` is an unsigned int: `NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW`
+  is 0 (the driver controls the fan by temperature), `NVML_FAN_POLICY_MANUAL` is 1.
+- `nvmlDeviceGetFanSpeedRPM(device, nvmlFanSpeedInfo_t*)`: three unsigned ints, `version`,
+  `fan` (in: the index), `speed` (out: RPM). The version word follows the rule the clock
+  offsets proved on the laptop (the structure's size, with the version in the top byte):
+  `0x0100000C`.
+- `nvmlDeviceSetFanSpeed_v2` answers 0, 1 (not initialised), 2 (the speed is outside the
+  accepted range, or there is no such fan), 3 (not supported), 4 (no permission), 15 (the
+  GPU is lost), 999 (unknown). It puts the
+  fan under manual control. `nvmlDeviceSetDefaultFanSpeed_v2` answers the same codes and
+  gives the fan back to the driver. Both need administrator rights, which the service
+  has. `nvmlDeviceSetFanControlPolicy` is not called.
+
+**The setting.** One setting for all of a GPU's fans together, the control `fans`, in the
+same set of values as every other control (so it is journalled first, applied on trial
+and kept, held in profiles, and put back like them). On the wire, `fans` in the values:
+
+| Mode | On the wire | What it does |
+|---|---|---|
+| automatic | `{"mode":"automatic"}` | The driver's own control. The default, and what every put-back restores |
+| fixed | `{"mode":"fixed","percent":60}` | One speed, within the range the card reports |
+| max | `{"mode":"max"}` | The highest speed the card reports, read when it is written: nothing about the card is assumed |
+| curve | `{"mode":"curve","points":[{"temp_mc":40000,"percent":30},{"temp_mc":80000,"percent":100}]}` | Speed by temperature: straight lines between the points, level below the first and above the last |
+| target | `{"mode":"target","temp_mc":70000,"floor_percent":30}` | Holds the GPU at a temperature: the fans run as fast as that needs and no faster. `floor_percent` may be left out (the card's minimum) |
+
+Temperatures are in milli-degrees like every temperature on the wire, whole degrees only.
+The temperature that counts is the GPU's own in the service's sample.
+
+What an apply refuses, in words that say which rule (nothing is clamped silently):
+
+- a percent outside the range the card reports (so a card whose lowest speed is above 0
+  cannot have its fans stopped by this app; `automatic` keeps the card's own fan stop);
+- a curve with fewer than 2 or more than 8 points, temperatures that do not rise from
+  point to point, or a speed that falls as the temperature rises;
+- a target below 40 C, or above the temperature limit less 10 C (the limit named in the
+  same apply, else the one in force); a floor outside the card's range;
+- `fixed`, `curve` or `target` where the GPU's temperature or its temperature limit
+  cannot be read: the reference's warning is that whoever sets a speed must watch the
+  temperature, and this app does not hold a speed it cannot guard. `automatic` and `max`
+  need neither.
+
+**Written, read back, watched.**
+
+- `automatic` calls the set-default call for every fan; the other modes set every fan's
+  speed. The read-back is the policy and the target speed of every fan: policy 0 for
+  `automatic`, else policy 1 and the target speed that was commanded. A target speed one
+  percent off what was commanded counts as in place (a driver may round; nobody could
+  look), and the difference is logged once.
+- A put-back of the fans, whatever was there before the apply, **hands them to the
+  driver**: a speed that another program had set is not restored, because nothing would
+  watch it. The journal still records what was there. (The lead's choice.)
+- The fans are handed back wherever applied values are put back: a revert, a failed or
+  expired trial, an orderly stop of the service, and the next start after the service
+  died (the journal says a setting of this app's was in force). Windows restarts the
+  service 5 s after it dies, so that is how long a held speed goes unwatched; a service
+  that hangs is failed by its own watchdog after thirty seconds and restarted the same
+  way. At a shutdown of Windows nothing is written, as for every value: the driver goes.
+- Found changed (the driver was reset, or another program set the fans): the setting is
+  dropped and nothing is written, as for every applied value. The service does not fight
+  another program over the fans. One case does write (as built): when another value of
+  the same apply is found gone while the fans still hold this app's speed, the fans are
+  handed to the driver, because the dropped entry would leave them at a speed that
+  nothing watches.
+- The GPU's own protections (its temperature limit, its thermal slowdown) do not depend
+  on this app and stay in force in every mode. The fans are not the last line.
+
+**The loop.** `curve` and `target` are run by the service, on the thread that already
+receives every sample (one a second). It never waits on a client, and it writes only
+when the speed it wants, in whole percent, changes.
+
+- *Curve.* The speed follows a rising temperature at once and a falling one late: the
+  temperature the curve is read at is kept between the measured one and the measured one
+  plus 3 C. That is the hysteresis; it is fixed, not a setting.
+- *Target.* A controller in whole steps of a second on the error (measured less target):
+  the speed moves by 0.25 % for each degree the error changed, plus 0.075 % a second for
+  each degree of error; within 1 C of the target it holds still (the sensor reads whole
+  degrees); it falls by at most 2 % a second; it stays between the floor and the card's
+  maximum, and starts from the speed the fans have. A load the fans cannot hold at the
+  target ends with the fans at maximum, and an idle GPU below the target ends with them
+  at the floor: both are the mode working, not a fault. **No real cooler has been under
+  it.**
+  The numbers were settled against a simulated family of 144 coolers (time constants of
+  8 to 90 s, dead times of 0 to 5 s, 8 to 30 C between the lowest speed and maximum at
+  full load, straight and bent, a sensor in whole degrees with and without a degree of
+  flicker; load stepping idle, full, half, idle). The values first written here (3 % and
+  0.1 %) failed it: on a flickering sensor the step on the change of the error went up
+  in full and came down cut by the limit on falling, so the fans crept up on a cool GPU
+  and the fast coolers never settled. With the numbers above every member settles within
+  2 C where the target can be held, ends at maximum where it cannot and at the floor
+  when cool, and none hunts: worst case 359 s to settle (the slowest cooler; 132 s for
+  the fastest), 10 % of speed peak to peak and 10 writes in two minutes.
+  So this controller is slow on purpose. What answers a sudden heavy load is the guard:
+  in the family the GPU never came near its limit (80 C at worst under a limit of 87),
+  so **how often the guard acts on a card that runs much hotter at low speeds was not
+  simulated**; there the fans will go to maximum first and come down to the target from
+  above.
+- *The guard, in `fixed`, `curve` and `target`.* When the GPU comes within 5 C of the
+  temperature limit in force, all fans go to the card's maximum. They stay there until
+  the temperature has been 10 C under the limit for ten samples in a row; then the mode
+  goes on (a target controller from maximum, falling slowly). The fans' part of the
+  state says whether the guard holds now, how many times it has since the setting was
+  applied and when last; the log has one line on the way in and one on the way out. It
+  is not an incident of the tuning state, and no event is sent for it: a client asks.
+  The setting stays applied. (To maximum rather than back to the driver: the lead's
+  choice.) `fixed` has a loop too, for the guard alone.
+- *When the loop cannot do its work.* Three samples in a row without a temperature, or
+  three writes in a row that fail or do not read back: the fans are handed to the
+  driver, whose control has its own sensors, and the setting is dropped with the reason.
+  A hand-back that fails is tried again at every look, and the state says so.
+- Before every write the loop reads the fans: they must still hold what it last
+  commanded, else the setting is gone and is not written over. The watch judges a
+  setting the loop runs by the same rule.
+- Fan settings are of the safe kind for "apply at start", now that the guard is built
+  (slice B, 2026-12-08).
+
+**After a sleep or a restart of the driver: decided on 2026-12-08.** For every other
+value the rule stands: what the driver lost is dropped and not applied again until the
+service or Windows starts again ("Not built, because each rests on what a driver does
+across a suspend"). For fans that would end a kept curve or target at the first sleep
+that loses it. Asked "Should a kept fan setting be applied again after a sleep or a
+driver restart?", the owner: "Yes, apply again". So:
+
+- A *kept* fan setting that is found gone is applied again, once, when the service has
+  seen the adapter return from a restart or the machine wake since the setting was last
+  seen in place. A waking is told without a notification: the two interrupt times differ
+  by the time suspended.
+- It goes through the apply path like any apply (journal first, read-back), with one
+  line in the log and nothing shown when it works. When it fails, the setting is dropped
+  as before, with both reasons.
+- Once for each waking or restart. A setting that is gone again with neither in between
+  was changed by another program, and is dropped: the service still does not fight over
+  the fans.
+- A setting on trial is not applied again: its trial has failed, as for every value.
+- Only the fans. The other values of the same apply follow their own rule and stay
+  dropped; the fan part alone is applied again and watched from then on.
+
+**What nobody could look at,** and the first user with a desktop card will show: whether
+the target speed reads back at once and exactly; whether the range the card reports is
+the range it accepts; what the fans do across a sleep; whether the RPM call answers.
+
+**Slice A as built (2026-12-08, against fakes; not in any installed build).**
+
+- The setting is `FanSetting` in `gt-core`, in `TuningValues.fans`; the values stay
+  `Copy` (a curve is a fixed list of at most 8 points). The control `fans` appears in
+  `get_controls` after the memory clock offset with its range in percent; its `current`
+  and `applied` are null, and the setting in force and the one applied travel in a field
+  of their own, `fans`. A GPU without fans has it `unavailable`: "this GPU reports no
+  fans of its own" (the older "fans are controlled by the laptop" was untrue of a
+  desktop card cooled by something else).
+- The backend has a read of its own for the fans (`read_fans`: the range, each fan's
+  policy and target speed), because a control's reading holds four numbers. The present
+  setting is worked out from it: every fan at policy 0 is automatic, every fan manual at
+  one speed is fixed at that speed, anything else is "not one setting", over which any
+  apply counts as a change and which the journal records as automatic. Fans that cannot
+  be read cannot be applied. At most 16 fans.
+- The temperature an apply validates against is a fresh sample taken for that apply; the
+  limit is the one named in the apply, else the one read then. A profile is validated
+  when it is applied, not when it is saved (a save has no temperature to judge by).
+- A fan write that fails is always put back, because the first fan may already have
+  changed. A revert reports the fans as restored to automatic, which is what was
+  written, not what was there before.
+- In slice A alone `curve` and `target` were refused when applied and no fan setting
+  could be applied at start; slice B ended both.
+- Found on the way: the engine's wrapper that keeps a backend's panic from taking the
+  service down did not pass the new read through, so every real card would have shown
+  its fans as unavailable while every test with a bare fake passed. Fixed, with a test.
+  A backend method added later needs the same pass-through.
+- The command line: `gputuner tune set fans <setting>` and `--fans <setting>` on
+  `gputuner profile save`, where the setting is `automatic`, `max`, `60`,
+  `curve:40=30,60=55,80=100` (degrees C = percent), `target:70` or `target:70,floor=30`.
+- Not done: `gputuner status` prints no tuning, so no fan setting shows there.
+
+**Slice B as built (2026-12-08, against fakes; not in any installed build).** 3,025 Rust
+tests.
+
+- The loop is `tuning/fan_loop.rs` in the engine, with what it wants at each sample
+  (curve, target, guard) as pure code beside it. It lives in memory only: a crash is
+  followed by the recovery's hand-back and a stop by the put-back, so there is never a
+  loop to resume. The service hands it every sample through the gate for changes; a
+  step during an apply or a revert is skipped.
+- An apply of a curve or a target writes a first speed and reads it back as a fixed
+  speed; the journal holds the curve or the target. A curve starts at the temperature of
+  the apply's sample, a target at the highest speed a fan holds under manual control,
+  else the sample's speed, else maximum.
+- The backend has a write of its own for the loop (one speed to every fan, checked
+  against the range read then, every fan tried and the first failure reported), passed
+  through the panic wrapper with a test. A hand-back tries every fan too.
+- Letting go (three samples without a temperature, three failed writes, or a failed
+  read before a write, which counts as a failed write) hands the fans to the driver,
+  takes the fan setting out of the journal's entry and leaves the entry for what else it
+  holds. A hand-back that failed is tried at every look and at the stop, and the fans'
+  part of the state says why it has not worked yet.
+- The temperature limit the guard goes by is the temperature limit control's value, read
+  at every look.
+- *Applying again* as decided: "kept" is a profile in the state `kept`, so values set
+  directly (`gputuner tune set`) are never applied again, and a profile on trial fails
+  as before. A waking is at least a second of suspended time since the setting was last
+  seen in place (the clock the service already counts awake time with). A restart is
+  counted when an engine closes for the adapter; the engine that follows shares the
+  tuning state, the journal's entry and the loops, and runs no recovery. When a kept
+  fan setting is then found gone, the entry is closed and the fans alone are applied
+  again through the apply path as that profile: one line in the log, the profile stays
+  kept, a client sees the fans applied with the profile named. Once; a failure is a
+  drop with both reasons.
+- The fan calls have a sentence of their own for a lost GPU (code 15).
+- Not done: no event tells a client that the speed changed or the guard acted. A
+  start-up apply whose fans are applied again inside its two minutes may not be counted
+  as having survived; no test covers it.
+
+**Slice C as built (2026-12-08): the Fans page, as renderings only.** 311 tests of the
+client and 889 of the window. The owner has not seen it; nobody can see it live, since
+no machine at hand reports fans.
+
+- The page comes after Limits in the navigation, and only for a GPU whose `fans` control
+  is there and not `unavailable`. A laptop, and an older service, show no such entry.
+- At the top the speed (the one the service last set where it runs a setting, else the
+  telemetry's), each fan's RPM small beside it, and the GPU's temperature. Below, the
+  five modes in a row and the chosen mode's controls: nothing for Automatic and Max, one
+  slider for Fixed, a temperature slider and a smaller "Lowest speed" for Target (its
+  top end follows the temperature limit less 10 C; 80 C when the limit is not known),
+  and for Curve an editor drawn in the window itself: points dragged or moved with the
+  arrow keys, 2 to 8 of them, the speed never falling, a mark at the temperature now.
+- **One Apply for both pages.** The pending fan setting belongs to the same view model
+  as the Limits page's values: Apply on either page sends everything that waits on
+  both, Put back puts everything back, the trial's bar and Keep show on both, and a
+  profile saved from the window holds the fan setting and names it ("Fans target
+  70 °C", "Fans curve, 4 points"). Neither page says that the other has changes
+  waiting. The owner has not been asked whether that is right.
+- While the page is shown and a fixed speed, a curve or a target is applied, it asks
+  `get_controls` every two seconds (the service sends no event for the speed or the
+  guard). The guard's one line: "At maximum: the GPU is near its temperature limit."
+  No count and no history.
+- A mode this window does not know (a newer service) is kept as it came and sent back
+  unchanged; a profile with it reads "Values this window does not show".
+- No words beyond the labels: Fans, the five modes, Lowest speed, Add point, Remove
+  point. The navigation's icon is a thermometer; the icon font has no fan.
+- Renderings: `local/shots/p61/` (each state light and dark, 720 and 1100 wide).
+
+**Slices.** A: the library calls, the setting with all five modes on the wire and in
+profiles, `automatic`, `fixed` and `max` through the apply path with the read-back, the
+watch and the hand-back; the command line's words. B: the loop (curve, target), the
+guard, what is decided about sleep. C: a Fans page in the window, shown only where the
+GPU reports fans, as renderings to the owner first (the owner's laptop will never show
+it live).
 
 *The V/F curve* keeps its design: written through the vendor library's table call (the
 function id and buffer size are interface facts from the old-app spec; the table is

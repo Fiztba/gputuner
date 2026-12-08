@@ -43,6 +43,13 @@ public sealed record ControlInfo(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Reason { get; init; }
+
+    /// <summary>
+    /// The fans' part of the control <c>fans</c> (whose <see cref="Current"/> and
+    /// <see cref="Applied"/> are null: a fan setting is no number). Absent for every other control.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FansInfo? Fans { get; init; }
 }
 
 /// <summary>
@@ -56,6 +63,10 @@ public sealed record TuningValues
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? GpuTempLimitMc { get; init; }
 
+    /// <summary>The one setting for all of the GPU's fans; null when the values do not touch them.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FanSetting? Fans { get; init; }
+
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Other { get; init; }
 
@@ -65,7 +76,7 @@ public sealed record TuningValues
 
     /// <summary>True when no control is named at all.</summary>
     [JsonIgnore]
-    public bool IsEmpty => GpuTempLimitMc is null && !HasOther;
+    public bool IsEmpty => GpuTempLimitMc is null && Fans is null && !HasOther;
 }
 
 /// <summary>

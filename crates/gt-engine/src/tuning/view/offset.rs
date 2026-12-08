@@ -78,6 +78,7 @@ pub(super) fn mem_clock_offset(
         reduce_only: id.reduce_only(),
         note,
         ceiling: None,
+        fans: None,
     };
     // Nothing is accepted off the grid: the library takes whole MHz only.
     let own = range.map(|(min, max)| Own {

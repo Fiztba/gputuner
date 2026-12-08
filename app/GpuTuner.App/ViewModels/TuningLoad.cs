@@ -33,8 +33,12 @@ internal sealed record TuningLoad(TuningLoadKind Kind, ControlInfo? TempLimit, T
     /// </summary>
     public IReadOnlyList<ControlInfo> Limits { get; init; } = [];
 
-    public static TuningLoad Loaded(ControlInfo? tempLimit, TuningState state, IReadOnlyList<ControlInfo>? limits = null) =>
-        new(TuningLoadKind.Loaded, tempLimit, state, null) { Limits = limits ?? [] };
+    /// <summary>The control <c>fans</c> as the service listed it, with the fans' part; null when it did not (an older service).</summary>
+    public ControlInfo? Fans { get; init; }
+
+    public static TuningLoad Loaded(
+        ControlInfo? tempLimit, TuningState state, IReadOnlyList<ControlInfo>? limits = null, ControlInfo? fans = null) =>
+        new(TuningLoadKind.Loaded, tempLimit, state, null) { Limits = limits ?? [], Fans = fans };
 
     /// <summary>The limit <paramref name="id"/> as the service listed it; null when it did not.</summary>
     public ControlInfo? Limit(ControlId id) =>
@@ -43,18 +47,20 @@ internal sealed record TuningLoad(TuningLoadKind Kind, ControlInfo? TempLimit, T
     /// <summary>
     /// Equal when everything is: the limits are compared one by one and the states as they go
     /// out on the wire (values of the limits the service added included), so that an answer
-    /// read again that says the same counts as no change.
+    /// read again that says the same counts as no change. The fans' control is compared on the
+    /// wire too: its part holds lists, which a record compares by reference.
     /// </summary>
     public bool Equals(TuningLoad? other) =>
         other is not null && Kind == other.Kind && Equals(TempLimit, other.TempLimit)
         && string.Equals(Wire(State), Wire(other.State), StringComparison.Ordinal)
         && string.Equals(Problem, other.Problem, StringComparison.Ordinal)
-        && Limits.SequenceEqual(other.Limits);
+        && Limits.SequenceEqual(other.Limits)
+        && string.Equals(Wire(Fans), Wire(other.Fans), StringComparison.Ordinal);
 
     public override int GetHashCode() => HashCode.Combine(Kind, TempLimit, Problem, Limits.Count);
 
-    private static string Wire(TuningState? state) =>
-        state is null ? string.Empty : System.Text.Json.JsonSerializer.Serialize(state, JsonOptions.Wire);
+    private static string Wire<T>(T? value) where T : class =>
+        value is null ? string.Empty : System.Text.Json.JsonSerializer.Serialize(value, JsonOptions.Wire);
 
     /// <summary>
     /// <paramref name="state"/> is what the service last said is applied, when an apply or a

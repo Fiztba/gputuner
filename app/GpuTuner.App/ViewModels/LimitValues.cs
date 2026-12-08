@@ -6,7 +6,7 @@ namespace GpuTuner.App.ViewModels;
 
 /// <summary>
 /// The values of a <see cref="TuningValues"/> by the name of their field on the wire. The type
-/// names only the temperature limit; the limits the service added since travel in its
+/// names only the temperature limit and the fans; the limits the service added since travel in its
 /// <see cref="TuningValues.Other"/>. Reading and building both go through the wire form, so
 /// that this stays right whether a field is a property of the type or not: a value is never
 /// lost between the two, and never written twice.
@@ -62,21 +62,33 @@ internal static class LimitValues
         return known;
     }
 
+    /// <summary>
+    /// The fan setting of <paramref name="values"/> when it is one of the five modes this window
+    /// knows; null when the values name none, or one of a newer service's.
+    /// </summary>
+    public static FanSetting? Fans(TuningValues? values) =>
+        values?.Fans is { Kind: not FanMode.Other } fans ? fans : null;
+
     /// <summary>True when <paramref name="values"/> names something this window cannot show.</summary>
     public static bool HasUnknown(TuningValues? values)
     {
         var known = Known(values).Select(entry => entry.Kind.Key).ToHashSet(StringComparer.Ordinal);
+        if (Fans(values) is not null) known.Add(LimitKinds.Fans.Key);
         return Fields(values).Any(field => !known.Contains(field.Key));
     }
 
     /// <summary>True when no value is named at all.</summary>
     public static bool IsEmpty(TuningValues? values) => Fields(values).Count == 0;
 
-    /// <summary>A set of values that names exactly <paramref name="entries"/> (a later entry of the same control wins).</summary>
-    public static TuningValues Make(IEnumerable<(LimitKind Kind, long Value)> entries)
+    /// <summary>
+    /// A set of values that names exactly <paramref name="entries"/> (a later entry of the same
+    /// control wins) and, when it is given, the fan setting <paramref name="fans"/>.
+    /// </summary>
+    public static TuningValues Make(IEnumerable<(LimitKind Kind, long Value)> entries, FanSetting? fans = null)
     {
         var wire = new JsonObject();
         foreach (var (kind, value) in entries) wire[kind.Key] = value;
+        if (fans is not null) wire[LimitKinds.Fans.Key] = JsonSerializer.SerializeToNode(fans, JsonOptions.Wire);
         return wire.Deserialize<TuningValues>(JsonOptions.Wire) ?? new TuningValues();
     }
 }

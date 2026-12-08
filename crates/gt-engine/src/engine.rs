@@ -561,6 +561,10 @@ mod tests_safe_mode;
 #[cfg(test)]
 mod tests_mem_clock;
 #[cfg(test)]
+mod tests_fans;
+#[cfg(test)]
+mod tests_fan_loop;
+#[cfg(test)]
 mod tests_power;
 #[cfg(test)]
 mod tests_power_faults;

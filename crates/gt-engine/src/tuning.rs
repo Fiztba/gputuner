@@ -18,7 +18,11 @@
 //!    written, stops the apply; what was written is put back.
 //! 5. *Watch.* While something is applied, [`crate::Engine::check_applied`]
 //!    reads it back; values that are gone are marked dropped and never
-//!    applied again by themselves.
+//!    applied again by themselves, with one exception decided by the owner:
+//!    a kept fan setting found gone after a waking or an adapter's restart
+//!    is applied again, once (`watch`).
+//! 6. *The fan loop.* A fan setting this app holds (`fixed`, `curve`,
+//!    `target`) is run sample by sample, with its guard (`fan_loop`).
 //!
 //! The pieces:
 //!
@@ -41,6 +45,8 @@
 //! - `revert`: revert, and the put-back of a limit above the factory
 //!   maximum before an override is removed.
 //! - `watch`: the check of applied values.
+//! - `fan_loop`: the loop that runs a fan setting of this app's, its guard,
+//!   and what it keeps of wakings and adapter restarts.
 //! - `recover`: sorting out, at start, what a previous run left behind.
 //! - [`safeguard`]: setting a limit above the factory maximum aside when it
 //!   may be causing trouble, for every case, and the count of samples that
@@ -77,6 +83,7 @@ mod above;
 mod apply;
 mod behind;
 pub mod boot;
+mod fan_loop;
 mod finish;
 mod journal;
 mod recover;
@@ -92,6 +99,8 @@ mod write;
 pub(crate) use above::AboveMax;
 pub(crate) use apply::Request;
 pub use boot::BootSession;
+pub use fan_loop::FanStep;
+pub(crate) use fan_loop::LoopInfo;
 pub(crate) use recover::{describe, plain};
 pub use recover::{FOUND_AT_START, LEFT_UNWATCHED, LOST_ON_TRIAL, REPLACED_ON_TRIAL};
 pub use watch::DROPPED_ON_TRIAL;
@@ -330,6 +339,10 @@ pub(crate) struct Tuning {
     /// folder: shared the same way, so that an engine that replaces another
     /// goes on with a calibration under way.
     pub(crate) budget: crate::budget::Budget,
+    /// The fan loops of the same folder (in memory only): shared the same
+    /// way, so that a loop goes on in the engine that replaces another
+    /// after an adapter's restart.
+    pub(crate) fan_loops: fan_loop::FanLoops,
 }
 
 pub(crate) fn unix_now() -> u64 {
@@ -417,11 +430,19 @@ impl Tuning {
             brakes: safeguard::Brakes::default(),
             cpu_cap: crate::cpu_cap::CpuCap::load(store),
             budget: crate::budget::Budget::load(store),
+            fan_loops: fan_loop::FanLoops::default(),
         }
     }
 
     fn mem(&self) -> MutexGuard<'_, Mem> {
         self.mem.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Raises the count a look of the watch compares, as every change of
+    /// the journal does: the fan loop wrote the fans, so what a look read
+    /// before is out of date.
+    fn bump_generation(&self) {
+        self.mem().generation += 1;
     }
 
     /// Waits for the operation in progress, if any, and holds the next.
