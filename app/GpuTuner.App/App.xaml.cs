@@ -58,7 +58,7 @@ public partial class App : Application
 
             MessageBox.Show(
                 ViewModels.MainViewModel.WindowProblemText + " (Details: " + e.Exception.Message.Trim().TrimEnd('.') + ".)",
-                "GPU Tuner", MessageBoxButton.OK, MessageBoxImage.Warning);
+                "GPUTuner", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         // Deliberately broad: saying it went wrong must not itself end the window.
         catch (Exception)

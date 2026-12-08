@@ -594,17 +594,17 @@ fn answer_1_asks_as_before_and_names_only_the_last_files() {
     assert_eq!(page.lines, ["Its last files are deleted when Windows next restarts."]);
     assert_eq!(page.details, None);
 
-    // With warnings: the same line, then the warnings' line and details.
+    // With warnings the line is the restart's: a warning may be that a file
+    // or the folder could not be registered for deletion, after which "its
+    // last files are deleted" would be false. Then the warnings' line and
+    // details.
     machine.plan = Plan::Ends { code: 0, output: WARNED.into(), after: 0 };
     let (exit, dialog) = remove_with(&machine, true, &FakeClock::default());
     assert_eq!(exit, RemoveExit::Removed);
     let page = dialog.end();
     assert_eq!(
         page.lines,
-        [
-            "Its last files are deleted when Windows next restarts.",
-            "Something did not go as intended. The details say what.",
-        ]
+        ["Restart Windows to finish.", "Something did not go as intended. The details say what."]
     );
     assert_eq!(page.details.as_deref(), Some(WARNED_DETAILS));
     assert_eq!(page.buttons[0].id, words::COPY_DETAILS);

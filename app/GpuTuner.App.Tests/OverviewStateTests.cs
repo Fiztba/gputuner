@@ -21,16 +21,17 @@ public sealed class OverviewStateTests
     [
         OverviewViewModel.NoReadings, OverviewViewModel.NeedsAttention, OverviewViewModel.SwitchedOff,
         OverviewViewModel.Resting, OverviewViewModel.UnknownState, OverviewViewModel.CeilingRaised,
-        OverviewViewModel.OnTrial, OverviewViewModel.LimitsApplied, OverviewViewModel.NotTuned,
+        OverviewViewModel.RemovalPending, OverviewViewModel.OnTrial, OverviewViewModel.LimitsApplied,
+        OverviewViewModel.NotTuned,
     ];
 
     [Fact]
-    public void TheVocabularyIsTheseNineWordsEachOneOrTwoWordsLong()
+    public void TheVocabularyIsTheseTenWordsEachOneOrTwoWordsLong()
     {
         Assert.Equal(
             [
                 "No readings", "Needs attention", "Switched off", "Resting", "Unknown state",
-                "Ceiling raised", "On trial", "Limits applied", "Not tuned",
+                "Ceiling raised", "Removal pending", "On trial", "Limits applied", "Not tuned",
             ],
             Vocabulary);
         Assert.All(Vocabulary, word => Assert.InRange(word.Split(' ').Length, 1, 2));
@@ -58,6 +59,12 @@ public sealed class OverviewStateTests
           OverviewViewModel.CeilingRaised, StateKind.Attention, "" },
         { "ceiling kept", Sample(), false, false, OverrideStatus.Kept, false, false,
           OverviewViewModel.CeilingRaised, StateKind.Attention, "" },
+        // Removed and still loaded: not "Not tuned", which would read as "at factory" beside the bar
+        // that says it is not (owner, 2026-12-08); before a profile on trial and limits applied.
+        { "removal pending", Sample(), false, false, OverrideStatus.RemovalPending, false, false,
+          OverviewViewModel.RemovalPending, StateKind.Attention, "" },
+        { "removal pending with limits applied", Sample(), false, false, OverrideStatus.RemovalPending, true, true,
+          OverviewViewModel.RemovalPending, StateKind.Attention, "" },
         { "ceiling written, not yet loaded", Sample(), false, false, OverrideStatus.Written, false, true,
           OverviewViewModel.LimitsApplied, StateKind.Fine, "" },
         { "profile on trial", Sample(), false, false, OverrideStatus.None, true, true,
@@ -102,6 +109,7 @@ public sealed class OverviewStateTests
             (OverviewViewModel.UnknownTitle, OverviewViewModel.UnknownMessage),
             (OverviewViewModel.AssistTitle, OverviewViewModel.AssistMessage),
             (OverviewViewModel.BudgetTitle, OverviewViewModel.BudgetMessage),
+            (OverviewViewModel.PendingTitle, OverviewViewModel.PendingMessage),
             (OverviewViewModel.UnreadableTitle, OverviewViewModel.UnreadableMessage),
             (OverviewViewModel.UntrustedTitle, OverviewViewModel.UntrustedMessage),
             (OverviewViewModel.ModifiedTitle, OverviewViewModel.ModifiedMessage),
@@ -118,6 +126,27 @@ public sealed class OverviewStateTests
 
         Assert.Equal(bars.Length, bars.Select(b => b.Title).Distinct().Count());
         Assert.Equal(3, OverviewViewModel.MostBars);
+    }
+
+    [Fact]
+    public void WhileARemovalIsPendingItsBarStandsInForNotAtFactoryStateAndForNothingElse()
+    {
+        // The pending removal is why the defaults are not factory values: one bar, the one
+        // that says the cause and the way out.
+        Assert.Null(OverviewViewModel.BaselineBar(unreadable: false, untrusted: true, modified: false, pending: true));
+        Assert.Null(OverviewViewModel.BaselineBar(unreadable: false, untrusted: true, modified: true, pending: true));
+        Assert.Equal(
+            OverviewViewModel.UntrustedTitle,
+            OverviewViewModel.BaselineBar(unreadable: false, untrusted: true, modified: true, pending: false)?.Title);
+
+        // A baseline that cannot be read, and changes found, are other facts and stay.
+        Assert.Equal(
+            OverviewViewModel.UnreadableTitle,
+            OverviewViewModel.BaselineBar(unreadable: true, untrusted: true, modified: false, pending: true)?.Title);
+        Assert.Equal(
+            OverviewViewModel.ModifiedTitle,
+            OverviewViewModel.BaselineBar(unreadable: false, untrusted: false, modified: true, pending: true)?.Title);
+        Assert.Null(OverviewViewModel.BaselineBar(unreadable: false, untrusted: false, modified: false, pending: false));
     }
 
     [Theory]

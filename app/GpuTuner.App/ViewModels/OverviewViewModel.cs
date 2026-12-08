@@ -66,6 +66,7 @@ public sealed class OverviewViewModel : ObservableObject
     public const string Resting = "Resting";
     public const string UnknownState = "Unknown state";
     public const string CeilingRaised = "Ceiling raised";
+    public const string RemovalPending = "Removal pending";
     public const string OnTrial = "On trial";
     public const string LimitsApplied = "Limits applied";
     public const string NotTuned = "Not tuned";
@@ -177,9 +178,11 @@ public sealed class OverviewViewModel : ObservableObject
     /// The state word for what the selected GPU is doing now and its look, decided in this order:
     /// no sample yet, or readings stopped ("No readings"); the service does not know what is
     /// applied ("Needs attention"); the GPU is not awake ("Switched off", "Resting", "Unknown
-    /// state"); a raised ceiling is in force, on trial or kept ("Ceiling raised"); the profile
-    /// applied is on trial ("On trial"); values of this app are applied ("Limits applied");
-    /// otherwise "Not tuned".
+    /// state"); a raised ceiling is in force, on trial or kept ("Ceiling raised"); override
+    /// values were removed and the driver still holds what it loaded ("Removal pending": the
+    /// owner, 2026-12-08, of "Not tuned" beside "Not at factory state": "Shouldn't one of those
+    /// be true?"); the profile applied is on trial ("On trial"); values of this app are applied
+    /// ("Limits applied"); otherwise "Not tuned".
     /// </summary>
     internal static (string Word, StateKind Kind, string Reason) StateOf(
         TelemetrySample? sample, bool stale, bool tuningUnknown, OverrideStatus? ceiling, bool onTrial, bool applied)
@@ -196,6 +199,7 @@ public sealed class OverviewViewModel : ObservableObject
         }
 
         if (ceiling is OverrideStatus.OnTrial or OverrideStatus.Kept) return (CeilingRaised, StateKind.Attention, string.Empty);
+        if (ceiling is OverrideStatus.RemovalPending) return (RemovalPending, StateKind.Attention, string.Empty);
         if (onTrial) return (OnTrial, StateKind.Attention, string.Empty);
         if (applied) return (LimitsApplied, StateKind.Fine, string.Empty);
         return (NotTuned, StateKind.Fine, string.Empty);
@@ -295,12 +299,26 @@ public sealed class OverviewViewModel : ObservableObject
     public const string AssistMessage = "The machine draws more than the adapter gives, and the battery covers the rest.";
     public const string BudgetTitle = "Budget problem";
     public const string BudgetMessage = "The power budget's numbers could not be read.";
+    public const string PendingTitle = "Reload needed";
+    public const string PendingMessage = "The graphics driver holds values that were removed, until it reloads or Windows restarts.";
     public const string UntrustedTitle = "Not at factory state";
     public const string UntrustedMessage = "The defaults this GPU reports are not treated as factory values.";
     public const string UnreadableTitle = "Baseline not read";
     public const string UnreadableMessage = "Until it can be read, the defaults this GPU reports are not treated as factory values.";
     public const string ModifiedTitle = "Changes found";
     public const string ModifiedMessage = "Changes were found when this GPU's baseline was recorded.";
+
+    /// <summary>
+    /// The one bar about the baseline, if any: not read, not at factory state, or changes found,
+    /// in that order. While a removal is pending (<paramref name="pending"/>) "Not at factory
+    /// state" is left out: the bar for the pending removal says why and what to do.
+    /// </summary>
+    internal static AttentionBar? BaselineBar(bool unreadable, bool untrusted, bool modified, bool pending)
+    {
+        if (unreadable) return new(StateKind.Attention, UnreadableTitle, UnreadableMessage);
+        if (untrusted) return pending ? null : new(StateKind.Attention, UntrustedTitle, UntrustedMessage);
+        return modified ? new(StateKind.Information, ModifiedTitle, ModifiedMessage) : null;
+    }
 
     /// <summary>Every bar that holds now, the most serious first; the page shows the first <see cref="MostBars"/>.</summary>
     private List<AttentionBar> Decide(GpuViewModel? gpu)
@@ -310,6 +328,16 @@ public sealed class OverviewViewModel : ObservableObject
         if (_window.TuningCard.SelectedIsUnknown)
         {
             bars.Add(new(StateKind.Problem, UnknownTitle, UnknownMessage, MainViewModel.LimitsPageIndex, "Limits"));
+        }
+
+        // Override values that were removed and are still loaded: the bar says the cause and the
+        // way out, and opens Limits, where the reload is. It stands in for "Not at factory
+        // state", which is its consequence and names neither (owner, 2026-12-08: "What does
+        // this mean though?").
+        var pending = _window.OverrideCard.ShownStatus == OverrideStatus.RemovalPending;
+        if (pending)
+        {
+            bars.Add(new(StateKind.Attention, PendingTitle, PendingMessage, MainViewModel.LimitsPageIndex, "Limits"));
         }
 
         // A window started as administrator from a folder that is not protected gets no bar
@@ -327,9 +355,10 @@ public sealed class OverviewViewModel : ObservableObject
             bars.Add(new(StateKind.Attention, BudgetTitle, BudgetMessage, MainViewModel.BudgetPageIndex, "Power budget"));
         }
 
-        if (gpu.BaselineUnreadable) bars.Add(new(StateKind.Attention, UnreadableTitle, UnreadableMessage));
-        else if (gpu.BaselineUntrusted) bars.Add(new(StateKind.Attention, UntrustedTitle, UntrustedMessage));
-        else if (gpu.HasModifications) bars.Add(new(StateKind.Information, ModifiedTitle, ModifiedMessage));
+        if (BaselineBar(gpu.BaselineUnreadable, gpu.BaselineUntrusted, gpu.HasModifications, pending) is { } baseline)
+        {
+            bars.Add(baseline);
+        }
 
         // The most serious first; the order above holds within a look.
         return bars.OrderBy(b => b.Kind switch

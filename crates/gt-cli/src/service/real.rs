@@ -113,13 +113,41 @@ impl WaysOut for RealWaysOut {
     /// **RELOADS THE GRAPHICS DRIVER**, through the service: the removal and
     /// the reload of `override remove --now --yes`, on a connection at the
     /// impersonation level, which the `override` level needs.
+    ///
+    /// The service is asked on a thread of its own and waited for no longer
+    /// than [`UNLOAD_LIMIT`]: a read of the pipe has no limit of its own, and
+    /// a service that never answers must not hold uninstall before the stop
+    /// (review, 2026-12-08). A thread left behind ends with the pipe, when
+    /// the service is stopped, or with this process.
     fn unload_driver(&self, gpu: &str) -> Unloaded {
-        let connect = || -> Result<Box<dyn Source>, CliError> {
-            Ok(Box::new(pipe::Service::connect(pipe::Level::Impersonation)?))
-        };
-        unload::unload(connect, &mut Unseen(wait::Service::new()), gpu)
+        let gpu = gpu.to_owned();
+        let (tell, told) = std::sync::mpsc::channel();
+        let asked = std::thread::Builder::new().name("unload-driver".to_owned()).spawn(move || {
+            let connect = || -> Result<Box<dyn Source>, CliError> {
+                Ok(Box::new(pipe::Service::connect(pipe::Level::Impersonation)?))
+            };
+            // Nobody listens any more once the limit has passed.
+            let _ = tell.send(unload::unload(connect, &mut Unseen(wait::Service::new()), &gpu));
+        });
+        if let Err(error) = asked {
+            return Unloaded::NotDone { why: format!("the request could not be begun ({error})") };
+        }
+        match told.recv_timeout(UNLOAD_LIMIT) {
+            Ok(unloaded) => unloaded,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Unloaded::NotDone {
+                why: format!("the service did not answer within {} s", UNLOAD_LIMIT.as_secs()),
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Unloaded::NotDone { why: "the request ended without an answer".to_owned() }
+            }
+        }
     }
 }
+
+/// The longest uninstall waits for the removal and the reload through the
+/// service: the two requests, the wait for the reload's end
+/// ([`wait::WAIT_LIMIT`], ninety seconds) and the connections in between.
+const UNLOAD_LIMIT: Duration = Duration::from_secs(150);
 
 /// The world of the wait for a reload, without its note on standard error:
 /// uninstall says what came of the reload in one line, and that line is
@@ -231,7 +259,13 @@ impl Process for ProcessWatch {
 impl Hooks for RealHooks {
     fn say(&self, line: &str) {
         if self.print {
-            println!("{line}");
+            // Not `println!`, which ends the process when the line cannot be
+            // written: the program that started an install or an uninstall
+            // and reads its output may be gone (the remove program's limit
+            // passed and its page was closed), and an action that has begun
+            // is finished rather than left half done (review, 2026-12-08).
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stdout(), "{line}");
         }
     }
 

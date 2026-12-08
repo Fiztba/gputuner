@@ -263,10 +263,14 @@ fn a_missing_start_menu_entry_has_installs_warning_as_its_details() {
     assert_eq!(exit, Exit::Installed);
     let page = dialog.end();
     assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
-    // The warning alone, without the prefix: not the progress.
+    // The setup's sentence, then the warning without the prefix: not the
+    // progress.
     assert_eq!(
-        page.details.as_deref(),
-        Some("The Start menu shortcut could not be written: access is denied.")
+        page.details.clone().unwrap(),
+        format!(
+            "The Start menu shortcut {SHORTCUT} is not there after install.\n\n\
+             The Start menu shortcut could not be written: access is denied."
+        )
     );
     assert_eq!(buttons(page), ["Copy details", "Open GPUTuner", "Close"]);
     assert_eq!(page.default_button, words::OPEN);
@@ -301,7 +305,32 @@ fn a_missing_start_menu_entry_with_other_warnings_has_one_line_and_all_warnings(
     let (_, dialog) = install(&machine, true);
     let page = dialog.end();
     assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
-    assert_eq!(page.details.as_deref(), Some(WARNED_DETAILS));
+    // None of these warnings is about the shortcut: the setup's sentence is
+    // what says why, and it comes first.
+    assert_eq!(
+        page.details.clone().unwrap(),
+        format!("The Start menu shortcut {SHORTCUT} is not there after install.\n\n{WARNED_DETAILS}")
+    );
+}
+
+#[test]
+fn unpacked_files_the_setup_could_not_remove_are_said_on_the_page_that_reports_success() {
+    // Not in install's output: the setup's own work, and something that did
+    // not go as intended all the same (review, 2026-12-08).
+    let temp = Temp::new("leftover");
+    let mut machine = installing(&temp, "Installing.\nDone.\n");
+    machine.leaves = Some("left-by-install.txt");
+    let (exit, dialog) = install(&machine, true);
+    assert_eq!(exit, Exit::Installed);
+    let page = dialog.end();
+    assert_eq!(
+        page.lines,
+        ["It is also in the Start menu.", "Something did not go as intended. The details say what."]
+    );
+    let details = page.details.clone().unwrap();
+    assert!(details.contains("was emptied but could not be removed"), "{details}");
+    assert!(details.ends_with("a later setup removes it."), "{details}");
+    assert!(!details.contains("Installing."), "{details}");
 }
 
 #[test]

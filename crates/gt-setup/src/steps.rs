@@ -234,10 +234,12 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
     let window = payload.file(WINDOW_EXE_NAME).is_some();
     // Step 6.
     match unpack_and_install(setup, &payload, &program_dir) {
-        Outcome::Installed { output, log } => {
+        Outcome::Installed { output, log, left } => {
             // Of install's output, a page that reports success shows only
-            // what did not go as intended.
-            let warnings = warnings::warnings(&output);
+            // what did not go as intended; and of the setup's own work, the
+            // unpacked files it could not remove again.
+            let mut warnings = warnings::warnings(&output);
+            warnings.extend(left);
             // The Start menu's line is looked at, not claimed: install
             // writes the shortcut only with the window, and says so in its
             // output when it could not.
@@ -280,9 +282,10 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
 
 /// How steps 3 to 5 ended, with the details of the end page.
 enum Outcome {
-    /// Install ended with exit code 0: its own output, and the details of
-    /// the end page (that output and the setup's notes).
-    Installed { output: String, log: String },
+    /// Install ended with exit code 0: its own output, the details of the
+    /// end page (that output and the setup's notes), and, when the setup
+    /// could not remove what it unpacked, the sentence that says so.
+    Installed { output: String, log: String, left: Option<String> },
     /// Install failed, or the setup could not run it.
     Failed(String),
     /// The payload failed the full check: nothing was changed.
@@ -413,11 +416,16 @@ fn unpack_and_install(setup: &Setup<'_>, payload: &Payload<'_>, program_dir: &Pa
     let output = running.output();
     drop(running);
     notes.push(format!("Install ended with exit code {code}."));
-    // Step 5.
-    notes.push(clear_up_note(&dir, &written));
+    // Step 5. What could not be removed is kept apart as well: on a page
+    // that reports success it is something that did not go as intended.
+    let cleared = unpack::clear_up(&dir, &written);
+    notes.push(match &cleared {
+        Ok(()) => format!("Removed the unpacked files and the folder {}.", dir.display()),
+        Err(message) => message.clone(),
+    });
     let log = details(&output, &notes);
     if code == 0 {
-        Outcome::Installed { output, log }
+        Outcome::Installed { output, log, left: cleared.err() }
     } else {
         Outcome::Failed(log)
     }

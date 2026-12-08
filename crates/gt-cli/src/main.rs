@@ -618,11 +618,14 @@ fn restrict_dll_search() -> windows::core::Result<()> {
 
 fn main() -> ExitCode {
     // First, before anything can load a library. A failure is said and the
-    // command runs on, as the service runs on and logs it.
+    // command runs on, as the service runs on and logs it. It is said as a
+    // warning, so that the setup's page shows it after an install that
+    // succeeded ("Quiet success" in docs/ARCHITECTURE.md).
     if let Err(error) = restrict_dll_search() {
         eprintln!(
-            "gputuner: the DLL search of this process could not be limited to the system \
-             directory: {error}"
+            "{}the DLL search of this process could not be limited to the system directory: \
+             {error}",
+            gt_platform::WARNING_PREFIX
         );
     }
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -312,6 +312,9 @@ pub struct FakeMachine {
     pub shortcut_looks: Cell<u32>,
     /// Where the shortcut would be, for the words of a missing one.
     pub shortcut_path: Result<PathBuf, String>,
+    /// A file the started install leaves in the folder it runs from, which
+    /// the setup did not write and so does not remove.
+    pub leaves: Option<&'static str>,
 }
 
 impl FakeMachine {
@@ -332,6 +335,7 @@ impl FakeMachine {
             shortcut: true,
             shortcut_looks: Cell::new(0),
             shortcut_path: Ok(PathBuf::from(SHORTCUT)),
+            leaves: None,
         }
     }
 
@@ -423,6 +427,9 @@ impl Machine for FakeMachine {
         });
         if let Plan::NotStarted(why) = &self.plan {
             return Err(why.clone());
+        }
+        if let Some(name) = self.leaves {
+            std::fs::write(dir.join(name), b"left by install").unwrap();
         }
         Ok(Box::new(FakeRunning::new(self.plan.clone())))
     }

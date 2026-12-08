@@ -126,9 +126,13 @@ fn a_missing_start_menu_entry_without_warnings_has_the_setups_sentence_as_detail
 #[test]
 fn a_missing_start_menu_entry_with_warnings_has_them_all_and_one_line() {
     let page = words::done("the whole log".into(), &two_warnings(), without_shortcut(), false);
-    // One line: the details hold every warning, the shortcut's and others.
+    // One line: the details hold the setup's sentence, so that they say why
+    // whatever the warnings are about, and then every warning.
     assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
-    assert_eq!(page.details.as_deref(), Some("first\n  carried on\n\nsecond"));
+    assert_eq!(
+        page.details.as_deref(),
+        Some("the setup's sentence\n\nfirst\n  carried on\n\nsecond")
+    );
     assert_eq!(buttons(&page), ["Copy details", "Open GPUTuner", "Close"]);
     assert_eq!(page.default_button, OPEN);
 }
@@ -328,14 +332,13 @@ fn the_removed_page_names_the_last_files_when_the_driver_holds_nothing() {
     assert_eq!(page.details, None);
     assert_eq!(buttons(&page), ["Close"]);
     assert!(!page.warning && !page.failure);
-    // With warnings: the line, the warnings' line, the warnings with Copy.
+    // With warnings the line is the restart's, whatever the driver holds: a
+    // warning may be that a file could not be registered for the restart.
+    // Then the warnings' line, and the warnings with Copy.
     let warned = words::removed("output".into(), &two_warnings(), false, true);
     assert_eq!(
         warned.lines,
-        [
-            "Its last files are deleted when Windows next restarts.",
-            "Something did not go as intended. The details say what.",
-        ]
+        ["Restart Windows to finish.", "Something did not go as intended. The details say what."]
     );
     assert_eq!(warned.details.as_deref(), Some("first\n  carried on\n\nsecond"));
     assert_eq!(buttons(&warned), ["Copy details", "Close"]);
@@ -353,15 +356,15 @@ fn only_the_question_that_reloads_shows_the_warning_sign() {
     assert_eq!(warned.len(), 1, "{warned:?}");
     assert_eq!(warned[0].title, "Remove GPUTuner?");
     assert_eq!(warned[0].lines.last().map(String::as_str), Some(words::RELOAD_LINE));
-    // And the preview has the removed page with the new line, both ways.
+    // And the preview has the removed page with the new line, which never
+    // stands beside the warnings' line.
     let last_files: Vec<&words::Page> = pages
         .iter()
         .filter(|page| page.title == "GPUTuner is removed")
         .filter(|page| page.lines[0] == words::LAST_FILES_LINE)
         .collect();
-    assert_eq!(last_files.len(), 2);
+    assert_eq!(last_files.len(), 1);
     assert_eq!(last_files[0].lines.len(), 1);
-    assert_eq!(last_files[1].lines, [words::LAST_FILES_LINE, words::WARNINGS_LINE]);
 }
 
 #[test]

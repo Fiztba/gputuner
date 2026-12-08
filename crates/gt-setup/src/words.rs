@@ -288,9 +288,13 @@ pub fn done(log: String, warnings: &[String], installed: Installed, show_details
         lines.push(WARNINGS_LINE);
     }
     let copy = warned || missing.is_some();
+    // The setup's own sentence comes first: the line promises that the
+    // details say why no entry could be made, and the warnings may all be
+    // about something else (review, 2026-12-08).
     let reasons = match missing {
         Some(missing) if !warned => missing,
-        _ => warnings::text(warnings),
+        Some(missing) => format!("{missing}\n\n{}", warnings::text(warnings)),
+        None => warnings::text(warnings),
     };
     let details = success_details(log, reasons, show_details);
     let mut page = end("GPUTuner is installed", &lines, details, false);
@@ -441,12 +445,13 @@ pub const LAST_FILES_LINE: &str = "Its last files are deleted when Windows next 
 /// warnings it gains [`WARNINGS_LINE`] and the details hold the warnings
 /// alone, with Copy details. With `show_details` (the option `--details`)
 /// the details are the whole `log`. With `driver_clear` (the graphics
-/// driver holds nothing of the app's any more) only files in use are left
-/// for the restart, and the line says so in place of
-/// [`RESTART_LINE`].
+/// driver holds nothing of the app's any more) and no warning, only files
+/// in use are left for the restart, and the line says so in place of
+/// [`RESTART_LINE`]; with a warning it never does, since the warning may
+/// be that a file could not be registered for the restart.
 pub fn removed(log: String, warnings: &[String], show_details: bool, driver_clear: bool) -> Page {
     let warned = !warnings.is_empty();
-    let mut lines = vec![if driver_clear { LAST_FILES_LINE } else { RESTART_LINE }];
+    let mut lines = vec![if driver_clear && !warned { LAST_FILES_LINE } else { RESTART_LINE }];
     if warned {
         lines.push(WARNINGS_LINE);
     }
@@ -597,10 +602,8 @@ pub fn sample_pages(version: &str) -> Vec<Page> {
         removed(removal_output.clone(), &[], false, false),
         removed(removal_output.clone(), &[], true, false),
         removed(warned_removal.clone(), &warnings::warnings(&warned_removal), false, false),
-        // The graphics driver holds nothing: without warnings, and with
-        // warnings after an answer that nothing was held.
+        // The graphics driver holds nothing and nothing was warned of.
         removed(removal_output.clone(), &[], false, true),
-        removed(warned_removal.clone(), &warnings::warnings(&warned_removal), false, true),
         not_removed(removal_output),
         not_installed(format!(
             "(Sample) There is no {} in {}.",

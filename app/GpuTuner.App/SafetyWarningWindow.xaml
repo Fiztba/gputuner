@@ -1,7 +1,7 @@
 <Window x:Class="GpuTuner.App.SafetyWarningWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="GPU Tuner - Safety information"
+        Title="GPUTuner - Safety information"
         Style="{StaticResource WindowStyle}"
         Width="520" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="True">

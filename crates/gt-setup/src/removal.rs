@@ -217,14 +217,13 @@ pub fn run(removal: &Removal<'_>, dialog: &mut dyn Dialog) -> RemoveExit {
             // A page that reports success: of the output only what did not
             // go as intended, the whole log only with `--details`.
             let warnings = warnings::warnings(&output);
-            // The driver holds nothing when there was nothing to reload, or
-            // when the reload was asked for and uninstall warned of nothing:
-            // a reload that did not end well is said by a warning.
-            let driver_clear = match reload {
-                Reload::NothingHeld => true,
-                Reload::WillReload => warnings.is_empty(),
-                Reload::CannotTell => false,
-            };
+            // "Only the last files are left" is said when the driver holds
+            // nothing (there was nothing to reload, or the reload was asked
+            // for) and uninstall warned of nothing. A reload that did not
+            // end well is said by a warning; and so is a file or the folder
+            // that could not be registered for the restart, after which
+            // that line would be false (review, 2026-12-08).
+            let driver_clear = reload != Reload::CannotTell && warnings.is_empty();
             let page = words::removed(with_read(log), &warnings, removal.details, driver_clear);
             dialog.show_end(&page);
             RemoveExit::Removed

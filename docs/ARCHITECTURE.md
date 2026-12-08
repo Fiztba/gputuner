@@ -1291,6 +1291,62 @@ a few seconds." So both points the removal of 01:44 left open are closed. What s
 as a thought, not a fault: a person who glazes over the line is told nothing more
 when the screen does not go black.
 
+**The Overview while a removal is pending, and the window's name (2026-12-08).** The
+owner had asked of the banner "What does this mean though?" and of the pill beside it
+"Says not tuned, also says not at factory state. Shouldn't one of those be true?", and
+on 2026-12-08 said "Lets continue" to the list that held both and the title bar.
+
+- *The state word.* A tenth word, "Removal pending" (attention), where the override's
+  state is `removal_pending`: decided after "Ceiling raised" and before "On trial".
+  "Not tuned" beside a bar that says the GPU is not at factory read as a
+  contradiction; and "Ceiling raised" would be false where the removed values were a
+  proof's or another tool's.
+- *The bar.* "Reload needed" with "The graphics driver holds values that were removed,
+  until it reloads or Windows restarts." and Open, which goes to Limits, where the
+  reload is. It is an attention bar, placed after "Limits not known". While it shows,
+  "Not at factory state" is left out: that is its consequence and names neither the
+  cause nor the way out (`OverviewViewModel.BaselineBar`). "Baseline not read" and
+  "Changes found" are other facts and stay.
+- *The name.* The window's title, the safety window's title and the caption of the
+  window's one message box read "GPUTuner", as everything else does.
+
+Built by the lead in the window only; 287 + 822 window tests. Not seen rendered: the
+bar is the control the other bars use, and its title and sentence are within the
+length the bars' test allows. Since the removal now reloads the driver, a person meets
+this state only where a reload could not be done, or after `override remove` without
+`--now`.
+
+**The review of the night's changes (2026-12-08).** One reviewer who had built none of
+it read "Quiet success", the removal's reload and the wording change against this
+document. Nothing serious: no way for an ordinary user to steer the elevated remove
+program (the pipe's owner is checked on every connection, the reconnections after a
+reload included; the started program's environment, folder and handles are fixed),
+and no path that reloads the driver without the question having said so. What was
+found, and what was done:
+
+| Found | Done |
+|---|---|
+| The wait for the removal and the reload through the service had no limit where the service accepts a request and never answers: a read of the pipe has none, and the ninety seconds are counted only between answers. Uninstall could stand before the stop until the remove program's ten minutes passed | `WaysOut::unload_driver` asks on a thread of its own and waits 150 seconds at most; after them it is the warning "the service did not answer within 150 s", and uninstall goes on to the stop. Not run for real |
+| After that, closing the remove program's page closed the pipe uninstall writes to, and its next line ended it (`println!`), possibly after the stop: a removal left half done | A line that cannot be written is dropped (`RealHooks::say`): an install or uninstall that has begun is finished, whoever is still reading |
+| After the answer "nothing held" the last page said "Its last files are deleted when Windows next restarts." also beside a warning that a file or the folder could not be registered for the restart, where it is false | That line is shown only without any warning, after either answer; with a warning the line is "Restart Windows to finish." This replaces the design's "after 1" above |
+| "No Start menu entry could be made. The details say why." could have details that say nothing of the shortcut, where install's warnings were all about something else | The setup's own sentence that the shortcut is not there comes first in those details, then the warnings |
+| Unpacked files the setup could not remove after an install that succeeded were only in its notes, which a page that reports success does not show | The sentence is shown with the warnings (`Outcome::Installed.left`) |
+| The command line's message that its library search could not be limited went to standard error without the prefix | It begins with the prefix |
+
+Left as they are, known: an answer 0 does not look at the service's guard of two
+restarts at most, so a question can announce a reload the service then refuses (said
+afterwards by a warning, with "Restart Windows to finish."); uninstall's own "Restart
+Windows: the graphics driver may still hold..." is progress, so where the service
+reports nothing held but a journal of an adapter it does not list is still open, the
+page does not say it; and the read's thirty seconds can pass right after an update,
+while the service is still starting, which gives "cannot tell" and a removal without
+a reload.
+
+2,883 Rust tests (12 ignored) and 287 + 822 window tests pass. The setup is
+`local\setup-p58\GPUTuner-Setup.exe`, 57,519,222 bytes, built 2026-12-08 12:05
+(SHA-256 `cf853a89...874c`), with the window of the section above. The owner has not
+run it.
+
 *The file.* `local\setup-p58\GPUTuner-Setup.exe`, 57,532,515 bytes, built 2026-12-08
 00:57 with both changes above (nine files; SHA-256 `061ab9b8...9763`). The owner's run
 of 00:18 and the removal of 00:40 were of the build before them (57,522,060 bytes).
