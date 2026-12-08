@@ -1,7 +1,8 @@
 //! `gputuner-pack`: makes the payload from a folder that holds a build, on
 //! the developer's machine. The folder must hold nothing but the programs
-//! and the window's libraries: the service and the command line every
-//! build holds, the window it may hold, and with the window all five of its
+//! and the window's libraries: the service, the command line and the remove
+//! program every build holds, the window it may hold, and with the window
+//! all five of its
 //! libraries or none. Anything else in the folder, a sub-folder included,
 //! is refused, so that what is packed is exactly what was put there.
 //!
@@ -28,7 +29,7 @@ pub struct Packed {
 
 /// The files of the build in `folder`, by their payload names, in a fixed
 /// order: the programs, then the libraries. Refuses a name that is not a
-/// program or a library of the window, a build without the two programs
+/// program or a library of the window, a build without the three programs
 /// every build holds, libraries without a window and a partial set of
 /// libraries.
 pub fn build_files(folder: &Path) -> Result<Vec<(&'static str, PathBuf)>, String> {

@@ -7,7 +7,9 @@
 //! `\ProgramData`, the Program Files folder or the real Start menu, except
 //! the one live test in `status_tests.rs`, which only queries.
 
+mod at_restart_tests;
 mod carry_tests;
+mod cpu_cap_left_tests;
 mod data_folder;
 mod early_checks;
 mod explorer_tests;
@@ -16,7 +18,9 @@ mod folder_tests;
 mod held_files;
 mod install_failures;
 mod install_tests;
+mod installed_apps_tests;
 mod other_actions;
+mod remove_program_tests;
 mod stage_tests;
 mod status_tests;
 mod library_tests;
@@ -33,12 +37,13 @@ use std::time::Duration;
 use gt_platform::pipe_peer::PipePeer;
 use gt_platform::secure_dir::{self, Kind, Trust};
 use gt_platform::token::{self, TokenFacts, LOCAL_SYSTEM_SID};
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::installed_apps::{RegData, UninstallEntry};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{Clock, State};
 
 use super::env::{
-    ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session, StartMenu, WaysOut,
-    SHORTCUT_NAME,
+    AtRestart, CapPutBack, ConnectError, Env, HelloInfo, Hooks, InstalledApps, Limits, PipeState,
+    Process, Session, StartMenu, WaysOut, SHORTCUT_NAME,
 };
 use super::ActionError;
 use crate::ceiling::offline::Removal;
@@ -58,6 +63,11 @@ pub const OUTSIDER: &str = "S-1-5-32-546";
 /// What the programs in the folder install runs from hold.
 pub const NEW_SERVICE_BYTES: &[u8] = b"service program, new build";
 pub const NEW_CLI_BYTES: &[u8] = b"command line program, new build";
+pub const NEW_REMOVE_BYTES: &[u8] = b"remove program, new build";
+/// What the remove program of an earlier install holds.
+pub const OLD_REMOVE_BYTES: &[u8] = b"remove program, old build";
+/// The three programs of every build, as a folder listing sorts them.
+pub const PROGRAMS_SORTED: [&str; 3] = [REMOVE_EXE_NAME, SERVICE_EXE_NAME, CLI_EXE_NAME];
 
 /// The parts of a failed step: its name, the message and the aftermath.
 pub fn failure(error: ActionError) -> (&'static str, String, Vec<String>) {
@@ -281,6 +291,8 @@ pub struct FakeWaysOut {
     pub unregister_fails: RefCell<Option<String>>,
     /// What the removal reports.
     pub removal: RefCell<Removal>,
+    /// What settling the CPU cap's journal reports; by default no entry.
+    pub cap: RefCell<CapPutBack>,
 }
 
 impl FakeWaysOut {
@@ -298,6 +310,7 @@ impl FakeWaysOut {
                 restart_needed: false,
                 complete: true,
             }),
+            cap: RefCell::new(CapPutBack { lines: Vec::new(), failure: None }),
         }
     }
 }
@@ -329,6 +342,12 @@ impl WaysOut for FakeWaysOut {
         let name = data_dir.file_name().map(|n| n.to_string_lossy().into_owned());
         self.events.borrow_mut().push(format!("remove_own_overrides({})", name.unwrap_or_default()));
         self.removal.borrow().clone()
+    }
+
+    fn put_back_cpu_cap(&self, data_dir: &Path) -> CapPutBack {
+        let name = data_dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.events.borrow_mut().push(format!("put_back_cpu_cap({})", name.unwrap_or_default()));
+        self.cap.borrow().clone()
     }
 }
 
@@ -367,6 +386,79 @@ impl StartMenu for FakeStartMenu {
     }
 }
 
+/// The registration of deletions at the next restart, fake: each path asked
+/// for is recorded, in order. Nothing here calls Windows.
+#[derive(Default)]
+pub struct FakeAtRestart {
+    /// Every path registered, in order.
+    pub registered: RefCell<Vec<PathBuf>>,
+    /// When set, a registration of a path whose file name contains the key
+    /// fails with the text.
+    pub fails: RefCell<Option<(String, String)>>,
+}
+
+impl AtRestart for FakeAtRestart {
+    fn delete_at_restart(&self, path: &Path) -> Result<(), String> {
+        if let Some((part, why)) = self.fails.borrow().clone() {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if name.contains(&part) {
+                return Err(why);
+            }
+        }
+        self.registered.borrow_mut().push(path.to_path_buf());
+        Ok(())
+    }
+}
+
+/// The entry under "Installed apps", fake: its values are kept in memory.
+/// Nothing here touches the registry. Writing keeps exactly the values
+/// written, as the real one does; each change is noted in the events.
+pub struct FakeInstalledApps {
+    events: Events,
+    /// The entry's values; `None` when there is no entry.
+    pub values: RefCell<Option<Vec<(String, RegData)>>>,
+    /// When set, reading fails with this.
+    pub read_fails: RefCell<Option<String>>,
+    /// When set, writing fails with this.
+    pub write_fails: RefCell<Option<String>>,
+    /// When set, removing fails with this.
+    pub remove_fails: RefCell<Option<String>>,
+}
+
+/// The key the fake entry stands for.
+pub const FAKE_ENTRY_KEY: &str = r"HKEY_LOCAL_MACHINE\SOFTWARE\Test\Uninstall\GPUTuner2";
+
+impl InstalledApps for FakeInstalledApps {
+    fn key_name(&self) -> String {
+        FAKE_ENTRY_KEY.to_owned()
+    }
+
+    fn read(&self) -> Result<Option<Vec<(String, RegData)>>, String> {
+        match self.read_fails.borrow().clone() {
+            Some(why) => Err(why),
+            None => Ok(self.values.borrow().clone()),
+        }
+    }
+
+    fn write(&self, entry: &UninstallEntry) -> Result<(), String> {
+        self.events.borrow_mut().push("write_installed_apps_entry".to_owned());
+        if let Some(why) = self.write_fails.borrow().clone() {
+            return Err(why);
+        }
+        let values = entry.values().into_iter().map(|(name, data)| (name.to_owned(), data));
+        *self.values.borrow_mut() = Some(values.collect());
+        Ok(())
+    }
+
+    fn remove(&self) -> Result<bool, String> {
+        self.events.borrow_mut().push("remove_installed_apps_entry".to_owned());
+        if let Some(why) = self.remove_fails.borrow().clone() {
+            return Err(why);
+        }
+        Ok(self.values.borrow_mut().take().is_some())
+    }
+}
+
 /// A machine for one test: folders under the temp directory, removed when
 /// the test ends, and the fakes.
 pub struct Machine {
@@ -377,9 +469,11 @@ pub struct Machine {
     pub hooks: FakeHooks,
     pub ways_out: FakeWaysOut,
     pub start_menu: FakeStartMenu,
+    pub at_restart: FakeAtRestart,
+    pub installed_apps: FakeInstalledApps,
     pub trust: Trust,
     pub token: Option<TokenFacts>,
-    /// The folder install runs from, holding both programs.
+    /// The folder install runs from, holding the three programs.
     pub source_dir: PathBuf,
     /// Where the program folder goes; not created yet.
     pub program_dir: PathBuf,
@@ -415,11 +509,21 @@ impl Machine {
         }
         std::fs::write(source_dir.join(SERVICE_EXE_NAME), NEW_SERVICE_BYTES).unwrap();
         std::fs::write(source_dir.join(CLI_EXE_NAME), NEW_CLI_BYTES).unwrap();
+        std::fs::write(source_dir.join(REMOVE_EXE_NAME), NEW_REMOVE_BYTES).unwrap();
         let events: Events = Rc::default();
         let control = Rc::new(FakeControl::new(Rc::clone(&events)));
         let hooks = FakeHooks::new(Rc::clone(&events), Rc::clone(&control));
         let ways_out = FakeWaysOut::new(Rc::clone(&events));
+        let installed_apps = FakeInstalledApps {
+            events: Rc::clone(&events),
+            values: RefCell::new(None),
+            read_fails: RefCell::new(None),
+            write_fails: RefCell::new(None),
+            remove_fails: RefCell::new(None),
+        };
         Self {
+            at_restart: FakeAtRestart::default(),
+            installed_apps,
             events,
             clock: FakeClock::default(),
             control,
@@ -465,6 +569,8 @@ impl Machine {
             hooks: &self.hooks,
             ways_out: &self.ways_out,
             start_menu: &self.start_menu,
+            at_restart: &self.at_restart,
+            installed_apps: &self.installed_apps,
             clock: &self.clock,
             program_dir: Ok(self.program_dir.clone()),
             data_dir: Ok(self.data_dir.clone()),
@@ -485,7 +591,7 @@ impl Machine {
         self.hooks.said.borrow().join("\n")
     }
 
-    /// Puts an earlier install in place: the program folder with the two
+    /// Puts an earlier install in place: the program folder with the three
     /// programs of an old build, the data folder, and a registration as
     /// install writes it, in `state`.
     pub fn with_old_install(self, state: State) -> Self {
@@ -494,6 +600,7 @@ impl Machine {
             .unwrap();
         std::fs::write(self.program_dir.join(CLI_EXE_NAME), b"command line program, old build")
             .unwrap();
+        std::fs::write(self.program_dir.join(REMOVE_EXE_NAME), OLD_REMOVE_BYTES).unwrap();
         secure_dir::ensure_dir(&self.data_dir, &self.trust, Kind::Data).unwrap();
         let pid = (state != State::Stopped).then_some(OLD_PID);
         self.control.install_as_written(&self.program_dir, state, pid);
@@ -528,13 +635,14 @@ impl Machine {
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
     }
 
-    /// Checks that the two programs of the old build are in the program
+    /// Checks that the three programs of the old build are in the program
     /// folder, untouched, and nothing else.
     pub fn old_build_is_still_installed(&self) {
         let installed = |name: &str| std::fs::read(self.program_dir.join(name)).unwrap();
         assert_eq!(installed(SERVICE_EXE_NAME), b"service program, old build");
         assert_eq!(installed(CLI_EXE_NAME), b"command line program, old build");
-        assert_eq!(Self::names_in(&self.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+        assert_eq!(installed(REMOVE_EXE_NAME), OLD_REMOVE_BYTES);
+        assert_eq!(Self::names_in(&self.program_dir), PROGRAMS_SORTED);
     }
 
     /// The names in `dir`, sorted.

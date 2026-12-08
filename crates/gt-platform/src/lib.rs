@@ -9,8 +9,8 @@
 //! calls it with an id that could pass its check, and a test build cannot
 //! reach the class installer at all.
 //!
-//! In the registry it writes two things, and no test calls any function
-//! that does:
+//! In the registry it writes three things, and no test that runs by default
+//! calls any function that does:
 //!
 //! - The power-ceiling override's values in a display adapter's driver key:
 //!   `romOverride00` to `romOverride09` created and deleted through
@@ -22,6 +22,11 @@
 //!   under `SafeBoot\Minimal` and `SafeBoot\Network`, created and deleted
 //!   through [`safe_mode`], for the command line's `service install` and
 //!   `service uninstall`.
+//! - The app's entry under Windows' "Installed apps", a key under
+//!   `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`, written and
+//!   deleted through [`installed_apps`], for the same two actions. Its
+//!   functions take the root key and the key's path as parameters; the one
+//!   test that writes is ignored and writes under `HKEY_CURRENT_USER` only.
 //!
 //! In the power plans it writes one thing, and no test can reach the calls
 //! that do: the mains value of "Maximum processor frequency" for each
@@ -73,6 +78,28 @@ pub const SERVICE_EXE_NAME: &str = "gputuner-service.exe";
 /// File name of the command line client in the program folder.
 pub const CLI_EXE_NAME: &str = "gputuner.exe";
 
+/// File name of the remove program in the program folder: the one Windows
+/// starts from "Installed apps". It asks for administrator rights, shows a
+/// dialog and starts `gputuner.exe service uninstall --at-restart`. Every
+/// build holds it, as it holds the command line program ("The setup's
+/// second slice" in docs/ARCHITECTURE.md).
+pub const REMOVE_EXE_NAME: &str = "gputuner-remove.exe";
+
+/// The name under which the app is listed in Windows' "Installed apps", and
+/// its product name in the programs' version resources.
+pub const PRODUCT_NAME: &str = "GPUTuner";
+
+/// The publisher Windows shows for the app (owner, 2026-12-06).
+pub const PUBLISHER: &str = "Fiztba";
+
+/// The file name of the shortcut install writes into the Start menu's
+/// programs folder for all users (`dirs::common_start_menu_programs`).
+pub const START_MENU_SHORTCUT_NAME: &str = "GPUTuner.lnk";
+
+/// The name of the app's key under
+/// `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`.
+pub const INSTALLED_APPS_KEY_NAME: &str = "GPUTuner2";
+
 /// File name of the window in the program folder. The window's own build
 /// names its one published file `GPUTuner.exe`, which Windows' file names
 /// do not tell from [`CLI_EXE_NAME`]; whoever prepares a build copies it
@@ -116,6 +143,7 @@ pub mod energy_meter;
 pub mod event_log;
 mod file_info;
 pub mod hash;
+pub mod installed_apps;
 pub mod machine;
 pub mod pipe_peer;
 pub mod power_plan;

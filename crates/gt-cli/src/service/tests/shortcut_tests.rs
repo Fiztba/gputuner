@@ -61,10 +61,11 @@ fn install_writes_the_shortcut_to_the_installed_window_anew_each_time() {
     );
     let lines = &report.lines;
     let at = lines.iter().position(|said| *said == line).expect("the shortcut's line");
-    // After step 8, before the summary.
+    // After step 8, before step 10 and the summary.
     let actions = lines.iter().position(|said| said.starts_with("Set the failure actions")).unwrap();
     assert!(actions < at, "{lines:#?}");
-    assert!(lines[at + 1].starts_with("The GPUTuner service is installed"), "{lines:#?}");
+    assert!(lines[at + 1].starts_with("Wrote the entry under Installed apps"), "{lines:#?}");
+    assert!(lines[at + 2].starts_with("The GPUTuner service is installed"), "{lines:#?}");
 
     // Written anew by the next install, also one run from the program folder.
     let mut machine = machine;

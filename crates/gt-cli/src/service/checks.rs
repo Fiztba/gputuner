@@ -8,9 +8,7 @@ use std::path::{Path, PathBuf};
 
 use gt_platform::secure_dir::{self, SecureDirError};
 use gt_platform::token::TokenFacts;
-use gt_platform::{
-    dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, SERVICE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
-};
+use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
 use gt_svcctl::{Registration, State, Status, SvcError};
 
 use super::env::{Env, PipeState};
@@ -45,10 +43,10 @@ pub enum Source {
     Folder {
         /// The folder.
         dir: PathBuf,
-        /// What the folder holds besides the two programs: the window
-        /// (`gputuner-window.exe`) with or without its libraries, or no
-        /// window. What is there passed the same checks as the two
-        /// programs.
+        /// What the folder holds besides the three programs every build
+        /// has: the window (`gputuner-window.exe`) with or without its
+        /// libraries, or no window. What is there passed the same checks as
+        /// the three programs.
         build: programs::Build,
     },
 }
@@ -212,7 +210,7 @@ fn staging_folder_untrusted(dir: &Path, found: &str) -> String {
 
 /// The folder install runs from, compared with the program folder by file
 /// identity, not by the text of the paths. Unless it is the program folder
-/// itself, that folder and both programs in it (and the window and its
+/// itself, that folder and the three programs in it (and the window and its
 /// libraries, when the build holds them) must be real (not a junction or
 /// symbolic link), and pass the same trust as the program folder
 /// (`env.trust`: owned by SYSTEM or Administrators and writable by nobody
@@ -265,8 +263,7 @@ pub fn source(
     secure_dir::check_dir(dir, &env.trust).map_err(|e| refuse(dir, &e))?;
     let mut window = false;
     let mut libraries: Vec<&str> = Vec::new();
-    let names = [SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_EXE_NAME].into_iter();
-    for name in names.chain(WINDOW_LIBRARY_NAMES) {
+    for name in programs::ALL_PROGRAM_NAMES.into_iter().chain(WINDOW_LIBRARY_NAMES) {
         let path = dir.join(name);
         // The window and its libraries are optional in a build.
         let optional = name == WINDOW_EXE_NAME || programs::is_library(name);
@@ -277,9 +274,10 @@ pub fn source(
             Err(error) if error.is_not_found() && optional => {}
             Err(error) if error.is_not_found() => {
                 return Err(failed(format!(
-                    "{} is missing. Install needs gputuner.exe and gputuner-service.exe side by \
-                     side in the folder it runs from. Nothing was changed.",
-                    path.display()
+                    "{} is missing. Install needs {} side by side in the folder it runs from. \
+                     Nothing was changed.",
+                    path.display(),
+                    programs::names_in_words(&programs::REQUIRED_PROGRAM_NAMES)
                 )))
             }
             Err(error) => return Err(refuse(&path, &error)),

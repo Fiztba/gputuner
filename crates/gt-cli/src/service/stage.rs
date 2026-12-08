@@ -1,5 +1,6 @@
-//! `gputuner service stage`: copies `gputuner.exe` and `gputuner-service.exe`
-//! (and `gputuner-window.exe`, when the build holds one) from the folder it
+//! `gputuner service stage`: copies `gputuner.exe`, `gputuner-remove.exe` and
+//! `gputuner-service.exe` (and `gputuner-window.exe`, when the build holds
+//! one) from the folder it
 //! runs from into the staging folder beside the program folder (see
 //! `staging`), which only administrators can change, and prints the size
 //! and SHA-256 of each copy. Install takes its programs only from such a
@@ -55,7 +56,9 @@ use std::path::{Path, PathBuf};
 
 use gt_platform::hash::sha256_hex;
 use gt_platform::secure_dir::{self, SecureDirError};
-use gt_platform::{dirs, CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
+use gt_platform::{
+    dirs, CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
+};
 use serde_json::{json, Value};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
@@ -68,6 +71,7 @@ use super::env::Env;
 use super::programs::{
     build_of, count_in_words, installed_names, is_library, is_there, move_with_retries,
     names_in_words, new_name, no_window_line, take_away, Build, TakenAway, MAX_PROGRAM_BYTES,
+    REQUIRED_PROGRAM_NAMES,
 };
 use super::staging::{self, Entry, STAGE_LOCK_NAME, STAGING_KIND};
 use super::folders::Guarded;
@@ -110,8 +114,9 @@ pub struct Staged {
     /// Whether the build holds the window's libraries and they were
     /// staged. Without them, libraries of an earlier stage were taken away.
     pub libraries: bool,
-    /// The files, the service first, then the command line program, then
-    /// the window and its libraries when the build holds them.
+    /// The files, the service first, then the command line program, the
+    /// remove program, and the window and its libraries when the build
+    /// holds them.
     pub files: Vec<StagedFile>,
     /// The command that installs from the staging folder: one line, or one
     /// line per kind of terminal when the path needs quotes.
@@ -130,9 +135,9 @@ fn failed(message: impl Into<String>) -> ActionError {
 pub fn read_program(path: &Path) -> Result<Vec<u8>, String> {
     read_program_if_there(path)?.ok_or_else(|| {
         format!(
-            "{} is missing. Stage needs gputuner.exe and gputuner-service.exe side by side in \
-             the folder it runs from.",
-            path.display()
+            "{} is missing. Stage needs {} side by side in the folder it runs from.",
+            path.display(),
+            names_in_words(&REQUIRED_PROGRAM_NAMES)
         )
     })
 }
@@ -382,7 +387,7 @@ pub fn stage(env: &Env<'_>) -> Result<Staged, ActionError> {
     stage_from(env, None)
 }
 
-/// Stages the build (the two programs, and the window with its libraries
+/// Stages the build (the three programs, and the window with its libraries
 /// where the build holds them) from `from`, or from the folder this program is
 /// in when there is none.
 ///
@@ -452,7 +457,7 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     let mut contents: Vec<(&'static str, Vec<u8>)> = Vec::new();
     let mut hashes = Vec::new();
     // The window and its libraries are optional in a build; where they are
-    // there, they are read and judged as the other two are.
+    // there, they are read and judged as the three programs are.
     for name in installed_names() {
         let path = source_dir.join(name);
         let read = if name == WINDOW_EXE_NAME || is_library(name) {
@@ -583,39 +588,33 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     })
 }
 
-/// What the staged files are and what to compare, for the text: the two
-/// programs install registers to run as SYSTEM and, when the build holds
-/// one, the window, which can be started with administrator rights, with
-/// its libraries, which it loads. Pure.
+/// What the staged files are and what to compare, for the text: the
+/// service program install registers to run as SYSTEM, the command line
+/// and remove programs and, when the build holds one, the window, which
+/// administrators run with their rights, with its libraries, which it
+/// loads. Pure.
 fn trust_note(build: Build) -> String {
     let count = count_in_words(build.files().len());
-    if build.libraries() {
+    let run_by_administrators = if build.window() {
+        format!("{CLI_EXE_NAME}, {REMOVE_EXE_NAME} and {WINDOW_EXE_NAME}")
+    } else {
+        format!("{CLI_EXE_NAME} and {REMOVE_EXE_NAME}")
+    };
+    let libraries = if build.libraries() {
         format!(
-            "These {count} files are what install will put in the program folder: \
-             {SERVICE_EXE_NAME}, which it registers to run as SYSTEM, {CLI_EXE_NAME} and \
-             {WINDOW_EXE_NAME}, which administrators run with their rights, and the window's \
-             {} libraries, which the window loads. Staging checks nothing about where they came \
-             from, so this is the moment to compare the {count} SHA-256 values with the ones \
-             published for the release, or with a build you trust.",
+            ", and the window's {} libraries, which the window loads",
             count_in_words(WINDOW_LIBRARY_NAMES.len())
         )
-    } else if build.window() {
-        format!(
-            "These three files are what install will put in the program folder: \
-             {SERVICE_EXE_NAME}, which it registers to run as SYSTEM, and {CLI_EXE_NAME} and \
-             {WINDOW_EXE_NAME}, which administrators run with their rights. Staging checks \
-             nothing about where they came from, so \
-             this is the moment to compare the three SHA-256 values with the ones published for \
-             the release, or with a build you trust."
-        )
     } else {
-        format!(
-            "These two files are what install will register to run as SYSTEM ({SERVICE_EXE_NAME} \
-             as the service). Staging checks nothing about where they came from, so this is the \
-             moment to compare the two SHA-256 values with the ones published for the release, \
-             or with a build you trust."
-        )
-    }
+        String::new()
+    };
+    format!(
+        "These {count} files are what install will put in the program folder: \
+         {SERVICE_EXE_NAME}, which it registers to run as SYSTEM, {run_by_administrators}, which \
+         administrators run with their rights{libraries}. Staging checks nothing about where they \
+         came from, so this is the moment to compare the {count} SHA-256 values with the ones \
+         published for the release, or with a build you trust."
+    )
 }
 
 /// What `stage` did as one JSON object with `snake_case` names: the same
@@ -650,21 +649,23 @@ pub fn to_json(staged: &Staged) -> Value {
         "checked_origin": false,
         "note": if staged.libraries {
             "These files are what install will put in the program folder: the service program, \
-             which it registers to run as SYSTEM, the command line program and the window, which \
-             administrators run with their rights, and the window's libraries, which the window \
-             loads. Staging checks nothing about where they came from: compare the SHA-256 \
-             values with the ones published for the release, or with a build you trust, before \
-             install."
+             which it registers to run as SYSTEM, the command line program, the remove program \
+             and the window, which administrators run with their rights, and the window's \
+             libraries, which the window loads. Staging checks nothing about where they came \
+             from: compare the SHA-256 values with the ones published for the release, or with a \
+             build you trust, before install."
         } else if staged.window {
+            "These four files are what install will put in the program folder: the service \
+             program, which it registers to run as SYSTEM, and the command line program, the \
+             remove program and the window, which administrators run with their rights. Staging \
+             checks nothing about where they came from: compare the SHA-256 values with the ones \
+             published for the release, or with a build you trust, before install."
+        } else {
             "These three files are what install will put in the program folder: the service \
              program, which it registers to run as SYSTEM, and the command line program and the \
-             window, which administrators run with their rights. Staging checks nothing about \
-             where they came from: compare the SHA-256 values with the ones published for the \
-             release, or with a build you trust, before install."
-        } else {
-            "These two files are what install will register to run as SYSTEM. Staging checks \
-             nothing about where they came from: compare the SHA-256 values with the ones \
-             published for the release, or with a build you trust, before install."
+             remove program, which administrators run with their rights. Staging checks nothing \
+             about where they came from: compare the SHA-256 values with the ones published for \
+             the release, or with a build you trust, before install."
         },
     })
 }

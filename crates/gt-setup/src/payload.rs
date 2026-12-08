@@ -27,7 +27,9 @@
 
 use std::io::{Read, Write};
 
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
+use gt_platform::{
+    CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
+};
 
 use crate::codec::{Compress, Decompress};
 use crate::sha256::{self, Sha256};
@@ -47,12 +49,13 @@ pub const MAX_PIECE: usize = 8 * 1024 * 1024;
 /// program.
 pub const MAX_FILE: u64 = 256 * 1024 * 1024;
 
-/// The programs a build may hold: the service and the command line every
-/// build holds, and the window it may hold.
-pub const PROGRAM_NAMES: [&str; 3] = [SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_EXE_NAME];
+/// The programs a build may hold: the service, the command line and the
+/// remove program every build holds, and the window it may hold.
+pub const PROGRAM_NAMES: [&str; 4] =
+    [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_EXE_NAME];
 
 /// The programs every build holds.
-pub const REQUIRED_NAMES: [&str; 2] = [SERVICE_EXE_NAME, CLI_EXE_NAME];
+pub const REQUIRED_NAMES: [&str; 3] = [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME];
 
 /// The name as one of the payload's names, spelt as the constant spells it,
 /// when it is one (compared without regard to case, as Windows compares
@@ -65,7 +68,7 @@ pub fn payload_name(name: &str) -> Option<&'static str> {
 }
 
 /// Judges a set of names as a build: each one of the programs or the
-/// window's libraries, none twice, the two required programs among them,
+/// window's libraries, none twice, the three required programs among them,
 /// and the window's libraries either all five, with the window, or none.
 /// Pure.
 pub fn judge_names(names: &[&str]) -> Result<(), String> {
@@ -87,10 +90,11 @@ pub fn judge_names(names: &[&str]) -> Result<(), String> {
         REQUIRED_NAMES.into_iter().filter(|name| !seen.contains(name)).collect();
     if !missing.is_empty() {
         return Err(format!(
-            "The build has no {}; every build holds {} and {}.",
+            "The build has no {}; every build holds {}, {} and {}.",
             missing.join(" and no "),
             SERVICE_EXE_NAME,
-            CLI_EXE_NAME
+            CLI_EXE_NAME,
+            REMOVE_EXE_NAME
         ));
     }
     let libraries = WINDOW_LIBRARY_NAMES.iter().filter(|name| seen.contains(name)).count();

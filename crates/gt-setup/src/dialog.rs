@@ -20,7 +20,14 @@
 //!   shows. The page does not allow cancellation, and every click on it is
 //!   refused, so the dialog cannot be closed while install runs.
 //! - The end: Close ends it; Copy details puts the details on the
-//!   clipboard and keeps the dialog open.
+//!   clipboard and keeps the dialog open; Open GPUTuner, on the one page
+//!   that has it, ends it and tells the steps so ([`Ending::Open`]); the
+//!   steps, not the dialog, then ask the shell to open the window. A page
+//!   shown after the dialog has ended starts a new dialog.
+//!
+//! The window's title is the page's ([`Page::window_title`]): the setup's
+//! or the remove program's. Its icon is the app's, from this program's own
+//! resources, given when the window is created ([`crate::icon`]).
 //!
 //! When the dialog's library cannot be loaded, or the dialog cannot be
 //! made, the same words are shown in plain message boxes (`MessageBoxW`,
@@ -87,12 +94,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::codec::Resolved;
-use crate::dialog_state::{Click, DialogState};
+use crate::dialog_state::{Click, DialogState, Exchange, Shape};
+use crate::icon::WindowIcons;
 use crate::loader::{Library, DIALOG_LIBRARY};
-use crate::steps::Dialog;
-use crate::words::{
-    Page, PageKind, CANCEL, CLOSE, FEWER_DETAILS, MORE_DETAILS, PROCEED, WINDOW_TITLE,
-};
+use crate::steps::{Dialog, Ending};
+use crate::words::{Page, PageKind, CANCEL, CLOSE, FEWER_DETAILS, MORE_DETAILS, PROCEED};
 
 /// `TaskDialogIndirect`'s signature, as commctrl.h gives it.
 type TaskDialogIndirectFn =
@@ -143,18 +149,9 @@ pub fn resolve_dialog() -> Result<Resolved, String> {
     })
 }
 
-/// What the steps and the dialog's thread share.
-#[derive(Default)]
-struct Shared {
-    /// The pages the steps want shown next, in order.
-    requests: VecDeque<Page>,
-    /// The answer to the question, once given.
-    answer: Option<bool>,
-    /// The dialog has ended (or never started).
-    closed: bool,
-    /// Why the dialog could not be shown, when it could not.
-    error: Option<String>,
-}
+/// What the steps and the dialog's thread share: [`Exchange`], tested in
+/// [`crate::dialog_state`].
+type Shared = Exchange<Page>;
 
 type SharedState = Arc<(Mutex<Shared>, Condvar)>;
 
@@ -185,6 +182,10 @@ impl TaskDialogUi {
             return false;
         }
         if self.thread.is_none() {
+            // A new dialog: after an end page has closed the last one (the
+            // page that says the window could not be opened), nothing of
+            // that one may count for this one.
+            lock(&self.shared).start_dialog();
             let shared = Arc::clone(&self.shared);
             let first = page.clone();
             self.thread = Some(std::thread::spawn(move || {
@@ -226,17 +227,20 @@ impl Dialog for TaskDialogUi {
         let _ = self.show(page);
     }
 
-    fn show_end(&mut self, page: &Page) {
+    fn show_end(&mut self, page: &Page) -> Ending {
         if self.show(page) {
             self.wait_for(|state| state.closed);
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
             if !self.failed() {
-                return;
+                return lock(&self.shared).ending();
             }
         }
+        // A message box has OK alone on an end page, so it offers no Open;
+        // its words still say that GPUTuner is in the Start menu.
         show_message(page);
+        Ending::Closed
     }
 }
 
@@ -277,7 +281,7 @@ pub(crate) fn show_message(page: &Page) -> bool {
     // SAFETY: both strings are NUL-terminated and outlive the call; no
     // owner window.
     let answer = unsafe {
-        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(WINDOW_TITLE), style | MB_SETFOREGROUND)
+        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(page.window_title), style | MB_SETFOREGROUND)
     };
     page.kind == PageKind::Question && answer == IDOK
 }
@@ -306,7 +310,7 @@ fn build(page: &Page, ui: *mut Ui) -> Box<Built> {
         strings.push(buffer);
         pointer
     };
-    let window_title = keep(WINDOW_TITLE);
+    let window_title = keep(page.window_title);
     let instruction = keep(&page.title);
     let content = if page.lines.is_empty() { PCWSTR::null() } else { keep(&page.lines.join("\n")) };
     let (expanded, more, fewer) = match &page.details {
@@ -366,6 +370,9 @@ struct Ui {
     shown_at: Instant,
     /// For the preview: the pages still to show.
     preview: Option<VecDeque<Page>>,
+    /// The app's icons given to the window, from `TDN_CREATED` to
+    /// `TDN_DESTROYED` ([`crate::icon`]).
+    icons: Option<WindowIcons>,
 }
 
 /// Marks the shared state closed and wakes the steps when it is dropped:
@@ -390,10 +397,11 @@ fn run_dialog(
     let _closed = ClosedOnDrop(Arc::clone(shared));
     let mut ui = Box::new(Ui {
         shared: Arc::clone(shared),
-        state: DialogState::new(first.kind, preview.is_some()),
+        state: DialogState::new(Shape::of(&first), preview.is_some()),
         pages: Vec::new(),
         shown_at: Instant::now(),
         preview,
+        icons: None,
     });
     let ui_pointer: *mut Ui = &mut *ui;
     let built = build(&first, ui_pointer);
@@ -435,6 +443,14 @@ unsafe extern "system" fn callback(
                 ui.shown_at = Instant::now();
                 ui.state.on_shown()
             };
+            if msg == TDN_CREATED {
+                // The window was just created (each dialog once): the
+                // app's icon on its title bar, when this program has it.
+                let icons = WindowIcons::load();
+                icons.apply(hwnd);
+                // SAFETY: as above; no message is sent while borrowed.
+                unsafe { (*ui).icons = Some(icons) };
+            }
             if matches!(shown, Some((_, PageKind::Working))) {
                 send(hwnd, TDM_ENABLE_BUTTON.0, CLOSE as usize, 0);
                 send(hwnd, TDM_SET_PROGRESS_BAR_MARQUEE.0, 1, MARQUEE_STEP_MS);
@@ -447,6 +463,13 @@ unsafe extern "system" fn callback(
             S_OK
         }
         TDN_DESTROYED => {
+            // The icons: taken back from the window, which still exists,
+            // then destroyed.
+            // SAFETY: as above; the borrow ends before a message is sent.
+            if let Some(icons) = unsafe { (*ui).icons.take() } {
+                icons.detach(hwnd);
+                drop(icons);
+            }
             // SAFETY: as above.
             let shared = unsafe { Arc::clone(&(*ui).shared) };
             lock(&shared).closed = true;
@@ -500,6 +523,10 @@ fn on_click(ui: *mut Ui, hwnd: HWND, id: i32) -> HRESULT {
             let _ = copy_to_clipboard(hwnd, &details);
             S_FALSE
         }
+        Click::Open => {
+            lock(&shared).open = true;
+            S_OK
+        }
         Click::Close => S_OK,
     }
 }
@@ -528,11 +555,11 @@ fn on_timer(ui: *mut Ui, hwnd: HWND) {
                 ui.shown_at = Instant::now();
                 Next::CloseLast
             } else {
-                ui.state.take_next(queue, |page| page.kind).map_or(Next::Nothing, |(_, page)| Next::Show(page))
+                ui.state.take_next(queue, Shape::of).map_or(Next::Nothing, |(_, page)| Next::Show(page))
             }
         } else {
             let mut shared = lock(&ui.shared);
-            let taken = ui.state.take_next(&mut shared.requests, |page| page.kind);
+            let taken = ui.state.take_next(&mut shared.requests, Shape::of);
             drop(shared);
             taken.map_or(Next::Nothing, |(_, page)| Next::Show(page))
         }

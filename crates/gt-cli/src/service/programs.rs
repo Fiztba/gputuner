@@ -1,21 +1,24 @@
 //! Step 5 of install: putting the programs into the program folder, and
 //! the look in step 2 at whether they can be replaced at all.
 //!
-//! A build holds the two programs every install needs (the service program
-//! and the command line program) and, optionally, the window
-//! (`gputuner-window.exe`). Where the window is there it is treated in
-//! every step exactly as the command line program is: the same source
-//! checks, the same read, the same access list (Users read and run it).
+//! A build holds the three programs every install needs (the service
+//! program, the command line program and the remove program,
+//! `gputuner-remove.exe`, which Windows starts from "Installed apps") and,
+//! optionally, the window (`gputuner-window.exe`). The remove program and,
+//! where it is there, the window are treated in every step exactly as the
+//! command line program is: the same source checks, the same read, the same
+//! access list (Users read and run it).
 //!
 //! Each program is read once into memory, through the file check, from the
 //! folder install runs from. It is written to a new file `<name>.new` in the
 //! program folder (created new with its owner and a protected DACL for what
 //! it becomes, see [`program_kind`], and with no sharing), flushed, and read
 //! back. Only when all are written is each moved over the old file, in
-//! [`MOVE_ORDER`]: the window first, then the command line program, then the
-//! service program. The first two are the ones an ordinary user can still
-//! hold open (the window is the one most likely to be running), and when
-//! one of those stops the move nothing has been replaced yet. A file that
+//! [`MOVE_ORDER`]: the window first, then the remove program, then the
+//! command line program, then the service program. The first three are the
+//! ones an ordinary user can still hold open (the window is the one most
+//! likely to be running), and when one of those stops the move the service
+//! program has not been replaced yet. A file that
 //! is in use is first renamed aside to `<name>.old.<unix ms>`. Nothing is
 //! ever copied by Windows itself, so a file keeps the security it was
 //! created with.
@@ -46,7 +49,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
+use gt_platform::{
+    CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
+};
 
 use super::env::Env;
 use super::{winfile, Progress};
@@ -54,26 +59,32 @@ use super::{winfile, Progress};
 /// The name of this step in messages.
 pub const STEP: &str = "Step 5 (programs)";
 
-/// Every program the program folder may hold: the two of every build and
+/// The programs every build holds, the service first: the service program,
+/// the command line program and the remove program.
+pub const REQUIRED_PROGRAM_NAMES: [&str; 3] = [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME];
+
+/// Every program the program folder may hold: the three of every build and
 /// the window, which a build may come without. The service first.
-pub const ALL_PROGRAM_NAMES: [&str; 3] = [SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_EXE_NAME];
+pub const ALL_PROGRAM_NAMES: [&str; 4] =
+    [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_EXE_NAME];
 
 /// The order in which the programs are moved into place: the window first,
-/// then the command line program, then the service program. An ordinary
-/// user may hold the first two open (Users may read and run them; the
-/// window is the one most likely to be running) and so keep them from being
-/// replaced; when that happens the service program has not been touched
-/// yet. The service program, which ordinary users cannot open, comes last.
-pub const MOVE_ORDER: [&str; 3] = [WINDOW_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME];
+/// then the remove program, then the command line program, then the service
+/// program. An ordinary user may hold the first three open (Users may read
+/// and run them; the window is the one most likely to be running) and so
+/// keep them from being replaced; when that happens the service program has
+/// not been touched yet. The service program, which ordinary users cannot
+/// open, comes last.
+pub const MOVE_ORDER: [&str; 4] = [WINDOW_EXE_NAME, REMOVE_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME];
 
-/// The programs of a build in [`MOVE_ORDER`]: all three when it holds a
-/// window, the two others when it does not. Pure.
+/// The programs of a build in [`MOVE_ORDER`]: all four when it holds a
+/// window, the three others when it does not. Pure.
 pub fn move_order(window: bool) -> Vec<&'static str> {
     MOVE_ORDER.into_iter().filter(|name| window || *name != WINDOW_EXE_NAME).collect()
 }
 
-/// The programs of a build, the service first: all three when it holds a
-/// window, the two others when it does not. Pure.
+/// The programs of a build, the service first: all four when it holds a
+/// window, the three others when it does not. Pure.
 pub fn build_programs(window: bool) -> Vec<&'static str> {
     ALL_PROGRAM_NAMES.into_iter().filter(|name| window || *name != WINDOW_EXE_NAME).collect()
 }
@@ -91,7 +102,7 @@ pub fn is_library(name: &str) -> bool {
     WINDOW_LIBRARY_NAMES.iter().any(|library| library.eq_ignore_ascii_case(name))
 }
 
-/// What a build holds besides the two programs every build has.
+/// What a build holds besides the three programs every build has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Build {
     /// No window, and so none of its libraries.
@@ -211,7 +222,9 @@ pub fn names_in_words(names: &[&str]) -> String {
 
 /// What a program in the program folder is, for its access list: the
 /// service program, or a program users run (the command line program, the
-/// window and the window's libraries, which the window loads). Its `.new`
+/// remove program, which Windows starts as the signed-in user before its
+/// prompt for rights, the window and the window's libraries, which the
+/// window loads). Its `.new`
 /// file takes the kind of the program it becomes. Pure.
 pub fn program_kind(name: &str) -> Kind {
     if name.eq_ignore_ascii_case(SERVICE_EXE_NAME) {
@@ -407,17 +420,31 @@ pub fn narrow_installed(
 /// `<name>.old.<unix ms>` (the entry itself, replacing nothing) and returns
 /// that name. `kept_from` says what a sharing violation keeps it from (a
 /// participle), `action` what to run again.
-fn rename_aside(
+pub fn rename_aside(
     env: &Env<'_>,
     dir: &Path,
     name: &str,
     kept_from: &str,
     action: &str,
 ) -> Result<String, String> {
+    rename_aside_as(env, dir, name, name, kept_from, action)
+}
+
+/// [`rename_aside`] of the file `name` to `<base>.old.<unix ms>`: for a
+/// `<base>.new` leftover, so that what it becomes is a name the program
+/// folder knows as a leftover.
+pub fn rename_aside_as(
+    env: &Env<'_>,
+    dir: &Path,
+    name: &str,
+    base: &str,
+    kept_from: &str,
+    action: &str,
+) -> Result<String, String> {
     let target = dir.join(name);
     let mut stamp = env.hooks.unix_ms();
     loop {
-        let aside = format!("{name}.old.{stamp}");
+        let aside = format!("{base}.old.{stamp}");
         match secure_dir::rename_entry_aside(&target, &aside) {
             Ok(()) => return Ok(aside),
             Err(SecureDirError::AlreadyExists) if stamp < env.hooks.unix_ms() + 16 => stamp += 1,
@@ -624,7 +651,8 @@ pub fn installed_build(program_dir: &Path) -> Result<Build, String> {
 /// then, when the build holds the window alone, the libraries of an
 /// earlier install are taken away (removed, or renamed aside when in use);
 /// then the files are moved in [`Build::move_order`]: the window's
-/// libraries, the window, the command line program, the service program.
+/// libraries, the window, the remove program, the command line program,
+/// the service program.
 /// Without a window in the build, a window and libraries that an earlier
 /// install put in the program folder are left where they are and said.
 pub fn copy_programs(
@@ -748,7 +776,7 @@ pub fn check_service_file(env: &Env<'_>, program_dir: &Path) -> Result<(), Strin
         Ok(_) => Ok(()),
         Err(error) if error.is_not_found() => Err(format!(
             "{} is not there, so there is nothing to register. Run install from the folder \
-             that holds both programs.",
+             that holds the build's programs.",
             program.display()
         )),
         Err(error) => Err(format!(

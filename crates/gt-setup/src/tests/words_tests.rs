@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::VERSION;
-use crate::words::{self, PageKind, CANCEL, CLOSE, COPY_DETAILS, PROCEED};
+use crate::words::{self, Installed, PageKind, CANCEL, CLOSE, COPY_DETAILS, OPEN, PROCEED};
 
 /// The texts on a page's buttons.
 fn buttons(page: &words::Page) -> Vec<&str> {
@@ -57,15 +57,22 @@ fn the_working_page_is_the_tables() {
 
 #[test]
 fn the_end_pages_are_the_tables() {
-    let done = words::done("output".into(), true);
+    let done = words::done("output".into(), Installed::WithShortcut, false);
     assert_eq!(done.title, "GPUTuner is installed");
-    assert_eq!(done.lines, ["Open it from the Start menu."]);
-    assert_eq!(buttons(&done), ["Close"]);
-    assert_eq!(done.details.as_deref(), Some("output"));
+    assert_eq!(done.lines, ["It is also in the Start menu."]);
+    // With the window: Open GPUTuner, the default, and Close.
+    assert_eq!(buttons(&done), ["Open GPUTuner", "Close"]);
+    assert_eq!(done.buttons[0].id, OPEN);
+    assert_eq!(done.default_button, OPEN);
+    // A page that reports success has no "More details".
+    assert_eq!(done.details, None);
     // Without the window install writes no shortcut.
-    let without = words::done("output".into(), false);
+    let without = words::done("output".into(), Installed::WithoutWindow, false);
     assert_eq!(without.title, "GPUTuner is installed");
     assert_eq!(without.lines, ["The service and the command line are installed."]);
+    assert_eq!(buttons(&without), ["Close"]);
+    assert_eq!(without.default_button, CLOSE);
+    assert_eq!(without.details, None);
     let running = words::already_running();
     assert_eq!(running.title, "GPUTuner Setup is already running");
     assert_eq!(buttons(&running), ["Close"]);
@@ -75,6 +82,166 @@ fn the_end_pages_are_the_tables() {
     assert_eq!(buttons(&failed), ["Copy details", "Close"]);
     assert_eq!(failed.buttons[0].id, COPY_DETAILS);
     assert_eq!(failed.details.as_deref(), Some("output"));
+}
+
+#[test]
+fn details_come_back_on_the_success_pages_only_with_the_option() {
+    for installed in [Installed::WithShortcut, Installed::WithoutWindow] {
+        let page = words::done("output".into(), installed, true);
+        assert_eq!(page.details.as_deref(), Some("output"), "{installed:?}");
+        // Still a success page: no Copy details.
+        assert!(!page.buttons.iter().any(|button| button.id == COPY_DETAILS));
+    }
+    assert_eq!(words::removed("output".into(), false).details, None);
+    assert_eq!(words::removed("output".into(), true).details.as_deref(), Some("output"));
+}
+
+#[test]
+fn a_missing_start_menu_entry_is_said_with_the_details_whatever_the_option() {
+    for show_details in [false, true] {
+        let page = words::done("install: no shortcut".into(), Installed::WithoutShortcut, show_details);
+        assert_eq!(page.title, "GPUTuner is installed");
+        assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
+        assert_eq!(page.details.as_deref(), Some("install: no shortcut"));
+        // The buttons are unchanged.
+        assert_eq!(buttons(&page), ["Open GPUTuner", "Close"]);
+        assert_eq!(page.default_button, OPEN);
+        assert!(!page.failure);
+    }
+}
+
+#[test]
+fn the_page_that_says_the_window_could_not_be_opened_is_the_contracts() {
+    let page = words::not_opened("the reason".into(), None);
+    assert_eq!(page.kind, PageKind::End);
+    assert_eq!(page.title, "GPUTuner is installed");
+    assert_eq!(page.lines, ["It could not be opened from here. Open it from the Start menu."]);
+    assert_eq!(buttons(&page), ["Close"]);
+    assert_eq!(page.default_button, CLOSE);
+    // The reason alone.
+    assert_eq!(page.details.as_deref(), Some("the reason"));
+    assert!(!page.failure);
+    // With --details, install's output after the reason.
+    let with = words::not_opened("the reason".into(), Some("install's output"));
+    assert_eq!(with.details.as_deref(), Some("the reason\n\ninstall's output"));
+    assert_eq!(words::not_opened("the reason".into(), Some("")).details.as_deref(), Some("the reason"));
+}
+
+#[test]
+fn the_removals_pages_are_the_tables() {
+    let question = words::remove_question("details".into());
+    assert_eq!(question.kind, PageKind::Question);
+    assert_eq!(question.title, "Remove GPUTuner?");
+    assert_eq!(
+        question.lines,
+        ["Removes the GPUTuner app and its service.", "Your settings and profiles are kept."]
+    );
+    assert_eq!(buttons(&question), ["Remove", "Cancel"]);
+    // Remove is the default button, as Install is in the setup.
+    assert_eq!(question.default_button, PROCEED);
+    assert_eq!(question.buttons[1].id, CANCEL);
+
+    let working = words::removing();
+    assert_eq!(working.kind, PageKind::Working);
+    assert_eq!(working.title, "Removing GPUTuner");
+    assert!(working.lines.is_empty());
+    assert_eq!(buttons(&working), ["Close"]);
+
+    let done = words::removed("output".into(), false);
+    assert_eq!(done.title, "GPUTuner is removed");
+    assert_eq!(done.lines, ["Restart Windows to finish."]);
+    assert_eq!(buttons(&done), ["Close"]);
+    assert_eq!(done.details, None);
+
+    let failed = words::not_removed("output".into());
+    assert_eq!(failed.title, "GPUTuner was not removed");
+    assert_eq!(failed.lines, ["The details say what was changed and what was not."]);
+    assert_eq!(buttons(&failed), ["Copy details", "Close"]);
+    assert_eq!(failed.default_button, CLOSE);
+    assert!(failed.failure);
+
+    let none = words::not_installed("where".into());
+    assert_eq!(none.title, "GPUTuner is not installed");
+    assert_eq!(none.lines, ["There is nothing to remove."]);
+    assert_eq!(buttons(&none), ["Close"]);
+    // Where it looked, then the entry that may still be listed and how to
+    // clear everything.
+    let details = none.details.clone().unwrap();
+    assert!(details.starts_with("where\n\n"), "{details}");
+    assert!(details.contains("listed under Installed apps"), "{details}");
+    assert!(details.contains("take the entry off the list"), "{details}");
+    assert!(details.contains("Installing GPUTuner again and then removing it clears everything."));
+
+    // Every page of the removal carries the remove program's window title.
+    for page in [
+        question,
+        working,
+        done,
+        failed,
+        none,
+        words::remove_no_rights(),
+        words::remove_already_running(),
+    ] {
+        assert_eq!(page.window_title, words::REMOVE_WINDOW_TITLE, "{page:?}");
+    }
+    assert_eq!(words::REMOVE_WINDOW_TITLE, "Remove GPUTuner");
+    assert_eq!(words::done(String::new(), Installed::WithShortcut, false).window_title, words::WINDOW_TITLE);
+}
+
+#[test]
+fn the_more_details_of_the_removals_question_say_what_goes_and_where_the_data_stays() {
+    let details = words::remove_question_details(
+        Path::new(r"C:\Program Files\GPUTuner2"),
+        Some(Path::new(r"C:\ProgramData\GPUTuner2")),
+    );
+    assert!(details.contains(r"the programs in C:\Program Files\GPUTuner2"), "{details}");
+    assert!(details.contains("the service"), "{details}");
+    assert!(details.contains("Installed apps"), "{details}");
+    assert!(details.contains(r"Kept: settings, profiles and the service log, in C:\ProgramData\GPUTuner2"), "{details}");
+    assert!(details.contains("when Windows restarts"), "{details}");
+    let unknown = words::remove_question_details(Path::new(r"C:\Program Files\GPUTuner2"), None);
+    assert!(unknown.contains("the GPUTuner2 folder in ProgramData"), "{unknown}");
+}
+
+#[test]
+fn the_preview_shows_the_new_pages() {
+    let pages = words::sample_pages(VERSION);
+    let titles: Vec<&str> = pages.iter().map(|page| page.title.as_str()).collect();
+    for title in [
+        "Remove GPUTuner?",
+        "Removing GPUTuner",
+        "GPUTuner is removed",
+        "GPUTuner was not removed",
+        "GPUTuner is not installed",
+    ] {
+        assert!(titles.contains(&title), "{title}: {titles:?}");
+    }
+    assert!(pages.iter().any(|page| buttons(page) == ["Open GPUTuner", "Close"]));
+    assert!(pages.iter().any(|page| page.lines
+        == ["It could not be opened from here. Open it from the Start menu."]));
+    // Each success page both ways: without and with --details.
+    for (title, line) in [
+        ("GPUTuner is installed", "It is also in the Start menu."),
+        ("GPUTuner is installed", "The service and the command line are installed."),
+        ("GPUTuner is removed", "Restart Windows to finish."),
+        ("GPUTuner is installed", "It could not be opened from here. Open it from the Start menu."),
+    ] {
+        let found: Vec<bool> = pages
+            .iter()
+            .filter(|page| page.title == title && page.lines == [line])
+            .map(|page| page.details.is_some())
+            .collect();
+        let expected = if line.starts_with("It could not") {
+            // Details always (the reason), once alone and once with output.
+            vec![true, true]
+        } else {
+            vec![false, true]
+        };
+        assert_eq!(found, expected, "{line}");
+    }
+    assert!(pages
+        .iter()
+        .any(|page| page.lines == ["No Start menu entry could be made. The details say why."]));
 }
 
 #[test]
@@ -100,9 +267,12 @@ fn the_more_details_of_the_question_say_where_what_goes_and_how_to_remove_it() {
     assert!(details.contains(r"C:\ProgramData\GPUTuner2"), "{details}");
     assert!(details.contains("runs as SYSTEM"), "{details}");
     assert!(details.contains("Safe Mode"), "{details}");
-    assert!(
-        details.contains(r#"& "C:\Program Files\GPUTuner2\gputuner.exe" service uninstall"#),
-        "{details}"
-    );
+    // Removal: under Windows' "Installed apps" first, the command second.
+    let apps = details.find("Installed apps").expect(&details);
+    let command = details
+        .find(r#"& "C:\Program Files\GPUTuner2\gputuner.exe" service uninstall"#)
+        .expect(&details);
+    assert!(apps < command, "{details}");
+    assert!(details.contains(r#"Command Prompt: "C:\Program Files\GPUTuner2\gputuner.exe" service uninstall"#));
     assert_eq!(words::MORE_DETAILS, "More details");
 }

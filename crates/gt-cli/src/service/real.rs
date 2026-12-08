@@ -6,22 +6,26 @@
 //! `gt_platform::dirs`, and this program's own path from Windows.
 
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gt_ipc::{ErrorCode, Method};
+use gt_platform::installed_apps::{self, RegData, Root, UninstallEntry};
 use gt_platform::pipe_peer::PipePeer;
 use gt_platform::process::ProcessWatch;
 use gt_platform::secure_dir::Trust;
 use gt_platform::{dirs, token};
 use gt_svcctl::{Clock, ServiceControl};
 use serde_json::{json, Value};
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
 
 use super::env::{
-    ConnectError, Env, HelloInfo, Hooks, Limits, PipeState, Process, Session, StartMenu, WaysOut,
+    AtRestart, CapPutBack, ConnectError, Env, HelloInfo, Hooks, InstalledApps, Limits, PipeState,
+    Process, Session, StartMenu, WaysOut,
 };
-use super::text;
+use super::{cpu_cap_left, text};
 use crate::ceiling::offline::{real::remove_own_overrides, Removal};
 use crate::pipe;
 
@@ -30,12 +34,15 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(5);
 
 /// Builds the [`Env`] for this machine. Read-only: the folders' paths are
 /// worked out and the process token is read; nothing is created. The Start
-/// menu is `shell_link::RealStartMenu` for the real machine.
+/// menu is `shell_link::RealStartMenu` for the real machine, the other two
+/// [`RealAtRestart`] and [`RealInstalledApps`].
 pub fn env<'a>(
     control: &'a dyn ServiceControl,
     hooks: &'a dyn Hooks,
     ways_out: &'a dyn WaysOut,
     start_menu: &'a dyn StartMenu,
+    at_restart: &'a dyn AtRestart,
+    installed_apps: &'a dyn InstalledApps,
     clock: &'a dyn Clock,
 ) -> Env<'a> {
     Env {
@@ -43,6 +50,8 @@ pub fn env<'a>(
         hooks,
         ways_out,
         start_menu,
+        at_restart,
+        installed_apps,
         clock,
         program_dir: dirs::program_dir().map_err(|e| e.to_string()),
         data_dir: dirs::machine_data_dir().map_err(|e| e.to_string()),
@@ -54,8 +63,10 @@ pub fn env<'a>(
 }
 
 /// The Safe Mode registration of the service `GPUTuner2Service` through
-/// `gt-platform`, and the engine's offline removal. Registering,
-/// unregistering and the removal **WRITE THE REGISTRY**; no test uses this.
+/// `gt-platform`, the engine's offline removal, and the engine's put-back of
+/// a CPU cap left in the power plan. Registering, unregistering and the
+/// removal **WRITE THE REGISTRY**; the put-back **WRITES THE POWER PLAN**
+/// and the journal. No test uses this.
 pub struct RealWaysOut;
 
 impl WaysOut for RealWaysOut {
@@ -73,6 +84,64 @@ impl WaysOut for RealWaysOut {
 
     fn remove_own_overrides(&self, data_dir: &std::path::Path) -> Removal {
         remove_own_overrides(data_dir)
+    }
+
+    /// **WRITES THE POWER PLAN** and the journal: the engine's settling of a
+    /// left-behind entry, with the plan that writes, on the data folder
+    /// judged against the machine's trust (SYSTEM and Administrators), as
+    /// the offline removal judges it.
+    fn put_back_cpu_cap(&self, data_dir: &Path) -> CapPutBack {
+        let plan = gt_engine::PlatformPowerPlan::writing();
+        cpu_cap_left::from_engine(gt_engine::cpu_cap::settle_left_behind(
+            data_dir,
+            &Trust::machine(),
+            &plan,
+        ))
+    }
+}
+
+/// The registration of deletions at the next restart, through Windows
+/// itself. **REGISTERS A DELETION WITH WINDOWS**: `MoveFileExW` with no new
+/// name and `MOVEFILE_DELAY_UNTIL_REBOOT` (Microsoft Learn, "MoveFileExW
+/// function": the file is deleted when Windows restarts, the entries are
+/// carried out in the order given, a folder is removed only if it is empty
+/// then, and the call needs administrator rights). No test uses this.
+pub struct RealAtRestart;
+
+impl AtRestart for RealAtRestart {
+    fn delete_at_restart(&self, path: &Path) -> Result<(), String> {
+        let wide = HSTRING::from(path.as_os_str());
+        // SAFETY: `wide` is a NUL-terminated string that outlives the call,
+        // which only reads it; a null new name means "delete".
+        unsafe { MoveFileExW(&wide, PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT) }
+            .map_err(|e| e.message().to_string())
+    }
+}
+
+/// The entry under "Installed apps" in `HKEY_LOCAL_MACHINE`, through
+/// `gt_platform::installed_apps` with its uninstall key. Writing and
+/// removing **WRITE THE REGISTRY**; no test uses this.
+pub struct RealInstalledApps;
+
+impl InstalledApps for RealInstalledApps {
+    fn key_name(&self) -> String {
+        format!(r"{}\{}", Root::LocalMachine.name(), installed_apps::UNINSTALL_KEY_PATH)
+    }
+
+    fn read(&self) -> Result<Option<Vec<(String, RegData)>>, String> {
+        installed_apps::read_values(Root::LocalMachine, installed_apps::UNINSTALL_KEY_PATH)
+            .map_err(|e| e.to_string())
+    }
+
+    fn write(&self, entry: &UninstallEntry) -> Result<(), String> {
+        let values = entry.values();
+        installed_apps::write_values(Root::LocalMachine, installed_apps::UNINSTALL_KEY_PATH, &values)
+            .map_err(|e| e.to_string())
+    }
+
+    fn remove(&self) -> Result<bool, String> {
+        installed_apps::delete_key(Root::LocalMachine, installed_apps::UNINSTALL_KEY_PATH)
+            .map_err(|e| e.to_string())
     }
 }
 

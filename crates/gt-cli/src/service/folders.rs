@@ -36,7 +36,7 @@ pub const SET_ASIDE_ATTEMPTS: u32 = 3;
 /// What an entry of the program folder is, judged by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
-    /// One of the programs: the two of every build and the window.
+    /// One of the programs: the three of every build and the window.
     Program,
     /// One of the window's libraries.
     Library,

@@ -88,19 +88,27 @@ pub fn load(dir: &Path, trust: &Trust) -> Loaded {
 /// Moves an unusable limits' file in `dir` to [`LIMITS_CORRUPT_FILE`],
 /// replacing an older one of that name. The folder is checked first.
 pub fn set_aside(dir: &Path, trust: &Trust) -> Result<(), String> {
+    set_aside_as(dir, trust, LIMITS_FILE, LIMITS_CORRUPT_FILE)
+}
+
+/// Moves the unusable file `name` in `dir` to `aside` in the same folder,
+/// replacing an older one of that name: the limits' file, and the cap's
+/// journal at `service uninstall`. The folder is checked first; the file
+/// itself is renamed as an entry, never opened.
+pub(crate) fn set_aside_as(dir: &Path, trust: &Trust, name: &str, aside: &str) -> Result<(), String> {
     if crate::trusted::is_legacy_dir(dir) {
         return Err(format!("{} belongs to the previous app and is never written", dir.display()));
     }
     secure_dir::check_dir(dir, trust).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let from = crate::trusted::file_in(dir, LIMITS_FILE);
-    match secure_dir::rename_entry_aside(&from, LIMITS_CORRUPT_FILE) {
+    let from = crate::trusted::file_in(dir, name);
+    match secure_dir::rename_entry_aside(&from, aside) {
         Ok(()) => return Ok(()),
         Err(SecureDirError::AlreadyExists) => {}
         Err(error) => return Err(format!("{}: {error}", from.display())),
     }
-    let to = crate::trusted::file_in(dir, LIMITS_CORRUPT_FILE);
+    let to = crate::trusted::file_in(dir, aside);
     std::fs::remove_file(&to).map_err(|error| format!("{}: {error}", to.display()))?;
-    secure_dir::rename_entry_aside(&from, LIMITS_CORRUPT_FILE).map_err(|error| format!("{}: {error}", from.display()))
+    secure_dir::rename_entry_aside(&from, aside).map_err(|error| format!("{}: {error}", from.display()))
 }
 
 /// Writes `file` into `dir`, whole, and flushes it. An unusable file in the

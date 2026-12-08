@@ -73,8 +73,9 @@ pub struct Leftovers {
 
 /// Removes every folder an interrupted setup left beside the program
 /// folder (a name that starts with [`unpack_prefix`]) when it passes the
-/// trust check and holds nothing but plain files with payload names: those
-/// files by name, `gputuner.exe` first, then the folder. When
+/// trust check and holds nothing but plain files with payload names (the
+/// three programs, the window and its libraries): those files by name,
+/// `gputuner.exe` first, then the folder. When
 /// `gputuner.exe` cannot be removed (an install is running from the folder:
 /// another setup's, which the setup's mutex should already have kept out),
 /// nothing in the folder is touched. Any other is left as it is and named.

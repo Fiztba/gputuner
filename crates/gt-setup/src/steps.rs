@@ -7,8 +7,10 @@
 //!
 //! 1. *Before anything* (the narrowing of the library search is done by
 //!    `main` itself, before this runs): rights, checked as install checks
-//!    them; the payload's names. Without rights, or without a payload, or
-//!    with one that is not a build, it says so and ends.
+//!    them; the payload's names, the three programs every build holds
+//!    (service, command line, remove program) among them. Without rights,
+//!    or without a payload, or with one that is not a build, it says so
+//!    and ends.
 //! 2. *The question.* Cancel ends it with nothing changed.
 //! 3. *Unpack.* Every piece of the payload is decompressed and every
 //!    file's SHA-256 compared first, still before anything is changed; then
@@ -20,7 +22,15 @@
 //!    process.
 //! 5. *Clear up.* The files it wrote are removed by name, then the folder.
 //! 6. *The result.* Exit code 0 when install's was 0, 1 when it failed, 2
-//!    when the person cancelled.
+//!    when the person cancelled. When install succeeded and the build holds
+//!    the window, the end page offers "Open GPUTuner" (the default) beside
+//!    Close; that button asks the desktop's shell to open the installed
+//!    window ([`Machine::open_window`]), and a failure gets one more end
+//!    page. It does not change the exit code. A page that reports success
+//!    carries no "More details" unless the option `--details` was given
+//!    ([`Setup::details`]); with the window, the Start menu's line is
+//!    looked at ([`Machine::start_menu_shortcut_exists`]), and a missing
+//!    shortcut is said, with install's output under the details.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,7 +41,7 @@ use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME};
 use crate::codec::Decompress;
 use crate::payload::Payload;
 use crate::unpack;
-use crate::words::{self, Page};
+use crate::words::{self, Installed, Page};
 
 /// How long install is waited for: ten minutes.
 pub const INSTALL_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -61,6 +71,16 @@ impl Exit {
     }
 }
 
+/// How the person left an end page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// Close, Escape, the title bar's close button, or a dialog that could
+    /// not be shown.
+    Closed,
+    /// "Open GPUTuner", on the one end page that has it.
+    Open,
+}
+
 /// The setup's one dialog, which moves through its pages.
 pub trait Dialog {
     /// Shows the question and waits for the answer: `true` to go ahead.
@@ -68,8 +88,9 @@ pub trait Dialog {
     /// Shows the page that stays while the setup works, and returns at
     /// once. The dialog cannot be closed while it shows.
     fn show_working(&mut self, page: &Page);
-    /// Shows an end page and waits until the person closes the dialog.
-    fn show_end(&mut self, page: &Page);
+    /// Shows an end page and waits until the person closes the dialog;
+    /// says which button closed it.
+    fn show_end(&mut self, page: &Page) -> Ending;
 }
 
 /// The started install.
@@ -110,6 +131,14 @@ pub trait Machine {
     /// Starts `cli service install` with no console window, its output
     /// kept.
     fn start_install(&self, cli: &Path) -> Result<Box<dyn Running>, String>;
+    /// Asks the desktop's own shell, which runs as the signed-in person, to
+    /// open the installed window `window`. Never starts it from this
+    /// process, which has administrator rights the window must not inherit.
+    fn open_window(&self, window: &Path) -> Result<(), String>;
+    /// Whether the Start menu's shortcut install writes is there: the file
+    /// `START_MENU_SHORTCUT_NAME` in the programs folder for all users. A
+    /// folder whose path cannot be worked out counts as not there.
+    fn start_menu_shortcut_exists(&self) -> bool;
 }
 
 /// The clock the wait for install is measured on.
@@ -138,6 +167,9 @@ pub struct Setup<'a> {
     pub install_limit: Duration,
     /// The pause between two looks at install ([`POLL`]).
     pub poll: Duration,
+    /// The option `--details`: install's output under "More details" on
+    /// the pages that report success too ([`crate::app::details_option`]).
+    pub details: bool,
 }
 
 /// Runs the steps and returns the exit code.
@@ -196,8 +228,32 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
     let window = payload.file(WINDOW_EXE_NAME).is_some();
     // Step 6.
     match unpack_and_install(setup, &payload, &program_dir) {
-        Outcome::Installed(details) => {
-            dialog.show_end(&words::done(details, window));
+        Outcome::Installed(output) => {
+            // The Start menu's line is looked at, not claimed: install
+            // writes the shortcut only with the window, and says so in its
+            // output when it could not.
+            let installed = if !window {
+                Installed::WithoutWindow
+            } else if setup.machine.start_menu_shortcut_exists() {
+                Installed::WithShortcut
+            } else {
+                Installed::WithoutShortcut
+            };
+            let ending = dialog.show_end(&words::done(output.clone(), installed, setup.details));
+            // "Open GPUTuner": only the page of a build with the window
+            // offers it. The shell opens the installed window; the setup
+            // never starts it itself, and a failure is only said.
+            if window && ending == Ending::Open {
+                let target = program_dir.join(WINDOW_EXE_NAME);
+                if let Err(reason) = setup.machine.open_window(&target) {
+                    let reason = format!(
+                        "{} could not be opened through the desktop's shell: {reason}.",
+                        target.display()
+                    );
+                    let log = setup.details.then_some(output.as_str());
+                    dialog.show_end(&words::not_opened(reason, log));
+                }
+            }
             Exit::Installed
         }
         Outcome::Failed(details) => {
@@ -227,9 +283,41 @@ fn capital(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// The details of an end page: install's own output, word for word, then
-/// what the setup itself has to say, after an empty line.
-fn details(output: &str, notes: &[String]) -> String {
+/// How the wait for a started program ended.
+pub(crate) enum Waited {
+    /// It ended with this exit code.
+    Ended(i32),
+    /// Whether it has ended could not be read.
+    Unreadable(String),
+    /// It was still running when the limit was reached; it was not ended.
+    TimedOut,
+}
+
+/// Waits for `running` to end, looking every `poll`, for up to `limit` on
+/// `clock`. Ends no process.
+pub(crate) fn wait(
+    running: &mut dyn Running,
+    clock: &dyn Clock,
+    limit: Duration,
+    poll: Duration,
+) -> Waited {
+    let started = clock.now();
+    loop {
+        match running.exit_code() {
+            Ok(Some(code)) => return Waited::Ended(code),
+            Ok(None) => {}
+            Err(reason) => return Waited::Unreadable(reason),
+        }
+        if clock.now().saturating_sub(started) >= limit {
+            return Waited::TimedOut;
+        }
+        clock.sleep(poll);
+    }
+}
+
+/// The details of an end page: the started program's own output, word for
+/// word, then what the setup itself has to say, after an empty line.
+pub(crate) fn details(output: &str, notes: &[String]) -> String {
     let mut text = output.trim_end().to_owned();
     if !notes.is_empty() {
         if !text.is_empty() {
@@ -287,22 +375,18 @@ fn unpack_and_install(setup: &Setup<'_>, payload: &Payload<'_>, program_dir: &Pa
             return Outcome::Failed(details("", &notes));
         }
     };
-    let started = setup.clock.now();
-    let code = loop {
-        match running.exit_code() {
-            Ok(Some(code)) => break code,
-            Ok(None) => {}
-            Err(reason) => {
-                notes.push(format!(
-                    "Whether install (process {}) has ended could not be read: {reason}. The \
-                     setup did not end it, and left the folder {} for it.",
-                    running.pid(),
-                    dir.display()
-                ));
-                return Outcome::Failed(details(&running.output(), &notes));
-            }
+    let code = match wait(&mut *running, setup.clock, setup.install_limit, setup.poll) {
+        Waited::Ended(code) => code,
+        Waited::Unreadable(reason) => {
+            notes.push(format!(
+                "Whether install (process {}) has ended could not be read: {reason}. The \
+                 setup did not end it, and left the folder {} for it.",
+                running.pid(),
+                dir.display()
+            ));
+            return Outcome::Failed(details(&running.output(), &notes));
         }
-        if setup.clock.now().saturating_sub(started) >= setup.install_limit {
+        Waited::TimedOut => {
             notes.push(format!(
                 "Install has not finished after {} minutes. It is still running as process {}; \
                  the setup did not end it. The folder it runs from, {}, was left for it; a later \
@@ -313,7 +397,6 @@ fn unpack_and_install(setup: &Setup<'_>, payload: &Payload<'_>, program_dir: &Pa
             ));
             return Outcome::Failed(details(&running.output(), &notes));
         }
-        setup.clock.sleep(setup.poll);
     };
     let output = running.output();
     drop(running);

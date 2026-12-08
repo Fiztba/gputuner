@@ -10,7 +10,7 @@ use gt_platform::secure_dir::{
     self, AccessEntry, Trust, ACCESS_ALLOWED_ACE_TYPE, USERS_DATA_DIR_RIGHTS, USERS_GROUP_SID,
 };
 use gt_platform::token::{ADMINISTRATORS_GROUP_SID, LOCAL_SYSTEM_SID};
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::State;
 use serde_json::json;
 
@@ -22,7 +22,7 @@ use super::super::status::{status, Judged};
 use super::super::status_text::to_text;
 use super::super::text;
 use super::super::uninstall::uninstall;
-use super::{failure, Machine, NEW_CLI_BYTES, NEW_SERVICE_BYTES};
+use super::{failure, Machine, NEW_CLI_BYTES, NEW_REMOVE_BYTES, NEW_SERVICE_BYTES};
 
 /// `FILE_ALL_ACCESS`, what SDDL's `FA` stands for.
 const FULL_CONTROL: u32 = 0x001f_01ff;
@@ -198,7 +198,7 @@ fn stage_started_from_a_folder_others_can_change_says_that_it_cannot_vouch_for_i
 }
 
 #[test]
-fn stage_creates_the_folder_protected_copies_both_programs_and_reports_their_hashes() {
+fn stage_creates_the_folder_protected_copies_the_three_programs_and_reports_their_hashes() {
     let machine = Machine::new("stage");
     let staged = staged(&machine);
     let dir = staging_of(&machine);
@@ -229,10 +229,15 @@ fn stage_creates_the_folder_protected_copies_both_programs_and_reports_their_has
     );
     secure_dir::check_dir(&dir, &machine.trust).unwrap();
 
-    // Both programs, byte for byte, each passing the file check, and nothing
-    // else: the lock is gone with its handle.
-    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
-    let expected = [(SERVICE_EXE_NAME, NEW_SERVICE_BYTES), (CLI_EXE_NAME, NEW_CLI_BYTES)];
+    // The three programs, byte for byte, each passing the file check, and
+    // nothing else: the lock is gone with its handle.
+    assert_eq!(Machine::names_in(&dir), super::PROGRAMS_SORTED);
+    let expected = [
+        (SERVICE_EXE_NAME, NEW_SERVICE_BYTES),
+        (CLI_EXE_NAME, NEW_CLI_BYTES),
+        (REMOVE_EXE_NAME, NEW_REMOVE_BYTES),
+    ];
+    assert_eq!(staged.files.len(), expected.len());
     for ((name, bytes), file) in expected.iter().zip(&staged.files) {
         let path = dir.join(name);
         assert_eq!(std::fs::read(&path).unwrap(), *bytes);
@@ -258,9 +263,17 @@ fn stage_creates_the_folder_protected_copies_both_programs_and_reports_their_has
             NEW_CLI_BYTES.len(),
             sha256_hex(NEW_CLI_BYTES).unwrap()
         ),
-        "These two files are what install will register to run as SYSTEM".to_owned(),
+        format!(
+            "  gputuner-remove.exe: {} bytes, SHA-256 {}",
+            NEW_REMOVE_BYTES.len(),
+            sha256_hex(NEW_REMOVE_BYTES).unwrap()
+        ),
+        "These three files are what install will put in the program folder: \
+         gputuner-service.exe, which it registers to run as SYSTEM, gputuner.exe and \
+         gputuner-remove.exe, which administrators run with their rights."
+            .to_owned(),
         "Staging checks nothing about where they came from, so this is the moment to compare the \
-         two SHA-256 values with the ones published for the release, or with a build you trust."
+         three SHA-256 values with the ones published for the release, or with a build you trust."
             .to_owned(),
         format!(
             "When they match, install from the staging folder in this administrator terminal:\n  \
@@ -294,6 +307,9 @@ fn stage_creates_the_folder_protected_copies_both_programs_and_reports_their_has
     assert_eq!(value["files"][0]["size_bytes"], json!(NEW_SERVICE_BYTES.len()));
     assert_eq!(value["files"][0]["sha256"], sha256_hex(NEW_SERVICE_BYTES).unwrap());
     assert_eq!(value["files"][1]["sha256"], sha256_hex(NEW_CLI_BYTES).unwrap());
+    assert_eq!(value["files"][2]["name"], REMOVE_EXE_NAME);
+    assert_eq!(value["files"][2]["sha256"], sha256_hex(NEW_REMOVE_BYTES).unwrap());
+    assert_eq!(value["files"].as_array().unwrap().len(), 3);
     assert_eq!(value["install_command"], json!(install));
     assert!(value["note"].as_str().unwrap().contains("compare the SHA-256 values"));
 }
@@ -313,7 +329,7 @@ fn a_second_stage_replaces_the_copies_and_what_an_interrupted_one_left() {
 
     let staged = staged(&machine);
     assert!(!staged.created && staged.replaced);
-    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&dir), super::PROGRAMS_SORTED);
     assert_eq!(std::fs::read(dir.join(SERVICE_EXE_NAME)).unwrap(), b"service program, newer");
     assert_eq!(std::fs::read(dir.join(CLI_EXE_NAME)).unwrap(), b"command line program, newer");
     assert_eq!(staged.files[0].sha256, sha256_hex(b"service program, newer").unwrap());
@@ -347,13 +363,13 @@ fn set_aside_beside(machine: &Machine) -> Vec<PathBuf> {
 }
 
 /// Checks that the staging folder now in place passes the check and holds
-/// the two programs of the source folder.
+/// the three programs of the source folder.
 fn freshly_staged(machine: &Machine, staged: &Staged) {
     let dir = staging_of(machine);
     secure_dir::check_dir(&dir, &machine.trust).unwrap();
     assert!(staged.created && !staged.replaced);
-    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    assert_eq!(Machine::names_in(&dir), super::PROGRAMS_SORTED);
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME] {
         let source = std::fs::read(machine.source_dir.join(name)).unwrap();
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), source);
         secure_dir::check_file(&dir.join(name), &machine.trust).unwrap();
@@ -411,7 +427,10 @@ fn a_staging_folder_another_account_can_change_is_set_aside_unread_and_the_stage
     let aside = set_aside_beside(&machine);
     assert_eq!(staged.set_aside, aside);
     assert_eq!(aside.len(), 1, "{aside:?}");
-    assert_eq!(Machine::names_in(&aside[0]), [SERVICE_EXE_NAME, CLI_EXE_NAME, "planted.dll"]);
+    assert_eq!(
+        Machine::names_in(&aside[0]),
+        [REMOVE_EXE_NAME, SERVICE_EXE_NAME, CLI_EXE_NAME, "planted.dll"]
+    );
     assert_eq!(std::fs::read(aside[0].join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);
     assert_eq!(std::fs::read(aside[0].join(CLI_EXE_NAME)).unwrap(), NEW_CLI_BYTES);
     assert_eq!(staged.files[0].sha256, sha256_hex(b"service program, newer").unwrap());
@@ -471,7 +490,10 @@ fn a_staging_folder_that_cannot_be_set_aside_stops_stage_after_three_attempts() 
     // bounded and nothing waited for long.
     assert_eq!(gt_svcctl::Clock::now(&machine.clock), std::time::Duration::from_millis(750));
     assert!(set_aside_beside(&machine).is_empty());
-    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME, "held.txt"]);
+    assert_eq!(
+        Machine::names_in(&dir),
+        [REMOVE_EXE_NAME, SERVICE_EXE_NAME, CLI_EXE_NAME, "held.txt"]
+    );
     assert!(machine.said().is_empty(), "{}", machine.said());
 }
 
@@ -500,7 +522,7 @@ fn a_trusted_staging_folder_that_holds_a_strangers_file_is_still_refused() {
     assert_eq!(std::fs::read(dir.join(CLI_EXE_NAME)).unwrap(), NEW_CLI_BYTES);
     assert_eq!(
         Machine::names_in(&dir),
-        [SERVICE_EXE_NAME, "gputuner.exe", "gputuner.exe.new", "helper.dll"]
+        [REMOVE_EXE_NAME, SERVICE_EXE_NAME, "gputuner.exe", "gputuner.exe.new", "helper.dll"]
     );
     assert!(machine.events().is_empty());
 }
@@ -628,7 +650,7 @@ fn install_from_the_staged_folder_waits_for_a_stage_that_is_under_way() {
     drop(lock);
     install(&machine.env()).unwrap();
     assert_eq!(std::fs::read(machine.program_dir.join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);
-    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&dir), super::PROGRAMS_SORTED);
 }
 
 #[test]
@@ -645,7 +667,7 @@ fn install_from_the_staged_folder_succeeds_and_uninstall_removes_that_folder() {
     let said = machine.said();
     assert!(
         said.contains(&format!(
-            "Copied gputuner-service.exe and gputuner.exe from {} to {}.",
+            "Copied gputuner-service.exe, gputuner.exe and gputuner-remove.exe from {} to {}.",
             dir.display(),
             machine.program_dir.display()
         )),
@@ -693,7 +715,10 @@ fn uninstall_leaves_a_staging_folder_it_cannot_vouch_for_and_says_so() {
     ] {
         assert!(said.contains(&part), "{part:?} missing from:\n{said}");
     }
-    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME, "notes.txt"]);
+    assert_eq!(
+        Machine::names_in(&dir),
+        [REMOVE_EXE_NAME, SERVICE_EXE_NAME, CLI_EXE_NAME, "notes.txt"]
+    );
 
     // One another account can change: nothing in it is deleted.
     let machine = Machine::new("unstageuntrusted").with_old_install(State::Stopped);
@@ -704,7 +729,7 @@ fn uninstall_leaves_a_staging_folder_it_cannot_vouch_for_and_says_so() {
     let said = machine.said();
     let untrusted = format!("The staging folder {} is not trusted", dir.display());
     assert!(said.contains(&untrusted), "{said}");
-    assert_eq!(Machine::names_in(&dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&dir), super::PROGRAMS_SORTED);
 
     // Run from the staging folder: the program it runs from stays, and so
     // does the folder.

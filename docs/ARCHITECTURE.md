@@ -255,8 +255,8 @@ in-process engine.
 |---|---|---|
 | `status` | none | Reports the registration, the state, who serves the pipe, and whether the folders and the installed programs pass the trust check. Changes nothing. `--json` for scripts. |
 | `install` | administrator | Copies the programs into the program folder, writes the registration, starts the service and checks that it is the one answering. Also the upgrade and the repair: safe to repeat. |
-| `stage` | administrator | Copies the programs (the command line, the service and, where the build has one, the window) from the folder it runs from, or the one `--from` names, into the staging folder, prints each one's size and SHA-256 and the command that installs from there. Changes nothing else. |
-| `uninstall` | administrator | Stops the service, deletes this app's power-ceiling override values from the driver's key, removes the registration (the one for Safe Mode too) and the installed programs. Keeps the data folder. Safe to repeat. |
+| `stage` | administrator | Copies the programs (the command line, the service, since 2026-12-06 the remove program, and, where the build has one, the window with its libraries) from the folder it runs from, or the one `--from` names, into the staging folder, prints each one's size and SHA-256 and the command that installs from there. Changes nothing else. |
+| `uninstall` | administrator | Stops the service, deletes this app's power-ceiling override values from the driver's key, removes the registration (the one for Safe Mode too) and the installed programs. Keeps the data folder. Safe to repeat. Since 2026-12-06 it also puts back a CPU cap left in the power plan, removes the Start menu shortcut and the entry under "Installed apps", and with `--at-restart` leaves what is in use to Windows' next restart ("The setup's second slice"). |
 | `start`, `stop` | administrator | Starts or stops the installed service. |
 
 Without the rights an action needs it refuses before changing anything, prints the
@@ -265,7 +265,7 @@ raises its own rights.
 
 | What | Value |
 |---|---|
-| Installed programs | `gputuner-service.exe`, `gputuner.exe` and, since 2026-11-28, `gputuner-window.exe` in the program folder |
+| Installed programs | `gputuner-service.exe`, `gputuner.exe`, since 2026-12-06 `gputuner-remove.exe`, and, since 2026-11-28, `gputuner-window.exe` (since 2026-12-06 with its five libraries) in the program folder |
 | Registration | Service `GPUTuner2Service`, display name "GPUTuner Service" |
 | Service log | `service.log` in the data folder |
 
@@ -307,7 +307,8 @@ the fault it is there to close. What it does close is a file being replaced betw
 the moment an administrator looked at it and the moment it is installed; what it cannot
 close is a build that was wrong before it was staged, which only a signature or a
 pinned hash can. Uninstall removes the staging folder when it passes the trust check
-and holds nothing but the two programs; `status` has a line for it.
+and holds nothing but the programs of a build (two until 2026-12-06, when the remove
+program and the window's libraries joined them); `status` has a line for it.
 
 **A program cannot vouch for the folder it was itself started from** (found on
 2026-11-27, the day after `stage` was built, by reading both programs' import tables,
@@ -362,7 +363,7 @@ process itself.
    the later steps need. A registration that is marked for deletion, or that is not an
    own-process service, stops the install here with what to do about it.
 2. *Program folder.* Created protected. An existing one must pass the trust check and
-   hold nothing but the two programs and install's own leftovers; anything else stops the
+   hold nothing but the programs of a build and install's own leftovers; anything else stops the
    install with the list. Install then holds a lock file in the folder (opened with no
    sharing, deleted on close) until it ends, so that two installs cannot interleave.
    `uninstall`, `start` and `stop` take the same lock. Since 2026-11-27, still in this
@@ -394,9 +395,12 @@ process itself.
    that process and the pipe's owner.
 5. *Programs.* Each is read once into memory and written to a new file `<name>.new` in the
    program folder, created new with its owner and a protected DACL and with no sharing,
-   then flushed and read back. Only when all are written (the two, or with the window the three) is each moved over the old
-   file, **the command line program first** (since 2026-11-27: it is the one an
-   ordinary user can hold open, and when it is, nothing has been replaced yet). A file
+   then flushed and read back. Only when all are written is each moved over the old
+   file, **the service program last** (since 2026-11-27 the command line program went
+   first: it is the one an ordinary user can hold open, and when it is, nothing has
+   been replaced yet. Since 2026-12-06 the order is the window's libraries, the
+   window, the remove program, the command line program, the service program: all
+   but the last can be held open by an ordinary user). A file
    that is in use is first renamed aside to `<name>.old.<unix ms>`. Leftover
    `.new` and `.old.*` files are removed at the start of every install and uninstall that
    can remove them. When install runs from the program folder nothing is copied. In every
@@ -437,9 +441,11 @@ actions, stops it and waits as in step 4, deletes the registration, closes its h
 and looks again. If Windows still lists the service, it is only marked for deletion:
 uninstall says that another program has it open and that closing that program or
 restarting Windows completes the removal. It then removes, by name and only inside a
-program folder that passes the trust check, the two programs and install's leftovers,
+program folder that passes the trust check, the programs and install's leftovers,
 and then the folder if it is empty. `gputuner.exe` cannot delete itself when it runs
-from the program folder; it lists what is left and the command that finishes the job.
+from the program folder; it lists what is left and the command that finishes the job
+(or, with `--at-restart`, leaves it to Windows' next restart: "The setup's second
+slice").
 The data folder is never removed: the baseline in it is the record of the machine before
 anything was changed.
 
@@ -536,7 +542,7 @@ For every action of "Service install" the libraries follow the window:
 - `stage` and install treat a library as they treat the window: the same source check,
   one read, `<name>.new` created new with the window's access list (Users read and
   run), read back, then moved into place. The libraries are moved first, then the
-  window, the command line, the service.
+  window, (since the second slice) the remove program, the command line, the service.
 - When the build holds a window, an installed library that the build does not bring is
   taken away in the same step (renamed aside when in use), so that a window never runs
   beside another build's libraries. A build without a window leaves them all.
@@ -562,7 +568,8 @@ so Windows' own prompt comes before it starts; it raises rights in no other way.
 1. *Before anything:* the search for libraries loaded from here on is narrowed to the
    system folder. Rights are checked as install checks them; without them it says so
    and ends. Every name in the payload must be one of the programs or the window's
-   libraries, with the two programs every build holds among them.
+   libraries, with the programs every build holds among them (two; three since the
+   second slice).
 2. *The question.* Cancel ends it with nothing changed.
 3. *Unpack.* A new folder beside the program folder, `GPUTuner2-setup.` and sixteen
    random hex digits, created new with the staging folder's owner and access list;
@@ -598,12 +605,14 @@ person has just started the setup and answered Windows' prompt.
 | Nothing installed | Install GPUTuner *version*? | "Adds the GPUTuner app and a service that starts with Windows." "It comes without warranty. Changing power limits is at your own risk." | Install, Cancel |
 | A service program is in the program folder | Update GPUTuner to *version*? | "GPUTuner is already installed. Your settings and profiles are kept." and the warranty line | Update, Cancel |
 | While it works | Installing GPUTuner | a moving bar | Close, greyed out: a task dialog cannot be without a button |
-| Done | GPUTuner is installed | "Open it from the Start menu." | Close |
+| Done | GPUTuner is installed | "Open it from the Start menu." | Close; since the second slice, with a window: the line is "It is also in the Start menu." and the buttons are Open GPUTuner (the default), Close |
 | Failed | GPUTuner was not installed | "The details say what was changed and what was not." | Copy details, Close |
 
 "More details" of the question: where the programs and the data go, that the service
-runs as SYSTEM and also starts in Safe Mode, the command that removes it all. Of the
-end: install's own output, word for word.
+runs as SYSTEM and also starts in Safe Mode, the command that removes it all (since
+the second slice: that removal is under Windows' "Installed apps", and the command as
+the second way). Of the end: install's own output, word for word (since 2026-12-08
+on a failure only; see "No log on a page that reports success").
 
 *What it cannot close.* The setup is started, with administrator rights, from a folder
 the person's own account can write (Downloads): the first install's position, as
@@ -671,7 +680,9 @@ was added, for the build only: `embed-manifest` (MIT), because the GNU toolchain
 no resource compiler the build may rely on. The build script links each manifest into
 its own program and keeps the toolchain's default manifest out; a test reads each
 built program and fails unless it carries exactly one manifest, its own. This is for
-the GNU toolchain only.
+the GNU toolchain only. *(That crate was removed the same day, with the second slice:
+the build script writes the resources itself, and there is a fourth program,
+`gputuner-remove`.)*
 
 *Departures from the design, each read by the reviewer and left.*
 
@@ -687,9 +698,11 @@ the GNU toolchain only.
   rights ("GPUTuner Setup needs administrator rights"), a setup without a payload
   ("This setup has nothing to install"), a damaged payload ("This setup is damaged",
   "Nothing was changed. Download the setup again."), a second setup ("GPUTuner Setup
-  is already running"). Without a window in the payload the end says "The service and
+  is already running"; the lock is shared with the remove program since the second
+  slice). Without a window in the payload the end says "The service and
   the command line are installed."
-- The end's details are install's output, word for word, then the setup's own notes.
+- The end's details are install's output, word for word, then the setup's own notes
+  (since 2026-12-08 on a failure only).
 - The test of the import table judges a release build: without optimisation Rust's
   own library names more libraries than the list allows.
 
@@ -761,6 +774,320 @@ the GNU toolchain only.
 - The lead's first pictures of the preview were copied from the screen and caught a
   strip of another window of the owner's; they were deleted at once, the owner was
   told, and pictures are now asked of the window itself.
+
+**The setup's second slice (design, 2026-12-06).** The owner, asked whether to start
+it: "Yes, start it". Asked what publisher name Windows should show: "Fiztba". Four
+parts: removal by a click, "Open GPUTuner" at the end of the setup, a version on the
+files, an icon. The decisions below are the lead's and the owner's to reverse.
+
+*A third program in every build: `gputuner-remove.exe`* (`REMOVE_EXE_NAME`). Windows
+starts a removal by running one command, and that command has to ask for rights and
+show a dialog; the command line program does neither (it is a console program that
+ordinary users run). So every build now holds three programs: the service, the command
+line and the remove program. Install, `stage`, uninstall and status treat the third
+as they treat the command line program: the same source check, the same access list
+(Users read and run it, since Windows starts it as the signed-in user before its
+prompt), required in a build as the command line program is. It is moved into place
+after the window and before the command line program. The setup's payload must hold
+all three. A build is therefore up to nine files.
+
+*Removal that finishes at the next restart: `gputuner service uninstall --at-restart`.*
+Without the option uninstall does what it did. With it, a file of the program folder
+that cannot be deleted because a program is running from it (this program itself, the
+remove program that started it, an open window and its libraries) is renamed aside to
+`<name>.old.<unix ms>` and registered with Windows for deletion at the next restart
+(`MoveFileExW` with `MOVEFILE_DELAY_UNTIL_REBOOT` and no new name; Microsoft Learn,
+"MoveFileExW function": the entries are carried out in the order given, and a folder
+goes only if it is empty then). The folder is registered last. Each is said. Only a
+name that was renamed aside is ever registered: such a name is never used again, so
+an install made before the restart loses nothing at the restart, and its own clearing
+of leftovers removes those files earlier. A file that cannot be renamed is left and
+listed, as before.
+
+*Uninstall puts back a CPU cap that was left behind (found 2026-12-06).* The owner,
+of the removal by a click: "it should revert all values to factory as well, correct?"
+The GPU's controls live in the driver and the service puts them back when it stops;
+the override values uninstall deletes itself. The CPU cap is the one thing this app
+writes that stays in Windows by itself (in the power plan), and uninstall never looked
+at its journal: with the service not running when uninstall starts, or a stop that ran
+past the engine's five seconds, the cap stayed in the plan with nothing installed to
+clear it. Now, once the service has stopped and before its registration is deleted,
+uninstall settles an open entry of `cpu-cap-journal.json` by the engine's own code, as
+the service does at its start (one implementation, `cpu_cap::settle_left_behind`, also
+in Safe Mode, where the service's start leaves the cap alone): the values are put back
+where the plan still holds what this app wrote, and the entry is closed, also when
+somebody else has replaced the values; an entry whose put-back fails is kept, for the
+service to settle. It says what it put back. The limits the person had set stay in
+the data folder with the other settings, so a service that is put back, or a later
+install, applies them again. Behind the trait of the other ways out; the real one
+writes the power plan.
+
+When that does not finish, uninstall stops there and removes nothing, so that
+GPUTuner is never shown as removed while a cap of its own may be left with nothing
+installed to clear it; and it is never stopped for good (both reviewers, 2026-12-06:
+as first built, a journal that could not be read stopped every later uninstall, since
+the service cannot read it either; and without a service the programs were removed
+and the removal shown as done):
+
+- *A value Windows will not let it write.* The entry is kept. A registered service is
+  put back, as when override values were not all removed. Without one (not registered,
+  or marked for deletion) uninstall fails before any program is removed, so the
+  command is still there to run again. The message gives the way out by hand: the
+  commands that set the plan's processor frequency limit, after which the plan no
+  longer holds what this app wrote and the next uninstall closes the entry and goes
+  on.
+- *A journal file that cannot be read* (not valid, or it fails the file check). It
+  is set aside under a new name in the data folder, as the limits file is, and
+  uninstall fails once, with a message that says so, that a cap may still be in the
+  plan, and the same commands. The next uninstall finds no journal and goes on.
+- *A data folder that fails its check* is the case the override values already have:
+  an administrator puts the cause right.
+
+The sentences never promise a service that is not there.
+
+*Step 10 of install, the entry under "Installed apps" (new).* Install writes the key
+`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GPUTuner2`
+in the 64-bit view, every value written and none kept (the value names: Microsoft
+Learn, "Windows Installer Properties for the Uninstall Registry Key"):
+
+| Value | Type | What |
+|---|---|---|
+| `DisplayName` | string | GPUTuner |
+| `DisplayVersion` | string | the version of the command line program that installs |
+| `Publisher` | string | Fiztba |
+| `UninstallString` | string | the full path of the installed remove program, in quotes |
+| `InstallLocation` | string | the program folder |
+| `DisplayIcon` | string | the full path of the installed window, or of the remove program when no window is installed |
+| `EstimatedSize` | number | the installed files' sizes together, in KiB |
+| `NoModify`, `NoRepair` | number | 1 |
+
+`DisplayIcon`, `NoModify` and `NoRepair` are not on that page; what Windows makes of
+them is seen at the owner's run. An entry that cannot be written is said and does not
+fail the install, as with the shortcut. Uninstall deletes the key where it removes the
+shortcut; a key that is not there is success. Status says whether the entry is there
+and names every value that differs from what install writes. The registry is behind a
+trait as the Start menu is; the real one is in `gt-platform` beside the Safe Mode
+registration and takes the key's place as a parameter, so that the lead can run it
+once against a key of the lead's own account.
+
+*The remove program's own steps.* It asks for administrator rights through its
+manifest, as the setup does, and holds the setup's rules for itself: the library
+search narrowed first, the import table held to the same list (it can be copied to and
+started from anywhere).
+
+1. Rights, then the setup's lock: a setup and a removal never run together.
+2. The program folder, located as the setup locates it, must pass the trust check and
+   hold a `gputuner.exe` that passes the file check. Otherwise it says that GPUTuner
+   is not installed there, or what is wrong, and ends.
+3. The question.
+4. `"<program folder>\gputuner.exe" service uninstall --at-restart` is started with no
+   console window, under the nine variables, its output kept, for up to ten minutes.
+5. The result. Exit code 0 when uninstall's was, 1 when it failed, 2 when the person
+   cancelled.
+
+| When | Title | Lines | Buttons |
+|---|---|---|---|
+| The question | Remove GPUTuner? | "Removes the GPUTuner app and its service." "Your settings and profiles are kept." | Remove, Cancel |
+| While it works | Removing GPUTuner | a moving bar | Close, greyed out |
+| Done | GPUTuner is removed | "Restart Windows to finish." | Close |
+| Failed | GPUTuner was not removed | "The details say what was changed and what was not." | Copy details, Close |
+| Not installed | GPUTuner is not installed | "There is nothing to remove." | Close |
+
+Remove is the default button, as Install is in the setup: the person has just asked
+Windows for the removal and answered its prompt. "Restart Windows to finish" is always
+true of a removal by a click: the remove program's own file is in use until it ends,
+and the driver may hold override values until it loads again. "More details" of the
+question: what is removed, that the data folder stays and where it is. Of the end:
+uninstall's own output, word for word (since 2026-12-08 on a failure only).
+
+*"Open GPUTuner" at the end of the setup.* When install succeeded and the build holds
+a window, the last page has two buttons: Open GPUTuner (the default) and Close. The
+window must not inherit the setup's rights, so the setup does not start it: it asks
+the desktop's own shell, which runs as the signed-in person, to. The way, all from
+Microsoft Learn's reference of the shell's interfaces: the shell windows object
+(`CLSID_ShellWindows`, `IShellWindows::FindWindowSW` for the desktop), its browser
+(`IServiceProvider::QueryService` for `SID_STopLevelBrowser`), the active view
+(`IShellBrowser::QueryActiveShellView`), the view's background object
+(`IShellView::GetItemObject`), its application object (`IShellFolderViewDual`), and on
+that `IShellDispatch2::ShellExecute` with the full path of the installed window. When
+any step fails (no desktop shell running, for one) the page says that GPUTuner is
+installed and could not be opened from here, and to open it from the Start menu. The
+setup never falls back to starting the window itself.
+
+*A version on the files.* The setup and the remove program carry a version resource:
+the workspace's version, the product name GPUTuner, the company name Fiztba, and a
+description that Windows shows in its prompt ("GPUTuner Setup", "Remove GPUTuner").
+No copyright line until the licence is decided. The build script writes the resources
+itself as an object file (the version, the icon, the manifest), from Microsoft Learn's
+"PE Format" and resource reference, because the GNU toolchain brings no resource
+compiler the build may rely on; `embed-manifest` is then no longer needed. A test
+reads the built programs and compares.
+
+*An icon.* The project has none. One file, `assets/gputuner.ico`, drawn by the lead
+from a choice the owner makes among candidates, in the sizes Windows asks for (16 to
+256 pixels). It goes on the setup, the remove program and the window (and so the
+Start menu and the taskbar).
+
+*Tests.* Against fakes, as before: the registry, the registration for deletion at a
+restart and the launch through the shell are behind traits. No builder writes the
+registry, registers a deletion or starts a program through the shell. The preview
+shows the new pages.
+
+*Not in this slice:* a version resource on the service and the command line program,
+a removal without questions, deleting the data folder, a "Restart now" button.
+
+**The second slice as built (2026-12-06).** Built by three builders against fakes (the
+install side; the setup's dialogs; the resources), read by two reviewers who had built
+none of it, and corrected. 2,823 Rust tests (12 ignored; 2,812 before the change of
+2026-12-08 below) and 1,106 window tests pass.
+Only the owner can start the setup and the remove program; the setup's run is below,
+and **the remove program has not run.**
+
+*The owner's run of the setup (2026-12-08, 00:18): "It worked".* Over the first
+slice's install on the development machine. Read afterwards, without rights: the
+service runs and its registration is as install writes it; the program folder holds
+the nine files, the four ordinary users can read being the build's by SHA-256 (the
+remove program among them); the entry under "Installed apps" is there with the nine
+values of the table (`EstimatedSize` 150,718, which is the nine files' 154,334,784
+bytes in KiB, rounded up) and status calls it "as install writes it"; no unpack
+folder is left; the power-ceiling override is in force as before the update. So step
+10 writes the real key. The owner's picture of the last page shows the dial in the
+title bar, "It is also in the Start menu." and both buttons. Not said, and still to
+be asked: whether "Open GPUTuner" opened the window, what Windows' prompt named the
+program, and how the entry looks in "Installed apps".
+
+*No log on a page that reports success (owner, 2026-12-08).* The owner opened "More
+details" on that page and found install's whole output, written for a terminal:
+"It's fine for testing, but definitely shouldn't have all this there in the real
+installer." So:
+
+- A page that reports success has no "More details": the setup's "GPUTuner is
+  installed" (with and without a window) and the removal's "GPUTuner is removed".
+- A page that reports a failure keeps them, with "Copy details": they are what a
+  person sends when asking for help. "It could not be opened from here" keeps the
+  reason alone.
+- The question's details stay: they are a few sentences about what will be done, not
+  a log.
+- What a log would have said on a success, the setup now looks at itself instead of
+  claiming it: "It is also in the Start menu." is shown when the shortcut is there
+  after install. When it is not, the page says "No Start menu entry could be made.
+  The details say why." and has the details.
+- For testing, the setup and the remove program take one option, `--details`, which
+  puts install's or uninstall's output back under "More details" on the success
+  pages. Any other argument is ignored.
+
+Lost by this, knowingly: other remarks install or uninstall make while succeeding (an
+"Installed apps" entry that could not be written, a staging folder left in place) are
+no longer on the page. `gputuner service status` reports them.
+
+As built (2026-12-08): the option is read by `app::details_option`, wherever it
+stands among the arguments. "The shortcut is there" means a plain file named
+`gt_platform::START_MENU_SHORTCUT_NAME` in the Start menu's folder for all users,
+asked through `Machine::start_menu_shortcut_exists`; a folder or a link of that name
+does not count. The lead looked at the pages in the preview, with and without the
+option. The owner has not run the setup built from this.
+
+*The file.* `local\setup-p58\GPUTuner-Setup.exe`, 57,528,961 bytes, built 2026-12-08
+00:30 with the change above (nine files; SHA-256 `4ca97127...1247`). The owner's run
+of 00:18 was of the build before it (57,522,060 bytes). The pack tool does not write over a payload that is
+already there; the lead's first repack kept the old one unnoticed, behind a filter on
+the tool's output, and was done again.
+
+*The owner's choices.* The publisher is Fiztba. The icon is the dial (candidate A of
+four): a dark rounded square, a gauge's track open at the bottom, the part up to the
+needle in teal, a white needle. `assets/gputuner.ico` holds it at 16, 20, 24, 32, 40,
+48, 64 and 256 pixels, drawn by `assets/make_icon.py` (Pillow; the strokes are heavier
+at the three smallest sizes), which gives the same file byte for byte when run again.
+
+*What was built beyond the design.*
+
+- *The resources.* `crates/gt-setup/build/` writes one object file per program (one
+  `.rsrc` section, one relocation per piece of data, every resource in language
+  0x0409) and the GNU linker takes it as it is. A reader written apart from the
+  writer parses the objects and the built programs back in the tests. The setup, the
+  remove program and the preview each carry their manifest, the version and the icon;
+  the pack tool carries none of them. `embed-manifest` is gone.
+- *The window* has the icon through its project file, and the version 0.1.0: it had
+  none and said "Version 1.0.0" in its sidebar beside a service of 0.1.0. The number
+  is now in two places, the window's project and the workspace, kept equal by hand.
+- *The dialog's title bar* shows the icon: without it Windows drew its generic one
+  (seen in the lead's first run of the preview).
+- *The remove program finds the program folder by itself,* never from where it lies,
+  and starts uninstall from the system folder as working folder, so that its own
+  process does not hold the program folder open.
+- *"GPUTuner is not installed"* says under its details where it looked and that
+  Windows offers to take a leftover entry off its list. Its exit code is 1.
+- *Under `--at-restart`,* a leftover `<name>.new` that is in use becomes
+  `<name>.old.<ms>` (not `.new.old.`, a name the folder check does not know), and a
+  second uninstall before the restart registers the same names again without renaming
+  them again.
+- *Status* lists the remove program and the entry; in its JSON the window moves from
+  the third to the fourth program, and `installed_apps_entry` is new.
+
+*What the reviews found, and what was done.*
+
+1. *A CPU cap that is not put back* (both reviewers). As first built, a journal that
+   could not be read stopped every later uninstall, and without a service the
+   programs were removed and the removal shown as done. The rule is now the one above
+   under "Uninstall puts back a CPU cap that was left behind": nothing more is removed,
+   the message gives the `powercfg` commands that set the plan's "Maximum processor
+   frequency" to 0 by hand, an unreadable journal is set aside as
+   `cpu-cap-journal.json.corrupt` and stops uninstall once. A put-back that worked
+   while the journal could not be rewritten counts as done: the plan was read back
+   without the cap.
+2. *"Open GPUTuner" ran on COM's default security.* The setup, with administrator
+   rights, calls objects served by the desktop's shell, which the signed-in account
+   controls. Before the first such call it now sets the process's COM security
+   (`CoInitializeSecurity`): the impersonation level "identify", no custom
+   unmarshalling (`EOAC_NO_CUSTOM_MARSHAL`: only classes Windows itself implements),
+   and no activation that would start a server under the setup's identity
+   (`EOAC_DISABLE_AAA`); Microsoft Learn, "EOLE_AUTHENTICATION_CAPABILITIES". When
+   that call fails, or something else set the security first, the window is not
+   opened and the page says so. The reviewer read the shell windows object's
+   registration: it runs as the interactive user, so the window can never be started
+   with the setup's rights, and with a prompt answered by another account it runs as
+   the person at the desktop.
+3. *The entry's key kept an access list it already had.* A key that exists is now
+   deleted (the key alone; one that has subkeys is refused and left) and created new,
+   so that it takes its parent's access list.
+4. Smaller: sentences that promised a service that was not there; the summary's
+   "apart from those that go at the next restart" when only the folder was
+   registered; the usage text; tests for `--at-restart` with nothing installed and
+   run twice, and for the state of a dialog started after the first one closed.
+
+*What the lead ran for real,* none of it elevated: the registry code against a key of
+the lead's own account (written, written again over an extra value, deleted; nothing
+left); the launch through the desktop's shell with a hidden `cmd.exe /d /c exit`,
+before and after the COM security was added; the preview of the dialog, twice (22
+page states; the title bar's icon in the second run); the new command line's `service
+status` against the installed older build (it names the remove program and the entry
+as not there); the version details Windows reads from the setup and the remove
+program ("GPUTuner Setup", "Remove GPUTuner", Fiztba, 0.1.0).
+
+*A fact added to "What it cannot close".* The programs name the C runtime's API sets
+in their import tables, which resolve to `ucrtbase.dll`, not a known library. On
+Windows 10 and 11 the copy in the system folder is always used, also when another
+lies beside the program (Microsoft Learn, "Universal CRT deployment").
+
+*Left open.*
+
+- *Everything only the owner's run shows:* Windows' prompt naming "GPUTuner Setup";
+  step 10 on the real key; what "Installed apps" makes of `DisplayIcon`, `NoModify`
+  and `NoRepair`, and whether it asks for rights itself; "Open GPUTuner" from the
+  elevated setup (something in it may set COM's security before the launch does, and
+  the page would then say that the window could not be opened); the removal by a
+  click, the registration for the restart and what is left until then; the real
+  put-back of a CPU cap.
+- *A removal by a click on the development machine* deletes this app's override
+  values there, so a raised ceiling has to be set up again afterwards. The owner is
+  told before trying it.
+- *The settings stay* in the data folder, the CPU limits among them, so an install
+  after a removal applies them again.
+- The staging folder on the development machine holds an older build of two
+  programs, which the new rules call not whole.
+- The service's start still does not set an unreadable cap journal aside; only
+  uninstall does.
+- The icon's dark square is close to a dark taskbar's colour; the dial carries it.
 
 ## The service at run time
 

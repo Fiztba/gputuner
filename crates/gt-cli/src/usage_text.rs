@@ -172,7 +172,8 @@ The Windows service (all but status need an administrator terminal):
                      who serves the pipe, whether the folders and the installed programs
                      pass the trust check, and whether a staging folder is there (--json)
   service stage [--from <folder>]
-                     copy gputuner.exe and gputuner-service.exe to the staging folder
+                     copy gputuner.exe, gputuner-remove.exe and gputuner-service.exe (and
+                     the window, where the build has one) to the staging folder
                      beside the program folder, which only administrators can change, and
                      print their SHA-256 values to compare with the published ones before
                      install (--json). With --from, from that folder: this is how the
@@ -183,10 +184,15 @@ The Windows service (all but status need an administrator terminal):
                      register it for Safe Mode, start it and check that it answers; also the
                      upgrade, safe to repeat. It takes the programs only from a folder that
                      SYSTEM or Administrators own and nobody else can write: run it from the
-                     staging folder, as stage says
-  service uninstall  stop the service, remove GPUTuner's override values, the registration,
-                     the Safe Mode registration, the installed programs and the staging
-                     folder; the data folder is kept
+                     staging folder, as stage says. Also writes the Start menu shortcut
+                     and the entry under Installed apps
+  service uninstall [--at-restart]
+                     stop the service, remove GPUTuner's override values, the registration,
+                     the Safe Mode registration, the installed programs, the Start menu
+                     shortcut, the entry under Installed apps and the staging folder; the
+                     data folder is kept. With --at-restart, a program file that is in use
+                     is renamed aside and deleted by Windows at its next restart; the
+                     program folder is removed at that restart if it is empty then
   service start      start the installed service
   service stop       stop the installed service
 

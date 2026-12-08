@@ -18,7 +18,7 @@ use windows::Win32::Security::{
 };
 
 use super::{
-    cabinet, junction, names_in, payload_of, two_programs, FakeClock, FakeDialog, FakeMachine,
+    cabinet, junction, names_in, payload_of, required_programs, FakeClock, FakeDialog, FakeMachine,
     Temp, VERSION,
 };
 use crate::payload::Payload;
@@ -97,11 +97,11 @@ fn the_unpack_folder_and_its_files_carry_exactly_the_staging_folders_access_list
     let parent = temp.dir("Program Files");
     let dir = parent.join("GPUTuner2-setup.0123456789abcdef");
     create_unpack_dir(&dir, &temp.trust).unwrap();
-    let bytes = payload_of(&two_programs());
+    let bytes = payload_of(&required_programs());
     let payload = Payload::parse(&bytes).unwrap();
     let mut written = Vec::new();
     unpack_files(&dir, &payload, &cabinet(), &temp.trust, &mut written).unwrap();
-    assert_eq!(written.len(), 2);
+    assert_eq!(written.len(), 3);
 
     let me = token::current_process_token_facts().unwrap().user_sid;
     // The staging folder's list (gt-cli's STAGING_KIND is Kind::Data):
@@ -123,7 +123,7 @@ fn the_unpack_folder_and_its_files_carry_exactly_the_staging_folders_access_list
 
 /// Runs the steps with an Install answer on `machine`.
 fn run_install(machine: &FakeMachine) -> (Exit, FakeDialog) {
-    let payload = payload_of(&two_programs());
+    let payload = payload_of(&required_programs());
     let codec = cabinet();
     let clock = FakeClock::default();
     let setup = Setup {
@@ -135,6 +135,7 @@ fn run_install(machine: &FakeMachine) -> (Exit, FakeDialog) {
         version: VERSION,
         install_limit: INSTALL_LIMIT,
         poll: POLL,
+        details: false,
     };
     let mut dialog = FakeDialog::answering(true);
     let exit = run(&setup, &mut dialog);
@@ -180,7 +181,7 @@ fn the_read_back_catches_a_file_that_differs() {
     let temp = Temp::new("readback");
     temp.dir("Program Files");
     let dir = temp.dir("Program Files/GPUTuner2-setup.0123456789abcdef");
-    let bytes = payload_of(&two_programs());
+    let bytes = payload_of(&required_programs());
     let payload = Payload::parse(&bytes).unwrap();
     let mut written = Vec::new();
     unpack_files(&dir, &payload, &cabinet(), &temp.trust, &mut written).unwrap();

@@ -197,11 +197,15 @@ fn parse_service(
     json: bool,
     direct: bool,
     from: Option<&str>,
+    at_restart: bool,
 ) -> Result<service::Action, CliError> {
     use service::Action;
     const ACTIONS: &str = "status, stage, install, uninstall, start, stop";
     if direct {
         return Err(usage("--direct does not apply to 'service': it never reads the hardware"));
+    }
+    if at_restart && words != ["uninstall"] {
+        return Err(usage(AT_RESTART_ONLY_FOR_UNINSTALL));
     }
     let action = match words {
         [] => return Err(usage(format!("service needs an action: {ACTIONS}"))),
@@ -209,7 +213,7 @@ fn parse_service(
         ["stage"] => Action::Stage { json, from: from.map(std::path::PathBuf::from) },
         _ if from.is_some() => return Err(usage(FROM_ONLY_FOR_STAGE)),
         ["install"] => Action::Install,
-        ["uninstall"] => Action::Uninstall,
+        ["uninstall"] => Action::Uninstall { at_restart },
         ["start"] => Action::Start,
         ["stop"] => Action::Stop,
         [action, ..]
@@ -230,6 +234,9 @@ fn parse_service(
 /// What `--from` is refused with anywhere but on `service stage`.
 const FROM_ONLY_FOR_STAGE: &str = "--from applies only to 'service stage'";
 
+/// What `--at-restart` is refused with anywhere but on `service uninstall`.
+const AT_RESTART_ONLY_FOR_UNINSTALL: &str = "--at-restart applies only to 'service uninstall'";
+
 /// Parses the arguments after the program name.
 fn parse(args: &[String]) -> Result<Invocation, CliError> {
     let (mut json, mut direct) = (false, false);
@@ -237,6 +244,9 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     // `service stage --from <folder>` or `--from=<folder>`: the folder that
     // holds the build to stage.
     let mut from: Option<&str> = None;
+    // `service uninstall --at-restart`: what is in use goes at the next
+    // restart of Windows.
+    let mut at_restart = false;
     let mut values = profile::ValueOptions::default();
     let mut plan = ceiling::PlanOptions::default();
     let mut words: Vec<&str> = Vec::new();
@@ -260,6 +270,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         match arg {
             "--json" => json = true,
             "--direct" => direct = true,
+            "--at-restart" => at_restart = true,
             "--help" | "-h" | "help" => return Ok(Invocation::Help),
             // The other option that takes a value: `--gpu <id>` or `--gpu=<id>`.
             "--gpu" => tune::gpu_option(remaining.next(), &mut gpu)?,
@@ -293,6 +304,9 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     if from.is_some() && words.first() != Some(&"service") {
         return Err(usage(FROM_ONLY_FOR_STAGE));
     }
+    if at_restart && words.first() != Some(&"service") {
+        return Err(usage(AT_RESTART_ONLY_FOR_UNINSTALL));
+    }
     let command = match words.as_slice() {
         [] => return Err(usage("no command given")),
         ["profile", rest @ ..] => Command::Profile(profile::parse(rest, gpu, &values)?),
@@ -311,7 +325,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         ["cpu-cap", rest @ ..] => Command::CpuCap(cpu_cap::parse(rest)?),
         ["budget", rest @ ..] => Command::Budget(budget::parse(rest, budget_yes)?),
         ["service", rest @ ..] => {
-            return parse_service(rest, json, direct, from).map(Invocation::Service)
+            return parse_service(rest, json, direct, from, at_restart).map(Invocation::Service)
         }
         ["status"] => Command::Status,
         ["baseline"] => Command::Baseline,

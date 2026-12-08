@@ -1,19 +1,22 @@
 //! The pack tool: a folder holding a build becomes a payload; anything else
 //! is refused.
 
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
+use gt_platform::{
+    CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
+};
 
 use super::{cabinet, sample_bytes, Temp};
 use crate::pack::{build_files, pack, report};
 use crate::payload::Payload;
 use crate::sha256;
 
-/// A folder holding the two programs, and the window with its libraries
+/// A folder holding the three programs, and the window with its libraries
 /// when `window`.
 fn build_folder(temp: &Temp, window: bool) -> std::path::PathBuf {
     let dir = temp.dir("build");
     std::fs::write(dir.join(SERVICE_EXE_NAME), sample_bytes(1, 3000)).unwrap();
     std::fs::write(dir.join(CLI_EXE_NAME), sample_bytes(2, 2000)).unwrap();
+    std::fs::write(dir.join(REMOVE_EXE_NAME), sample_bytes(4, 1700)).unwrap();
     if window {
         std::fs::write(dir.join(WINDOW_EXE_NAME), sample_bytes(3, 4000)).unwrap();
         for (seed, name) in WINDOW_LIBRARY_NAMES.into_iter().enumerate() {
@@ -30,10 +33,11 @@ fn a_build_is_packed_and_the_payload_reads_back() {
     let out = temp.root.join("payload.bin");
     let codec = cabinet();
     let packed = pack(&dir, &out, &codec, 1500).unwrap();
-    assert_eq!(packed.files.len(), 8);
+    assert_eq!(packed.files.len(), 9);
     assert_eq!(packed.files[0].name, SERVICE_EXE_NAME);
     assert_eq!(packed.files[1].name, CLI_EXE_NAME);
-    assert_eq!(packed.files[2].name, WINDOW_EXE_NAME);
+    assert_eq!(packed.files[2].name, REMOVE_EXE_NAME);
+    assert_eq!(packed.files[3].name, WINDOW_EXE_NAME);
     let bytes = std::fs::read(&out).unwrap();
     assert_eq!(packed.payload_len, bytes.len() as u64);
     let payload = Payload::parse(&bytes).unwrap();
@@ -56,7 +60,7 @@ fn a_build_without_a_window_is_packed() {
     let temp = Temp::new("pack-nowindow");
     let dir = build_folder(&temp, false);
     let names: Vec<&str> = build_files(&dir).unwrap().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(names, [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME]);
 }
 
 #[test]
@@ -73,8 +77,10 @@ fn a_name_that_is_not_a_program_or_a_library_is_refused() {
 }
 
 #[test]
-fn a_build_without_either_program_is_refused() {
-    for missing in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+fn a_build_without_any_of_the_three_programs_is_refused() {
+    // The remove program among them: gputuner-pack refuses a folder
+    // without it, as one without the command line program.
+    for missing in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME] {
         let temp = Temp::new("pack-missing");
         let dir = build_folder(&temp, true);
         std::fs::remove_file(dir.join(missing)).unwrap();

@@ -2,7 +2,7 @@
 //! check and hold nothing but plain files with payload names; any other is
 //! named and left as it is.
 
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_LIBRARY_NAMES};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_LIBRARY_NAMES};
 
 use super::{hold_open, icacls, junction, names_in, Temp, OUTSIDER};
 use crate::unpack::{clear_leftovers, unpack_dir, unpack_prefix};
@@ -27,7 +27,8 @@ fn a_trusted_leftover_with_payload_names_only_is_removed() {
     let parent = temp.dir("Program Files");
     let program_dir = parent.join("GPUTuner2");
     let left = temp.dir("Program Files/GPUTuner2-setup.1111111111111111");
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_LIBRARY_NAMES[0]] {
+    // The remove program is a payload name too.
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_LIBRARY_NAMES[0]] {
         std::fs::write(left.join(name), b"x").unwrap();
     }
     // Names compare without regard to case.

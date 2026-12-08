@@ -1,7 +1,9 @@
-//! The real machine for the setup's steps: the token, the program folder's
-//! path, the lock that keeps a second setup out, random digits, the started
-//! install and its environment, the clock. Built in one place and used only
-//! by `gputuner-setup`; the tests use fakes.
+//! The real machine for the setup's and the remove program's steps: the
+//! token, the program folder's path, the lock that keeps a second setup (or
+//! a removal) out, random digits, the started install or uninstall and its
+//! environment, the opening of the window through the desktop's shell
+//! ([`crate::launch`]), the clock. Built in one place and used only by
+//! `gputuner-setup` and `gputuner-remove`; the tests use fakes.
 //!
 //! References (Microsoft Learn):
 //! - `GetSystemWindowsDirectoryW`: the Windows folder, which does not
@@ -22,14 +24,15 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gt_platform::{dirs, secure_dir, token};
+use gt_platform::{dirs, secure_dir, token, START_MENU_SHORTCUT_NAME};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::CreateMutexW;
 
-use crate::process;
+use crate::removal::RemoveMachine;
 use crate::steps::{Clock, Machine, Running, SetupLock};
+use crate::{launch, process};
 
 /// The name of the mutex a running setup holds, in the `Global\`
 /// namespace, so that a setup in another session is seen too.
@@ -139,6 +142,47 @@ impl Machine for RealMachine {
         let env = install_environment(&windows_directory()?)?;
         let args = [OsStr::new("service"), OsStr::new("install")];
         Ok(Box::new(process::start(cli, &args, dir, &env)?))
+    }
+
+    fn open_window(&self, window: &Path) -> Result<(), String> {
+        let dir = window.parent().ok_or_else(|| format!("{} has no folder", window.display()))?;
+        launch::shell_execute(window, "", dir, launch::SHOW_NORMAL)
+    }
+
+    fn start_menu_shortcut_exists(&self) -> bool {
+        // Only looked at: the entry itself, not followed, and a plain file.
+        dirs::common_start_menu_programs()
+            .map(|dir| dir.join(START_MENU_SHORTCUT_NAME))
+            .is_ok_and(|link| std::fs::symlink_metadata(link).is_ok_and(|meta| meta.is_file()))
+    }
+}
+
+impl RemoveMachine for RealMachine {
+    fn has_administrator_rights(&self) -> bool {
+        Machine::has_administrator_rights(self)
+    }
+
+    fn take_setup_lock(&self) -> Result<SetupLock, String> {
+        Machine::take_setup_lock(self)
+    }
+
+    fn program_dir(&self) -> Result<PathBuf, String> {
+        Machine::program_dir(self)
+    }
+
+    fn data_dir(&self) -> Result<PathBuf, String> {
+        Machine::data_dir(self)
+    }
+
+    fn start_uninstall(&self, cli: &Path) -> Result<Box<dyn Running>, String> {
+        let windows = windows_directory()?;
+        let env = install_environment(&windows)?;
+        // Started in the system folder, not in the program folder:
+        // uninstall removes the program folder, which a process's current
+        // folder would hold open.
+        let dir = PathBuf::from(windows.trim_end_matches('\\')).join("System32");
+        let args = [OsStr::new("service"), OsStr::new("uninstall"), OsStr::new("--at-restart")];
+        Ok(Box::new(process::start(cli, &args, &dir, &env)?))
     }
 }
 

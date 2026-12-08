@@ -3,7 +3,6 @@
 
 use gt_platform::pipe_peer::PipePeer;
 use gt_platform::token::LOCAL_SYSTEM_SID;
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{StartType, State};
 
 use super::super::env::PipeState;
@@ -58,7 +57,7 @@ fn an_upgrade_is_not_begun_while_another_process_holds_the_pipe_name() {
     let registration = machine.control.registration().unwrap();
     assert_eq!(registration.start_type, StartType::Automatic);
     assert_eq!(registration.failure_actions.unwrap().actions.len(), 3);
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
 
     // The service runs, and the pipe is served by another process than its
     // own: stopping the service would not free the name.

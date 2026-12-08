@@ -58,7 +58,8 @@ fn a_safe_mode_registration_that_fails_stops_install_before_the_start() {
     assert_eq!(
         aftermath[0],
         "Install stopped before: step 7 (start and verify), step 8 (failure actions), and so \
-         before writing the Start menu shortcut (step 9)."
+         before writing the Start menu shortcut (step 9) and writing the entry under Installed \
+         apps (step 10)."
     );
     // Nothing of it was made, so nothing is undone; the rest is put back as
     // for any later step.
@@ -163,7 +164,15 @@ fn without_a_service_a_removal_that_does_not_finish_is_said_and_uninstall_goes_o
     let machine = Machine::new("unleftnone");
     *machine.ways_out.removal.borrow_mut() = removal_with_a_value(false);
     let report = uninstall(&machine.env()).unwrap();
-    assert_eq!(machine.events(), ["probe", "remove_own_overrides(GPUTuner2)"]);
+    assert_eq!(
+        machine.events(),
+        [
+            "probe",
+            "remove_own_overrides(GPUTuner2)",
+            "put_back_cpu_cap(GPUTuner2)",
+            "remove_installed_apps_entry"
+        ]
+    );
     let said = machine.said();
     assert!(said.contains(
         "GPUTuner's override values were not all removed (see above): from an administrator \

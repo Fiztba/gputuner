@@ -73,6 +73,60 @@ mod watch;
 
 pub use journal::{CapEntry, CapFile, CPU_CAP_FILE, CPU_CAP_FILE_VERSION};
 pub use limits::{LimitsFile, LIMITS_CORRUPT_FILE, LIMITS_FILE};
+pub use journal::CPU_CAP_CORRUPT_FILE;
+pub use watch::{SettleFailure, Settled};
+
+/// What `service uninstall` does with the cap's journal in `data_dir`, once
+/// the service has stopped: an entry a run of the service left is settled
+/// by the same code as at a start of the service ([`Settled`]): put back
+/// where the plan still holds what this app wrote (**which writes the power
+/// plan** through `plan`) and closed, also when somebody else replaced the
+/// values; when the put-back fails the entry is kept. The folder and the
+/// file are judged against `trust` before anything in them is used, as
+/// every read of the journal is; a folder or a file that is not there is no
+/// entry. A journal file that is not valid or fails the file check is set
+/// aside as [`CPU_CAP_CORRUPT_FILE`] (**renames a file in the data
+/// folder**), so that the next uninstall finds none; a folder that fails its
+/// check is left as it is. The user's stored limits are not applied and not
+/// touched. Not held back in Safe Mode: the plan's calls work there, and
+/// nothing would put the cap back otherwise.
+pub fn settle_left_behind(data_dir: &std::path::Path, trust: &Trust, plan: &dyn PowerPlan) -> Settled {
+    let unusable = match journal::load(data_dir, trust) {
+        Err(TuningStoreError::Unusable { reason, .. }) => Some(reason),
+        Err(TuningStoreError::UntrustedFile { source, .. }) => Some(format!("it {source}")),
+        _ => None,
+    };
+    if let Some(why) = unusable {
+        let file = crate::trusted::file_in(data_dir, CPU_CAP_FILE);
+        let head = format!("cap: the cap's journal {} cannot be used ({why})", file.display());
+        return match journal::set_aside(data_dir, trust) {
+            Ok(()) => Settled {
+                lines: vec![format!(
+                    "{head}; it was set aside as {CPU_CAP_CORRUPT_FILE}, and what it recorded is \
+                     not known"
+                )],
+                failure: Some(SettleFailure::SetAside { aside: CPU_CAP_CORRUPT_FILE.to_owned(), why }),
+            },
+            Err(error) => Settled {
+                lines: vec![format!("{head}, and it could not be set aside: {error}")],
+                failure: Some(SettleFailure::Unreadable {
+                    why: format!("{why}; it could not be set aside: {error}"),
+                }),
+            },
+        };
+    }
+    let store = (data_dir.to_path_buf(), trust.clone());
+    let cap = CpuCap::load(Some(&store));
+    let events = crate::events::Subscribers::default();
+    let ctx = Ctx {
+        home: Home { store: Some(&store), writes: true, memory_reason: "", events: &events },
+        plan: Some(plan),
+        safe_mode: false,
+        boot_session: None,
+    };
+    let _op = cap.begin();
+    cap.settle_locked(&ctx, watch::Occasion::Uninstall)
+}
 
 /// The active power plan as the engine reads and writes it, and the
 /// processor's groups of cores. A trait so that tests can give their own;
@@ -493,5 +547,7 @@ fn before_caps(entry: &CapEntry, present: ClassPresence) -> PlanCaps {
     PlanCaps::new(entry.before_mhz, present)
 }
 
+#[cfg(test)]
+mod settle_tests;
 #[cfg(test)]
 mod tests;

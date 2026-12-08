@@ -26,6 +26,10 @@ use crate::tuning::store::{self, Phase, TuningStoreError, Versioned, TUNING_FILE
 /// The file the cap's journal is kept in.
 pub const CPU_CAP_FILE: &str = "cpu-cap-journal.json";
 
+/// The name an unusable journal is set aside as by `service uninstall`,
+/// replacing an older one of that name, as the limits' file is.
+pub const CPU_CAP_CORRUPT_FILE: &str = "cpu-cap-journal.json.corrupt";
+
 /// The version the cap's journal is written with: a value for each class.
 pub const CPU_CAP_FILE_VERSION: u32 = 2;
 
@@ -167,6 +171,12 @@ impl Versioned for CapFile {
 /// not there. Read-only.
 pub fn load(dir: &Path, trust: &Trust) -> Result<CapFile, TuningStoreError> {
     store::load(dir, CPU_CAP_FILE, trust)
+}
+
+/// Moves an unusable journal in `dir` to [`CPU_CAP_CORRUPT_FILE`], by the
+/// code that sets the limits' file aside. The folder is checked first.
+pub fn set_aside(dir: &Path, trust: &Trust) -> Result<(), String> {
+    super::limits::set_aside_as(dir, trust, CPU_CAP_FILE, CPU_CAP_CORRUPT_FILE)
 }
 
 /// Writes the cap's journal into `dir` and flushes it, always in the newest

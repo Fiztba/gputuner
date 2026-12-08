@@ -9,7 +9,11 @@ the reason it is here. Add a row before adding a dependency.
 | `serde_json` | 1 | MIT OR Apache-2.0 | JSON encoding for the IPC wire format, profiles and CLI output. |
 | `thiserror` | 2 | MIT OR Apache-2.0 | Derives `std::error::Error` for the typed error enums without boilerplate. |
 | `windows` | 0.62 | MIT OR Apache-2.0 | Microsoft's official Rust bindings for the Win32 APIs (DXGI, registry, SetupAPI, services); features are enabled per crate. |
-| `embed-manifest` | 1.5 (1.5.1) | MIT | Build-dependency of `gt-setup` only: embeds the setup's and its preview's application manifests (administrator rights, common controls 6, DPI awareness) on the GNU toolchain, which has no resource compiler the build may rely on. Nothing of it is in any program's code. Licence read with `cargo metadata` on 2026-12-06; it has no dependencies of its own. |
+
+`embed-manifest` (MIT) was a build-dependency of `gt-setup` for one day, 2026-12-06, to
+embed the setup's manifest. It is gone: the build script now writes each program's
+resources itself (manifest, version, icon) as an object file, from Microsoft Learn's
+"PE Format" and resource reference (`gt-setup/build/`).
 
 No crate was added for service install. The `windows` features in use grew with it:
 service control (`gt-svcctl`, and the dispatcher side in `gt-service`), the known-folder

@@ -1,8 +1,9 @@
-//! `gputuner service install`: the nine steps of the contract, in order.
+//! `gputuner service install`: the ten steps of the contract, in order.
 //! Also the upgrade and the way to put a broken install right: it is safe
-//! to repeat. Step 9, the Start menu's shortcut (`shortcut.rs`), comes
-//! after the service runs and cannot fail the install: what it could not
-//! do it says.
+//! to repeat. Step 9, the Start menu's shortcut (`shortcut.rs`), and step
+//! 10, the entry under "Installed apps" (`installed_apps.rs`), come after
+//! the service runs and cannot fail the install: what they could not do
+//! they say.
 //!
 //! A failed step stops the install and says what was and was not done.
 //! One exception to the order: step 3 sets a data folder that fails the
@@ -29,7 +30,8 @@ use gt_svcctl::{Registration, StartType, Status};
 use super::checks::{self, Checked, Source};
 use super::env::{Env, HelloInfo};
 use super::{
-    folders, programs, safe_mode, shortcut, staging, stop, verify, InstallError, Progress, Report,
+    folders, installed_apps, programs, safe_mode, shortcut, staging, stop, verify, InstallError,
+    Progress, Report,
 };
 
 /// The steps after the checks, in order, as messages name them.
@@ -54,20 +56,22 @@ struct Done {
 type StepFailure = (&'static str, String);
 
 /// One line naming the steps install did not get to because `failed` did
-/// not finish, ending with step 9, the Start menu's shortcut, which comes
-/// only after a successful install; `None` for a step that is not one of
-/// [`LATER_STEPS`] (the checks say it themselves). Pure.
+/// not finish, ending with steps 9 and 10, the Start menu's shortcut and
+/// the entry under "Installed apps", which come only after a successful
+/// install; `None` for a step that is not one of [`LATER_STEPS`] (the
+/// checks say it themselves). Pure.
 fn not_reached(failed: &str) -> Option<String> {
-    const SHORTCUT: &str = "writing the Start menu shortcut (step 9)";
+    let last =
+        format!("writing the Start menu shortcut (step 9) and {}", installed_apps::STEP_TEXT);
     // The second half of step 3 stands where step 4 stands.
     let failed = if failed == folders::STEP_DATA_LATE { stop::STEP } else { failed };
     let position = LATER_STEPS.iter().position(|step| *step == failed)?;
     let later: Vec<String> =
         LATER_STEPS[position + 1..].iter().map(|step| step.replacen("Step", "step", 1)).collect();
     Some(if later.is_empty() {
-        format!("Install stopped before {SHORTCUT}.")
+        format!("Install stopped before {last}.")
     } else {
-        format!("Install stopped before: {}, and so before {SHORTCUT}.", later.join(", "))
+        format!("Install stopped before: {}, and so before {last}.", later.join(", "))
     })
 }
 
@@ -237,7 +241,7 @@ fn early_failure(step: &'static str, message: String) -> InstallError {
     InstallError::Failed { step, message, aftermath }
 }
 
-/// Installs the service: steps 1 to 9 of the contract. Needs administrator
+/// Installs the service: steps 1 to 10 of the contract. Needs administrator
 /// rights; without them nothing is touched.
 pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
     // Step 1: checks. Nothing is changed yet.
@@ -317,6 +321,9 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
             // Step 9: the Start menu's shortcut, when a window is installed.
             // What it cannot do is said, and the install stands.
             shortcut::write(env, &checked.program_dir, &mut progress);
+            // Step 10: the entry under "Installed apps". The same: what it
+            // cannot do is said.
+            installed_apps::write(env, &checked.program_dir, &mut progress);
             let window = window_line(&checked.program_dir, &source);
             for line in summary(&done, &checked.program_dir, window, &checked.data_dir) {
                 progress.say(line);
@@ -344,27 +351,31 @@ mod tests {
             not_reached(folders::STEP_DATA).unwrap(),
             "Install stopped before: step 4 (stop the old service), step 5 (programs), step 6 \
              (registration), step 6b (Safe Mode registration), step 7 (start and verify), step 8 \
-             (failure actions), and so before writing the Start menu shortcut (step 9)."
+             (failure actions), and so before writing the Start menu shortcut (step 9) and \
+             writing the entry under Installed apps (step 10)."
         );
         assert_eq!(
             not_reached(verify::STEP_REGISTER).unwrap(),
             "Install stopped before: step 6b (Safe Mode registration), step 7 (start and verify), \
-             step 8 (failure actions), and so before writing the Start menu shortcut (step 9)."
+             step 8 (failure actions), and so before writing the Start menu shortcut (step 9) and \
+             writing the entry under Installed apps (step 10)."
         );
         assert_eq!(
             not_reached(verify::STEP_START).unwrap(),
             "Install stopped before: step 8 (failure actions), and so before writing the Start \
-             menu shortcut (step 9)."
+             menu shortcut (step 9) and writing the entry under Installed apps (step 10)."
         );
         assert_eq!(
             not_reached(verify::STEP_FAILURE_ACTIONS).unwrap(),
-            "Install stopped before writing the Start menu shortcut (step 9)."
+            "Install stopped before writing the Start menu shortcut (step 9) and writing the entry \
+             under Installed apps (step 10)."
         );
         assert_eq!(
             not_reached(folders::STEP_DATA_LATE).unwrap(),
             "Install stopped before: step 5 (programs), step 6 (registration), step 6b (Safe \
              Mode registration), step 7 (start and verify), step 8 (failure actions), and so \
-             before writing the Start menu shortcut (step 9)."
+             before writing the Start menu shortcut (step 9) and writing the entry under \
+             Installed apps (step 10)."
         );
         assert_eq!(not_reached(checks::STEP), None, "the checks say it themselves");
     }

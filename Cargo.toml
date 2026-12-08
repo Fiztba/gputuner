@@ -29,8 +29,6 @@ serde_json = "1"
 thiserror = "2"
 # Microsoft's official Windows API bindings. Each crate enables only the features it needs.
 windows = "0.62"
-# Build-time only: embeds the setup's and its preview's manifests (gt-setup).
-embed-manifest = "1.5"
 
 # Workspace crates.
 gt-core = { path = "crates/gt-core" }

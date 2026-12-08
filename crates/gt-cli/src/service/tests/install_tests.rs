@@ -5,7 +5,7 @@
 use std::os::windows::fs::OpenOptionsExt;
 
 use gt_platform::secure_dir::{self, Kind};
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{StartType, State};
 
 use super::super::env::{desired, wanted_failure_actions, LOCK_FILE_NAME};
@@ -30,6 +30,7 @@ fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
             "hello",
             "gpus",
             "set_failure_actions(3 steps)",
+            "write_installed_apps_entry",
         ]
     );
     assert_eq!(machine.ways_out.registered.get(), Some(true));
@@ -37,12 +38,13 @@ fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
     let installed = |name: &str| std::fs::read(machine.program_dir.join(name)).unwrap();
     assert_eq!(installed(SERVICE_EXE_NAME), NEW_SERVICE_BYTES);
     assert_eq!(installed(CLI_EXE_NAME), NEW_CLI_BYTES);
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(installed(REMOVE_EXE_NAME), super::NEW_REMOVE_BYTES);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
     // Both folders and the installed programs pass the checks they were
     // created to pass.
     secure_dir::check_dir(&machine.program_dir, &machine.trust).unwrap();
     secure_dir::check_dir(&machine.data_dir, &machine.trust).unwrap();
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME] {
         secure_dir::check_file(&machine.program_dir.join(name), &machine.trust).unwrap();
     }
     assert!(Machine::names_in(&machine.data_dir).is_empty());
@@ -67,7 +69,7 @@ fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
         "Created the program folder",
         "Created the data folder",
         "No service is registered yet",
-        "Copied gputuner-service.exe and gputuner.exe",
+        "Copied gputuner-service.exe, gputuner.exe and gputuner-remove.exe",
         "Registered the service GPUTuner2Service",
         "Registered the service for Safe Mode: it also starts in Safe Mode, where it removes \
          GPUTuner's override values by itself.",
@@ -113,6 +115,7 @@ fn an_upgrade_disables_stops_waits_replaces_rewrites_and_starts() {
             "hello",
             "gpus",
             "set_failure_actions(3 steps)",
+            "write_installed_apps_entry",
         ]
     );
     // The service's process was opened before the stop was sent: at that
@@ -121,7 +124,7 @@ fn an_upgrade_disables_stops_waits_replaces_rewrites_and_starts() {
     let installed = |name: &str| std::fs::read(machine.program_dir.join(name)).unwrap();
     assert_eq!(installed(SERVICE_EXE_NAME), NEW_SERVICE_BYTES);
     assert_eq!(installed(CLI_EXE_NAME), NEW_CLI_BYTES);
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
     // The data folder passed the check and was left alone.
     assert_eq!(std::fs::read(machine.data_dir.join("baselines.json")).unwrap(), b"{\"kept\":true}");
     let registration = machine.control.registration().unwrap();
@@ -174,7 +177,13 @@ fn a_stop_that_takes_a_while_is_waited_for_and_a_process_that_cannot_be_opened_i
     let events = machine.events();
     assert_eq!(events.iter().filter(|e| *e == "request_stop").count(), 1, "{events:?}");
     assert!(!events.iter().any(|e| e.starts_with("wait_exit")), "{events:?}");
-    assert!(events.ends_with(&["set_failure_actions(3 steps)".to_owned()]), "{events:?}");
+    assert!(
+        events.ends_with(&[
+            "set_failure_actions(3 steps)".to_owned(),
+            "write_installed_apps_entry".to_owned()
+        ]),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -253,7 +262,7 @@ fn leftovers_of_an_earlier_install_are_removed_at_the_start() {
         std::fs::write(machine.program_dir.join(name), b"left behind").unwrap();
     }
     install(&machine.env()).unwrap();
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
     assert!(
         machine.said().contains("Removed leftovers of an earlier install"),
         "{}",
@@ -291,7 +300,7 @@ fn a_program_file_that_is_in_use_is_renamed_aside() {
     assert!(again.contains(&aside), "{again:?}");
     machine.control.service.borrow_mut().as_mut().unwrap().1 = super::status(State::Stopped, None);
     install(&machine.env()).unwrap();
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
 }
 
 #[test]
@@ -325,7 +334,14 @@ fn the_lock_file_keeps_a_second_command_out_and_disappears_when_released() {
 
 #[test]
 fn names_in_the_program_folder_are_sorted_into_programs_leftovers_and_the_rest() {
-    for name in ["gputuner.exe", "gputuner-service.exe", "GPUTuner.EXE", "Gputuner-Service.exe"] {
+    for name in [
+        "gputuner.exe",
+        "gputuner-service.exe",
+        "GPUTuner.EXE",
+        "Gputuner-Service.exe",
+        "gputuner-remove.exe",
+        "GPUTuner-Remove.EXE",
+    ] {
         assert_eq!(classify(name), Entry::Program, "{name}");
     }
     assert_eq!(classify("install.lock"), Entry::Lock);
@@ -336,6 +352,8 @@ fn names_in_the_program_folder_are_sorted_into_programs_leftovers_and_the_rest()
         "gputuner.exe.old.1794000000123",
         "gputuner-service.exe.old.1",
         "GPUTUNER.EXE.OLD.42",
+        "gputuner-remove.exe.new",
+        "gputuner-remove.exe.old.1794000000123",
     ] {
         assert_eq!(classify(name), Entry::Leftover, "{name}");
     }

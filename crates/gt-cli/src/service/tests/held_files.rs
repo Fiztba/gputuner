@@ -11,7 +11,7 @@ use std::path::Path;
 use gt_platform::secure_dir::{
     self, Security, Trust, USERS_GROUP_SID, USERS_PROGRAM_RIGHTS, USERS_SERVICE_PROGRAM_RIGHTS,
 };
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{State, SvcError};
 
 use super::super::env::LOCK_FILE_NAME;
@@ -20,9 +20,9 @@ use super::super::install::install;
 use super::super::programs::{self, new_name, Build};
 use super::super::uninstall::uninstall;
 use super::super::{verify, Progress};
-use super::{failure, Machine, NEW_CLI_BYTES, NEW_SERVICE_BYTES};
+use super::{failure, Machine, NEW_CLI_BYTES, NEW_REMOVE_BYTES, NEW_SERVICE_BYTES};
 
-/// A build of the two programs alone.
+/// A build of the three programs alone.
 const NO_WINDOW: Build = Build::NoWindow;
 
 /// `FILE_READ_DATA`, `FILE_EXECUTE` and every right that changes a file.
@@ -45,7 +45,7 @@ fn icacls(path: &Path, args: &[&str]) {
 /// and on each program as an entry of its own, in a protected list.
 fn give_old_lists(machine: &Machine) {
     icacls(&machine.program_dir, &["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"]);
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME] {
         icacls(&machine.program_dir.join(name), &["/inheritance:d"]);
     }
     // The folder now hands Users read and run down to what is inside (next
@@ -78,7 +78,7 @@ fn closed_to_others(path: &Path, trust: &Trust) {
 
 /// The lists every install leaves: the folder's Users entry on the folder
 /// only, the service program closed to others, the command line program
-/// readable and runnable.
+/// and the remove program readable and runnable.
 fn lists_are_the_new_ones(machine: &Machine) {
     let folder = secure_dir::dir_security(&machine.program_dir).unwrap();
     assert_eq!(users_entries(&folder), [(USERS_PROGRAM_RIGHTS, 0)]);
@@ -87,8 +87,10 @@ fn lists_are_the_new_ones(machine: &Machine) {
     let found = secure_dir::file_security(&service).unwrap();
     assert_eq!(users_entries(&found), [(USERS_SERVICE_PROGRAM_RIGHTS, 0)]);
     assert_eq!(found.owner_sid, machine.token.as_ref().unwrap().user_sid);
-    let cli = secure_dir::file_security(&machine.program_dir.join(CLI_EXE_NAME)).unwrap();
-    assert_eq!(users_entries(&cli), [(USERS_PROGRAM_RIGHTS, 0)]);
+    for name in [CLI_EXE_NAME, REMOVE_EXE_NAME] {
+        let found = secure_dir::file_security(&machine.program_dir.join(name)).unwrap();
+        assert_eq!(users_entries(&found), [(USERS_PROGRAM_RIGHTS, 0)], "{name}");
+    }
     secure_dir::check_dir(&machine.program_dir, &machine.trust).unwrap();
 }
 
@@ -114,9 +116,11 @@ fn the_lock_file_and_the_new_files_get_their_own_lists() {
     closed_to_others(&path, &machine.trust);
     drop(lock);
     // Each `.new` file takes the level of the program it becomes.
-    for (name, users) in
-        [(SERVICE_EXE_NAME, USERS_SERVICE_PROGRAM_RIGHTS), (CLI_EXE_NAME, USERS_PROGRAM_RIGHTS)]
-    {
+    for (name, users) in [
+        (SERVICE_EXE_NAME, USERS_SERVICE_PROGRAM_RIGHTS),
+        (CLI_EXE_NAME, USERS_PROGRAM_RIGHTS),
+        (REMOVE_EXE_NAME, USERS_PROGRAM_RIGHTS),
+    ] {
         programs::write_new(&env, &machine.program_dir, name, b"MZ new").unwrap();
         let path = machine.program_dir.join(new_name(name));
         let found = secure_dir::file_security(&path).unwrap();
@@ -158,7 +162,8 @@ fn an_upgrade_narrows_the_lists_an_earlier_build_wrote_and_says_so_once() {
     ] {
         assert!(said.contains(&part), "{part:?} missing from:\n{said}");
     }
-    // The command line program's old list is its rule: nothing is said.
+    // The old lists of the command line program and the remove program are
+    // their rule: nothing is said.
     assert_eq!(said.matches("Narrowed").count(), 2, "{said}");
     lists_are_the_new_ones(&machine);
     assert_eq!(std::fs::read(&service).unwrap(), b"service program, old build");
@@ -188,9 +193,10 @@ fn an_upgrade_that_copies_narrows_the_folder_and_writes_new_lists_on_the_program
 }
 
 #[test]
-fn step_5_moves_the_command_line_program_first_and_the_service_program_second() {
-    // The service program is held after step 2 looked: the command line
-    // program is replaced, the service program is not, and that is said.
+fn step_5_moves_the_remove_program_then_the_command_line_program_then_the_service_program() {
+    // The service program is held after step 2 looked: the remove program
+    // and the command line program are replaced, the service program is
+    // not, and that is said.
     let machine = Machine::new("orderservice").with_old_install(State::Stopped);
     let env = machine.env();
     let service = machine.program_dir.join(SERVICE_EXE_NAME);
@@ -207,17 +213,19 @@ fn step_5_moves_the_command_line_program_first_and_the_service_program_second() 
              install again.",
             service.display()
         ),
-        "Already replaced: gputuner.exe; not replaced: gputuner-service.exe.".to_owned(),
+        "Already replaced: gputuner-remove.exe, gputuner.exe; not replaced: gputuner-service.exe."
+            .to_owned(),
     ] {
         assert!(message.contains(&part), "{part:?} missing from: {message}");
     }
     let installed = |name: &str| std::fs::read(machine.program_dir.join(name)).unwrap();
+    assert_eq!(installed(REMOVE_EXE_NAME), NEW_REMOVE_BYTES);
     assert_eq!(installed(CLI_EXE_NAME), NEW_CLI_BYTES);
     assert_eq!(installed(SERVICE_EXE_NAME), b"service program, old build");
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
 
-    // The command line program held: it is the first to be moved, so
-    // nothing has been replaced and the old pair is intact.
+    // The command line program held: the remove program, moved before it,
+    // is replaced; the command line program and the service program are not.
     let machine = Machine::new("ordercli").with_old_install(State::Stopped);
     let env = machine.env();
     let cli = machine.program_dir.join(CLI_EXE_NAME);
@@ -227,14 +235,36 @@ fn step_5_moves_the_command_line_program_first_and_the_service_program_second() 
         programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, NO_WINDOW, &mut progress)
             .unwrap_err();
     drop(held);
+    assert!(
+        message.ends_with("Already replaced: gputuner-remove.exe; not replaced: gputuner.exe."),
+        "{message}"
+    );
+    let installed = |name: &str| std::fs::read(machine.program_dir.join(name)).unwrap();
+    assert_eq!(installed(REMOVE_EXE_NAME), NEW_REMOVE_BYTES);
+    assert_eq!(installed(CLI_EXE_NAME), b"command line program, old build");
+    assert_eq!(installed(SERVICE_EXE_NAME), b"service program, old build");
+
+    // The remove program held: it is the first to be moved, so nothing has
+    // been replaced and the old set is intact.
+    let machine = Machine::new("orderremove").with_old_install(State::Stopped);
+    let env = machine.env();
+    let remove = machine.program_dir.join(REMOVE_EXE_NAME);
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&remove).unwrap();
+    let mut progress = Progress::new(env.hooks);
+    let message =
+        programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, NO_WINDOW, &mut progress)
+            .unwrap_err();
+    drop(held);
     assert!(message.ends_with("The installed programs were not changed."), "{message}");
     assert!(message.contains("keeps it from being replaced or renamed"), "{message}");
+    assert!(message.contains(&remove.display().to_string()), "{message}");
     machine.old_build_is_still_installed();
 
-    // Free: both are replaced and the line names both.
+    // Free: all three are replaced and the line names them.
     programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, NO_WINDOW, &mut progress)
         .unwrap();
-    assert_eq!(std::fs::read(&cli).unwrap(), NEW_CLI_BYTES);
+    assert_eq!(std::fs::read(&remove).unwrap(), NEW_REMOVE_BYTES);
+    assert_eq!(std::fs::read(machine.program_dir.join(CLI_EXE_NAME)).unwrap(), NEW_CLI_BYTES);
     assert_eq!(std::fs::read(machine.program_dir.join(SERVICE_EXE_NAME)).unwrap(), NEW_SERVICE_BYTES);
 }
 

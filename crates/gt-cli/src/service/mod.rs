@@ -27,8 +27,11 @@
 //! folder's path and contents), `install`, `uninstall`, `startstop` and
 //! `status` (with `status_text` and `status_json`), and `shortcut` (step 9
 //! of install, the Start menu's shortcut, which uninstall removes and
-//! `status` reports). `text` holds the wording they share. `real` builds the
-//! one real `Env`; `winfile` holds the two file calls that need the Windows
+//! `status` reports), and `installed_apps` (step 10 of install, the entry
+//! under Windows' "Installed apps", which uninstall deletes and `status`
+//! compares). `text` holds the wording they share. `real` builds the one
+//! real `Env` (with the registration of deletions at the next restart that
+//! `uninstall --at-restart` makes); `winfile` holds the two file calls that need the Windows
 //! API directly, and `shell_link` the real Start menu (its judged programs
 //! folder and the shell's interfaces that write a shortcut).
 //!
@@ -37,9 +40,11 @@
 
 mod carry;
 mod checks;
+mod cpu_cap_left;
 mod env;
 mod folders;
 mod install;
+mod installed_apps;
 mod programs;
 mod real;
 mod safe_mode;
@@ -72,7 +77,7 @@ pub enum Action {
         /// Print one JSON object instead of text.
         json: bool,
     },
-    /// Copy the two programs (and the window with its libraries, when the
+    /// Copy the three programs (and the window with its libraries, when the
     /// build holds them) into the staging folder and report their SHA-256
     /// values.
     Stage {
@@ -87,7 +92,14 @@ pub enum Action {
     /// Install, upgrade or put right the service.
     Install,
     /// Remove the service and the installed programs.
-    Uninstall,
+    Uninstall {
+        /// `--at-restart`: what cannot be deleted because a program runs
+        /// from it or holds it is renamed aside and registered with
+        /// Windows for deletion at the next restart; the program folder,
+        /// when it could not be removed, is registered (not renamed) and
+        /// goes at that restart if it is empty then.
+        at_restart: bool,
+    },
     /// Start the installed service.
     Start,
     /// Stop the installed service.
@@ -204,7 +216,10 @@ pub fn run(action: &Action) -> u8 {
     };
     let ways_out = real::RealWaysOut;
     let start_menu = shell_link::RealStartMenu;
-    let env = real::env(&control, &hooks, &ways_out, &start_menu, &clock);
+    let at_restart = real::RealAtRestart;
+    let installed_apps = real::RealInstalledApps;
+    let env =
+        real::env(&control, &hooks, &ways_out, &start_menu, &at_restart, &installed_apps, &clock);
     let result = match action {
         Action::Status { json } => {
             let report = status::status(&env);
@@ -227,7 +242,7 @@ pub fn run(action: &Action) -> u8 {
             staged.report
         }),
         Action::Install => install::install(&env),
-        Action::Uninstall => uninstall::uninstall(&env),
+        Action::Uninstall { at_restart } => uninstall::uninstall_with(&env, *at_restart),
         Action::Start => startstop::start(&env),
         Action::Stop => startstop::stop(&env),
     };

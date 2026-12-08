@@ -9,7 +9,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use gt_platform::pipe_peer::PipePeer;
 use gt_platform::secure_dir;
 use gt_platform::token::LOCAL_SYSTEM_SID;
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, SERVICE_LOG_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, SERVICE_LOG_NAME};
 use gt_svcctl::{StartType, State, SvcError, TYPE_OWN_PROCESS};
 
 use super::super::env::{wanted_failure_actions, PipeState};
@@ -124,12 +124,12 @@ fn programs_with_a_second_name_install_from_a_build_folder() {
     // link). That does not let anyone else change the file, so install runs
     // from such a folder; the installed copies have one name each.
     let machine = Machine::new("source3");
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME] {
         let program = machine.source_dir.join(name);
         std::fs::hard_link(&program, machine.source_dir.join(format!("deps-{name}"))).unwrap();
     }
     install(&machine.env()).unwrap();
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME] {
         let installed = machine.program_dir.join(name);
         assert_eq!(
             std::fs::read(&installed).unwrap(),
@@ -156,7 +156,7 @@ fn an_unexpected_file_in_the_program_folder_stops_install_with_the_list() {
             "Install stopped before: step 3 (data folder), step 4 (stop the old service), step 5 \
              (programs), step 6 (registration), step 6b (Safe Mode registration), step 7 (start \
              and verify), step 8 (failure actions), and so before writing the Start menu \
-             shortcut (step 9).",
+             shortcut (step 9) and writing the entry under Installed apps (step 10).",
             "The service, its registration and the installed programs are as they were.",
         ]
     );
@@ -165,7 +165,7 @@ fn an_unexpected_file_in_the_program_folder_stops_install_with_the_list() {
     assert_eq!(machine.control.state(), Some(State::Running));
     assert_eq!(
         Machine::names_in(&machine.program_dir),
-        [SERVICE_EXE_NAME, CLI_EXE_NAME, "gputuner.exe.new", "powrprof.dll"]
+        [REMOVE_EXE_NAME, SERVICE_EXE_NAME, CLI_EXE_NAME, "gputuner.exe.new", "powrprof.dll"]
     );
 
     // A program folder that fails the trust check is not used or changed.
@@ -181,7 +181,7 @@ fn an_unexpected_file_in_the_program_folder_stops_install_with_the_list() {
 
 #[test]
 fn a_program_file_that_cannot_even_be_renamed_stops_install_before_the_service_is_stopped() {
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME] {
         let machine = Machine::new(&format!("locked-{name}")).with_old_install(State::Running);
         // Another program has an installed program open for reading and
         // lets nobody delete or rename it meanwhile.

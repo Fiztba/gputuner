@@ -1,7 +1,8 @@
 //! `gputuner service status`: what is registered, what state it is in, who
 //! serves the pipe, whether the folders and the installed programs (the
-//! window's libraries among them) pass the trust check, and whether the
-//! Start menu's shortcut is there. Needs no rights and changes nothing: every call here
+//! window's libraries among them) pass the trust check, whether the Start
+//! menu's shortcut is there, and whether the entry under "Installed apps"
+//! is there as install writes it. Needs no rights and changes nothing: every call here
 //! only reads. `status_text` and `status_json` turn the report into output.
 
 use std::path::PathBuf;
@@ -14,6 +15,7 @@ use super::env::{desired, wanted_failure_actions, Env, PipeState};
 use super::folders::Guarded;
 use super::programs::ALL_PROGRAM_NAMES;
 use gt_platform::{WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
+use super::installed_apps;
 use super::shortcut;
 use super::staging;
 use super::text::{self, LogTail};
@@ -138,14 +140,17 @@ pub struct StatusReport {
     pub pipe: PipeView,
     /// The program folder.
     pub program_folder: FolderView,
-    /// The installed programs: the service, the command line program and
-    /// the window, in that order.
+    /// The installed programs: the service, the command line program, the
+    /// remove program and the window, in that order.
     pub programs: Vec<ProgramView>,
     /// The window's libraries, judged as the window is, in the order of
     /// `WINDOW_LIBRARY_NAMES`; each is optional.
     pub libraries: Vec<ProgramView>,
     /// The Start menu's shortcut: where it goes and what stands there.
     pub start_menu: shortcut::View,
+    /// The entry under "Installed apps": whether it is there and every
+    /// value that differs from what install writes.
+    pub installed_apps: installed_apps::View,
     /// The staging folder `gputuner service stage` fills, beside the
     /// program folder: whether it is there and passes the trust check.
     pub staging_folder: FolderView,
@@ -305,6 +310,7 @@ pub fn status(env: &Env<'_>) -> StatusReport {
         programs,
         libraries,
         start_menu: shortcut::view(env),
+        installed_apps: installed_apps::view(env),
         staging_folder,
         data_folder,
         log,

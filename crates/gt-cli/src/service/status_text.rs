@@ -11,6 +11,7 @@ use gt_platform::{PIPE_NAME, SERVICE_LOG_NAME, SERVICE_NAME};
 use gt_svcctl::{FailureActions, Registration, Status, TYPE_OWN_PROCESS};
 
 use super::env::PipeState;
+use super::installed_apps;
 use super::shortcut::{self, Found};
 use super::status::{FolderView, Judged, PipeView, ProgramView, Server, ServiceView, StatusReport};
 use super::text::{self, printable, LogTail};
@@ -239,6 +240,34 @@ fn shortcut_text(view: &shortcut::View) -> String {
     format!("Start menu shortcut {path}: {state}")
 }
 
+/// The lines about the entry under "Installed apps": one line, and under it
+/// every difference from what install writes. What the registry holds is
+/// made safe to print.
+fn installed_apps_text(out: &mut String, view: &installed_apps::View) {
+    let head = format!("Installed apps entry {}", printable(&view.key));
+    match &view.found {
+        Err(reason) => {
+            let _ = writeln!(out, "{head}: could not be read ({})", printable(reason));
+        }
+        Ok(None) => {
+            let _ = writeln!(out, "{head}: not there");
+        }
+        Ok(Some(_)) if view.differences.is_empty() => {
+            let _ = writeln!(out, "{head}: there, as install writes it");
+        }
+        Ok(Some(_)) => {
+            let _ = writeln!(out, "{head}: there, and DIFFERS from what install writes:");
+            for difference in &view.differences {
+                let _ = writeln!(out, "    - {}", printable(difference));
+            }
+            let _ = writeln!(
+                out,
+                "    'gputuner service install' from an administrator terminal rewrites it."
+            );
+        }
+    }
+}
+
 /// The report as text for people.
 pub fn to_text(report: &StatusReport) -> String {
     let mut out = String::new();
@@ -279,6 +308,7 @@ pub fn to_text(report: &StatusReport) -> String {
     }
     let _ = writeln!(out, "  {}", libraries_text(&report.libraries));
     let _ = writeln!(out, "{}", shortcut_text(&report.start_menu));
+    installed_apps_text(&mut out, &report.installed_apps);
     let folder = &report.staging_folder;
     let _ = writeln!(
         out,

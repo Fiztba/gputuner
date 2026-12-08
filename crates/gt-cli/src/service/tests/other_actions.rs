@@ -2,7 +2,7 @@
 
 use std::os::windows::fs::OpenOptionsExt;
 
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::CLI_EXE_NAME;
 use gt_svcctl::{StartType, State, SvcError};
 
 use super::super::env::Env;
@@ -36,12 +36,18 @@ fn uninstall_stops_deletes_removes_the_programs_and_keeps_the_data_folder() {
             "set_failure_actions(none)",
             "request_stop",
             format!("wait_exit({OLD_PID})").as_str(),
-            // Stopped first; the override values go before the service.
+            // Stopped first; the override values and a CPU cap left in
+            // the power plan go before the service.
             "remove_own_overrides(GPUTuner2)",
+            "put_back_cpu_cap(GPUTuner2)",
             "delete",
             "unregister_for_safe_mode",
+            // Where the shortcut goes: the entry under "Installed apps".
+            "remove_installed_apps_entry",
         ]
     );
+    // Nothing was registered for a restart without --at-restart.
+    assert!(machine.at_restart.registered.borrow().is_empty());
     assert_eq!(machine.hooks.opened.borrow()[0], (OLD_PID, 3), "opened before the stop was sent");
     assert_eq!(machine.ways_out.registered.get(), Some(false));
     assert!(machine.control.registration().is_none());
@@ -69,10 +75,19 @@ fn uninstall_stops_deletes_removes_the_programs_and_keeps_the_data_folder() {
     assert_eq!(report.lines, *machine.hooks.said.borrow());
 
     // Safe to repeat: nothing is registered and nothing is left to remove;
-    // the removal of the override values is made again all the same.
+    // the removal of the override values and the cap's put-back are made
+    // again all the same.
     machine.events.borrow_mut().clear();
     uninstall(&machine.env()).unwrap();
-    assert_eq!(machine.events(), ["probe", "remove_own_overrides(GPUTuner2)"]);
+    assert_eq!(
+        machine.events(),
+        [
+            "probe",
+            "remove_own_overrides(GPUTuner2)",
+            "put_back_cpu_cap(GPUTuner2)",
+            "remove_installed_apps_entry"
+        ]
+    );
     assert!(machine.said().contains("The service is not registered for Safe Mode."));
     let said = machine.said();
     assert!(said.contains("The service GPUTuner2Service is not registered."), "{said}");
@@ -88,7 +103,7 @@ fn uninstall_without_rights_refuses_and_touches_nothing() {
     assert!(error.to_string().ends_with(" service uninstall"), "{error}");
     assert!(machine.events().is_empty());
     assert_eq!(machine.control.state(), Some(State::Running));
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
     type Run = for<'a, 'b> fn(&'a Env<'b>) -> Result<Report, ActionError>;
     let others: [(&str, Run); 2] = [("start", start), ("stop", stop)];
     for (action, run) in others {
@@ -143,7 +158,7 @@ fn uninstall_leaves_a_service_of_that_name_that_is_not_this_apps_alone() {
     // not stopped, not deleted, and the programs are where they were.
     assert_eq!(machine.events(), ["probe"]);
     assert_eq!(machine.control.state(), Some(State::Running));
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
 }
 
 #[test]
@@ -170,7 +185,13 @@ fn a_registration_that_is_only_marked_for_deletion_is_explained() {
     uninstall(&machine.env()).unwrap();
     assert_eq!(
         machine.events(),
-        ["probe", "remove_own_overrides(GPUTuner2)", "unregister_for_safe_mode"]
+        [
+            "probe",
+            "remove_own_overrides(GPUTuner2)",
+            "put_back_cpu_cap(GPUTuner2)",
+            "unregister_for_safe_mode",
+            "remove_installed_apps_entry"
+        ]
     );
     assert!(machine.said().contains("was removed earlier."), "{}", machine.said());
     assert!(machine.said().contains("only marked it for deletion"), "{}", machine.said());
@@ -208,6 +229,9 @@ fn uninstall_lists_what_it_could_not_remove_and_the_commands_that_finish_the_job
     ] {
         assert!(said.contains(part), "{part:?} missing from:\n{said}");
     }
+    // Without --at-restart nothing is renamed or registered.
+    assert!(machine.at_restart.registered.borrow().is_empty());
+    assert!(!said.contains("next restart"), "{said}");
 }
 
 #[test]
@@ -216,7 +240,7 @@ fn uninstall_deletes_nothing_in_a_program_folder_that_is_not_trusted_or_not_its_
     Machine::let_users_write(&machine.program_dir);
     uninstall(&machine.env()).unwrap();
     assert!(machine.control.registration().is_none(), "the registration is still removed");
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
     let said = machine.said();
     assert!(said.contains("is not trusted (it can be written by S-1-5-32-545"), "{said}");
     assert!(said.contains("so nothing in it was deleted"), "{said}");
@@ -231,7 +255,7 @@ fn uninstall_deletes_nothing_in_a_program_folder_that_is_not_trusted_or_not_its_
         Some(Box::new(move || Machine::let_users_write(&folder)));
     uninstall(&machine.env()).unwrap();
     assert!(machine.control.registration().is_none());
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
     assert!(machine.said().contains("so nothing in it was deleted"), "{}", machine.said());
 
     // Files install did not put there are never removed, so the folder
@@ -253,7 +277,7 @@ fn uninstall_that_cannot_stop_the_service_says_what_state_it_is_left_in() {
     assert!(text.contains("left disabled and registered"), "{text}");
     assert!(!machine.events().contains(&"delete".to_owned()));
     // Nothing was removed while the service might still be running.
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
 }
 
 #[test]
@@ -263,7 +287,7 @@ fn start_starts_a_stopped_service_and_reports_the_process() {
     assert_eq!(machine.events(), ["start"]);
     assert_eq!(machine.said(), format!("The GPUTuner service is running, process id {NEW_PID}."));
     // The lock was taken and released.
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
 
     // Already running: nothing is asked of Windows.
     machine.events.borrow_mut().clear();

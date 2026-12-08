@@ -3,7 +3,7 @@
 
 use gt_platform::pipe_peer::PipePeer;
 use gt_platform::secure_dir;
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, SERVICE_LOG_NAME, SERVICE_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, SERVICE_LOG_NAME, SERVICE_NAME};
 use gt_svcctl::{ServiceControl, StartType, State, Status, SvcError};
 use serde_json::{json, Value};
 
@@ -40,16 +40,19 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
          Program folder {}: does not exist\n  \
          gputuner-service.exe: not there\n  \
          gputuner.exe: not there\n  \
+         gputuner-remove.exe: not there\n  \
          gputuner-window.exe: no window is installed (not a fault: a build may come without \
          one)\n  \
          the window's libraries: none installed (not a fault: only a window that carries .NET \
          has them)\n\
          Start menu shortcut {}: not there\n\
+         Installed apps entry {}: not there\n\
          Staging folder {}-staged: none (only 'gputuner service stage' makes one)\n\
          Data folder {}: does not exist\n\
          Service log (service.log): none yet\n",
         machine.program_dir.display(),
         machine.start_menu.dir.join("GPUTuner.lnk").display(),
+        super::FAKE_ENTRY_KEY,
         machine.program_dir.display(),
         machine.data_dir.display()
     );
@@ -76,6 +79,15 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
     );
     assert_eq!(json["programs"][0]["name"], SERVICE_EXE_NAME);
     assert_eq!(json["programs"][1]["exists"], json!(false));
+    assert_eq!(json["programs"][2]["name"], REMOVE_EXE_NAME);
+    assert_eq!(json["programs"][2]["exists"], json!(false));
+    assert_eq!(json["programs"][2]["optional"], json!(false));
+    assert_eq!(json["programs"].as_array().unwrap().len(), 4);
+    assert_eq!(json["installed_apps_entry"]["key"], super::FAKE_ENTRY_KEY);
+    assert_eq!(json["installed_apps_entry"]["exists"], json!(false));
+    assert_eq!(json["installed_apps_entry"]["as_install_writes"], Value::Null);
+    assert_eq!(json["installed_apps_entry"]["differences"], json!([]));
+    assert_eq!(json["installed_apps_entry"]["problem"], Value::Null);
     assert_eq!(json["log"]["exists"], json!(false));
 }
 
@@ -122,10 +134,12 @@ fn a_finished_install_is_reported_as_running_and_as_install_writes_it() {
     assert_eq!(report.pipe.owner_trusted, Some(true));
     assert_eq!(report.program_folder.check, Judged::Passes);
     assert_eq!(report.data_folder.check, Judged::Passes);
-    // The two programs pass; this build had no window, which is no fault.
-    assert!(report.programs[..2].iter().all(|program| program.check == Judged::Passes));
-    assert_eq!(report.programs[2].check, Judged::Missing);
-    assert!(report.programs[2].optional);
+    // The three programs pass; this build had no window, which is no fault.
+    assert!(report.programs[..3].iter().all(|program| program.check == Judged::Passes));
+    assert_eq!(report.programs[2].name, REMOVE_EXE_NAME);
+    assert!(!report.programs[2].optional);
+    assert_eq!(report.programs[3].check, Judged::Missing);
+    assert!(report.programs[3].optional);
     assert!(report.administrator_rights);
 
     let text = to_text(&report);
@@ -144,7 +158,8 @@ fn a_finished_install_is_reported_as_running_and_as_install_writes_it() {
         "  owner: SYSTEM (S-1-5-18)\n",
         "  that process is the installed service\n",
         ": passes the trust check\n  gputuner-service.exe: passes the file check\n  \
-         gputuner.exe: passes the file check\n",
+         gputuner.exe: passes the file check\n  gputuner-remove.exe: passes the file check\n",
+        &format!("Installed apps entry {}: there, as install writes it\n", super::FAKE_ENTRY_KEY),
         "Service log (service.log), its end:\n  2026-11-11T10:00:00Z gputuner-service started \
          ?(version 9.9.9)\n",
     ] {
@@ -168,6 +183,10 @@ fn a_finished_install_is_reported_as_running_and_as_install_writes_it() {
     assert_eq!(json["pipe"]["served_by_service"], json!(true));
     assert_eq!(json["program_folder"]["passes_trust_check"], json!(true));
     assert_eq!(json["programs"][0]["passes_file_check"], json!(true));
+    assert_eq!(json["programs"][2]["name"], REMOVE_EXE_NAME);
+    assert_eq!(json["programs"][2]["passes_file_check"], json!(true));
+    assert_eq!(json["installed_apps_entry"]["exists"], json!(true));
+    assert_eq!(json["installed_apps_entry"]["as_install_writes"], json!(true));
     assert_eq!(json["log"]["tail"].as_array().unwrap().len(), 1);
     // One object, every name in snake_case.
     let mut names = Vec::new();
@@ -407,6 +426,42 @@ impl super::super::env::WaysOut for ReadOnlyWaysOut {
     fn remove_own_overrides(&self, _: &std::path::Path) -> crate::ceiling::offline::Removal {
         panic!("status must never remove anything")
     }
+
+    fn put_back_cpu_cap(&self, _: &std::path::Path) -> super::super::env::CapPutBack {
+        panic!("status must never write the power plan")
+    }
+}
+
+/// For the live test: any registration of a deletion panics before it is
+/// made.
+struct NoRestartRegistration;
+
+impl super::super::env::AtRestart for NoRestartRegistration {
+    fn delete_at_restart(&self, _: &std::path::Path) -> Result<(), String> {
+        panic!("status must never register a deletion")
+    }
+}
+
+/// For the live test: the entry under "Installed apps" is read on this
+/// machine; anything that would write panics before it is made.
+struct ReadOnlyInstalledApps;
+
+impl super::super::env::InstalledApps for ReadOnlyInstalledApps {
+    fn key_name(&self) -> String {
+        super::super::real::RealInstalledApps.key_name()
+    }
+
+    fn read(&self) -> Result<Option<Vec<(String, gt_platform::installed_apps::RegData)>>, String> {
+        super::super::real::RealInstalledApps.read()
+    }
+
+    fn write(&self, _: &gt_platform::installed_apps::UninstallEntry) -> Result<(), String> {
+        panic!("status must never write the registry")
+    }
+
+    fn remove(&self) -> Result<bool, String> {
+        panic!("status must never write the registry")
+    }
 }
 
 /// The one test that asks the real service control manager, and only asks:
@@ -421,7 +476,18 @@ fn live_status_agrees_with_the_real_service_control_manager_and_changes_nothing(
     let ways_out = ReadOnlyWaysOut;
     // The Start menu is only looked at: its path, and what stands there.
     let start_menu = super::super::shell_link::RealStartMenu;
-    let env = super::super::real::env(&control, &hooks, &ways_out, &start_menu, &clock);
+    // The entry under "Installed apps" is only read; nothing is registered.
+    let at_restart = NoRestartRegistration;
+    let installed_apps = ReadOnlyInstalledApps;
+    let env = super::super::real::env(
+        &control,
+        &hooks,
+        &ways_out,
+        &start_menu,
+        &at_restart,
+        &installed_apps,
+        &clock,
+    );
     let report = status(&env);
     let text = to_text(&report);
     eprintln!("{text}");
@@ -443,8 +509,9 @@ fn live_status_agrees_with_the_real_service_control_manager_and_changes_nothing(
     assert!(report.data_folder.path.is_ok(), "{:?}", report.data_folder.path);
     let program_dir = report.program_folder.path.as_ref().unwrap();
     assert!(program_dir.ends_with("GPUTuner2"), "{program_dir:?}");
-    assert_eq!(report.programs.len(), 3);
+    assert_eq!(report.programs.len(), 4);
     assert_eq!(report.programs[0].name, SERVICE_EXE_NAME);
     assert_eq!(report.programs[1].name, CLI_EXE_NAME);
-    assert_eq!(report.programs[2].name, gt_platform::WINDOW_EXE_NAME);
+    assert_eq!(report.programs[2].name, REMOVE_EXE_NAME);
+    assert_eq!(report.programs[3].name, gt_platform::WINDOW_EXE_NAME);
 }

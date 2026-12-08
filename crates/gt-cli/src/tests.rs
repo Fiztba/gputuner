@@ -128,7 +128,31 @@ fn service_actions_parse() {
         assert!(matches!(parse(&args), Err(CliError::Usage(_))), "{wrong:?}");
     }
     assert_eq!(service(&["service", "install"]), Action::Install);
-    assert_eq!(service(&["service", "uninstall"]), Action::Uninstall);
+    assert_eq!(service(&["service", "uninstall"]), Action::Uninstall { at_restart: false });
+    assert_eq!(
+        service(&["service", "uninstall", "--at-restart"]),
+        Action::Uninstall { at_restart: true }
+    );
+    assert_eq!(
+        service(&["--at-restart", "service", "uninstall"]),
+        Action::Uninstall { at_restart: true }
+    );
+    // It belongs to uninstall alone.
+    for wrong in [
+        &["service", "install", "--at-restart"][..],
+        &["service", "stage", "--at-restart"],
+        &["service", "status", "--at-restart"],
+        &["service", "--at-restart"],
+        &["status", "--at-restart"],
+    ] {
+        let args: Vec<String> = wrong.iter().map(|word| (*word).to_owned()).collect();
+        match parse(&args) {
+            Err(CliError::Usage(message)) => {
+                assert!(message.contains("--at-restart applies only to"), "{wrong:?}: {message}");
+            }
+            other => panic!("{wrong:?}: {other:?}"),
+        }
+    }
     assert_eq!(service(&["service", "start"]), Action::Start);
     assert_eq!(service(&["service", "stop"]), Action::Stop);
     assert_eq!(parsed(&["service", "--help"]), Ok(Invocation::Help));
@@ -161,6 +185,8 @@ fn the_usage_text_lists_the_service_actions_and_the_exit_codes() {
         "service install",
         "SYSTEM or Administrators own and nobody else can write",
         "service uninstall",
+        "--at-restart",
+        "Installed apps",
         "service start",
         "service stop",
         "administrator terminal",

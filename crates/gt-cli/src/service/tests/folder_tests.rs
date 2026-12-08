@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Kind};
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{Clock, State};
 
 use super::super::env::LOCK_FILE_NAME;
@@ -39,7 +38,7 @@ fn a_lock_file_left_by_a_power_failure_is_removed_and_taken_anew() {
     assert!(!path.exists());
     std::fs::write(&path, b"").unwrap();
     install(&env).unwrap();
-    assert_eq!(Machine::names_in(&machine.program_dir), [SERVICE_EXE_NAME, CLI_EXE_NAME]);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
 }
 
 /// The folder a data folder was set aside as, holding a baseline file, and

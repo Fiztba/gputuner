@@ -6,9 +6,11 @@
 //! runs the real install.
 
 mod leftovers_tests;
+mod open_tests;
 mod pack_tests;
 mod payload_tests;
 mod process_tests;
+mod removal_tests;
 mod steps_tests;
 mod unpack_tests;
 mod words_tests;
@@ -19,12 +21,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Kind, Trust};
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 
 use crate::codec::Cabinet;
 use crate::payload::{write_payload, MAGIC};
 use crate::sha256;
-use crate::steps::{Clock, Dialog, Machine, Running, SetupLock};
+use crate::steps::{Clock, Dialog, Ending, Machine, Running, SetupLock};
 use crate::words::{Page, PageKind};
 
 /// An account outside the trust that `icacls` can give an entry to on every
@@ -53,9 +55,13 @@ pub fn sample_bytes(seed: u8, len: usize) -> Vec<u8> {
         .collect()
 }
 
-/// The two programs every build holds, with sample contents.
-pub fn two_programs() -> Vec<(&'static str, Vec<u8>)> {
-    vec![(SERVICE_EXE_NAME, sample_bytes(1, 5000)), (CLI_EXE_NAME, sample_bytes(2, 2500))]
+/// The three programs every build holds, with sample contents.
+pub fn required_programs() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        (SERVICE_EXE_NAME, sample_bytes(1, 5000)),
+        (CLI_EXE_NAME, sample_bytes(2, 2500)),
+        (REMOVE_EXE_NAME, sample_bytes(4, 1800)),
+    ]
 }
 
 /// A payload of `files` written by the pack code, in pieces of 1000 bytes.
@@ -175,27 +181,36 @@ pub enum Shown {
     End(Page),
 }
 
-/// A dialog that answers the question as told and notes every page.
+/// A dialog that answers the question as told, leaves every end page as
+/// told (Close, or Open GPUTuner where the page has it), and notes every
+/// page.
 pub struct FakeDialog {
     pub answer: bool,
+    /// How the person leaves an end page that has Open GPUTuner; every
+    /// other end page is closed.
+    pub ending: Ending,
     pub shown: Vec<Shown>,
 }
 
 impl FakeDialog {
     pub fn answering(answer: bool) -> Self {
-        Self { answer, shown: Vec::new() }
+        Self { answer, ending: Ending::Closed, shown: Vec::new() }
     }
 
-    /// The end page shown, the only one.
-    pub fn end(&self) -> &Page {
-        let ends: Vec<&Page> = self
-            .shown
+    /// The end pages shown, in order.
+    pub fn ends(&self) -> Vec<&Page> {
+        self.shown
             .iter()
             .filter_map(|shown| match shown {
                 Shown::End(page) => Some(page),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// The end page shown, the only one.
+    pub fn end(&self) -> &Page {
+        let ends = self.ends();
         assert_eq!(ends.len(), 1, "{:?}", self.shown);
         ends[0]
     }
@@ -221,8 +236,13 @@ impl Dialog for FakeDialog {
         self.shown.push(Shown::Working(page.clone()));
     }
 
-    fn show_end(&mut self, page: &Page) {
+    fn show_end(&mut self, page: &Page) -> Ending {
         self.shown.push(Shown::End(page.clone()));
+        if page.buttons.iter().any(|button| button.id == crate::words::OPEN) {
+            self.ending
+        } else {
+            Ending::Closed
+        }
     }
 }
 
@@ -278,10 +298,19 @@ pub struct FakeMachine {
     pub trust: Trust,
     pub plan: Plan,
     pub at_start: RefCell<Option<AtStart>>,
+    /// What asking the shell to open the window gives.
+    pub open_result: Result<(), String>,
+    /// Every window the shell was asked to open.
+    pub opened: RefCell<Vec<PathBuf>>,
+    /// Whether the Start menu's shortcut is there after install.
+    pub shortcut: bool,
+    /// How often the steps looked for the shortcut.
+    pub shortcut_looks: Cell<u32>,
 }
 
 impl FakeMachine {
-    /// An elevated administrator; nothing installed; install ends with 0.
+    /// An elevated administrator; nothing installed; install ends with 0;
+    /// the shell opens what it is asked to; the shortcut is there after.
     pub fn new(temp: &Temp) -> Self {
         let programs = temp.dir("Program Files");
         Self {
@@ -292,6 +321,10 @@ impl FakeMachine {
             trust: temp.trust.clone(),
             plan: Plan::Ends { code: 0, output: "install: line one\ninstall: line two\n".into(), after: 3 },
             at_start: RefCell::new(None),
+            open_result: Ok(()),
+            opened: RefCell::new(Vec::new()),
+            shortcut: true,
+            shortcut_looks: Cell::new(0),
         }
     }
 
@@ -310,10 +343,17 @@ impl FakeMachine {
     }
 }
 
-/// The fake started install.
+/// The fake started install (or uninstall).
 pub struct FakeRunning {
     looks: Rc<Cell<u32>>,
     plan: Plan,
+}
+
+impl FakeRunning {
+    /// A started program that does as `plan` says.
+    pub fn new(plan: Plan) -> Self {
+        Self { looks: Rc::default(), plan }
+    }
 }
 
 impl Running for FakeRunning {
@@ -377,6 +417,16 @@ impl Machine for FakeMachine {
         if let Plan::NotStarted(why) = &self.plan {
             return Err(why.clone());
         }
-        Ok(Box::new(FakeRunning { looks: Rc::default(), plan: self.plan.clone() }))
+        Ok(Box::new(FakeRunning::new(self.plan.clone())))
+    }
+
+    fn open_window(&self, window: &Path) -> Result<(), String> {
+        self.opened.borrow_mut().push(window.to_path_buf());
+        self.open_result.clone()
+    }
+
+    fn start_menu_shortcut_exists(&self) -> bool {
+        self.shortcut_looks.set(self.shortcut_looks.get() + 1);
+        self.shortcut
     }
 }

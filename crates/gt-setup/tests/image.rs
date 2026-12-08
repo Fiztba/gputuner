@@ -1,7 +1,12 @@
-//! Reads the built programs' files: the setup's import table may name only
-//! the libraries of the design's list ("What it cannot close", under "The
-//! setup program" in docs/ARCHITECTURE.md), its delay-import table must be
-//! empty, and each dialog program carries exactly one manifest, its own.
+//! Reads the built programs' files: the import tables of the setup and of
+//! the remove program may name only the libraries of the design's list
+//! ("What it cannot close", under "The setup program" in
+//! docs/ARCHITECTURE.md; the remove program "holds the setup's rules for
+//! itself"), their delay-import tables must be empty, and each dialog
+//! program (`gputuner-setup`, `gputuner-remove`, `gputuner-setup-preview`)
+//! carries exactly one manifest, its own, the version resource and the icon
+//! group the build script writes (`tests/support/expect.rs` says what they
+//! must be). `gputuner-pack` carries none of these.
 //!
 //! The PE format, as Microsoft Learn's "PE Format" documents it:
 //! <https://learn.microsoft.com/en-us/windows/win32/debug/pe-format>
@@ -20,8 +25,8 @@
 //!   name entries at offset 12 and of id entries at 14, followed by entries
 //!   of 8 bytes (name or id, then an offset whose high bit marks a
 //!   subdirectory), offsets counted from the section's start; data entries
-//!   hold the data's relative virtual address and size. Type 24 is
-//!   RT_MANIFEST.
+//!   hold the data's relative virtual address and size (the reader is
+//!   `tests/support/read.rs`, shared with `tests/resources.rs`).
 //!
 //! Which build is judged. The setup that ships is built with
 //! `cargo build --release` (the root's release profile has thin LTO).
@@ -31,18 +36,33 @@
 //! `WS2_32.dll` from the standard library, `bcrypt.dll`, `cfgmgr32.dll`,
 //! `pdh.dll`, `powrprof.dll`, `setupapi.dll` from `gt-platform`, even for an
 //! empty `main`). So when this test is itself a debug build, it builds the
-//! setup in release, in a target folder of its own beside this build's,
-//! and judges that file; the debug build's table is printed for reading
-//! and not judged. Run with `--release`, it judges
-//! `CARGO_BIN_EXE_gputuner-setup` itself.
+//! setup and the remove program in release, in a target folder of its own
+//! beside this build's, and judges those files; the debug build's tables
+//! are printed for reading and not judged. Run with `--release`, it judges
+//! `CARGO_BIN_EXE_gputuner-setup` and `CARGO_BIN_EXE_gputuner-remove`
+//! themselves. The resources are judged on both builds.
 //!
 //! The setup that is shipped, built with its payload, is judged as well
 //! when its path is given in `GT_SETUP_VERIFY_IMAGE`: the same import
-//! rules, an empty delay-import table and exactly one manifest, the
-//! setup's. `gputuner-pack` prints that command after the build command.
+//! rules, an empty delay-import table, exactly one manifest, the setup's,
+//! and the setup's version and icons. `gputuner-pack` prints that command
+//! after the build command.
+//!
+//! No program is started: every judgement reads the file.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
+
+#[allow(dead_code)]
+#[path = "support/expect.rs"]
+mod expect;
+#[allow(dead_code)]
+#[path = "support/read.rs"]
+mod read;
+
+use expect::Expected;
+use read::{u16_at, u32_at};
 
 /// The libraries the setup's import table may name, in lower case; and
 /// every API set (`api-ms-win-*`).
@@ -66,14 +86,6 @@ struct Image {
     sections: Vec<(u32, u32, u32, u32)>,
     /// (RVA, size) per data directory.
     directories: Vec<(u32, u32)>,
-}
-
-fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([bytes[at], bytes[at + 1]])
-}
-
-fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
 impl Image {
@@ -167,37 +179,31 @@ impl Image {
         names
     }
 
-    /// The (id, language, contents) of every RT_MANIFEST resource.
-    fn manifests(&self) -> Vec<(u32, u32, String)> {
+    /// Every resource: (type, id, language, bytes).
+    fn resources(&self) -> Vec<expect::Resource> {
         let (rva, size) = self.directory(2);
         if rva == 0 || size == 0 {
             return Vec::new();
         }
         let base = self.offset(rva);
-        let entries = |table: usize| -> Vec<(u32, u32)> {
-            let at = base + table;
-            let count = usize::from(u16_at(&self.bytes, at + 12)) + usize::from(u16_at(&self.bytes, at + 14));
-            (0..count)
-                .map(|i| (u32_at(&self.bytes, at + 16 + 8 * i), u32_at(&self.bytes, at + 20 + 8 * i)))
-                .collect()
-        };
-        let mut found = Vec::new();
-        for (kind, types) in entries(0) {
-            if kind != 24 || types & 0x8000_0000 == 0 {
-                continue;
-            }
-            for (id, names) in entries((types & 0x7fff_ffff) as usize) {
-                assert!(names & 0x8000_0000 != 0, "a manifest without a language level");
-                for (language, data) in entries((names & 0x7fff_ffff) as usize) {
-                    let data = base + data as usize;
-                    let (data_rva, data_size) = (u32_at(&self.bytes, data), u32_at(&self.bytes, data + 4));
-                    let start = self.offset(data_rva);
-                    let text = String::from_utf8_lossy(&self.bytes[start..start + data_size as usize]);
-                    found.push((id, language, text.into_owned()));
-                }
-            }
-        }
-        found
+        let section = &self.bytes[base..base + size as usize];
+        read::tree(section)
+            .leaves
+            .into_iter()
+            .map(|leaf| {
+                let start = self.offset(leaf.data_field);
+                (leaf.kind, leaf.id, leaf.language, self.bytes[start..start + leaf.size as usize].to_vec())
+            })
+            .collect()
+    }
+
+    /// The (id, language, contents) of every RT_MANIFEST resource.
+    fn manifests(&self) -> Vec<(u32, u32, String)> {
+        self.resources()
+            .into_iter()
+            .filter(|r| r.0 == read::RT_MANIFEST)
+            .map(|(_, id, language, data)| (id, language, String::from_utf8_lossy(&data).into_owned()))
+            .collect()
     }
 }
 
@@ -207,27 +213,38 @@ fn allowed(name: &str) -> bool {
     name.starts_with("api-ms-win-") || ALLOWED.contains(&name.as_str())
 }
 
-/// The setup program that is judged (see the module's documentation).
-fn setup_to_judge() -> PathBuf {
-    let built = PathBuf::from(env!("CARGO_BIN_EXE_gputuner-setup"));
-    if !cfg!(debug_assertions) {
-        return built;
-    }
-    let profile_dir = built.parent().unwrap();
-    let target = profile_dir.parent().unwrap().join("setup-import-check");
-    let status = Command::new(env!("CARGO"))
-        .args(["build", "--release", "-p", "gt-setup", "--bin", "gputuner-setup", "--target-dir"])
-        .arg(&target)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .env_remove("GPUTUNER_SETUP_PAYLOAD")
-        .status()
-        .expect("cargo could not be started");
-    assert!(status.success(), "the release build of the setup failed");
-    target.join("release").join("gputuner-setup.exe")
+/// The setup and the remove program as built for this test run.
+const SETUP_EXE: &str = env!("CARGO_BIN_EXE_gputuner-setup");
+const REMOVE_EXE: &str = env!("CARGO_BIN_EXE_gputuner-remove");
+const PREVIEW_EXE: &str = env!("CARGO_BIN_EXE_gputuner-setup-preview");
+const PACK_EXE: &str = env!("CARGO_BIN_EXE_gputuner-pack");
+
+/// The release builds of the setup and of the remove program that are
+/// judged (see the module's documentation), built once for every test.
+fn release_builds() -> &'static (PathBuf, PathBuf) {
+    static BUILT: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        if !cfg!(debug_assertions) {
+            return (PathBuf::from(SETUP_EXE), PathBuf::from(REMOVE_EXE));
+        }
+        let profile_dir = Path::new(SETUP_EXE).parent().unwrap();
+        let target = profile_dir.parent().unwrap().join("setup-import-check");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "--release", "-p", "gt-setup", "--bin", "gputuner-setup", "--bin", "gputuner-remove"])
+            .arg("--target-dir")
+            .arg(&target)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env_remove("GPUTUNER_SETUP_PAYLOAD")
+            .status()
+            .expect("cargo could not be started");
+        assert!(status.success(), "the release build of the setup and the remove program failed");
+        let release = target.join("release");
+        (release.join("gputuner-setup.exe"), release.join("gputuner-remove.exe"))
+    })
 }
 
-/// Judges the import table and the delay imports of the setup at `path`,
-/// printing what it found.
+/// Judges the import table and the delay imports of the program at
+/// `path`, printing what it found.
 fn judge_imports(path: &Path) {
     let image = Image::read(path);
     let names = image.imports();
@@ -246,23 +263,35 @@ fn judge_imports(path: &Path) {
     }
 }
 
-#[test]
-fn the_setups_import_table_names_only_the_allowed_libraries_and_it_delays_none() {
-    let debug = PathBuf::from(env!("CARGO_BIN_EXE_gputuner-setup"));
-    let judged = setup_to_judge();
-    if judged != debug {
-        let names = Image::read(&debug).imports();
-        println!("For reading only, the import table of this debug build {}:", debug.display());
+/// Judges the import table of a release build, printing the table of this
+/// test run's own build of the same program for reading when it differs.
+fn judge_release_imports(own: &str, release: &Path) {
+    let own = Path::new(own);
+    if release != own {
+        let names = Image::read(own).imports();
+        println!("For reading only, the import table of this debug build {}:", own.display());
         for name in &names {
             println!("  {name}{}", if allowed(name) { "" } else { "   (outside the list)" });
         }
     }
-    judge_imports(&judged);
+    judge_imports(release);
+}
+
+#[test]
+fn the_setups_import_table_names_only_the_allowed_libraries_and_it_delays_none() {
+    judge_release_imports(SETUP_EXE, &release_builds().0);
+}
+
+/// The remove program holds the setup's rules for itself: the same list.
+#[test]
+fn the_remove_programs_import_table_names_only_the_allowed_libraries_and_it_delays_none() {
+    judge_release_imports(REMOVE_EXE, &release_builds().1);
 }
 
 /// The file named in `GT_SETUP_VERIFY_IMAGE` (the setup that is to ship,
 /// built with its payload) is judged as the release copy is: import table,
-/// delay imports and manifest. Without the variable it does nothing.
+/// delay imports, manifest, version and icons. Without the variable it
+/// does nothing.
 #[test]
 fn the_setup_named_in_the_environment_passes_every_check_on_its_file() {
     let Some(path) = std::env::var_os("GT_SETUP_VERIFY_IMAGE") else {
@@ -271,13 +300,14 @@ fn the_setup_named_in_the_environment_passes_every_check_on_its_file() {
     };
     let path = PathBuf::from(path);
     judge_imports(&path);
-    judge_setup_manifest(&Image::read(&path));
+    judge_dialog_program(&path, &expect::SETUP);
+    judge_administrator_manifest(&Image::read(&path));
     println!("{} passes.", path.display());
 }
 
-/// The setup's manifest: exactly one, id 1, asking for administrator
-/// rights, naming common controls 6, per-monitor aware.
-fn judge_setup_manifest(image: &Image) {
+/// A manifest that asks for administrator rights: exactly one, id 1,
+/// naming common controls 6, per-monitor aware.
+fn judge_administrator_manifest(image: &Image) {
     let manifests = image.manifests();
     assert_eq!(manifests.len(), 1, "{:?}", manifests.iter().map(|(id, lang, _)| (id, lang)).collect::<Vec<_>>());
     let (id, _, text) = &manifests[0];
@@ -287,14 +317,45 @@ fn judge_setup_manifest(image: &Image) {
     assert!(text.contains("PerMonitorV2"), "{text}");
 }
 
+/// Every resource of a dialog program's file: exactly one manifest, its
+/// own; the version; the icon group and its images.
+fn judge_dialog_program(path: &Path, expected: &Expected) {
+    let resources = Image::read(path).resources();
+    let what = path.display().to_string();
+    println!("The resources of {what}:");
+    for (kind, id, language, data) in &resources {
+        println!("  type {kind:2}, id {id}, language {language:#06x}, {} bytes", data.len());
+    }
+    expect::judge(&what, &resources, expected);
+}
+
 #[test]
-fn the_setup_carries_one_manifest_that_asks_for_administrator_rights() {
-    judge_setup_manifest(&Image::read(Path::new(env!("CARGO_BIN_EXE_gputuner-setup"))));
+fn the_setup_carries_its_own_manifest_version_and_icon() {
+    judge_dialog_program(Path::new(SETUP_EXE), &expect::SETUP);
+    judge_dialog_program(&release_builds().0, &expect::SETUP);
+}
+
+#[test]
+fn the_remove_program_carries_its_own_manifest_version_and_icon() {
+    judge_dialog_program(Path::new(REMOVE_EXE), &expect::REMOVE);
+    judge_dialog_program(&release_builds().1, &expect::REMOVE);
+}
+
+#[test]
+fn the_preview_carries_its_own_manifest_version_and_icon() {
+    judge_dialog_program(Path::new(PREVIEW_EXE), &expect::PREVIEW);
+}
+
+#[test]
+fn the_setup_and_the_remove_program_ask_for_administrator_rights() {
+    for path in [SETUP_EXE, REMOVE_EXE] {
+        judge_administrator_manifest(&Image::read(Path::new(path)));
+    }
 }
 
 #[test]
 fn the_preview_carries_one_manifest_that_asks_for_no_rights() {
-    let image = Image::read(Path::new(env!("CARGO_BIN_EXE_gputuner-setup-preview")));
+    let image = Image::read(Path::new(PREVIEW_EXE));
     let manifests = image.manifests();
     assert_eq!(manifests.len(), 1);
     let text = &manifests[0].2;
@@ -303,18 +364,32 @@ fn the_preview_carries_one_manifest_that_asks_for_no_rights() {
     assert!(text.contains(r#"name="Microsoft.Windows.Common-Controls" version="6.0.0.0""#), "{text}");
 }
 
+/// The pack tool is a console program for the developer: no version, no
+/// icon, and no manifest of ours (the toolchain's default one may be
+/// there).
 #[test]
-fn the_pack_tool_does_not_carry_a_dialog_programs_manifest() {
-    let image = Image::read(Path::new(env!("CARGO_BIN_EXE_gputuner-pack")));
-    for (_, _, text) in image.manifests() {
-        assert!(!text.contains("GPUTuner.Setup"), "{text}");
+fn the_pack_tool_carries_no_resources_of_ours() {
+    let resources = Image::read(Path::new(PACK_EXE)).resources();
+    for (kind, id, language, data) in &resources {
+        println!("  type {kind:2}, id {id}, language {language:#06x}, {} bytes", data.len());
+        assert!(
+            ![read::RT_VERSION, read::RT_ICON, read::RT_GROUP_ICON].contains(kind),
+            "the pack tool carries a resource of type {kind}"
+        );
+    }
+    let ours: Vec<Vec<u8>> =
+        [&expect::SETUP, &expect::REMOVE, &expect::PREVIEW].iter().map(|e| expect::crate_file(e.manifest)).collect();
+    for (_, _, _, data) in expect::of_type(&resources, read::RT_MANIFEST).into_iter().cloned() {
+        assert!(!ours.contains(&data), "the pack tool carries one of the dialog programs' manifests");
+        let text = String::from_utf8_lossy(&data);
+        assert!(!text.contains("GPUTuner."), "{text}");
         assert!(!text.contains("requireAdministrator"), "{text}");
     }
 }
 
 #[test]
 fn neither_dialog_program_names_the_late_loaded_libraries() {
-    for path in [env!("CARGO_BIN_EXE_gputuner-setup-preview"), env!("CARGO_BIN_EXE_gputuner-pack")] {
+    for path in [PREVIEW_EXE, PACK_EXE] {
         let image = Image::read(Path::new(path));
         let names = image.imports();
         for late in ["comctl32.dll", "cabinet.dll"] {

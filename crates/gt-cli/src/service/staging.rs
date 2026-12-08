@@ -43,8 +43,8 @@ pub fn staging_dir(program_dir: &Path) -> Option<PathBuf> {
 /// What an entry of the staging folder is, judged by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
-    /// An earlier copy of one of the programs: the two of every build and
-    /// the window, which a build may come without.
+    /// An earlier copy of one of the programs: the three of every build
+    /// and the window, which a build may come without.
     Program,
     /// An earlier copy of one of the window's libraries.
     Library,

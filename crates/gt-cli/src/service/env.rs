@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use gt_platform::installed_apps::{RegData, UninstallEntry};
 use gt_platform::pipe_peer::PipePeer;
 use gt_platform::secure_dir::Trust;
 use gt_platform::token::TokenFacts;
@@ -129,12 +130,49 @@ pub trait Hooks {
     fn connect(&self) -> Result<Box<dyn Session>, ConnectError>;
 }
 
-/// The two ways out of a power-ceiling override that install and uninstall
-/// touch besides the service itself: the service's registration for Safe
-/// Mode (so that it also starts there, where it deletes this app's override
-/// values by itself) and the offline removal of those values. The real one
-/// (`real.rs`) goes through `gt-platform` and the engine; the methods that
-/// say so **WRITE THE REGISTRY**. Tests use a fake.
+/// What uninstall's settling of the CPU cap's journal came to, as the
+/// engine reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapPutBack {
+    /// The report's sentences, ready to print, one per line; empty when there
+    /// is no journal or no open entry in it. None of them says what happens
+    /// next: that is uninstall's to say.
+    pub lines: Vec<String>,
+    /// Why it did not finish; `None` when no cap of GPUTuner's is known to
+    /// be left in the power plan.
+    pub failure: Option<CapFailure>,
+}
+
+impl CapPutBack {
+    /// Whether it finished.
+    pub fn complete(&self) -> bool {
+        self.failure.is_none()
+    }
+}
+
+/// Why uninstall's settling of the CPU cap's journal did not finish. In each
+/// case a cap of GPUTuner's may still be in the power plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapFailure {
+    /// Windows did not let a value be put back in the plan `plan` (its id);
+    /// the entry is kept.
+    NotPutBack { plan: String },
+    /// The journal file was not valid or failed the file check, and was set
+    /// aside as `aside` in the data folder; `why` says what was wrong.
+    SetAside { aside: String, why: String },
+    /// The journal could not be read and was left as it is (the data folder
+    /// fails its check, the file could not be opened, or setting it aside
+    /// failed); `why` names the cause.
+    Unreadable { why: String },
+}
+
+/// The ways out that install and uninstall touch besides the service
+/// itself: the service's registration for Safe Mode (so that it also starts
+/// there, where it deletes this app's override values by itself), the
+/// offline removal of those values, and the put-back of a CPU cap the
+/// service left in the power plan. The real one (`real.rs`) goes through
+/// `gt-platform` and the engine; the methods that say so **WRITE THE
+/// REGISTRY** or **THE POWER PLAN**. Tests use a fake.
 pub trait WaysOut {
     /// Whether the service is registered for Safe Mode. Read-only.
     fn registered_for_safe_mode(&self) -> Result<bool, String>;
@@ -147,10 +185,17 @@ pub trait WaysOut {
     /// `all`) on the data folder `data_dir`, as the engine reports it.
     /// **WRITES THE REGISTRY** and the journals.
     fn remove_own_overrides(&self, data_dir: &Path) -> Removal;
+    /// Settles an open entry of the CPU cap's journal in the data folder
+    /// `data_dir` by the engine's own code, as the service does at its
+    /// start: the values are put back where the plan still holds what this
+    /// app wrote, and the entry is closed either way (it stays when the
+    /// put-back fails). The folder is judged before anything in it is used.
+    /// **WRITES THE POWER PLAN** and the journal.
+    fn put_back_cpu_cap(&self, data_dir: &Path) -> CapPutBack;
 }
 
 /// The file name of the shortcut install writes into the Start menu.
-pub const SHORTCUT_NAME: &str = "GPUTuner.lnk";
+pub const SHORTCUT_NAME: &str = gt_platform::START_MENU_SHORTCUT_NAME;
 
 /// The Start menu entry that install writes (step 9) and uninstall
 /// removes: where it goes, and the writing of a shortcut file. Everything
@@ -171,6 +216,39 @@ pub trait StartMenu {
     fn write_shortcut(&self, link: &Path, target: &Path, working_dir: &Path) -> Result<(), String>;
 }
 
+/// The registration of a file or an empty folder with Windows for deletion
+/// at the next restart, which `service uninstall --at-restart` makes for
+/// what it could not delete and renamed aside. The real one (`real.rs`)
+/// calls `MoveFileExW` with `MOVEFILE_DELAY_UNTIL_REBOOT` and no new name
+/// and **REGISTERS A DELETION WITH WINDOWS**; no test uses it. Tests use a
+/// fake that records.
+pub trait AtRestart {
+    /// Registers `path` (a file, or a folder Windows removes only when it is
+    /// empty then) for deletion at the next restart of Windows. Windows
+    /// carries the registrations out in the order they were made.
+    fn delete_at_restart(&self, path: &Path) -> Result<(), String>;
+}
+
+/// The app's entry under Windows' "Installed apps", which install writes
+/// (step 10) and uninstall deletes: one registry key and its values. The
+/// real one (`real.rs`) goes through `gt_platform::installed_apps` with
+/// `HKEY_LOCAL_MACHINE` and its uninstall key; [`InstalledApps::write`] and
+/// [`InstalledApps::remove`] **WRITE THE REGISTRY**. Tests use a fake that
+/// keeps the values in memory.
+pub trait InstalledApps {
+    /// Where the entry is, as Windows writes a key's path, for messages.
+    fn key_name(&self) -> String;
+    /// Every value of the entry, by name; `None` when there is no entry.
+    /// Read-only.
+    fn read(&self) -> Result<Option<Vec<(String, RegData)>>, String>;
+    /// Writes the entry so that it holds exactly the values of `entry`:
+    /// every value written and none kept. **WRITES THE REGISTRY.**
+    fn write(&self, entry: &UninstallEntry) -> Result<(), String>;
+    /// Deletes the entry; returns whether one was there. One that is not
+    /// there is success. **WRITES THE REGISTRY.**
+    fn remove(&self) -> Result<bool, String>;
+}
+
 /// Everything an action works with.
 pub struct Env<'a> {
     /// The service control manager's view of the one service.
@@ -181,6 +259,10 @@ pub struct Env<'a> {
     pub ways_out: &'a dyn WaysOut,
     /// The Start menu's shortcut.
     pub start_menu: &'a dyn StartMenu,
+    /// The registration of deletions at the next restart.
+    pub at_restart: &'a dyn AtRestart,
+    /// The entry under "Installed apps".
+    pub installed_apps: &'a dyn InstalledApps,
     /// The clock every wait is measured on.
     pub clock: &'a dyn Clock,
     /// The program folder, or why its path could not be worked out.

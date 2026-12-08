@@ -192,6 +192,7 @@ fn a_connection_the_service_drops_during_discovery_is_made_again_with_the_same_c
             "connect",
             "gpus",
             "set_failure_actions(3 steps)",
+            "write_installed_apps_entry",
         ]
     );
 

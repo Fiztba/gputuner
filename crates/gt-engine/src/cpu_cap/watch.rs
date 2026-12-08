@@ -411,56 +411,162 @@ impl CpuCap {
         if ctx.safe_mode || ctx.plan.is_none() {
             return Vec::new();
         }
+        self.settle_locked(ctx, Occasion::Start).lines
+    }
+
+    /// What is done with an entry another process left, at a start of the
+    /// service and at `service uninstall` (`occasion`): the one
+    /// implementation of both. The entry is put back where the plan still
+    /// holds what this app wrote (**which writes the power plan**) and
+    /// closed either way, with the incident `put_back_at_start`; when the
+    /// put-back fails it stays, with the incident `put_back_failed`, for
+    /// the next start. An entry of this process is taken over as it is.
+    /// With the operation held. The lines carry the log's `cap: `. On the
+    /// uninstall path a line says nothing of what happens next: whether a
+    /// service is left to try again is the caller's to say.
+    pub(super) fn settle_locked(&self, ctx: &Ctx<'_>, occasion: Occasion) -> Settled {
+        let when = occasion.words();
         let entry = match self.file() {
             Ok(file) => file.entry,
             Err(why) => {
-                return vec![format!(
-                    "cap: the cap's journal cannot be used, so the cap can be neither set nor put \
-                     back until it can be read: {why}; it is read again at every look"
-                )]
+                let then = match occasion {
+                    Occasion::Start => "; it is read again at every look",
+                    Occasion::Uninstall => "",
+                };
+                return Settled::failed(
+                    format!(
+                        "cap: the cap's journal cannot be used, so the cap can be neither set nor \
+                         put back until it can be read: {why}{then}"
+                    ),
+                    SettleFailure::Unreadable { why },
+                );
             }
         };
-        let Some(entry) = entry else { return Vec::new() };
+        let Some(entry) = entry else { return Settled { lines: Vec::new(), failure: None } };
         if entry.is_this_process() {
             let how = if entry.phase == Phase::Applied { "applied" } else { "not put back" };
-            return vec![format!(
-                "cap: the cap of {} MHz in the power plan {}, {how} in this run of the service for \
-                 {}, is taken over by this engine as it is",
-                entry.applied_mhz, entry.plan, entry.who
-            )];
+            return Settled {
+                lines: vec![format!(
+                    "cap: the cap of {} MHz in the power plan {}, {how} in this run of the service \
+                     for {}, is taken over by this engine as it is",
+                    entry.applied_mhz, entry.plan, entry.who
+                )],
+                failure: None,
+            };
         }
-        let lines = match self.put_back_entry(ctx, &entry, Whose::Ours) {
+        let settled = match self.put_back_entry(ctx, &entry, Whose::Ours) {
             Ok(done) => {
                 let detail = match &done {
                     PutBack::Done { .. } => format!(
                         "a run of the service left a cap behind (written for {}), and it was put \
-                         back at start: {}",
+                         back {when}: {}",
                         entry.who,
                         put_back_words(&entry, &done)
                     ),
                     PutBack::Nothing { .. } => format!(
                         "a run of the service left the entry of a cap behind (written for {}), \
-                         and at start {}",
+                         and {when} {}",
                         entry.who,
                         put_back_words(&entry, &done)
                     ),
                 };
                 let mut lines = vec![format!("cap: {detail}")];
                 let found = incident(CpuCapIncidentKind::PutBackAtStart, detail);
+                // A journal that cannot be rewritten afterwards is said, and
+                // the settling is still complete: the plan was read back
+                // without this app's cap. The entry left in the file is
+                // found again by the next start or uninstall, which finds
+                // nothing of this app's in the plan and closes it.
                 lines.extend(self.close(ctx, Some(found)));
-                lines
+                Settled { lines, failure: None }
             }
             Err(why) => {
                 let detail = format!(
                     "a run of the service left a cap of {} MHz behind in the power plan {}, and it \
-                     could not be put back at start: {why}",
+                     could not be put back {when}: {why}",
                     entry.applied_mhz, entry.plan
                 );
                 self.note(ctx, incident(CpuCapIncidentKind::PutBackFailed, detail.clone()));
-                vec![format!("cap: {detail}; it is tried again at the next start")]
+                let then = match occasion {
+                    Occasion::Start => "; it is tried again at the next start",
+                    Occasion::Uninstall => "",
+                };
+                Settled::failed(
+                    format!("cap: {detail}{then}"),
+                    SettleFailure::NotPutBack { plan: entry.plan.clone() },
+                )
             }
         };
         let _ = self.publish(ctx);
-        lines
+        settled
     }
+}
+
+/// When an entry another process left is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Occasion {
+    /// At a start of the service, on every engine taken into use.
+    Start,
+    /// By `service uninstall`, once the service has stopped.
+    Uninstall,
+}
+
+impl Occasion {
+    /// The words of the log for when it was done.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Start => "at start",
+            Self::Uninstall => "by uninstall",
+        }
+    }
+}
+
+/// What settling an entry another process left came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    /// The lines for the log, each beginning with `cap: `; empty when there
+    /// was no journal or no entry.
+    pub lines: Vec<String>,
+    /// Why it did not finish; `None` when nothing of this app's is known to
+    /// be left in the power plan.
+    pub failure: Option<SettleFailure>,
+}
+
+impl Settled {
+    fn failed(line: String, failure: SettleFailure) -> Self {
+        Self { lines: vec![line], failure: Some(failure) }
+    }
+
+    /// Whether it finished: no cap of this app's is known to be left.
+    pub fn complete(&self) -> bool {
+        self.failure.is_none()
+    }
+}
+
+/// Why settling did not finish. In each case a cap of this app's may still
+/// be in the power plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettleFailure {
+    /// Windows did not let a value be put back in the plan `plan`; the
+    /// entry is kept.
+    NotPutBack {
+        /// The plan's id, as Windows writes it.
+        plan: String,
+    },
+    /// The journal file could not be used (not valid, or it failed the file
+    /// check), and was set aside as `aside` in the data folder. What it
+    /// said is not known.
+    SetAside {
+        /// The name it was given, in the data folder.
+        aside: String,
+        /// Why it could not be used.
+        why: String,
+    },
+    /// The journal could not be read and was left as it is: the data folder
+    /// fails its check, the file could not be opened, or setting it aside
+    /// failed. `why` names the cause.
+    Unreadable {
+        /// The cause.
+        why: String,
+    },
 }

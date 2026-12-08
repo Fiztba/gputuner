@@ -11,6 +11,17 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <LangVersion>latest</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The app's icon (the dial the owner chose, 2026-12-06): one file for the
+         window, the setup and the remove program. WPF gives a window without an
+         icon of its own the program's, so the title bar, the taskbar and the Start
+         menu's shortcut show it too. -->
+    <ApplicationIcon>..\..\assets\gputuner.ico</ApplicationIcon>
+    <!-- The same number as the workspace's version in the root Cargo.toml: the
+         setup's question, "Installed apps" and the window's sidebar must agree.
+         (Until 2026-12-06 the window had none and said "Version 1.0.0".) -->
+    <Version>0.1.0</Version>
+    <Company>Fiztba</Company>
+    <Product>GPUTuner</Product>
     <!-- No code runs before Main from DOTNET_STARTUP_HOOKS, which any program of the user can
          set for a later elevated window. https://learn.microsoft.com/en-us/dotnet/core/deploying/trimming/trimming-options -->
     <StartupHookSupport>false</StartupHookSupport>

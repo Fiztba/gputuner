@@ -1,9 +1,11 @@
 //! The payload written by the pack code and read back, and each way a
 //! payload is refused.
 
-use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES};
+use gt_platform::{
+    CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
+};
 
-use super::{cabinet, payload_of, raw_payload, sample_bytes, two_programs};
+use super::{cabinet, payload_of, raw_payload, sample_bytes, required_programs};
 use crate::payload::{
     judge_names, write_payload, Payload, PayloadError, MAGIC, MAX_FILE, MAX_PIECE, PIECE_SIZE,
 };
@@ -20,16 +22,17 @@ fn first_piece_offset(bytes: &[u8]) -> usize {
 
 #[test]
 fn a_payload_is_read_back_with_its_names_lengths_hashes_and_pieces() {
-    let files = two_programs();
+    let files = required_programs();
     let bytes = payload_of(&files);
     let payload = Payload::parse(&bytes).unwrap();
-    assert_eq!(payload.files.len(), 2);
+    assert_eq!(payload.files.len(), 3);
     let codec = cabinet();
     for (entry, (name, contents)) in payload.files.iter().zip(&files) {
         assert_eq!(entry.name, *name);
         assert_eq!(entry.length, contents.len() as u64);
         assert_eq!(entry.sha256, sha256::digest(contents));
-        // Pieces of 1000 bytes: 5000 bytes are 5 pieces, 2500 are 3.
+        // Pieces of 1000 bytes: 5000 bytes are 5 pieces, 2500 and 1800 are
+        // 3 and 2.
         assert_eq!(entry.pieces.len(), contents.len().div_ceil(1000));
         assert!(entry.pieces.iter().all(|piece| piece.raw_len <= 1000));
         let mut out = Vec::new();
@@ -47,20 +50,20 @@ fn a_payload_is_read_back_with_its_names_lengths_hashes_and_pieces() {
 
 #[test]
 fn a_build_with_the_window_and_all_five_libraries_is_a_payload() {
-    let mut files = two_programs();
+    let mut files = required_programs();
     files.push((WINDOW_EXE_NAME, sample_bytes(3, 1200)));
     for (seed, name) in WINDOW_LIBRARY_NAMES.into_iter().enumerate() {
         files.push((name, sample_bytes(10 + seed as u8, 300)));
     }
     let bytes = payload_of(&files);
     let payload = Payload::parse(&bytes).unwrap();
-    assert_eq!(payload.files.len(), 8);
+    assert_eq!(payload.files.len(), 9);
     payload.verify(&cabinet()).unwrap();
 }
 
 #[test]
 fn a_corrupted_piece_is_refused() {
-    let mut bytes = payload_of(&two_programs());
+    let mut bytes = payload_of(&required_programs());
     let offset = first_piece_offset(&bytes);
     // Every byte of the first piece's middle turned over.
     let payload_len = Payload::parse(&bytes).unwrap().files[0].pieces[0].data.len();
@@ -78,7 +81,7 @@ fn a_corrupted_piece_is_refused() {
 
 #[test]
 fn a_wrong_hash_is_refused() {
-    let mut bytes = payload_of(&two_programs());
+    let mut bytes = payload_of(&required_programs());
     // The first file's SHA-256 follows magic (8), count (4), the name's
     // length (1), the name and the file's length (8).
     let at = 8 + 4 + 1 + SERVICE_EXE_NAME.len() + 8;
@@ -89,7 +92,7 @@ fn a_wrong_hash_is_refused() {
 
 #[test]
 fn a_truncated_payload_is_refused() {
-    let bytes = payload_of(&two_programs());
+    let bytes = payload_of(&required_programs());
     for cut in [1, 10, bytes.len() / 2, bytes.len() - 5, bytes.len() - 1] {
         match Payload::parse(&bytes[..cut]) {
             Err(PayloadError::Malformed(_)) => {}
@@ -100,14 +103,14 @@ fn a_truncated_payload_is_refused() {
 
 #[test]
 fn bytes_after_the_last_piece_are_refused() {
-    let mut bytes = payload_of(&two_programs());
+    let mut bytes = payload_of(&required_programs());
     bytes.push(0);
     assert!(matches!(Payload::parse(&bytes), Err(PayloadError::Malformed(_))));
 }
 
 #[test]
 fn a_payload_of_another_format_is_refused() {
-    let mut bytes = payload_of(&two_programs());
+    let mut bytes = payload_of(&required_programs());
     bytes[7] = 2;
     assert!(matches!(Payload::parse(&bytes), Err(PayloadError::Malformed(_))));
 }
@@ -115,7 +118,7 @@ fn a_payload_of_another_format_is_refused() {
 #[test]
 fn an_unknown_name_is_refused() {
     let mut files: Vec<(&str, Vec<u8>)> =
-        two_programs().into_iter().map(|(name, bytes)| (name, bytes)).collect();
+        required_programs().into_iter().map(|(name, bytes)| (name, bytes)).collect();
     files.push(("evil.dll", b"not ours".to_vec()));
     match Payload::parse(&raw_payload(&files)) {
         Err(PayloadError::Names(why)) => assert!(why.contains("evil.dll"), "{why}"),
@@ -125,9 +128,9 @@ fn an_unknown_name_is_refused() {
 
 #[test]
 fn a_missing_required_program_is_refused() {
-    for missing in [SERVICE_EXE_NAME, CLI_EXE_NAME] {
+    for missing in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME] {
         let files: Vec<(&str, Vec<u8>)> =
-            two_programs().into_iter().filter(|(name, _)| *name != missing).collect();
+            required_programs().into_iter().filter(|(name, _)| *name != missing).collect();
         match Payload::parse(&raw_payload(&files)) {
             Err(PayloadError::Names(why)) => assert!(why.contains(missing), "{why}"),
             other => panic!("{missing}: {other:?}"),
@@ -138,7 +141,7 @@ fn a_missing_required_program_is_refused() {
 #[test]
 fn a_raw_payload_with_good_names_is_read() {
     // The hand-made layout of the tests above is the real one.
-    let files: Vec<(&str, Vec<u8>)> = two_programs().into_iter().collect();
+    let files: Vec<(&str, Vec<u8>)> = required_programs().into_iter().collect();
     Payload::parse(&raw_payload(&files)).unwrap().verify(&cabinet()).unwrap();
 }
 
@@ -195,32 +198,35 @@ fn refused_as(bytes: &[u8], why: &str) {
 #[test]
 fn the_parsers_limits_hold() {
     let cli: (&str, u64, &[(u32, u32)]) = (CLI_EXE_NAME, 10, &[(10, 10)]);
+    let remove: (&str, u64, &[(u32, u32)]) = (REMOVE_EXE_NAME, 10, &[(10, 10)]);
     // The layout itself is whole: with good lengths it gets as far as the
     // pieces' decompression.
-    let good = layout(2, &[(SERVICE_EXE_NAME, 10, &[(10, 10)]), cli], 20);
+    let good = layout(3, &[(SERVICE_EXE_NAME, 10, &[(10, 10)]), cli, remove], 30);
     assert!(Payload::parse(&good).is_ok());
 
     let over_piece = (MAX_PIECE + 1) as u32;
-    let piece = layout(2, &[(SERVICE_EXE_NAME, u64::from(over_piece), &[(over_piece, 10)]), cli], 20);
+    let piece =
+        layout(3, &[(SERVICE_EXE_NAME, u64::from(over_piece), &[(over_piece, 10)]), cli, remove], 30);
     refused_as(&piece, &format!("{over_piece} bytes long"));
     // A piece exactly at the maximum passes this check (and fails only on
     // the sums, here the file's stated length).
-    let at_piece = layout(2, &[(SERVICE_EXE_NAME, 1, &[(MAX_PIECE as u32, 10)]), cli], 20);
+    let at_piece = layout(3, &[(SERVICE_EXE_NAME, 1, &[(MAX_PIECE as u32, 10)]), cli, remove], 30);
     refused_as(&at_piece, "add up to");
 
     let over_file = MAX_FILE + 1;
-    let file = layout(2, &[(SERVICE_EXE_NAME, over_file, &[(10, 10)]), cli], 20);
+    let file = layout(3, &[(SERVICE_EXE_NAME, over_file, &[(10, 10)]), cli, remove], 30);
     refused_as(&file, &format!("{over_file} bytes long"));
 
-    let empty_file = layout(2, &[(SERVICE_EXE_NAME, 0, &[]), cli], 10);
+    let empty_file = layout(3, &[(SERVICE_EXE_NAME, 0, &[]), cli, remove], 20);
     refused_as(&empty_file, "said to be 0 bytes long");
-    let empty_piece = layout(2, &[(SERVICE_EXE_NAME, 10, &[(0, 10)]), cli], 20);
+    let empty_piece = layout(3, &[(SERVICE_EXE_NAME, 10, &[(0, 10)]), cli, remove], 30);
     refused_as(&empty_piece, "said to be 0 bytes long, 10 compressed");
-    let empty_packed = layout(2, &[(SERVICE_EXE_NAME, 10, &[(10, 0)]), cli], 10);
+    let empty_packed = layout(3, &[(SERVICE_EXE_NAME, 10, &[(10, 0)]), cli, remove], 20);
     refused_as(&empty_packed, "10 bytes long, 0 compressed");
 
+    // Four programs and five libraries at most.
     refused_as(&layout(0, &[], 0), "holds 0 files");
-    refused_as(&layout(9, &[], 0), "holds 9 files");
+    refused_as(&layout(10, &[], 0), "holds 10 files");
 
     // A piece count far beyond what the payload holds ends at its end,
     // without reserving room for it first.
@@ -239,7 +245,11 @@ fn the_parsers_limits_hold() {
 fn a_round_trip_at_the_real_piece_size_keeps_every_byte() {
     // About 10 MiB: two whole pieces of 4 MiB and a shorter last one.
     let len = 2 * PIECE_SIZE + 1_234_567;
-    let files = [(SERVICE_EXE_NAME, sample_bytes(21, len)), (CLI_EXE_NAME, sample_bytes(22, 300_000))];
+    let files = [
+        (SERVICE_EXE_NAME, sample_bytes(21, len)),
+        (CLI_EXE_NAME, sample_bytes(22, 300_000)),
+        (REMOVE_EXE_NAME, sample_bytes(23, 200_000)),
+    ];
     let codec = cabinet();
     let mut readers: Vec<(&'static str, std::io::Cursor<&[u8]>)> =
         files.iter().map(|(name, bytes)| (*name, std::io::Cursor::new(&bytes[..]))).collect();
@@ -271,11 +281,14 @@ fn a_round_trip_at_the_real_piece_size_keeps_every_byte() {
 
 #[test]
 fn the_names_make_a_build_or_are_refused() {
-    let base = [SERVICE_EXE_NAME, CLI_EXE_NAME];
+    let base = [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME];
     assert!(judge_names(&base).is_ok());
-    assert!(judge_names(&[SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_EXE_NAME]).is_ok());
+    assert!(judge_names(&[SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_EXE_NAME]).is_ok());
     // Names compare without regard to case.
-    assert!(judge_names(&["GPUTuner-Service.EXE", "GPUTUNER.exe"]).is_ok());
+    assert!(judge_names(&["GPUTuner-Service.EXE", "GPUTUNER.exe", "GPUTuner-Remove.Exe"]).is_ok());
+    // The remove program is required, as the command line program is.
+    let without_remove = judge_names(&[SERVICE_EXE_NAME, CLI_EXE_NAME, WINDOW_EXE_NAME]).unwrap_err();
+    assert!(without_remove.contains(&format!("no {REMOVE_EXE_NAME}")), "{without_remove}");
     let mut full = base.to_vec();
     full.push(WINDOW_EXE_NAME);
     full.extend(WINDOW_LIBRARY_NAMES);
@@ -288,8 +301,10 @@ fn the_names_make_a_build_or_are_refused() {
     let partial: Vec<&str> = full.iter().copied().filter(|name| *name != WINDOW_LIBRARY_NAMES[2]).collect();
     assert!(judge_names(&partial).unwrap_err().contains(WINDOW_LIBRARY_NAMES[2]));
     // A name twice.
-    assert!(judge_names(&[SERVICE_EXE_NAME, CLI_EXE_NAME, "gputuner.EXE"]).unwrap_err().contains("twice"));
+    let twice = [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, "gputuner-REMOVE.exe"];
+    assert!(judge_names(&twice).unwrap_err().contains("twice"));
     // Not a program or a library.
-    assert!(judge_names(&[SERVICE_EXE_NAME, CLI_EXE_NAME, "readme.txt"]).is_err());
-    assert!(judge_names(&[SERVICE_EXE_NAME]).unwrap_err().contains(CLI_EXE_NAME));
+    assert!(judge_names(&[SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, "readme.txt"]).is_err());
+    let alone = judge_names(&[SERVICE_EXE_NAME]).unwrap_err();
+    assert!(alone.contains(CLI_EXE_NAME) && alone.contains(REMOVE_EXE_NAME), "{alone}");
 }

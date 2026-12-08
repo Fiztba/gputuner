@@ -162,6 +162,12 @@ pub fn to_json(report: &StatusReport) -> Value {
         Ok(path) => (json!(path.display().to_string()), Value::Null),
         Err(reason) => (Value::Null, json!(reason)),
     };
+    let entry = &report.installed_apps;
+    let (entry_exists, entry_as_written, entry_problem) = match &entry.found {
+        Ok(Some(_)) => (json!(true), json!(entry.differences.is_empty()), Value::Null),
+        Ok(None) => (json!(false), Value::Null, Value::Null),
+        Err(reason) => (Value::Null, Value::Null, json!(reason)),
+    };
     let log_path = report
         .data_folder
         .path
@@ -212,6 +218,15 @@ pub fn to_json(report: &StatusReport) -> Value {
             "exists": shortcut_exists,
             "plain_file": plain_file,
             "problem": shortcut_problem,
+        },
+        // The entry under "Installed apps": whether it is there, and every
+        // value that differs from what install writes.
+        "installed_apps_entry": {
+            "key": entry.key,
+            "exists": entry_exists,
+            "as_install_writes": entry_as_written,
+            "differences": entry.differences,
+            "problem": entry_problem,
         },
         "staging_folder": folder_json(&report.staging_folder),
         "data_folder": folder_json(&report.data_folder),
