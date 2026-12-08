@@ -263,24 +263,7 @@ fn remove_then_reload(
     proof: bool,
 ) -> Result<String, CliError> {
     let gpu = chain.asked.gpu;
-    let request = Request {
-        method: Method::RemoveOverride,
-        params: json!({ "gpu": gpu.id }),
-        command: remove::REMOVE_COMMAND,
-        gpu,
-    };
-    // A removal is sent again as it is when its connection was lost before
-    // an answer: one that already happened answers with the state it left.
-    let removed = link.deliver(world, &request, before.as_ref()).and_then(|delivered| {
-        let reply = match delivered {
-            Delivered::Answer(reply) => reply,
-            Delivered::UnderWay(state) | Delivered::Ended(state) => {
-                json!({ "state": state, "left": [] })
-            }
-        };
-        let (state, left) = remove::parse(&reply, gpu)?;
-        Ok((reply, state, left))
-    });
+    let removed = deliver_removal(link, world, gpu, before.as_ref());
     let (reply, state, left) = match (removed, before) {
         (Ok(removed), _) => removed,
         (Err(error), None) => return Err(error),
@@ -301,6 +284,49 @@ fn remove_then_reload(
     chain.finish_reload(&reloaded)
 }
 
+/// Asks the service through `link` to delete this app's values on `gpu`:
+/// the reply as it came, the state in it and the values it left alone.
+/// `before` is the state at the last read, for the message when the request
+/// never gets through. Also what `service uninstall --reload-driver` sends
+/// ([`super::unload`]).
+pub(crate) fn deliver_removal(
+    link: &mut Link<'_>,
+    world: &mut dyn World,
+    gpu: &crate::tune::Gpu,
+    before: Option<&OverrideState>,
+) -> Result<(Value, OverrideState, Vec<KeyValue>), CliError> {
+    let request = Request {
+        method: Method::RemoveOverride,
+        params: json!({ "gpu": gpu.id }),
+        command: remove::REMOVE_COMMAND,
+        gpu,
+    };
+    // A removal is sent again as it is when its connection was lost before
+    // an answer: one that already happened answers with the state it left.
+    let reply = match link.deliver(world, &request, before)? {
+        Delivered::Answer(reply) => reply,
+        Delivered::UnderWay(state) | Delivered::Ended(state) => {
+            json!({ "state": state, "left": [] })
+        }
+    };
+    let (state, left) = remove::parse(&reply, gpu)?;
+    Ok((reply, state, left))
+}
+
+/// Whether a removal that answered with `status` deleted none of this
+/// app's values: the override is still written or in force, or the journal
+/// cannot be read. Any other status but `removal_pending` means that the
+/// values are gone and the driver holds none of them. Pure.
+pub(crate) fn deleted_none(status: OverrideStatus) -> bool {
+    matches!(
+        status,
+        OverrideStatus::Written
+            | OverrideStatus::OnTrial
+            | OverrideStatus::Kept
+            | OverrideStatus::Unknown
+    )
+}
+
 /// The last line of a proof that ran to its end.
 pub(crate) const PROOF_DONE: &str = "The proof is done: it passed, and once it was removed the \
                                      driver reports the factory value again (none).";
@@ -314,13 +340,7 @@ fn after_removal_without_reload(
     state: &OverrideState,
     proof: bool,
 ) -> Result<String, CliError> {
-    let kept = matches!(
-        state.status,
-        OverrideStatus::Written
-            | OverrideStatus::OnTrial
-            | OverrideStatus::Kept
-            | OverrideStatus::Unknown
-    );
+    let kept = deleted_none(state.status);
     if !kept && !proof {
         return chain.finish(
             state,

@@ -20,6 +20,7 @@ mod install_failures;
 mod install_tests;
 mod installed_apps_tests;
 mod other_actions;
+mod reload_driver_tests;
 mod remove_program_tests;
 mod stage_tests;
 mod status_tests;
@@ -47,6 +48,7 @@ use super::env::{
 };
 use super::ActionError;
 use crate::ceiling::offline::Removal;
+use crate::ceiling::reload::unload::{Outlook, Unloaded};
 
 pub use fake_control::{status, FakeControl, OnStart, OnStop};
 
@@ -314,6 +316,12 @@ pub struct FakeWaysOut {
     pub removal: RefCell<Removal>,
     /// What settling the CPU cap's journal reports; by default no entry.
     pub cap: RefCell<CapPutBack>,
+    /// What the service's answers say a reload of the graphics driver at
+    /// uninstall would come to; by default nothing is held.
+    pub outlook: RefCell<Outlook>,
+    /// What the removal and the reload come to; by default the driver was
+    /// reloaded and holds none of the values.
+    pub unloaded: RefCell<Unloaded>,
 }
 
 impl FakeWaysOut {
@@ -332,6 +340,8 @@ impl FakeWaysOut {
                 complete: true,
             }),
             cap: RefCell::new(CapPutBack { lines: Vec::new(), failure: None }),
+            outlook: RefCell::new(Outlook::Nothing),
+            unloaded: RefCell::new(Unloaded::Reloaded),
         }
     }
 }
@@ -369,6 +379,16 @@ impl WaysOut for FakeWaysOut {
         let name = data_dir.file_name().map(|n| n.to_string_lossy().into_owned());
         self.events.borrow_mut().push(format!("put_back_cpu_cap({})", name.unwrap_or_default()));
         self.cap.borrow().clone()
+    }
+
+    fn driver_outlook(&self) -> Outlook {
+        self.events.borrow_mut().push("driver_outlook".to_owned());
+        self.outlook.borrow().clone()
+    }
+
+    fn unload_driver(&self, gpu: &str) -> Unloaded {
+        self.events.borrow_mut().push(format!("unload_driver({gpu})"));
+        self.unloaded.borrow().clone()
     }
 }
 

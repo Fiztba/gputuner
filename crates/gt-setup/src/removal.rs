@@ -15,16 +15,26 @@
 //!    trust check and hold a `gputuner.exe` that passes the file check. No
 //!    program folder, or no `gputuner.exe` in it: GPUTuner is not
 //!    installed. Anything else wrong: it says what, and ends.
-//! 3. The question. Cancel ends it with nothing changed.
-//! 4. `"<program folder>\gputuner.exe" service uninstall --at-restart` is
+//! 3. Whether a removal now would reload the graphics driver ("The removal
+//!    reloads the graphics driver" in docs/ARCHITECTURE.md):
+//!    `"<program folder>\gputuner.exe" service uninstall --will-reload` is
+//!    started as uninstall is and waited for up to thirty seconds. Its exit
+//!    code is the answer ([`Reload`]); its output is shown only with
+//!    `--details`. Nothing is shown while it runs.
+//! 4. The question, with the reload's line and the warning sign when the
+//!    answer was that the driver reloads. Cancel ends it with nothing
+//!    changed.
+//! 5. `"<program folder>\gputuner.exe" service uninstall --at-restart`, with
+//!    `--reload-driver` when the question said the driver reloads, is
 //!    started with no console window, its output kept, and waited for up to
 //!    ten minutes; past that it says so and ends no process.
-//! 5. The result. Exit code 0 when uninstall's was 0, 1 when it failed (or
+//! 6. The result. Exit code 0 when uninstall's was 0, 1 when it failed (or
 //!    nothing was installed), 2 when the person cancelled. The page that
 //!    reports success shows of uninstall's output only its warnings
 //!    ([`crate::warnings`]), and no "More details" when there are none,
 //!    unless the option `--details` was given ([`Removal::details`]); a
-//!    failure always has the whole output.
+//!    failure always has the whole output. Its line asks for a restart
+//!    unless the driver holds nothing of the app's any more.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,6 +47,45 @@ use crate::{warnings, words};
 
 /// How long uninstall is waited for: ten minutes, as install.
 pub const UNINSTALL_LIMIT: Duration = crate::steps::INSTALL_LIMIT;
+
+/// How long the read of whether the driver would reload is waited for.
+pub const WILL_RELOAD_LIMIT: Duration = Duration::from_secs(30);
+
+/// The arguments of the read of whether a removal would reload the
+/// graphics driver; it only reads and changes nothing.
+pub const WILL_RELOAD_ARGS: &[&str] = &["service", "uninstall", "--will-reload"];
+
+/// The arguments of uninstall when the driver is not reloaded.
+pub const UNINSTALL_ARGS: &[&str] = &["service", "uninstall", "--at-restart"];
+
+/// The arguments of uninstall after a yes to a question that said the
+/// graphics driver reloads.
+pub const UNINSTALL_RELOAD_ARGS: &[&str] =
+    &["service", "uninstall", "--at-restart", "--reload-driver"];
+
+/// The answer of the read: what `service uninstall --will-reload`'s exit
+/// code says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reload {
+    /// Exit code 0: a removal now would reload the graphics driver.
+    WillReload,
+    /// Exit code 1: the driver holds nothing of the app's to reload.
+    NothingHeld,
+    /// Anything else, a start that failed or a timeout included: it cannot
+    /// be told, so the removal goes on as it did before reloads.
+    CannotTell,
+}
+
+impl Reload {
+    /// The answer an exit code gives. Pure.
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            0 => Self::WillReload,
+            1 => Self::NothingHeld,
+            _ => Self::CannotTell,
+        }
+    }
+}
 
 /// The remove program's exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,23 +124,29 @@ pub trait RemoveMachine {
     /// The data folder, or why its path could not be worked out (only for
     /// the words of the question).
     fn data_dir(&self) -> Result<PathBuf, String>;
-    /// Starts `cli service uninstall --at-restart` with no console window,
-    /// its output kept.
-    fn start_uninstall(&self, cli: &Path) -> Result<Box<dyn Running>, String>;
+    /// Starts `cli` with `args` ([`WILL_RELOAD_ARGS`], [`UNINSTALL_ARGS`]
+    /// or [`UNINSTALL_RELOAD_ARGS`]) the way uninstall is started: no
+    /// console window, the fixed environment, the system folder as its
+    /// working folder, its output kept.
+    fn start_cli(&self, cli: &Path, args: &[&str]) -> Result<Box<dyn Running>, String>;
 }
 
 /// Everything the remove program's steps work with.
 pub struct Removal<'a> {
     /// Rights, the lock, paths, the started uninstall.
     pub machine: &'a dyn RemoveMachine,
-    /// The clock of the wait for uninstall.
+    /// The clock of the waits for the read and for uninstall.
     pub clock: &'a dyn Clock,
     /// Who must own the program folder and `gputuner.exe`, and who alone
     /// may write them: the setup's trust.
     pub trust: Trust,
+    /// How long the read of whether the driver would reload is waited for
+    /// ([`WILL_RELOAD_LIMIT`]).
+    pub will_reload_limit: Duration,
     /// How long uninstall is waited for ([`UNINSTALL_LIMIT`]).
     pub uninstall_limit: Duration,
-    /// The pause between two looks at uninstall ([`crate::steps::POLL`]).
+    /// The pause between two looks at the read or at uninstall
+    /// ([`crate::steps::POLL`]).
     pub poll: Duration,
     /// The option `--details`: uninstall's output under "More details" on
     /// the page that reports success too ([`crate::app::details_option`]).
@@ -140,28 +195,89 @@ pub fn run(removal: &Removal<'_>, dialog: &mut dyn Dialog) -> RemoveExit {
             return RemoveExit::Failed;
         }
     };
-    // Step 3: the question.
+    // Step 3: whether a yes would reload the graphics driver. Only read,
+    // and before the question, since the question must say it.
+    let (reload, read) = will_reload(removal, &cli);
+    let reloads = reload == Reload::WillReload;
+    // Step 4: the question.
     let data_dir = removal.machine.data_dir().ok();
-    let question = words::remove_question(words::remove_question_details(&program_dir, data_dir.as_deref()));
-    if !dialog.ask(&question) {
+    let details = words::remove_question_details(&program_dir, data_dir.as_deref());
+    if !dialog.ask(&words::remove_question(details, reloads)) {
         return RemoveExit::Cancelled;
     }
-    // Step 4.
-    dialog.show_working(&words::removing());
     // Step 5.
-    match uninstall(removal, &cli) {
+    dialog.show_working(&words::removing());
+    let args = if reloads { UNINSTALL_RELOAD_ARGS } else { UNINSTALL_ARGS };
+    // With `--details` the read's output and answer stand first on the end
+    // page, for testing; otherwise they are shown nowhere.
+    let with_read = |log: String| if removal.details { format!("{read}\n\n{log}") } else { log };
+    // Step 6.
+    match uninstall(removal, &cli, args) {
         Ok(Uninstalled { output, log }) => {
             // A page that reports success: of the output only what did not
             // go as intended, the whole log only with `--details`.
             let warnings = warnings::warnings(&output);
-            dialog.show_end(&words::removed(log, &warnings, removal.details));
+            // The driver holds nothing when there was nothing to reload, or
+            // when the reload was asked for and uninstall warned of nothing:
+            // a reload that did not end well is said by a warning.
+            let driver_clear = match reload {
+                Reload::NothingHeld => true,
+                Reload::WillReload => warnings.is_empty(),
+                Reload::CannotTell => false,
+            };
+            let page = words::removed(with_read(log), &warnings, removal.details, driver_clear);
+            dialog.show_end(&page);
             RemoveExit::Removed
         }
         Err(details) => {
-            dialog.show_end(&words::not_removed(details));
+            dialog.show_end(&words::not_removed(with_read(details)));
             RemoveExit::Failed
         }
     }
+}
+
+/// The command line as the remove program's notes name it. Pure.
+fn command(cli: &Path, args: &[&str]) -> String {
+    format!("{} {}", cli.display(), args.join(" "))
+}
+
+/// Step 3: starts the read and waits for it up to
+/// [`Removal::will_reload_limit`]. Returns the answer and, for
+/// `--details`, the read's output and what came of it. A read that cannot
+/// be started, cannot be followed or does not end in time counts as
+/// [`Reload::CannotTell`]; a process still running is not ended.
+fn will_reload(removal: &Removal<'_>, cli: &Path) -> (Reload, String) {
+    let shown = command(cli, WILL_RELOAD_ARGS);
+    let mut running = match removal.machine.start_cli(cli, WILL_RELOAD_ARGS) {
+        Ok(running) => running,
+        Err(reason) => {
+            let note = format!("{shown} could not be started: {reason}.");
+            return (Reload::CannotTell, details("", &[note]));
+        }
+    };
+    let limit = removal.will_reload_limit;
+    let (reload, note) = match wait(&mut *running, removal.clock, limit, removal.poll) {
+        Waited::Ended(code) => {
+            (Reload::from_code(code), format!("{shown} ended with exit code {code}."))
+        }
+        Waited::Unreadable(reason) => (
+            Reload::CannotTell,
+            format!(
+                "Whether {shown} (process {}) has ended could not be read: {reason}.",
+                running.pid()
+            ),
+        ),
+        Waited::TimedOut => (
+            Reload::CannotTell,
+            format!(
+                "{shown} has not ended after {} seconds. It is still running as process {}; the \
+                 remove program did not end it.",
+                limit.as_secs(),
+                running.pid()
+            ),
+        ),
+    };
+    (reload, details(&running.output(), &[note]))
 }
 
 /// Why step 2 stopped.
@@ -211,17 +327,16 @@ struct Uninstalled {
     log: String,
 }
 
-/// Step 4: starts uninstall and waits for it. `Ok` when uninstall ended
-/// with exit code 0; otherwise the details of the end page.
-fn uninstall(removal: &Removal<'_>, cli: &Path) -> Result<Uninstalled, String> {
+/// Step 5: starts uninstall with `args` and waits for it. `Ok` when
+/// uninstall ended with exit code 0; otherwise the details of the end page.
+fn uninstall(removal: &Removal<'_>, cli: &Path, args: &[&str]) -> Result<Uninstalled, String> {
     let mut notes: Vec<String> = Vec::new();
-    let mut running = match removal.machine.start_uninstall(cli) {
+    let mut running = match removal.machine.start_cli(cli, args) {
         Ok(running) => running,
         Err(reason) => {
             notes.push(format!(
-                "{} service uninstall --at-restart could not be started: {reason}. Nothing was \
-                 changed.",
-                cli.display()
+                "{} could not be started: {reason}. Nothing was changed.",
+                command(cli, args)
             ));
             return Err(details("", &notes));
         }

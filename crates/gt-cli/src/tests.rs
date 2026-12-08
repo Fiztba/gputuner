@@ -128,14 +128,17 @@ fn service_actions_parse() {
         assert!(matches!(parse(&args), Err(CliError::Usage(_))), "{wrong:?}");
     }
     assert_eq!(service(&["service", "install"]), Action::Install);
-    assert_eq!(service(&["service", "uninstall"]), Action::Uninstall { at_restart: false });
+    assert_eq!(
+        service(&["service", "uninstall"]),
+        Action::Uninstall { at_restart: false, reload_driver: false }
+    );
     assert_eq!(
         service(&["service", "uninstall", "--at-restart"]),
-        Action::Uninstall { at_restart: true }
+        Action::Uninstall { at_restart: true, reload_driver: false }
     );
     assert_eq!(
         service(&["--at-restart", "service", "uninstall"]),
-        Action::Uninstall { at_restart: true }
+        Action::Uninstall { at_restart: true, reload_driver: false }
     );
     // It belongs to uninstall alone.
     for wrong in [
@@ -156,6 +159,67 @@ fn service_actions_parse() {
     assert_eq!(service(&["service", "start"]), Action::Start);
     assert_eq!(service(&["service", "stop"]), Action::Stop);
     assert_eq!(parsed(&["service", "--help"]), Ok(Invocation::Help));
+}
+
+#[test]
+fn reload_driver_and_will_reload_parse_on_uninstall_alone() {
+    use service::Action;
+    let service = |words: &[&str]| match parsed(words).unwrap() {
+        Invocation::Service(action) => action,
+        other => panic!("{other:?}"),
+    };
+    let both = Action::Uninstall { at_restart: true, reload_driver: true };
+    for words in [
+        &["service", "uninstall", "--at-restart", "--reload-driver"][..],
+        &["service", "uninstall", "--reload-driver", "--at-restart"],
+        &["--reload-driver", "service", "--at-restart", "uninstall"],
+    ] {
+        assert_eq!(service(words), both, "{words:?}");
+    }
+    assert_eq!(
+        service(&["service", "uninstall", "--reload-driver"]),
+        Action::Uninstall { at_restart: false, reload_driver: true }
+    );
+    assert_eq!(service(&["service", "uninstall", "--will-reload"]), Action::WillReload);
+    assert_eq!(service(&["--will-reload", "service", "uninstall"]), Action::WillReload);
+    // `--will-reload` only reads: beside an option that changes something it
+    // is refused, wrong usage, so that nothing is changed.
+    for words in [
+        &["service", "uninstall", "--will-reload", "--reload-driver"][..],
+        &["service", "uninstall", "--at-restart", "--will-reload"],
+        &["service", "uninstall", "--will-reload", "--at-restart", "--reload-driver"],
+    ] {
+        let message = parsed(words).unwrap_err();
+        assert_eq!(
+            message,
+            "--will-reload only reads and changes nothing, so it cannot be combined with \
+             --at-restart or --reload-driver"
+        );
+    }
+    // Both belong to uninstall alone.
+    for (option, words) in [
+        ("--reload-driver", &["service", "install", "--reload-driver"][..]),
+        ("--reload-driver", &["service", "stop", "--reload-driver"]),
+        ("--reload-driver", &["override", "remove", "--reload-driver"]),
+        ("--will-reload", &["service", "status", "--will-reload"]),
+        ("--will-reload", &["service", "--will-reload"]),
+        ("--will-reload", &["status", "--will-reload"]),
+    ] {
+        let message = parsed(words).unwrap_err();
+        assert!(
+            message.contains(&format!("{option} applies only to 'service uninstall'")),
+            "{words:?}: {message}"
+        );
+    }
+    let message = parsed(&["service", "uninstall", "--will-reload", "--json"]).unwrap_err();
+    assert!(message.contains("only available for 'service status'"), "{message}");
+    // A usage error is exit code 2, which a caller of `--will-reload` takes
+    // as "cannot be told": nothing else of it can mean 0 or 1.
+    let args: Vec<String> = ["service", "uninstall", "--will-reload", "--at-restart"]
+        .iter()
+        .map(|word| (*word).to_owned())
+        .collect();
+    assert_eq!(failure_code(&parse(&args).unwrap_err()), 2);
 }
 
 #[test]
@@ -186,6 +250,8 @@ fn the_usage_text_lists_the_service_actions_and_the_exit_codes() {
         "SYSTEM or Administrators own and nobody else can write",
         "service uninstall",
         "--at-restart",
+        "service uninstall [--at-restart] [--reload-driver]",
+        "service uninstall --will-reload",
         "Installed apps",
         "service start",
         "service stop",

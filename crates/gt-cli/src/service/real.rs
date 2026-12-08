@@ -27,7 +27,10 @@ use super::env::{
 };
 use super::{cpu_cap_left, text};
 use crate::ceiling::offline::{real::remove_own_overrides, Removal};
+use crate::ceiling::reload::unload::{self, Outlook, Unloaded};
+use crate::ceiling::reload::wait;
 use crate::pipe;
+use crate::source::{CliError, Source};
 
 /// How long an answer on the pipe is waited for.
 const ANSWER_LIMIT: Duration = Duration::from_secs(5);
@@ -98,6 +101,45 @@ impl WaysOut for RealWaysOut {
             &plan,
         ))
     }
+
+    /// Only reads: Safe Mode from Windows, then `get_system` and
+    /// `get_override` on the service's pipe at the identification level.
+    fn driver_outlook(&self) -> Outlook {
+        unload::outlook(gt_platform::is_safe_mode(), || {
+            Ok(Box::new(pipe::Service::connect(pipe::Level::Identification)?))
+        })
+    }
+
+    /// **RELOADS THE GRAPHICS DRIVER**, through the service: the removal and
+    /// the reload of `override remove --now --yes`, on a connection at the
+    /// impersonation level, which the `override` level needs.
+    fn unload_driver(&self, gpu: &str) -> Unloaded {
+        let connect = || -> Result<Box<dyn Source>, CliError> {
+            Ok(Box::new(pipe::Service::connect(pipe::Level::Impersonation)?))
+        };
+        unload::unload(connect, &mut Unseen(wait::Service::new()), gpu)
+    }
+}
+
+/// The world of the wait for a reload, without its note on standard error:
+/// uninstall says what came of the reload in one line, and that line is
+/// all it says of it.
+struct Unseen(wait::Service);
+
+impl wait::World for Unseen {
+    fn connect(&mut self) -> Result<Box<dyn Source>, CliError> {
+        self.0.connect()
+    }
+
+    fn now(&self) -> Duration {
+        self.0.now()
+    }
+
+    fn sleep(&mut self, pause: Duration) {
+        self.0.sleep(pause);
+    }
+
+    fn note(&mut self, _line: &str) {}
 }
 
 /// The registration of deletions at the next restart, through Windows

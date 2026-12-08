@@ -56,6 +56,10 @@
 //!   <https://learn.microsoft.com/en-us/windows/win32/controls/tdm-enable-button>
 //!   <https://learn.microsoft.com/en-us/windows/win32/controls/tdm-set-progress-bar-marquee>
 //!   <https://learn.microsoft.com/en-us/windows/win32/controls/tdm-click-button>
+//! - `pszMainIcon`: `TD_ERROR_ICON` (a stop-sign icon) on a page that
+//!   reports a failure, `TD_WARNING_ICON` (an exclamation-point icon) on a
+//!   page that warns; `MB_ICONWARNING` is the message box's same sign.
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/commctrl/ns-commctrl-taskdialogconfig>
 //! - `TDF_ALLOW_DIALOG_CANCELLATION`: Alt+F4, Escape and the close button
 //!   close the dialog even without a Cancel button.
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/commctrl/ns-commctrl-taskdialogconfig>
@@ -86,11 +90,11 @@ use windows::Win32::UI::Controls::{
     TASKDIALOG_NOTIFICATIONS, TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER,
     TDF_SHOW_MARQUEE_PROGRESS_BAR, TDM_CLICK_BUTTON, TDM_ENABLE_BUTTON, TDM_NAVIGATE_PAGE,
     TDM_SET_PROGRESS_BAR_MARQUEE, TDN_BUTTON_CLICKED, TDN_CREATED, TDN_DESTROYED,
-    TDN_NAVIGATED, TDN_TIMER, TD_ERROR_ICON,
+    TDN_NAVIGATED, TDN_TIMER, TD_ERROR_ICON, TD_WARNING_ICON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, SendMessageW, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
-    MB_OKCANCEL, MB_SETFOREGROUND,
+    MessageBoxW, SendMessageW, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
+    MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
 };
 
 use crate::codec::Resolved;
@@ -273,10 +277,12 @@ pub(crate) fn show_message(page: &Page) -> bool {
         text.push_str("\n\n");
         text.push_str(details);
     }
-    let style = match (page.kind, page.failure) {
-        (PageKind::Question, _) => MB_OKCANCEL | MB_ICONQUESTION,
-        (_, true) => MB_OK | MB_ICONERROR,
-        (_, false) => MB_OK | MB_ICONINFORMATION,
+    let style = match (page.kind, page.failure, page.warning) {
+        (PageKind::Question, _, true) => MB_OKCANCEL | MB_ICONWARNING,
+        (PageKind::Question, _, false) => MB_OKCANCEL | MB_ICONQUESTION,
+        (_, true, _) => MB_OK | MB_ICONERROR,
+        (_, false, true) => MB_OK | MB_ICONWARNING,
+        (_, false, false) => MB_OK | MB_ICONINFORMATION,
     };
     // SAFETY: both strings are NUL-terminated and outlive the call; no
     // owner window.
@@ -329,6 +335,8 @@ fn build(page: &Page, ui: *mut Ui) -> Box<Built> {
     }
     let icon = if page.failure {
         TASKDIALOGCONFIG_0 { pszMainIcon: TD_ERROR_ICON }
+    } else if page.warning {
+        TASKDIALOGCONFIG_0 { pszMainIcon: TD_WARNING_ICON }
     } else {
         TASKDIALOGCONFIG_0::default()
     };

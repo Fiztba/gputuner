@@ -92,8 +92,9 @@ fn details_come_back_on_the_success_pages_only_with_the_option() {
         // Still a success page: no Copy details.
         assert!(!page.buttons.iter().any(|button| button.id == COPY_DETAILS));
     }
-    assert_eq!(words::removed("output".into(), &[], false).details, None);
-    assert_eq!(words::removed("output".into(), &[], true).details.as_deref(), Some("output"));
+    assert_eq!(words::removed("output".into(), &[], false, false).details, None);
+    let removed = words::removed("output".into(), &[], true, false);
+    assert_eq!(removed.details.as_deref(), Some("output"));
 }
 
 /// A missing shortcut, with the setup's own sentence.
@@ -164,7 +165,7 @@ fn a_success_with_warnings_gains_the_line_and_details_with_copy() {
         }
         assert!(!page.failure);
     }
-    let removed = words::removed("the whole log".into(), &two_warnings(), false);
+    let removed = words::removed("the whole log".into(), &two_warnings(), false, false);
     assert_eq!(removed.title, "GPUTuner is removed");
     assert_eq!(
         removed.lines,
@@ -183,7 +184,7 @@ fn with_the_option_a_success_with_warnings_has_the_whole_log_and_the_line() {
     assert_eq!(page.lines.len(), 2);
     assert_eq!(page.lines[1], words::WARNINGS_LINE);
     assert_eq!(page.details.as_deref(), Some("the whole log"));
-    let removed = words::removed("the whole log".into(), &two_warnings(), true);
+    let removed = words::removed("the whole log".into(), &two_warnings(), true, false);
     assert_eq!(removed.lines[1], words::WARNINGS_LINE);
     assert_eq!(removed.details.as_deref(), Some("the whole log"));
 }
@@ -196,7 +197,7 @@ fn a_success_without_warnings_has_no_details_and_no_extra_line() {
         assert_eq!(page.details, None);
         assert!(!page.buttons.iter().any(|button| button.id == COPY_DETAILS));
     }
-    let removed = words::removed("the whole log".into(), &[], false);
+    let removed = words::removed("the whole log".into(), &[], false, false);
     assert_eq!(removed.lines, ["Restart Windows to finish."]);
     assert_eq!(removed.details, None);
     assert_eq!(buttons(&removed), ["Close"]);
@@ -232,7 +233,7 @@ fn the_page_that_says_the_window_could_not_be_opened_is_the_contracts() {
 
 #[test]
 fn the_removals_pages_are_the_tables() {
-    let question = words::remove_question("details".into());
+    let question = words::remove_question("details".into(), false);
     assert_eq!(question.kind, PageKind::Question);
     assert_eq!(question.title, "Remove GPUTuner?");
     assert_eq!(
@@ -250,7 +251,7 @@ fn the_removals_pages_are_the_tables() {
     assert!(working.lines.is_empty());
     assert_eq!(buttons(&working), ["Close"]);
 
-    let done = words::removed("output".into(), &[], false);
+    let done = words::removed("output".into(), &[], false, false);
     assert_eq!(done.title, "GPUTuner is removed");
     assert_eq!(done.lines, ["Restart Windows to finish."]);
     assert_eq!(buttons(&done), ["Close"]);
@@ -290,6 +291,77 @@ fn the_removals_pages_are_the_tables() {
     assert_eq!(words::REMOVE_WINDOW_TITLE, "Remove GPUTuner");
     let installed = words::done(String::new(), &[], Installed::WithShortcut, false);
     assert_eq!(installed.window_title, words::WINDOW_TITLE);
+}
+
+#[test]
+fn the_removals_question_when_the_driver_reloads_gains_the_line_and_the_warning_sign() {
+    let before = words::remove_question("details".into(), false);
+    assert!(!before.warning);
+    let page = words::remove_question("details".into(), true);
+    assert_eq!(page.kind, PageKind::Question);
+    assert_eq!(page.title, "Remove GPUTuner?");
+    assert_eq!(
+        page.lines,
+        [
+            "Removes the GPUTuner app and its service.",
+            "Your settings and profiles are kept.",
+            "The graphics driver reloads: the screen goes black for a few seconds, and a running \
+             game may close.",
+        ]
+    );
+    assert_eq!(page.lines[2], words::RELOAD_LINE);
+    assert!(page.warning);
+    assert!(!page.failure);
+    // Remove stays the default, Cancel as before; the details unchanged.
+    assert_eq!(buttons(&page), ["Remove", "Cancel"]);
+    assert_eq!(page.default_button, PROCEED);
+    assert_eq!(page.buttons[1].id, CANCEL);
+    assert_eq!(page.details.as_deref(), Some("details"));
+    assert_eq!(page.window_title, words::REMOVE_WINDOW_TITLE);
+}
+
+#[test]
+fn the_removed_page_names_the_last_files_when_the_driver_holds_nothing() {
+    let page = words::removed("output".into(), &[], false, true);
+    assert_eq!(page.title, "GPUTuner is removed");
+    assert_eq!(page.lines, ["Its last files are deleted when Windows next restarts."]);
+    assert_eq!(page.details, None);
+    assert_eq!(buttons(&page), ["Close"]);
+    assert!(!page.warning && !page.failure);
+    // With warnings: the line, the warnings' line, the warnings with Copy.
+    let warned = words::removed("output".into(), &two_warnings(), false, true);
+    assert_eq!(
+        warned.lines,
+        [
+            "Its last files are deleted when Windows next restarts.",
+            "Something did not go as intended. The details say what.",
+        ]
+    );
+    assert_eq!(warned.details.as_deref(), Some("first\n  carried on\n\nsecond"));
+    assert_eq!(buttons(&warned), ["Copy details", "Close"]);
+    // With --details: the whole log.
+    let with = words::removed("output".into(), &[], true, true);
+    assert_eq!(with.details.as_deref(), Some("output"));
+    assert_eq!(words::RESTART_LINE, "Restart Windows to finish.");
+    assert_eq!(words::LAST_FILES_LINE, "Its last files are deleted when Windows next restarts.");
+}
+
+#[test]
+fn only_the_question_that_reloads_shows_the_warning_sign() {
+    let pages = words::sample_pages(VERSION);
+    let warned: Vec<&words::Page> = pages.iter().filter(|page| page.warning).collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(warned[0].title, "Remove GPUTuner?");
+    assert_eq!(warned[0].lines.last().map(String::as_str), Some(words::RELOAD_LINE));
+    // And the preview has the removed page with the new line, both ways.
+    let last_files: Vec<&words::Page> = pages
+        .iter()
+        .filter(|page| page.title == "GPUTuner is removed")
+        .filter(|page| page.lines[0] == words::LAST_FILES_LINE)
+        .collect();
+    assert_eq!(last_files.len(), 2);
+    assert_eq!(last_files[0].lines.len(), 1);
+    assert_eq!(last_files[1].lines, [words::LAST_FILES_LINE, words::WARNINGS_LINE]);
 }
 
 #[test]

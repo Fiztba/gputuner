@@ -43,6 +43,7 @@ use crate::tune::Gpu;
 pub(crate) mod link;
 pub(crate) mod now;
 pub(crate) mod text;
+pub(crate) mod unload;
 pub(crate) mod wait;
 
 /// The command as the user types it, for messages.

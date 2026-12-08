@@ -17,6 +17,7 @@ use gt_svcctl::{Clock, Desired, FailureAction, FailureActions, ServiceControl};
 
 use super::text;
 use crate::ceiling::offline::Removal;
+use crate::ceiling::reload::unload::{Outlook, Unloaded};
 
 /// Name of the file install holds open in the program folder while it runs,
 /// so that two installs cannot interleave. `uninstall`, `start` and `stop`
@@ -169,10 +170,12 @@ pub enum CapFailure {
 /// The ways out that install and uninstall touch besides the service
 /// itself: the service's registration for Safe Mode (so that it also starts
 /// there, where it deletes this app's override values by itself), the
-/// offline removal of those values, and the put-back of a CPU cap the
-/// service left in the power plan. The real one (`real.rs`) goes through
-/// `gt-platform` and the engine; the methods that say so **WRITE THE
-/// REGISTRY** or **THE POWER PLAN**. Tests use a fake.
+/// offline removal of those values, the put-back of a CPU cap the service
+/// left in the power plan, and the reload of the graphics driver that
+/// `uninstall --reload-driver` asks of the running service. The real one
+/// (`real.rs`) goes through `gt-platform`, the engine and the service's
+/// pipe; the methods that say so **WRITE THE REGISTRY**, **THE POWER PLAN**
+/// or **RELOAD THE GRAPHICS DRIVER**. Tests use a fake.
 pub trait WaysOut {
     /// Whether the service is registered for Safe Mode. Read-only.
     fn registered_for_safe_mode(&self) -> Result<bool, String>;
@@ -192,6 +195,18 @@ pub trait WaysOut {
     /// put-back fails). The folder is judged before anything in it is used.
     /// **WRITES THE POWER PLAN** and the journal.
     fn put_back_cpu_cap(&self, data_dir: &Path) -> CapPutBack;
+    /// What a reload of the graphics driver at uninstall would come to now,
+    /// from the running service's answers (and whether Windows runs in Safe
+    /// Mode). Read-only: the pipe is opened at the identification level and
+    /// only reads are asked; no rights are needed.
+    fn driver_outlook(&self) -> Outlook;
+    /// Has the running service remove this app's override values on the
+    /// GPU `gpu` and, while that removal is pending, reload the graphics
+    /// driver, and waits for the end (at most ninety seconds), as `gputuner
+    /// override remove --now --yes` does. Needs the service's `override`
+    /// level. **RELOADS THE GRAPHICS DRIVER** and writes the driver key,
+    /// through the service.
+    fn unload_driver(&self, gpu: &str) -> Unloaded;
 }
 
 /// The file name of the shortcut install writes into the Start menu.

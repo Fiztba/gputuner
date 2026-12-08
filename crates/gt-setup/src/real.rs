@@ -181,14 +181,15 @@ impl RemoveMachine for RealMachine {
         Machine::data_dir(self)
     }
 
-    fn start_uninstall(&self, cli: &Path) -> Result<Box<dyn Running>, String> {
+    fn start_cli(&self, cli: &Path, args: &[&str]) -> Result<Box<dyn Running>, String> {
         let windows = windows_directory()?;
         let env = install_environment(&windows)?;
         // Started in the system folder, not in the program folder:
         // uninstall removes the program folder, which a process's current
-        // folder would hold open.
+        // folder would hold open. The read before the question is started
+        // the same way, so that it runs as uninstall will.
         let dir = PathBuf::from(windows.trim_end_matches('\\')).join("System32");
-        let args = [OsStr::new("service"), OsStr::new("uninstall"), OsStr::new("--at-restart")];
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         Ok(Box::new(process::start(cli, &args, &dir, &env)?))
     }
 }

@@ -1078,7 +1078,173 @@ As built (2026-12-08), by two builders against fakes, one in `gt-cli` and one in
   shortcut <path> is not there after install." (`Machine::start_menu_shortcut_path`).
   "It could not be opened from here" shows the reason, then the warnings.
 - The lead looked at the pages in the preview (collapsed; what the details hold is
-  shown by tests only). The owner has not run the setup built from this.
+  shown by tests only).
+
+*The owner's reinstall (2026-12-08, 01:03), without a restart in between.* With the
+setup of 00:57, forty minutes after the removal; Windows had last started on
+2026-12-06. Read afterwards, without rights: the service runs and its registration is
+as install writes it; the nine files are there, the three an ordinary user can read
+being the build's by SHA-256; the entry under "Installed apps" and the shortcut are
+there; the two files renamed aside by the removal are gone from the folder. Two things
+follow from the missing restart:
+
+- Windows' list of pending deletions still names the two files (no longer there) and
+  then the program folder. By Microsoft's documentation of `MoveFileExW` Windows
+  removes a registered directory at restart only if it is empty, so the new install
+  should stay. Not seen yet: to be read after the next restart.
+- The driver still holds the override's values. `gputuner override` says "removal
+  pending", the driver key holds none, status says "baseline: MODIFIED - defaults are
+  not factory values", and the window's Overview shows "Not at factory state — The
+  defaults this GPU reports are not treated as factory values." The owner asked what
+  that means: the banner names neither the cause (a removal that waits for the driver
+  to load again) nor the way out (restart Windows). Open: say both there.
+
+Seen in the same picture: the window's title bar reads "GPU Tuner", with a space;
+everywhere else the name is GPUTuner.
+
+**The removal reloads the graphics driver (owner, 2026-12-08; design).** The owner, on
+the banner above: "I think we should make the driver automatically reload if necessary
+when the app gets uninstalled, so that the user doesn't need to reboot their PC to
+return to factory state." Until now uninstall deleted the override's values from the
+driver key once the service was stopped, and the driver kept what it had loaded until
+Windows started again.
+
+Nothing new restarts an adapter. The service's `reload_driver` request does it, as
+`gputuner override remove --now` uses it, with its guards as they are (one NVIDIA GPU,
+not in Safe Mode, the thirty seconds, two restarts at most). Uninstall asks the
+service for it while the service still runs.
+
+*Command line.*
+
+- `gputuner service uninstall --reload-driver`: before the service is stopped, where
+  the service says the driver holds override values of this app's, uninstall has the
+  service remove them and reload the driver, and waits for the reload to end as
+  `override remove --now` does (ninety seconds at most). Then it goes on as before.
+  One line says what came of it. Where nothing is held, nothing is reloaded and
+  nothing is said. Where the service does not answer, refuses, or the reload does not
+  end with the driver holding none of the values: a warning that says why and that the
+  driver holds the values until Windows restarts, and uninstall goes on; the values
+  are deleted from the driver key once the service is stopped, as before. This is not
+  a failure of uninstall.
+- Without the option uninstall does what it did: a person in a terminal is not given a
+  black screen they did not ask for. The usage text names the option.
+- `gputuner service uninstall --will-reload` only reads, changes nothing and needs no
+  rights. Its exit code is the answer: 0, uninstall with `--reload-driver` would reload
+  the driver now; 1, the driver holds no override values of this app's, so there is
+  nothing to reload; 2, it cannot be told or cannot be done (no service answers, more
+  than one GPU, Safe Mode, a reload under way). It prints one line that says which and
+  why.
+
+*The remove program.*
+
+- After its checks and before the question it starts `"<program folder>\gputuner.exe"
+  service uninstall --will-reload`, as it starts uninstall (no console, the fixed
+  environment), with thirty seconds. Anything but 0 or 1, a timeout included, counts
+  as 2.
+- On 0 the question says so, since a yes now reloads the driver (the rule of "Raising
+  above factory, on the Limits page": a reload is confirmed by the person). The page
+  gains the line "The graphics driver reloads: the screen goes black for a few
+  seconds, and a running game may close." and the warning sign. Remove stays the
+  default button. Uninstall is then started with `--at-restart --reload-driver`. On 1
+  or 2 the question and the command are as before.
+- The last page's line. "Its last files are deleted when Windows next restarts." where
+  the driver holds nothing: after 1, and after 0 when uninstall's output has no
+  warning. "Restart Windows to finish." otherwise: after 2, and after 0 with any
+  warning (then with "Something did not go as intended. The details say what.", as
+  "Quiet success" has it).
+
+*Tests.* Against fakes only: the service's answers behind `WaysOut`, the started
+programs behind the remove program's machine. No builder restarts an adapter, reaches
+the installed service or shows a dialog. The first real run is the owner's, by a
+removal from "Installed apps" while an override is loaded.
+
+*Not in this:* a reload at install or update; closing GPUTuner's window before the
+removal; a "Restart now" button.
+
+As built (2026-12-08), by two builders against fakes, one in `gt-cli` and one in
+`gt-setup`; not read by a reviewer. 2,882 Rust tests pass (12 ignored). **No removal
+has reloaded a driver yet.**
+
+- *The read* (`ceiling/reload/unload.rs`, behind `WaysOut::driver_outlook`) asks the
+  service for the override of each NVIDIA GPU, at the pipe's lowest level. 0: exactly
+  one NVIDIA GPU, its override `on_trial`, `kept` or `removal_pending`, no reload under
+  way, not Safe Mode. 1: every NVIDIA GPU reports `none`. 2: everything else, `written`
+  included (whether the driver loaded written values is known only once they are
+  removed) and every closed state. A wrong combination of options is a usage error,
+  which is 2 as well.
+- *The step* (`service/reload_driver.rs`, behind `WaysOut::unload_driver`) runs once
+  the registration is judged this app's and before the service is disabled or
+  stopped. It uses what `override remove --now` uses: the removal, then the reload
+  where the removal answers `removal_pending`, then the wait of ninety seconds. Its
+  line: "Reloaded the graphics driver: it holds none of GPUTuner's override values
+  now." Its warnings begin "The graphics driver was not reloaded: <why>." or "The
+  graphics driver did not let go of GPUTuner's override values: <why>." and end with
+  that it holds them until Windows restarts. A removal that is pending for another
+  tool's values counts as 0 too: the state does not tell the two apart, and the reload
+  returns the driver to the factory values either way.
+- *The remove program* starts the read through `RemoveMachine::start_cli(cli, args)`
+  after its checks, shows no page for it, and does not end a read that runs past its
+  thirty seconds. With `--details` the read's output stands first in the details.
+- *What the lead ran for real:* `gputuner service uninstall --will-reload` from the
+  build, without rights, against the installed service, while the owner's removal of
+  00:40 was still pending: "Uninstall would reload the graphics driver now: it holds
+  GPUTuner's override values on nvidia:2757:0 (NVIDIA GeForce RTX 4090 Laptop GPU)
+  (removal_pending)." and exit code 0. And the preview: the question with the warning
+  sign and the third line, and both last lines.
+- *To be seen at the first real run:* that the warning sign and the wrapped third line
+  look right in the real dialog, that the screen comes back, and whether uninstall's
+  own last line in a terminal ("Restart Windows: the graphics driver may still
+  hold...") stays away after a reload that worked.
+- *The file.* `local\setup-p58\GPUTuner-Setup.exe`, 57,561,294 bytes, built 2026-12-08
+  01:25 (SHA-256 `b0e8688a...5ec2`); it replaces the file of 00:57 named further up.
+
+*The first removal that reloaded the driver (owner, 2026-12-08, 01:44).* The owner
+updated with the setup of 01:25 (the service started at 01:43:52) and removed GPUTuner
+from "Installed apps" at once, the driver still holding the override's values from
+the removal of 00:40. Their report: "I updated, and uninstalled, but saw no reload
+warning, nor noticed a reload occur." Read afterwards, without rights:
+
+- Windows gives 01:44:22 as the last arrival of the NVIDIA adapter (the other display
+  adapter's is the start of Windows, 2026-12-06 22:39:43), and the service's start
+  type was set to disabled at 01:44:28, which is uninstall's stop: the adapter was
+  restarted during the removal, before the stop, as the step has it.
+- Read in-process from the build, the driver now reports the maximum of total board
+  power as 175.0 W and of board input current as 12.434 A, the firmware's values, with
+  Windows not restarted since 2026-12-06. Before, the override's state was
+  `removal_pending`.
+- No service is registered, the entry under "Installed apps" is gone, the driver key
+  holds no `romOverride` value, and the program folder holds the two files of the new
+  build that were in use, renamed aside.
+
+So the reload ran and the driver is at the factory values without a restart. Two
+things the owner's report leaves open:
+
+- *The warning.* In the remove program one answer decides both the question's line
+  with its sign and the option `--reload-driver` (`removal::run`), so a reload is asked
+  only after a question that carried the line; what was on the screen cannot be read
+  afterwards. The owner went from the update to the removal in 36 seconds. Either the
+  line was there and not noticed, which would mean it does not stand out enough on a
+  page whose default button is Remove, or it was not drawn. To be watched at the next
+  run.
+- *The black screen.* The owner noticed none. The line says "the screen goes black
+  for a few seconds"; on this machine, at least this once, it did not visibly do so.
+  The same sentence is in the window's "Raise the factory maximum?". Open: whether it
+  should say "may go black".
+
+Not read: what the last page said, and uninstall's output.
+
+*After it (owner, 2026-12-08, 01:56).* The owner installed again with the same setup,
+Windows still not restarted since 2026-12-06: "It looks to be gone, I just never saw
+the black screen I usually see when a reload occurs, but maybe I missed it." Read,
+without rights: the window's Overview has no banner; status says "baseline: trusted";
+the override's state is "it has written no power-ceiling override"; `service uninstall
+--will-reload` answers "Uninstall has nothing to reload: the graphics driver holds
+none of GPUTuner's override values." with exit code 1; the installed programs are the
+build's. So the removal brought the driver back to the factory values without a
+restart of Windows, which is what the owner asked for. The owner usually does see the
+black screen at a reload, so the sentence stays as it is for now; that it was not seen
+this once, and the warning's line neither, stays open for the next removal with an
+override loaded.
 
 *The file.* `local\setup-p58\GPUTuner-Setup.exe`, 57,532,515 bytes, built 2026-12-08
 00:57 with both changes above (nine files; SHA-256 `061ab9b8...9763`). The owner's run

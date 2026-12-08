@@ -186,13 +186,20 @@ The Windows service (all but status need an administrator terminal):
                      SYSTEM or Administrators own and nobody else can write: run it from the
                      staging folder, as stage says. Also writes the Start menu shortcut
                      and the entry under Installed apps
-  service uninstall [--at-restart]
+  service uninstall [--at-restart] [--reload-driver]
                      stop the service, remove GPUTuner's override values, the registration,
                      the Safe Mode registration, the installed programs, the Start menu
                      shortcut, the entry under Installed apps and the staging folder; the
                      data folder is kept. With --at-restart, a program file that is in use
                      is renamed aside and deleted by Windows at its next restart; the
-                     program folder is removed at that restart if it is empty then
+                     program folder is removed at that restart if it is empty then. With
+                     --reload-driver, where the graphics driver holds GPUTuner's override
+                     values, the service first removes them and reloads the driver (the
+                     screen goes black for a moment), so that no restart is needed for them
+  service uninstall --will-reload
+                     only says whether uninstall with --reload-driver would reload the
+                     graphics driver now; needs no rights. Exit code 0 it would, 1 nothing
+                     to reload, 2 it cannot be told or done
   service start      start the installed service
   service stop       stop the installed service
 

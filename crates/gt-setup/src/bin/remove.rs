@@ -4,8 +4,11 @@
 //! manifest asks for administrator rights, so Windows' prompt comes before
 //! it starts. It raises its rights in no other way.
 //!
-//! It asks, then starts `"<program folder>\gputuner.exe" service uninstall
-//! --at-restart`. Its output is under "More details" when uninstall fails,
+//! It reads whether a removal would reload the graphics driver
+//! (`"<program folder>\gputuner.exe" service uninstall --will-reload`),
+//! asks, then starts `"<program folder>\gputuner.exe" service uninstall
+//! --at-restart`, with `--reload-driver` when the question said the driver
+//! reloads. Uninstall's output is under "More details" when uninstall fails,
 //! and on success only with the option `--details` (any other argument is
 //! ignored). Exit code 0 when uninstall's was
 //! 0, 1 when it failed or nothing was installed, 2 when the person

@@ -93,6 +93,7 @@ pub fn run_remove(narrowed: Result<(), String>, details: bool) -> u8 {
         machine: &machine,
         clock: &clock,
         trust: Trust::machine(),
+        will_reload_limit: removal::WILL_RELOAD_LIMIT,
         uninstall_limit: removal::UNINSTALL_LIMIT,
         poll: steps::POLL,
         details,

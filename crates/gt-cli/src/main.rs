@@ -191,21 +191,53 @@ fn usage(message: impl Into<String>) -> CliError {
     CliError::Usage(message.into())
 }
 
+/// The options of `service uninstall` alone.
+#[derive(Debug, Clone, Copy, Default)]
+struct UninstallOptions {
+    /// `--at-restart`.
+    at_restart: bool,
+    /// `--reload-driver`.
+    reload_driver: bool,
+    /// `--will-reload`.
+    will_reload: bool,
+}
+
+impl UninstallOptions {
+    /// The first of them that was given, as typed, for the message that
+    /// refuses it elsewhere.
+    fn first_given(self) -> Option<&'static str> {
+        [
+            (self.at_restart, AT_RESTART_ONLY_FOR_UNINSTALL),
+            (self.reload_driver, RELOAD_DRIVER_ONLY_FOR_UNINSTALL),
+            (self.will_reload, WILL_RELOAD_ONLY_FOR_UNINSTALL),
+        ]
+        .into_iter()
+        .find_map(|(given, message)| given.then_some(message))
+    }
+}
+
 /// Parses what follows `service`.
 fn parse_service(
     words: &[&str],
     json: bool,
     direct: bool,
     from: Option<&str>,
-    at_restart: bool,
+    uninstall: UninstallOptions,
 ) -> Result<service::Action, CliError> {
     use service::Action;
     const ACTIONS: &str = "status, stage, install, uninstall, start, stop";
     if direct {
         return Err(usage("--direct does not apply to 'service': it never reads the hardware"));
     }
-    if at_restart && words != ["uninstall"] {
-        return Err(usage(AT_RESTART_ONLY_FOR_UNINSTALL));
+    if words != ["uninstall"] {
+        if let Some(misplaced) = uninstall.first_given() {
+            return Err(usage(misplaced));
+        }
+    }
+    // `--will-reload` only reads: it is never combined with an option that
+    // changes something, so that it cannot be mistaken for one that does.
+    if uninstall.will_reload && (uninstall.at_restart || uninstall.reload_driver) {
+        return Err(usage(WILL_RELOAD_ALONE));
     }
     let action = match words {
         [] => return Err(usage(format!("service needs an action: {ACTIONS}"))),
@@ -213,7 +245,11 @@ fn parse_service(
         ["stage"] => Action::Stage { json, from: from.map(std::path::PathBuf::from) },
         _ if from.is_some() => return Err(usage(FROM_ONLY_FOR_STAGE)),
         ["install"] => Action::Install,
-        ["uninstall"] => Action::Uninstall { at_restart },
+        ["uninstall"] if uninstall.will_reload => Action::WillReload,
+        ["uninstall"] => Action::Uninstall {
+            at_restart: uninstall.at_restart,
+            reload_driver: uninstall.reload_driver,
+        },
         ["start"] => Action::Start,
         ["stop"] => Action::Stop,
         [action, ..]
@@ -237,6 +273,20 @@ const FROM_ONLY_FOR_STAGE: &str = "--from applies only to 'service stage'";
 /// What `--at-restart` is refused with anywhere but on `service uninstall`.
 const AT_RESTART_ONLY_FOR_UNINSTALL: &str = "--at-restart applies only to 'service uninstall'";
 
+/// What `--reload-driver` is refused with anywhere but on `service
+/// uninstall`.
+const RELOAD_DRIVER_ONLY_FOR_UNINSTALL: &str =
+    "--reload-driver applies only to 'service uninstall'";
+
+/// What `--will-reload` is refused with anywhere but on `service uninstall`.
+const WILL_RELOAD_ONLY_FOR_UNINSTALL: &str = "--will-reload applies only to 'service uninstall'";
+
+/// What `--will-reload` is refused with beside an option that changes
+/// something.
+const WILL_RELOAD_ALONE: &str =
+    "--will-reload only reads and changes nothing, so it cannot be combined with --at-restart or \
+     --reload-driver";
+
 /// Parses the arguments after the program name.
 fn parse(args: &[String]) -> Result<Invocation, CliError> {
     let (mut json, mut direct) = (false, false);
@@ -245,8 +295,9 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     // holds the build to stage.
     let mut from: Option<&str> = None;
     // `service uninstall --at-restart`: what is in use goes at the next
-    // restart of Windows.
-    let mut at_restart = false;
+    // restart of Windows; `--reload-driver`: the graphics driver is reloaded
+    // first; `--will-reload`: only says whether it would be.
+    let mut uninstall = UninstallOptions::default();
     let mut values = profile::ValueOptions::default();
     let mut plan = ceiling::PlanOptions::default();
     let mut words: Vec<&str> = Vec::new();
@@ -270,7 +321,9 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         match arg {
             "--json" => json = true,
             "--direct" => direct = true,
-            "--at-restart" => at_restart = true,
+            "--at-restart" => uninstall.at_restart = true,
+            "--reload-driver" => uninstall.reload_driver = true,
+            "--will-reload" => uninstall.will_reload = true,
             "--help" | "-h" | "help" => return Ok(Invocation::Help),
             // The other option that takes a value: `--gpu <id>` or `--gpu=<id>`.
             "--gpu" => tune::gpu_option(remaining.next(), &mut gpu)?,
@@ -304,8 +357,10 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     if from.is_some() && words.first() != Some(&"service") {
         return Err(usage(FROM_ONLY_FOR_STAGE));
     }
-    if at_restart && words.first() != Some(&"service") {
-        return Err(usage(AT_RESTART_ONLY_FOR_UNINSTALL));
+    if words.first() != Some(&"service") {
+        if let Some(misplaced) = uninstall.first_given() {
+            return Err(usage(misplaced));
+        }
     }
     let command = match words.as_slice() {
         [] => return Err(usage("no command given")),
@@ -325,7 +380,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         ["cpu-cap", rest @ ..] => Command::CpuCap(cpu_cap::parse(rest)?),
         ["budget", rest @ ..] => Command::Budget(budget::parse(rest, budget_yes)?),
         ["service", rest @ ..] => {
-            return parse_service(rest, json, direct, from, at_restart).map(Invocation::Service)
+            return parse_service(rest, json, direct, from, uninstall).map(Invocation::Service)
         }
         ["status"] => Command::Status,
         ["baseline"] => Command::Baseline,

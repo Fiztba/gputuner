@@ -430,6 +430,14 @@ impl super::super::env::WaysOut for ReadOnlyWaysOut {
     fn put_back_cpu_cap(&self, _: &std::path::Path) -> super::super::env::CapPutBack {
         panic!("status must never write the power plan")
     }
+
+    fn driver_outlook(&self) -> crate::ceiling::reload::unload::Outlook {
+        panic!("status never asks the service about a reload")
+    }
+
+    fn unload_driver(&self, _: &str) -> crate::ceiling::reload::unload::Unloaded {
+        panic!("status must never reload the graphics driver")
+    }
 }
 
 /// For the live test: any registration of a deletion panics before it is

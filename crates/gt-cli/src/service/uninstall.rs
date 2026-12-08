@@ -16,6 +16,11 @@
 //! folder itself when it could not be removed. Each registration is said,
 //! and the last lines say plainly what goes at the next restart.
 //!
+//! With `--reload-driver` (what the remove program runs when `--will-reload`
+//! said so), the running service is first asked to remove those values and
+//! to reload the graphics driver, so that no restart of Windows is needed
+//! to be back at the factory values (`reload_driver`).
+//!
 //! Next to that removal, an open entry of the CPU cap's journal is settled
 //! (`cpu_cap_left`): a cap the service left in the power plan is put back
 //! where the plan still holds what this app wrote.
@@ -36,8 +41,8 @@ use gt_svcctl::SvcError;
 use super::env::{CapFailure, CapPutBack, Env};
 use super::programs::{self, installed_names};
 use super::{
-    checks, cpu_cap_left, folders, installed_apps, safe_mode, shortcut, staging, stop, verify,
-    winfile, ActionError, Progress, Report,
+    checks, cpu_cap_left, folders, installed_apps, reload_driver, safe_mode, shortcut, staging,
+    stop, verify, winfile, ActionError, Progress, Report,
 };
 use crate::ceiling::offline::Removal;
 
@@ -118,10 +123,15 @@ fn take_back_what_stays(env: &Env<'_>, data_dir: &Path, progress: &mut Progress<
 }
 
 /// Stops the service, removes this app's override values from the data
-/// folder `data_dir` and deletes the registration.
+/// folder `data_dir` and deletes the registration. With `reload_driver`
+/// (`--reload-driver`) the running service is first asked to take the
+/// values out of the graphics driver ([`reload_driver::before_stop`]): after
+/// the registration has been read and judged this app's, before anything
+/// is disabled or stopped.
 fn remove_registration(
     env: &Env<'_>,
     data_dir: &Path,
+    reload_driver: bool,
     progress: &mut Progress<'_>,
 ) -> Result<Removed, ActionError> {
     let marked = "Windows has only marked it for deletion: another program still has the service \
@@ -142,6 +152,12 @@ fn remove_registration(
         service_failure(format!("The registration of {SERVICE_NAME} could not be read: {e}"))
     })?;
     let Some((registration, _)) = &existing else {
+        // No service is registered, but something may still serve the pipe
+        // (one that is only marked for deletion): it is asked all the same,
+        // and where nothing answers, that is the warning.
+        if reload_driver {
+            reload_driver::before_stop(env, progress);
+        }
         progress.say(format!("The service {SERVICE_NAME} is not registered."));
         let (overrides, cap) = take_back_what_stays(env, data_dir, progress);
         if let Some(failure) = &cap.failure {
@@ -156,6 +172,10 @@ fn remove_registration(
              (sc.exe delete {SERVICE_NAME}). Nothing was changed.",
             checks::not_this_apps_service(registration)
         )));
+    }
+    // While the service still runs: only it reloads the graphics driver.
+    if reload_driver {
+        reload_driver::before_stop(env, progress);
     }
     if already_marked {
         // Its settings can no longer be changed; it can still be stopped.
@@ -479,13 +499,27 @@ pub fn uninstall(env: &Env<'_>) -> Result<Report, ActionError> {
     uninstall_with(env, false)
 }
 
+/// Uninstalls the service without `--reload-driver`: the tests' form of
+/// [`uninstall_reloading`].
+#[cfg(test)]
+pub fn uninstall_with(env: &Env<'_>, at_restart: bool) -> Result<Report, ActionError> {
+    uninstall_reloading(env, at_restart, false)
+}
+
 /// Uninstalls the service. Needs administrator rights; without them
 /// nothing is touched. With `at_restart` (`--at-restart`), what cannot be
 /// deleted from the program folder is renamed aside and registered with
 /// Windows for deletion at the next restart, and the folder is registered
 /// as it is (Windows removes it then if it is empty); without it, nothing
-/// is registered.
-pub fn uninstall_with(env: &Env<'_>, at_restart: bool) -> Result<Report, ActionError> {
+/// is registered. With `reload_driver` (`--reload-driver`), before the
+/// service is stopped, it is asked to remove this app's values and to
+/// reload the graphics driver where the driver holds them; what does not go
+/// as meant is a warning, and the rest is as without it.
+pub fn uninstall_reloading(
+    env: &Env<'_>,
+    at_restart: bool,
+    reload_driver: bool,
+) -> Result<Report, ActionError> {
     checks::require_rights(env, "uninstall")?;
     let checked = checks::folders(env)?;
     let program_dir = checked.program_dir.as_path();
@@ -506,7 +540,7 @@ pub fn uninstall_with(env: &Env<'_>, at_restart: bool) -> Result<Report, ActionE
         _ => None,
     };
 
-    let removed = remove_registration(env, &checked.data_dir, &mut progress)?;
+    let removed = remove_registration(env, &checked.data_dir, reload_driver, &mut progress)?;
     let still_listed = removed.still_listed;
     let safe_mode_gone = safe_mode::unregister(env, &mut progress);
 

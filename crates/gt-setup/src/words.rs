@@ -88,6 +88,10 @@ pub struct Page {
     pub details: Option<String>,
     /// Whether it reports a failure (the dialog shows Windows' error icon).
     pub failure: bool,
+    /// Whether it shows Windows' warning sign: a question whose yes has a
+    /// cost the person must see before choosing (the removal's question
+    /// when the graphics driver reloads).
+    pub warning: bool,
 }
 
 fn button(id: i32, text: &str) -> Button {
@@ -115,6 +119,7 @@ fn end(title: &str, lines: &[&str], details: Option<String>, failure: bool) -> P
         default_button,
         details,
         failure,
+        warning: false,
     }
 }
 
@@ -155,6 +160,7 @@ pub fn question(version: &str, update: bool, details: String) -> Page {
         default_button: PROCEED,
         details: Some(details),
         failure: false,
+        warning: false,
     }
 }
 
@@ -199,6 +205,7 @@ pub fn working() -> Page {
         default_button,
         details: None,
         failure: false,
+        warning: false,
     }
 }
 
@@ -364,21 +371,36 @@ pub fn damaged(details: String) -> Page {
     end("This setup is damaged", &["Nothing was changed. Download the setup again."], Some(details), true)
 }
 
+/// The line the removal's question gains when a yes reloads the graphics
+/// driver ("The removal reloads the graphics driver" in
+/// docs/ARCHITECTURE.md).
+pub const RELOAD_LINE: &str =
+    "The graphics driver reloads: the screen goes black for a few seconds, and a running game \
+     may close.";
+
 /// The remove program's question. Remove is the default button: the person
-/// has just asked Windows for the removal and answered its prompt.
-pub fn remove_question(details: String) -> Page {
+/// has just asked Windows for the removal and answered its prompt. With
+/// `reloads` (a yes now reloads the graphics driver) the page gains
+/// [`RELOAD_LINE`] and the warning sign, since a reload is confirmed by the
+/// person; Remove stays the default.
+pub fn remove_question(details: String, reloads: bool) -> Page {
+    let mut lines = vec![
+        "Removes the GPUTuner app and its service.".to_owned(),
+        "Your settings and profiles are kept.".to_owned(),
+    ];
+    if reloads {
+        lines.push(RELOAD_LINE.to_owned());
+    }
     Page {
         kind: PageKind::Question,
         window_title: REMOVE_WINDOW_TITLE,
         title: "Remove GPUTuner?".to_owned(),
-        lines: vec![
-            "Removes the GPUTuner app and its service.".to_owned(),
-            "Your settings and profiles are kept.".to_owned(),
-        ],
+        lines,
         buttons: vec![button(PROCEED, "Remove"), button(CANCEL, "Cancel")],
         default_button: PROCEED,
         details: Some(details),
         failure: false,
+        warning: reloads,
     }
 }
 
@@ -404,16 +426,27 @@ pub fn removing() -> Page {
     page
 }
 
+/// The line of "GPUTuner is removed" while the graphics driver may still
+/// hold the app's values, or whether it does cannot be told.
+pub const RESTART_LINE: &str = "Restart Windows to finish.";
+
+/// The line of "GPUTuner is removed" when the graphics driver holds nothing
+/// of the app's: what is left for the restart is the files in use alone.
+pub const LAST_FILES_LINE: &str = "Its last files are deleted when Windows next restarts.";
+
 /// The end when uninstall succeeded; `log` is uninstall's own output and
 /// the remove program's notes, `warnings` the warnings in uninstall's
 /// output ([`crate::warnings::warnings`]). A page that reports success has
 /// no "More details" unless something did not go as intended: with
 /// warnings it gains [`WARNINGS_LINE`] and the details hold the warnings
 /// alone, with Copy details. With `show_details` (the option `--details`)
-/// the details are the whole `log`.
-pub fn removed(log: String, warnings: &[String], show_details: bool) -> Page {
+/// the details are the whole `log`. With `driver_clear` (the graphics
+/// driver holds nothing of the app's any more) only files in use are left
+/// for the restart, and the line says so in place of
+/// [`RESTART_LINE`].
+pub fn removed(log: String, warnings: &[String], show_details: bool, driver_clear: bool) -> Page {
     let warned = !warnings.is_empty();
-    let mut lines = vec!["Restart Windows to finish."];
+    let mut lines = vec![if driver_clear { LAST_FILES_LINE } else { RESTART_LINE }];
     if warned {
         lines.push(WARNINGS_LINE);
     }
@@ -558,11 +591,16 @@ pub fn sample_pages(version: &str) -> Vec<Page> {
         already_running(),
         nothing_to_install(version),
         damaged("(Sample) What is wrong with the payload.".to_owned()),
-        remove_question(remove_question_details(program_dir, Some(data_dir))),
+        remove_question(remove_question_details(program_dir, Some(data_dir)), false),
+        remove_question(remove_question_details(program_dir, Some(data_dir)), true),
         removing(),
-        removed(removal_output.clone(), &[], false),
-        removed(removal_output.clone(), &[], true),
-        removed(warned_removal.clone(), &warnings::warnings(&warned_removal), false),
+        removed(removal_output.clone(), &[], false, false),
+        removed(removal_output.clone(), &[], true, false),
+        removed(warned_removal.clone(), &warnings::warnings(&warned_removal), false, false),
+        // The graphics driver holds nothing: without warnings, and with
+        // warnings after an answer that nothing was held.
+        removed(removal_output.clone(), &[], false, true),
+        removed(warned_removal.clone(), &warnings::warnings(&warned_removal), false, true),
         not_removed(removal_output),
         not_installed(format!(
             "(Sample) There is no {} in {}.",

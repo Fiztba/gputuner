@@ -29,7 +29,9 @@
 //! of install, the Start menu's shortcut, which uninstall removes and
 //! `status` reports), and `installed_apps` (step 10 of install, the entry
 //! under Windows' "Installed apps", which uninstall deletes and `status`
-//! compares). `text` holds the wording they share. `real` builds the one
+//! compares), and `reload_driver` (the reload of the graphics driver that
+//! `uninstall --reload-driver` asks of the running service, and the read of
+//! `uninstall --will-reload`). `text` holds the wording they share. `real` builds the one
 //! real `Env` (with the registration of deletions at the next restart that
 //! `uninstall --at-restart` makes); `winfile` holds the two file calls that need the Windows
 //! API directly, and `shell_link` the real Start menu (its judged programs
@@ -47,6 +49,7 @@ mod install;
 mod installed_apps;
 mod programs;
 mod real;
+mod reload_driver;
 mod safe_mode;
 mod shell_link;
 mod shortcut;
@@ -99,7 +102,18 @@ pub enum Action {
         /// when it could not be removed, is registered (not renamed) and
         /// goes at that restart if it is empty then.
         at_restart: bool,
+        /// `--reload-driver`: before the service is stopped, where it says
+        /// that the graphics driver holds override values of this app's,
+        /// it is asked to remove them and to reload the driver, and the end
+        /// is waited for. What does not go as meant is a warning, and
+        /// uninstall goes on.
+        reload_driver: bool,
     },
+    /// `uninstall --will-reload`: only reads, and answers by the exit code
+    /// whether uninstall with `--reload-driver` would reload the graphics
+    /// driver now (0), the driver holds none of this app's values (1), or
+    /// it cannot be told or done (2). Needs no rights.
+    WillReload,
     /// Start the installed service.
     Start,
     /// Stop the installed service.
@@ -227,7 +241,10 @@ impl<'a> Progress<'a> {
 }
 
 /// Runs `action` against this machine and returns the process exit code:
-/// 0 done, 1 failed, 3 administrator rights needed.
+/// 0 done, 1 failed, 3 administrator rights needed. `uninstall
+/// --will-reload` has its own three: 0, 1 and 2 as [`Action::WillReload`]
+/// says; it never fails otherwise and never asks for rights, so its codes
+/// mean only that.
 pub fn run(action: &Action) -> u8 {
     let control = gt_svcctl::Scm::new(gt_platform::SERVICE_NAME);
     let clock = gt_svcctl::SystemClock::new();
@@ -252,6 +269,11 @@ pub fn run(action: &Action) -> u8 {
             }
             return 0;
         }
+        Action::WillReload => {
+            let (code, line) = reload_driver::will_reload(&env);
+            println!("{line}");
+            return code;
+        }
         Action::Stage { json, from } => stage::stage_from(&env, from.as_deref()).map(|staged| {
             if *json {
                 let value = stage::to_json(&staged);
@@ -264,7 +286,9 @@ pub fn run(action: &Action) -> u8 {
             staged.report
         }),
         Action::Install => install::install(&env),
-        Action::Uninstall { at_restart } => uninstall::uninstall_with(&env, *at_restart),
+        Action::Uninstall { at_restart, reload_driver } => {
+            uninstall::uninstall_reloading(&env, *at_restart, *reload_driver)
+        }
         Action::Start => startstop::start(&env),
         Action::Stop => startstop::stop(&env),
     };
