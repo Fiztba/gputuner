@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gt_platform::{CLI_EXE_NAME, WINDOW_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, WARNING_PREFIX, WINDOW_EXE_NAME};
 use gt_svcctl::State;
 use serde_json::{json, Value};
 
@@ -101,8 +101,8 @@ fn a_shortcut_that_cannot_be_written_is_said_and_the_install_stands() {
     *machine.start_menu.write_fails.borrow_mut() = Some("access is denied".to_owned());
     let report = install(&machine.env()).unwrap();
     let line = format!(
-        "The Start menu shortcut {} could not be written: access is denied. The install is \
-         complete without it.",
+        "{WARNING_PREFIX}The Start menu shortcut {} could not be written: access is denied. The \
+         install is complete without it.",
         link_of(&machine).display()
     );
     assert_eq!(report.lines.iter().filter(|said| **said == line).count(), 1, "{:#?}", report.lines);
@@ -120,8 +120,8 @@ fn a_shortcut_that_cannot_be_written_is_said_and_the_install_stands() {
     let report = install(&machine.env()).unwrap();
     assert!(
         report.lines.contains(&format!(
-            "The Start menu shortcut was not written: the Start menu's programs folder for all \
-             users cannot be located ({level}). The install is complete without it."
+            "{WARNING_PREFIX}The Start menu shortcut was not written: the Start menu's programs \
+             folder for all users cannot be located ({level}). The install is complete without it."
         )),
         "{:#?}",
         report.lines
@@ -136,9 +136,9 @@ fn a_shortcut_that_cannot_be_written_is_said_and_the_install_stands() {
     assert!(machine.start_menu.written.borrow().is_empty());
     assert!(
         report.lines.contains(&format!(
-            "The Start menu shortcut {} was not written: what stands under its name is not a \
-             plain file (a folder or a link), and install writes through nothing. The install \
-             is complete without it.",
+            "{WARNING_PREFIX}The Start menu shortcut {} was not written: what stands under its \
+             name is not a plain file (a folder or a link), and install writes through nothing. \
+             The install is complete without it.",
             link.display()
         )),
         "{:#?}",
@@ -198,13 +198,15 @@ fn uninstall_removes_a_plain_shortcut_and_follows_nothing_else() {
     let said = machine.said();
     assert!(
         said.contains(&format!(
-            "{} is not a plain file (a folder or a link), so it was left as it is and nothing it \
-             points to was touched.",
+            "{WARNING_PREFIX}{} is not a plain file (a folder or a link), so it was left as it is \
+             and nothing it points to was touched.",
             link.display()
         )),
         "{said}"
     );
-    assert!(said.contains("Something is still there under the Start menu shortcut's name"), "{said}");
+    // The summary points to the warning above and is not one itself.
+    let summary = "\nSomething is still there under the Start menu shortcut's name";
+    assert!(said.contains(summary), "{said}");
     std::fs::remove_dir(&link).unwrap();
 
     // A shortcut that cannot be removed is said, and uninstall finishes.
@@ -220,7 +222,10 @@ fn uninstall_removes_a_plain_shortcut_and_follows_nothing_else() {
     drop(held);
     let said = machine.said();
     assert!(
-        said.contains(&format!("The Start menu shortcut {} could not be removed (", link.display())),
+        said.contains(&format!(
+            "{WARNING_PREFIX}The Start menu shortcut {} could not be removed (",
+            link.display()
+        )),
         "{said}"
     );
     assert!(said.contains("the installed programs are gone"), "{said}");

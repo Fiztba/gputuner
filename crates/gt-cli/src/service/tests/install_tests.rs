@@ -5,14 +5,69 @@
 use std::os::windows::fs::OpenOptionsExt;
 
 use gt_platform::secure_dir::{self, Kind};
-use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WARNING_PREFIX, WINDOW_EXE_NAME};
 use gt_svcctl::{StartType, State};
 
 use super::super::env::{desired, wanted_failure_actions, LOCK_FILE_NAME};
 use super::super::folders::{self, classify, Entry};
 use super::super::install::install;
 use super::super::programs;
-use super::{Machine, NEW_CLI_BYTES, NEW_PID, NEW_SERVICE_BYTES, OLD_PID};
+use super::super::uninstall::uninstall;
+use super::super::Progress;
+use super::{warnings, Machine, NEW_CLI_BYTES, NEW_PID, NEW_SERVICE_BYTES, OLD_PID};
+
+#[test]
+fn a_warning_begins_with_the_prefix_and_its_later_lines_with_two_spaces() {
+    let machine = Machine::new("warnlines");
+    let env = machine.env();
+    let mut progress = Progress::new(env.hooks);
+    progress.say("Done.");
+    progress.warn("One thing did not go as intended:\n  C:\\a\nTo finish, run:\n  del \"C:\\a\"");
+    progress.warn("A second thing.");
+    progress.say("Then this:");
+    progress.say("  Not part of a warning after a line of progress.");
+    let report = progress.into_report();
+    let expected = [
+        "Done.".to_owned(),
+        format!("{WARNING_PREFIX}One thing did not go as intended:"),
+        "  C:\\a".to_owned(),
+        "  To finish, run:".to_owned(),
+        "  del \"C:\\a\"".to_owned(),
+        format!("{WARNING_PREFIX}A second thing."),
+        "Then this:".to_owned(),
+        "  Not part of a warning after a line of progress.".to_owned(),
+    ];
+    assert_eq!(report.lines, expected);
+    // Each line is shown as it is kept.
+    assert_eq!(*machine.hooks.said.borrow(), expected);
+    assert_eq!(
+        warnings(&report.lines),
+        [&expected[1..5], &expected[5..6]].map(<[String]>::to_vec)
+    );
+}
+
+#[test]
+fn a_clean_install_upgrade_and_uninstall_with_a_window_say_no_warning() {
+    let machine = Machine::new("warnnone");
+    std::fs::write(machine.source_dir.join(WINDOW_EXE_NAME), b"window, new build").unwrap();
+    let first = install(&machine.env()).unwrap();
+    assert!(first.lines.iter().any(|line| line.starts_with("Wrote the Start menu shortcut")));
+    // The upgrade over it, the service running.
+    let second = install(&machine.env()).unwrap();
+    // A build without a window over an install with one: the window stays,
+    // as the design intends.
+    std::fs::remove_file(machine.source_dir.join(WINDOW_EXE_NAME)).unwrap();
+    let third = install(&machine.env()).unwrap();
+    assert!(third.lines.iter().any(|line| line.contains("(from an earlier install")));
+    // Uninstall from elsewhere, nothing in use: everything goes.
+    let mut machine = machine;
+    machine.own_exe = machine.source_dir.join(CLI_EXE_NAME);
+    let removed = uninstall(&machine.env()).unwrap();
+    assert!(!machine.program_dir.exists());
+    for report in [first, second, third, removed] {
+        assert_eq!(warnings(&report.lines), Vec::<Vec<String>>::new(), "{:#?}", report.lines);
+    }
+}
 
 #[test]
 fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
@@ -89,6 +144,8 @@ fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
     );
     assert_eq!(end[1], format!("Programs: {}", machine.program_dir.display()));
     assert_eq!(end[2], format!("Data: {}", machine.data_dir.display()));
+    // Everything went as intended: no line is a warning.
+    assert!(!said.contains(WARNING_PREFIX), "{said}");
 }
 
 #[test]
@@ -142,6 +199,7 @@ fn an_upgrade_disables_stops_waits_replaces_rewrites_and_starts() {
     ] {
         assert!(said.contains(part), "{part:?} missing from:\n{said}");
     }
+    assert!(!said.contains(WARNING_PREFIX), "{said}");
 }
 
 #[test]
@@ -294,6 +352,8 @@ fn a_program_file_that_is_in_use_is_renamed_aside() {
         )),
         "{said}"
     );
+    // A file in use renamed aside is what the design intends.
+    assert!(!said.contains(WARNING_PREFIX), "{said}");
     drop(held);
     // The next install removes it.
     let again = Machine::names_in(&machine.program_dir);

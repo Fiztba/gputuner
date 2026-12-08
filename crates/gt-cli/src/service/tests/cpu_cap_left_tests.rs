@@ -8,13 +8,14 @@
 //! promises no service that is not there. The power plan is never touched:
 //! the fake [`super::FakeWaysOut`] answers.
 
+use gt_platform::WARNING_PREFIX;
 use gt_svcctl::{StartType, State, SvcError};
 
 use super::super::cpu_cap_left::{self, Service};
 use super::super::env::{CapFailure, CapPutBack};
 use super::super::safe_mode;
 use super::super::uninstall::uninstall;
-use super::{failure, Machine, OLD_PID};
+use super::{failure, warnings, Machine, OLD_PID};
 use crate::ceiling::offline::Removal;
 
 const PLAN: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
@@ -123,6 +124,8 @@ fn an_open_entry_is_settled_after_the_stop_and_before_the_registration_is_delete
     assert!(said.contains("The GPUTuner service is removed; the installed programs are gone."));
     assert!(!said.contains("may still be in the power plan"), "{said}");
     assert!(machine.control.registration().is_none());
+    // A cap put back is what uninstall intends: no warning.
+    assert_eq!(warnings(&report.lines), Vec::<Vec<String>>::new());
 }
 
 #[test]
@@ -137,9 +140,19 @@ fn a_put_back_whose_journal_could_not_be_rewritten_is_complete_and_uninstall_goe
         ],
         failure: None,
     };
-    uninstall(&machine.env()).unwrap();
+    let report = uninstall(&machine.env()).unwrap();
     assert!(machine.control.registration().is_none());
     assert!(!machine.program_dir.exists());
+    // The put-back is progress; the journal that was not rewritten is the
+    // one warning.
+    assert!(report.lines.contains(&format!("CPU cap in the power plan: {PUT_BACK}")));
+    assert_eq!(
+        warnings(&report.lines),
+        [[format!(
+            "{WARNING_PREFIX}CPU cap in the power plan: the cap's journal could not be written \
+             after its entry was closed"
+        )]]
+    );
 }
 
 #[test]
@@ -162,7 +175,9 @@ fn a_cap_not_settled_while_the_service_is_registered_puts_the_service_back() {
         assert_eq!(message, cpu_cap_left::message(failure, &machine.data_dir, Service::PutBack));
         says_the_way_out(&message, Service::PutBack);
         assert!(message.contains("So the service was not removed: it was put back as it was"), "{message}");
-        assert!(machine.said().contains(&format!("CPU cap in the power plan: {}", cap.lines[0])));
+        // Said before the outcome is known, and it reports what went wrong.
+        let line = format!("{WARNING_PREFIX}CPU cap in the power plan: {}", cap.lines[0]);
+        assert!(machine.hooks.said.borrow().contains(&line), "{}", machine.said());
         let events = machine.events();
         assert!(!events.contains(&"delete".to_owned()), "{name}: {events:?}");
         assert!(!events.contains(&"unregister_for_safe_mode".to_owned()), "{name}: {events:?}");

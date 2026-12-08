@@ -206,7 +206,10 @@ fn sort_entries(aside: &Path) -> std::io::Result<(Vec<(String, u64)>, Vec<String
 /// folder was set aside (at its next look, or as it stopped), from what it
 /// held in memory, which is newer than the copy set aside. Says, line by line,
 /// what was and was not carried over and what stays behind as not state. A
-/// file that passes and cannot be written to the new folder stops install.
+/// state file that is not carried over for any reason but a newer copy in
+/// the new folder is a warning: the service starts without what it kept
+/// there. A file that passes and cannot be written to the new folder stops
+/// install.
 pub fn carry_over(
     env: &Env<'_>,
     aside: &Path,
@@ -221,7 +224,7 @@ pub fn carry_over(
         Err(error) => Some(format!("it {error}")),
     };
     if let Some(refusal) = refusal {
-        progress.say(format!(
+        progress.warn(format!(
             "Nothing was carried over from {}: {refusal}, and files are carried over only from \
              a folder owned by SYSTEM or Administrators.",
             aside.display()
@@ -231,7 +234,7 @@ pub fn carry_over(
     let (files, not_state) = match sort_entries(aside) {
         Ok(sorted) => sorted,
         Err(e) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "Nothing was carried over from {}: it could not be listed: {e}.",
                 aside.display()
             ));
@@ -254,11 +257,11 @@ pub fn carry_over(
         let (file, size) = match secure_dir::open_trusted_file(&path, &env.trust) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
-                progress.say(not_carried(format!("it cannot be opened: {e}")));
+                progress.warn(not_carried(format!("it cannot be opened: {e}")));
                 continue;
             }
             Ok(Err(refused)) => {
-                progress.say(not_carried(format!("it {refused}")));
+                progress.warn(not_carried(format!("it {refused}")));
                 continue;
             }
             Ok(Ok(opened)) => opened,
@@ -267,17 +270,17 @@ pub fn carry_over(
         // again by what was read, in case the file grew in between.
         let too_large = || not_carried(format!("it is larger than the {max} bytes accepted"));
         if size > max {
-            progress.say(too_large());
+            progress.warn(too_large());
             continue;
         }
         let mut bytes = Vec::new();
         let read = file.take(max.saturating_add(1)).read_to_end(&mut bytes);
         if bytes.len() as u64 > max {
-            progress.say(too_large());
+            progress.warn(too_large());
             continue;
         }
         if let Err(e) = read {
-            progress.say(not_carried(format!("it could not be read: {e}")));
+            progress.warn(not_carried(format!("it could not be read: {e}")));
             continue;
         }
         write_carried(env, data_dir, &name, &bytes).map_err(|e| {

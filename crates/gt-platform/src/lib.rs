@@ -96,6 +96,14 @@ pub const PUBLISHER: &str = "Fiztba";
 /// programs folder for all users (`dirs::common_start_menu_programs`).
 pub const START_MENU_SHORTCUT_NAME: &str = "GPUTuner.lnk";
 
+/// How a line of `gputuner service install` or `uninstall` begins when it
+/// reports something that did not go as intended while the action as a
+/// whole went on ("Quiet success" in docs/ARCHITECTURE.md). The setup and
+/// the remove program show these lines, and only these, on a page that
+/// reports success. A warning is the line that begins so and the lines
+/// directly after it that begin with two spaces.
+pub const WARNING_PREFIX: &str = "Warning: ";
+
 /// The name of the app's key under
 /// `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`.
 pub const INSTALLED_APPS_KEY_NAME: &str = "GPUTuner2";

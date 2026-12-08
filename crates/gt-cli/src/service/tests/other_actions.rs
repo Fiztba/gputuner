@@ -2,14 +2,14 @@
 
 use std::os::windows::fs::OpenOptionsExt;
 
-use gt_platform::CLI_EXE_NAME;
+use gt_platform::{CLI_EXE_NAME, WARNING_PREFIX};
 use gt_svcctl::{StartType, State, SvcError};
 
 use super::super::env::Env;
 use super::super::startstop::{start, stop};
 use super::super::uninstall::uninstall;
 use super::super::{ActionError, Report};
-use super::{Machine, OnStart, OnStop, NEW_PID, OLD_PID};
+use super::{warnings, Machine, OnStart, OnStop, NEW_PID, OLD_PID};
 
 fn message(error: ActionError) -> String {
     match error {
@@ -208,7 +208,7 @@ fn uninstall_lists_what_it_could_not_remove_and_the_commands_that_finish_the_job
     std::fs::write(&aside, b"still running").unwrap();
     let held = std::fs::OpenOptions::new().read(true).share_mode(0x3).open(&aside).unwrap();
 
-    uninstall(&machine.env()).unwrap();
+    let report = uninstall(&machine.env()).unwrap();
     drop(held);
 
     assert!(machine.control.registration().is_none());
@@ -219,7 +219,7 @@ fn uninstall_lists_what_it_could_not_remove_and_the_commands_that_finish_the_job
     let said = machine.said();
     let own = machine.program_dir.join(CLI_EXE_NAME);
     for part in [
-        "Left in place",
+        &format!("{WARNING_PREFIX}Left in place"),
         &format!("  {}", own.display()),
         &format!("  {}", aside.display()),
         &format!("  del \"{}\"", own.display()),
@@ -232,6 +232,11 @@ fn uninstall_lists_what_it_could_not_remove_and_the_commands_that_finish_the_job
     // Without --at-restart nothing is renamed or registered.
     assert!(machine.at_restart.registered.borrow().is_empty());
     assert!(!said.contains("next restart"), "{said}");
+    // One warning, which holds every path and command; the summary that
+    // points to it is progress.
+    let found = warnings(&report.lines);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains(&format!("  rmdir \"{}\"", machine.program_dir.display())));
 }
 
 #[test]
@@ -242,7 +247,11 @@ fn uninstall_deletes_nothing_in_a_program_folder_that_is_not_trusted_or_not_its_
     assert!(machine.control.registration().is_none(), "the registration is still removed");
     assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
     let said = machine.said();
-    assert!(said.contains("is not trusted (it can be written by S-1-5-32-545"), "{said}");
+    let untrusted = format!(
+        "{WARNING_PREFIX}The program folder {} is not trusted (it can be written by S-1-5-32-545",
+        machine.program_dir.display()
+    );
+    assert!(said.contains(&untrusted), "{said}");
     assert!(said.contains("so nothing in it was deleted"), "{said}");
     assert!(!said.to_lowercase().contains("repair"), "{said}");
 

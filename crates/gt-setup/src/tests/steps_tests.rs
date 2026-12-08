@@ -8,7 +8,7 @@ use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME};
 
 use super::{
     cabinet, names_in, payload_of, raw_payload, sample_bytes, required_programs, FakeClock, FakeDialog,
-    FakeMachine, Plan, Shown, Temp, DIGITS, VERSION,
+    FakeMachine, Plan, Shown, Temp, DIGITS, SHORTCUT, VERSION,
 };
 use crate::codec::Cabinet;
 use crate::payload::Payload;
@@ -207,27 +207,162 @@ fn the_done_page_names_the_start_menu_only_when_the_build_has_the_window() {
     assert_eq!(dialog.end().details, None);
 }
 
-#[test]
-fn a_missing_start_menu_entry_is_said_and_the_details_say_why_without_the_option() {
-    let temp = Temp::new("noshortcut");
-    let mut machine = FakeMachine::new(&temp);
-    machine.shortcut = false;
-    machine.plan = Plan::Ends {
-        code: 0,
-        output: "The Start menu shortcut could not be written: access is denied.\n".into(),
-        after: 0,
-    };
+/// The texts on a page's buttons.
+fn buttons(page: &words::Page) -> Vec<&str> {
+    page.buttons.iter().map(|button| button.text.as_str()).collect()
+}
+
+/// A payload with the window when `window`.
+fn build(window: bool) -> Vec<u8> {
     let mut files = required_programs();
-    files.push((WINDOW_EXE_NAME, sample_bytes(5, 1500)));
-    let payload = payload_of(&files);
-    let (exit, dialog) = run_with(&machine, Some(&payload), true, &FakeClock::default(), &cabinet());
+    if window {
+        files.push((WINDOW_EXE_NAME, sample_bytes(5, 1500)));
+    }
+    payload_of(&files)
+}
+
+/// Install's output with two warnings among the progress, the first carried
+/// on by an indented line, and an indented progress line after the second.
+const WARNED: &str = "Installing.\n\
+    Warning: The entry under Installed apps could not be written: access is denied.\n\
+    \x20 Installing again writes it.\n\
+    The service is running.\n\
+    Warning: The staging folder could not be removed.\n\
+    Clearing up.\n\
+    \x20 indented progress\n";
+
+/// The warnings of [`WARNED`] as the details hold them.
+const WARNED_DETAILS: &str = "\
+    The entry under Installed apps could not be written: access is denied.\n\
+    \x20 Installing again writes it.\n\
+    \n\
+    The staging folder could not be removed.";
+
+/// Runs the steps on `machine` with a build with the window when `window`,
+/// answering Install, without `--details`.
+fn install(machine: &FakeMachine, window: bool) -> (Exit, FakeDialog) {
+    run_with(machine, Some(&build(window)), true, &FakeClock::default(), &cabinet())
+}
+
+/// A machine whose install ends with 0 having written `output`.
+fn installing(temp: &Temp, output: &str) -> FakeMachine {
+    let mut machine = FakeMachine::new(temp);
+    machine.plan = Plan::Ends { code: 0, output: output.into(), after: 0 };
+    machine
+}
+
+#[test]
+fn a_missing_start_menu_entry_has_installs_warning_as_its_details() {
+    let temp = Temp::new("noshortcut");
+    let output = "Installing.\n\
+        Warning: The Start menu shortcut could not be written: access is denied.\n\
+        Done.\n";
+    let mut machine = installing(&temp, output);
+    machine.shortcut = false;
+    let (exit, dialog) = install(&machine, true);
     assert_eq!(exit, Exit::Installed);
     let page = dialog.end();
     assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
+    // The warning alone, without the prefix: not the progress.
+    assert_eq!(
+        page.details.as_deref(),
+        Some("The Start menu shortcut could not be written: access is denied.")
+    );
+    assert_eq!(buttons(page), ["Copy details", "Open GPUTuner", "Close"]);
+    assert_eq!(page.default_button, words::OPEN);
+}
+
+#[test]
+fn a_missing_start_menu_entry_without_a_warning_has_the_setups_sentence_naming_the_path() {
+    let temp = Temp::new("noshortcut-quiet");
+    let mut machine = installing(&temp, "Installing.\nDone.\n");
+    machine.shortcut = false;
+    let (exit, dialog) = install(&machine, true);
+    assert_eq!(exit, Exit::Installed);
+    let page = dialog.end();
+    assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
+    assert_eq!(
+        page.details.clone().unwrap(),
+        format!("The Start menu shortcut {SHORTCUT} is not there after install.")
+    );
+    // When the folder's path could not be worked out, the sentence says so.
+    machine.shortcut_path = Err("SHGetKnownFolderPath failed".into());
+    let (_, dialog) = install(&machine, true);
+    let details = dialog.end().details.clone().unwrap();
+    assert!(details.starts_with("The Start menu shortcut GPUTuner.lnk is not there"), "{details}");
+    assert!(details.contains("SHGetKnownFolderPath failed"), "{details}");
+}
+
+#[test]
+fn a_missing_start_menu_entry_with_other_warnings_has_one_line_and_all_warnings() {
+    let temp = Temp::new("noshortcut-others");
+    let mut machine = installing(&temp, WARNED);
+    machine.shortcut = false;
+    let (_, dialog) = install(&machine, true);
+    let page = dialog.end();
+    assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
+    assert_eq!(page.details.as_deref(), Some(WARNED_DETAILS));
+}
+
+#[test]
+fn a_success_with_warnings_says_so_and_the_details_hold_the_warnings_alone() {
+    for (window, line) in [
+        (true, "It is also in the Start menu."),
+        (false, "The service and the command line are installed."),
+    ] {
+        let temp = Temp::new("warned");
+        let machine = installing(&temp, WARNED);
+        let (exit, dialog) = install(&machine, window);
+        // A warning is not a failure: the exit code is unchanged.
+        assert_eq!(exit, Exit::Installed);
+        assert_eq!(exit.code(), 0);
+        let page = dialog.end();
+        assert_eq!(page.title, "GPUTuner is installed");
+        assert_eq!(page.lines, [line, "Something did not go as intended. The details say what."]);
+        assert_eq!(page.details.as_deref(), Some(WARNED_DETAILS), "{line}");
+        assert_eq!(page.buttons[0].text, "Copy details");
+        assert!(!page.failure);
+    }
+}
+
+#[test]
+fn warnings_in_output_with_crlf_line_ends_are_found() {
+    let temp = Temp::new("warned-crlf");
+    let machine = installing(&temp, &WARNED.replace('\n', "\r\n"));
+    let (_, dialog) = install(&machine, false);
+    assert_eq!(dialog.end().details.as_deref(), Some(WARNED_DETAILS));
+}
+
+#[test]
+fn with_the_option_a_success_with_warnings_has_the_whole_output_and_the_line() {
+    let temp = Temp::new("warned-details");
+    let machine = installing(&temp, WARNED);
+    let payload = build(true);
+    let clock = FakeClock::default();
+    let (exit, dialog) = run_with_option(&machine, Some(&payload), true, &clock, &cabinet(), true);
+    assert_eq!(exit, Exit::Installed);
+    let page = dialog.end();
+    assert_eq!(page.lines[1], words::WARNINGS_LINE);
     let details = page.details.clone().unwrap();
-    assert!(details.starts_with("The Start menu shortcut could not be written"), "{details}");
-    let buttons: Vec<&str> = page.buttons.iter().map(|button| button.text.as_str()).collect();
-    assert_eq!(buttons, ["Open GPUTuner", "Close"]);
+    // The whole output word for word, prefix included, then the notes.
+    assert!(details.starts_with(WARNED.trim_end()), "{details}");
+    assert!(details.contains("Install ended with exit code 0."), "{details}");
+}
+
+#[test]
+fn a_failed_install_with_warnings_shows_the_whole_output_with_the_prefix() {
+    let temp = Temp::new("warned-failed");
+    let mut machine = FakeMachine::new(&temp);
+    machine.plan = Plan::Ends { code: 1, output: WARNED.into(), after: 0 };
+    let (exit, dialog) = install(&machine, true);
+    assert_eq!(exit, Exit::Failed);
+    assert_eq!(exit.code(), 1);
+    let page = dialog.end();
+    assert_eq!(page.title, "GPUTuner was not installed");
+    assert_eq!(page.lines, ["The details say what was changed and what was not."]);
+    let details = page.details.clone().unwrap();
+    assert!(details.starts_with(&format!("{}\n\n", WARNED.trim_end())), "{details}");
+    assert!(details.contains("Install ended with exit code 1."), "{details}");
 }
 
 #[test]

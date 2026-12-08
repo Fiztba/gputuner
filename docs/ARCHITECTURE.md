@@ -938,10 +938,9 @@ a removal without questions, deleting the data folder, a "Restart now" button.
 
 **The second slice as built (2026-12-06).** Built by three builders against fakes (the
 install side; the setup's dialogs; the resources), read by two reviewers who had built
-none of it, and corrected. 2,823 Rust tests (12 ignored; 2,812 before the change of
-2026-12-08 below) and 1,106 window tests pass.
-Only the owner can start the setup and the remove program; the setup's run is below,
-and **the remove program has not run.**
+none of it, and corrected. 2,854 Rust tests (12 ignored; 2,812 before the two changes
+of 2026-12-08 below) and 1,106 window tests pass.
+Only the owner can start the setup and the remove program; both runs are below.
 
 *The owner's run of the setup (2026-12-08, 00:18): "It worked".* Over the first
 slice's install on the development machine. Read afterwards, without rights: the
@@ -952,9 +951,10 @@ values of the table (`EstimatedSize` 150,718, which is the nine files' 154,334,7
 bytes in KiB, rounded up) and status calls it "as install writes it"; no unpack
 folder is left; the power-ceiling override is in force as before the update. So step
 10 writes the real key. The owner's picture of the last page shows the dial in the
-title bar, "It is also in the Start menu." and both buttons. Not said, and still to
-be asked: whether "Open GPUTuner" opened the window, what Windows' prompt named the
-program, and how the entry looks in "Installed apps".
+title bar, "It is also in the Start menu." and both buttons. "Open GPUTuner" opened
+the window (owner, 2026-12-08: "It did."), so the launch through the desktop's shell
+works from the real, elevated setup. Not said, and still to be asked: what Windows'
+prompt named the program, and how the entry looks in "Installed apps".
 
 *No log on a page that reports success (owner, 2026-12-08).* The owner opened "More
 details" on that page and found install's whole output, written for a terminal:
@@ -978,7 +978,8 @@ installer." So:
 
 Lost by this, knowingly: other remarks install or uninstall make while succeeding (an
 "Installed apps" entry that could not be written, a staging folder left in place) are
-no longer on the page. `gputuner service status` reports them.
+no longer on the page. `gputuner service status` reports them. (Put right the same
+day: "Quiet success" below.)
 
 As built (2026-12-08): the option is read by `app::details_option`, wherever it
 stands among the arguments. "The shortcut is there" means a plain file named
@@ -987,9 +988,102 @@ asked through `Machine::start_menu_shortcut_exists`; a folder or a link of that 
 does not count. The lead looked at the pages in the preview, with and without the
 option. The owner has not run the setup built from this.
 
-*The file.* `local\setup-p58\GPUTuner-Setup.exe`, 57,528,961 bytes, built 2026-12-08
-00:30 with the change above (nine files; SHA-256 `4ca97127...1247`). The owner's run
-of 00:18 was of the build before it (57,522,060 bytes). The pack tool does not write over a payload that is
+*The owner's removal by a click (2026-12-08, 00:40): "Worked".* From "Installed apps"
+on the development machine, with the remove program the setup of 00:18 had installed
+(the build before "no log on a page that reports success", so its last page still had
+the details, which the owner opened). The first real run of the remove program, of
+`service uninstall --at-restart` and of the registration with Windows. Uninstall's
+exit code was 0. Read afterwards, without rights: no service is registered and
+neither Safe Mode key is there; the entry under "Installed apps", the Start menu
+shortcut and the staging folder are gone; the display adapter's driver key holds no
+`romOverride` value (uninstall deleted the two of the power-ceiling override, which
+ends its trial of 2026-11-28); the program folder holds exactly the two files that
+were in use, renamed aside (`gputuner.exe.old.1796708451072`,
+`gputuner-remove.exe.old.1796708451073`), and Windows' list of pending deletions names
+them and then the folder, in that order; the data folder is kept. Uninstall's output
+names no CPU cap, so the put-back of a cap that was left behind has still not run for
+real. Not seen yet: the restart, after which the two files and the folder must be
+gone and the driver holds no override. The older folder
+`C:\Program Files\GPUTuner2-staged.untrusted-...` is still there; uninstall does not
+know it.
+
+*Quiet success (owner, 2026-12-08).* On the removal's last page with its details open:
+"most apps I have seen don't expand to show this kind of verbose info when they
+uninstall. I think it's fine to show anything that potentially failed or didn't go as
+intended, but I don't think successes need to be broken down like this." And: "In
+general, I believe success should be much quieter than failure." This is a rule for
+everything the product shows a person, not only for these two pages:
+
+- What succeeded is said in a line. What failed, or did not go as intended, is said
+  with what is needed to act on it or to ask for help.
+- A page that reports success shows, of install's or uninstall's output, only the
+  lines that report something that did not go as intended, and nothing when there are
+  none.
+
+How the pages know which lines those are:
+
+- `gputuner service install` and `uninstall` begin such a line with "Warning: "
+  (`gt_platform::WARNING_PREFIX`). A warning is that line and the lines directly after
+  it that begin with two spaces. Everything else is progress. The exit code is
+  unchanged: a warning is not a failure.
+- A warning is a line about something the action tried, or was meant to leave in a
+  certain state, and did not: an "Installed apps" entry that could not be written or
+  removed, a Start menu shortcut that could not be made or removed, a staging folder
+  left in place, a file that could be neither deleted nor renamed aside, a CPU cap's
+  journal that could not be rewritten. What the design intends is not a warning,
+  however much it asks of the person: files in use that go at the next restart under
+  `--at-restart`, "Restart Windows", the data folder that is kept.
+- The setup and the remove program take the warnings out of the output they captured.
+  On a success with warnings the page gains the line "Something did not go as
+  intended. The details say what.", and "More details" with "Copy details" hold the
+  warnings alone, without the prefix. On a success without warnings the page is as
+  before: no details.
+- "No Start menu entry could be made. The details say why." keeps its place; its
+  details are the warnings too, and when install gave none, the setup's own sentence
+  that the shortcut is not there. Details are never shown empty.
+- A page that reports a failure is unchanged: the whole output, word for word, the
+  prefix included.
+- `--details` still puts the whole output on the success pages, for testing.
+
+Not changed by this, and the owner's to say: what `gputuner service install` and
+`uninstall` print in a terminal. There the lines are progress as it happens, and they
+are what a failure page shows; they stay, and the warnings now stand out among them.
+
+As built (2026-12-08), by two builders against fakes, one in `gt-cli` and one in
+`gt-setup`; not read by a reviewer:
+
+- `Progress::warn` puts the prefix on the first line and two spaces before each later
+  line. Marked: the window's libraries left incomplete; every way the Start menu
+  shortcut is not written or not removed; the "Installed apps" entry not written or not
+  removed; every way the staging folder is left; the Safe Mode registration not
+  removed; state not carried over from an earlier data folder (apart from a file the
+  new folder already holds, which is kept on purpose); a CPU cap's settling that did
+  not finish, and after one that finished, the line that its journal could not be
+  rewritten; a file that could be neither deleted nor renamed aside, or renamed aside
+  but not registered; the program folder not registered or not trusted; and that the
+  override values were not all removed, with the two commands (without "see above",
+  since on a page the report's lines are not there).
+- Without `--at-restart` a file in use is left, uninstall goes on and ends with 0: the
+  whole "Left in place" text with its commands is one warning.
+- Left as progress, as judgements: a service Windows has only marked for deletion
+  (Windows finishes that by itself); the summary's "is still there (see above)" lines,
+  each of which repeats a warning; "Still in use and left in place" within step 2's
+  line. Known: under `--at-restart` a file that could not be registered is warned of
+  when it happens and again in the "Left in place" warning, which carries the commands.
+- `stage`, `status`, `start` and `stop` print what they did before.
+- In the setup: `warnings::warnings` takes them out of the captured output (either
+  line ending; a warning without words is dropped), `warnings::text` joins them with an
+  empty line between. On a page with warnings "Copy details" stands first. The setup's
+  own sentence for a shortcut that is missing without a warning is "The Start menu
+  shortcut <path> is not there after install." (`Machine::start_menu_shortcut_path`).
+  "It could not be opened from here" shows the reason, then the warnings.
+- The lead looked at the pages in the preview (collapsed; what the details hold is
+  shown by tests only). The owner has not run the setup built from this.
+
+*The file.* `local\setup-p58\GPUTuner-Setup.exe`, 57,532,515 bytes, built 2026-12-08
+00:57 with both changes above (nine files; SHA-256 `061ab9b8...9763`). The owner's run
+of 00:18 and the removal of 00:40 were of the build before them (57,522,060 bytes).
+The pack tool does not write over a payload that is
 already there; the lead's first repack kept the old one unnoticed, behind a filter on
 the tool's output, and was done again.
 

@@ -67,7 +67,7 @@ pub fn write(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) {
     let key = env.installed_apps.key_name();
     let remove = program_dir.join(REMOVE_EXE_NAME);
     if shortcut::look(&remove) != Found::PlainFile {
-        progress.say(format!(
+        progress.warn(format!(
             "The entry under Installed apps ({key}) was not written: the remove program {}, which \
              Windows would start to remove GPUTuner, is not there. {WITHOUT}",
             remove.display()
@@ -80,7 +80,7 @@ pub fn write(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) {
             "Wrote the entry under Installed apps ({key}): {} {} by {}, removed by {}.",
             entry.display_name, entry.display_version, entry.publisher, entry.uninstall_string
         )),
-        Err(reason) => progress.say(format!(
+        Err(reason) => progress.warn(format!(
             "The entry under Installed apps ({key}) could not be written: {reason}. {WITHOUT}"
         )),
     }
@@ -97,7 +97,7 @@ pub fn remove(env: &Env<'_>, progress: &mut Progress<'_>) -> bool {
         }
         Ok(false) => false,
         Err(reason) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The entry under Installed apps ({key}) could not be removed ({reason}); it was \
                  left in place."
             ));

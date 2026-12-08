@@ -57,7 +57,7 @@ fn the_working_page_is_the_tables() {
 
 #[test]
 fn the_end_pages_are_the_tables() {
-    let done = words::done("output".into(), Installed::WithShortcut, false);
+    let done = words::done("output".into(), &[], Installed::WithShortcut, false);
     assert_eq!(done.title, "GPUTuner is installed");
     assert_eq!(done.lines, ["It is also in the Start menu."]);
     // With the window: Open GPUTuner, the default, and Close.
@@ -67,7 +67,7 @@ fn the_end_pages_are_the_tables() {
     // A page that reports success has no "More details".
     assert_eq!(done.details, None);
     // Without the window install writes no shortcut.
-    let without = words::done("output".into(), Installed::WithoutWindow, false);
+    let without = words::done("output".into(), &[], Installed::WithoutWindow, false);
     assert_eq!(without.title, "GPUTuner is installed");
     assert_eq!(without.lines, ["The service and the command line are installed."]);
     assert_eq!(buttons(&without), ["Close"]);
@@ -87,32 +87,124 @@ fn the_end_pages_are_the_tables() {
 #[test]
 fn details_come_back_on_the_success_pages_only_with_the_option() {
     for installed in [Installed::WithShortcut, Installed::WithoutWindow] {
-        let page = words::done("output".into(), installed, true);
+        let page = words::done("output".into(), &[], installed.clone(), true);
         assert_eq!(page.details.as_deref(), Some("output"), "{installed:?}");
         // Still a success page: no Copy details.
         assert!(!page.buttons.iter().any(|button| button.id == COPY_DETAILS));
     }
-    assert_eq!(words::removed("output".into(), false).details, None);
-    assert_eq!(words::removed("output".into(), true).details.as_deref(), Some("output"));
+    assert_eq!(words::removed("output".into(), &[], false).details, None);
+    assert_eq!(words::removed("output".into(), &[], true).details.as_deref(), Some("output"));
+}
+
+/// A missing shortcut, with the setup's own sentence.
+fn without_shortcut() -> Installed {
+    Installed::WithoutShortcut { missing: "the setup's sentence".into() }
+}
+
+/// Two warnings, the first with a continuation line.
+fn two_warnings() -> Vec<String> {
+    vec!["first\n  carried on".to_owned(), "second".to_owned()]
 }
 
 #[test]
-fn a_missing_start_menu_entry_is_said_with_the_details_whatever_the_option() {
-    for show_details in [false, true] {
-        let page = words::done("install: no shortcut".into(), Installed::WithoutShortcut, show_details);
+fn a_missing_start_menu_entry_without_warnings_has_the_setups_sentence_as_details() {
+    let page = words::done("the whole log".into(), &[], without_shortcut(), false);
+    assert_eq!(page.title, "GPUTuner is installed");
+    // In place of the Start menu's line, and no warnings line.
+    assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
+    assert_eq!(page.details.as_deref(), Some("the setup's sentence"));
+    assert_eq!(buttons(&page), ["Copy details", "Open GPUTuner", "Close"]);
+    assert_eq!(page.default_button, OPEN);
+    assert!(!page.failure);
+    // With --details: the whole log, the line unchanged.
+    let with = words::done("the whole log".into(), &[], without_shortcut(), true);
+    assert_eq!(with.lines, page.lines);
+    assert_eq!(with.details.as_deref(), Some("the whole log"));
+}
+
+#[test]
+fn a_missing_start_menu_entry_with_warnings_has_them_all_and_one_line() {
+    let page = words::done("the whole log".into(), &two_warnings(), without_shortcut(), false);
+    // One line: the details hold every warning, the shortcut's and others.
+    assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
+    assert_eq!(page.details.as_deref(), Some("first\n  carried on\n\nsecond"));
+    assert_eq!(buttons(&page), ["Copy details", "Open GPUTuner", "Close"]);
+    assert_eq!(page.default_button, OPEN);
+}
+
+#[test]
+fn a_missing_start_menu_entry_never_has_empty_details() {
+    let blank = Installed::WithoutShortcut { missing: String::new() };
+    // The setup always has a sentence; were it empty, no empty details.
+    let page = words::done(String::new(), &[], blank.clone(), false);
+    assert_eq!(page.details, None);
+    assert_eq!(buttons(&page), ["Open GPUTuner", "Close"]);
+    // --details with an empty log falls back to the sentence.
+    let page = words::done("  \n".into(), &[], without_shortcut(), true);
+    assert_eq!(page.details.as_deref(), Some("the setup's sentence"));
+}
+
+#[test]
+fn a_success_with_warnings_gains_the_line_and_details_with_copy() {
+    for (installed, line, offers_open) in [
+        (Installed::WithShortcut, "It is also in the Start menu.", true),
+        (Installed::WithoutWindow, "The service and the command line are installed.", false),
+    ] {
+        let page = words::done("the whole log".into(), &two_warnings(), installed, false);
         assert_eq!(page.title, "GPUTuner is installed");
-        assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
-        assert_eq!(page.details.as_deref(), Some("install: no shortcut"));
-        // The buttons are unchanged.
-        assert_eq!(buttons(&page), ["Open GPUTuner", "Close"]);
-        assert_eq!(page.default_button, OPEN);
+        assert_eq!(page.lines, [line, "Something did not go as intended. The details say what."]);
+        assert_eq!(page.details.as_deref(), Some("first\n  carried on\n\nsecond"), "{line}");
+        assert_eq!(page.buttons[0].id, COPY_DETAILS);
+        if offers_open {
+            assert_eq!(buttons(&page), ["Copy details", "Open GPUTuner", "Close"]);
+            assert_eq!(page.default_button, OPEN);
+        } else {
+            assert_eq!(buttons(&page), ["Copy details", "Close"]);
+            assert_eq!(page.default_button, CLOSE);
+        }
         assert!(!page.failure);
     }
+    let removed = words::removed("the whole log".into(), &two_warnings(), false);
+    assert_eq!(removed.title, "GPUTuner is removed");
+    assert_eq!(
+        removed.lines,
+        ["Restart Windows to finish.", "Something did not go as intended. The details say what."]
+    );
+    assert_eq!(removed.details.as_deref(), Some("first\n  carried on\n\nsecond"));
+    assert_eq!(buttons(&removed), ["Copy details", "Close"]);
+    assert_eq!(removed.default_button, CLOSE);
+    assert_eq!(removed.window_title, words::REMOVE_WINDOW_TITLE);
+    assert!(!removed.failure);
+}
+
+#[test]
+fn with_the_option_a_success_with_warnings_has_the_whole_log_and_the_line() {
+    let page = words::done("the whole log".into(), &two_warnings(), Installed::WithShortcut, true);
+    assert_eq!(page.lines.len(), 2);
+    assert_eq!(page.lines[1], words::WARNINGS_LINE);
+    assert_eq!(page.details.as_deref(), Some("the whole log"));
+    let removed = words::removed("the whole log".into(), &two_warnings(), true);
+    assert_eq!(removed.lines[1], words::WARNINGS_LINE);
+    assert_eq!(removed.details.as_deref(), Some("the whole log"));
+}
+
+#[test]
+fn a_success_without_warnings_has_no_details_and_no_extra_line() {
+    for installed in [Installed::WithShortcut, Installed::WithoutWindow] {
+        let page = words::done("the whole log".into(), &[], installed, false);
+        assert_eq!(page.lines.len(), 1);
+        assert_eq!(page.details, None);
+        assert!(!page.buttons.iter().any(|button| button.id == COPY_DETAILS));
+    }
+    let removed = words::removed("the whole log".into(), &[], false);
+    assert_eq!(removed.lines, ["Restart Windows to finish."]);
+    assert_eq!(removed.details, None);
+    assert_eq!(buttons(&removed), ["Close"]);
 }
 
 #[test]
 fn the_page_that_says_the_window_could_not_be_opened_is_the_contracts() {
-    let page = words::not_opened("the reason".into(), None);
+    let page = words::not_opened("the reason".into(), &[], None);
     assert_eq!(page.kind, PageKind::End);
     assert_eq!(page.title, "GPUTuner is installed");
     assert_eq!(page.lines, ["It could not be opened from here. Open it from the Start menu."]);
@@ -122,9 +214,20 @@ fn the_page_that_says_the_window_could_not_be_opened_is_the_contracts() {
     assert_eq!(page.details.as_deref(), Some("the reason"));
     assert!(!page.failure);
     // With --details, install's output after the reason.
-    let with = words::not_opened("the reason".into(), Some("install's output"));
+    let with = words::not_opened("the reason".into(), &[], Some("install's output"));
     assert_eq!(with.details.as_deref(), Some("the reason\n\ninstall's output"));
-    assert_eq!(words::not_opened("the reason".into(), Some("")).details.as_deref(), Some("the reason"));
+    let empty = words::not_opened("the reason".into(), &[], Some(""));
+    assert_eq!(empty.details.as_deref(), Some("the reason"));
+    // With warnings: they come after the reason, with Copy details; the
+    // line is unchanged.
+    let warned = words::not_opened("the reason".into(), &two_warnings(), None);
+    assert_eq!(warned.lines, page.lines);
+    assert_eq!(warned.details.as_deref(), Some("the reason\n\nfirst\n  carried on\n\nsecond"));
+    assert_eq!(buttons(&warned), ["Copy details", "Close"]);
+    assert_eq!(warned.default_button, CLOSE);
+    // With --details too: the reason and the whole output, which holds them.
+    let both = words::not_opened("the reason".into(), &two_warnings(), Some("install's output"));
+    assert_eq!(both.details.as_deref(), Some("the reason\n\ninstall's output"));
 }
 
 #[test]
@@ -147,7 +250,7 @@ fn the_removals_pages_are_the_tables() {
     assert!(working.lines.is_empty());
     assert_eq!(buttons(&working), ["Close"]);
 
-    let done = words::removed("output".into(), false);
+    let done = words::removed("output".into(), &[], false);
     assert_eq!(done.title, "GPUTuner is removed");
     assert_eq!(done.lines, ["Restart Windows to finish."]);
     assert_eq!(buttons(&done), ["Close"]);
@@ -185,7 +288,8 @@ fn the_removals_pages_are_the_tables() {
         assert_eq!(page.window_title, words::REMOVE_WINDOW_TITLE, "{page:?}");
     }
     assert_eq!(words::REMOVE_WINDOW_TITLE, "Remove GPUTuner");
-    assert_eq!(words::done(String::new(), Installed::WithShortcut, false).window_title, words::WINDOW_TITLE);
+    let installed = words::done(String::new(), &[], Installed::WithShortcut, false);
+    assert_eq!(installed.window_title, words::WINDOW_TITLE);
 }
 
 #[test]
@@ -232,16 +336,52 @@ fn the_preview_shows_the_new_pages() {
             .map(|page| page.details.is_some())
             .collect();
         let expected = if line.starts_with("It could not") {
-            // Details always (the reason), once alone and once with output.
-            vec![true, true]
+            // Details always (the reason): alone, with output, with warnings.
+            vec![true, true, true]
         } else {
             vec![false, true]
         };
         assert_eq!(found, expected, "{line}");
+        // And once with warnings, taken out of a captured output: the
+        // warnings line, and the warnings alone as details.
+        if !line.starts_with("It could not") {
+            let warned: Vec<&words::Page> = pages
+                .iter()
+                .filter(|page| page.title == title && page.lines == [line, words::WARNINGS_LINE])
+                .collect();
+            assert_eq!(warned.len(), 1, "{line}");
+            let details = warned[0].details.clone().unwrap();
+            assert!(!details.contains("Warning: "), "{details}");
+            assert!(details.contains("\n\n"), "two warnings: {details}");
+            assert_eq!(warned[0].buttons[0].id, COPY_DETAILS);
+        }
     }
-    assert!(pages
+    // The missing shortcut: install's warning, the setup's own sentence,
+    // and install's warning among others; one line each time.
+    let missing: Vec<String> = pages
         .iter()
-        .any(|page| page.lines == ["No Start menu entry could be made. The details say why."]));
+        .filter(|page| page.lines == ["No Start menu entry could be made. The details say why."])
+        .map(|page| page.details.clone().unwrap())
+        .collect();
+    assert_eq!(missing.len(), 3, "{missing:?}");
+    assert!(missing[0].starts_with("The Start menu shortcut "), "{}", missing[0]);
+    assert!(missing[0].contains("could not be written"), "{}", missing[0]);
+    assert!(missing[1].ends_with("is not there after install."), "{}", missing[1]);
+    assert!(missing[2].contains("Installed apps"), "{}", missing[2]);
+    assert!(missing.iter().all(|details| !details.contains("Warning: ")));
+}
+
+#[test]
+fn the_setups_sentence_names_the_shortcut() {
+    let path = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\GPUTuner.lnk";
+    assert_eq!(
+        words::shortcut_not_there(Ok(Path::new(path).to_path_buf())),
+        format!("The Start menu shortcut {path} is not there after install.")
+    );
+    let unknown = words::shortcut_not_there(Err("SHGetKnownFolderPath failed".into()));
+    let start = "The Start menu shortcut GPUTuner.lnk is not there after install";
+    assert!(unknown.starts_with(start), "{unknown}");
+    assert!(unknown.contains("SHGetKnownFolderPath failed"), "{unknown}");
 }
 
 #[test]

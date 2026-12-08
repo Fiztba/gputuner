@@ -27,10 +27,12 @@
 //!    Close; that button asks the desktop's shell to open the installed
 //!    window ([`Machine::open_window`]), and a failure gets one more end
 //!    page. It does not change the exit code. A page that reports success
-//!    carries no "More details" unless the option `--details` was given
-//!    ([`Setup::details`]); with the window, the Start menu's line is
-//!    looked at ([`Machine::start_menu_shortcut_exists`]), and a missing
-//!    shortcut is said, with install's output under the details.
+//!    shows of install's output only its warnings ([`crate::warnings`]),
+//!    and no "More details" when there are none, unless the option
+//!    `--details` was given ([`Setup::details`]); with the window, the
+//!    Start menu's line is looked at
+//!    ([`Machine::start_menu_shortcut_exists`]), and a missing shortcut is
+//!    said, with the warnings, or the setup's own sentence, as the details.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -41,6 +43,7 @@ use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME};
 use crate::codec::Decompress;
 use crate::payload::Payload;
 use crate::unpack;
+use crate::warnings;
 use crate::words::{self, Installed, Page};
 
 /// How long install is waited for: ten minutes.
@@ -139,6 +142,9 @@ pub trait Machine {
     /// `START_MENU_SHORTCUT_NAME` in the programs folder for all users. A
     /// folder whose path cannot be worked out counts as not there.
     fn start_menu_shortcut_exists(&self) -> bool;
+    /// The path of that shortcut, or why the folder's path could not be
+    /// worked out: only for the words of a page that says it is not there.
+    fn start_menu_shortcut_path(&self) -> Result<PathBuf, String>;
 }
 
 /// The clock the wait for install is measured on.
@@ -228,7 +234,10 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
     let window = payload.file(WINDOW_EXE_NAME).is_some();
     // Step 6.
     match unpack_and_install(setup, &payload, &program_dir) {
-        Outcome::Installed(output) => {
+        Outcome::Installed { output, log } => {
+            // Of install's output, a page that reports success shows only
+            // what did not go as intended.
+            let warnings = warnings::warnings(&output);
             // The Start menu's line is looked at, not claimed: install
             // writes the shortcut only with the window, and says so in its
             // output when it could not.
@@ -237,9 +246,11 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
             } else if setup.machine.start_menu_shortcut_exists() {
                 Installed::WithShortcut
             } else {
-                Installed::WithoutShortcut
+                let missing = words::shortcut_not_there(setup.machine.start_menu_shortcut_path());
+                Installed::WithoutShortcut { missing }
             };
-            let ending = dialog.show_end(&words::done(output.clone(), installed, setup.details));
+            let page = words::done(log.clone(), &warnings, installed, setup.details);
+            let ending = dialog.show_end(&page);
             // "Open GPUTuner": only the page of a build with the window
             // offers it. The shell opens the installed window; the setup
             // never starts it itself, and a failure is only said.
@@ -250,8 +261,8 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
                         "{} could not be opened through the desktop's shell: {reason}.",
                         target.display()
                     );
-                    let log = setup.details.then_some(output.as_str());
-                    dialog.show_end(&words::not_opened(reason, log));
+                    let log = setup.details.then_some(log.as_str());
+                    dialog.show_end(&words::not_opened(reason, &warnings, log));
                 }
             }
             Exit::Installed
@@ -269,8 +280,9 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
 
 /// How steps 3 to 5 ended, with the details of the end page.
 enum Outcome {
-    /// Install ended with exit code 0.
-    Installed(String),
+    /// Install ended with exit code 0: its own output, and the details of
+    /// the end page (that output and the setup's notes).
+    Installed { output: String, log: String },
     /// Install failed, or the setup could not run it.
     Failed(String),
     /// The payload failed the full check: nothing was changed.
@@ -403,11 +415,11 @@ fn unpack_and_install(setup: &Setup<'_>, payload: &Payload<'_>, program_dir: &Pa
     notes.push(format!("Install ended with exit code {code}."));
     // Step 5.
     notes.push(clear_up_note(&dir, &written));
-    let details = details(&output, &notes);
+    let log = details(&output, &notes);
     if code == 0 {
-        Outcome::Installed(details)
+        Outcome::Installed { output, log }
     } else {
-        Outcome::Failed(details)
+        Outcome::Failed(log)
     }
 }
 

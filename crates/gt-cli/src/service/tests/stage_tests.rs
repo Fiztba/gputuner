@@ -10,7 +10,7 @@ use gt_platform::secure_dir::{
     self, AccessEntry, Trust, ACCESS_ALLOWED_ACE_TYPE, USERS_DATA_DIR_RIGHTS, USERS_GROUP_SID,
 };
 use gt_platform::token::{ADMINISTRATORS_GROUP_SID, LOCAL_SYSTEM_SID};
-use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WARNING_PREFIX};
 use gt_svcctl::State;
 use serde_json::json;
 
@@ -692,6 +692,7 @@ fn install_from_the_staged_folder_succeeds_and_uninstall_removes_that_folder() {
     let said = machine.said();
     let removed = format!("Removed the staging folder {} and the copies in it.", dir.display());
     assert!(said.contains(&removed), "{said}");
+    assert!(!said.contains(WARNING_PREFIX), "{said}");
     assert!(!said.contains("The staging folder is still there"), "{said}");
     assert!(!dir.exists() && !machine.program_dir.exists());
 }
@@ -707,8 +708,8 @@ fn uninstall_leaves_a_staging_folder_it_cannot_vouch_for_and_says_so() {
     let said = machine.said();
     for part in [
         format!(
-            "The staging folder {} holds what stage did not put there (notes.txt), so it was left \
-             as it is.",
+            "{WARNING_PREFIX}The staging folder {} holds what stage did not put there \
+             (notes.txt), so it was left as it is.",
             dir.display()
         ),
         "The staging folder is still there (see above).".to_owned(),
@@ -727,7 +728,7 @@ fn uninstall_leaves_a_staging_folder_it_cannot_vouch_for_and_says_so() {
     Machine::let_users_write(&dir);
     uninstall(&machine.env()).unwrap();
     let said = machine.said();
-    let untrusted = format!("The staging folder {} is not trusted", dir.display());
+    let untrusted = format!("{WARNING_PREFIX}The staging folder {} is not trusted", dir.display());
     assert!(said.contains(&untrusted), "{said}");
     assert_eq!(Machine::names_in(&dir), super::PROGRAMS_SORTED);
 
@@ -739,6 +740,11 @@ fn uninstall_leaves_a_staging_folder_it_cannot_vouch_for_and_says_so() {
     machine.own_exe = dir.join(CLI_EXE_NAME);
     uninstall(&machine.env()).unwrap();
     let said = machine.said();
-    assert!(said.contains("these are still in use and were left in place: gputuner.exe"), "{said}");
+    let left = format!(
+        "{WARNING_PREFIX}From the staging folder {}, these are still in use and were left in \
+         place: gputuner.exe.",
+        dir.display()
+    );
+    assert!(said.contains(&left), "{said}");
     assert_eq!(Machine::names_in(&dir), [CLI_EXE_NAME]);
 }

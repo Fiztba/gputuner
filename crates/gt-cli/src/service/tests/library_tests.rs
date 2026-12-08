@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use gt_platform::hash::sha256_hex;
 use gt_platform::secure_dir::{self, Security, USERS_GROUP_SID, USERS_PROGRAM_RIGHTS};
 use gt_platform::{
-    CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
+    CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WARNING_PREFIX, WINDOW_EXE_NAME,
+    WINDOW_LIBRARY_NAMES,
 };
 use gt_svcctl::State;
 use serde_json::json;
@@ -746,11 +747,11 @@ fn install_from_the_program_folder_says_what_is_not_whole_and_writes_no_shortcut
         machine.program_dir.display()
     );
     let line = format!(
-        "{problem} Install goes on, so that the service can be put right; to put the window \
-         right, install a whole build from the folder it was unpacked to."
+        "{WARNING_PREFIX}{problem} Install goes on, so that the service can be put right; to \
+         put the window right, install a whole build from the folder it was unpacked to."
     );
     assert!(report.lines.contains(&line), "{:#?}", report.lines);
-    let no_shortcut = format!("No Start menu shortcut was written: {problem}");
+    let no_shortcut = format!("{WARNING_PREFIX}No Start menu shortcut was written: {problem}");
     assert!(report.lines.contains(&no_shortcut), "{:#?}", report.lines);
     assert!(machine.start_menu.written.borrow().is_empty());
     assert_eq!(machine.control.state(), Some(State::Running));

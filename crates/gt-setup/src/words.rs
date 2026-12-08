@@ -12,9 +12,11 @@
 //! Nothing here touches the machine: [`crate::dialog`] draws a [`Page`],
 //! and the tests read the words.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use gt_platform::CLI_EXE_NAME;
+use gt_platform::{CLI_EXE_NAME, START_MENU_SHORTCUT_NAME, WARNING_PREFIX};
+
+use crate::warnings;
 
 /// The setup's dialog window's own title, in its title bar.
 pub const WINDOW_TITLE: &str = "GPUTuner Setup";
@@ -201,52 +203,114 @@ pub fn working() -> Page {
 }
 
 /// What was installed, as the end page of a successful install tells it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Installed {
     /// A build without the window: the service and the command line, and
     /// no Start menu shortcut.
     WithoutWindow,
     /// The window, and the setup found the Start menu's shortcut there.
     WithShortcut,
-    /// The window, but the setup did not find the shortcut there.
-    WithoutShortcut,
+    /// The window, but the setup did not find the shortcut there; `missing`
+    /// is the setup's own sentence that says so, for the details when
+    /// install gave no warning.
+    WithoutShortcut {
+        /// The setup's sentence that the shortcut is not there, naming it.
+        missing: String,
+    },
 }
 
-/// The end when install succeeded; `output` is install's own output and
-/// the setup's notes. A page that reports success has no "More details"
-/// (owner, 2026-12-08), unless `show_details` (the option `--details`) or
-/// the Start menu's shortcut is missing: then the details say why. With the
-/// window the page offers Open GPUTuner (the default) beside Close; without
-/// it the line says what is installed, and Close is the only button.
-pub fn done(output: String, installed: Installed, show_details: bool) -> Page {
-    let (line, window) = match installed {
-        Installed::WithoutWindow => ("The service and the command line are installed.", false),
-        Installed::WithShortcut => ("It is also in the Start menu.", true),
-        Installed::WithoutShortcut => ("No Start menu entry could be made. The details say why.", true),
-    };
-    let details = (show_details || installed == Installed::WithoutShortcut).then_some(output);
-    let mut page = end("GPUTuner is installed", &[line], details, false);
-    if window {
-        page.buttons = vec![button(OPEN, "Open GPUTuner"), button(CLOSE, "Close")];
-        page.default_button = OPEN;
+/// The line a page that reports success gains when install or uninstall
+/// gave warnings ("Quiet success" in docs/ARCHITECTURE.md).
+pub const WARNINGS_LINE: &str = "Something did not go as intended. The details say what.";
+
+/// The line of the end page when the Start menu's shortcut is not there.
+const NO_SHORTCUT_LINE: &str = "No Start menu entry could be made. The details say why.";
+
+/// `text` as details, or none when it holds nothing to read: details are
+/// never shown empty.
+fn some_text(text: String) -> Option<String> {
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The details of a page that reports success: with `show_details` (the
+/// option `--details`) the whole `log`, otherwise `reasons`; whichever is
+/// chosen, never empty.
+fn success_details(log: String, reasons: String, show_details: bool) -> Option<String> {
+    if show_details {
+        some_text(log).or_else(|| some_text(reasons))
+    } else {
+        some_text(reasons)
+    }
+}
+
+/// Puts Copy details first among the buttons of a page that reports
+/// success, when its details say what did not go as intended: they are
+/// what a person sends when asking for help.
+fn with_copy(mut page: Page, copy: bool) -> Page {
+    if copy && page.details.is_some() {
+        page.buttons.insert(0, button(COPY_DETAILS, "Copy details"));
     }
     page
 }
 
-/// The end after Open GPUTuner was clicked and the desktop's shell could
-/// not open the window; the details are `reason` alone, or, with
-/// `--details`, the reason and then install's output (`output`).
-pub fn not_opened(reason: String, output: Option<&str>) -> Page {
-    let details = match output {
-        Some(output) if !output.is_empty() => format!("{reason}\n\n{output}"),
-        _ => reason,
+/// The end when install succeeded; `log` is install's own output and the
+/// setup's notes, `warnings` the warnings in install's output
+/// ([`crate::warnings::warnings`]). A page that reports success has no
+/// "More details" (owner, 2026-12-08) unless something did not go as
+/// intended: with warnings it gains [`WARNINGS_LINE`] and the details hold
+/// the warnings alone, with Copy details. A missing Start menu shortcut is
+/// said in place of the Start menu's line, and its details are the
+/// warnings, or the setup's own sentence when there are none; that line
+/// stands for the warnings too. With `show_details` (the option
+/// `--details`) the details are the whole `log`. With the window the page
+/// offers Open GPUTuner (the default) beside Close; without it the line
+/// says what is installed, and Close is the only button.
+pub fn done(log: String, warnings: &[String], installed: Installed, show_details: bool) -> Page {
+    let warned = !warnings.is_empty();
+    let (line, window, missing) = match installed {
+        Installed::WithoutWindow => {
+            ("The service and the command line are installed.", false, None)
+        }
+        Installed::WithShortcut => ("It is also in the Start menu.", true, None),
+        Installed::WithoutShortcut { missing } => (NO_SHORTCUT_LINE, true, Some(missing)),
     };
-    end(
+    let mut lines = vec![line];
+    // The missing shortcut's line already sends the person to the details,
+    // which hold every warning: one line says it.
+    if warned && missing.is_none() {
+        lines.push(WARNINGS_LINE);
+    }
+    let copy = warned || missing.is_some();
+    let reasons = match missing {
+        Some(missing) if !warned => missing,
+        _ => warnings::text(warnings),
+    };
+    let details = success_details(log, reasons, show_details);
+    let mut page = end("GPUTuner is installed", &lines, details, false);
+    if window {
+        page.buttons = vec![button(OPEN, "Open GPUTuner"), button(CLOSE, "Close")];
+        page.default_button = OPEN;
+    }
+    with_copy(page, copy)
+}
+
+/// The end after Open GPUTuner was clicked and the desktop's shell could
+/// not open the window; the details are `reason`, then the warnings in
+/// install's output (`warnings`) when there are any, or, with `--details`,
+/// the reason and then install's whole output (`log`), which holds them.
+pub fn not_opened(reason: String, warnings: &[String], log: Option<&str>) -> Page {
+    let after = match log {
+        Some(log) => log.to_owned(),
+        None => warnings::text(warnings),
+    };
+    let details = if after.trim().is_empty() { reason } else { format!("{reason}\n\n{after}") };
+    let page = end(
         "GPUTuner is installed",
         &["It could not be opened from here. Open it from the Start menu."],
         Some(details),
         false,
-    )
+    );
+    with_copy(page, !warnings.is_empty())
 }
 
 /// The end when install failed, or the setup could not run it; `details`
@@ -340,12 +404,21 @@ pub fn removing() -> Page {
     page
 }
 
-/// The end when uninstall succeeded; `output` is uninstall's own output.
-/// A page that reports success has no "More details" unless `show_details`
-/// (the option `--details`).
-pub fn removed(output: String, show_details: bool) -> Page {
-    let details = show_details.then_some(output);
-    removal(end("GPUTuner is removed", &["Restart Windows to finish."], details, false))
+/// The end when uninstall succeeded; `log` is uninstall's own output and
+/// the remove program's notes, `warnings` the warnings in uninstall's
+/// output ([`crate::warnings::warnings`]). A page that reports success has
+/// no "More details" unless something did not go as intended: with
+/// warnings it gains [`WARNINGS_LINE`] and the details hold the warnings
+/// alone, with Copy details. With `show_details` (the option `--details`)
+/// the details are the whole `log`.
+pub fn removed(log: String, warnings: &[String], show_details: bool) -> Page {
+    let warned = !warnings.is_empty();
+    let mut lines = vec!["Restart Windows to finish."];
+    if warned {
+        lines.push(WARNINGS_LINE);
+    }
+    let details = success_details(log, warnings::text(warnings), show_details);
+    removal(with_copy(end("GPUTuner is removed", &lines, details, false), warned))
 }
 
 /// The end when uninstall failed, or the remove program could not run it,
@@ -396,28 +469,90 @@ pub fn remove_already_running() -> Page {
     ))
 }
 
+/// The setup's own sentence that the Start menu's shortcut is not there
+/// after install, naming it: `shortcut` is its path, or why the Start
+/// menu's folder for all users could not be located. Pure.
+pub fn shortcut_not_there(shortcut: Result<PathBuf, String>) -> String {
+    match shortcut {
+        Ok(path) => {
+            format!("The Start menu shortcut {} is not there after install.", path.display())
+        }
+        Err(why) => format!(
+            "The Start menu shortcut {START_MENU_SHORTCUT_NAME} is not there after install: the \
+             Start menu's folder for all users could not be located ({why})."
+        ),
+    }
+}
+
 /// Every page with sample text, in the order the setup and then the remove
-/// program can show them, each success page both without and with
-/// `--details`: for the preview and the tests of the words.
+/// program can show them, each success page without and with `--details`
+/// and with warnings: for the preview and the tests of the words.
 pub fn sample_pages(version: &str) -> Vec<Page> {
     let program_dir = Path::new(r"C:\Program Files\GPUTuner2");
     let data_dir = Path::new(r"C:\ProgramData\GPUTuner2");
+    let shortcut = Path::new(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs")
+        .join(START_MENU_SHORTCUT_NAME);
     let details = question_details(program_dir, Some(data_dir));
     let output = "(Sample) This is where install's own output is shown, word for word.".to_owned();
     let removal_output =
         "(Sample) This is where uninstall's own output is shown, word for word.".to_owned();
     let reason = "(Sample) Why the desktop's shell could not open it.";
+    // Captured output with warnings among the progress, taken apart as the
+    // setup and the remove program take it apart.
+    let warned_install = format!(
+        "Installing GPUTuner {version} into {programs}.\n\
+         The service is registered and running.\n\
+         {WARNING_PREFIX}The entry under Installed apps could not be written: Access is denied. \
+         (os error 5)\n  GPUTuner works without it; installing again writes it.\n\
+         {WARNING_PREFIX}The staging folder {programs}-staged.1796708451072 could not be \
+         removed: The process cannot access the file because it is being used by another \
+         process. (os error 32)\nThe Start menu shortcut is written.\n",
+        programs = program_dir.display()
+    );
+    let no_shortcut_install = format!(
+        "Installing GPUTuner {version} into {programs}.\n\
+         The service is registered and running.\n\
+         {WARNING_PREFIX}The Start menu shortcut {link} could not be written: Access is denied. \
+         (os error 5)\n",
+        programs = program_dir.display(),
+        link = shortcut.display()
+    );
+    let warned_removal = format!(
+        "The service is stopped and deleted.\n\
+         {WARNING_PREFIX}The Start menu shortcut {link} could not be removed: The process \
+         cannot access the file because it is being used by another process. (os error 32)\n\
+         {WARNING_PREFIX}The entry under Installed apps could not be removed: Access is denied. \
+         (os error 5)\n  Windows offers to take it off the list when you choose Uninstall there.\n\
+         The files in use are removed when Windows restarts.\n",
+        link = shortcut.display()
+    );
+    let install_warnings = warnings::warnings(&warned_install);
+    let without_shortcut = || Installed::WithoutShortcut {
+        missing: shortcut_not_there(Ok(shortcut.clone())),
+    };
     vec![
         question(version, false, details.clone()),
         question(version, true, details),
         working(),
-        done(output.clone(), Installed::WithShortcut, false),
-        done(output.clone(), Installed::WithShortcut, true),
-        done(output.clone(), Installed::WithoutShortcut, false),
-        not_opened(reason.to_owned(), None),
-        not_opened(reason.to_owned(), Some(&output)),
-        done(output.clone(), Installed::WithoutWindow, false),
-        done(output.clone(), Installed::WithoutWindow, true),
+        done(output.clone(), &[], Installed::WithShortcut, false),
+        done(output.clone(), &[], Installed::WithShortcut, true),
+        done(warned_install.clone(), &install_warnings, Installed::WithShortcut, false),
+        // The shortcut missing: install said why; install said nothing; and
+        // install gave other warnings too.
+        done(
+            no_shortcut_install.clone(),
+            &warnings::warnings(&no_shortcut_install),
+            without_shortcut(),
+            false,
+        ),
+        done(output.clone(), &[], without_shortcut(), false),
+        done(warned_install.clone(), &install_warnings, without_shortcut(), false),
+        not_opened(reason.to_owned(), &[], None),
+        not_opened(reason.to_owned(), &[], Some(&output)),
+        not_opened(reason.to_owned(), &install_warnings, None),
+        done(output.clone(), &[], Installed::WithoutWindow, false),
+        done(output.clone(), &[], Installed::WithoutWindow, true),
+        done(warned_install, &install_warnings, Installed::WithoutWindow, false),
         failed(output),
         no_rights(),
         already_running(),
@@ -425,8 +560,9 @@ pub fn sample_pages(version: &str) -> Vec<Page> {
         damaged("(Sample) What is wrong with the payload.".to_owned()),
         remove_question(remove_question_details(program_dir, Some(data_dir))),
         removing(),
-        removed(removal_output.clone(), false),
-        removed(removal_output.clone(), true),
+        removed(removal_output.clone(), &[], false),
+        removed(removal_output.clone(), &[], true),
+        removed(warned_removal.clone(), &warnings::warnings(&warned_removal), false),
         not_removed(removal_output),
         not_installed(format!(
             "(Sample) There is no {} in {}.",

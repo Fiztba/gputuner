@@ -18,11 +18,12 @@ use gt_core::{GpuId, PciIds};
 use gt_engine::ceiling::files::{image_file_name, record_file_name};
 use gt_engine::ceiling::journal::journal_file_name;
 use gt_platform::secure_dir::{self, Kind};
+use gt_platform::WARNING_PREFIX;
 use gt_svcctl::{Clock, State};
 
 use super::super::install::install;
 use super::super::{folders, Progress};
-use super::{Machine, OUTSIDER};
+use super::{warnings, Machine, OUTSIDER};
 
 fn model(device_id: u16, full: bool) -> PciIds {
     PciIds {
@@ -148,14 +149,19 @@ fn every_state_file_that_passes_is_carried_byte_for_byte_and_the_others_are_name
             dir.display(),
             aside.display()
         ),
-        format!("Not carried over: {} (it can be written by {OUTSIDER}", shown("profiles.json")),
+        // A state file that is not carried over is a warning: the service
+        // starts without it.
         format!(
-            "Not carried over: {} (it can be written by {OUTSIDER}",
+            "\n{WARNING_PREFIX}Not carried over: {} (it can be written by {OUTSIDER}",
+            shown("profiles.json")
+        ),
+        format!(
+            "\n{WARNING_PREFIX}Not carried over: {} (it can be written by {OUTSIDER}",
             shown("cpu-cap-journal.json")
         ),
-        format!("Not carried over: {} (it has 2 names", shown(&override_b)),
+        format!("\n{WARNING_PREFIX}Not carried over: {} (it has 2 names", shown(&override_b)),
         format!(
-            "Not carried over: {} (it is larger than the 16384 bytes accepted).",
+            "\n{WARNING_PREFIX}Not carried over: {} (it is larger than the 16384 bytes accepted).",
             shown(&record_b)
         ),
         format!(
@@ -172,6 +178,10 @@ fn every_state_file_that_passes_is_carried_byte_for_byte_and_the_others_are_name
     for name in ["profiles.json", "cpu-cap-journal.json", &override_b, &record_b] {
         assert!(!said.contains(&format!("Carried over {name} ")), "{name}: {said}");
     }
+    // Those four are the only warnings: what was carried, setting the
+    // folder aside and what is not state are what install intends.
+    let found = warnings(&machine.hooks.said.borrow());
+    assert_eq!(found.len(), 4, "{found:#?}");
     // Another account's entry is not the caller's: no word of Explorer.
     assert!(!said.contains("File Explorer"), "{said}");
     // The baseline is carried first, as before.

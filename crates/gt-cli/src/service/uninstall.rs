@@ -261,7 +261,7 @@ fn set_aside_for_restart(
     let aside = match renamed {
         Ok(aside) => program_dir.join(aside),
         Err(message) => {
-            progress.say(format!("{name} could not be deleted or renamed aside: {message}"));
+            progress.warn(format!("{name} could not be deleted or renamed aside: {message}"));
             return Err(program_dir.join(name));
         }
     };
@@ -275,7 +275,7 @@ fn set_aside_for_restart(
             Ok(aside)
         }
         Err(reason) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "{name} is in use and was renamed aside as {shown}, but that could not be \
                  registered with Windows for deletion at the next restart ({reason}). A later \
                  install or uninstall removes it."
@@ -332,7 +332,7 @@ fn remove_programs(
                     result.at_restart.push(path);
                 }
                 Err(reason) => {
-                    progress.say(format!(
+                    progress.warn(format!(
                         "{} is still in use and could not be registered with Windows for \
                          deletion at the next restart ({reason}).",
                         path.display()
@@ -403,7 +403,7 @@ fn remove_programs(
             result.at_restart.push(program_dir.to_path_buf());
         }
         Err(reason) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The program folder {} could not be registered with Windows for deletion at the \
                  next restart ({reason}).",
                 program_dir.display()
@@ -522,18 +522,19 @@ pub fn uninstall_with(env: &Env<'_>, at_restart: bool) -> Result<Report, ActionE
         Ok(false) => {
             progress.say(format!("There is no program folder at {}.", program_dir.display()));
         }
-        Err(error) => progress.say(format!(
+        Err(error) => progress.warn(format!(
             "The program folder {} is not trusted (it {error}), so nothing in it was deleted. \
              An administrator has to remove that folder.",
             program_dir.display()
         )),
     }
     let left = &programs.left;
+    // What is left in place and not registered is a warning (uninstall goes
+    // on and ends with exit code 0), one text with the commands that finish
+    // the job, so that a page showing the warnings alone still holds them.
     if !left.is_empty() {
         let folder_registered = programs.folder_registered(program_dir);
-        for line in leftover_lines(program_dir, left, folder_registered) {
-            progress.say(line);
-        }
+        progress.warn(leftover_lines(program_dir, left, folder_registered).join("\n"));
     }
     // The Start menu's shortcut goes when it is a plain file; anything else
     // is left and said.
@@ -576,8 +577,10 @@ pub fn uninstall_with(env: &Env<'_>, at_restart: bool) -> Result<Report, ActionE
     }
     let overrides = &removed.overrides;
     if !overrides.complete {
-        progress.say(
-            "GPUTuner's override values were not all removed (see above): from an administrator \
+        // No "see above": on the remove program's page this warning stands
+        // without the report's lines.
+        progress.warn(
+            "GPUTuner's override values were not all removed: from an administrator \
              terminal, 'gputuner override remove --offline' shows what is left and 'gputuner \
              override remove --offline --yes' removes it.",
         );

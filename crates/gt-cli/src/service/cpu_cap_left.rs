@@ -59,10 +59,21 @@ pub fn from_engine(settled: Settled) -> CapPutBack {
 /// Settles an open entry of the cap's journal in `data_dir` and says every
 /// line of the report; nothing is said when there is no journal or no open
 /// entry. Returns the report.
+///
+/// The lines that report what did not go as intended are warnings: every
+/// line of a settling that did not finish (it says why), and in one that
+/// finished every line after the first, which says what was done with the
+/// entry; the engine adds after it only that the journal could not be
+/// rewritten.
 pub fn put_back(env: &Env<'_>, data_dir: &Path, progress: &mut Progress<'_>) -> CapPutBack {
     let done = env.ways_out.put_back_cpu_cap(data_dir);
-    for line in &done.lines {
-        progress.say(format!("{HEAD}{line}"));
+    for (index, line) in done.lines.iter().enumerate() {
+        let line = format!("{HEAD}{line}");
+        if done.failure.is_some() || index > 0 {
+            progress.warn(line);
+        } else {
+            progress.say(line);
+        }
     }
     done
 }

@@ -4,7 +4,7 @@
 //! memory.
 
 use gt_platform::installed_apps::RegData;
-use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, WARNING_PREFIX, WINDOW_EXE_NAME};
 use gt_svcctl::State;
 use serde_json::{json, Value};
 
@@ -93,9 +93,9 @@ fn a_write_that_fails_is_said_and_the_install_stands() {
     let report = install(&machine.env()).unwrap();
     assert_eq!(values(&machine), None);
     let line = format!(
-        "The entry under Installed apps ({FAKE_ENTRY_KEY}) could not be written: Access is \
-         denied. The install is complete without it; 'gputuner service uninstall' from an \
-         administrator terminal removes GPUTuner."
+        "{WARNING_PREFIX}The entry under Installed apps ({FAKE_ENTRY_KEY}) could not be written: \
+         Access is denied. The install is complete without it; 'gputuner service uninstall' from \
+         an administrator terminal removes GPUTuner."
     );
     assert!(report.lines.contains(&line), "{:#?}", report.lines);
     assert_eq!(machine.control.state(), Some(State::Running));
@@ -126,9 +126,10 @@ fn without_the_remove_program_in_the_program_folder_no_entry_is_written() {
     let report = install(&machine.env()).unwrap();
     assert!(!machine.events().contains(&"write_installed_apps_entry".to_owned()));
     let line = format!(
-        "The entry under Installed apps ({FAKE_ENTRY_KEY}) was not written: the remove program \
-         {}, which Windows would start to remove GPUTuner, is not there. The install is complete \
-         without it; 'gputuner service uninstall' from an administrator terminal removes GPUTuner.",
+        "{WARNING_PREFIX}The entry under Installed apps ({FAKE_ENTRY_KEY}) was not written: the \
+         remove program {}, which Windows would start to remove GPUTuner, is not there. The \
+         install is complete without it; 'gputuner service uninstall' from an administrator \
+         terminal removes GPUTuner.",
         machine.program_dir.join(REMOVE_EXE_NAME).display()
     );
     assert!(report.lines.contains(&line), "{:#?}", report.lines);
@@ -167,13 +168,16 @@ fn uninstall_deletes_the_entry_and_says_nothing_of_one_that_is_not_there() {
     let said = machine.said();
     for part in [
         format!(
-            "The entry under Installed apps ({FAKE_ENTRY_KEY}) could not be removed (Access is \
-             denied.); it was left in place."
+            "{WARNING_PREFIX}The entry under Installed apps ({FAKE_ENTRY_KEY}) could not be \
+             removed (Access is denied.); it was left in place."
         ),
         "The entry under Installed apps is still there (see above).".to_owned(),
     ] {
         assert!(said.contains(&part), "{part:?} missing from:\n{said}");
     }
+    // The summary repeats the warning in other words and is not one itself.
+    let summary = format!("{WARNING_PREFIX}The entry under Installed apps is still there");
+    assert!(!said.contains(&summary), "{said}");
     assert!(!machine.program_dir.exists());
 }
 

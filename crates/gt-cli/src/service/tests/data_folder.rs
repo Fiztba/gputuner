@@ -6,6 +6,7 @@
 use std::os::windows::fs::OpenOptionsExt;
 
 use gt_platform::secure_dir::{self, Kind, Trust};
+use gt_platform::WARNING_PREFIX;
 use gt_svcctl::State;
 
 use super::super::install::install;
@@ -95,7 +96,9 @@ fn nothing_is_carried_over_from_a_folder_whose_owner_is_not_trusted() {
     assert!(Machine::names_in(&machine.data_dir).is_empty());
     let said = machine.said();
     let me = machine.token.as_ref().unwrap().user_sid.clone();
-    assert!(said.contains(&format!("Nothing was carried over from {}", aside.display())), "{said}");
+    // The service's state stays behind: a warning.
+    let refused = format!("{WARNING_PREFIX}Nothing was carried over from {}", aside.display());
+    assert!(said.starts_with(&refused), "{said}");
     assert!(said.contains(&format!("it is owned by {me}")), "{said}");
 }
 

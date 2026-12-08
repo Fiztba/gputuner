@@ -199,6 +199,28 @@ impl<'a> Progress<'a> {
         self.lines.push(line);
     }
 
+    /// Says a warning: a line about something the action tried, or was
+    /// meant to leave in a certain state, and did not, while the action as a
+    /// whole goes on ("Quiet success" in `docs/ARCHITECTURE.md`). The first
+    /// line begins with [`gt_platform::WARNING_PREFIX`]; each later line of
+    /// a text of several lines begins with two spaces, so that the setup and
+    /// the remove program, which take a warning to be the prefixed line and
+    /// the lines directly after it that begin so, keep the whole text. Each
+    /// line is said, and kept in the report, on its own, as `say` does.
+    fn warn(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        let mut lines = text.split('\n');
+        let first = lines.next().unwrap_or_default();
+        self.say(format!("{}{first}", gt_platform::WARNING_PREFIX));
+        for line in lines {
+            if line.starts_with("  ") {
+                self.say(line);
+            } else {
+                self.say(format!("  {line}"));
+            }
+        }
+    }
+
     fn into_report(self) -> Report {
         Report { lines: self.lines }
     }

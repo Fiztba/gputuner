@@ -65,13 +65,13 @@ pub fn write(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) {
     // A window with only part of its libraries cannot start: no shortcut
     // is made to it.
     if let Err(problem) = programs::installed_build(program_dir) {
-        progress.say(format!("No Start menu shortcut was written: {problem}"));
+        progress.warn(format!("No Start menu shortcut was written: {problem}"));
         return;
     }
     let link = match env.start_menu.shortcut_path() {
         Ok(link) => link,
         Err(reason) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The Start menu shortcut was not written: the Start menu's programs folder for \
                  all users cannot be located ({reason}). {WITHOUT}"
             ));
@@ -82,7 +82,7 @@ pub fn write(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) {
     match look(&link) {
         Found::PlainFile | Found::Missing => {}
         Found::Other => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The Start menu shortcut {shown} was not written: what stands under its name is \
                  not a plain file (a folder or a link), and install writes through nothing. \
                  {WITHOUT}"
@@ -90,7 +90,7 @@ pub fn write(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) {
             return;
         }
         Found::Unreadable(reason) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The Start menu shortcut {shown} was not written: what stands under its name \
                  could not be looked at ({reason}). {WITHOUT}"
             ));
@@ -102,7 +102,7 @@ pub fn write(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) {
             "Wrote the Start menu shortcut {shown}, which starts {}.",
             window.display()
         )),
-        Err(reason) => progress.say(format!(
+        Err(reason) => progress.warn(format!(
             "The Start menu shortcut {shown} could not be written: {reason}. {WITHOUT}"
         )),
     }
@@ -116,7 +116,7 @@ pub fn remove(env: &Env<'_>, progress: &mut Progress<'_>) -> bool {
     let link = match env.start_menu.shortcut_path() {
         Ok(link) => link,
         Err(reason) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The Start menu's programs folder for all users cannot be located ({reason}), so \
                  no shortcut was looked for there."
             ));
@@ -132,7 +132,7 @@ pub fn remove(env: &Env<'_>, progress: &mut Progress<'_>) -> bool {
                 false
             }
             Err(e) => {
-                progress.say(format!(
+                progress.warn(format!(
                     "The Start menu shortcut {shown} could not be removed ({e}); it was left in \
                      place."
                 ));
@@ -140,14 +140,14 @@ pub fn remove(env: &Env<'_>, progress: &mut Progress<'_>) -> bool {
             }
         },
         Found::Other => {
-            progress.say(format!(
+            progress.warn(format!(
                 "{shown} is not a plain file (a folder or a link), so it was left as it is and \
                  nothing it points to was touched."
             ));
             true
         }
         Found::Unreadable(reason) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The Start menu shortcut {shown} could not be looked at ({reason}), so it was left \
                  as it is."
             ));

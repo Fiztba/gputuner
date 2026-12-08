@@ -309,7 +309,7 @@ mod tests {
 
     /// The shape of the setup's last page when the build has the window.
     fn done_with_open() -> Shape {
-        Shape::of(&crate::words::done(String::new(), Installed::WithShortcut, false))
+        Shape::of(&crate::words::done(String::new(), &[], Installed::WithShortcut, false))
     }
 
     #[test]
@@ -326,9 +326,14 @@ mod tests {
 
     #[test]
     fn open_is_refused_on_a_page_that_does_not_offer_it() {
-        assert!(!Shape::of(&crate::words::done(String::new(), Installed::WithoutWindow, true)).offers_open);
-        // A missing shortcut changes the line, not the buttons.
-        assert!(Shape::of(&crate::words::done(String::new(), Installed::WithoutShortcut, false)).offers_open);
+        let without = crate::words::done(String::new(), &[], Installed::WithoutWindow, true);
+        assert!(!Shape::of(&without).offers_open);
+        // A missing shortcut, or warnings, add Copy details; Open stays.
+        let missing = Installed::WithoutShortcut { missing: "not there".into() };
+        assert!(Shape::of(&crate::words::done(String::new(), &[], missing, false)).offers_open);
+        let warned = ["a warning".to_owned()];
+        let warned = crate::words::done(String::new(), &warned, Installed::WithShortcut, false);
+        assert!(Shape::of(&warned).offers_open);
         assert!(!Shape::of(&crate::words::failed(String::new())).offers_open);
         let mut state = showing(PageKind::End);
         assert_eq!(state.on_click(OPEN), Click::Refuse);
@@ -379,7 +384,7 @@ mod tests {
         // Its state: nothing on screen yet, no navigation under way beyond
         // the first page itself (index 0, until TDN_CREATED), no move may
         // start, and no click counts before that page is shown.
-        let not_opened = Shape::of(&crate::words::not_opened(String::new(), None));
+        let not_opened = Shape::of(&crate::words::not_opened(String::new(), &[], None));
         assert!(!not_opened.offers_open);
         let mut state = DialogState::new(not_opened, false);
         assert_eq!(state.shown(), None);

@@ -5,6 +5,7 @@
 //! not), and what status says. The registry is never touched: the fake
 //! [`super::FakeWaysOut`] answers.
 
+use gt_platform::WARNING_PREFIX;
 use gt_svcctl::{StartType, State, SvcError};
 use serde_json::{json, Value};
 
@@ -14,7 +15,7 @@ use super::super::status::status;
 use super::super::status_json::to_json;
 use super::super::status_text::{to_text, SAFE_MODE_LEFT_OVER, SAFE_MODE_MISSING, SAFE_MODE_REGISTERED};
 use super::super::uninstall::uninstall;
-use super::{failure, Machine, OLD_PID};
+use super::{failure, warnings, Machine, OLD_PID};
 use crate::ceiling::offline::Removal;
 
 /// What the engine reports after deleting one of this app's values in a
@@ -173,12 +174,18 @@ fn without_a_service_a_removal_that_does_not_finish_is_said_and_uninstall_goes_o
             "remove_installed_apps_entry"
         ]
     );
-    let said = machine.said();
-    assert!(said.contains(
-        "GPUTuner's override values were not all removed (see above): from an administrator \
-         terminal, 'gputuner override remove --offline' shows what is left and 'gputuner \
-         override remove --offline --yes' removes it."
-    ));
+    // The engine's report lines are progress; the line that says the values
+    // are not all gone, with the commands, is the one warning. "Restart
+    // Windows" is what the design intends.
+    let found = warnings(&report.lines);
+    assert_eq!(
+        found,
+        [[format!(
+            "{WARNING_PREFIX}GPUTuner's override values were not all removed: from an \
+             administrator terminal, 'gputuner override remove --offline' shows what is left and \
+             'gputuner override remove --offline --yes' removes it."
+        )]]
+    );
     assert!(report.lines.last().unwrap().starts_with("Restart Windows:"));
 }
 
@@ -186,12 +193,16 @@ fn without_a_service_a_removal_that_does_not_finish_is_said_and_uninstall_goes_o
 fn a_safe_mode_registration_that_cannot_be_removed_is_said() {
     let machine = Machine::new("unsafe").with_old_install(State::Stopped);
     *machine.ways_out.unregister_fails.borrow_mut() = Some("access denied".to_owned());
-    uninstall(&machine.env()).unwrap();
+    let report = uninstall(&machine.env()).unwrap();
     let said = machine.said();
-    assert!(said.contains(
-        "The service's Safe Mode registration could not be removed (access denied). Run \
-         'gputuner service uninstall' again to remove it."
-    ));
+    // A warning, said once: the summary that points to it is progress.
+    assert_eq!(
+        warnings(&report.lines),
+        [[format!(
+            "{WARNING_PREFIX}The service's Safe Mode registration could not be removed (access \
+             denied). Run 'gputuner service uninstall' again to remove it."
+        )]]
+    );
     assert!(said.contains("\nThe Safe Mode registration is still there (see above)."));
     // One that cannot be read is removed all the same.
     let machine = Machine::new("unsafeunread").with_old_install(State::Stopped);

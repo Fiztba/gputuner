@@ -7,13 +7,16 @@
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
-use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, SERVICE_NAME};
+use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, SERVICE_NAME, WARNING_PREFIX};
 use gt_svcctl::State;
 
 use super::super::folders;
 use super::super::uninstall::uninstall_with;
 use super::library_tests::Mapped;
-use super::Machine;
+use super::{warnings, Machine};
+
+/// No warnings at all.
+const NONE: Vec<Vec<String>> = Vec::new();
 
 /// The name `name` is renamed aside to on this machine's fake clock.
 fn aside_of(machine: &Machine, name: &str) -> PathBuf {
@@ -79,6 +82,8 @@ fn run_from_the_program_folder_it_renames_itself_aside_and_registers_that_then_t
     assert!(!said.contains("del \""), "{said}");
     assert!(!said.contains("rmdir"), "{said}");
     assert!(!said.contains("Left in place"), "{said}");
+    // What goes at the restart is what the design intends: no warning.
+    assert_eq!(warnings(lines), NONE);
     // The rest of uninstall went as usual.
     assert!(machine.control.registration().is_none());
     assert!(machine.events().contains(&"remove_installed_apps_entry".to_owned()));
@@ -93,7 +98,8 @@ fn a_file_held_by_a_running_program_is_renamed_aside_and_registered() {
     let result = uninstall_with(&machine.env(), true);
     let names = Machine::names_in(&machine.program_dir);
     drop(mapped);
-    result.unwrap();
+    let report = result.unwrap();
+    assert_eq!(warnings(&report.lines), NONE);
     let aside = aside_of(&machine, REMOVE_EXE_NAME);
     let aside_name = aside.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(names, [aside_name]);
@@ -150,6 +156,7 @@ fn registrations_go_files_first_in_the_order_met_then_the_folder() {
         ]
     );
     assert!(lines[at + 4].starts_with("The program folder "), "{lines:#?}");
+    assert_eq!(warnings(lines), NONE);
 }
 
 #[test]
@@ -168,7 +175,7 @@ fn a_file_that_cannot_be_renamed_is_left_and_listed_and_never_registered() {
     assert_eq!(registered(&machine), [machine.program_dir.clone()]);
     let said = machine.said();
     for part in [
-        "gputuner.exe could not be deleted or renamed aside:".to_owned(),
+        format!("{WARNING_PREFIX}gputuner.exe could not be deleted or renamed aside:"),
         format!("  del \"{}\"", cli.display()),
         "part of the program folder is still there (see above)".to_owned(),
         format!(
@@ -182,6 +189,16 @@ fn a_file_that_cannot_be_renamed_is_left_and_listed_and_never_registered() {
     assert!(!said.contains("rmdir"), "{said}");
     // No file was registered, so no list of files at the restart.
     assert!(!report.lines.iter().any(|line| line.starts_with("These files are in use")));
+    // Two warnings: the file, as it happened, and what is left with the
+    // commands that finish the job, every line of it.
+    let found = warnings(&report.lines);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    let left = &found[1];
+    assert!(left[0].starts_with(&format!("{WARNING_PREFIX}Left in place, because")), "{left:#?}");
+    assert!(left.contains(&format!("  {}", cli.display())), "{left:#?}");
+    let to_finish = "  To finish, close the programs";
+    assert!(left.iter().any(|line| line.starts_with(to_finish)), "{left:#?}");
+    assert_eq!(left.last().unwrap(), &format!("  del \"{}\"", cli.display()));
 }
 
 #[test]
@@ -197,9 +214,9 @@ fn a_registration_windows_refuses_is_said_and_the_renamed_file_is_listed() {
     let said = machine.said();
     for part in [
         format!(
-            "gputuner.exe is in use and was renamed aside as {}, but that could not be registered \
-             with Windows for deletion at the next restart (Access is denied.). A later install \
-             or uninstall removes it.",
+            "{WARNING_PREFIX}gputuner.exe is in use and was renamed aside as {}, but that could \
+             not be registered with Windows for deletion at the next restart (Access is denied.). \
+             A later install or uninstall removes it.",
             aside.display()
         ),
         format!("  del \"{}\"", aside.display()),
@@ -207,6 +224,31 @@ fn a_registration_windows_refuses_is_said_and_the_renamed_file_is_listed() {
         assert!(said.contains(&part), "{part:?} missing from:\n{said}");
     }
     assert!(!said.contains("rmdir"), "{said}");
+}
+
+#[test]
+fn a_folder_windows_refuses_to_register_is_a_warning_and_left_with_its_command() {
+    let mut machine = Machine::new("arfolderrefused").with_old_install(State::Stopped);
+    machine.own_exe = machine.program_dir.join(CLI_EXE_NAME);
+    let folder = machine.program_dir.file_name().unwrap().to_string_lossy().into_owned();
+    *machine.at_restart.fails.borrow_mut() = Some((folder, "Access is denied.".to_owned()));
+    let report = uninstall_with(&machine.env(), true).unwrap();
+    let aside = aside_of(&machine, CLI_EXE_NAME);
+    assert_eq!(registered(&machine), [aside.clone()]);
+    let dir = machine.program_dir.display();
+    let found = warnings(&report.lines);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert_eq!(
+        found[0],
+        [format!(
+            "{WARNING_PREFIX}The program folder {dir} could not be registered with Windows for \
+             deletion at the next restart (Access is denied.)."
+        )]
+    );
+    assert!(found[1][0].starts_with(&format!("{WARNING_PREFIX}Left in place")), "{found:#?}");
+    assert_eq!(found[1].last().unwrap(), &format!("  rmdir \"{dir}\""));
+    // The file that goes at the restart is still progress.
+    assert!(report.lines.contains(&format!("  {}", aside.display())), "{:#?}", report.lines);
 }
 
 #[test]
@@ -285,6 +327,7 @@ fn a_held_new_leftover_is_renamed_aside_to_a_name_install_knows_and_registered()
     );
     assert!(!said.contains("del \"") && !said.contains("Left in place"), "{said}");
     assert!(report.lines.contains(&format!("  {}", aside.display())));
+    assert_eq!(warnings(&report.lines), NONE);
 }
 
 #[test]
@@ -318,6 +361,7 @@ fn when_only_the_folder_is_registered_the_programs_are_said_to_be_gone() {
         "{said}"
     );
     assert!(!said.contains("rmdir") && !said.contains("Left in place"), "{said}");
+    assert_eq!(warnings(&report.lines), NONE);
 }
 
 #[test]
@@ -328,18 +372,33 @@ fn without_the_option_nothing_is_renamed_or_registered() {
     let result = uninstall_with(&machine.env(), false);
     let names = Machine::names_in(&machine.program_dir);
     drop(mapped);
-    result.unwrap();
+    let report = result.unwrap();
     assert!(registered(&machine).is_empty());
     assert_eq!(names, [REMOVE_EXE_NAME, CLI_EXE_NAME]);
     let said = machine.said();
     assert!(said.contains(&format!("  rmdir \"{}\"", machine.program_dir.display())), "{said}");
     assert!(said.contains(&format!("  del \"{}\"", machine.program_dir.join(CLI_EXE_NAME).display())));
     assert!(!said.contains("next restart of Windows"), "{said}");
+    // Without the option what is in use is left, and uninstall still ends
+    // with exit code 0: one warning, which holds the paths and every
+    // command, its later lines indented.
+    let found = warnings(&report.lines);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let left = &found[0];
+    assert!(left[0].starts_with(&format!("{WARNING_PREFIX}Left in place, because")), "{left:#?}");
+    assert!(left[1..].iter().all(|line| line.starts_with("  ")), "{left:#?}");
+    assert!(left.contains(
+        &"  To finish, close the programs that use these files, change to another folder, and \
+          run from an administrator terminal:"
+            .to_owned()
+    ));
+    assert_eq!(left.last().unwrap(), &format!("  rmdir \"{}\"", machine.program_dir.display()));
 
     // With the option and nothing in use: everything is deleted at once and
     // nothing is registered either.
     let machine = Machine::new("arclean").with_old_install(State::Stopped);
-    uninstall_with(&machine.env(), true).unwrap();
+    let report = uninstall_with(&machine.env(), true).unwrap();
+    assert_eq!(warnings(&report.lines), NONE);
     assert!(registered(&machine).is_empty());
     assert!(!machine.program_dir.exists());
     let said = machine.said();

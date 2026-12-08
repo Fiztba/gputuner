@@ -15,7 +15,8 @@
 //! Everything that can be tested lives here: the payload's format
 //! ([`payload`]), SHA-256 ([`sha256`]), the steps ([`steps`], with the
 //! folder work in [`unpack`]; the removal's in [`removal`]) and the
-//! dialog's words ([`words`]), with its decisions in [`dialog_state`].
+//! dialog's words ([`words`]), with its decisions in [`dialog_state`],
+//! and the warnings a page that reports success shows ([`warnings`]).
 //! What touches the machine is behind the traits of [`steps`] and
 //! [`removal`]; the real implementations are [`real`], [`process`],
 //! [`launch`] and [`dialog`]. The dialog's
@@ -38,6 +39,7 @@ pub mod removal;
 pub mod sha256;
 pub mod steps;
 pub mod unpack;
+pub mod warnings;
 pub mod words;
 
 #[cfg(test)]

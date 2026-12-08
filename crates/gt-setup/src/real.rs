@@ -155,6 +155,13 @@ impl Machine for RealMachine {
             .map(|dir| dir.join(START_MENU_SHORTCUT_NAME))
             .is_ok_and(|link| std::fs::symlink_metadata(link).is_ok_and(|meta| meta.is_file()))
     }
+
+    fn start_menu_shortcut_path(&self) -> Result<PathBuf, String> {
+        // Only the path is worked out; nothing is looked at or changed.
+        dirs::common_start_menu_programs()
+            .map(|dir| dir.join(START_MENU_SHORTCUT_NAME))
+            .map_err(|e| e.to_string())
+    }
 }
 
 impl RemoveMachine for RealMachine {

@@ -77,6 +77,27 @@ pub fn failure(error: ActionError) -> (&'static str, String, Vec<String>) {
     }
 }
 
+/// The warnings among `lines`, as the setup and the remove program take them
+/// apart: each a line that begins with [`gt_platform::WARNING_PREFIX`] and
+/// the lines directly after it that begin with two spaces, in order.
+pub fn warnings(lines: &[String]) -> Vec<Vec<String>> {
+    let mut found: Vec<Vec<String>> = Vec::new();
+    let mut open = false;
+    for line in lines {
+        if line.starts_with(gt_platform::WARNING_PREFIX) {
+            found.push(vec![line.clone()]);
+            open = true;
+        } else if open && line.starts_with("  ") {
+            if let Some(last) = found.last_mut() {
+                last.push(line.clone());
+            }
+        } else {
+            open = false;
+        }
+    }
+    found
+}
+
 /// What the fakes were asked to do, in order. Only calls that change
 /// something (or that the order of matters) are noted, not plain queries.
 pub type Events = Rc<RefCell<Vec<String>>>;

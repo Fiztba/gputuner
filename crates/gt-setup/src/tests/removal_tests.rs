@@ -159,6 +159,75 @@ fn with_the_option_the_removed_page_carries_uninstalls_output() {
     assert_eq!(buttons, ["Close"]);
 }
 
+/// Uninstall's output with two warnings among the progress, the second
+/// carried on by an indented line.
+const WARNED: &str = "Stopping the service.\n\
+    Warning: The Start menu shortcut could not be removed: access is denied.\n\
+    The service is deleted.\n\
+    Warning: The entry under Installed apps could not be removed.\n\
+    \x20 Windows offers to take it off the list.\n\
+    Files in use go at the restart.\n";
+
+/// The warnings of [`WARNED`] as the details hold them.
+const WARNED_DETAILS: &str = "The Start menu shortcut could not be removed: access is denied.\n\
+    \n\
+    The entry under Installed apps could not be removed.\n\
+    \x20 Windows offers to take it off the list.";
+
+#[test]
+fn a_removal_with_warnings_says_so_and_the_details_hold_the_warnings_alone() {
+    let temp = Temp::new("rm-warned");
+    let mut machine = FakeRemover::installed(&temp);
+    machine.plan = Plan::Ends { code: 0, output: WARNED.into(), after: 0 };
+    let (exit, dialog) = remove_with(&machine, true, &FakeClock::default());
+    // A warning is not a failure: the exit code is unchanged.
+    assert_eq!(exit, RemoveExit::Removed);
+    assert_eq!(exit.code(), 0);
+    let page = dialog.end();
+    assert_eq!(page.title, "GPUTuner is removed");
+    assert_eq!(
+        page.lines,
+        ["Restart Windows to finish.", "Something did not go as intended. The details say what."]
+    );
+    assert_eq!(page.details.as_deref(), Some(WARNED_DETAILS));
+    let buttons: Vec<&str> = page.buttons.iter().map(|button| button.text.as_str()).collect();
+    assert_eq!(buttons, ["Copy details", "Close"]);
+    assert!(!page.failure);
+    // CRLF line ends in the captured output change nothing.
+    machine.plan = Plan::Ends { code: 0, output: WARNED.replace('\n', "\r\n"), after: 0 };
+    let (_, dialog) = remove_with(&machine, true, &FakeClock::default());
+    assert_eq!(dialog.end().details.as_deref(), Some(WARNED_DETAILS));
+}
+
+#[test]
+fn with_the_option_a_removal_with_warnings_has_the_whole_output_and_the_line() {
+    let temp = Temp::new("rm-warned-details");
+    let mut machine = FakeRemover::installed(&temp);
+    machine.plan = Plan::Ends { code: 0, output: WARNED.into(), after: 0 };
+    let (_, dialog) = remove_with_option(&machine, true, &FakeClock::default(), true);
+    let page = dialog.end();
+    assert_eq!(page.lines[1], words::WARNINGS_LINE);
+    let details = page.details.clone().unwrap();
+    assert!(details.starts_with(&format!("{}\n\n", WARNED.trim_end())), "{details}");
+    assert!(details.ends_with("Uninstall ended with exit code 0."), "{details}");
+}
+
+#[test]
+fn a_failed_uninstall_with_warnings_shows_the_whole_output_with_the_prefix() {
+    let temp = Temp::new("rm-warned-failed");
+    let mut machine = FakeRemover::installed(&temp);
+    machine.plan = Plan::Ends { code: 2, output: WARNED.into(), after: 0 };
+    let (exit, dialog) = remove_with(&machine, true, &FakeClock::default());
+    assert_eq!(exit, RemoveExit::Failed);
+    assert_eq!(exit.code(), 1);
+    let page = dialog.end();
+    assert_eq!(page.title, "GPUTuner was not removed");
+    assert_eq!(page.lines, ["The details say what was changed and what was not."]);
+    let details = page.details.clone().unwrap();
+    assert!(details.starts_with(&format!("{}\n\n", WARNED.trim_end())), "{details}");
+    assert!(details.contains("Uninstall ended with exit code 2."), "{details}");
+}
+
 #[test]
 fn a_failed_uninstall_has_its_details_without_the_option_too() {
     let temp = Temp::new("rm-fails-nooption");

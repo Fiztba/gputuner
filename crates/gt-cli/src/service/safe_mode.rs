@@ -90,7 +90,7 @@ pub fn unregister(env: &Env<'_>, progress: &mut Progress<'_>) -> bool {
             true
         }
         Err(error) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The service's Safe Mode registration could not be removed ({error}). Run \
                  'gputuner service uninstall' again to remove it."
             ));

@@ -13,6 +13,7 @@ mod process_tests;
 mod removal_tests;
 mod steps_tests;
 mod unpack_tests;
+mod warnings_tests;
 mod words_tests;
 
 use std::cell::{Cell, RefCell};
@@ -35,6 +36,9 @@ pub const OUTSIDER: &str = "S-1-5-32-546";
 
 /// The random part the fake machine hands out.
 pub const DIGITS: &str = "0123456789abcdef";
+
+/// Where the fake machine says the Start menu's shortcut would be.
+pub const SHORTCUT: &str = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\GPUTuner.lnk";
 
 /// The version the tests' setup says.
 pub const VERSION: &str = "9.8.7";
@@ -306,6 +310,8 @@ pub struct FakeMachine {
     pub shortcut: bool,
     /// How often the steps looked for the shortcut.
     pub shortcut_looks: Cell<u32>,
+    /// Where the shortcut would be, for the words of a missing one.
+    pub shortcut_path: Result<PathBuf, String>,
 }
 
 impl FakeMachine {
@@ -325,6 +331,7 @@ impl FakeMachine {
             opened: RefCell::new(Vec::new()),
             shortcut: true,
             shortcut_looks: Cell::new(0),
+            shortcut_path: Ok(PathBuf::from(SHORTCUT)),
         }
     }
 
@@ -428,5 +435,9 @@ impl Machine for FakeMachine {
     fn start_menu_shortcut_exists(&self) -> bool {
         self.shortcut_looks.set(self.shortcut_looks.get() + 1);
         self.shortcut
+    }
+
+    fn start_menu_shortcut_path(&self) -> Result<PathBuf, String> {
+        self.shortcut_path.clone()
     }
 }

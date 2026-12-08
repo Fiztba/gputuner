@@ -114,6 +114,31 @@ fn with_the_option_the_could_not_be_opened_page_has_installs_output_after_the_re
 }
 
 #[test]
+fn the_could_not_be_opened_page_has_installs_warnings_after_the_reason() {
+    let temp = Temp::new("open-fails-warned");
+    let mut machine = FakeMachine::new(&temp);
+    machine.open_result = Err("IShellWindows::FindWindowSW gave nothing".into());
+    machine.plan = Plan::Ends {
+        code: 0,
+        output: "install: line one\nWarning: The staging folder could not be removed.\n".into(),
+        after: 0,
+    };
+    let (exit, dialog) = run_open(&machine, true, Ending::Open);
+    assert_eq!(exit, Exit::Installed);
+    let ends = dialog.ends();
+    assert_eq!(ends.len(), 2, "{:?}", dialog.shown);
+    assert_eq!(ends[0].lines[1], words::WARNINGS_LINE);
+    let page = ends[1];
+    assert_eq!(page.lines, ["It could not be opened from here. Open it from the Start menu."]);
+    let details = page.details.clone().unwrap();
+    assert!(details.contains("FindWindowSW gave nothing"), "{details}");
+    assert!(details.ends_with(".\n\nThe staging folder could not be removed."), "{details}");
+    assert!(!details.contains("install: line one"), "{details}");
+    assert!(!details.contains("Warning: "), "{details}");
+    assert_eq!(buttons(page), ["Copy details", "Close"]);
+}
+
+#[test]
 fn without_the_window_there_is_nothing_to_open() {
     let temp = Temp::new("open-nowindow");
     let machine = FakeMachine::new(&temp);

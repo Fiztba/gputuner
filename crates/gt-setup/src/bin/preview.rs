@@ -5,8 +5,9 @@
 //!
 //! - No argument: shows each page of the setup's and the remove program's
 //!   dialogs with sample text (the Done page with Open GPUTuner and Close,
-//!   the page that says it could not be opened, the removal's pages among
-//!   them) and moves on, or closes, by itself after about two seconds.
+//!   the page that says it could not be opened, the success pages with
+//!   warnings, the removal's pages among them) and moves on, or closes, by
+//!   itself after about two seconds.
 //! - `--check --out <path>`: shows nothing. Narrows the library search,
 //!   loads the dialog's library and the decompression library the setup's
 //!   way, resolves the functions, and writes one line per library to

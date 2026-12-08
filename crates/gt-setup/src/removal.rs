@@ -21,8 +21,10 @@
 //!    ten minutes; past that it says so and ends no process.
 //! 5. The result. Exit code 0 when uninstall's was 0, 1 when it failed (or
 //!    nothing was installed), 2 when the person cancelled. The page that
-//!    reports success has no "More details" unless the option `--details`
-//!    was given ([`Removal::details`]); a failure always has them.
+//!    reports success shows of uninstall's output only its warnings
+//!    ([`crate::warnings`]), and no "More details" when there are none,
+//!    unless the option `--details` was given ([`Removal::details`]); a
+//!    failure always has the whole output.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,7 +33,7 @@ use gt_platform::secure_dir::{self, Trust};
 use gt_platform::CLI_EXE_NAME;
 
 use crate::steps::{details, wait, Clock, Dialog, Running, SetupLock, Waited};
-use crate::words;
+use crate::{warnings, words};
 
 /// How long uninstall is waited for: ten minutes, as install.
 pub const UNINSTALL_LIMIT: Duration = crate::steps::INSTALL_LIMIT;
@@ -148,9 +150,11 @@ pub fn run(removal: &Removal<'_>, dialog: &mut dyn Dialog) -> RemoveExit {
     dialog.show_working(&words::removing());
     // Step 5.
     match uninstall(removal, &cli) {
-        Ok(output) => {
-            // A page that reports success: no log unless `--details`.
-            dialog.show_end(&words::removed(output, removal.details));
+        Ok(Uninstalled { output, log }) => {
+            // A page that reports success: of the output only what did not
+            // go as intended, the whole log only with `--details`.
+            let warnings = warnings::warnings(&output);
+            dialog.show_end(&words::removed(log, &warnings, removal.details));
             RemoveExit::Removed
         }
         Err(details) => {
@@ -199,9 +203,17 @@ fn installed_cli(program_dir: &Path, trust: &Trust) -> Result<PathBuf, Refusal> 
     }
 }
 
-/// Step 4: starts uninstall and waits for it. The details of the end page,
-/// as `Ok` when uninstall ended with exit code 0.
-fn uninstall(removal: &Removal<'_>, cli: &Path) -> Result<String, String> {
+/// What a successful uninstall left for the end page.
+struct Uninstalled {
+    /// Uninstall's own output.
+    output: String,
+    /// That output and the remove program's notes.
+    log: String,
+}
+
+/// Step 4: starts uninstall and waits for it. `Ok` when uninstall ended
+/// with exit code 0; otherwise the details of the end page.
+fn uninstall(removal: &Removal<'_>, cli: &Path) -> Result<Uninstalled, String> {
     let mut notes: Vec<String> = Vec::new();
     let mut running = match removal.machine.start_uninstall(cli) {
         Ok(running) => running,
@@ -237,10 +249,10 @@ fn uninstall(removal: &Removal<'_>, cli: &Path) -> Result<String, String> {
     let output = running.output();
     drop(running);
     notes.push(format!("Uninstall ended with exit code {code}."));
-    let details = details(&output, &notes);
+    let log = details(&output, &notes);
     if code == 0 {
-        Ok(details)
+        Ok(Uninstalled { output, log })
     } else {
-        Err(details)
+        Err(log)
     }
 }

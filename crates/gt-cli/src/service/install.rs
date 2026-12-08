@@ -271,8 +271,10 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
         ),
         None => format!("Checks passed. The service {SERVICE_NAME} is not registered yet."),
     });
+    // The window that stays in place cannot start, and install does not put
+    // it right: a warning.
     if let Source::ProgramFolder { problem: Some(problem) } = &source {
-        progress.say(format!(
+        progress.warn(format!(
             "{problem} Install goes on, so that the service can be put right; to put the window \
              right, install a whole build from the folder it was unpacked to."
         ));

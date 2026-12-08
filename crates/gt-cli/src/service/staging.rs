@@ -119,7 +119,7 @@ pub fn remove(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) ->
         Ok(()) => {}
         Err(error) if error.is_not_found() => return false,
         Err(error) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The staging folder {shown} is not trusted (it {error}), so nothing in it was \
                  deleted. An administrator has to remove that folder."
             ));
@@ -129,14 +129,14 @@ pub fn remove(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) ->
     let lock = match folders::take_named_lock(env, &dir, STAGE_LOCK_NAME, STAGING_KIND) {
         Ok(lock) => lock,
         Err(reason) => {
-            progress.say(format!("The staging folder {shown} was left in place: {reason}"));
+            progress.warn(format!("The staging folder {shown} was left in place: {reason}"));
             return true;
         }
     };
     let found = match entries(&dir) {
         Ok(found) => found,
         Err(e) => {
-            progress.say(format!(
+            progress.warn(format!(
                 "The staging folder {shown} could not be listed ({e}), so it was left in place."
             ));
             return true;
@@ -144,7 +144,7 @@ pub fn remove(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) ->
     };
     let strangers = unexpected(&found);
     if !strangers.is_empty() {
-        progress.say(format!(
+        progress.warn(format!(
             "The staging folder {shown} holds what stage did not put there ({}), so it was left \
              as it is. An administrator has to remove it.",
             strangers.join(", ")
@@ -171,13 +171,13 @@ pub fn remove(env: &Env<'_>, program_dir: &Path, progress: &mut Progress<'_>) ->
         return false;
     }
     if left.is_empty() {
-        progress.say(format!(
+        progress.warn(format!(
             "Emptied the staging folder {shown}; the folder itself could not be removed (a \
              terminal may have it as its current folder). From an administrator terminal: rmdir \
              \"{shown}\""
         ));
     } else {
-        progress.say(format!(
+        progress.warn(format!(
             "From the staging folder {shown}, these are still in use and were left in place: {}. \
              Close the programs that use them, then from an administrator terminal: rmdir /s \
              \"{shown}\"",
