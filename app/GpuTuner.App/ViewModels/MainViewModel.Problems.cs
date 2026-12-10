@@ -16,8 +16,8 @@ public sealed partial class MainViewModel
 
     /// <summary>The line for anything else that went wrong in the window.</summary>
     public const string WindowProblemText =
-        "Something went wrong in the window, and what it was doing was not finished. The window goes on; " +
-        "what it shows may be incomplete until it reads again.";
+        "The window hit an error and did not finish what it was doing. This is a fault in the window, not in " +
+        "the GPU or the service. What it shows may be incomplete until it reads again.";
 
     /// <summary>The label of the button that closes the line.</summary>
     public const string DismissProblemLabel = "Close";
@@ -42,13 +42,16 @@ public sealed partial class MainViewModel
     public bool HasProblemLine => _problemLine.Length > 0;
 
     /// <summary>The bar's word for the line.</summary>
-    public const string ProblemTitleText = "Something went wrong";
+    public const string ProblemTitleText = "The window hit an error";
 
     /// <summary>The bar's short line for an update from the service that could not be shown.</summary>
-    public const string EventProblemShort = "An update from the service was left out; the next one shows what holds.";
+    public const string EventProblemShort = "It could not show an update from the service. The next update puts it right.";
 
-    /// <summary>The bar's short line for anything else.</summary>
-    public const string WindowProblemShort = "What the window was doing was not finished. It goes on.";
+    /// <summary>
+    /// The bar's short line for anything else. It does not say that nothing was changed on the
+    /// GPU: a change the user asked for may have gone through before the window failed to show it.
+    /// </summary>
+    public const string WindowProblemShort = "What it shows may be out of date. Close and reopen GPUTuner to be sure.";
 
     private bool _problemFromEvent;
 
@@ -80,6 +83,9 @@ public sealed partial class MainViewModel
         _problemFromEvent = fromEvent;
         Raise(nameof(ProblemShort));
         ProblemLine = (fromEvent ? EventProblemText : WindowProblemText) + $" (Details: {said.TrimEnd('.')}.)" + count;
+        // A window that an update replaced is the likeliest to trip: look, so that the bar that
+        // says so stands above this one.
+        CheckReplaced();
     }
 
     /// <summary>

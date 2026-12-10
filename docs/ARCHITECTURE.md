@@ -6691,6 +6691,76 @@ to exactly this: +45 MHz with a voltage limit of 900 mV for 20 seconds, then put
 offset below zero that is off the step (this app writes none), the curve under load,
 the Clocks page itself.
 
+**Found on 2026-12-10: a window left open through an update goes on as the old build.**
+The owner's window had been open since 2026-12-09 17:13:50 local, through the install
+of `setup-p63` (the program folder's files were replaced under it; one window process,
+started before the install). It showed no Clocks entry and the bar "Something went
+wrong: What the window was doing was not finished. It goes on.", which the owner could
+make nothing of ("No idea what this warning is saying."). What tripped the old window
+is not established (its Details were not read); the curve was written through the
+service three times while it was open. The new window, fed the controls the installed
+service lists, shows the Clocks page and reports nothing (a test of the lead's, run and
+removed).
+
+**Decided 2026-12-10 (owner, to "Shall I make the window notice an update and offer to
+restart, and reword this bar?": "Yes, both").**
+
+*A window that was replaced says so and offers to start again.*
+
+- When it starts, the window notes the file it runs from: its path as Windows names it,
+  the time it was last written and its length. It looks at that file again each time a
+  session with the service begins (an update stops and starts the service), each time
+  the window becomes the active one, and each time something goes wrong in it. A file
+  that is there and differs in time or length means the window was replaced. A file
+  that is gone or cannot be read means nothing (a removal is not an update).
+- Once found, it stays: one bar above the page, above the bar for something that went
+  wrong, of the kind that asks for attention: "GPUTuner was updated", "This window is
+  from before the update.", and the button "Restart". The bar cannot be closed.
+- "Restart" starts the program at that path and, once it has started, ends this window.
+  The new window has the rights this one had. Where it cannot be started the bar says
+  "It could not be restarted. Close it and open GPUTuner again." and the window goes on.
+- Nothing is restarted without the user: something may be half done in the window.
+- The setup does not close a running window (not asked for, and it runs as another
+  user's elevated process).
+
+*The words of the bar for something that went wrong in the window* (they were "Something
+went wrong" and "What the window was doing was not finished. It goes on."):
+
+- Title: "The window hit an error".
+- For anything on the UI thread: "What it shows may be out of date. Close and reopen
+  GPUTuner to be sure."
+- For an update from the service it could not show: "It could not show an update from
+  the service. The next update puts it right."
+- In Details, before what the exception said: "The window hit an error and did not
+  finish what it was doing. This is a fault in the window, not in the GPU or the
+  service. What it shows may be incomplete until it reads again." The bar does not say
+  that nothing was changed on the GPU: a change the user asked for may have gone
+  through before the window failed to show it.
+
+*As built (2026-12-10, by the lead; the window only).* 344 tests of the client and 931
+of the window. `MainViewModel.Update.cs`; the bar `ReplacedBar` in `PagesView.xaml`; the
+main window notes its file when it is loaded and looks again when it is activated.
+`Restart` starts the program without the shell, so the new window has this one's rights.
+The picture of both bars: `local/shots/p64/`. **Not tried with a real update:** every
+test puts its own file reading and its own start in. A window of an earlier build has
+none of this, so the first update that shows the bar is the one after this build is
+installed and its window opened.
+
+*Packed (2026-12-10 04:45 local): `local/setup-p64/GPUTuner-Setup.exe`*, 57,849,979
+bytes, SHA-256 `479f8951221c857d1d263cfaffa6b873fd921024eed7a7fd55066d5972ae35b6`, its
+image verified by the ten tests of `gt-setup`. The service and the command line in it
+are byte for byte those of `setup-p63`; only the window differs. The owner installed it
+on 2026-12-10 at 05:37:09 local (the installed window is byte for byte the packed one).
+A window of this build was running from 05:37:17; the window of 2026-12-09 17:13:50 was
+still open beside it, as the old build, and shows no bar (it has no such code).
+
+*Seen with a real update (2026-12-10).* The owner ran the same setup again with the new
+window open: the setup wrote the files again (05:39:29 local, the same bytes), and the
+owner reports "Bar appeared". Afterwards the window of 05:37:17 was gone and one started
+at 05:40:43 was running. So an update that installs the same build over itself also
+shows the bar (the file's time differs); whether the owner used "Restart" or closed and
+opened the window was not asked.
+
 *Slice A as built (2026-12-09, against fakes; installed on the development laptop the
 same day with `local/setup-p62`, see "The first live write, as it went").* 3,089 Rust
 tests.

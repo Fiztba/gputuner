@@ -267,6 +267,14 @@
 
         <!-- The page, with what stands above it or in its place -->
         <DockPanel x:Name="ContentArea" Grid.Column="1">
+            <!-- An update replaced the program this window runs from: one bar, which stays -->
+            <ui:InfoBar x:Name="ReplacedBar" DockPanel.Dock="Top" Margin="32,16,32,0" Kind="Attention"
+                        Title="{Binding ReplacedTitle}" Message="{Binding ReplacedMessage}"
+                        Visibility="{Binding IsReplaced, Converter={StaticResource BoolToVisibility}}">
+                <Button x:Name="RestartWindowButton" Content="{Binding RestartText}" Click="OnRestartWindow"
+                        MinHeight="28" Padding="12,2" />
+            </ui:InfoBar>
+
             <!-- Something went wrong that nothing expected: one bar, until it is closed -->
             <StackPanel x:Name="ProblemArea" DockPanel.Dock="Top" Margin="32,16,32,0"
                         Visibility="{Binding HasProblemLine, Converter={StaticResource BoolToVisibility}}">

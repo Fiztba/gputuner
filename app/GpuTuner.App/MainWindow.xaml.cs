@@ -28,7 +28,13 @@ public partial class MainWindow : Window
         // Posted, not called inline: the warning is modal and must not hold up the session.
         _viewModel.HardwareIdentified += (_, key) => Dispatcher.BeginInvoke(
             () => ((App)Application.Current).OnHardwareIdentified(key, owner: this));
-        Loaded += (_, _) => _viewModel.Start();
+        Loaded += (_, _) =>
+        {
+            _viewModel.NoteProgram();
+            _viewModel.Start();
+        };
+        // An update may have replaced the program while the window was in the background.
+        Activated += (_, _) => _viewModel.CheckReplaced();
         Closed += async (_, _) => await _viewModel.DisposeAsync();
     }
 

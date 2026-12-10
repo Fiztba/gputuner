@@ -216,6 +216,7 @@ internal sealed class TuningSession : IAsyncDisposable
                     return session.RestartOutcome;
                 };
                 window.TuningCard.ShutDown = () => session.ShutDowns++;
+                window.StartAgain = () => false;
                 // Nothing here reads the test process's own place.
                 window.TuningCard.ProgramPath = () => session.ProgramPath;
                 window.TuningCard.ElevatedFromUnprotectedPlace = () => session.UnprotectedPlace;

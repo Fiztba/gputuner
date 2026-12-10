@@ -240,6 +240,9 @@ public sealed partial class MainViewModel
             WaitingReason = string.Empty;
             IsConnected = true;
             Raise(nameof(HasNoGpus));
+            // An update stops and starts the service: a session that begins is when to look
+            // whether this window's own program was replaced with it.
+            CheckReplaced();
 
             // Watchdog: the pipe can stay open while events stop; say so rather than show
             // frozen values as if they were live.

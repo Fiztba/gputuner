@@ -197,6 +197,8 @@ public partial class PagesView : UserControl
 
     private void OnDismissProblem(object sender, RoutedEventArgs e) => _window?.DismissProblem();
 
+    private void OnRestartWindow(object sender, RoutedEventArgs e) => _window?.RestartWindow();
+
     private void OnCopyCommand(object sender, RoutedEventArgs e)
     {
         if (_window is null) return;

@@ -106,9 +106,9 @@ public sealed class MalformedEventTests
 
         await session.Ui.Run(() => session.Window.ReportProblem(new InvalidOperationException("second")));
         Assert.Equal(
-            "Something went wrong in the window, and what it was doing was not finished. The window goes on; " +
-            "what it shows may be incomplete until it reads again. (Details: second.) This has happened 2 times " +
-            "since the window started.",
+            "The window hit an error and did not finish what it was doing. This is a fault in the window, not in " +
+            "the GPU or the service. What it shows may be incomplete until it reads again. (Details: second.) " +
+            "This has happened 2 times since the window started.",
             await session.Ui.Run(() => session.Window.ProblemLine));
 
         await session.Ui.Run(() => session.Window.DismissProblem());
