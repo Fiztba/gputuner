@@ -384,13 +384,20 @@ impl FactoryLimit {
             note,
             ceiling,
             fans: None,
+            vf_curve: None,
         };
         // What the hardware itself reports for the control is accepted as
         // it is, and so is the ceiling.
         let off_grid =
             [reading.min, reading.default, reading.max, ceiling].into_iter().flatten().collect();
-        let own =
-            range.map(|(min, max)| Own { min, max, step: self.step, reported: off_grid, ceiling });
+        let own = range.map(|(min, max)| Own {
+            min,
+            max,
+            step: self.step,
+            reported: off_grid,
+            ceiling,
+            curve: None,
+        });
         Some(Seen { info, own })
     }
 }
@@ -456,6 +463,7 @@ pub(super) fn platform_budget(
         note,
         ceiling: None,
         fans: None,
+        vf_curve: None,
     };
     // Both ends are accepted as they are: the controller's target and the
     // value from before are whatever the hardware held, off the grid or not.
@@ -465,6 +473,7 @@ pub(super) fn platform_budget(
         step: POWER_STEP_MW,
         reported: vec![min, max],
         ceiling: None,
+        curve: None,
     });
     Some(Seen { info, own })
 }

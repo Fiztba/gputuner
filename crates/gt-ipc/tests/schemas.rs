@@ -222,6 +222,116 @@ fn check_fans_examples(seen: &mut BTreeSet<String>) {
     seen.insert(name.to_owned());
 }
 
+/// The V/F curve's examples: an `apply` of an offset of +45 MHz as points
+/// and its answer, the control `vf_curve` as `get_controls` shows it after
+/// that apply, and a profile that holds a curve; then the same with a shape
+/// (+45 MHz, a voltage limit at 470 mV) in place of the points. A short
+/// curve of five points keeps them readable; a real one has a hundred or
+/// more, and its step is worked out from them (a curve this short has the
+/// step of 1 MHz). Each is a message of a method that has its own examples
+/// already, so each is checked here by hand.
+fn check_vf_curve_examples(seen: &mut BTreeSet<String>) {
+    use gt_core::{VfOffset, VfOffsets, VfSetting, VfShape, VfShapeSetting};
+    let result = |name: &str| -> Value {
+        let response: Response = round_trip(name, &load(name));
+        response.outcome.unwrap_or_else(|e| panic!("{name}: {}", e.message))
+    };
+    let offsets = |khz: [i32; 4]| {
+        let points: Vec<VfOffset> =
+            (1..=4).zip(khz).map(|(index, offset_khz)| VfOffset { index, offset_khz }).collect();
+        VfOffsets::new(&points).unwrap()
+    };
+    let at = |khz: i32| offsets([khz; 4]);
+    let curve = |values: Option<VfSetting>| TuningValues { vf_curve: values, ..TuningValues::default() };
+    let asked = VfShapeSetting { offset_khz: 45_000, limit_uv: Some(470_000) };
+    // The shape made on the example's curve: +45 MHz up to 470 mV, and the
+    // points above it at 285 MHz, the frequency of point 2 with the offset.
+    let made = VfSetting::made(offsets([45_000, 45_000, 30_000, 0]), asked);
+
+    let name = "apply_vf_curve.request.json";
+    let request: Request = round_trip(name, &load(name));
+    assert_eq!(Method::from_name(&request.method), Some(Method::Apply));
+    let params: ApplyParams = round_trip(name, &request.params);
+    let ApplyWhat::Values(values) = params.what else { panic!("{name}: values are expected") };
+    assert_eq!(values, curve(Some(at(45_000).into())));
+    seen.insert(name.to_owned());
+
+    let name = "apply_vf_curve.response.json";
+    let applied: ApplyResult = round_trip(name, &result(name));
+    assert_eq!(applied.state.applied, Some(values));
+    let before = applied.state.before.expect("what was there");
+    assert_eq!(before.vf_curve, Some(at(0).into()));
+    assert_eq!(applied.first_confirmed, [ControlId::VfCurve]);
+    seen.insert(name.to_owned());
+
+    let name = "apply_vf_curve_shape.request.json";
+    let request: Request = round_trip(name, &load(name));
+    assert_eq!(Method::from_name(&request.method), Some(Method::Apply));
+    let params: ApplyParams = round_trip(name, &request.params);
+    let ApplyWhat::Values(values) = params.what else { panic!("{name}: values are expected") };
+    assert_eq!(values, curve(Some(asked.into())));
+    seen.insert(name.to_owned());
+
+    // Applied: the offsets written, with the shape they were made from.
+    let name = "apply_vf_curve_shape.response.json";
+    let applied: ApplyResult = round_trip(name, &result(name));
+    assert_eq!(applied.state.applied, Some(curve(Some(made))));
+    assert_eq!(applied.state.before.expect("what was there").vf_curve, Some(at(0).into()));
+    seen.insert(name.to_owned());
+
+    let control = |name: &str| {
+        let controls: gt_ipc::methods::GetControlsResult = round_trip(name, &result(name));
+        let [vf] = controls.controls.as_slice() else { panic!("{name}: the control `vf_curve` alone") };
+        let id = ControlId::VfCurve;
+        assert_eq!((vf.id, vf.unit), (id, id.unit()));
+        // The curve has no one number: what it holds is in `vf_curve`.
+        assert_eq!((vf.current, vf.applied), (None, None));
+        let info = vf.vf_curve.clone().expect("what the curve holds");
+        // The step is the curve's own, and the range the driver's brought
+        // inward to it.
+        let step = vf.step.expect("a step");
+        let points: Vec<_> = info.curve(step).points;
+        assert_eq!(step, gt_core::vf_step_khz(&points));
+        assert_eq!((vf.min, vf.max), (Some(-1_000_000), Some(1_000_000)));
+        assert_eq!(gt_core::inward_range(-1_000_000, 1_000_000, step), (-1_000_000, 1_000_000));
+        // The points agree with the offsets, and the fixed first point has
+        // none.
+        assert_eq!(VfOffsets::in_force(&info.curve(step)), info.offsets);
+        assert!(!info.points[0].editable && info.points[0].offset_khz.is_none());
+        (info, step)
+    };
+
+    let name = "get_controls_vf_curve.response.json";
+    let (info, step) = control(name);
+    assert_eq!((info.offsets, info.applied), (Some(at(45_000)), Some(at(45_000).into())));
+    assert_eq!(gt_core::shape_of(&info.curve(step), &at(45_000)), VfShape::Offset { offset_khz: 45_000 });
+    assert_eq!(info.name(step), Some(VfShape::Offset { offset_khz: 45_000 }));
+    seen.insert(name.to_owned());
+
+    let name = "get_controls_vf_curve_shape.response.json";
+    let (info, step) = control(name);
+    assert_eq!((info.offsets, info.applied), (made.offsets(), Some(made)));
+    // The shape made afresh on the GPU's own curve gives the offsets shown.
+    assert_eq!(gt_core::make_shape(&info.curve(step), asked), Ok(made));
+    // Named by the shape while the offsets in force are those written.
+    assert_eq!(info.name(step), Some(VfShape::Limit { offset_khz: 45_000, limit_uv: 470_000 }));
+    seen.insert(name.to_owned());
+
+    for (name, holds) in [
+        ("put_profile_vf_curve.request.json", curve(Some(offsets([0, 0, 30_000, 30_000]).into()))),
+        ("put_profile_vf_curve_shape.request.json", curve(Some(asked.into()))),
+    ] {
+        let request: Request = round_trip(name, &load(name));
+        assert_eq!(Method::from_name(&request.method), Some(Method::PutProfile));
+        let draft = round_trip::<PutProfileParams>(name, &request.params).profile;
+        assert_eq!(draft.values, holds, "{name}");
+        // A clock can make the GPU unstable: such a profile is never applied
+        // at start.
+        assert!(!draft.apply_at_start && !draft.values.safe_for_start_up());
+        seen.insert(name.to_owned());
+    }
+}
+
 /// The rules a power reading obeys whatever machine it comes from.
 fn check_power_reading(power: &PowerReading) {
     // The limit in force and its source come together, and the source holds
@@ -751,6 +861,7 @@ fn every_schema_file_round_trips_through_its_type() {
     seen.insert(name.to_owned());
 
     check_fans_examples(&mut seen);
+    check_vf_curve_examples(&mut seen);
 
     // A file nobody checks would be an untested example.
     let on_disk: BTreeSet<String> = std::fs::read_dir(schemas_dir())

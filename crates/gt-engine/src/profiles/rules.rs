@@ -5,7 +5,7 @@
 use gt_core::identity::PciIds;
 use gt_core::{
     same_profile_name, validate_profile_name, GpuId, Profile, ProfileDraft, ProfileEvent,
-    ProfileState, TuningValues, MAX_PROFILES,
+    ProfileState, TuningValues, VfSetting, VfShapeSetting, MAX_PROFILES,
 };
 
 use super::ProfileError;
@@ -192,8 +192,28 @@ pub(crate) fn applied_at_start<'a>(list: &'a [Profile], model: &PciIds) -> Optio
 /// holds every value `profile` names. False once the profile's values were
 /// changed after it was applied: what is applied is then not that profile
 /// any more.
-pub(crate) fn carries(applied: &TuningValues, profile: &Profile) -> bool {
-    !profile.values.is_empty() && applied.overlaid_with(&profile.values) == *applied
+///
+/// The V/F curve is compared by shape where the offsets applied were made
+/// from one, never by the offsets made from it, which a profile does not
+/// hold: the profile's shape is carried when it is the shape as it was
+/// asked (`asked`, the entry's) or the shape `applied` holds, its limit at
+/// the voltage of the point it was taken at (so a profile that says 900 mV
+/// is carried by an apply asked at 905 mV and taken at 900 mV). A profile
+/// of points is carried by those points applied as points.
+pub(crate) fn carries(
+    applied: &TuningValues,
+    asked: Option<VfShapeSetting>,
+    profile: &Profile,
+) -> bool {
+    let holds = |values: TuningValues| {
+        !profile.values.is_empty() && values.overlaid_with(&profile.values) == values
+    };
+    match applied.vf_curve.and_then(|curve| curve.shape()) {
+        Some(made) => [asked.unwrap_or(made), made].into_iter().any(|shape| {
+            holds(TuningValues { vf_curve: Some(VfSetting::of_shape(shape)), ..*applied })
+        }),
+        None => holds(*applied),
+    }
 }
 
 #[cfg(test)]

@@ -94,7 +94,8 @@ public sealed class BudgetLayoutTests
             Assert.Contains("Save the total draw limit", names);
             Assert.Contains("Use the adapter rating as the limit", names);
             Assert.Contains("Cancel the measurement", names);
-            var entry = (ListBoxItem)pages.View.PageEntries.Items[MainViewModel.BudgetPageIndex];
+            // Power budget is the sidebar's last entry; the Clocks and Fans entries before it come and go with the GPU.
+            var entry = (ListBoxItem)pages.View.PageEntries.Items[pages.View.PageEntries.Items.Count - 1];
             Assert.Equal("Power budget", AutomationProperties.GetName(entry));
             Assert.True(entry.Focusable);
         });

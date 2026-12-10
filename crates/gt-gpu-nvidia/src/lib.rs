@@ -3,15 +3,18 @@
 //! [`NvidiaBackend`] implements [`gt_core::GpuBackend`]. It makes get and
 //! query calls, reads the driver's power policies and the platform power
 //! controller's values, and reads the power-ceiling override values in the
-//! GPU's driver key. It has five writes to the driver and the hardware,
+//! GPU's driver key. It has six writes to the driver and the hardware,
 //! all reached only through [`gt_core::GpuBackend::write_control`]: the GPU
-//! temperature limit ([`nvapi::tuning`]), the power limit and the current
-//! limits as their power policies' own limits ([`nvapi::power::write`]), the
-//! platform power budget as the envelope of the platform power controller's
-//! packet ([`nvapi::platform`]), the memory clock offset through NVML's
-//! clock offsets' set call, and the fans through NVML's two fan set calls
-//! (both in [`nvml::write`]); and a sixth, the platform controller's GPU
-//! target, reached only through
+//! temperature limit ([`nvapi::tuning`]), the offsets of the V/F curve
+//! through the V/F table's set call ([`nvapi::vf_write`]), the power limit
+//! and the current limits as their power policies' own limits
+//! ([`nvapi::power::write`]), the platform power budget as the envelope of
+//! the platform power controller's packet ([`nvapi::platform`]), the memory
+//! clock offset through NVML's clock offsets' set call, and the fans through
+//! NVML's two fan set calls (both in [`nvml::write`]; the fan speed is also
+//! set for the engine's fan loop through
+//! [`gt_core::GpuBackend::set_fan_speed`]); and a seventh, the platform
+//! controller's GPU target, reached only through
 //! [`gt_core::GpuBackend::write_platform_target`]. It has two writes to the
 //! registry, reached
 //! only through [`gt_core::GpuBackend::write_override_values`] and

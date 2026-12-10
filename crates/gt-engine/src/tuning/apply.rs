@@ -14,9 +14,10 @@
 //! handed in with the request; the engine never works it out.
 
 use gt_core::{
-    fans_in_place, fans_present, validate_fans, validate_gpu_temp_limit, validate_value, Applied,
-    CapabilityState, ControlId, ControlInfo, ControlReading, ControlValue, FanBounds, FanPolicy,
-    FanSetting, FansReading, InPlace, Partial, Present, Profile, TuningSource, TuningValues,
+    fans_in_place, fans_present, resolve_vf, validate_fans, validate_gpu_temp_limit,
+    validate_value, Applied, CapabilityState, ControlId, ControlInfo, ControlReading,
+    ControlValue, FanBounds, FanPolicy, FanSetting, FansReading, InPlace, Partial, Present,
+    Profile, TuningSource, TuningValues, VfOffsets, VfSetting,
 };
 
 use super::boot::BootSession;
@@ -71,6 +72,10 @@ struct Checked {
     /// The values above their control's factory maximum, each within its
     /// ceiling.
     above: Vec<AboveMax>,
+    /// The values as the apply writes them: as they were asked, but for a
+    /// shape of the V/F curve, which is the offsets made from the curve read
+    /// now, with the shape they were made from.
+    values: TuningValues,
 }
 
 /// Why nothing is applied to a GPU whose journal entry could not be looked
@@ -126,15 +131,26 @@ fn blocked_by(error: &TuningStoreError) -> String {
 /// their range and `temps`: a refusal of a value is out of range; a speed
 /// this app would hold where the GPU's temperature or its limit cannot be
 /// read is not available.
+///
+/// The V/F curve is checked by its own rules ([`resolve_vf`]) against the
+/// range of its offsets brought inward to the curve's step, the step and
+/// the curve read with it: points are judged as they are (its changeable
+/// points, every offset a multiple of the step within the range, a curve
+/// that does not fall); a shape is first made into offsets from that curve,
+/// and those are judged the same way; a setting that names both is refused.
+/// What is returned beside it is what the apply writes: for a shape, the
+/// offsets made with the shape they were made from. A refusal of the values
+/// is out of range; a curve whose frequencies or voltages could not be read
+/// is not available.
 fn check_value(
     seen: &Seen,
     value: ControlValue,
     temps: &Temps,
-) -> Result<Option<AboveMax>, TuningError> {
+) -> Result<(Option<AboveMax>, ControlValue), TuningError> {
     let info = &seen.info;
     let refused = |refusal: String| TuningError::OutOfRange(refusal);
-    let value = match value {
-        ControlValue::Number(value) => value,
+    let number = match value {
+        ControlValue::Number(number) => number,
         ControlValue::Fans(setting) => {
             let Some(own) = &seen.own else {
                 let why =
@@ -149,18 +165,34 @@ fn check_value(
                 to_apply: temps.to_apply,
             };
             return match validate_fans(&setting, &bounds) {
-                Ok(()) => Ok(None),
+                Ok(()) => Ok((None, value)),
+                Err(refusal) if refusal.is_out_of_range() => Err(refused(refusal.to_string())),
+                Err(refusal) => Err(TuningError::NotAvailable(refusal.to_string())),
+            };
+        }
+        ControlValue::Curve(setting) => {
+            let own = seen.own.as_ref();
+            let Some((own, curve)) = own.and_then(|own| own.curve.as_ref().map(|curve| (own, curve)))
+            else {
+                let why =
+                    view::why_not_writable(info).unwrap_or_else(|| view::NO_RANGE_NOTE.to_owned());
+                return Err(not_available(info.id, &why));
+            };
+            return match resolve_vf(&setting, curve, own.min, own.max) {
+                Ok(written) => Ok((None, ControlValue::Curve(written))),
                 Err(refusal) if refusal.is_out_of_range() => Err(refused(refusal.to_string())),
                 Err(refusal) => Err(TuningError::NotAvailable(refusal.to_string())),
             };
         }
     };
+    let value = number;
+    let as_asked = ControlValue::Number(value);
     if info.id == ControlId::GpuTempLimit {
         let (Some(min), Some(upper), Some(step)) = (info.min, info.max, info.step) else {
             return Err(not_available(info.id, view::NO_RANGE_NOTE));
         };
         return validate_gpu_temp_limit(value, min, upper, step)
-            .map(|()| None)
+            .map(|()| (None, as_asked))
             .map_err(|e| refused(e.to_string()));
     }
     // A control without a range says in its note why it has none.
@@ -173,7 +205,7 @@ fn check_value(
     let top = raised.unwrap_or(own.max);
     validate_value(info.id, value, own.min, top, own.step, &own.reported)
         .map_err(|e| refused(e.to_string()))?;
-    Ok(raised.map(|_| AboveMax { id: info.id, value, max: Some(own.max) }))
+    Ok((raised.map(|_| AboveMax { id: info.id, value, max: Some(own.max) }), as_asked))
 }
 
 /// Checks `values` against what was read, the way an apply does before it
@@ -190,8 +222,9 @@ fn check_value(
 /// for a value above the factory maximum is the caller's to decide, from
 /// what this returns.
 ///
-/// Returns the controls named whose write would be their first test, and
-/// the values above their factory maximum. Pure: `seen` is what the engine
+/// Returns the controls named whose write would be their first test, the
+/// values above their factory maximum, and the values as they are written
+/// (a shape of the V/F curve made into offsets). Pure: `seen` is what the engine
 /// sees of each control in `read`, and `temps` what a fan setting is
 /// checked against besides its range.
 fn validate(
@@ -220,12 +253,15 @@ fn validate(
         }
     }
     let mut above = Vec::new();
+    let mut written = *values;
     for (id, value) in named(values) {
         if let Some(one) = find(id) {
-            above.extend(check_value(one, value, temps)?);
+            let (over, value) = check_value(one, value, temps)?;
+            above.extend(over);
+            written = written.with_setting(id, value).unwrap_or(written);
         }
     }
-    Ok(Checked { unverified, above })
+    Ok(Checked { unverified, above, values: written })
 }
 
 /// What a fan setting is checked against besides its range: the GPU's
@@ -362,6 +398,12 @@ struct PresentValues {
 /// recorded; where they hold none, `automatic` is recorded, which is what
 /// any put-back gives them anyway, and any apply over them counts as a
 /// change. Fans that cannot be read cannot be changed.
+///
+/// The V/F curve is read through the backend's read of the curve, and the
+/// offset of every changeable point is recorded as points, as the driver
+/// keeps them (off the step where another program left them so): what a
+/// put-back restores. A curve whose offsets cannot all be read cannot be
+/// changed.
 fn present_values(
     target: &Target<'_>,
     read: &Partial<Vec<ControlReading>>,
@@ -392,9 +434,31 @@ fn present_values(
                     unchanged.push(id);
                 }
             }
+            ControlValue::Curve(wanted) => {
+                let now = curve_in_force(target).map_err(|why| not_available(id, &why))?;
+                present.vf_curve = Some(VfSetting::of_points(now));
+                // Whether the write changes an offset: the offsets it
+                // writes (for a shape, those made now) against those in
+                // force. A shape whose earlier offsets are in force but
+                // that makes others now changes them.
+                if wanted.offsets() == Some(now) {
+                    unchanged.push(id);
+                }
+            }
         }
     }
     Ok(PresentValues { values: present, unchanged })
+}
+
+/// The offsets the V/F curve of `target` holds now at every changeable
+/// point, from a read of the curve, or why they could not be read. Reads
+/// only.
+pub(super) fn curve_in_force(target: &Target<'_>) -> Result<VfOffsets, String> {
+    let read = target.backend.read_curve(target.id);
+    let error = read.errors.first().map(|error| error.error.to_string());
+    let curve = read.value.ok_or_else(|| error.unwrap_or_else(|| "the curve could not be read".to_owned()))?;
+    VfOffsets::in_force(&curve)
+        .ok_or_else(|| "the offset of a point of the curve could not be read".to_owned())
 }
 
 impl Tuning {
@@ -426,6 +490,9 @@ impl Tuning {
         // The fans' own read, where the backend reports them as a control.
         let has_fans = read.value.iter().any(|reading| reading.id == ControlId::Fans);
         let fans = has_fans.then(|| target.backend.read_fans(target.id));
+        // The curve's own read, where the backend reports it as a control.
+        let has_curve = read.value.iter().any(|reading| reading.id == ControlId::VfCurve);
+        let curve = has_curve.then(|| target.backend.read_curve(target.id));
         let mem = self.mem();
         let journal = mem.journal.as_ref();
         let entry = journal.ok().and_then(|journal| journal.entry(target.id));
@@ -455,6 +522,9 @@ impl Tuning {
                     .filter(|_| id == ControlId::Fans)
                     .and_then(|entry| entry.applied.fans),
                 fan_loop: (id == ControlId::Fans).then_some(&fan_loop),
+                applied_curve: applied
+                    .filter(|_| id == ControlId::VfCurve)
+                    .and_then(|entry| entry.applied.vf_curve),
                 before: applied.and_then(|entry| entry.before.value(id)),
                 confirmed: mem.confirmed.as_ref().is_ok_and(|c| c.holds(pci, branch, id)),
                 failed: failed.map(|(_, _, reason)| reason.as_str()),
@@ -464,7 +534,7 @@ impl Tuning {
                 raised_factory: view::raised_factory(id, &raised),
             }
         };
-        view::all(read, fans.as_ref(), known, map.as_ref())
+        view::all(read, fans.as_ref(), curve.as_ref(), known, map.as_ref())
     }
 
     /// Checks `values` against what `target` allows now, the way an apply
@@ -608,7 +678,13 @@ impl Tuning {
         let read = target.backend.read_controls(target.id);
         let seen = self.seen(home, target, &read);
         let temps = temps_for(target, &read, values, true);
-        let Checked { unverified, above } = validate(&seen, &read, values, &temps)?;
+        let Checked { unverified, above, values: resolved } = validate(&seen, &read, values, &temps)?;
+        // From here on the values are those that are written: a shape of the
+        // V/F curve made into offsets from the curve read just now. The
+        // shape as it was asked is kept beside them for the comparison with
+        // a profile (`rules::carries`).
+        let asked_shape = values.vf_curve.and_then(|asked| asked.shape());
+        let values = &resolved;
         if request.level < ApplyLevel::Override {
             if let Some(first) = above.first() {
                 return Err(needs_override(first));
@@ -664,6 +740,12 @@ impl Tuning {
             profile: request.profile.map(|profile| profile.id.clone()),
             boot_session: BootSession::current(),
             platform_target_before_mw: plan.before,
+            // An apply that names the curve says what it was asked; one that
+            // does not keeps what the entry it builds on said.
+            vf_shape_asked: match values.vf_curve {
+                Some(_) => asked_shape,
+                None => existing.and_then(|entry| entry.vf_shape_asked),
+            },
         };
 
         // What lies above the factory maximum is written with the entry, so

@@ -50,6 +50,9 @@ fn all_eight_controls_go_together_in_any_order() {
         platform_envelope_mw: Some(250_000),
         mem_clock_offset_khz: Some(-200_000),
         fans: Some(gt_core::FanSetting::Fixed { percent: 60 }),
+        // A form of the V/F curve becomes offsets only against the GPU's
+        // curve: `tune set` keeps it apart (see `vf_curve_tests`).
+        vf_curve: None,
     };
     for words in [
         [

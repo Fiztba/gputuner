@@ -1,23 +1,35 @@
 //! Values as they are typed on the command line: a temperature in whole
 //! degrees C, a power in watts, a current in amperes, an offset in whole
-//! MHz with its sign, a fan setting, and the control words of `tune set`
-//! that name them. Shared by `tune set` and `profile save`.
+//! MHz with its sign, a fan setting, a form of the V/F curve, and the
+//! control words of `tune set` that name them. Shared by `tune set` and
+//! `profile save`.
 //!
 //! Only the form of what was typed is checked here: no range is built in.
 //! The range comes from the GPU, and the service judges every value by it.
+//! A form of the V/F curve is sent as the shape it names
+//! ([`VfShapeSetting`]); the service makes it into the offset of every
+//! point against the GPU's curve at each apply, and judges them by the
+//! curve's step and range.
 
-use gt_core::{ControlId, ControlUnit, ControlValue, FanCurve, FanPoint, FanSetting, TuningValues};
+use gt_core::{
+    ControlId, ControlUnit, ControlValue, FanCurve, FanPoint, FanSetting, TuningValues,
+    VfShapeSetting,
+};
 
 use crate::source::CliError;
 use crate::usage;
 
-/// The control word of the memory clock offset, the one value of `tune
-/// set` that may begin with `-`.
+/// The control word of the memory clock offset, a value of `tune set` that
+/// may begin with `-`.
 pub(crate) const MEM_CLOCK_WORD: &str = "mem-clock-offset";
+
+/// The control word of the V/F curve, the other value of `tune set` that
+/// may begin with `-`.
+pub(crate) const VF_WORD: &str = "vf-curve";
 
 /// The control words of `tune set`, with the control each names, in the
 /// order the usage text lists them.
-pub(crate) const CONTROL_WORDS: [(&str, ControlId); 8] = [
+pub(crate) const CONTROL_WORDS: [(&str, ControlId); 9] = [
     ("temp-limit", ControlId::GpuTempLimit),
     ("power-limit", ControlId::PowerLimit),
     ("core-current", ControlId::CoreRailCurrentLimit),
@@ -25,13 +37,51 @@ pub(crate) const CONTROL_WORDS: [(&str, ControlId); 8] = [
     ("memory-current", ControlId::MemoryRailCurrentLimit),
     ("platform-budget", ControlId::PlatformEnvelope),
     (MEM_CLOCK_WORD, ControlId::MemClockOffset),
+    (VF_WORD, ControlId::VfCurve),
     ("fans", ControlId::Fans),
 ];
 
 /// The control words with what each takes, for messages.
 const CONTROLS: &str = "temp-limit <degrees C>, power-limit <watts>, core-current <amperes>, \
                         input-current <amperes>, memory-current <amperes>, platform-budget \
-                        <watts>, mem-clock-offset <MHz>, fans <setting>";
+                        <watts>, mem-clock-offset <MHz>, vf-curve <MHz>, fans <setting>";
+
+/// The forms of the V/F curve, for messages.
+const VF_FORMS: &str = "an offset in whole MHz for every point, on the GPU's step ('gputuner \
+                        tune' shows it), such as +45, -30 or 0, or an offset with a voltage \
+                        limit in mV, such as +45,limit=900, which holds the curve flat from \
+                        that voltage up";
+
+/// The example the messages of `tune set` give for the V/F curve.
+const VF_EXAMPLE: &str = "for example: gputuner tune set vf-curve +45";
+
+/// Reads a form of the V/F curve as it is typed, by `tune set vf-curve` and
+/// `profile save --vf-curve`, as the shape it names: an offset in whole MHz
+/// with or without its sign (`+45`, `-30`, `0`), with `,limit=900` for a
+/// voltage limit in whole mV above 0. `None` for anything else. Whether the
+/// offset is on the GPU's step is the service's to judge.
+pub(crate) fn parse_vf(text: &str) -> Option<VfShapeSetting> {
+    let (offset, limit) = match text.split_once(',') {
+        Some((offset, limit)) => (offset, Some(limit.strip_prefix("limit=")?)),
+        None => (text, None),
+    };
+    let offset_khz = parse_mhz(offset)?;
+    let limit_uv = match limit {
+        None => None,
+        Some(mv) if !mv.is_empty() && mv.bytes().all(|b| b.is_ascii_digit()) => {
+            let uv = mv.parse::<u32>().ok()?.checked_mul(1000)?;
+            Some(Some(uv).filter(|uv| *uv > 0)?)
+        }
+        Some(_) => return None,
+    };
+    Some(VfShapeSetting { offset_khz, limit_uv })
+}
+
+/// Whether `arg` is a negative form of the V/F curve such as `-25` or
+/// `-25,limit=900` rather than an option: a `-` and a digit after it.
+pub(crate) fn is_negative_form(arg: &str) -> bool {
+    arg.strip_prefix('-').is_some_and(|rest| rest.bytes().next().is_some_and(|b| b.is_ascii_digit()))
+}
 
 /// The forms of a fan setting, for messages.
 const FAN_FORMS: &str = "automatic, max, a speed in percent such as 60, \
@@ -179,8 +229,8 @@ pub(crate) fn parse_value(id: ControlId, text: &str) -> Option<i64> {
         | ControlId::InputCurrentLimit
         | ControlId::MemoryRailCurrentLimit => parse_amperes(text).map(i64::from),
         ControlId::MemClockOffset => parse_mhz(text).map(i64::from),
-        // The fans hold a setting, not a number: see `parse_setting`. No
-        // control word or option names the curve.
+        // The fans hold a setting, not a number: see `parse_setting`. The
+        // V/F curve is typed as a form: see `parse_vf`.
         ControlId::VfCurve | ControlId::Fans => None,
     }
 }
@@ -228,6 +278,9 @@ pub(crate) fn what(id: ControlId) -> String {
     if id == ControlId::Fans {
         return format!("a fan setting: {FAN_FORMS}");
     }
+    if id == ControlId::VfCurve {
+        return format!("a form of the V/F curve: {VF_FORMS}");
+    }
     match typed_unit(id) {
         Some(unit) => format!("{} in {unit}", id.label()),
         None => "the limit in whole degrees C".to_owned(),
@@ -238,6 +291,9 @@ pub(crate) fn what(id: ControlId) -> String {
 fn example_for(id: ControlId) -> &'static str {
     if id == ControlId::Fans {
         return FANS_EXAMPLE;
+    }
+    if id == ControlId::VfCurve {
+        return VF_EXAMPLE;
     }
     match id.unit() {
         ControlUnit::Milliwatts => WATTS_EXAMPLE,
@@ -252,6 +308,9 @@ fn example_for(id: ControlId) -> &'static str {
 pub(crate) fn not_a_value(id: ControlId, text: &str, example: &str) -> CliError {
     if id == ControlId::Fans {
         return usage(format!("'{text}' is not a fan setting: give {FAN_FORMS} ({example})"));
+    }
+    if id == ControlId::VfCurve {
+        return usage(format!("'{text}' is not a form of the V/F curve: give {VF_FORMS} ({example})"));
     }
     let label = id.label();
     let kind = label.strip_prefix("the ").unwrap_or(label);
@@ -286,14 +345,19 @@ fn looks_like_number(word: &str) -> bool {
 /// Parses what follows `tune set`: one or more control words, each with its
 /// value, in any order. A control named twice, an unknown control word, a
 /// control without its value and a value not of its control's form are
-/// usage errors. The values are sent together, in one `apply`.
-pub(crate) fn parse_set(words: &[&str]) -> Result<TuningValues, CliError> {
+/// usage errors. The values are sent together, in one `apply`; the shape
+/// of the V/F curve comes apart, since the command reads the GPU's control
+/// before it sends it.
+pub(crate) fn parse_set(
+    words: &[&str],
+) -> Result<(TuningValues, Option<VfShapeSetting>), CliError> {
     if words.is_empty() {
         return Err(usage(format!(
             "tune set needs a control and its value (use: {CONTROLS}; {TEMP_EXAMPLE})"
         )));
     }
     let mut values = TuningValues::default();
+    let mut form: Option<VfShapeSetting> = None;
     let mut previous: Option<&str> = None;
     let mut rest = words;
     while let [word, tail @ ..] = rest {
@@ -305,7 +369,11 @@ pub(crate) fn parse_set(words: &[&str]) -> Result<TuningValues, CliError> {
             }
             return Err(usage(format!("unknown control '{word}' (use: {CONTROLS})")));
         };
-        if values.setting(id).is_some() {
+        let named = match id {
+            ControlId::VfCurve => form.is_some(),
+            _ => values.setting(id).is_some(),
+        };
+        if named {
             return Err(usage(format!(
                 "{word} was named more than once: each control is given once in a 'tune set'"
             )));
@@ -314,9 +382,13 @@ pub(crate) fn parse_set(words: &[&str]) -> Result<TuningValues, CliError> {
         let [text, tail @ ..] = tail else {
             return Err(usage(format!("tune set {word} needs {} ({example})", what(id))));
         };
-        values = add_typed(values, id, text, example)?;
+        if id == ControlId::VfCurve {
+            form = Some(parse_vf(text).ok_or_else(|| not_a_value(id, text, example))?);
+        } else {
+            values = add_typed(values, id, text, example)?;
+        }
         previous = Some(word);
         rest = tail;
     }
-    Ok(values)
+    Ok((values, form))
 }

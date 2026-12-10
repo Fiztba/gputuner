@@ -2,7 +2,9 @@
 //!
 //! Every call made here is a get or query call, with one exception:
 //! [`GpuBackend::write_control`] sets the GPU temperature limit (see
-//! [`crate::nvapi::tuning`]), the power limit through the
+//! [`crate::nvapi::tuning`]), the offsets of the V/F curve through the V/F
+//! table's set call (see [`crate::nvapi::vf_write`] and the `vf`
+//! submodule), the power limit through the
 //! `total_board_power` policy's own limit and the three current limits each
 //! through its own policy's limit (see [`crate::nvapi::power::write`]),
 //! the platform power budget through the envelope of the platform power
@@ -10,7 +12,7 @@
 //! offset through NVML's clock offsets' set call (see [`crate::nvml::write`]
 //! and the `mem_clock` submodule), and the fans through NVML's two fan set
 //! calls (the same module, and the `fans` submodule); the `controls`
-//! submodule holds all five.
+//! submodule holds all six.
 //! [`GpuBackend::write_platform_target`] sets the
 //! platform controller's GPU target through the same packet (the `target`
 //! submodule): only the engine calls it, for an apply of the power limit
@@ -72,6 +74,7 @@ pub mod policies;
 pub mod power;
 mod readings;
 mod target;
+mod vf;
 
 use ceiling::{image_lookup, image_read_error};
 pub use ceiling::{
@@ -219,11 +222,13 @@ fn keep<T>(errors: &mut Vec<ItemError>, item: CapabilityId, r: Result<T, GpuErro
 }
 
 /// Backend for one NVIDIA GPU. It reads, and writes to the driver and the
-/// hardware through [`GpuBackend::write_control`] alone: the GPU
-/// temperature limit, the power limit in the `total_board_power` policy,
-/// the current limits in their own policies, the platform power budget in
-/// the platform controller's packet, and the memory clock offset through
-/// NVML; and through
+/// hardware through [`GpuBackend::write_control`]: the GPU temperature
+/// limit, the offsets of the V/F curve, the power limit in the
+/// `total_board_power` policy, the current limits in their own policies,
+/// the platform power budget in the platform controller's packet, and the
+/// memory clock offset and the fans through NVML (the fan speed also
+/// through [`GpuBackend::set_fan_speed`], for the engine's fan loop); and
+/// through
 /// [`GpuBackend::write_platform_target`], the platform controller's GPU
 /// target. To the registry it writes the override values in its own GPU's
 /// driver key alone, through the trait's two override writes.
@@ -586,7 +591,9 @@ impl GpuBackend for NvidiaBackend {
     }
 
     /// One reading for each control this GPU has, in the order they are
-    /// written in: the GPU temperature limit, the power limit, each current
+    /// written in: the GPU temperature limit, the V/F curve where the
+    /// table's get calls give a point that can be changed (its range from
+    /// NVML's graphics clock offset), the power limit, each current
     /// limit whose policy the driver reports, the platform power budget on a
     /// machine whose platform controller answers, the memory clock offset
     /// where NVML answers its get call, and the fans' range where the GPU
@@ -621,7 +628,8 @@ impl GpuBackend for NvidiaBackend {
         fans::write_fan_speed(&dev, percent)
     }
 
-    /// Sets what `values` names: the GPU temperature limit, the power limit
+    /// Sets what `values` names: the GPU temperature limit, the offsets of
+    /// the V/F curve through the V/F table's set call, the power limit
     /// through the `total_board_power` policy, the current limits through
     /// their own policies, the platform power budget through the platform
     /// controller's envelope, and the memory clock offset and the fans

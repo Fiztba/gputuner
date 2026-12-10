@@ -34,9 +34,10 @@
 use gt_core::{
     fans_in_place, fans_present, ControlId, ControlReading, ControlValue, FanSetting, InPlace,
     IncidentKind, Partial, Present, Profile, ProfileEvent, ProfileState, TuningIncident,
-    TuningSource, TuningValues,
+    TuningSource, TuningValues, VfSetting,
 };
 
+use super::apply::curve_in_force;
 use super::boot::BootSession;
 use super::revert::settled_out;
 use super::safeguard::{Aside, Done};
@@ -108,7 +109,35 @@ fn classify_fans(target: &Target<'_>, applied: FanSetting, before: Option<FanSet
     }
 }
 
-/// Where the fans stand at start ([`classify_fans`]).
+/// Where the V/F curve stands against an entry that applied `applied` to
+/// it: still in place (every changeable point reads the offset written
+/// exactly; where they were made from a shape, the shape is not made again),
+/// gone (every offset 0, the curve a restart of the driver leaves, or the
+/// offsets the entry records from before), or something else. Reads the
+/// curve only.
+fn classify_curve(target: &Target<'_>, applied: VfSetting, before: Option<VfSetting>) -> FanFound {
+    let label = ControlId::VfCurve.label();
+    let now = match curve_in_force(target) {
+        Ok(now) => now,
+        Err(why) => return FanFound::Unreadable(format!("{label} could not be read ({why})")),
+    };
+    if Some(now) == applied.offsets() {
+        return FanFound::Still;
+    }
+    if now.is_own() || Some(now) == before.and_then(|before| before.offsets()) {
+        return FanFound::Gone(format!("{label} reads {}", now.text()));
+    }
+    let before = before.map_or_else(|| "not recorded".to_owned(), |b| b.text());
+    FanFound::Other(format!(
+        "{label} reads {}, which is neither what was applied ({}) nor what was there before \
+         ({before})",
+        now.text(),
+        applied.text()
+    ))
+}
+
+/// Where the fans, or the V/F curve, stand at start ([`classify_fans`],
+/// [`classify_curve`]).
 enum FanFound {
     Still,
     Gone(String),
@@ -125,6 +154,15 @@ fn classify(target: &Target<'_>, read: &Partial<Vec<ControlReading>>, entry: &Jo
             ControlValue::Number(applied) => applied,
             ControlValue::Fans(applied) => {
                 match classify_fans(target, applied, entry.before.fans) {
+                    FanFound::Still => still.push(id),
+                    FanFound::Gone(text) => gone.push(text),
+                    FanFound::Unreadable(text) => return Found::Unreadable(text),
+                    FanFound::Other(text) => return Found::Other(text),
+                }
+                continue;
+            }
+            ControlValue::Curve(applied) => {
+                match classify_curve(target, applied, entry.before.vf_curve) {
                     FanFound::Still => still.push(id),
                     FanFound::Gone(text) => gone.push(text),
                     FanFound::Unreadable(text) => return Found::Unreadable(text),
@@ -169,11 +207,14 @@ fn classify(target: &Target<'_>, read: &Partial<Vec<ControlReading>>, entry: &Jo
 /// unit: `the GPU temperature limit of 80.0 C`, or `the power limit of
 /// 150.0 W, the platform power budget of 250.0 W`. The fans are named with
 /// their setting, in the singular the sentences around it use: `fan control
-/// set to fixed 60 %`.
+/// set to fixed 60 %`; the V/F curve with its setting in words, by the
+/// shape it was made from where there was one: `the V/F curve set to
+/// offset +45 MHz, voltage limit 900 mV`.
 pub(crate) fn describe(values: &TuningValues) -> String {
     let part = |(id, value): (ControlId, ControlValue)| match value {
         ControlValue::Number(number) => format!("{} of {}", id.label(), show(id, number)),
         ControlValue::Fans(setting) => format!("{} set to {}", id.label(), setting.text()),
+        ControlValue::Curve(setting) => format!("{} set to {}", id.label(), setting.text()),
     };
     let text = named(values).into_iter().map(part).collect::<Vec<_>>().join(", ");
     if text.is_empty() {

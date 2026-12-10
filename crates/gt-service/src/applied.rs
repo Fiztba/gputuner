@@ -102,13 +102,15 @@ fn value_text(id: ControlId, value: i64) -> String {
 
 /// A set of values as text for the log, every control by its wire name
 /// with its value in its unit, like `gpu_temp_limit 80.0 C` or `power_limit
-/// 150.0 W, platform_envelope 250.0 W`, and the fans with their setting in
-/// words (`fans fixed 60 %`); "no values" for a set that names no control.
-/// Pure.
+/// 150.0 W, platform_envelope 250.0 W`, the fans with their setting in
+/// words (`fans fixed 60 %`), and the V/F curve by its shape where it has
+/// one (`vf_curve offset +45 MHz, voltage limit 900 mV`), else its offsets
+/// in words (`vf_curve offset +45 MHz`); "no values" for a set that names
+/// no control. Pure.
 pub fn values_text(values: &TuningValues) -> String {
     let named = values.settings().into_iter().map(|(id, value)| match value {
         ControlValue::Number(number) => format!("{id} {}", value_text(id, number)),
-        ControlValue::Fans(_) => format!("{id} {}", value.show(id)),
+        ControlValue::Fans(_) | ControlValue::Curve(_) => format!("{id} {}", value.show(id)),
     });
     let text = named.collect::<Vec<_>>().join(", ");
     if text.is_empty() {

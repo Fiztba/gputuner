@@ -6,6 +6,7 @@ use gt_core::error::GpuError;
 use crate::nvapi::platform::PacketRefusal;
 use crate::nvapi::power::PolicyLimitRefusal;
 use crate::nvapi::NvapiError;
+use crate::nvapi::vf_write::VfTableRefusal;
 use crate::nvml::NvmlError;
 
 impl From<NvmlError> for GpuError {
@@ -74,6 +75,15 @@ impl From<NvapiError> for GpuError {
                 PolicyLimitRefusal::NotOnePolicy(_) | PolicyLimitRefusal::OtherType { .. } => {
                     GpuError::other(refusal.to_string())
                 }
+            },
+            // Nothing was sent. A point that cannot be set is the caller's
+            // mistake; a slot of another domain where the curve should be is
+            // a table the driver filled otherwise than this build expects.
+            NvapiError::VfTableRefused(refusal) => match refusal {
+                VfTableRefusal::NoOffset(_)
+                | VfTableRefusal::NotPresent(_)
+                | VfTableRefusal::Twice(_) => GpuError::InvalidArgument { what: refusal.to_string() },
+                VfTableRefusal::OtherDomain { .. } => GpuError::other(refusal.to_string()),
             },
             // Nothing of the image was used; the text says why.
             NvapiError::FirmwareImage(refusal) => GpuError::other(refusal.to_string()),

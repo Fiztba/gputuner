@@ -13,7 +13,7 @@ using Microsoft.Win32;
 namespace GpuTuner.App;
 
 /// <summary>
-/// The window's frame: the sidebar with the GPU, the five pages and the foot, and the page
+/// The window's frame: the sidebar with the GPU, the pages and the foot, and the page
 /// beside it. Its DataContext is the window's MainViewModel. The page shown and the window's
 /// <see cref="MainViewModel.SelectedPage"/> follow each other, so that Overview can lead to
 /// another page. Below <see cref="CompactBelow"/> pixels wide the sidebar shows icons only.
@@ -42,7 +42,8 @@ public partial class PagesView : UserControl
     public PagesView()
     {
         InitializeComponent();
-        // The Fans entry is listed only while the GPU has the page.
+        // The Clocks and Fans entries are listed only while the GPU has the page.
+        PageList.Items.Remove(ClocksEntry);
         PageList.Items.Remove(FansEntry);
         PageList.SelectedItem = EntryOf(Pages.SelectedIndex);
         DataContextChanged += (_, _) => Follow(DataContext as MainViewModel);
@@ -70,10 +71,13 @@ public partial class PagesView : UserControl
 
     internal FansView FansViewPage => FansPage;
 
+    internal ClocksView ClocksViewPage => ClocksPage;
+
     /// <summary>The page each entry of the sidebar leads to, by the page's index.</summary>
     private int PageOf(ListBoxItem entry) =>
         ReferenceEquals(entry, OverviewEntry) ? MainViewModel.OverviewPageIndex
         : ReferenceEquals(entry, LimitsEntry) ? MainViewModel.LimitsPageIndex
+        : ReferenceEquals(entry, ClocksEntry) ? MainViewModel.ClocksPageIndex
         : ReferenceEquals(entry, FansEntry) ? MainViewModel.FansPageIndex
         : ReferenceEquals(entry, ProfilesEntry) ? MainViewModel.ProfilesPageIndex
         : MainViewModel.BudgetPageIndex;
@@ -82,20 +86,27 @@ public partial class PagesView : UserControl
     {
         MainViewModel.OverviewPageIndex => OverviewEntry,
         MainViewModel.LimitsPageIndex => LimitsEntry,
+        MainViewModel.ClocksPageIndex => ClocksEntry,
         MainViewModel.FansPageIndex => FansEntry,
         MainViewModel.ProfilesPageIndex => ProfilesEntry,
         _ => BudgetEntry,
     };
 
-    /// <summary>Lists the Fans entry after Limits, or takes it away; the page shown follows.</summary>
-    private void ShowFansEntry(bool shown)
+    /// <summary>Lists the Fans entry after Limits (and Clocks, while it is listed), or takes it away; the page shown follows.</summary>
+    private void ShowFansEntry(bool shown) =>
+        ShowEntry(FansEntry, MainViewModel.FansPageIndex, shown, PageList.Items.Contains(ClocksEntry) ? ClocksEntry : LimitsEntry);
+
+    /// <summary>Lists the Clocks entry after Limits, or takes it away; the page shown follows.</summary>
+    private void ShowClocksEntry(bool shown) => ShowEntry(ClocksEntry, MainViewModel.ClocksPageIndex, shown, LimitsEntry);
+
+    private void ShowEntry(ListBoxItem entry, int page, bool shown, ListBoxItem after)
     {
-        var listed = PageList.Items.Contains(FansEntry);
-        if (shown && !listed) PageList.Items.Insert(PageList.Items.IndexOf(LimitsEntry) + 1, FansEntry);
+        var listed = PageList.Items.Contains(entry);
+        if (shown && !listed) PageList.Items.Insert(PageList.Items.IndexOf(after) + 1, entry);
         if (!shown && listed)
         {
-            if (Pages.SelectedIndex == MainViewModel.FansPageIndex) Pages.SelectedIndex = MainViewModel.LimitsPageIndex;
-            PageList.Items.Remove(FansEntry);
+            if (Pages.SelectedIndex == page) Pages.SelectedIndex = MainViewModel.LimitsPageIndex;
+            PageList.Items.Remove(entry);
         }
 
         PageList.SelectedItem = EntryOf(Pages.SelectedIndex);
@@ -121,15 +132,18 @@ public partial class PagesView : UserControl
         _window = window;
         if (window is null) return;
         window.PropertyChanged += OnWindowChanged;
+        ShowClocksEntry(window.HasClocksPage);
         ShowFansEntry(window.HasFansPage);
         // The frame shows the page the window is on (the first, when it opens).
         if (Shows(window.SelectedPage)) Pages.SelectedIndex = window.SelectedPage;
         else window.SelectedPage = Pages.SelectedIndex;
     }
 
-    /// <summary>True when <paramref name="page"/> is one the frame shows now: Fans only while it is listed.</summary>
+    /// <summary>True when <paramref name="page"/> is one the frame shows now: Clocks and Fans only while they are listed.</summary>
     private bool Shows(int page) =>
-        page >= 0 && page < Pages.Items.Count && (page != MainViewModel.FansPageIndex || PageList.Items.Contains(FansEntry));
+        page >= 0 && page < Pages.Items.Count
+        && (page != MainViewModel.FansPageIndex || PageList.Items.Contains(FansEntry))
+        && (page != MainViewModel.ClocksPageIndex || PageList.Items.Contains(ClocksEntry));
 
     private void OnWindowChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -137,6 +151,12 @@ public partial class PagesView : UserControl
         if (e.PropertyName == nameof(MainViewModel.HasFansPage))
         {
             ShowFansEntry(window.HasFansPage);
+            return;
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.HasClocksPage))
+        {
+            ShowClocksEntry(window.HasClocksPage);
             return;
         }
 

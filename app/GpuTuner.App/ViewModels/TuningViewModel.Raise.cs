@@ -29,7 +29,8 @@ public sealed partial class TuningViewModel
 
     /// <summary>A raise under way: for which GPU, the values to apply at its end, and the slider ends it froze.</summary>
     private sealed class RaiseRun(
-        string gpu, IReadOnlyList<(LimitKind Kind, long Value)> values, FanSetting? fans, IReadOnlyDictionary<ControlId, long> ends)
+        string gpu, IReadOnlyList<(LimitKind Kind, long Value)> values, FanSetting? fans, VfSetting? vfCurve,
+        IReadOnlyDictionary<ControlId, long> ends)
     {
         public string Gpu { get; } = gpu;
 
@@ -37,6 +38,9 @@ public sealed partial class TuningViewModel
 
         /// <summary>The fan setting the apply at the end sends with the values; null when the fans were not changed.</summary>
         public FanSetting? Fans { get; } = fans;
+
+        /// <summary>The V/F curve's shape or points the apply at the end sends with the values; null when the curve was not changed.</summary>
+        public VfSetting? VfCurve { get; } = vfCurve;
 
         public IReadOnlyDictionary<ControlId, long> Ends { get; } = ends;
 
@@ -235,13 +239,14 @@ public sealed partial class TuningViewModel
 
     /// <summary>
     /// The values Apply sends: every moved slider's, and the temperature limit's when it was moved
-    /// or nothing else was (the fan setting chosen on the Fans page counts: <see cref="FansSending"/>).
+    /// or nothing else was (the fan setting chosen on the Fans page counts: <see cref="FansSending"/>;
+    /// so does the V/F curve changed on the Clocks page: <see cref="VfSending"/>).
     /// </summary>
     private List<(LimitKind Kind, long Value)> Sending()
     {
         var sent = new List<(LimitKind Kind, long Value)>();
         var moved = MovedLimits();
-        if (_canChange && (_sliderMoved || (moved.Count == 0 && !Fans.Moved))) sent.Add((LimitKinds.Temp, _sliderMc));
+        if (_canChange && (_sliderMoved || (moved.Count == 0 && !Fans.Moved && !Clocks.Moved))) sent.Add((LimitKinds.Temp, _sliderMc));
         sent.AddRange(moved.Select(row => (row.Kind, row.Value)));
         return sent;
     }
@@ -255,7 +260,7 @@ public sealed partial class TuningViewModel
     {
         if (_gpu is not { } gpu || Override is not { } ov || _raise is not null) return Task.CompletedTask;
         var controls = Selected() is { Kind: TuningLoadKind.Loaded } load ? load.Limits : [];
-        var run = new RaiseRun(gpu, Sending(), FansSending(), new Dictionary<ControlId, long>(EndsNow(controls)));
+        var run = new RaiseRun(gpu, Sending(), FansSending(), VfSending(), new Dictionary<ControlId, long>(EndsNow(controls)));
         var above = MovedLimits()
             .Where(row => row.Range is { } range && range.IsAbove(row.Value) && row.FactoryMax is not null)
             .Select(row => (row.Kind, row.Value, row.FactoryMax!.Value))
@@ -439,7 +444,7 @@ public sealed partial class TuningViewModel
 
         _raise = null;
         // The moved CPU limits follow only an apply that ended well (TuningViewModel.Cpu.cs).
-        if (_client is { } client && await SendApply(client, gpu, run.Values, run.Fans)) await FollowWithCpuAsync(client);
+        if (_client is { } client && await SendApply(client, gpu, run.Values, run.Fans, run.VfCurve)) await FollowWithCpuAsync(client);
     }
 
     /// <summary>True when two states of a GPU agree in everything the question was about.</summary>

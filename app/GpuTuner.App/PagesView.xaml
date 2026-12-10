@@ -210,9 +210,9 @@
                     </TextBlock>
                 </StackPanel>
 
-                <!-- The pages. Fans is listed after Limits only while the GPU has that page (the
-                     code-behind adds and removes its entry), so the entries and the pages follow
-                     each other in the code-behind, not by their positions. -->
+                <!-- The pages. Clocks and Fans are listed after Limits only while the GPU has those
+                     pages (the code-behind adds and removes their entries), so the entries and the
+                     pages follow each other in the code-behind, not by their positions. -->
                 <ListBox x:Name="PageList" Background="Transparent" BorderThickness="0" Padding="0"
                          ItemContainerStyle="{StaticResource PageEntry}" AutomationProperties.Name="Pages"
                          SelectionChanged="OnEntryChosen"
@@ -235,6 +235,12 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource SideIcon}" Text="&#xE9E9;" />
                             <TextBlock Style="{StaticResource SideLabel}" Text="Limits" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="ClocksEntry" ToolTip="Clocks" AutomationProperties.Name="Clocks">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xEC4A;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Clocks" />
                         </StackPanel>
                     </ListBoxItem>
                     <ListBoxItem x:Name="FansEntry" ToolTip="Fans" AutomationProperties.Name="Fans">
@@ -350,6 +356,10 @@
                     <!-- Last among the pages, listed after Limits in the sidebar while the GPU has it -->
                     <TabItem Foreground="{DynamicResource TextBrush}" x:Name="FansTab" Header="Fans" AutomationProperties.Name="Fans">
                         <local:FansView x:Name="FansPage" />
+                    </TabItem>
+                    <!-- Listed after Limits and before Fans in the sidebar while the GPU has it -->
+                    <TabItem Foreground="{DynamicResource TextBrush}" x:Name="ClocksTab" Header="Clocks" AutomationProperties.Name="Clocks">
+                        <local:ClocksView x:Name="ClocksPage" />
                     </TabItem>
                 </TabControl>
             </Grid>

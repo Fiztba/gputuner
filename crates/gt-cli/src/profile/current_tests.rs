@@ -117,7 +117,7 @@ fn save_sends_the_currents_in_milliamperes() {
         power_limit_mw: Some(150_000),
         ..currents(Some(180_000), Some(12_434), None)
     };
-    text(&mut fake, Action::Save { name: "Evening".to_owned(), values }, None);
+    text(&mut fake, Action::Save { name: "Evening".to_owned(), values, vf_curve: None }, None);
     assert_eq!(
         sent(&fake, Method::PutProfile),
         json!({ "profile": {
@@ -151,7 +151,7 @@ fn what_a_profile_sets_names_every_current_in_amperes() {
     stored["profile"]["values"] = four;
     fake.answer(Method::PutProfile, Answer::Result(stored));
     let values = currents(Some(180_000), None, None);
-    let saved = Action::Save { name: "Evening".to_owned(), values };
+    let saved = Action::Save { name: "Evening".to_owned(), values, vf_curve: None };
     let shown = run(&mut fake, &command(saved, None), false).unwrap();
     let start =
         format!("saved new profile 'Evening' for GPU {NVIDIA_LABEL}, source: service{sets}");

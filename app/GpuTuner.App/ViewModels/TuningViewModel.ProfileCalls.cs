@@ -53,13 +53,14 @@ public sealed partial class TuningViewModel
         var name = ProfileName;
         var draft = new ProfileDraft(Id: null, name, gpu, values, ApplyAtStart: false);
         var stored = false;
+        var curve = CurveControl();
         await RunAsync(client, gpu, new CardCall(
             Methods.PutProfile,
             async (service, ct) =>
             {
                 var result = await service.PutProfileAsync(draft, ct);
                 stored = true;
-                return new CallAnswer(ProfileSavedMessage(name, result));
+                return new CallAnswer(ProfileSavedMessage(name, result, curve));
             },
             "Not saved. ", ProfilesNotPermitted,
             ProfileOutcomeUnknown("the profile was saved"), ProfileConnectionLost("the profile was saved")));
@@ -82,6 +83,7 @@ public sealed partial class TuningViewModel
 
         var name = row.Name;
         var kinds = KindsOf(row.Profile.Values);
+        var curve = CurveControl();
         // A profile above the factory maximum is refused in the service's words: it says what it needs.
         var raised = Raised(row.Profile, Selected()) is not null;
         return RunAsync(client, gpu, new CardCall(
@@ -89,7 +91,7 @@ public sealed partial class TuningViewModel
             async (service, ct) =>
             {
                 var result = await service.ApplyProfileAsync(gpu, id, ct);
-                return new CallAnswer(ProfileAppliedMessage(name, result, kinds), result.State);
+                return new CallAnswer(ProfileAppliedMessage(name, result, kinds, curve), result.State);
             },
             "Not applied. ", raised ? null : NotPermitted,
             ProfileOutcomeUnknown("the profile was applied"), ProfileConnectionLost("the profile was applied"))
@@ -200,20 +202,25 @@ public sealed partial class TuningViewModel
     /// <summary>
     /// What a new profile stores: what the GPU would hold after Apply. The temperature limit's
     /// slider where it can be set; the limits this app has applied now; the moved sliders,
-    /// whose value wins. The fans as the Fans page would send them, else as this app applied them.
+    /// whose value wins. The fans as the Fans page would send them, else as this app applied them;
+    /// the V/F curve as the Clocks page would send it (a shape from Shape, points from Points), else
+    /// as this app applied it was asked (the shape it was made from, else its points).
     /// </summary>
     private TuningValues ProfileValues()
     {
         var entries = new List<(LimitKind Kind, long Value)>();
         FanSetting? fans = null;
+        VfSetting? vfCurve = null;
         if (_canChange && _range is not null) entries.Add((LimitKinds.Temp, _sliderMc));
         if (Selected() is { IsApplied: true, State: { } state })
         {
             entries.AddRange(LimitValues.Known(state.Applied).Where(v => v.Kind != LimitKinds.Temp));
             fans = LimitValues.Fans(state.Applied);
+            // What was asked: the shape a curve was made from, else its points.
+            vfCurve = LimitValues.VfCurve(state.Applied)?.Asked();
         }
 
         entries.AddRange(MovedLimits().Select(row => (row.Kind, row.Value)));
-        return LimitValues.Make(entries, FansSending() ?? fans);
+        return LimitValues.Make(entries, FansSending() ?? fans, VfSending() ?? vfCurve);
     }
 }

@@ -7,8 +7,12 @@
 //! - `tune set <control> <value> [<control> <value> ...] [--gpu <id>]` asks
 //!   the service to `apply` one or more values together: `temp-limit
 //!   <degrees C>`, `power-limit <watts>`, `core-current <amperes>`,
-//!   `input-current <amperes>`, `memory-current <amperes>` and
-//!   `platform-budget <watts>`.
+//!   `input-current <amperes>`, `memory-current <amperes>`,
+//!   `platform-budget <watts>`, `mem-clock-offset <MHz>`, `vf-curve <form>`
+//!   and `fans <setting>`. A form of the V/F curve (`+45`, `-30`, `0`,
+//!   `+45,limit=900`) is sent as the shape it names, once the control
+//!   `get_controls` shows says the curve can be set; the service makes it
+//!   into the offset of every point against the curve it reads then.
 //! - `tune revert [--gpu <id>]` asks the service to put back what was there
 //!   before this app's first change (`revert`).
 //!
@@ -70,6 +74,10 @@ pub struct Tune {
     /// The GPU named with `--gpu`. Without it, showing covers every GPU and
     /// a change goes to the machine's only GPU.
     pub gpu: Option<String>,
+    /// For `tune set vf-curve`: the form of the V/F curve typed, as the
+    /// shape it names, sent with the other values once the GPU's control
+    /// was read.
+    pub vf_curve: Option<gt_core::VfShapeSetting>,
 }
 
 /// Takes the value of `--gpu` into `gpu`. The option needs a value, which
@@ -87,18 +95,51 @@ pub fn gpu_option<'a>(value: Option<&'a str>, gpu: &mut Option<&'a str>) -> Resu
 /// Parses what follows `tune`. `gpu` is the value of `--gpu`, if it was
 /// given. Everything is refused here that can be without asking the service.
 pub fn parse(words: &[&str], gpu: Option<&str>) -> Result<Tune, CliError> {
+    let mut vf_curve = None;
     let action = match words {
         [] => Action::Show,
         ["revert"] => Action::Revert,
         ["revert", ..] => return Err(usage("too many arguments for 'tune revert'")),
-        ["set", controls @ ..] => Action::Set(words::parse_set(controls)?),
+        ["set", controls @ ..] => {
+            let (values, form) = words::parse_set(controls)?;
+            vf_curve = form;
+            Action::Set(values)
+        }
         [other, ..] => {
             return Err(usage(format!(
                 "unknown tune action '{other}' (use: set <control> <value>, revert)"
             )))
         }
     };
-    Ok(Tune { action, gpu: gpu.map(str::to_owned) })
+    Ok(Tune { action, gpu: gpu.map(str::to_owned), vf_curve })
+}
+
+/// The V/F curve of `gpu` as `get_controls` shows it now, read before a
+/// shape of it is sent, so that what was there before is said in its form.
+/// Only reads; the points are never made here. Refused, with the reason,
+/// where the GPU shows no curve, or one that cannot be read or is
+/// read-only; the service makes the shape into offsets and judges them.
+pub(crate) fn vf_settable(source: &mut dyn Source, gpu: &str) -> Result<gt_core::VfCurve, CliError> {
+    let reply = source.call(Method::GetControls, json!({ "gpu": gpu })).map_err(explain_read)?;
+    let controls = list(&reply["controls"]);
+    let Some(control) = controls.iter().find(|control| control["id"] == "vf_curve") else {
+        return Err(CliError::Refused(
+            "the V/F curve cannot be set on this GPU: it has no such control".to_owned(),
+        ));
+    };
+    let why = || control["reason"].as_str().or_else(|| control["note"].as_str());
+    if control["vf_curve"].is_null() {
+        let why = why().unwrap_or("its curve could not be read");
+        return Err(CliError::Refused(format!("the V/F curve cannot be set on this GPU: {why}")));
+    }
+    if control["state"] == "read_only" {
+        let why = why().unwrap_or("it is read-only");
+        return Err(CliError::Refused(format!("the V/F curve cannot be set on this GPU: {why}")));
+    }
+    let info: gt_core::VfCurveInfo = serde_json::from_value(control["vf_curve"].clone())
+        .map_err(|_| CliError::Data("the reply carries a V/F curve this build cannot read".into()))?;
+    let step = control["step"].as_i64().filter(|step| *step > 0);
+    Ok(info.curve(step.unwrap_or(gt_core::VF_STEP_FLOOR_KHZ)))
 }
 
 /// A GPU as `get_system` lists it.
@@ -293,9 +334,14 @@ fn run_at(
     let wanted = tune.gpu.as_deref();
     match tune.action {
         Action::Show => show(source, &chosen(gpus, wanted)?, json, now_unix_s),
-        Action::Set(values) => {
+        Action::Set(mut values) => {
             let gpu = the_one(gpus, wanted, tune.action.command())?;
-            set(source, &gpu, values, wanted.is_some(), json)
+            let mut curve = None;
+            if let Some(shape) = tune.vf_curve {
+                curve = Some(vf_settable(source, &gpu.id)?);
+                values.vf_curve = Some(shape.into());
+            }
+            set(source, &gpu, values, curve.as_ref(), wanted.is_some(), json)
         }
         Action::Revert => {
             let gpu = the_one(gpus, wanted, tune.action.command())?;
@@ -363,11 +409,13 @@ fn profile_names(source: &mut dyn Source, combined: &Value) -> HashMap<String, S
 /// it answered: what is applied now, what was there before, and the
 /// controls this write confirmed for the first time. `named` says whether
 /// the GPU was named with `--gpu`, so that the hint for putting it back
-/// names it too.
+/// names it too. `curve` is the GPU's V/F curve as read before a shape of
+/// it was sent, so that what was there before is printed in its form.
 fn set(
     source: &mut dyn Source,
     gpu: &Gpu,
     values: TuningValues,
+    curve: Option<&gt_core::VfCurve>,
     named: bool,
     json: bool,
 ) -> Result<String, CliError> {
@@ -395,7 +443,7 @@ fn set(
     }
     let which = if named { format!(" --gpu {}", gpu.id) } else { String::new() };
     let put_back = format!("gputuner tune revert{which}");
-    Ok(text::set(source.name(), &gpu.label(), &reply, &put_back))
+    Ok(text::set(source.name(), &gpu.label(), &reply, &put_back, curve))
 }
 
 /// `tune revert`: asks the service to put back what was there before this
@@ -440,5 +488,7 @@ mod parse_tests;
 mod state_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod vf_curve_tests;
 #[cfg(test)]
 mod words_tests;

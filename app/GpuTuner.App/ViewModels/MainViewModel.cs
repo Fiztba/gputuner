@@ -260,12 +260,25 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public const int FansPageIndex = 4;
 
+    /// <summary>The Clocks page, listed after Limits and before Fans, and only while the GPU has the page.</summary>
+    public const int ClocksPageIndex = 5;
+
     /// <summary>True while the selected GPU has a Fans page: its control <c>fans</c> is listed and not unavailable.</summary>
     public bool HasFansPage => TuningCard.HasFans;
 
-    /// <summary>The Fans page went while it was shown: the window shows Limits in its place.</summary>
+    /// <summary>True while the selected GPU has a Clocks page: its V/F curve or memory clock offset is listed and not unavailable.</summary>
+    public bool HasClocksPage => TuningCard.HasClocks;
+
+    /// <summary>The Fans or the Clocks page went while it was shown: the window shows Limits in its place.</summary>
     private void OnTuningCardChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(TuningViewModel.HasClocks))
+        {
+            Raise(nameof(HasClocksPage));
+            if (!TuningCard.HasClocks && SelectedPage == ClocksPageIndex) SelectedPage = LimitsPageIndex;
+            return;
+        }
+
         if (e.PropertyName != nameof(TuningViewModel.HasFans)) return;
         Raise(nameof(HasFansPage));
         if (!TuningCard.HasFans && SelectedPage == FansPageIndex) SelectedPage = LimitsPageIndex;

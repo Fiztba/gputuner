@@ -86,11 +86,14 @@ public sealed partial class TuningViewModel
     /// line ("Applied and read back"). What stays applied from before is not said here: each
     /// limit's row shows what is applied on it (the owner's item 5: the outcome is one line).
     /// </summary>
-    private static string AppliedWords(string lead, ApplyResult? result, IReadOnlyList<LimitKind> sent)
+    private static string AppliedWords(
+        string lead, ApplyResult? result, IReadOnlyList<LimitKind> sent, ControlInfo? curve = null)
     {
         var applied = LimitValues.Known(result?.State?.Applied);
         var named = applied.Where(v => sent.Contains(v.Kind)).ToList();
         var parts = named.Select(v => $"{v.Kind.InSentence} is now {v.Kind.Show(v.Value)}").ToList();
+        // The V/F curve, when it was sent, as the shape the service says is applied.
+        if (sent.Contains(LimitKinds.VfCurve) && VfText.Now(LimitValues.VfCurve(result?.State?.Applied), curve) is { } vf) parts.Add(vf);
         // The fans, when they were sent, in the words of the setting the service says is applied.
         if (sent.Contains(LimitKinds.Fans) && FanText.Now(LimitValues.Fans(result?.State?.Applied)) is { } fans) parts.Add(fans);
         var text = parts.Count > 0 ? lead + ": " + LimitKinds.Join(parts) + "." : lead + ".";
@@ -111,5 +114,9 @@ public sealed partial class TuningViewModel
 
     /// <summary>The kinds a set of values names, the ones this window knows, in the order the service writes them.</summary>
     internal static IReadOnlyList<LimitKind> KindsOf(TuningValues? values) =>
-        [.. LimitValues.Known(values).Select(v => v.Kind), .. LimitValues.Fans(values) is null ? [] : new[] { LimitKinds.Fans }];
+        [
+            .. LimitValues.Known(values).Select(v => v.Kind),
+            .. LimitValues.VfCurve(values) is null ? [] : new[] { LimitKinds.VfCurve },
+            .. LimitValues.Fans(values) is null ? [] : new[] { LimitKinds.Fans },
+        ];
 }

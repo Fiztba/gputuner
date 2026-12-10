@@ -2457,6 +2457,7 @@ compatibility report" and the version. Each page has one job:
 |---|---|---|---|
 | Overview | what the GPU and the machine are doing now | the GPU's name and one state word; the live readings as large numbers with their limits (power, temperature, load, memory, clocks, fans); the power source and battery; at most three "needs attention" bars, one line each | the GPU's identity (vendor, firmware, driver, ids, backend), the baseline's findings, unverified hardware, why a resting GPU is kept awake |
 | Limits | change what the GPU is allowed, above the factory maximum too, and what the processor's groups of cores are allowed | one row per limit that can be changed: name, slider, value; under them a caption "Processor" and one row for each group of cores; what is applied and whether it is on trial; Apply and Put back; above the factory maximum one line beside Apply, one question, and the raise's Keep | limits that are read-only or unavailable, each with its reason; the last incident; factory values; the raise (what was written, the checks, the proof, the driver key's values, the switch); the firmware image |
+| Clocks (since 2026-12-09; proposal, not yet agreed) | change the graphics core's V/F curve and the memory clock | the curve drawn, with the GPU's own behind it; two modes, Shape (the sliders Offset and Voltage limit) and Points; the memory clock offset's row; Apply and Put back | nothing |
 | Fans (since 2026-12-08; only for a GPU that reports fans of its own) | set how the GPU's fans run | the speed now as the one large number, with each fan's RPM and the GPU's temperature; one choice of five modes (Automatic, Fixed, Max, Curve, Target); the chosen mode's own controls and nothing else; Apply and Put back | nothing: a guard that holds is one line by the speed, shown only while it holds |
 | Profiles | save and reuse limits | the list with Apply, Keep and Delete, the start-with-Windows switch, the box to save one | a profile's values in full, why one is suspect or refused |
 | Power budget | see what the machine draws against its adapter, and have the battery guarded | one state word; the measured total against the limit with its three parts; one switch, "Battery guard", with what it holds and the newest drain; the three numbers (adapter, total draw limit, reserve) as rows with Edit and "Measure..." | how the total is counted; the guard's five numbers and a raised limit it set aside; the reserve's measurement |
@@ -5748,7 +5749,7 @@ current value, and the value this app applied, if any.
 | Control | Unit | Range and rule | On the development laptop |
 |---|---|---|---|
 | GPU temperature limit | m°C | From the lowest value the GPU reports up to its factory value; never above (rule 6) | 75 to 87 °C |
-| V/F curve | kHz of offset per curve point | Per point, the offsets the GPU reports as allowed, for the points it marks as adjustable. The curve owns core frequency: there is no separate core clock slider, and a uniform shift is an edit of the curve. | 127 points |
+| V/F curve | kHz of offset per curve point | Per point, the range NVML reports for the graphics clock offset (the table itself reports none; see "The V/F curve: design"), for the points that have an offset field. The curve owns core frequency: there is no separate core clock slider, and a uniform shift is an edit of the curve. | 127 points |
 | Memory clock offset | kHz | As the GPU reports | -2000 to +6000 MHz, at 0 (read on 2026-12-08, see "The memory clock offset and the fans" below) |
 | Power limit | mW | As the GPU reports | Settable through the driver's power policies (built, and applied on the laptop on 2026-11-19; this row said "not settable" until 2026-12-02) |
 | Fans | a setting: automatic, a speed in percent, maximum, a curve or a temperature target | The speeds within what the GPU reports | Unavailable where the GPU reports no fans of its own (a laptop's firmware owns them); see "The fans: design" |
@@ -5976,10 +5977,9 @@ from an ordinary process, the override on trial):
 
 Not established, and not to be assumed: what one MHz of the memory offset does to the
 memory clock that telemetry reports (9001 MHz on the laptop at the time); whether an
-offset set for state 0 is the one that counts under load; whether the graphics offset
-here and the per-point offsets of the V/F curve table are one value or two (it decides
-who owns core frequency, rule 5, and what the baseline must compare); what the driver
-does with an offset when it reloads.
+offset set for state 0 is the one that counts under load; what the driver does with an
+offset when it reloads. (The graphics offset here and the per-point offsets of the V/F
+curve table are two values: see "The first live write" of the V/F curve.)
 
 *The memory clock offset: design.* It is the control of the table above, reached through
 the two documented calls and no others.
@@ -6377,11 +6377,392 @@ guard, what is decided about sleep. C: a Fans page in the window, shown only whe
 GPU reports fans, as renderings to the owner first (the owner's laptop will never show
 it live).
 
-*The V/F curve* keeps its design: written through the vendor library's table call (the
-function id and buffer size are interface facts from the old-app spec; the table is
-already read through its get calls), an editor in the window shown as renderings first,
-and the first live write asked for first. It follows the memory clock offset, which
-exercises the same apply path for a clock with a far smaller surface.
+**The V/F curve: design (2026-12-08).** The owner, asked whether to start on the editor
+after the fans: "Yes, start it". It is the control `vf_curve` of the table above: the
+offset of every point of the graphics core's voltage/frequency curve. The curve owns core
+frequency (rule 5): there is no separate core clock slider, and a uniform shift is an
+edit of the curve.
+
+*What the development laptop answers* (2026-12-08, get calls only, nothing written; the
+three buffers are kept under `local/analysis/vf/`):
+
+- The table has 133 slots. Slots 0 to 126 are the graphics core: 127 points from 0.450 V
+  at 210 MHz to 1.240 V at 2,595 MHz, voltages 5 or 10 mV apart, every frequency a
+  multiple of 15 MHz, every offset 0. Slot 0 has no offset field. Slots 127 to 132 belong
+  to another domain and are not this control's.
+- **The table reports no range.** The info table holds the mask of slots and one flag
+  for each slot, and nothing else: the row above ("the offsets the GPU reports as
+  allowed, for the points it marks as adjustable") described something that is not
+  there.
+- NVML's documented `nvmlDeviceGetClockOffsets` answers for the graphics clock
+  (`NVML_CLOCK_GRAPHICS`, 0) at state 0: lowest -1000, highest +1000, present 0, in MHz.
+  That is the one range for a core clock offset that the GPU reports.
+
+*Decided by the first write (2026-12-09, below):* the driver takes the table's set
+call; the frequency the table reports moves by the offset; NVML's graphics offset and the
+table's per-point offsets are two values. *Decided by the second write (2026-12-10,
+below):* an offset that is not a multiple of 15 MHz reads back exactly, and the
+frequency the table reports does not follow it: it moves in steps of 15 MHz only.
+
+*The setting.*
+
+- On the wire, `vf_curve` in the values: `{"points":[{"index":1,"offset_khz":15000},
+  ...]}`. It is the whole curve: it names every point of the GPU that can be changed,
+  once each, in order. There is no partial curve. All at 0 is the curve the GPU came
+  with.
+- Offsets are whole MHz (the unit on the wire is kHz, as for every clock). Since
+  2026-12-10 they are multiples of the GPU's own step, and a setting may be a shape
+  instead of points: see "Decided 2026-12-10" below, which holds where this list
+  differs.
+- What an apply refuses, in words that say which rule: points that are not exactly the
+  GPU's changeable points; an offset that is not whole MHz; an offset outside the range
+  NVML reports for the graphics clock (where that cannot be read, the control is
+  `read_only` with the reason: this app does not write a clock without a range); **a
+  curve that falls**: among the points that can be changed, a point whose frequency
+  with its offset is lower than that of the point before it. A flat stretch is allowed
+  (that is how an undervolt is made). The fixed first point is not part of the rule, so
+  an offset below zero on every point is allowed.
+- Written through the vendor library's table set call (its function id and buffer size
+  are interface facts from the old-app spec): the control table is read with its get
+  call immediately before, the offset fields of the graphics core's points are changed
+  and nothing else, and that buffer is handed back (hard rule 4). Slots of other
+  domains are never changed.
+- Read back: every point's offset, exactly. The second live write confirmed it for an
+  offset that is not a multiple of the 15 MHz the frequencies come in: the driver keeps
+  the number as written.
+- It is a clock: not reduce-only, not of the safe kind for "apply at start", applied on
+  trial and kept like the memory clock offset, written in the order it already has
+  (after the temperature limit). The values live in the driver and are lost when it
+  restarts; "After a crash" and "Confirmed writes" hold unchanged. A put-back restores
+  the offsets that were read before the apply.
+- NVML's graphics offset is read with the control and shown in what `get_controls`
+  answers, so that a client can tell an offset another program set through that call.
+  The first write showed two values: NVML's number stayed 0 with +15 MHz at every
+  point of the table. It does not block an apply. Whether the two add up in the GPU is
+  not established.
+
+*Two shapes that are worth a name,* built as pure code in `gt-core` so that the command
+line, the window and the tests make them the same way:
+
+- **Offset:** every point moved by one number of MHz.
+- **Voltage limit:** at and below a chosen point the curve has its offset; above it the
+  curve is flat at that point's frequency. With an offset this is the usual undervolt:
+  the GPU reaches a frequency at a lower voltage and never asks for more.
+
+Any other curve is a set of points like any other; the shapes are a way to make one.
+
+*The command line:* `gputuner tune set vf-curve +45` (offset), `+45,limit=900` (offset
+and a voltage limit in mV, taken at the nearest point at or below it), `0` (the GPU's
+own curve); `--vf-curve` on `gputuner profile save` takes the same. (The examples read
+`+50` until 2026-12-10; on the development laptop 50 is not on the GPU's steps.)
+
+*The window: proposal, shown to the owner as renderings; not yet agreed.*
+A page "Clocks" after Limits, with the curve on top and the memory clock offset's row
+under it (moved from Limits, where a clock sat among limits). The curve is drawn:
+voltage along the bottom, frequency up the side, the GPU's own curve muted behind the
+edited one. Two sliders do most of the work: "Offset" and "Voltage limit". A second
+mode, "Points", lets single points be moved, for a curve neither shape makes. Apply,
+the trial and Keep as on every page. No sentence explains what a clock is.
+
+*The first live write* is asked of the owner first, with exactly what is written, how
+it is put back and what to do if the picture does not come back: an offset of +15 MHz on
+every point, read back, then 0. It checks the software, not the laptop's limits.
+
+*The first live write, as it went (2026-12-09 22:14 to 22:18 UTC; the owner agreed to
+exactly this; installed build of 17:13 from `local/setup-p62`, on mains, idle).* Through
+the installed service with `gputuner tune set vf-curve`, the tables read beside it with
+the get calls only. The files are in `local/analysis/vf/trial/`.
+
+- **Every offset 0** (22:14:13): taken. The control stayed `unverified`, as a write
+  that changes nothing must leave it. The control table was byte for byte what it was
+  on 8 December.
+- **+15 MHz on each of the 126 points** (22:16:53): taken at the first attempt. Every
+  offset read back as 15000 kHz. The frequency the status table reports rose by exactly
+  15 MHz at all 126 points and not at the fixed first point; no voltage moved. The six
+  slots of the other domain and the info table did not change by a byte. The service
+  recorded the first confirmed write and the control became `available`. Read again
+  after 30 s: the same.
+- **NVML's graphics clock offset** read 0 before, during and after, at states 0, 8 and
+  15. The table's offsets do not show in it.
+- **Put back** with `gputuner tune revert` (22:17:35): the control table byte for byte
+  as before the write, the status table byte for byte as after the zeros, "applied:
+  nothing".
+
+**Found by the trial: the GPU's own curve is not constant.** With every offset 0, the
+status table of 9 December differs from that of 8 December at 43 of the 127 points, each
+by one step of 15 MHz: 14 points between 470 mV and 775 mV read 15 MHz lower, 29
+points from 925 mV up read 15 MHz higher (the top of the curve 2,610 MHz, where it
+was 2,595 MHz). Within the trial's four minutes it did not move. The cause is not
+established (the GPU's temperature is the likely one; neither reading recorded it).
+What followed from it (dealt with on 2026-12-10: "Decided 2026-12-10" below):
+
+- A voltage limit is made from the frequencies read at that moment. When the GPU's own
+  curve has moved, the same offsets no longer make an exactly flat top: a point there
+  can sit 15 MHz under the one before it. `validate_vf` then refuses the curve as
+  falling. For a curve applied at once this does not arise; **a profile saved on one
+  day can be refused on another.**
+- `shape_of` finds a voltage limit only where the offsets are exactly what `limit_shape`
+  makes now. After such a move a kept or saved voltage limit reads "changed at N
+  points" in the command line and opens in Points in the window.
+- A plain offset is not touched by this: its offsets do not depend on the frequencies.
+- "The curve from 0.450 V at 210 MHz to 1.240 V at 2,595 MHz" above is one reading, not
+  a constant of the laptop.
+
+To be settled together with the rounding rule, since both decide what a voltage limit
+is on the wire: either a profile holds the shape (offset and limit) and the curve is
+made from it at each apply, or the rule against a falling curve and the recognition of
+a shape allow for the GPU's own movement. Decided on 2026-12-10, below: the first.
+
+*The second live write, as it went (2026-12-10 04:09 to 04:10 UTC; the owner agreed to
+exactly this: +10 MHz on every point for 20 seconds, then put back; same installed
+build, on mains, idle).* Files `4-` to `6-` and `dump-4` to `dump-6` in
+`local/analysis/vf/trial/`.
+
+- **+10 MHz on each of the 126 points** (04:09:33): taken. Every offset read back as
+  10000 kHz, and again 16 s later.
+- **The status table did not change by a byte**: with +10 MHz in force every point
+  reports the frequency it reports with 0. With +15 MHz every point had risen by 15.
+  So the driver keeps an offset as written, and the frequency follows it only in whole
+  steps of 15 MHz, rounded down for the one value tried (rounding to the nearest step
+  would have shown +15). A negative offset off the steps has not been tried.
+- NVML's graphics offset read 0 throughout.
+- **Put back** (04:10:01): the control and status tables byte for byte as before the
+  write, "applied: nothing".
+
+**What it made untrue in the code as it was then (changed on 2026-12-10, below):**
+
+- `decode_curve` takes a point's own frequency as the reported frequency less the
+  offset. With an offset off the steps that is wrong by the part of the offset that
+  took no effect: with +10 MHz the service called every point's own frequency 10 MHz
+  lower than it is. With every offset on the steps it is exact.
+- The control's `step` is 1 MHz and the command line's own example is `+50`. On this
+  GPU +50 MHz would be kept as 50 and act as 45, and `gputuner tune` and the window
+  would say 50.
+
+**Decided 2026-12-10 (owner, to "Shall I build both fixes now: 15 MHz steps, and
+voltage limits rebuilt at each apply?": "Yes, build both").**
+
+*1. Offsets move in the GPU's own steps.*
+
+- **The step** of a curve is found from the curve: the largest number of kHz that
+  every frequency the status table reports for the graphics core's points is a multiple
+  of, made a whole number of MHz (the smallest whole number of MHz that is a multiple
+  of it). 15 MHz on the development laptop. It does not depend on the offsets in force:
+  the reported frequencies are on the steps whatever the offsets are. A curve with
+  fewer than 16 points whose frequency was read has the step 1 MHz: that few numbers do
+  not show a step (the lead's judgment; no such curve has been seen).
+- It is the control's `step`. The control's `min` and `max` are the range NVML reports
+  brought inward to the step (-990 and +990 MHz on the laptop, where NVML says -1000
+  and +1000): every value from `min` to `max` in steps can be applied.
+- An apply refuses an offset that is not a multiple of the step, in a sentence that
+  names the step and the nearest offsets under and over it. This takes the place of the
+  rule "whole MHz".
+- A point's own frequency is the reported frequency less the offset *brought down to
+  the step* (toward minus infinity). With +10 MHz that is the reported frequency
+  itself, as the second write showed. For an offset below zero that is off the steps
+  the direction is not established; this app writes no such offset, another program
+  may have left one.
+- An offset another program left off the steps is shown as it is, and a put-back
+  restores it as it was read: the rule is for what an apply asks, not for what is put
+  back.
+- The shapes make offsets on the steps: a voltage limit's flat part is brought down to
+  the step where it was brought down to whole MHz.
+
+*2. A voltage limit is a shape in the setting.*
+
+- On the wire the setting `vf_curve` is one of two: `{"points":[...]}` as before, or
+  `{"shape":{"offset_khz":45000,"limit_uv":900000}}`. `limit_uv` null or absent is an
+  offset with no limit. Both in one request are refused.
+- **A shape is made into offsets by the service at the apply, from the curve it reads
+  then:** the offset at and below the last changeable point whose voltage is at or
+  under the limit, flat at that point's frequency above it. So a profile saved on one
+  day makes a flat top on another, whatever the GPU's own curve has done between. What
+  it can still be refused for: no changeable point at or under the limit; an offset
+  off the step; an offset the flat part needs that is outside the range.
+- **What is applied is the offsets that were written, with the shape they were made
+  from.** The read-back, the watch, the put-back and what a restarted service finds
+  compare the offsets in force with the offsets written. The shape is never made
+  afresh for a comparison: the GPU's own curve moving under an applied limit is not a
+  change behind this app's back.
+- The shape is the name: while the offsets in force are the ones written, the curve is
+  called by its shape ("offset +45 MHz, voltage limit 900 mV"), whatever `shape_of`
+  would find. The limit in the name is the voltage of the point it was taken at.
+  Without a shape, and for another program's offsets, `shape_of` names the curve as
+  before.
+- A profile holds what was asked: the shape where a shape was asked, never the offsets
+  made from it. A curve edited point by point is points, and keeps the rule against
+  falling. Keeping what is applied stores the shape it was made from.
+- The command line and the window's Shape mode send a shape; the window's Points mode
+  sends points. The window draws a shape before it is applied with its own port of the
+  shapes, from the curve it last read; the service's curve after the apply is what
+  counts.
+- No build with the earlier wire was handed out (one install on the development
+  laptop); nothing reads the earlier form of a kept limit.
+
+*The two decisions as built in the service and the command line (2026-12-10, against
+fakes).* 3,114 Rust tests. "Slice A as built" below
+describes the build before this one; where the two differ, this holds.
+
+- The step is `gt-core::vf::vf_step_khz`; on the laptop's curve 15 MHz, and the control
+  reports -990 to +990 MHz. Where the range brought inward holds no step but 0 the
+  control is `read_only` with a sentence that says so.
+- The refusal reads: "the V/F curve moves in steps of 15 MHz on this GPU: the offset of
+  point 12 (570 mV), +50 MHz, is not one (the nearest are +45 MHz and +60 MHz)".
+- The inward range is for what an apply asks. The put-back and the backend's own check
+  of a write go by the range NVML reports and by no step, so that what was read before
+  can always be put back.
+- One type carries the setting, `VfSetting`: points, a shape, or (in what is applied)
+  both. A request that names both is refused by the engine with the code
+  `out_of_range` ("a V/F curve is asked for either as points or as a shape, and this
+  one names both; send one of them"); one that names neither is `invalid_params`.
+- A limit at or above the last changeable point is an offset with no limit, and is
+  named so.
+- A profile keeps the limit as it was typed (905 mV); what is applied holds the voltage
+  of the point taken (900 mV). So that "this profile is what is applied" still holds,
+  the journal keeps the shape as asked beside the applied record (`vf_shape_asked`). A
+  profile whose limit is a third number that lands on the same point is not known as
+  what is applied.
+- Applying the same shape again makes the offsets afresh; when the GPU's own curve has
+  moved, that is a write that changes offsets.
+- A journal entry of the build before (points, no shape) still loads.
+- The command line sends a shape and no longer reads the curve to make points;
+  `gputuner profile save --vf-curve` does not read the control at all, the service
+  judges the shape when the profile is stored. A read-only curve is refused by the
+  command line itself, with the control's note.
+- The examples in `schemas/` are curves of five points, whose step is 1 MHz by the
+  rule; four more examples show the shape.
+- Not done: `gputuner tune` still does not show NVML's graphics offset.
+
+*The two decisions as built in the window (2026-12-10, as renderings only).* 344 tests
+of the client and 923 of the window.
+
+- Everything on the Clocks page that changes an offset moves by the control's `step`:
+  the "Offset" slider one step with the arrow keys and five with Page Up and Page
+  Down, from the control's `min` to its `max`; in Points, Up and Down one step, Page Up
+  and Page Down five; a drag lands on a step.
+- Apply sends the shape from Shape and the points from Points. The limit slider at its
+  right end is no limit; 0 MHz with no limit is the GPU's own curve.
+- A curve applied from a shape opens in Shape on that shape's offset and limit while
+  the offsets in force are the ones reported as applied, whatever the port would find
+  on the curve read now. Otherwise as before.
+- A profile's text comes from the shape. Saving from the page stores the shape in Shape
+  and the points in Points.
+- An offset another program left off the steps is drawn as it is. The first change
+  from it goes to the step above when moving up and to the step below when moving
+  down. In Points, the points the user did not touch keep such offsets, and the apply
+  is then refused in the service's sentence; the page does not correct them.
+- The port (`VfShapes.cs`) takes the step as an argument; its tests follow the Rust
+  tests case by case. Nothing runs both and compares them.
+- Renderings: `local/shots/p63/` (the rendering tests write there now; the pictures in
+  `local/shots/p62/` can no longer be remade).
+
+*Packed (2026-12-10 00:22 local): `local/setup-p63/GPUTuner-Setup.exe`*, 57,870,459
+bytes, SHA-256 `f60f73eb0a7b7971fef59ab04bbb4cd7599556a22e66bc3f0b6eeafd396a8a2d`, its
+image verified by the ten tests of `gt-setup`. It holds the service, the command line
+and the window as above, the Clocks page included. The owner installed it on the
+development laptop on 2026-12-10 (the program folder's files match the packed ones).
+
+*On the laptop with that build (2026-12-10 09:02 UTC, on mains, idle):* `gputuner tune`
+reports the curve's step as 15 MHz and its range as -990 MHz to +990 MHz.
+`gputuner tune set vf-curve 0` (a shape with offset 0 and no limit) was taken and
+changed nothing: the control table read afterwards is byte for byte the one from before.
+Put back; nothing applied.
+
+*The third live write: a voltage limit (2026-12-10 09:03 to 09:04 UTC; the owner agreed
+to exactly this: +45 MHz with a voltage limit of 900 mV for 20 seconds, then put back).*
+`gputuner tune set vf-curve +45,limit=900`; files `9-` to `11-` and `dump-9` to
+`dump-11` in `local/analysis/vf/trial/`.
+
+- Taken at the first attempt, and named "offset +45 MHz, voltage limit 900 mV" as
+  applied and as in force.
+- The table read beside it: +45 MHz at each of the 72 points up to 900 mV; above, the
+  offsets the flat part needs (+30 MHz at 910 mV, +15 at 915, 0 at 920, down to -315
+  MHz at 1,235 and 1,240 mV), every one on the step. **Every one of the 54 points above
+  900 mV reports 2,295 MHz**, the frequency of the point at 900 mV with its offset. At
+  all 126 points the reported frequency is the own frequency plus the offset, so an
+  offset below zero that is on the step is followed exactly as one above zero is. No
+  voltage moved. Only the slots of points 1 to 126 changed in the control table. Read
+  again 14 s later: both tables the same.
+- NVML's graphics offset read 0.
+- Put back with `gputuner tune revert` (09:04:15): the control and status tables byte
+  for byte as before the write, "applied: nothing".
+
+**Not yet done on hardware with this build:** a refusal of an offset off the step, an
+offset below zero that is off the step (this app writes none), the curve under load,
+the Clocks page itself.
+
+*Slice A as built (2026-12-09, against fakes; installed on the development laptop the
+same day with `local/setup-p62`, see "The first live write, as it went").* 3,089 Rust
+tests.
+
+- The set call is in a module of its own (`vf_curve_write.rs`). A pure function makes
+  the buffer to send from the one just read: it changes the offset fields of the points
+  named and no other byte (tested byte for byte), and refuses a slot of another domain,
+  slot 0, a slot the mask does not have and a point named twice. After the set the
+  backend reads the table again and fails the write when a slot it was not asked to
+  change has changed; that slot is reported, not restored (the put-back rewrites the
+  points that were named).
+- The setting is `VfOffsets` in `gt-core`, in `TuningValues.vf_curve`; the values stay
+  `Copy` (a fixed list of at most 254 points). In `get_controls` the control comes
+  second, after the temperature limit: its range is NVML's times 1000, its `current` and
+  `applied` are null, and a field of its own, `vf_curve`, holds the offsets in force,
+  the offsets this app applied, every point (index, voltage, frequency without offset,
+  offset, whether it can be changed) and NVML's graphics offset.
+- A set that is refused is still followed by a put-back check: it is not known whether
+  a refused set leaves every point alone.
+- The shapes are `gt-core::vf`: `offset`, `voltage limit` and the way back from offsets
+  to a shape. A voltage limit is the voltage of the point it was taken at (`limit=905`
+  reads back as 900 mV); in a flat stretch of the GPU's own curve it is the stretch's
+  last point. On the development laptop's curve a voltage limit down to about 720 mV
+  stays inside the range of -1000 MHz (the top of the curve then sits 1065 MHz lower at
+  700 mV, 345 MHz lower at 900 mV); below that the apply refuses it as out of range.
+- The command line makes a form into offsets itself, from the curve `get_controls`
+  shows, and a profile stores the full offsets as they were when it was saved.
+  `gputuner tune` prints `the GPU's own`, `offset +50 MHz`, `offset +50 MHz, voltage
+  limit 900 mV` or `changed at N points`.
+- The control's name is "the V/F curve" (it was "the voltage/frequency curve").
+- "Profiles that change clocks or voltage apply at start only once validation exists"
+  (above) means a test of stability under load, which is not built; the checks of a
+  curve's values are not that. The curve is never applied at start.
+- Not done: `gputuner tune` does not show NVML's graphics offset. A profile file with
+  many curves of 254 points could reach the file's size limit; such a save is refused.
+  The window knows nothing of the control yet, and four of the client's schema tests
+  fail until it does.
+
+*Slice B as built (2026-12-09): the Clocks page, as renderings only.* 331 tests of the
+client and 915 of the window. The owner has not answered on it. (Its steps, what Apply
+sends and its examples of +50 MHz were changed on 2026-12-10: "The two decisions as
+built in the window" above.)
+
+- The page comes after Limits and before Fans, for a GPU that has the curve or the
+  memory clock offset. The memory clock offset's row is on it, in a card of its own, and
+  no longer on Limits ("Its row in the window" above describes it where it was).
+- Two modes in a row, "Shape" and "Points". In Shape: "Offset" over the control's range
+  (one MHz with the arrow keys, fifteen with Page Up and Page Down) and "Voltage limit",
+  which moves over the points and reads "None" at its right end. In Points: one point
+  is selected, shown on the curve and as text ("900 mV, 2250 MHz, +15 MHz": the
+  frequency is the GPU's own, without the offset); Left and Right move the selection,
+  Up and Down the offset; the pointer picks the point nearest by voltage and drags it.
+  A change stays inside the range and never makes the curve fall. A curve from the
+  service that is neither shape opens in Points.
+- The shapes are ported from `gt-core::vf` into the client (`VfShapes.cs`), with tests
+  that follow the Rust tests case by case and two more on the development laptop's real
+  curve. Nothing runs both and compares them.
+- Apply, the trial, Keep, Put back and profiles are shared with the Limits and Fans
+  pages: one Apply sends what waits on all three. A profile's text names the curve
+  ("V/F curve offset +50 MHz", "V/F curve offset +50 MHz, voltage limit 900 mV", "V/F
+  curve changed at 12 points").
+- NVML's graphics offset is held by the client's types and shown nowhere.
+- Left as they are, for the owner to see: the line "Applied · before the GPU's own"
+  reads oddly for a curve; the navigation's icon is a gauge; a change of 15 MHz at one
+  point cannot be seen on the drawn curve, only at the dot and in its text; an
+  unavailable memory clock offset is no longer shown anywhere.
+- Renderings: `local/shots/p62/` (each state light and dark, 720 and 1100 wide).
+
+*Slices.* A: the set call, the setting on the wire and in profiles with its validation,
+the apply path with read-back, watch and put-back, the two shapes, the command line;
+against fakes. Then the live write, if the owner agrees. B: the window's page, as
+renderings first.
 
 **A laptop's fans without a kernel driver of this app's: what the development laptop
 offers (2026-12-08).** The owner, told that a route through Windows' management interface

@@ -563,6 +563,8 @@ mod tests_mem_clock;
 #[cfg(test)]
 mod tests_fans;
 #[cfg(test)]
+mod tests_vf_curve;
+#[cfg(test)]
 mod tests_fan_loop;
 #[cfg(test)]
 mod tests_power;

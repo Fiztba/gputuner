@@ -79,11 +79,15 @@ public sealed partial class TuningViewModel
     /// with the value the service read back; which of them were confirmed for the first time;
     /// and what stays applied from before.
     /// </summary>
-    internal static string AppliedMessage(ApplyResult result, IReadOnlyList<LimitKind> sent) =>
-        AppliedWords("Applied and read back", result, sent);
+    internal static string AppliedMessage(
+        ApplyResult result, IReadOnlyList<LimitKind> sent, ControlInfo? curve = null) =>
+        AppliedWords("Applied and read back", result, sent, curve);
 
-    /// <summary>The result line after a put back the service carried out.</summary>
-    internal static string RestoredMessage(RevertResult result)
+    /// <summary>
+    /// The result line after a put back the service carried out. <paramref name="curve"/> is the
+    /// GPU's control <c>vf_curve</c>, whose curve and step say the shape of the offsets put back.
+    /// </summary>
+    internal static string RestoredMessage(RevertResult result, ControlInfo? curve = null)
     {
         if (result.Restored is not { } restored || LimitValues.IsEmpty(restored))
         {
@@ -93,11 +97,14 @@ public sealed partial class TuningViewModel
 
         var known = LimitValues.Known(restored);
         var parts = known.Select(v => $"{v.Kind.InSentence} is {v.Kind.Show(v.Value)}").ToList();
+        var vf = VfText.Again(LimitValues.VfCurve(restored), curve);
+        if (vf is not null) parts.Add(vf);
         // The fans are handed back to the driver by every put back: said as what was written.
         if (FanText.Again(LimitValues.Fans(restored)) is { } fans) parts.Add(fans);
         if (parts.Count == 0) return "Put back: the values from before this app's first change are in force again.";
         var what = LimitKinds.Join(parts);
-        return known.Count == 1 && parts.Count == 1
+        // One thing put back is "as it was"; the fans alone are "as they were".
+        return parts.Count == 1 && (known.Count == 1 || vf is not null)
             ? $"Put back: {what} again, as it was before this app's first change."
             : $"Put back: {what} again, as they were before this app's first change.";
     }
@@ -205,8 +212,15 @@ public sealed partial class TuningViewModel
     /// selected GPU's <paramref name="controls"/> give that maximum: "power limit 145 W (above
     /// the factory maximum of 140 W)".
     /// </summary>
-    internal static string? DescribeValues(TuningValues? values, Func<ControlId, ControlInfo?>? controls)
+    /// <remarks>
+    /// The V/F curve is said as its shape: a shape as itself, points as the shape they make on
+    /// the curve of the control <paramref name="curve"/>, else on the curve the controls give;
+    /// without either, as an offset or as changed points.
+    /// </remarks>
+    internal static string? DescribeValues(
+        TuningValues? values, Func<ControlId, ControlInfo?>? controls, ControlInfo? curve = null)
     {
+        curve ??= controls?.Invoke(ControlId.VfCurve);
         if (LimitValues.IsEmpty(values)) return null;
         var parts = LimitValues.Known(values).Select(v =>
         {
@@ -216,6 +230,8 @@ public sealed partial class TuningViewModel
                 ? v.Value > max ? text + $" (above the factory maximum of {v.Kind.Show(max)})" : text
                 : text + " (its factory maximum is not known here)";
         }).ToList();
+        // The V/F curve as its shape, told from the GPU's curve where the controls give it.
+        if (VfText.Heading(LimitValues.VfCurve(values), curve) is { } vf) parts.Add(vf);
         // The fans are written last, as the service writes them.
         if (FanText.InList(LimitValues.Fans(values)) is { } fans) parts.Add(fans);
         var known = parts.Count == 0 ? null : string.Join(", ", parts);

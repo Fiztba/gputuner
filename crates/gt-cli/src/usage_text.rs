@@ -34,6 +34,10 @@ Commands:
   tune set mem-clock-offset <MHz>
                      set the memory clock offset, in whole MHz, with or without its sign
                      (+150, -200, 0)
+  tune set vf-curve <MHz>
+                     move every point of the V/F curve by an offset in whole MHz, on the
+                     GPU's step (+45, -30, 0 for the GPU's own curve; 'tune' shows the
+                     step); +45,limit=900 also holds the curve flat from 900 mV up
   tune set fans <setting>
                      set every fan of the GPU: automatic (the driver's own control), max, a
                      speed in percent (60 or 60%), curve:40=30,60=55,80=100 (degrees C =
@@ -51,7 +55,7 @@ Commands:
   profile save <name> [--temp-limit <degrees C>] [--power-limit <watts>]
                      [--core-current <amperes>] [--input-current <amperes>]
                      [--memory-current <amperes>] [--platform-budget <watts>]
-                     [--mem-clock-offset <MHz>] [--fans <setting>]
+                     [--mem-clock-offset <MHz>] [--vf-curve <MHz>] [--fans <setting>]
                      store a profile for the GPU's model with one or more of these values,
                      or change those values of the one with that name
   profile apply <name>

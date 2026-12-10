@@ -21,7 +21,7 @@ const ABOVE_FACTORY: &str = "a power limit above the factory maximum of 140.0 W 
 
 /// `tune` as text, at the tests' moment.
 fn shown(fake: &mut Fake) -> String {
-    let tune = Tune { action: Action::Show, gpu: None };
+    let tune = Tune { action: Action::Show, gpu: None, vf_curve: None };
     run_at(fake, &tune, false, NOW).unwrap()
 }
 
@@ -49,7 +49,7 @@ fn the_examples_power_limit_shows_its_ceiling_on_its_own_line_under_the_range() 
     assert_eq!(text.matches("ceiling:").count(), 1, "{text}");
     // The JSON keeps the wire's numbers: the ceiling in milliwatts, and `max`
     // still the factory maximum.
-    let tune = Tune { action: Action::Show, gpu: None };
+    let tune = Tune { action: Action::Show, gpu: None, vf_curve: None };
     let json: Value = serde_json::from_str(&run_at(&mut fake, &tune, true, NOW).unwrap()).unwrap();
     assert_eq!(json["gpus"][0]["controls"][1]["ceiling"], json!(150_000));
     assert_eq!(json["gpus"][0]["controls"][1]["max"], json!(140_000));

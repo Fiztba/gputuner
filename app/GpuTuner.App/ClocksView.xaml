@@ -1,0 +1,215 @@
+<UserControl x:Class="GpuTuner.App.ClocksView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:GpuTuner.App"
+             xmlns:ui="clr-namespace:GpuTuner.App.Controls"
+             xmlns:vm="clr-namespace:GpuTuner.App.ViewModels">
+    <!-- Clocks: the selected GPU's V/F curve and memory clock offset, only while it lists either
+         and it is not unavailable. Its DataContext is the window's MainViewModel; the page is bound
+         to the Tuning card, whose Apply, Put back, trial and Keep it shares with the Limits and Fans
+         pages. On the page: the curve, large, made in one of two modes (two sliders that make a
+         shape, or the points themselves); the memory clock offset's row in a card of its own;
+         Apply and Put back with the outcome of the last press. No sentence says what a clock is. -->
+    <UserControl.Resources>
+        <!-- One of the two modes: a segment of the row, as the Fans page's modes are -->
+        <Style x:Key="ModeChoice" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="Background" Value="{DynamicResource ControlBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MinWidth" Value="84" />
+            <Setter Property="Padding" Value="14,5" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="GroupName" Value="VfMode" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Back" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="4" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Border x:Name="Pill" Width="16" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" Margin="0,0,0,2"
+                                        Background="{DynamicResource AccentBrush}" Visibility="Collapsed" />
+                                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Pill" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource DisabledTextBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource StrongBorderBrush}" />
+                    <Setter Property="Foreground" Value="{DynamicResource SelectedTextBrush}" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel x:Name="PageRoot" Margin="32,24,32,32" MaxWidth="1040" DataContext="{Binding TuningCard}">
+            <!-- The page's title and its state word -->
+            <WrapPanel x:Name="Header" Margin="0,0,0,4">
+                <TextBlock Text="{x:Static vm:VfText.Page}" Style="{StaticResource PageTitle}" VerticalAlignment="Center" Margin="0,0,12,4" />
+                <ui:StateBadge x:Name="StateBadge" Kind="{Binding Clocks.Kind}" Text="{Binding Clocks.Word}" Margin="0,0,0,4"
+                               Visibility="{Binding Clocks.HasWord, Converter={StaticResource BoolToVisibility}}" />
+            </WrapPanel>
+
+            <!-- The tuning could not be read, or the service is older than this window -->
+            <ui:InfoBar x:Name="ProblemBar" Kind="Problem" Title="{Binding ProblemTitle}" Message="{Binding ProblemMessage}"
+                        Margin="0,16,0,0"
+                        Visibility="{Binding HasProblem, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- A profile or a raise on trial, and Keep: the Limits page's bar -->
+            <ui:InfoBar x:Name="TrialBar" Kind="Attention" Title="{Binding TrialTitle}"
+                        Message="{Binding TrialText}" Margin="0,16,0,0"
+                        Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}">
+                <Button x:Name="KeepTrialButton" Content="Keep" Style="{StaticResource PrimaryButton}" Click="OnKeepTrial"
+                        IsEnabled="{Binding CanKeepTrial}" MinWidth="80"
+                        AutomationProperties.Name="{Binding TrialTitle}" />
+            </ui:InfoBar>
+            <TextBlock x:Name="KeepMessageLine" Text="{Binding KeepMessage}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                       Margin="0,8,0,0"
+                       Visibility="{Binding HasKeepMessage, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- The V/F curve: the modes, the curve, and the chosen mode's own controls -->
+            <Border x:Name="CurvePanel" Style="{StaticResource Card}" Margin="0,16,0,0"
+                    Visibility="{Binding Clocks.HasCurve, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel>
+                    <ItemsControl x:Name="ModeRow" ItemsSource="{Binding Clocks.Options}" IsTabStop="False"
+                                  AutomationProperties.Name="{x:Static vm:VfText.Name}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <RadioButton Style="{StaticResource ModeChoice}" Content="{Binding Label}"
+                                             IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                             IsEnabled="{Binding DataContext.Clocks.CanChoose, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                             AutomationProperties.Name="{Binding Label}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <!-- What is applied and what was there before, as a limit's row says it -->
+                    <TextBlock x:Name="ModeCaption" Text="{Binding Clocks.Caption}" Style="{StaticResource Caption}" Margin="0,2,0,0"
+                               TextWrapping="Wrap"
+                               Visibility="{Binding Clocks.HasCaption, Converter={StaticResource BoolToVisibility}}" />
+
+                    <ui:VfCurveEditor x:Name="CurveEditor" Curve="{Binding Clocks.Curve}" Margin="0,16,0,0" />
+
+                    <!-- Shape: the offset, and the voltage the curve is flat from -->
+                    <StackPanel x:Name="ShapePart" Visibility="{Binding Clocks.IsShape, Converter={StaticResource BoolToVisibility}}">
+                        <Grid x:Name="OffsetRow" Margin="0,20,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="{x:Static vm:VfText.Offset}" Style="{StaticResource BodyStrong}" VerticalAlignment="Bottom" />
+                            <TextBlock x:Name="OffsetText" Grid.Column="1" Text="{Binding Clocks.OffsetText}" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Bottom" />
+                            <!-- In steps of the curve (the control's step). Ends are bound before the position, which must lie between them -->
+                            <Slider x:Name="OffsetSlider" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,0" VerticalAlignment="Center"
+                                    Minimum="{Binding Clocks.OffsetMin, Mode=OneWay}" Maximum="{Binding Clocks.OffsetMax, Mode=OneWay}"
+                                    SmallChange="1" LargeChange="{x:Static vm:ClocksViewModel.OffsetLargeStep}" IsMoveToPointEnabled="True"
+                                    Value="{Binding Clocks.OffsetSteps, Mode=TwoWay}" IsEnabled="{Binding Clocks.CanChoose}"
+                                    AutomationProperties.Name="{x:Static vm:VfText.Offset}" />
+                        </Grid>
+                        <Grid x:Name="LimitRow" Margin="0,20,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="{x:Static vm:VfText.VoltageLimit}" Style="{StaticResource BodyStrong}" VerticalAlignment="Bottom" />
+                            <TextBlock x:Name="LimitText" Grid.Column="1" Text="{Binding Clocks.LimitText}" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Bottom" />
+                            <Slider x:Name="LimitSlider" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,0" VerticalAlignment="Center"
+                                    Minimum="0" Maximum="{Binding Clocks.LimitMax, Mode=OneWay}"
+                                    SmallChange="1" LargeChange="{x:Static vm:ClocksViewModel.LimitLargeStep}" IsMoveToPointEnabled="True"
+                                    Value="{Binding Clocks.LimitPosition, Mode=TwoWay}" IsEnabled="{Binding Clocks.CanChoose}"
+                                    AutomationProperties.Name="{x:Static vm:VfText.VoltageLimit}" />
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- Points: the selected point's values -->
+                    <TextBlock x:Name="SelectedPointText" Text="{Binding Clocks.Curve.SelectedText}" Style="{StaticResource Body}"
+                               Margin="0,12,0,0"
+                               Visibility="{Binding Clocks.IsPoints, Converter={StaticResource BoolToVisibility}}" />
+
+                    <!-- Read-only: the words of a limit's row -->
+                    <TextBlock x:Name="NoteLine" Text="{Binding Clocks.Note}" Style="{StaticResource Caption}" Margin="0,16,0,0"
+                               TextWrapping="Wrap"
+                               Visibility="{Binding Clocks.HasNote, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+            </Border>
+
+            <!-- The memory clock offset: the row the Limits page had, unchanged; a line when it cannot be changed -->
+            <Border x:Name="MemClockPanel" Style="{StaticResource Card}" Margin="0,12,0,0"
+                    Visibility="{Binding Clocks.HasMemClock, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel>
+                    <!-- The row keeps its own space above it; the card's padding stands in for it here -->
+                    <local:LimitRowView x:Name="MemClockRow" DataContext="{Binding Clocks.MemClock}" Margin="0,-20,0,0"
+                                        Visibility="{Binding DataContext.Clocks.MemClockIsMain, RelativeSource={RelativeSource AncestorType=local:ClocksView}, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock x:Name="MemClockLine" Text="{Binding Clocks.MemClock.DetailsLine}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                               Visibility="{Binding Clocks.MemClockIsLine, Converter={StaticResource BoolToVisibility}}" />
+                </StackPanel>
+            </Border>
+
+            <!-- Said once for the page while the curve or the memory clock offset is not yet confirmed -->
+            <TextBlock x:Name="FirstChangeLine" Text="{Binding Clocks.FirstChange}" Style="{StaticResource Caption}"
+                       TextWrapping="Wrap" Margin="0,16,0,0"
+                       Visibility="{Binding Clocks.HasFirstChange, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- Apply and Put back: the Limits page's own -->
+            <WrapPanel Margin="0,16,0,0">
+                <Button x:Name="ApplyButton" Content="Apply" Click="OnApply" Style="{StaticResource PrimaryButton}"
+                        IsEnabled="{Binding CanApplyPending}" MinWidth="96" Margin="0,0,8,4"
+                        Visibility="{Binding ApplyIsPrimary, Converter={StaticResource BoolToVisibility}}" />
+                <Button x:Name="ApplyDuringTrial" Content="Apply" Click="OnApply"
+                        IsEnabled="{Binding CanApplyPending}" MinWidth="96" Margin="0,0,8,4"
+                        Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}" />
+                <Button x:Name="PutBackButton" Content="Put back" Click="OnPutBack" MinWidth="96"
+                        IsEnabled="{Binding CanPutBack}" Margin="0,0,16,4" />
+            </WrapPanel>
+            <!-- What the last Apply or Put back came to, a refusal in the service's words -->
+            <TextBlock x:Name="OutcomeLine" Text="{Binding OutcomeText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                       Visibility="{Binding HasOutcome, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding OutcomeIsError}" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource ProblemBrush}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

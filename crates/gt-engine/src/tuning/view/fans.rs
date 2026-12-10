@@ -99,6 +99,7 @@ pub(super) fn fans(
         note,
         ceiling: None,
         fans: Some(shown),
+        vf_curve: None,
     };
     let own = range.map(|(min, max)| Own {
         min,
@@ -106,6 +107,7 @@ pub(super) fn fans(
         step: STEP_PERCENT,
         reported: Vec::new(),
         ceiling: None,
+        curve: None,
     });
     Some(Seen { info, own })
 }

@@ -104,6 +104,7 @@ fn save(name: &str, degrees: i32) -> Action {
     Action::Save {
         name: name.to_owned(),
         values: TuningValues { gpu_temp_limit_mc: Some(degrees * 1000), ..TuningValues::default() },
+        vf_curve: None,
     }
 }
 

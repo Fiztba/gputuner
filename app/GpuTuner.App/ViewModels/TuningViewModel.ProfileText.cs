@@ -70,10 +70,12 @@ public sealed partial class TuningViewModel
     /// <summary>
     /// What a profile sets, short, for its row on the main level: "Temperature 80 °C · Power
     /// 145 W". Values of a newer service are not named here; the full line in Details names them.
+    /// The V/F curve is said as its shape on the selected GPU's curve (<paramref name="controls"/>).
     /// </summary>
-    internal static string ShortProfileValues(TuningValues? values)
+    internal static string ShortProfileValues(TuningValues? values, Func<ControlId, ControlInfo?>? controls = null)
     {
         var parts = LimitValues.Known(values).Select(v => ShortName(v.Kind) + " " + v.Kind.Show(v.Value)).ToList();
+        if (VfText.Heading(LimitValues.VfCurve(values), controls?.Invoke(ControlId.VfCurve)) is { } vf) parts.Add(vf);
         if (FanText.Heading(LimitValues.Fans(values)) is { } fans) parts.Add(fans);
         if (parts.Count == 0) return LimitValues.IsEmpty(values) ? "Sets no value" : "Values this window does not show";
         return string.Join(" · ", parts);
@@ -136,18 +138,20 @@ public sealed partial class TuningViewModel
     /// The result line after the service applied a profile: each of <paramref name="sent"/>,
     /// the controls the profile sets, with the value the service read back.
     /// </summary>
-    internal static string ProfileAppliedMessage(string? name, ApplyResult result, IReadOnlyList<LimitKind> sent) =>
-        AppliedWords($"Applied {ProfileNamed(name)} and read back", result, sent);
+    internal static string ProfileAppliedMessage(
+        string? name, ApplyResult result, IReadOnlyList<LimitKind> sent, ControlInfo? curve = null) =>
+        AppliedWords($"Applied {ProfileNamed(name)} and read back", result, sent, curve);
 
     /// <summary>The result line after the service marked the applied profile as kept.</summary>
     internal static string ProfileKeptMessage(string? name, KeepResult result) =>
         $"Kept {ProfileNamed(result?.Profile?.Name ?? name)}: it is no longer on trial.";
 
     /// <summary>The result line after the service stored a new profile, in the words of what it stored.</summary>
-    internal static string ProfileSavedMessage(string? name, PutProfileResult result)
+    internal static string ProfileSavedMessage(
+        string? name, PutProfileResult result, ControlInfo? curve = null)
     {
         var text = "Saved " + ProfileNamed(result?.Profile?.Name ?? name);
-        return DescribeValues(result?.Profile?.Values) is { } what ? text + ": " + what + "." : text + ".";
+        return DescribeValues(result?.Profile?.Values, null, curve) is { } what ? text + ": " + what + "." : text + ".";
     }
 
     /// <summary>The result line after the service deleted a profile.</summary>

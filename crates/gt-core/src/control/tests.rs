@@ -75,6 +75,74 @@ fn tuning_values_combine_by_control() {
 }
 
 #[test]
+fn the_vf_curve_is_named_carried_and_shown_but_is_no_number() {
+    use crate::vf::{VfOffset, VfOffsets, VfSetting};
+    let none = TuningValues::default();
+    let curve = VfSetting::from(
+        VfOffsets::new(&[
+            VfOffset { index: 1, offset_khz: 15_000 },
+            VfOffset { index: 2, offset_khz: 15_000 },
+        ])
+        .unwrap(),
+    );
+    let values = TuningValues {
+        gpu_temp_limit_mc: Some(80_000),
+        vf_curve: Some(curve),
+        power_limit_mw: Some(150_000),
+        ..none
+    };
+    // On the wire as the contract shows it, after the temperature limit.
+    let json = serde_json::to_string(&values).unwrap();
+    assert_eq!(
+        json,
+        r#"{"gpu_temp_limit_mc":80000,"vf_curve":{"points":[{"index":1,"offset_khz":15000},{"index":2,"offset_khz":15000}]},"power_limit_mw":150000}"#
+    );
+    assert_eq!(serde_json::from_str::<TuningValues>(&json).unwrap(), values);
+    let unknown = r#"{"vf_curve":{"points":[],"limit_mv":900}}"#;
+    assert!(serde_json::from_str::<TuningValues>(unknown).is_err());
+    // Written second, after the temperature limit.
+    let order = [ControlId::GpuTempLimit, ControlId::VfCurve, ControlId::PowerLimit];
+    assert_eq!(values.controls(), order);
+    // Not one number: `value` and `with` answer `None`.
+    assert_eq!(values.value(ControlId::VfCurve), None);
+    assert_eq!(none.with(ControlId::VfCurve, 15_000), None);
+    assert_eq!(values.setting(ControlId::VfCurve), Some(ControlValue::Curve(curve)));
+    assert_eq!(ControlValue::Curve(curve).number(), None);
+    assert_eq!(ControlValue::Curve(curve).fans(), None);
+    assert_eq!(ControlValue::Number(1).curve(), None);
+    assert_eq!(ControlValue::Curve(curve).show(ControlId::VfCurve), "offset +15 MHz");
+    // Set, taken alone and overlaid like every other control.
+    let alone = TuningValues { vf_curve: Some(curve), ..none };
+    assert_eq!(none.with_setting(ControlId::VfCurve, ControlValue::Curve(curve)), Some(alone));
+    assert_eq!(none.with_setting(ControlId::Fans, ControlValue::Curve(curve)), None);
+    assert_eq!(none.with_setting(ControlId::VfCurve, ControlValue::Number(1)), None);
+    assert_eq!(values.only(ControlId::VfCurve), alone);
+    let own = VfSetting::from(
+        VfOffsets::new(&[
+            VfOffset { index: 1, offset_khz: 0 },
+            VfOffset { index: 2, offset_khz: 0 },
+        ])
+        .unwrap(),
+    );
+    let newer = TuningValues { vf_curve: Some(own), ..none };
+    assert_eq!(values.overlaid_with(&newer).vf_curve, Some(own));
+    assert_eq!(values.overlaid_with(&none).vf_curve, Some(curve));
+    // A shape is carried whole, and replaces points whole.
+    let shape = VfSetting::of_shape(crate::vf::VfShapeSetting { offset_khz: 45_000, limit_uv: Some(900_000) });
+    let shaped = TuningValues { vf_curve: Some(shape), ..none };
+    assert_eq!(
+        serde_json::to_string(&shaped).unwrap(),
+        r#"{"vf_curve":{"shape":{"offset_khz":45000,"limit_uv":900000}}}"#
+    );
+    assert_eq!(values.overlaid_with(&shaped).vf_curve, Some(shape));
+    assert_eq!(ControlValue::Curve(shape).show(ControlId::VfCurve), "offset +45 MHz, voltage limit 900 mV");
+    // A clock: never applied at start, and not reduce-only.
+    assert!(!alone.safe_for_start_up());
+    assert!(!ControlId::VfCurve.reduce_only());
+    assert_eq!(ControlId::VfCurve.label(), "the V/F curve");
+}
+
+#[test]
 fn only_values_that_cannot_make_the_gpu_unstable_are_safe_for_start_up() {
     // The temperature limit, and the power and current values this build
     // applies within the factory range only.
@@ -354,6 +422,7 @@ fn control_info_is_flat_on_the_wire_and_keeps_its_nulls() {
         note: Some("the first change is a test".into()),
         ceiling: None,
         fans: None,
+        vf_curve: None,
     };
     let json = serde_json::to_value(&info).unwrap();
     assert_eq!(
@@ -379,6 +448,7 @@ fn control_info_is_flat_on_the_wire_and_keeps_its_nulls() {
         note: None,
         ceiling: None,
         fans: None,
+        vf_curve: None,
     };
     let json = serde_json::to_value(&gone).unwrap();
     assert_eq!(json["state"], "unavailable");

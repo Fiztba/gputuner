@@ -1,0 +1,29 @@
+{
+  "id": 80,
+  "method": "apply",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "values": {
+      "vf_curve": {
+        "points": [
+          {
+            "index": 1,
+            "offset_khz": 45000
+          },
+          {
+            "index": 2,
+            "offset_khz": 45000
+          },
+          {
+            "index": 3,
+            "offset_khz": 45000
+          },
+          {
+            "index": 4,
+            "offset_khz": 45000
+          }
+        ]
+      }
+    }
+  }
+}

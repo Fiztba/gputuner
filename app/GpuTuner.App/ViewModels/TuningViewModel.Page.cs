@@ -137,7 +137,7 @@ public sealed partial class TuningViewModel
     public string TempFactoryText => _range is { } range ? Format.Degrees(range.MinMc) + " to " + Format.Degrees(range.MaxMc) : string.Empty;
 
     /// <summary>True when at least one limit stands on the main level.</summary>
-    public bool HasMainRows => _canChange || Limits.Any(row => row.IsMain);
+    public bool HasMainRows => _canChange || LimitsPageRows.Any(row => row.IsMain);
 
     /// <summary>The Limits page's line before the selected GPU's limits have been read.</summary>
     public const string ReadingLimits = "Reading the limits from the service.";
@@ -154,7 +154,7 @@ public sealed partial class TuningViewModel
     public bool ShowNothingToChange => Selected()?.Kind == TuningLoadKind.Loaded && !HasMainRows;
 
     /// <summary>True when Details has a line for a limit that is read-only, unavailable or has no usable range.</summary>
-    public bool HasDetailsRows => TempDetailsLine.Length > 0 || Limits.Any(row => row.IsInDetails);
+    public bool HasDetailsRows => TempDetailsLine.Length > 0 || LimitsPageRows.Any(row => row.IsInDetails);
 
     /// <summary>
     /// The short note that a first change is a test, once for the page, while a limit on the
@@ -163,7 +163,7 @@ public sealed partial class TuningViewModel
     /// </summary>
     public string FirstChangeNote =>
         (_canChange && Selected()?.TempLimit?.State == CapabilityState.Unverified)
-        || Limits.Any(row => row.IsMain && row.TestNote is not null)
+        || LimitsPageRows.Any(row => row.IsMain && row.TestNote is not null)
             ? FirstChangeShort
             : string.Empty;
 
@@ -177,7 +177,7 @@ public sealed partial class TuningViewModel
             var notes = new List<string>();
             if (_canChange && StateNote.Length > 0) notes.Add(StateNote);
             if (TestNote.Length > 0) notes.Add(TestNote);
-            foreach (var row in Limits.Where(r => r.IsMain && r.HasNote)) notes.Add(row.Name + ": " + row.Note);
+            foreach (var row in LimitsPageRows.Where(r => r.IsMain && r.HasNote)) notes.Add(row.Name + ": " + row.Note);
             return string.Join(" ", notes.Distinct(StringComparer.Ordinal));
         }
     }

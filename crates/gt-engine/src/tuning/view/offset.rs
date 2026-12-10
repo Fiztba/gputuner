@@ -79,6 +79,7 @@ pub(super) fn mem_clock_offset(
         note,
         ceiling: None,
         fans: None,
+        vf_curve: None,
     };
     // Nothing is accepted off the grid: the library takes whole MHz only.
     let own = range.map(|(min, max)| Own {
@@ -87,6 +88,7 @@ pub(super) fn mem_clock_offset(
         step: MEM_CLOCK_OFFSET_STEP_KHZ,
         reported: Vec::new(),
         ceiling: None,
+        curve: None,
     });
     Some(Seen { info, own })
 }

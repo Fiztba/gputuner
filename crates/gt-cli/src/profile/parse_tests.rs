@@ -40,7 +40,7 @@ fn of(action: Action, gpu: Option<&str>) -> ProfileCommand {
 
 fn save(name: &str, degrees: i32) -> Action {
     let values = TuningValues { gpu_temp_limit_mc: Some(degrees * 1000), ..TuningValues::default() };
-    Action::Save { name: name.to_owned(), values }
+    Action::Save { name: name.to_owned(), values, vf_curve: None }
 }
 
 /// One of each command that changes something.
@@ -89,7 +89,7 @@ fn bad_profile_arguments_are_usage_errors() {
     said(&["profile", "save"], "profile save needs a name and one or more of --temp-limit");
     let options = "--temp-limit <degrees C>, --power-limit <watts>, --core-current <amperes>, \
                    --input-current <amperes>, --memory-current <amperes>, --platform-budget \
-                   <watts>, --mem-clock-offset <MHz> or --fans <setting>";
+                   <watts>, --mem-clock-offset <MHz>, --vf-curve <MHz> or --fans <setting>";
     said(&["profile", "save"], options);
     said(&["profile", "save", "Quiet"], "profile save needs the values to store: one or more");
     said(&["profile", "save", "Quiet"], options);
@@ -257,7 +257,11 @@ fn save_takes_each_value_option_alone_or_several_together() {
     let words = ["--power-limit", "120", "profile", "save", "--platform-budget", "250", "Quiet"];
     assert_eq!(saving(&words), values(None, Some(120_000), Some(250_000)));
     let named = profiled(&["profile", "save", "Late night", "--power-limit", "95", "--gpu", "g1"]);
-    let late = Action::Save { name: "Late night".into(), values: values(None, Some(95_000), None) };
+    let late = Action::Save {
+        name: "Late night".into(),
+        values: values(None, Some(95_000), None),
+        vf_curve: None,
+    };
     assert_eq!(named, of(late, Some("g1")));
 }
 

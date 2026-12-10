@@ -235,7 +235,8 @@ public sealed class P61RenderingTests
                     WpfHost.UseTheme(WpfHost.Usual);
                 }
             });
-            Assert.Equal(["Overview", "Limits", "Profiles", "Power budget"], names.Item1);
+            // The limits of the example include the memory clock offset, which has the Clocks page (p62).
+            Assert.Equal(["Overview", "Limits", "Clocks", "Profiles", "Power budget"], names.Item1);
             Assert.Equal(["Overview", "Limits", "Fans", "Profiles", "Power budget"], names.Item2);
         }
     }

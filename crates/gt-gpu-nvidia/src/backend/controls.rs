@@ -19,6 +19,10 @@
 //!   platform controller's client ([`crate::nvapi::platform`]). Its
 //!   minimum is the controller's GPU target: the lowest envelope the
 //!   controller keeps.
+//! - *The V/F curve.* Read with the V/F table's three get calls, its range
+//!   with NVML's get call of the graphics clock offset, and written with the
+//!   table's set call ([`super::vf`], [`crate::nvapi::vf_write`]). It is
+//!   written right after the GPU temperature limit.
 //! - *The memory clock offset.* Read with NVML's get call and written with
 //!   NVML's set call, for the memory clock at performance state 0
 //!   ([`super::mem_clock`], [`crate::nvml::write`]). It is written after
@@ -27,11 +31,11 @@
 //!   set, or given back to the driver, with NVML's two fan set calls
 //!   ([`super::fans`], [`crate::nvml::write`]). They are written last.
 //!
-//! Those writes and the one in [`crate::nvapi::tuning`] are five of the six
+//! Those writes and the one in [`crate::nvapi::tuning`] are six of the seven
 //! places in this crate that change driver state, and `write_controls` here
 //! is the only caller of any of them but one: the fan speed is also set by
 //! `set_fan_speed`, for the engine's fan loop alone ([`super::fans`]). The
-//! sixth place, the platform controller's GPU target, is no control: it is
+//! seventh place, the platform controller's GPU target, is no control: it is
 //! written for the engine through `write_platform_target` alone
 //! ([`super::target`]).
 
@@ -47,6 +51,9 @@ use super::mem_clock::{
 };
 use super::power::{
     power_inputs, power_limits, read_platform, read_policies, PlatformUnavailable, PowerInputs,
+};
+use super::vf::{
+    graphics_offsets, offsets_to_write, plan_vf_write, read_vf_control, vf_reading, write_vf_curve,
 };
 use super::{via, NvidiaBackend};
 use crate::nvapi::platform::{packet_to_send, PlatformClient};
@@ -246,6 +253,16 @@ impl NvidiaBackend {
             Ok(dev) => read_mem_clock(dev),
             Err(error) => mem_clock_reading(Err(error.clone()), false),
         };
+        // The V/F curve: the table's get calls, and NVML's graphics clock
+        // offset for its range.
+        let range = match &dev {
+            Ok(dev) => graphics_offsets(dev),
+            Err(error) => Err(error.clone()),
+        };
+        let vf = match &gpu {
+            Ok(gpu) => read_vf_control(gpu, range),
+            Err(error) => vf_reading(Err(error.clone()), range, false),
+        };
         // The fans' range, through NVML's fan calls.
         let fans = match &dev {
             Ok(dev) => read_fans_control(dev),
@@ -254,15 +271,18 @@ impl NvidiaBackend {
                 vec![ItemError::new(ControlId::Fans.as_str(), error.clone())],
             ),
         };
+        read.value.extend(vf.value);
         read.value.extend(power.value);
         read.value.extend(currents.value);
         read.value.extend(mem_clock.value);
         read.value.extend(fans.value);
-        // In the order they are written in: the current limits come between
-        // the power limit and the platform power budget, then the memory
-        // clock offset, and the fans last. The sort is stable and every
-        // control has one reading at most.
+        // In the order they are written in: the V/F curve after the
+        // temperature limit, the current limits between the power limit and
+        // the platform power budget, then the memory clock offset, and the
+        // fans last. The sort is stable and every control has one reading at
+        // most.
         read.value.sort_by_key(|reading| reading.id);
+        read.errors.extend(vf.errors);
         read.errors.extend(power.errors);
         read.errors.extend(currents.errors);
         read.errors.extend(mem_clock.errors);
@@ -271,11 +291,13 @@ impl NvidiaBackend {
     }
 
     /// Writes the controls `values` names, in the fixed order of
-    /// `ControlId::ALL`: the GPU temperature limit, the power limit, the
-    /// core rail, input and memory rail current limits, the platform power
-    /// budget, the memory clock offset, the fans. **Writes to the driver and
-    /// to the platform controller.** Only `write_control` calls this, for the
-    /// engine's apply. It is the only caller of NVML's three set calls.
+    /// `ControlId::ALL`: the GPU temperature limit, the V/F curve, the power
+    /// limit, the core rail, input and memory rail current limits, the
+    /// platform power budget, the memory clock offset, the fans. **Writes to
+    /// the driver and to the platform controller.** Only `write_control`
+    /// calls this, for the engine's apply. It is the only caller of the V/F
+    /// table's set call, and of NVML's clock offset set call and fan
+    /// hand-back.
     ///
     /// The power limit and each current limit go to their policy's own
     /// limit: the policies are read once, at that moment, for all of them,
@@ -286,7 +308,11 @@ impl NvidiaBackend {
     /// else in its packet is changed.
     ///
     /// Every refusal that can be known beforehand, for every named control,
-    /// comes before the first write: no lever for the power limit or for a
+    /// comes before the first write: no set call for the V/F curve, no range
+    /// for it, a shape not made into offsets, points that are not the
+    /// curve's changeable points read now, or an offset outside the range
+    /// the library reports now (no step is judged here); no lever for the
+    /// power limit or for a
     /// current limit, or a value outside the range its policy reports now;
     /// no client that can write the envelope, or an envelope the packet read
     /// now refuses (zero, below the GPU target, or a packet that holds no
@@ -310,6 +336,7 @@ impl NvidiaBackend {
         // limits are taken apart by `plan_current_writes`.
         let TuningValues {
             gpu_temp_limit_mc,
+            vf_curve,
             power_limit_mw,
             core_rail_current_limit_ma: _,
             input_current_limit_ma: _,
@@ -320,8 +347,10 @@ impl NvidiaBackend {
         } = *values;
         let currents_named = names_a_current(values);
         let through_policies = power_limit_mw.is_some() || currents_named;
-        let named_through_nvapi =
-            gpu_temp_limit_mc.is_some() || through_policies || platform_envelope_mw.is_some();
+        let named_through_nvapi = gpu_temp_limit_mc.is_some()
+            || vf_curve.is_some()
+            || through_policies
+            || platform_envelope_mw.is_some();
         if !named_through_nvapi && mem_clock_offset_khz.is_none() && fans.is_none() {
             return Ok(());
         }
@@ -333,10 +362,23 @@ impl NvidiaBackend {
             Some(_) => Some(writable_client(libs.platform.as_ref(), |client| client.can_write())?),
             None => None,
         };
-        let gpu = if gpu_temp_limit_mc.is_some() || through_policies {
+        let gpu = if gpu_temp_limit_mc.is_some() || vf_curve.is_some() || through_policies {
             Some(self.nvapi_gpu(&libs)?)
         } else {
             None
+        };
+        // The V/F curve: the set call resolves, the range of the graphics
+        // clock offset is read now, and the points and offsets fit the curve
+        // and that range read now. The tables read for the check are
+        // dropped: the write reads them again right before its set call.
+        let vf_write = match (vf_curve, &gpu) {
+            (Some(setting), Some(gpu)) => {
+                let offsets = offsets_to_write(&setting)?;
+                let range = graphics_offsets(&self.nvml_device(&libs)?);
+                plan_vf_write(gpu, &offsets, &range)?;
+                Some(offsets)
+            }
+            _ => None,
         };
         // One read of the policy table for every policy write of this call.
         let policies = match (&gpu, through_policies) {
@@ -391,6 +433,13 @@ impl NvidiaBackend {
 
         if let (Some(limit_mc), Some(gpu)) = (gpu_temp_limit_mc, &gpu) {
             gpu.set_thermal_policy_limit_mc(limit_mc)?;
+        }
+        // The V/F curve, after the temperature limit: its range and its
+        // table read again right before its set call, and the table once
+        // after it.
+        if let (Some(offsets), Some(gpu)) = (vf_write, &gpu) {
+            let range = graphics_offsets(&self.nvml_device(&libs)?);
+            write_vf_curve(gpu, &offsets, &range)?;
         }
         // The power limit, then the current limits, in the order they are
         // written in.

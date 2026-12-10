@@ -145,6 +145,7 @@ pub(super) fn pending_entry() -> JournalEntry {
         // An earlier run of Windows.
         boot_session: Some(BootSession { started_unix_s: 1_000_000_000 }),
         platform_target_before_mw: None,
+        vf_shape_asked: None,
     }
 }
 

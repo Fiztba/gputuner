@@ -1,0 +1,64 @@
+{
+  "id": 83,
+  "ok": true,
+  "result": {
+    "state": {
+      "gpu": "pci-10de-2860-0100",
+      "status": "applied",
+      "applied": {
+        "vf_curve": {
+          "points": [
+            {
+              "index": 1,
+              "offset_khz": 45000
+            },
+            {
+              "index": 2,
+              "offset_khz": 45000
+            },
+            {
+              "index": 3,
+              "offset_khz": 30000
+            },
+            {
+              "index": 4,
+              "offset_khz": 0
+            }
+          ],
+          "shape": {
+            "offset_khz": 45000,
+            "limit_uv": 470000
+          }
+        }
+      },
+      "before": {
+        "vf_curve": {
+          "points": [
+            {
+              "index": 1,
+              "offset_khz": 0
+            },
+            {
+              "index": 2,
+              "offset_khz": 0
+            },
+            {
+              "index": 3,
+              "offset_khz": 0
+            },
+            {
+              "index": 4,
+              "offset_khz": 0
+            }
+          ]
+        }
+      },
+      "applied_at_unix_s": 1762790401,
+      "source": "manual",
+      "last_incident": null
+    },
+    "first_confirmed": [
+      "vf_curve"
+    ]
+  }
+}

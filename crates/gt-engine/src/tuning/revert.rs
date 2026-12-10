@@ -150,6 +150,8 @@ pub(super) fn settled_out(entry: &JournalEntry, settled: &[ControlId]) -> Journa
         applied: without(&entry.applied, settled),
         before: without(&entry.before, settled),
         platform_target_before_mw: entry.platform_target_before_mw.filter(|_| !target_back),
+        // The shape asked goes with the curve.
+        vf_shape_asked: entry.vf_shape_asked.filter(|_| !settled.contains(&ControlId::VfCurve)),
         ..entry.clone()
     }
 }

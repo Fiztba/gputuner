@@ -32,8 +32,8 @@ public sealed partial class TuningViewModel
 
     private bool CpuHasRows => _cpu?.HasRows == true;
 
-    /// <summary>True while a GPU slider was moved, or another fan setting chosen, and not yet sent.</summary>
-    private bool GpuMoved => _sliderMoved || MovedLimits().Count > 0 || Fans.Moved;
+    /// <summary>True while a GPU slider was moved, another fan setting chosen or the V/F curve changed, and not yet sent.</summary>
+    private bool GpuMoved => _sliderMoved || MovedLimits().Count > 0 || Fans.Moved || Clocks.Moved;
 
     /// <summary>The card shows while it has GPU rows, its one line, or CPU rows.</summary>
     public bool ShowsCard => ShowsLimitCard || CpuHasRows;

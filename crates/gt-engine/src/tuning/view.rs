@@ -2,7 +2,7 @@
 //! value. Pure: everything is worked out from a reading and what the engine
 //! knows, and nothing is read here.
 //!
-//! Every control here holds one number, and they share one ladder of
+//! Every control here has a range, and they share one ladder of
 //! states (`state_of`): `read_only` when its range is not known or holds no
 //! value, when the backend has no write path, when a write failed in this
 //! run, or when this engine cannot apply anything; `unverified` until a
@@ -14,16 +14,20 @@
 //!   current limits), and the platform power budget, in `limits`;
 //! - the memory clock offset, in `offset`;
 //! - the fans, whose setting is not one number, in `fans`: their range is
-//!   in percent, and what they hold is shown beside it.
+//!   in percent, and what they hold is shown beside it;
+//! - the V/F curve, whose setting is not one number either, in `curve`: the
+//!   range of every offset, in kHz, and the curve read beside it.
 
 use gt_core::baseline::BaselineValueId;
 use gt_core::{
     reduce_only_upper_bound, Baseline, CapabilityState, ControlId, ControlInfo, ControlReading,
-    FanSetting, FansReading, GpuError, Partial, PowerMap, GPU_TEMP_LIMIT_STEP_MC,
+    FanSetting, FansReading, GpuError, Partial, PowerMap, VfCurve, VfSetting,
+    GPU_TEMP_LIMIT_STEP_MC,
 };
 
 use super::write::error_about;
 
+mod curve;
 mod fans;
 mod limits;
 mod offset;
@@ -58,6 +62,10 @@ pub(crate) struct Known<'a> {
     /// For the fans: what the fan loop shows of the setting it runs, and a
     /// hand-back that is owed.
     pub fan_loop: Option<&'a super::LoopInfo>,
+    /// For the V/F curve, whose setting is not one number: what this app
+    /// has applied, when it has applied something: the offsets written,
+    /// with the shape they were made from where there was one.
+    pub applied_curve: Option<VfSetting>,
     /// What the control held before this app's first change, when this app
     /// has the control applied.
     pub before: Option<i64>,
@@ -103,6 +111,10 @@ pub(crate) struct Own {
     /// `override` level, while a raised ceiling is in force for the
     /// control; `None` otherwise. Always above `max` when it is there.
     pub ceiling: Option<i64>,
+    /// For the V/F curve: the curve read with the range, whose changeable
+    /// points and frequencies its offsets are checked against. `None` for
+    /// every other control.
+    pub curve: Option<VfCurve>,
 }
 
 /// One control as the engine sees it in one read.
@@ -148,6 +160,7 @@ fn unavailable(id: ControlId, reason: String) -> ControlInfo {
         note: None,
         ceiling: None,
         fans: None,
+        vf_curve: None,
     }
 }
 
@@ -260,6 +273,7 @@ pub(crate) fn temp_limit_info(
         note,
         ceiling: None,
         fans: None,
+        vf_curve: None,
     }
 }
 
@@ -272,7 +286,8 @@ pub(crate) fn temp_limit_info(
 /// there when the backend reported a reading for it, or an error under its
 /// wire name; a backend that says nothing about one has no such control.
 /// So are the fans, whose setting comes from `fans`, the read of the fans
-/// made beside `read` (`None` when it was not made).
+/// made beside `read` (`None` when it was not made), and the V/F curve,
+/// whose points come from `curve`, the read of the curve made beside it.
 ///
 /// `known` gives what the engine knows about each control. `map` is the map
 /// of the firmware image held for the GPU, built now; the caller builds it
@@ -280,11 +295,13 @@ pub(crate) fn temp_limit_info(
 pub(crate) fn all<'k>(
     read: &Partial<Vec<ControlReading>>,
     fans: Option<&Result<FansReading, GpuError>>,
+    curve: Option<&Partial<Option<VfCurve>>>,
     known: impl Fn(ControlId) -> Known<'k>,
     map: Option<&PowerMap>,
 ) -> Vec<Seen> {
     let temp_limit = temp_limit_info(read, &known(ControlId::GpuTempLimit));
     let mut seen = vec![Seen { info: temp_limit, own: None }];
+    seen.extend(curve::vf_curve(read, curve, &known(ControlId::VfCurve)));
     seen.extend(limits::factory_limits(read, &known, map));
     seen.extend(limits::platform_budget(read, &known(ControlId::PlatformEnvelope)));
     seen.extend(offset::mem_clock_offset(read, &known(ControlId::MemClockOffset)));

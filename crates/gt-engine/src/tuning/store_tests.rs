@@ -38,6 +38,7 @@ fn entry(gpu: &str, applied_mc: i32) -> JournalEntry {
         profile: None,
         boot_session: Some(BootSession { started_unix_s: 1_762_700_000 }),
         platform_target_before_mw: None,
+        vf_shape_asked: None,
     }
 }
 

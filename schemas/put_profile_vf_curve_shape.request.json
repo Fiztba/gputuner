@@ -1,0 +1,20 @@
+{
+  "id": 84,
+  "method": "put_profile",
+  "params": {
+    "profile": {
+      "id": null,
+      "name": "Undervolt",
+      "gpu": "pci-10de-2860-0100",
+      "values": {
+        "vf_curve": {
+          "shape": {
+            "offset_khz": 45000,
+            "limit_uv": 470000
+          }
+        }
+      },
+      "apply_at_start": false
+    }
+  }
+}

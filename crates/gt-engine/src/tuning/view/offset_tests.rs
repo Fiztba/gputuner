@@ -102,6 +102,6 @@ fn it_is_listed_after_the_platform_power_budget() {
         writable: true,
     };
     read.value.insert(0, budget);
-    let ids: Vec<ControlId> = all(&read, None, |_| Known::default(), None).iter().map(|s| s.info.id).collect();
+    let ids: Vec<ControlId> = all(&read, None, None, |_| Known::default(), None).iter().map(|s| s.info.id).collect();
     assert_eq!(ids, [ControlId::GpuTempLimit, ControlId::PlatformEnvelope, ID]);
 }

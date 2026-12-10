@@ -257,6 +257,7 @@ internal sealed partial class FakeTuning
     private JsonObject? ControlOfLocked(string key)
     {
         if (key == FansKey) return FansControlLocked();
+        if (key == VfKey) return VfControlLocked();
         var id = key[..key.LastIndexOf('_')];
         return id == "gpu_temp_limit" ? _control : _limits.FirstOrDefault(c => c["id"]!.GetValue<string>() == id);
     }
@@ -280,6 +281,12 @@ internal sealed partial class FakeTuning
             if (key == FansKey)
             {
                 if (RefuseFansLocked(control, node!, values) is { } fansRefusal) return fansRefusal;
+                continue;
+            }
+
+            if (key == VfKey)
+            {
+                if (RefuseVfLocked(control, node!) is { } vfRefusal) return vfRefusal;
                 continue;
             }
 
@@ -341,6 +348,15 @@ internal sealed partial class FakeTuning
                 continue;
             }
 
+            if (key == VfKey)
+            {
+                // The journal records the offsets in force before; a put back writes them again.
+                // What is applied is the points written, with the shape they were made from.
+                if (!before.ContainsKey(key)) before[key] = control[VfKey]?["offsets"]?.DeepClone();
+                applied[key] = ApplyVfLocked(control, node!).DeepClone();
+                continue;
+            }
+
             var value = Long(node!);
             if (!before.ContainsKey(key)) before[key] = control["current"]?.DeepClone();
             applied[key] = value;
@@ -363,9 +379,10 @@ internal sealed partial class FakeTuning
     {
         foreach (var control in _limits.Prepend(_control)) control["applied"] = null;
         HandFansBackLocked();
+        PutVfBackLocked(before?[VfKey]);
         foreach (var (key, node) in before ?? [])
         {
-            if (key == FansKey) continue;
+            if (key is FansKey or VfKey) continue;
             if (ControlOfLocked(key) is { } control && node is not null) control["current"] = Long(node);
         }
     }

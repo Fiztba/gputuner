@@ -9,7 +9,7 @@ use crate::tune::tests::{Answer, Fake, NVIDIA, NVIDIA_LABEL};
 const QUIET: &str = "p-3f9a1c0e5b7d2a41";
 
 fn save(name: &str, values: TuningValues) -> Action {
-    Action::Save { name: name.to_owned(), values }
+    Action::Save { name: name.to_owned(), values, vf_curve: None }
 }
 
 fn power(power_mw: Option<u32>, budget_mw: Option<u32>) -> TuningValues {

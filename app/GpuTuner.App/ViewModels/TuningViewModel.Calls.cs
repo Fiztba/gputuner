@@ -113,7 +113,7 @@ public sealed partial class TuningViewModel
             foreach (var row in above) _raiseConfirmed.Add((gpu, row.Id));
         }
 
-        if (await SendApply(client, gpu, sent, FansSending())) await FollowWithCpuAsync(client);
+        if (await SendApply(client, gpu, sent, FansSending(), VfSending())) await FollowWithCpuAsync(client);
     }
 
     /// <summary>After a GPU apply that ended well: the moved CPU limits, as one clause of its line.</summary>
@@ -123,25 +123,29 @@ public sealed partial class TuningViewModel
     }
 
     /// <summary>
-    /// One apply of <paramref name="sent"/> and, when it is given, the fan setting
-    /// <paramref name="fans"/>; its outcome is the line under the buttons. True when it ended well.
+    /// One apply of <paramref name="sent"/> and, when they are given, the fan setting
+    /// <paramref name="fans"/> and the V/F curve's shape or points <paramref name="vfCurve"/>; its outcome
+    /// is the line under the buttons. True when it ended well.
     /// </summary>
     private Task<bool> SendApply(
-        ServiceClient client, string gpu, IReadOnlyList<(LimitKind Kind, long Value)> sent, FanSetting? fans)
+        ServiceClient client, string gpu, IReadOnlyList<(LimitKind Kind, long Value)> sent, FanSetting? fans,
+        VfSetting? vfCurve)
     {
         // A refusal of a value above the factory maximum is given in the service's words: it
         // says what it needs, which the window's sentence about tuning rights would not.
         var raised = sent.Any(entry => Limits.FirstOrDefault(row => row.Kind == entry.Kind) is { Range: { } range }
                                        && range.IsAbove(entry.Value));
-        var values = LimitValues.Make(sent, fans);
+        var values = LimitValues.Make(sent, fans, vfCurve);
         var kinds = sent.Select(entry => entry.Kind).ToList();
         if (fans is not null) kinds.Add(LimitKinds.Fans);
+        if (vfCurve is not null) kinds.Add(LimitKinds.VfCurve);
+        var curve = CurveControl();
         return RunAsync(client, gpu, new CardCall(
             Methods.Apply,
             async (service, ct) =>
             {
                 var result = await service.ApplyAsync(gpu, values, ct);
-                return new CallAnswer(AppliedMessage(result, kinds), result.State);
+                return new CallAnswer(AppliedMessage(result, kinds, curve), result.State);
             },
             "Not applied. ", raised ? null : NotPermitted, OutcomeUnknown, ConnectionLost) { ChangesTuning = true });
     }
@@ -169,12 +173,13 @@ public sealed partial class TuningViewModel
 
     private Task<bool> RevertAsync(ServiceClient client, string gpu)
     {
+        var curve = CurveControl();
         return RunAsync(client, gpu, new CardCall(
             Methods.Revert,
             async (service, ct) =>
             {
                 var result = await service.RevertAsync(gpu, ct);
-                return new CallAnswer(RestoredMessage(result), result.State);
+                return new CallAnswer(RestoredMessage(result, curve), result.State);
             },
             "Not put back. ", NotPermitted, OutcomeUnknown, ConnectionLost) { ChangesTuning = true });
     }
@@ -211,7 +216,8 @@ public sealed partial class TuningViewModel
                 .ToList();
             return TuningLoad.Loaded(
                 controls.Controls.FirstOrDefault(c => c is { Id: ControlId.GpuTempLimit }), state, limits,
-                controls.Controls.FirstOrDefault(c => c is { Id: ControlId.Fans }));
+                controls.Controls.FirstOrDefault(c => c is { Id: ControlId.Fans }),
+                controls.Controls.FirstOrDefault(c => c is { Id: ControlId.VfCurve }));
         }
         catch (OlderServiceException)
         {

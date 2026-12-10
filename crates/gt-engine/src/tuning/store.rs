@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use gt_core::identity::PciIds;
-use gt_core::{ControlId, GpuId, TuningIncident, TuningSource, TuningValues};
+use gt_core::{ControlId, GpuId, TuningIncident, TuningSource, TuningValues, VfShapeSetting};
 use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -83,6 +83,15 @@ pub struct JournalEntry {
     /// entry such a build wrote has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_target_before_mw: Option<u32>,
+    /// Where the V/F curve in `applied` was made from a shape: that shape
+    /// exactly as it was asked (`applied` holds it with its limit at the
+    /// voltage of the point it was taken at). What a profile that holds a
+    /// shape is compared with to tell that it is what is applied. Left out
+    /// of the file when there is none, so that an entry without one reads
+    /// the same to the build before; an entry that build wrote has none, and
+    /// is then compared by the shape `applied` holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vf_shape_asked: Option<VfShapeSetting>,
 }
 
 /// The newest incident of one GPU, as stored.

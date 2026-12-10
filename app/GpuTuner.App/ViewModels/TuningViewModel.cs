@@ -208,7 +208,7 @@ public sealed partial class TuningViewModel : ObservableObject
 
     private bool GpuMayApply =>
         !_unknown
-        && (_canChange || MovedLimits().Count > 0 || Fans.Moved)
+        && (_canChange || MovedLimits().Count > 0 || Fans.Moved || Clocks.Moved)
         && (MovedAbove() is null || Elevated())
         && (!MovedWouldRaise() || (Override is { IsBusy: false } && Obstacle() is null));
 
@@ -402,6 +402,7 @@ public sealed partial class TuningViewModel : ObservableObject
         RaiseEnabled();
         // After the profiles' switches: whether the fans are on trial follows the rows' state.
         RenderFans(load);
+        RenderClocks(load);
         RenderPage(load);
     }
 

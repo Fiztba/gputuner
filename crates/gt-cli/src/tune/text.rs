@@ -11,7 +11,10 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use gt_core::{ControlId, ControlUnit};
+use gt_core::{
+    shape_of, ControlId, ControlUnit, VfCurve, VfCurveInfo, VfOffsets, VfSetting, VfShape,
+    VF_STEP_FLOOR_KHZ,
+};
 use serde_json::Value;
 
 use super::when;
@@ -78,6 +81,14 @@ fn in_unit(id: &str, unit: &Value, value: &Value) -> String {
 /// shown in the unit as people read it; any other keeps the generic
 /// rendering of its field.
 pub(crate) fn values(set: &Value) -> String {
+    values_with(set, None)
+}
+
+/// [`values`], with the V/F curve said by its shape where the set holds one,
+/// and otherwise in the form its points have on `curve`, the GPU's curve,
+/// when that is known: `offset +45 MHz, voltage limit 900 mV`. Without it,
+/// points with a voltage limit are said as `changed at N points`.
+pub(crate) fn values_with(set: &Value, curve: Option<&VfCurve>) -> String {
     let one = |(key, value): (&String, &Value)| {
         let name = without_unit(key);
         let unit = known(name).map(ControlId::unit).filter(|unit| key.ends_with(suffix(*unit)));
@@ -85,6 +96,8 @@ pub(crate) fn values(set: &Value) -> String {
             (Some(unit), Some(number)) => unit.format(number),
             // The fans hold a setting in words: `fixed 60 %`.
             _ if key == ControlId::Fans.as_str() => fan_setting(value),
+            // The V/F curve in its form: `offset +45 MHz`.
+            _ if key == ControlId::VfCurve.as_str() => curve_form(value, curve),
             _ => scalar(key, value),
         };
         format!("{} {shown}", heading(name))
@@ -116,13 +129,95 @@ fn fan_setting(value: &Value) -> String {
     }
 }
 
+/// A setting of the V/F curve as the wire carries it, in words. One that
+/// holds a shape (what is applied from a shape, a profile that holds one)
+/// is said as its shape: `offset +45 MHz, voltage limit 900 mV`. Points
+/// alone are said in the form they have on `curve` ([`gt_core::shape_of`]):
+/// `the GPU's own`, `offset +45 MHz`, `offset +45 MHz, voltage limit 900
+/// mV`, `changed at 12 points`; without the curve, only the first two and
+/// the last can be told apart. A setting this build cannot read keeps the
+/// generic rendering.
+fn curve_form(value: &Value, curve: Option<&VfCurve>) -> String {
+    let Ok(setting) = serde_json::from_value::<VfSetting>(value.clone()) else {
+        return scalar("vf_curve", value);
+    };
+    if let Some(shape) = setting.shape() {
+        return shape.shape().text();
+    }
+    let Some(offsets) = setting.offsets() else { return scalar("vf_curve", value) };
+    offsets_form(&offsets, curve).text()
+}
+
+/// The form of `offsets` on `curve`, or, without it, the form the offsets
+/// alone tell.
+fn offsets_form(offsets: &VfOffsets, curve: Option<&VfCurve>) -> VfShape {
+    match curve {
+        Some(curve) => shape_of(curve, offsets),
+        None if offsets.is_own() => VfShape::Own,
+        None => match offsets.points() {
+            [first, rest @ ..] if rest.iter().all(|point| point.offset_khz == first.offset_khz) => {
+                VfShape::Offset { offset_khz: first.offset_khz }
+            }
+            _ => VfShape::Other { changed: offsets.changed() },
+        },
+    }
+}
+
+/// What a control `vf_curve` of a `get_controls` reply shows of the curve,
+/// with the curve's step, when it is there and this build can read it. A
+/// reply without a step is read with the step of 1 MHz.
+fn curve_info(control: &Value) -> Option<(VfCurveInfo, i64)> {
+    let info: VfCurveInfo = serde_json::from_value(control["vf_curve"].clone()).ok()?;
+    let step = control["step"].as_i64().filter(|step| *step > 0).unwrap_or(VF_STEP_FLOOR_KHZ);
+    Some((info, step))
+}
+
+/// The GPU's V/F curve in a control `vf_curve` of a `get_controls` reply,
+/// when it is there and this build can read it.
+fn curve_of(control: &Value) -> Option<VfCurve> {
+    curve_info(control).map(|(info, step)| info.curve(step))
+}
+
+/// The lines of the V/F curve beside its control: the form it is in now and
+/// the one applied, and its points: how many, how many can be changed, and
+/// the voltages they span. While the offsets in force are those GPUTuner
+/// wrote from a shape, the curve is in that shape now
+/// ([`VfCurveInfo::name`]), however the GPU's own curve has moved since.
+fn curve_lines(out: &mut String, control: &Value, applied_known: bool) {
+    let shown = &control["vf_curve"];
+    let curve = curve_of(control);
+    let named = curve_info(control).and_then(|(info, step)| info.name(step));
+    let now = match (&shown["offsets"], named) {
+        (Value::Null, _) => format!("{NA} (an offset could not be read)"),
+        (_, Some(shape)) => shape.text(),
+        (offsets, None) => curve_form(offsets, curve.as_ref()),
+    };
+    let _ = writeln!(out, "      now: {now}");
+    let applied = match &shown["applied"] {
+        Value::Null if applied_known => "nothing".to_owned(),
+        Value::Null => NA.to_owned(),
+        offsets => curve_form(offsets, curve.as_ref()),
+    };
+    let _ = writeln!(out, "      applied by GPUTuner: {applied}");
+    if let Some(curve) = &curve {
+        let changeable = curve.points.iter().filter(|point| point.editable).count();
+        let volts: Vec<u32> = curve.points.iter().filter_map(|point| point.voltage_uv).collect();
+        let span = match (volts.iter().min(), volts.iter().max()) {
+            (Some(low), Some(high)) => format!(", {} mV to {} mV", low / 1000, high / 1000),
+            _ => String::new(),
+        };
+        let _ = writeln!(out, "      points: {} ({changeable} can be changed){span}", curve.points.len());
+    }
+}
+
 /// The lines of one control: its state with the reason or the note, the
 /// value now, the value this app applied, the range, the ceiling when a
 /// raised one is in force, and the step.
 /// `applied_known` is false when what is applied could not be read: a
 /// control that names no applied value is then not said to have none.
 /// The fans have no one number: their setting now and the one applied come
-/// from `fans`, followed by a line for each fan.
+/// from `fans`, followed by a line for each fan. Nor has the V/F curve: its
+/// form now and the one applied come from `vf_curve` ([`curve_lines`]).
 fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
     let unit = &control["unit"];
     let id = control["id"].as_str().unwrap_or("unnamed control");
@@ -142,18 +237,22 @@ fn control_lines(out: &mut String, control: &Value, applied_known: bool) {
         return;
     }
     let fans = &control["fans"];
-    let now = match &fans["setting"] {
-        _ if fans.is_null() => value("current"),
-        Value::Null => "not at one setting".to_owned(),
-        setting => fan_setting(setting),
-    };
-    let _ = writeln!(out, "      now: {now}");
-    let applied = match (&control["applied"], &fans["applied"]) {
-        (_, setting) if !setting.is_null() => fan_setting(setting),
-        (Value::Null, _) if applied_known => "nothing".to_owned(),
-        _ => value("applied"),
-    };
-    let _ = writeln!(out, "      applied by GPUTuner: {applied}");
+    if !control["vf_curve"].is_null() {
+        curve_lines(out, control, applied_known);
+    } else {
+        let now = match &fans["setting"] {
+            _ if fans.is_null() => value("current"),
+            Value::Null => "not at one setting".to_owned(),
+            setting => fan_setting(setting),
+        };
+        let _ = writeln!(out, "      now: {now}");
+        let applied = match (&control["applied"], &fans["applied"]) {
+            (_, setting) if !setting.is_null() => fan_setting(setting),
+            (Value::Null, _) if applied_known => "nothing".to_owned(),
+            _ => value("applied"),
+        };
+        let _ = writeln!(out, "      applied by GPUTuner: {applied}");
+    }
     // A fan setting the service holds: the speed it commands now, and the
     // guard only while it holds.
     if let Some(percent) = fans["commanded_percent"].as_u64() {
@@ -285,14 +384,17 @@ pub(crate) fn first_confirmed_lines(out: &mut String, first_confirmed: &Value) {
 /// incident. `unknown` is why the state could not be read, when it could
 /// not; it is then never shown as "nothing". A state whose status is
 /// `unknown` is shown as that, with the newest incident's detail as the
-/// reason. `names` are the profiles' names by id.
+/// reason. `names` are the profiles' names by id. `curve` is the GPU's V/F
+/// curve, when its control shows it.
 fn state_lines(
     out: &mut String,
     state: &Value,
     unknown: &Value,
     names: &HashMap<String, String>,
     now_unix_s: u64,
+    curve: Option<&VfCurve>,
 ) {
+    let values = |set: &Value| values_with(set, curve);
     if let Some(reason) = unknown.as_str() {
         let _ = writeln!(out, "  applied: {NA} ({reason})");
         return;
@@ -402,20 +504,22 @@ pub fn show(combined: &Value, names: &HashMap<String, String>, now_unix_s: u64) 
         for control in controls {
             control_lines(&mut out, control, applied_known);
         }
-        state_lines(&mut out, &gpu["state"], unknown, names, now_unix_s);
+        let curve = controls.iter().find(|control| control["id"] == "vf_curve").and_then(curve_of);
+        state_lines(&mut out, &gpu["state"], unknown, names, now_unix_s, curve.as_ref());
     }
     out
 }
 
 /// `tune set`: what is applied now, what was there before this app's first
 /// change, each control this write confirmed for the first time, and
-/// `put_back`, the command that undoes it. `reply` is the `apply` result.
-pub fn set(source: &str, gpu: &str, reply: &Value, put_back: &str) -> String {
+/// `put_back`, the command that undoes it. `reply` is the `apply` result;
+/// `curve` the GPU's V/F curve, when it was read for a form of it.
+pub fn set(source: &str, gpu: &str, reply: &Value, put_back: &str, curve: Option<&VfCurve>) -> String {
     let state = &reply["state"];
     let mut out = String::new();
     let _ = writeln!(out, "applied to GPU {gpu}, source: {source}");
-    let _ = writeln!(out, "  applied now: {}", values(&state["applied"]));
-    let _ = writeln!(out, "  before GPUTuner's first change: {}", values(&state["before"]));
+    let _ = writeln!(out, "  applied now: {}", values_with(&state["applied"], curve));
+    let _ = writeln!(out, "  before GPUTuner's first change: {}", values_with(&state["before"], curve));
     first_confirmed_lines(&mut out, &reply["first_confirmed"]);
     let _ = writeln!(out, "To put back what was there before: {put_back}");
     out

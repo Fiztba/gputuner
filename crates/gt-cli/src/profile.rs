@@ -7,9 +7,12 @@
 //!   answer it as far as it can read the profiles file.
 //! - `profile save <name>` with one or more of `--temp-limit <degrees C>`,
 //!   `--power-limit <watts>`, `--core-current <amperes>`, `--input-current
-//!   <amperes>`, `--memory-current <amperes>` and `--platform-budget <watts>`
+//!   <amperes>`, `--memory-current <amperes>`, `--platform-budget <watts>`,
+//!   `--mem-clock-offset <MHz>`, `--vf-curve <form>` and `--fans <setting>`
 //!   creates a profile for a GPU's model, or changes those values of the one
-//!   with that name (`put_profile`).
+//!   with that name (`put_profile`). A form of the V/F curve is stored as
+//!   the offset of every point, worked out against the GPU's curve as it is
+//!   read at that moment.
 //! - `profile apply <name>` applies one (`apply` with its id), `profile keep`
 //!   marks the one applied to a GPU as kept (`keep`), `profile delete
 //!   <name>` deletes one (`delete_profile`), and `profile at-start <name>
@@ -44,8 +47,11 @@ pub enum Action {
     /// List the stored profiles.
     List,
     /// Create the profile `name` for the GPU's model with `values`, or
-    /// change the values of the one with that name.
-    Save { name: String, values: TuningValues },
+    /// change the values of the one with that name. `vf_curve` is a form of
+    /// the V/F curve as the shape it names, which the profile holds as it
+    /// is; the service judges it against the GPU's curve when it is stored
+    /// and makes it into offsets at each apply.
+    Save { name: String, values: TuningValues, vf_curve: Option<gt_core::VfShapeSetting> },
     /// Apply the profile with this name.
     Apply(String),
     /// Mark the profile applied to the GPU as kept.
@@ -97,8 +103,8 @@ fn name_of(typed: &str) -> Result<String, CliError> {
 /// The value options of `profile save`, with what each takes, for messages.
 const VALUE_OPTIONS: &str = "--temp-limit <degrees C>, --power-limit <watts>, --core-current \
                              <amperes>, --input-current <amperes>, --memory-current <amperes>, \
-                             --platform-budget <watts>, --mem-clock-offset <MHz> or --fans \
-                             <setting>";
+                             --platform-budget <watts>, --mem-clock-offset <MHz>, --vf-curve \
+                             <MHz> or --fans <setting>";
 
 /// Parses what follows `profile`. `gpu` is the value of `--gpu` and
 /// `options` the value options, as they were given.
@@ -118,13 +124,14 @@ pub fn parse(
         ["save", name] => {
             let name = name_of(name)?;
             let values = options.values()?;
-            if values.is_empty() {
+            let vf_curve = options.vf_form()?;
+            if values.is_empty() && vf_curve.is_none() {
                 return Err(usage(format!(
                     "profile save needs the values to store: one or more of {VALUE_OPTIONS} \
                      ({EXAMPLE})"
                 )));
             }
-            Action::Save { name, values }
+            Action::Save { name, values, vf_curve }
         }
         ["apply" | "delete" | "at-start"] => {
             return Err(usage(format!("profile {} needs a profile's name", words[0])))
@@ -262,9 +269,13 @@ pub fn run(
             }
             Ok(text::kept(name, &gpu.label(), &reply["profile"], which(&gpu).as_deref()))
         }
-        Action::Save { name: typed, values } => {
+        Action::Save { name: typed, values, vf_curve } => {
             let profiles = stored(source)?;
             let (gpu, existing) = pick::for_save(gpus, wanted, &profiles, typed)?;
+            let mut values = *values;
+            if let Some(shape) = vf_curve {
+                values.vf_curve = Some((*shape).into());
+            }
             let mut values_sent = existing.map_or_else(|| json!({}), |p| p["values"].clone());
             let Some(object) = values_sent.as_object_mut() else {
                 return Err(CliError::Data("a stored profile carries no values".into()));

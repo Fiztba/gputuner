@@ -42,6 +42,7 @@ pub mod telemetry;
 pub mod text;
 pub mod thermal_rule;
 pub mod tuning;
+pub mod vf;
 
 pub use backend::{BackendDescription, BackendHealth, GpuBackend, ItemError, Partial};
 pub use baseline::{
@@ -74,6 +75,12 @@ pub use fans::{
     NO_FANS_OF_ITS_OWN, RUN_BY_THE_LOOP,
 };
 pub use curve::{VfCurve, VfPoint};
+pub use vf::{
+    curve_name, in_place as vf_in_place, inward_range, limit_shape, make_shape, offset_in_steps,
+    offset_shape, resolve_vf, shape_of, validate_vf, vf_step_khz, VfCurveInfo, VfInPlace,
+    VfOffset, VfOffsets, VfPointNow, VfRefusal, VfSetting, VfShape, VfShapeError,
+    VfShapeSetting, MAX_VF_POINTS, VF_STEP_FLOOR_KHZ, VF_STEP_MIN_POINTS,
+};
 pub use error::GpuError;
 pub use identity::{
     BusLocation, CpuInfo, CpuVendor, DriverInfo, GpuId, GpuIdentity, GpuVendor, MachineInfo,

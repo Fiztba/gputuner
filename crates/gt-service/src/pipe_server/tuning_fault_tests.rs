@@ -114,6 +114,7 @@ fn values_journaled_for_another_gpu_model_are_not_put_back_on_this_one() {
         profile: None,
         boot_session: None,
         platform_target_before_mw: None,
+        vf_shape_asked: None,
     });
     save_journal(&dir, &test_trust(), &journal).unwrap();
     limit.set_current(80_000);

@@ -126,7 +126,7 @@ impl Source for Fake {
 }
 
 pub(crate) fn tune(action: Action, gpu: Option<&str>) -> Tune {
-    Tune { action, gpu: gpu.map(str::to_owned) }
+    Tune { action, gpu: gpu.map(str::to_owned), vf_curve: None }
 }
 
 /// `tune set temp-limit <degrees>`.

@@ -122,7 +122,7 @@ public sealed class ProfileRowViewModel : ObservableObject
         Profile = profile;
         Name = profile.Name;
         ValuesText = TuningViewModel.DescribeProfileValues(profile.Values, controls);
-        ShortValues = TuningViewModel.ShortProfileValues(profile.Values);
+        ShortValues = TuningViewModel.ShortProfileValues(profile.Values, controls);
         StateText = TuningViewModel.DescribeProfileState(profile);
         StateIsCaution = profile.State is ProfileState.Failed or ProfileState.Suspect;
         ApplyAtStart = profile.ApplyAtStart;

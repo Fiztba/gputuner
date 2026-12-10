@@ -13,9 +13,11 @@ using Xunit;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The memory clock offset's row on the Limits page as the window really builds it: set to an
-/// exact value with the keyboard, and laid out in the window's real frame, light and dark, at the
-/// window's smallest and usual sizes, at 0, on trial at +150 MHz, and unavailable: the design's
+/// The memory clock offset's row, on the Clocks page since local/briefs/p62-vf-b.md (the Limits
+/// page before), as the window really builds it: set to an exact value with the keyboard, and laid
+/// out in the window's real frame, light and dark, at the window's smallest and usual sizes, at 0
+/// and on trial at +150 MHz on the Clocks page, and unavailable, on the Limits page, which then
+/// says nothing of it anywhere: the design's
 /// rules (<see cref="DesignRules"/>), the contrast check and the layout check. Nothing is shown;
 /// every call goes to the fake service.
 /// </summary>
@@ -78,16 +80,27 @@ public sealed class P60RenderingTests
         }
     }
 
+    /// <summary>Every visual below <paramref name="root"/>.</summary>
+    private static IEnumerable<DependencyObject> Visuals(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var below in Visuals(child)) yield return below;
+        }
+    }
+
     [Fact]
     public async Task AnExactValueIsSetWithTheKeyboard()
     {
-        await using var session = await TuningSession.StartAsync(s => s.Tuning.ServeLimits(), ui: WpfHost.Ui);
+        // The row is on the Clocks page now (local/briefs/p62-vf-b.md), the same row as on the Limits page before.
+        await using var session = await TuningSession.StartAsync(s => s.Tuning.ServeLimits(), ui: WpfHost.Ui, page: MainViewModel.ClocksPageIndex);
         var (board, slider) = await session.Ui.RunAsync(async () =>
         {
-            var board = new LaidOutDashboard(session.Window, LaidOutPages.PageWidths[1]);
-            await Idle();
-            board.Layout();
-            return (board, board.LimitRow(RowName).OfType<Slider>().Single());
+            var board = await LayOut(session.Window, LaidOutPages.Usual, null);
+            var row = (FrameworkElement)board.View.ClocksViewPage.FindName("MemClockRow");
+            return (board, Visuals(row).OfType<Slider>().Single());
         });
 
         string Value() => session.Card.Limits.Single(r => r.Id == ControlId.MemClockOffset).ValueText;
@@ -130,12 +143,21 @@ public sealed class P60RenderingTests
             Assert.Equal("+5990 MHz", Value());
             board.Layout();
             Assert.Contains("+5990 MHz", board.ShownTexts());
+            Assert.Equal(MainViewModel.ClocksPageIndex, board.Strip.SelectedIndex);
         });
     }
 
     // The renderings.
 
     public static TheoryData<string> States() => ["a-at-zero", "b-on-trial", "c-unavailable"];
+
+    /// <summary>
+    /// The page a state is drawn on: the row's own, Clocks; unavailable, there is no Clocks page
+    /// (the GPU lists no V/F curve here), and the Limits page is drawn without it.
+    /// </summary>
+    private static int PageOf(string state) => state == "c-unavailable" ? MainViewModel.LimitsPageIndex : MainViewModel.ClocksPageIndex;
+
+    private static string PageName(string state) => state == "c-unavailable" ? "limits" : "clocks";
 
     private static async Task<TuningSession> Start(string state)
     {
@@ -157,13 +179,19 @@ public sealed class P60RenderingTests
                     });
                     break;
             }
-        }, ui: WpfHost.Ui, page: MainViewModel.LimitsPageIndex);
+        }, ui: WpfHost.Ui, page: PageOf(state));
         try
         {
             await session.Ui.Run(() => session.Window.IsElevated = () => false);
-            await session.Ui.Until(
-                () => session.Window.PowerLimitsCard.Reading.IsCompleted && session.Window.PowerLimitsCard.HasReading,
-                "the power policies are read");
+            await session.Settled();
+            // The power policies are read where they are shown: under the Limits page's Details.
+            if (PageOf(state) == MainViewModel.LimitsPageIndex)
+            {
+                await session.Ui.Until(
+                    () => session.Window.PowerLimitsCard.Reading.IsCompleted && session.Window.PowerLimitsCard.HasReading,
+                    "the power policies are read");
+            }
+
             return session;
         }
         catch
@@ -184,7 +212,7 @@ public sealed class P60RenderingTests
             foreach (var size in Sizes)
             {
                 var at = $"{state}, {themeName}, {size.Width:0} wide";
-                var shot = await Render(session.Window, theme, size, null, $"limits-{state}-{themeName}-{Name(size)}");
+                var shot = await Render(session.Window, theme, size, null, $"{PageName(state)}-{state}-{themeName}-{Name(size)}", PageOf(state));
                 Assert.True(shot.Broken.Count == 0, $"{at}: {string.Join("; ", shot.Broken)}");
                 Assert.True(shot.Problems.Count == 0, $"{at}: {string.Join("; ", shot.Problems)}");
                 Expect(state, shot.Texts, at);
@@ -196,16 +224,20 @@ public sealed class P60RenderingTests
         await Note(state, noted);
         if (state != "c-unavailable") return;
 
-        // The one muted line, under Details "Limits that cannot be changed".
+        // The row is no longer the Limits page's: not even its line under Details "Limits that
+        // cannot be changed". Unavailable, it has no Clocks page either.
+        Assert.False(await session.Ui.Run(() => session.Window.HasClocksPage));
         foreach (var (theme, themeName) in Themes)
         {
             foreach (var size in Sizes)
             {
                 var at = $"{state} details, {themeName}, {size.Width:0} wide";
-                var shot = await Render(session.Window, theme, size, "ReadOnlyDetails", $"limits-{state}-details-{themeName}-{Name(size)}");
+                var shot = await Render(
+                    session.Window, theme, size, "ReadOnlyDetails", $"limits-{state}-details-{themeName}-{Name(size)}", MainViewModel.LimitsPageIndex);
                 Assert.True(shot.Broken.Count == 0, $"{at}: {string.Join("; ", shot.Broken)}");
                 Assert.True(shot.Problems.Count == 0, $"{at}: {string.Join("; ", shot.Problems)}");
-                Assert.True(shot.All.Contains(UnavailableLine), $"{at}: {string.Join(" | ", shot.All)}");
+                Assert.False(shot.All.Contains(UnavailableLine), $"{at}: {string.Join(" | ", shot.All)}");
+                Assert.DoesNotContain(shot.All, t => t.StartsWith(RowName, StringComparison.Ordinal));
             }
         }
     }
@@ -217,12 +249,13 @@ public sealed class P60RenderingTests
         switch (state)
         {
             case "a-at-zero":
+                Has(VfText.Page);
                 Has(RowName);
                 Has("0 MHz");
                 Has(TuningViewModel.NotTunedWord);
                 Has(TuningViewModel.FirstChangeShort);
-                // After the GPU's other rows, before the processor's caption.
-                Assert.True(texts.IndexOf(RowName) > texts.IndexOf("Power limit"), at);
+                // On a page of its own: none of the Limits page's rows.
+                HasNot("Power limit");
                 break;
             case "b-on-trial":
                 Has(RowName);
@@ -271,14 +304,15 @@ public sealed class P60RenderingTests
         return pages;
     }
 
-    private static async Task<Rendered> Render(MainViewModel window, ThemeChoice theme, Size size, string? open, string name) =>
+    private static async Task<Rendered> Render(MainViewModel window, ThemeChoice theme, Size size, string? open, string name, int page) =>
         await WpfHost.Ui.RunAsync(async () =>
         {
             WpfHost.UseTheme(theme);
             try
             {
-                Assert.Equal(MainViewModel.LimitsPageIndex, window.SelectedPage);
+                Assert.Equal(page, window.SelectedPage);
                 var pages = await LayOut(window, size, open);
+                Assert.Equal(page, pages.Strip.SelectedIndex);
                 var broken = DesignRules.Broken(pages.PageRoot);
                 var problems = pages.Problems();
                 problems.AddRange(DesignRules.Faint(pages.Frame).Select(f => "too faint: " + f));

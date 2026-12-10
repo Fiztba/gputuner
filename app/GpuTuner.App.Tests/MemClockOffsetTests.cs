@@ -6,7 +6,8 @@ using Xunit;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The memory clock offset's row on the Limits page (docs/ARCHITECTURE.md, "The memory clock
+/// The memory clock offset's row, on the Clocks page since local/briefs/p62-vf-b.md (the Limits
+/// page before; the row and its view model are the same) (docs/ARCHITECTURE.md, "The memory clock
 /// offset and the fans (2026-12-08)"), against the fake service with the controls of the
 /// <c>get_controls</c> example: its signed values in every text, what Apply and Put back send
 /// and say, a profile that holds it, what the service refuses, the states a control can be in,
@@ -257,7 +258,11 @@ public sealed class MemClockOffsetTests
             Assert.Equal(
                 (true, false, false, true, "Memory clock offset: not available on this GPU: the graphics driver does not offer clock offsets."),
                 await Row(session, r => (r.IsUnavailable, r.HasSlider, r.IsMain, r.IsInDetails, r.DetailsLine)));
-            Assert.True(await session.Ui.Run(() => session.Card.HasDetailsRows));
+            // On the Clocks page since p62, which an unavailable offset (and no V/F curve) does not
+            // give; the Limits page's Details no longer list it.
+            Assert.Equal(
+                (false, false),
+                await session.Ui.Run(() => (session.Window.HasClocksPage, session.Card.LimitsPageRows.Any(r => r.Id == ControlId.MemClockOffset))));
         }
 
         // Read-only, as a range whose two ends are equal makes it: in Details with its value now.
@@ -273,23 +278,26 @@ public sealed class MemClockOffsetTests
             Assert.Equal(0, await session.MoveLimit(ControlId.MemClockOffset, 150000));
         }
 
-        // Unverified, alone: its note is the page's one line that a first change is a test.
+        // Unverified, alone: its note is the Clocks page's one line that a first change is a test
+        // (the Limits page's before p62); its own words stay on the row.
         await using (var session = await StartAsync(s =>
                      {
                          s.Tuning.Control(c => { c["state"] = "available"; c["note"] = null; });
                          s.Tuning.LimitControl("power_limit", c => { c["state"] = "available"; c["note"] = null; });
                      }))
         {
-            Assert.Equal(TuningViewModel.FirstChangeShort, await session.Ui.Run(() => session.Card.FirstChangeNote));
+            Assert.Equal(TuningViewModel.FirstChangeShort, await session.Ui.Run(() => session.Card.Clocks.FirstChange));
             Assert.Equal(
                 "Not yet confirmed on this GPU model and driver: the first change is a test that is read back and can be put back.",
-                await session.Ui.Run(() => session.Card.TestNote));
+                await Row(session, r => r.TestNote));
+            Assert.Equal(("", ""), await session.Ui.Run(() => (session.Card.FirstChangeNote, session.Card.TestNote)));
 
             // Applied: confirmed, and the note goes.
             await session.MoveLimit(ControlId.MemClockOffset, 150000);
             await session.ApplyAsync();
-            Assert.Equal("", await session.Ui.Run(() => session.Card.FirstChangeNote));
+            Assert.Equal("", await session.Ui.Run(() => session.Card.Clocks.FirstChange));
             Assert.Equal(TuningViewModel.AppliedWord, await session.Ui.Run(() => session.Card.PageWord));
+            Assert.Equal(TuningViewModel.AppliedWord, await session.Ui.Run(() => session.Card.Clocks.Word));
         }
 
         // Without a value now, the slider rests at 0, not at the top of the range.

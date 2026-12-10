@@ -69,11 +69,19 @@ internal static class LimitValues
     public static FanSetting? Fans(TuningValues? values) =>
         values?.Fans is { Kind: not FanMode.Other } fans ? fans : null;
 
+    /// <summary>
+    /// The V/F curve's setting in <paramref name="values"/>: points, a shape, or (in what is
+    /// applied) the points written with their shape; null when they name neither.
+    /// </summary>
+    public static VfSetting? VfCurve(TuningValues? values) =>
+        values?.VfCurve is { } setting && (setting.Points is not null || setting.Shape is not null) ? setting : null;
+
     /// <summary>True when <paramref name="values"/> names something this window cannot show.</summary>
     public static bool HasUnknown(TuningValues? values)
     {
         var known = Known(values).Select(entry => entry.Kind.Key).ToHashSet(StringComparer.Ordinal);
         if (Fans(values) is not null) known.Add(LimitKinds.Fans.Key);
+        if (VfCurve(values) is not null) known.Add(LimitKinds.VfCurve.Key);
         return Fields(values).Any(field => !known.Contains(field.Key));
     }
 
@@ -82,13 +90,16 @@ internal static class LimitValues
 
     /// <summary>
     /// A set of values that names exactly <paramref name="entries"/> (a later entry of the same
-    /// control wins) and, when it is given, the fan setting <paramref name="fans"/>.
+    /// control wins) and, when they are given, the fan setting <paramref name="fans"/> and the
+    /// V/F curve's setting <paramref name="vfCurve"/> (its points or a shape).
     /// </summary>
-    public static TuningValues Make(IEnumerable<(LimitKind Kind, long Value)> entries, FanSetting? fans = null)
+    public static TuningValues Make(
+        IEnumerable<(LimitKind Kind, long Value)> entries, FanSetting? fans = null, VfSetting? vfCurve = null)
     {
         var wire = new JsonObject();
         foreach (var (kind, value) in entries) wire[kind.Key] = value;
         if (fans is not null) wire[LimitKinds.Fans.Key] = JsonSerializer.SerializeToNode(fans, JsonOptions.Wire);
+        if (vfCurve is not null) wire[LimitKinds.VfCurve.Key] = JsonSerializer.SerializeToNode(vfCurve, JsonOptions.Wire);
         return wire.Deserialize<TuningValues>(JsonOptions.Wire) ?? new TuningValues();
     }
 }

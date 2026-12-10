@@ -50,6 +50,13 @@ public sealed record ControlInfo(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FansInfo? Fans { get; init; }
+
+    /// <summary>
+    /// The V/F curve's part of the control <c>vf_curve</c> (whose <see cref="Current"/> and
+    /// <see cref="Applied"/> are null: a curve is no number). Absent for every other control.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VfCurveInfo? VfCurve { get; init; }
 }
 
 /// <summary>
@@ -62,6 +69,13 @@ public sealed record TuningValues
     /// <summary>GPU temperature limit in thousandths of a degree C.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? GpuTempLimitMc { get; init; }
+
+    /// <summary>
+    /// The V/F curve: its points or a shape, and in what is applied the points written with the
+    /// shape they were made from; null when the values do not touch the curve.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VfSetting? VfCurve { get; init; }
 
     /// <summary>The one setting for all of the GPU's fans; null when the values do not touch them.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -76,7 +90,7 @@ public sealed record TuningValues
 
     /// <summary>True when no control is named at all.</summary>
     [JsonIgnore]
-    public bool IsEmpty => GpuTempLimitMc is null && Fans is null && !HasOther;
+    public bool IsEmpty => GpuTempLimitMc is null && VfCurve is null && Fans is null && !HasOther;
 }
 
 /// <summary>

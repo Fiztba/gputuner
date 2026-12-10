@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::capability::CapabilityState;
 use crate::fans::{FanSetting, FansInfo};
+use crate::vf::{VfCurveInfo, VfSetting};
 
 /// The step of the GPU temperature limit, in milli-degrees C: whole degrees.
 /// A property of the driver's fixed-point format, not of any machine: a
@@ -100,7 +101,7 @@ impl ControlId {
     pub const fn label(self) -> &'static str {
         match self {
             ControlId::GpuTempLimit => "the GPU temperature limit",
-            ControlId::VfCurve => "the voltage/frequency curve",
+            ControlId::VfCurve => "the V/F curve",
             ControlId::MemClockOffset => "the memory clock offset",
             ControlId::PowerLimit => "the power limit",
             ControlId::CoreRailCurrentLimit => "the core rail current limit",
@@ -210,13 +211,16 @@ impl ControlUnit {
 }
 
 /// The value of one control in a set of values: one number for every
-/// control but the fans, whose setting is not one number.
+/// control but the fans and the V/F curve, whose settings are not one
+/// number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlValue {
     /// The value of a control that holds one number, in its unit.
     Number(i64),
     /// The setting of the fans.
     Fans(FanSetting),
+    /// The setting of the V/F curve: its offsets, a shape, or both.
+    Curve(VfSetting),
 }
 
 impl ControlValue {
@@ -224,7 +228,7 @@ impl ControlValue {
     pub fn number(self) -> Option<i64> {
         match self {
             ControlValue::Number(value) => Some(value),
-            ControlValue::Fans(_) => None,
+            ControlValue::Fans(_) | ControlValue::Curve(_) => None,
         }
     }
 
@@ -232,17 +236,28 @@ impl ControlValue {
     pub fn fans(self) -> Option<FanSetting> {
         match self {
             ControlValue::Fans(setting) => Some(setting),
-            ControlValue::Number(_) => None,
+            ControlValue::Number(_) | ControlValue::Curve(_) => None,
+        }
+    }
+
+    /// The setting, for the V/F curve.
+    pub fn curve(self) -> Option<VfSetting> {
+        match self {
+            ControlValue::Curve(offsets) => Some(offsets),
+            ControlValue::Number(_) | ControlValue::Fans(_) => None,
         }
     }
 
     /// The value as text for a message, in the unit people use for `id`
-    /// (`87.0 C`, `150.0 W`, `+150 MHz`), or the fan setting in words
-    /// (`fixed 60 %`).
+    /// (`87.0 C`, `150.0 W`, `+150 MHz`), the fan setting in words (`fixed
+    /// 60 %`), or the curve's setting in words (`offset +45 MHz, voltage
+    /// limit 900 mV`, `a curve changed at 40 points`: see
+    /// [`VfSetting::text`]).
     pub fn show(self, id: ControlId) -> String {
         match self {
             ControlValue::Number(value) => id.unit().format(value),
             ControlValue::Fans(setting) => setting.text(),
+            ControlValue::Curve(offsets) => offsets.text(),
         }
     }
 }
@@ -257,6 +272,12 @@ pub struct TuningValues {
     /// The GPU temperature limit, in milli-degrees C.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_temp_limit_mc: Option<i32>,
+    /// The V/F curve: the offset of every point that can be changed, in
+    /// kHz, each a multiple of the curve's step; or a shape the apply makes
+    /// into such offsets; in what is applied, the offsets written with the
+    /// shape they were made from ([`VfSetting`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vf_curve: Option<VfSetting>,
     /// The power limit, in milliwatts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power_limit_mw: Option<u32>,
@@ -290,9 +311,10 @@ impl TuningValues {
     /// Every value with the control it belongs to, in the order the controls
     /// are written in. Taken apart field by field, so that a field added to
     /// the set later cannot be left out of anything that goes by control.
-    fn fields(&self) -> [(ControlId, Option<ControlValue>); 8] {
+    fn fields(&self) -> [(ControlId, Option<ControlValue>); 9] {
         let Self {
             gpu_temp_limit_mc,
+            vf_curve,
             power_limit_mw,
             core_rail_current_limit_ma,
             input_current_limit_ma,
@@ -304,6 +326,7 @@ impl TuningValues {
         let number = |value: Option<i64>| value.map(ControlValue::Number);
         [
             (ControlId::GpuTempLimit, number(gpu_temp_limit_mc.map(i64::from))),
+            (ControlId::VfCurve, vf_curve.map(ControlValue::Curve)),
             (ControlId::PowerLimit, number(power_limit_mw.map(i64::from))),
             (ControlId::CoreRailCurrentLimit, number(core_rail_current_limit_ma.map(i64::from))),
             (ControlId::InputCurrentLimit, number(input_current_limit_ma.map(i64::from))),
@@ -318,13 +341,13 @@ impl TuningValues {
     }
 
     /// The controls that are named, in the order they are written in: the
-    /// fans among them.
+    /// V/F curve and the fans among them.
     pub fn controls(&self) -> Vec<ControlId> {
         self.fields().into_iter().filter_map(|(id, value)| value.map(|_| id)).collect()
     }
 
     /// Every control named with its value, in the order they are written
-    /// in: the fans with their setting.
+    /// in: the V/F curve with its offsets, the fans with their setting.
     pub fn settings(&self) -> Vec<(ControlId, ControlValue)> {
         self.fields().into_iter().filter_map(|(id, value)| Some((id, value?))).collect()
     }
@@ -336,8 +359,8 @@ impl TuningValues {
     }
 
     /// The value named for a control that holds one number; `None` when the
-    /// control is not named, or holds no single number (the fans: see
-    /// [`TuningValues::setting`]).
+    /// control is not named, or holds no single number (the V/F curve and
+    /// the fans: see [`TuningValues::setting`]).
     pub fn value(&self, id: ControlId) -> Option<i64> {
         self.setting(id).and_then(ControlValue::number)
     }
@@ -349,13 +372,16 @@ impl TuningValues {
             (ControlId::Fans, ControlValue::Fans(setting)) => {
                 Some(TuningValues { fans: Some(setting), ..self })
             }
+            (ControlId::VfCurve, ControlValue::Curve(offsets)) => {
+                Some(TuningValues { vf_curve: Some(offsets), ..self })
+            }
             (_, ControlValue::Number(number)) => self.with(id, number),
-            (_, ControlValue::Fans(_)) => None,
+            (_, ControlValue::Fans(_) | ControlValue::Curve(_)) => None,
         }
     }
 
     /// These values with the value of `id` set to `value`. `None` when the
-    /// control holds no single number (the fans: see
+    /// control holds no single number (the V/F curve and the fans: see
     /// [`TuningValues::with_setting`]), or `value` does not fit its type.
     pub fn with(mut self, id: ControlId, value: i64) -> Option<TuningValues> {
         let unsigned = u32::try_from(value).ok();
@@ -387,7 +413,7 @@ impl TuningValues {
     }
 
     /// These values with every control `newer` names replaced by its value,
-    /// the fans' setting included.
+    /// the V/F curve's offsets and the fans' setting included.
     pub fn overlaid_with(&self, newer: &TuningValues) -> TuningValues {
         // A value that came out of a field fits that field again.
         newer.settings().into_iter().fold(*self, |merged, (id, value)| {
@@ -416,7 +442,9 @@ pub struct ControlReading {
     pub default: Option<i64>,
     /// The highest value the hardware reports as allowed.
     pub max: Option<i64>,
-    /// The value in force right now.
+    /// The value in force right now. For the V/F curve, which holds no
+    /// single value, the graphics clock offset the vendor library reports,
+    /// in kHz: shown beside the curve, never as its value.
     pub current: Option<i64>,
     /// Whether the backend has a way to write the control at all.
     pub writable: bool,
@@ -462,6 +490,13 @@ pub struct ControlInfo {
     /// every other control, and where the fans could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fans: Option<FansInfo>,
+    /// For the control `vf_curve`, whose setting is not one number: the
+    /// offsets in force, the ones this app applied, every point as read and
+    /// the graphics clock offset the vendor library reports (`current` and
+    /// `applied` are then `null`). Left out on the
+    /// wire for every other control, and where the curve could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vf_curve: Option<VfCurveInfo>,
 }
 
 /// The upper bound of a reduce-only control: the machine's own factory

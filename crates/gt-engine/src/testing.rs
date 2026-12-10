@@ -13,6 +13,8 @@
 //! and which the backend's two writing calls change (with faults on
 //! request), builds the map a test chose for each firmware image, and
 //! encodes override values in the driver's form (or refuses to, when told).
+//! With a [`FakeCurve`] it has a V/F curve, whose driver takes, refuses,
+//! rounds, ignores or strays from a set as a test chooses.
 //! With a [`FakePlatform`] it has a laptop's platform power controller,
 //! whose GPU target `write_platform_target` changes, clearing the board
 //! power policy's own limit as the real controller does.
@@ -40,6 +42,7 @@ use crate::sampler::{CpuMeter, SystemSource};
 mod ceiling;
 mod controls;
 mod cpu;
+mod curve;
 mod fans;
 mod idle;
 mod limit;
@@ -57,6 +60,7 @@ pub use ceiling::{
 };
 pub use controls::{FakeControls, NO_MEMORY_RAIL_POLICY};
 pub use cpu::FakeCpuMeter;
+pub use curve::{laptop_frequency_khz, laptop_voltage_uv, CurveDriver, FakeCurve};
 pub use fans::{FakeFans, FanDriver};
 pub use idle::{discrete, switched_off, FakeAsked, FakeWindows};
 pub use voltage::FakeVoltageMeter;
@@ -211,6 +215,9 @@ pub struct Fake {
     /// samples carry: see [`FakeFans`]. `None` is a backend that says
     /// nothing about fans.
     pub fans: Option<FakeFans>,
+    /// The V/F curve this backend reads and writes: see [`FakeCurve`].
+    /// `None` is a backend that reads no curve and has no such control.
+    pub curve: Option<FakeCurve>,
     /// What a read of the power side returns; `None` is a backend with no
     /// power policies, no platform controller and no limit to report.
     pub power: Option<Partial<PowerReading>>,
@@ -387,7 +394,7 @@ impl GpuBackend for Fake {
     }
     fn read_curve(&self, _: &GpuId) -> Partial<Option<VfCurve>> {
         self.trip();
-        Partial::complete(None)
+        self.curve.as_ref().map_or_else(|| Partial::complete(None), FakeCurve::read_curve)
     }
     fn read_power(&self, _: &GpuId) -> Partial<PowerReading> {
         self.trip();
@@ -499,6 +506,11 @@ impl GpuBackend for Fake {
             read.value.extend(more.value);
             read.errors.extend(more.errors);
         }
+        if let Some(curve) = &self.curve {
+            let more = curve.read_control();
+            read.value.extend(more.value);
+            read.errors.extend(more.errors);
+        }
         read
     }
     fn read_fans(&self, _: &GpuId) -> Result<gt_core::FansReading, GpuError> {
@@ -523,6 +535,11 @@ impl GpuBackend for Fake {
             if let Some(setting) = values.fans.filter(|_| id == ControlId::Fans) {
                 let written = self.fans.as_ref().map(|fans| fans.write(setting));
                 written.unwrap_or_else(|| Err(GpuError::not_supported("writing the fans")))?;
+                continue;
+            }
+            if let Some(offsets) = values.vf_curve.filter(|_| id == ControlId::VfCurve) {
+                let written = self.curve.as_ref().map(|curve| curve.write(offsets));
+                written.unwrap_or_else(|| Err(GpuError::not_supported("writing the V/F curve")))?;
                 continue;
             }
             let Some(value) = values.value(id) else { continue };

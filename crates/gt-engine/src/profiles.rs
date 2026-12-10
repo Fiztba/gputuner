@@ -397,6 +397,6 @@ impl Tuning {
     /// applied is then not that profile any more.
     pub(crate) fn profile_of(&self, entry: &JournalEntry) -> Option<Profile> {
         let profile = self.profiles.get(entry.profile.as_deref()?)?;
-        rules::carries(&entry.applied, &profile).then_some(profile)
+        rules::carries(&entry.applied, entry.vf_shape_asked, &profile).then_some(profile)
     }
 }

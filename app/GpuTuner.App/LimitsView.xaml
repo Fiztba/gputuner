@@ -89,7 +89,7 @@
                                     AutomationProperties.Name="GPU temperature limit" />
                         </Grid>
                     </Grid>
-                    <ItemsControl x:Name="LimitList" ItemsSource="{Binding Limits}" IsTabStop="False">
+                    <ItemsControl x:Name="LimitList" ItemsSource="{Binding LimitsPageRows}" IsTabStop="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <local:LimitRowView />
@@ -274,7 +274,7 @@
                                Visibility="{Binding Cpu.HasNotAvailableLine, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" />
                     <TextBlock Text="{Binding TempDetailsLine}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
                                Visibility="{Binding HasTempDetailsLine, Converter={StaticResource BoolToVisibility}}" />
-                    <ItemsControl x:Name="ReadOnlyList" ItemsSource="{Binding Limits}" IsTabStop="False">
+                    <ItemsControl x:Name="ReadOnlyList" ItemsSource="{Binding LimitsPageRows}" IsTabStop="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding DetailsLine}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,6"
@@ -298,7 +298,7 @@
                             <Run Text="{Binding TempFactoryText, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding CurrentText, Mode=OneWay}" />
                         </TextBlock>
                     </Grid>
-                    <ItemsControl ItemsSource="{Binding Limits}" IsTabStop="False">
+                    <ItemsControl ItemsSource="{Binding LimitsPageRows}" IsTabStop="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="0,0,0,6" Visibility="{Binding IsMain, Converter={StaticResource BoolToVisibility}}">

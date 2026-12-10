@@ -1,8 +1,9 @@
 //! The NVAPI call that sets the GPU temperature limit.
 //!
-//! This file holds one of the three NVAPI function ids of this crate that
+//! This file holds one of the four NVAPI function ids of this crate that
 //! change driver state, `ThermalPoliciesSetLimit`; the others set a power
-//! policy's limit (see [`crate::nvapi::power::write`]) and the platform power
+//! policy's limit (see [`crate::nvapi::power::write`]), the offsets of the
+//! V/F curve (see [`crate::nvapi::vf_write`]) and the platform power
 //! controller's packet (see [`crate::nvapi::platform`]). The crate's NVML
 //! writes, the memory clock offset and the fans, are in
 //! [`crate::nvml::write`]. It takes the
@@ -29,7 +30,7 @@ use super::sensors::{POLICY_LIMIT_LEN, POLICY_LIMIT_VERSION};
 use super::{map_status, NvapiError, NvapiResult, PhysicalGpu, RawGpu};
 
 /// The function id that writes: the only one in this file, and one of the
-/// three NVAPI ones in this crate.
+/// four NVAPI ones in this crate.
 const ID_THERMAL_POLICIES_SET_LIMIT: u32 = 0x34C0_B13D;
 /// The name used for it in errors.
 const SET_LIMIT_NAME: &str = "ThermalPoliciesSetLimit";

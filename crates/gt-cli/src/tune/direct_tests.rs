@@ -134,6 +134,7 @@ fn direct_mode_shows_what_the_journal_holds_and_says_when_it_cannot_be_read() {
         profile: None,
         platform_target_before_mw: None,
         boot_session: None,
+        vf_shape_asked: None,
     });
     store::save_journal(&dir, &trust, &journal).unwrap();
 

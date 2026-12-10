@@ -97,13 +97,37 @@ fn reading_the_controls_of_this_machine_is_consistent() {
         let read = b.read_controls(b.id());
         let said = |id: ControlId| read.error_for(id.as_str());
         // In the order they are written in. The temperature limit and the
-        // power limit always have a reading; a current limit has one only
-        // where its policy is reported, and the platform power budget only
-        // where a platform controller answers.
-        let [temp, power, rest @ ..] = &read.value[..] else {
+        // power limit always have a reading; the V/F curve has one, between
+        // them, where the table's get calls give a point that can be
+        // changed; a current limit has one only where its policy is
+        // reported, and the platform power budget only where a platform
+        // controller answers.
+        let [temp, rest @ ..] = &read.value[..] else {
             panic!("two controls at least: {:?}", read.value)
         };
+        let (vf, rest) = match rest {
+            [vf, rest @ ..] if vf.id == ControlId::VfCurve => (Some(vf), rest),
+            rest => (None, rest),
+        };
+        let [power, rest @ ..] = rest else { panic!("two controls at least: {:?}", read.value) };
         assert_eq!((temp.id, power.id), (ControlId::GpuTempLimit, ControlId::PowerLimit));
+        // The V/F curve: a default of 0, a range in whole MHz or none (and
+        // then said why), writable only where the set call resolves.
+        match vf {
+            Some(vf) => {
+                assert_eq!(vf.default, Some(0));
+                assert_eq!(vf.min.is_some(), vf.max.is_some(), "{vf:?}");
+                if vf.min.is_none() {
+                    assert!(said(ControlId::VfCurve).is_some());
+                }
+                let offers_set = {
+                    let libs = b.lock();
+                    b.nvapi_gpu(&libs).is_ok_and(|g| g.can_set_vf_table())
+                };
+                assert_eq!(vf.writable, offers_set);
+            }
+            None => assert!(said(ControlId::VfCurve).is_some()),
+        }
         if said(ControlId::GpuTempLimit).is_none() {
             assert!(temp.min <= temp.default && temp.default <= temp.max);
             assert!(temp.min.is_some() && temp.current.is_some());
@@ -243,7 +267,10 @@ fn a_backend_without_its_libraries_explains_every_control_and_shows_no_zero() {
     assert_eq!(said("mem_clock_offset"), [&nvml]);
     // So have the fans.
     assert_eq!(said("fans"), [&nvml]);
-    assert_eq!(read.errors.len(), 10);
+    // The V/F curve has no reading, and says NVAPI is missing: its range is
+    // not looked at without a curve.
+    assert_eq!(said("vf_curve"), [&nvapi]);
+    assert_eq!(read.errors.len(), 11);
 
     // A machine that simply has no platform controller: that is an answer,
     // given in the sentence the capability gives, and said for the budget

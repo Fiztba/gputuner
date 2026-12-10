@@ -292,7 +292,7 @@ fn the_map_is_wanted_for_any_writable_current_limit_and_the_list_keeps_the_fixed
         power,
     ]);
     read.push_error(MEMORY.as_str(), GpuError::not_supported(NO_MEMORY_RAIL_POLICY));
-    let seen = all(&read, None, |_| confirmed(), Some(&fake_current_map()));
+    let seen = all(&read, None, None, |_| confirmed(), Some(&fake_current_map()));
     let ids: Vec<ControlId> = seen.iter().map(|one| one.info.id).collect();
     let expected = [ControlId::GpuTempLimit, ControlId::PowerLimit, CORE, INPUT, MEMORY, ControlId::PlatformEnvelope];
     assert_eq!(ids, expected);

@@ -124,6 +124,16 @@ public sealed class SchemaRoundTripTests
         ["apply_fans.response.json"] = typeof(Response<ApplyResult>),
         ["get_controls_fans.response.json"] = typeof(Response<GetControlsResult>),
         ["put_profile_fans.request.json"] = typeof(Request<PutProfileParams>),
+        // The V/F curve: an apply and a profile that carry offsets, and the control with its curve's part.
+        ["apply_vf_curve.request.json"] = typeof(Request<ApplyParams>),
+        ["apply_vf_curve.response.json"] = typeof(Response<ApplyResult>),
+        ["get_controls_vf_curve.response.json"] = typeof(Response<GetControlsResult>),
+        ["put_profile_vf_curve.request.json"] = typeof(Request<PutProfileParams>),
+        // The same with a shape: asked as a shape, applied as the points written with that shape.
+        ["apply_vf_curve_shape.request.json"] = typeof(Request<ApplyParams>),
+        ["apply_vf_curve_shape.response.json"] = typeof(Response<ApplyResult>),
+        ["get_controls_vf_curve_shape.response.json"] = typeof(Response<GetControlsResult>),
+        ["put_profile_vf_curve_shape.request.json"] = typeof(Request<PutProfileParams>),
     };
 
     internal static string SchemaDirectory()

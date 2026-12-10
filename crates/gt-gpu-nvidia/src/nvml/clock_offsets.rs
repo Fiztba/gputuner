@@ -26,6 +26,10 @@ pub const CLOCK_OFFSET_LEN: usize = 24;
 /// The version word of `nvmlClockOffset_v1_t`: the size in the low 24 bits
 /// and the version, 1, in the top byte.
 pub const CLOCK_OFFSET_VERSION: u32 = (1 << 24) | CLOCK_OFFSET_LEN as u32;
+/// `NVML_CLOCK_GRAPHICS`: the graphics clock domain. Only read: its range
+/// bounds the offsets of the V/F curve, and its present offset is shown
+/// beside them. This app never sets it.
+pub const NVML_CLOCK_GRAPHICS: u32 = 0;
 /// `NVML_CLOCK_MEM`: the memory clock domain.
 pub const NVML_CLOCK_MEM: u32 = 2;
 /// `NVML_PSTATE_0`: performance state 0, "maximum performance".

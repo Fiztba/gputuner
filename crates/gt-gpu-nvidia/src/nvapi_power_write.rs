@@ -1,8 +1,9 @@
 //! The NVAPI call that sets a power policy's limit.
 //!
-//! This file holds one of the three NVAPI function ids of this crate that
+//! This file holds one of the four NVAPI function ids of this crate that
 //! change driver state: the call that sets power policy limits. The other
-//! two set the GPU temperature limit (see [`crate::nvapi::tuning`]) and the
+//! three set the GPU temperature limit (see [`crate::nvapi::tuning`]), the
+//! offsets of the V/F curve (see [`crate::nvapi::vf_write`]) and the
 //! platform power controller's packet (see [`crate::nvapi::platform`]); the
 //! crate's NVML writes, the memory clock offset and the fans, are in
 //! [`crate::nvml::write`]. It takes the
@@ -44,7 +45,7 @@ use super::{
 use crate::nvapi::{map_status, NvapiError, NvapiResult, PhysicalGpu, RawGpu};
 
 /// The function id that writes: the only one in this file, and one of the
-/// three NVAPI ones in this crate.
+/// four NVAPI ones in this crate.
 const ID_SET_POLICY_LIMITS: u32 = 0xAFFC_2279;
 /// The name used for it in errors.
 const SET_POLICY_LIMITS_NAME: &str = "power policy limits set";

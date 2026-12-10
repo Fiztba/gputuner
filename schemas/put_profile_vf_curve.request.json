@@ -1,0 +1,34 @@
+{
+  "id": 82,
+  "method": "put_profile",
+  "params": {
+    "profile": {
+      "id": null,
+      "name": "Fast curve",
+      "gpu": "pci-10de-2860-0100",
+      "values": {
+        "vf_curve": {
+          "points": [
+            {
+              "index": 1,
+              "offset_khz": 0
+            },
+            {
+              "index": 2,
+              "offset_khz": 0
+            },
+            {
+              "index": 3,
+              "offset_khz": 30000
+            },
+            {
+              "index": 4,
+              "offset_khz": 30000
+            }
+          ]
+        }
+      },
+      "apply_at_start": false
+    }
+  }
+}

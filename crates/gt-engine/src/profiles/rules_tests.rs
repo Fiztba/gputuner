@@ -283,10 +283,37 @@ fn the_profile_applied_at_start_is_marked_kept_and_safe() {
 fn applied_values_carry_a_profile_until_its_values_change() {
     let mut list = Vec::new();
     let quiet = put_ok(&mut list, &draft("Quiet", 80_000), 1).unwrap().profile;
-    assert!(carries(&limit(80_000), &quiet));
-    assert!(!carries(&limit(79_000), &quiet));
-    assert!(!carries(&TuningValues::default(), &quiet));
+    assert!(carries(&limit(80_000), None, &quiet));
+    assert!(!carries(&limit(79_000), None, &quiet));
+    assert!(!carries(&TuningValues::default(), None, &quiet));
     let mut nothing = quiet.clone();
     nothing.values = TuningValues::default();
-    assert!(!carries(&limit(80_000), &nothing), "a profile that names nothing is carried by nothing");
+    assert!(!carries(&limit(80_000), None, &nothing), "a profile that names nothing is carried by nothing");
+}
+
+#[test]
+fn a_curve_applied_from_a_shape_carries_the_profile_that_holds_that_shape_asked_or_taken() {
+    use gt_core::{VfOffset, VfOffsets};
+    let shape = |offset_khz: i32, limit_uv: Option<u32>| VfShapeSetting { offset_khz, limit_uv };
+    let points = VfOffsets::new(&[VfOffset { index: 1, offset_khz: 45_000 }]).unwrap();
+    let curve = |setting: VfSetting| TuningValues { vf_curve: Some(setting), ..limit(80_000) };
+    let mut profile = put_ok(&mut Vec::new(), &draft("Limit", 80_000), 1).unwrap().profile;
+    // The profile asked 905 mV; the offsets were taken at the point at 900.
+    profile.values = curve(VfSetting::of_shape(shape(45_000, Some(905_000))));
+    let applied = curve(VfSetting::made(points, shape(45_000, Some(900_000))));
+    assert!(carries(&applied, Some(shape(45_000, Some(905_000))), &profile));
+    // Another shape asked, or none: not this profile. An entry of the build
+    // before, which knows no asked shape, compares the shape it holds.
+    assert!(!carries(&applied, Some(shape(45_000, Some(950_000))), &profile));
+    assert!(!carries(&applied, None, &profile));
+    profile.values = curve(VfSetting::of_shape(shape(45_000, Some(900_000))));
+    assert!(carries(&applied, None, &profile));
+    // A profile that names the point's own voltage is carried by an apply
+    // asked a little above it and taken at that point.
+    assert!(carries(&applied, Some(shape(45_000, Some(905_000))), &profile));
+    // A profile of points is carried by those points applied as points,
+    // never by the offsets a shape made.
+    profile.values = curve(VfSetting::of_points(points));
+    assert!(carries(&curve(VfSetting::of_points(points)), None, &profile));
+    assert!(!carries(&applied, Some(shape(45_000, Some(900_000))), &profile));
 }

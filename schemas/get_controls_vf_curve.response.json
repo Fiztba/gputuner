@@ -1,0 +1,102 @@
+{
+  "id": 81,
+  "ok": true,
+  "result": {
+    "gpu": "pci-10de-2860-0100",
+    "controls": [
+      {
+        "id": "vf_curve",
+        "state": "available",
+        "unit": "kilohertz",
+        "min": -1000000,
+        "max": 1000000,
+        "step": 1000,
+        "current": null,
+        "applied": null,
+        "reduce_only": false,
+        "note": null,
+        "ceiling": null,
+        "vf_curve": {
+          "offsets": {
+            "points": [
+              {
+                "index": 1,
+                "offset_khz": 45000
+              },
+              {
+                "index": 2,
+                "offset_khz": 45000
+              },
+              {
+                "index": 3,
+                "offset_khz": 45000
+              },
+              {
+                "index": 4,
+                "offset_khz": 45000
+              }
+            ]
+          },
+          "applied": {
+            "points": [
+              {
+                "index": 1,
+                "offset_khz": 45000
+              },
+              {
+                "index": 2,
+                "offset_khz": 45000
+              },
+              {
+                "index": 3,
+                "offset_khz": 45000
+              },
+              {
+                "index": 4,
+                "offset_khz": 45000
+              }
+            ]
+          },
+          "points": [
+            {
+              "index": 0,
+              "voltage_uv": 450000,
+              "frequency_khz": 210000,
+              "offset_khz": null,
+              "editable": false
+            },
+            {
+              "index": 1,
+              "voltage_uv": 460000,
+              "frequency_khz": 225000,
+              "offset_khz": 45000,
+              "editable": true
+            },
+            {
+              "index": 2,
+              "voltage_uv": 470000,
+              "frequency_khz": 240000,
+              "offset_khz": 45000,
+              "editable": true
+            },
+            {
+              "index": 3,
+              "voltage_uv": 480000,
+              "frequency_khz": 255000,
+              "offset_khz": 45000,
+              "editable": true
+            },
+            {
+              "index": 4,
+              "voltage_uv": 490000,
+              "frequency_khz": 285000,
+              "offset_khz": 45000,
+              "editable": true
+            }
+          ],
+          "graphics_clock_offset_khz": 0
+        }
+      }
+    ]
+  }
+}

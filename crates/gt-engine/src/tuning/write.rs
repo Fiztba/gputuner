@@ -9,16 +9,28 @@
 //! [`ControlId::ALL`], wherever values are written or put back. No control
 //! depends on another, so the order never changes.
 //!
-//! Every control holds one number but the fans, whose setting is read back
+//! Every control holds one number but the fans and the V/F curve. The
+//! fans' setting is read back
 //! through the backend's own read of the fans ([`check`]): `automatic` is in
 //! place where every fan is under the driver's control, a speed where every
 //! fan is under manual control at the speed commanded, one percent either
 //! way included. A put-back of the fans always gives them back to the
 //! driver ([`handed_back`]), whatever they held before.
+//!
+//! The V/F curve is read back through the backend's read of the curve:
+//! every changeable point must read exactly the offset that was written
+//! ([`gt_core::vf_in_place`]). Where the offsets were made from a shape,
+//! it is the offsets written that are compared, here and in the watch: the
+//! shape is never made afresh for a comparison, so the GPU's own curve
+//! moving under an applied voltage limit is no change. A put-back restores
+//! the offsets that were read before the apply, each within the range the
+//! driver reports at that moment (its own, not brought inward to the
+//! curve's step), and judges no step: an offset another program left off
+//! the steps goes back as it was read.
 
 use gt_core::{
-    fans_in_place, fans_in_place_commanded, Commanded, ControlId, ControlReading, ControlValue,
-    FanSetting, GpuError, InPlace, Partial, TuningValues,
+    fans_in_place, fans_in_place_commanded, vf_in_place, Commanded, ControlId, ControlReading,
+    ControlValue, FanSetting, GpuError, InPlace, Partial, TuningValues, VfInPlace,
 };
 
 use super::target::{plan_for_put_back, target_now, write_target, TargetFault};
@@ -126,6 +138,25 @@ pub(super) fn check_with(
                 InPlace::Unread(why) => Check::Unread(why),
             },
         },
+        ControlValue::Curve(setting) => {
+            // The offsets written; a shape is never made afresh to compare.
+            let Some(wanted) = setting.offsets() else {
+                return Check::Unread(
+                    "a shape of the V/F curve was named where the offsets written were looked for"
+                        .to_owned(),
+                );
+            };
+            let read = target.backend.read_curve(target.id);
+            let Some(curve) = read.value else {
+                let why = read.errors.first().map(|error| error.error.to_string());
+                return Check::Unread(why.unwrap_or_else(|| "the curve could not be read".to_owned()));
+            };
+            match vf_in_place(&wanted, &curve) {
+                VfInPlace::Yes => Check::Holds(None),
+                VfInPlace::Differs(now) => Check::Differs(now),
+                VfInPlace::Unread(why) => Check::Unread(why),
+            }
+        }
     }
 }
 
@@ -160,10 +191,13 @@ impl Failure {
     /// Whether the driver refused the write outright, so that nothing it
     /// was asked for changed. A write of the fans that failed may have
     /// changed the fans before the one that failed, so it is never such a
-    /// refusal.
+    /// refusal; nor is a write of the V/F curve that failed, which may fail
+    /// after its set call (a slot it was not asked to change reads otherwise
+    /// after it), and of whose set call it is not known whether a refusal
+    /// leaves every point as it was.
     pub(super) fn refused(&self) -> bool {
         match self {
-            Self::Call { control, .. } => *control != ControlId::Fans,
+            Self::Call { control, .. } => !matches!(control, ControlId::Fans | ControlId::VfCurve),
             Self::Target(TargetFault::Call { .. }) => true,
             _ => false,
         }
@@ -349,12 +383,20 @@ pub(super) fn put_back(
     }
     let mut settled: Vec<ControlId> = held.into_iter().map(|(id, _)| id).collect();
     // Nothing is written at all when one of the values may not be written.
-    // Giving the fans back to the driver has no range.
+    // Giving the fans back to the driver has no range; every offset of the
+    // V/F curve has the curve's.
     for (control, value) in owed {
-        let Some(value) = value.number() else { continue };
+        let values: Vec<i64> = match value {
+            ControlValue::Number(value) => vec![value],
+            ControlValue::Fans(_) => continue,
+            ControlValue::Curve(setting) => setting
+                .offsets()
+                .map(|offsets| offsets.points().iter().map(|p| i64::from(p.offset_khz)).collect())
+                .unwrap_or_default(),
+        };
         let reading = read.value.iter().find(|reading| reading.id == control);
         if let Some((min, max)) = reading.and_then(|reading| reading.min.zip(reading.max)) {
-            if value < min || value > max {
+            if let Some(&value) = values.iter().find(|&&value| value < min || value > max) {
                 let failure = Failure::OutsideRange { control, value, min, max };
                 return PutBack::Failed { failure, settled };
             }

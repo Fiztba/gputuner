@@ -36,26 +36,33 @@ internal sealed record TuningLoad(TuningLoadKind Kind, ControlInfo? TempLimit, T
     /// <summary>The control <c>fans</c> as the service listed it, with the fans' part; null when it did not (an older service).</summary>
     public ControlInfo? Fans { get; init; }
 
-    public static TuningLoad Loaded(
-        ControlInfo? tempLimit, TuningState state, IReadOnlyList<ControlInfo>? limits = null, ControlInfo? fans = null) =>
-        new(TuningLoadKind.Loaded, tempLimit, state, null) { Limits = limits ?? [], Fans = fans };
+    /// <summary>The control <c>vf_curve</c> as the service listed it, with the curve's part; null when it did not (an older service).</summary>
+    public ControlInfo? VfCurve { get; init; }
 
-    /// <summary>The limit <paramref name="id"/> as the service listed it; null when it did not.</summary>
+    public static TuningLoad Loaded(
+        ControlInfo? tempLimit, TuningState state, IReadOnlyList<ControlInfo>? limits = null, ControlInfo? fans = null,
+        ControlInfo? vfCurve = null) =>
+        new(TuningLoadKind.Loaded, tempLimit, state, null) { Limits = limits ?? [], Fans = fans, VfCurve = vfCurve };
+
+    /// <summary>The limit <paramref name="id"/> as the service listed it (the V/F curve too); null when it did not.</summary>
     public ControlInfo? Limit(ControlId id) =>
-        id == ControlId.GpuTempLimit ? TempLimit : Limits.FirstOrDefault(control => control.Id == id);
+        id == ControlId.GpuTempLimit ? TempLimit
+        : id == ControlId.VfCurve ? VfCurve
+        : Limits.FirstOrDefault(control => control.Id == id);
 
     /// <summary>
     /// Equal when everything is: the limits are compared one by one and the states as they go
     /// out on the wire (values of the limits the service added included), so that an answer
-    /// read again that says the same counts as no change. The fans' control is compared on the
-    /// wire too: its part holds lists, which a record compares by reference.
+    /// read again that says the same counts as no change. The fans' and the V/F curve's controls
+    /// are compared on the wire too: their parts hold lists, which a record compares by reference.
     /// </summary>
     public bool Equals(TuningLoad? other) =>
         other is not null && Kind == other.Kind && Equals(TempLimit, other.TempLimit)
         && string.Equals(Wire(State), Wire(other.State), StringComparison.Ordinal)
         && string.Equals(Problem, other.Problem, StringComparison.Ordinal)
         && Limits.SequenceEqual(other.Limits)
-        && string.Equals(Wire(Fans), Wire(other.Fans), StringComparison.Ordinal);
+        && string.Equals(Wire(Fans), Wire(other.Fans), StringComparison.Ordinal)
+        && string.Equals(Wire(VfCurve), Wire(other.VfCurve), StringComparison.Ordinal);
 
     public override int GetHashCode() => HashCode.Combine(Kind, TempLimit, Problem, Limits.Count);
 

@@ -85,6 +85,13 @@ internal static class LimitKinds
     /// </summary>
     public static readonly LimitKind Fans = new(ControlId.Fans, "fans", ControlUnits.Percent, "fans");
 
+    /// <summary>
+    /// The V/F curve: an offset for every changeable point, which is no number (<see cref="VfText"/>
+    /// says it in words). It is on the Clocks page, not a row: it is in neither <see cref="Rows"/>
+    /// nor <see cref="All"/>, and names the curve in the sentences the limits share.
+    /// </summary>
+    public static readonly LimitKind VfCurve = new(ControlId.VfCurve, "vf_curve", ControlUnits.Kilohertz, "V/F curve");
+
     /// <summary>The controls that get a row of their own under the temperature limit.</summary>
     public static IReadOnlyList<LimitKind> Rows { get; } = [Power, CoreRail, Input, MemoryRail, Envelope, MemClockOffset];
 

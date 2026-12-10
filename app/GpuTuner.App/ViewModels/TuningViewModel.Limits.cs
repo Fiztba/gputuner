@@ -20,6 +20,16 @@ public sealed partial class TuningViewModel
     /// </summary>
     public ObservableCollection<LimitRowViewModel> Limits { get; } = [];
 
+    /// <summary>
+    /// The rows of <see cref="Limits"/> that stand on the Limits page: all but the memory clock
+    /// offset's, which is on the Clocks page (<see cref="MemClock"/>). The same objects; the card
+    /// owns them all, and Apply sends every moved one wherever it stands.
+    /// </summary>
+    public ObservableCollection<LimitRowViewModel> LimitsPageRows { get; } = [];
+
+    /// <summary>The memory clock offset's row, on the Clocks page; null while the GPU does not list it.</summary>
+    public LimitRowViewModel? MemClock => Limits.FirstOrDefault(row => row.Id == ControlId.MemClockOffset);
+
     /// <summary>True when the selected GPU has any limit besides the temperature limit.</summary>
     public bool HasLimits => Limits.Count > 0;
 
@@ -271,8 +281,11 @@ public sealed partial class TuningViewModel
                     : new LimitRowViewModel(LimitKinds.Row(control.Id)!, OnLimitMoved));
             }
 
+            LimitsPageRows.Clear();
+            foreach (var row in Limits.Where(row => row.Id != ControlId.MemClockOffset)) LimitsPageRows.Add(row);
             Raise(nameof(HasLimits));
             Raise(nameof(HasApplyNote));
+            Raise(nameof(MemClock));
         }
 
         // Each row's value from before this app's first change: what Put back returns it to.
@@ -286,8 +299,8 @@ public sealed partial class TuningViewModel
 
         HoldRaised();
 
-        // Said once for the card, and not again where the note at the top says it already.
-        var notes = Limits.Select(row => row.TestNote).OfType<string>().Distinct(StringComparer.Ordinal)
+        // Said once for the Limits page, and not again where the note at the top says it already.
+        var notes = LimitsPageRows.Select(row => row.TestNote).OfType<string>().Distinct(StringComparer.Ordinal)
             .Where(note => !string.Equals(note, StateNote, StringComparison.Ordinal));
         TestNote = string.Join(" ", notes);
     }
@@ -299,15 +312,17 @@ public sealed partial class TuningViewModel
         foreach (var row in Limits) row.Allow(mayAct);
         // The fans' choice waits out a raise as the CPU limits do: its apply is under way.
         Fans.Allow(mayAct && _raise is null);
+        Clocks.Allow(mayAct && _raise is null);
         _cpu?.Allow(mayAct && _raise is null);
         ShowElevationLine();
     }
 
-    /// <summary>Puts every limit's slider, and the fans' choice, back on what the service reports.</summary>
+    /// <summary>Puts every limit's slider, the fans' choice and the V/F curve back on what the service reports.</summary>
     private void RestLimits()
     {
         foreach (var row in Limits) row.Rest();
         Fans.Rest();
+        Clocks.Rest();
     }
 
     /// <summary>

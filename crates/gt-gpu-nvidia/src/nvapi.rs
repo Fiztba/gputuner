@@ -2,8 +2,10 @@
 //! power policy queries in [`power`] with the call that sets a policy's
 //! limit in [`power::write`], the platform power controller's client in
 //! [`platform`], the call that sets the GPU temperature limit in
-//! [`tuning`], and the call that hands over the driver's copy of the
-//! firmware image in [`image`].
+//! [`tuning`], the call that sets the offsets of the V/F curve in
+//! [`vf_write`] (the curve's get calls are in [`crate::vf_curve`]), and the
+//! call that hands over the driver's copy of the firmware image in
+//! [`image`].
 //!
 //! `nvapi64.dll` is loaded at runtime from the System32 directory by full path;
 //! it is never linked. Functions are resolved through the exported
@@ -14,10 +16,11 @@
 //! sleeping GPU, so it is resolved and called there alone, only when a user
 //! asks for the read; anywhere else its id is only looked up, to say whether
 //! the read can be asked for.
-//! Three entries change driver state, and each is resolved and called in one
+//! Four entries change driver state, and each is resolved and called in one
 //! place and nowhere else: the one that sets the GPU temperature limit, in
 //! [`tuning`]; the one that sets a power policy's limit, in
-//! [`power::write`]; and the one that sets the platform controller's packet,
+//! [`power::write`]; the one that sets the offsets of the V/F curve, in
+//! [`vf_write`]; and the one that sets the platform controller's packet,
 //! in [`platform`], which also opens and closes the library's
 //! platform-controller client and reads through it. (The crate's three other
 //! calls that change driver state are NVML's, in [`crate::nvml::write`]:
@@ -109,6 +112,10 @@ pub enum NvapiError {
     /// refusal says why.
     #[error(transparent)]
     PolicyLimitRefused(#[from] power::PolicyLimitRefusal),
+    /// A V/F table buffer to send was refused, and nothing was sent. The
+    /// refusal says why.
+    #[error(transparent)]
+    VfTableRefused(#[from] vf_write::VfTableRefusal),
     /// The firmware image read answered that the image does not fit, or
     /// gave a length that cannot be; nothing of the image is used.
     #[error(transparent)]
@@ -502,6 +509,10 @@ pub mod tuning;
 /// The NVAPI call that hands over the driver's copy of the firmware image.
 #[path = "nvapi_image.rs"]
 pub mod image;
+
+/// The NVAPI call that sets the offsets of the V/F curve.
+#[path = "vf_curve_write.rs"]
+pub mod vf_write;
 
 #[cfg(test)]
 mod tests {

@@ -365,6 +365,29 @@ pub fn fans_engine(
     engine_in(dir, vec![gpu])
 }
 
+/// An engine in `dir` over one GPU, `id`, with `controls` as its controls
+/// and `curve` as its V/F curve, all in memory.
+pub fn curve_engine(
+    dir: &Path,
+    id: &str,
+    controls: &FakeControls,
+    curve: &gt_engine::testing::FakeCurve,
+) -> Engine {
+    let backend = LimitFake {
+        name: "fake",
+        controls: Some(controls.clone()),
+        curve: Some(curve.clone()),
+        ..LimitFake::default()
+    };
+    let gpu = DiscoveredGpu {
+        identity: identity(id, 0x10de, "1.0"),
+        backend: Guarded::new(Box::new(backend)),
+        fallback_reason: None,
+        identity_errors: Vec::new(),
+    };
+    engine_in(dir, vec![gpu])
+}
+
 /// A set of values that names the power limit and the platform power
 /// budget, in milliwatts.
 pub fn power_mw(limit_mw: u32, budget_mw: u32) -> TuningValues {
