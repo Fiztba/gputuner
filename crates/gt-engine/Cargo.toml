@@ -2,6 +2,7 @@
 name = "gt-engine"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 description = "Ties GPU backends together: discovery, sampling, baselines and reports"

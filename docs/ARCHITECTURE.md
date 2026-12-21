@@ -80,6 +80,7 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
 | `gputuner-service.exe` | Rust | Owns all hardware access. Samples telemetry in the background, keeps the baseline, serves clients over a named pipe. Installed, it is a Windows service that runs as LocalSystem and starts with Windows; `--console` runs it in the foreground for development. |
 | `gputuner.exe` | Rust | Command line client. Talks to the service; with `--direct` it runs the same engine in-process for read-only commands when no service is running. `gputuner service ...` installs and manages the service. |
 | `GPUTuner.exe` (installed as `gputuner-window.exe`) | C# / WPF / .NET 10 (since 2026-12-06; the runtime is inside the window, "The setup program") | The window. A pipe client only: no hardware access, runs unelevated. What needs the `override` level is disabled there with the reason and a "Restart as administrator" button, which starts a second, elevated window after Windows has asked the user. |
+| `gputuner-load.exe` (since 2026-12-21; not installed yet) | Rust | The load a test of a tune runs on the GPU, with answers that are known ("Milestone 3: validation"). Runs in the user's session with the user's rights; changes no setting. |
 | overlay hook (later) | Rust | Native code drawn inside games. Reads draw data the service publishes. |
 
 The service is small and native because it runs during games: no runtime to load,
@@ -104,6 +105,7 @@ crates/
   gt-engine/               Ties backends together: discovery, sampling, baseline, reports.
   gt-service/              gputuner-service.exe
   gt-cli/                  gputuner.exe
+  gt-load/                 gputuner-load.exe: the shaders, their known answers and the run.
 app/
   GpuTuner.Ipc/            C# protocol types and pipe client.
   GpuTuner.App/            C# WPF window.
@@ -6927,6 +6929,243 @@ owner changes the fan mode in the maker's program. A write to the controller is 
 made until the owner has agreed to that one write, told what is written and how it is
 put back. The controller also runs charging and thermal protection.
 
+## Milestone 3: validation
+
+*Designed 2026-12-21, from the planning notes of 2026-11-10 and the audit of what is not
+built. Slice A is built the same day: "Slice A as built", below.* It answers three questions about a tune: does the GPU
+compute correctly with it, is it faster than the GPU's own settings, and does it hold when
+everything is hot. The first decides whether a profile that changes clocks may be applied
+at start ("Start-up and the boot guard"), and the later auto-tuner rests on it.
+
+**What a pass says, and what it does not.** A pass says that this load, on this driver,
+made no error over the voltages it reached. It does not say that every game is stable. The
+app says so in these terms and never calls a tune "stable" without naming the test. The
+watch on real use stands beside it and is built already: values that are lost while a
+profile is on trial make it `failed`.
+
+**The three tests.**
+
+| Test | Question | Length | What it does |
+|---|---|---|---|
+| Stability | Does it compute correctly? | 10 minutes | Cycles through loads of different weight, each with an answer that is known |
+| Comparison | Is it faster? | about 3 minutes | Warms up, then measures the GPU's own settings and the tune in turn, three times each |
+| Soak | Does it hold when hot? | 15 minutes | One steady full load, judged at the end |
+
+**The load is a program of its own, `gputuner-load.exe`.** A load runs inside the vendor's
+driver libraries, and a tune under test is expected to upset them. So it is not in the
+service (a fault there would take the service down while a tune is applied) and not in the
+window.
+
+- It is Rust, in a crate of its own (`gt-load`), and runs in the session and with the
+  rights of whoever started it: the command line or the window. The service never starts
+  it: starting a program in a user's session from LocalSystem is a door this app does not
+  open.
+- It is a client of the service like the others. It announces the run, reports once a
+  second and says how it ended; the window shows a run from the service's events, so it
+  can be closed and opened again meanwhile.
+- It uses Direct3D 12 through the `windows` crate, which the workspace has already: no new
+  dependency, and the same load runs on NVIDIA, AMD and Intel. Feature level 11_0 and
+  shader model 5.1 are enough; every Direct3D 12 driver has them (Microsoft Learn,
+  "Hardware Feature Levels").
+- Its shaders are compiled when the program is built, by Windows' own compiler
+  (`d3dcompiler_47.dll`), and are inside the program. Nothing is compiled on the user's
+  machine but what the driver does.
+- It draws nothing on the screen (the owner, 2026-12-21).
+- It finds the GPU by the adapter's LUID that the service names, never by its position.
+
+**Known answers.** Every group of threads in a submission does the same small piece of
+work, and compares its result with the answer; the count of wrong ones and the first of
+them are read back after each submission.
+
+| Work | What it strains | Where the answer comes from |
+|---|---|---|
+| Integers | The integer units, at light power | The CPU works the same piece out; integer results are exact |
+| Narrow (added when slice A ran) | The top of the V/F curve: the float work on a few units only, so that the GPU is busy and draws little | As for floats |
+| Floats | Most of the chip, at full power | The answer most groups gave in a light first submission. Direct3D allows a result to be rounded either way ("Floating-point rules"), so it is compared with this GPU's own answer, bit for bit, and never with a number from elsewhere |
+| Memory | The memory and its controller | A pattern made from each address, written, read back in another order and compared. The bytes per second are kept: memory that corrects its own errors slows down before it fails |
+| Picture | The parts only drawing uses: textures, depth, blending | The same picture is drawn again and again; its digest has to stay the same |
+
+- That one GPU gives the same float answer in every group and at every clock is what the
+  test assumes. It is established on the development laptop at the GPU's own settings
+  before a wrong answer is ever called an error of a tune.
+- *Weights.* A GPU at its power limit moves along its V/F curve with the weight of the
+  load: heavy work sits at a low voltage, light work at a high one. An undervolt tends to
+  fail in the middle and at the changes between loads. So the stability test goes through
+  heavy, middle and light work, memory, and short bursts with rests between them, and
+  begins again. **The service notes which voltages the GPU was seen at**, and the result
+  names them ("tested from 700 to 1,050 mV"): a point that was not reached was not tested.
+- *Memory used:* what Windows grants the program (`QueryVideoMemoryInfo`: usage within the
+  budget), less a part left for the desktop. The result says how much was tested.
+
+**Hangs.** Windows resets the driver when the GPU does not answer for 2 seconds, and by
+default it stops the machine when that happens more than 5 times in 60 seconds (Microsoft
+Learn, "TdrDelay", "TdrLimitCount"). Therefore:
+
+- a submission is sized by measuring: it starts small and grows to about 15 ms, so that
+  slow work is never taken for a hang, and the desktop stays usable;
+- **the first lost device ends the run.** The program reports the reason
+  (`GetDeviceRemovedReason`) and ends. Nothing starts it again by itself;
+- a reset can also come from a fault in the load's own commands
+  (`DXGI_ERROR_DEVICE_HUNG` is documented as that). It is told apart by the load being
+  clean at the GPU's own settings, which is why that run comes first on every new kind of
+  work.
+
+**The service keeps the record.** A run is an operation of the engine, one at a time.
+
+- *Start* is refused on battery, while another run, a calibration, an apply or an override
+  operation is under way, while the tuning journal cannot be read, and for a GPU whose
+  state is `unknown`. What is under test is what is applied at that moment, a profile or
+  values set by hand; with nothing applied it is the GPU's own settings.
+- *Journal first:* before the start is answered, `validation.json` in the data folder
+  holds what is under test, the profile it came from, the driver and firmware versions and
+  the run of Windows. A record still under way in a later run of Windows means that the
+  machine went down during the test: the profile is `failed`.
+- *During the run* the service watches what is applied, as always, and gathers its own
+  readings: power, temperature, clocks, voltage, what limits the GPU, battery assist. The
+  load's word is taken only for the answers and the speeds.
+- *A failure puts back* what is applied, at once, as `revert` does, and the profile is
+  `failed` whether it was on trial or kept; a mark "apply at start" goes. A failure at the
+  GPU's own settings changes nothing and says that the GPU makes errors without any tune.
+- *An end without a result* (the program was closed or killed, no report for 10 seconds,
+  the machine slept, the adapter was unplugged, the values were changed by the user) is
+  `not_finished`: neither passed nor failed.
+- Access: `tune` for start, report and cancel; `read` to look. A client with `tune` could
+  report a pass that never ran. That is accepted: it can keep a profile without using it
+  as well. The boot guard, not the test, is what protects a start.
+
+**Passed.** The stability test is passed when all of this holds:
+
+1. it ran its whole length on mains power;
+2. no answer was wrong, and every kind of work was checked;
+3. the device was not lost and the driver was not reset;
+4. what is applied read back as applied from the start to the end;
+5. the GPU was really loaded: in the heavy phases it was busy, by the service's own
+   readings, not the program's.
+
+The soak is passed when the same holds and the battery gave nothing in the measured part.
+It reports the power, the temperature and the clocks of the last five minutes and what
+limited them. The comparison has no pass: it gives the difference in percent, and says "no
+measurable difference" when the two sets of three overlap. Memory speed is compared apart,
+because a memory offset that is too high shows there first.
+
+**Results on the profile.** A profile holds its newest result of each test: when, passed or
+not, the driver and firmware versions, the version of the load, the voltages reached, the
+figures. Changing its values removes them; renaming does not. A result of the GPU's own
+settings is kept per GPU. The state of a profile and its results stay two things: `kept` is
+the user's word, a result is the test's.
+
+**At start.** A profile that changes clocks or the curve may be marked "apply at start"
+when it is `kept` and its newest stability test is passed. The boot guard and the two
+minutes hold for it as for any other. After a change of the driver or the firmware the
+result no longer counts (the owner, 2026-12-21): the profile is not applied at start, the
+service says why, and a new test brings it back. The values can still be applied by hand.
+
+**The raised ceiling.** Once the soak exists, "allow unvalidated overrides" goes and the
+rule under "Bounds" takes its place: a ceiling more than 10 % of the factory maximum above
+the highest one at which the soak passed asks for an acknowledgement. The owner is asked
+again before that slice, since it changes what the override does today.
+
+**Frame times** of games are not part of these tests: the load measures itself. They come
+with the overlay, whose fallback needs them.
+
+**Slices.**
+
+- A: the load program with integers, floats and memory, its sizing, its checks and the end
+  at a lost device. It knows no service yet. Tested on Windows' own software adapter
+  (WARP, `EnumWarpAdapter`), which needs no GPU. Then its first run on the laptop at the
+  GPU's own settings: it changes nothing, and it is what shows that the answers are the
+  same every time.
+- B: the run in the service, its record, the results on profiles, the start rule and the
+  command line (`gputuner test`).
+- C: the window's page, as renderings first.
+- D: the comparison, and the picture among the kinds of work.
+- E: the soak, and the raised ceiling's rule.
+
+*Decided by the owner (2026-12-21), each as recommended:* the test runs unseen, with its
+progress in the window; it has to run 10 minutes without an error to count; and a tested
+profile is not applied at start after a driver update until it has been tested again.
+
+*Not established, and not to be assumed:* that float answers agree across groups and clocks
+on other GPUs than the development laptop's (there they do, below); how much power this load
+draws beside a heavy game; whether ten minutes catch what an hour would; how the load behaves
+while a game runs beside it.
+
+*Slice A as built (2026-12-21).* The crate `gt-load`: 37 tests, ten of them through
+Direct3D on Windows' software adapter, 3,151 in the workspace, all of them in an ordinary and
+in an optimised build.
+
+- `gputuner-load --list`; `gputuner-load [--luid <number>] [--work
+  cycle|integers|floats|narrow|memory] [--seconds N] [--memory-mb N]`. It prints one JSON line
+  a second and one at the end, and ends with 0 (every answer right), 2 (one was wrong), 3 (the
+  GPU could not be used) or 1. `--software` runs it without a GPU.
+- *The driver may compile a shader anew while it runs*, by default, and only Windows'
+  developer mode can forbid it (Microsoft Learn, "D3D12_BACKGROUND_PROCESSING_MODE"). It may
+  then round differently. So when **every** group of a float submission gives another answer,
+  the answers are established anew: new ones mean a new shader and are counted, not judged;
+  the old ones again mean that the submission was wrong. Not seen on the laptop so far.
+- The first wrong answer ends the run, and so does a group that does not answer. The memory's
+  patterns stay in place while other work runs, so it has to hold them as well.
+- Up to three submissions are under way in the phases without rests, so that the GPU has no
+  gap; one in the phases with rests. Four fifths of the memory Windows grants are tested.
+- Windows lists its own basic display driver among the GPUs without the flag for software; it
+  is left out by its ids, as in `gt-gpu-generic`.
+- *The software adapter is used by one test at a time.* With several threads on it at once
+  it crashed inside itself (`d3d10warp.dll`, Windows build 26340): in 2 of 20 ordinary runs of
+  the tests, and in 7 of 8 under a debugger's heap checks with two threads. One at a time: none
+  in 145 runs, 25 of them under the debugger. The program has one device and one thread. Why
+  WARP fails is not established.
+
+*Its first runs on the development laptop (2026-12-21), at the GPU's own settings, nothing
+applied, on mains.* Every answer was right: twice a minute of the cycle and some seconds of
+each kind. 12.8 GB of memory were gone through several times a second: 546 GB/s read and 522
+written, where 256 bits at 18 Gbit/s are 576. The longest submission took 31 ms. The second
+minute, by the service's readings:
+
+| Phase | Power (W) | Core voltage (mV) | Core clock (MHz) | Mostly limited by |
+|---|---|---|---|---|
+| Heavy | up to 150 | 740 to 775 | 1680 to 1800 | power |
+| Memory | 149 to 150 | 740 to 850 | 1680 to 2085 | power |
+| Middle | 122 to 150 | 790 to 910 | 1845 to 2250 | power |
+| Integers | 127 to 147 | 765 to 870 | 1755 to 2010 | power, temperature |
+| Narrow | 75 to 89 alone | 940 | 2340 | its highest voltage |
+| Bursts | 101 to 134 | 745 to 940 | 1695 to 2340 | in turn |
+
+- The first cycle had a light phase of integers with rests instead of the narrow one and
+  reached 940 mV only in the bursts. In the narrow phase the GPU names its own highest voltage
+  as the limit, so on this machine the cycle goes from the voltage of full power to the
+  highest the GPU uses. Lower voltages are used at low clocks and are not tested.
+- The laptop reached 89 °C and 102 °C at the hotspot within the first minute, at its own
+  settings. The ten minutes have not been run.
+
+**Rust before 1.100 compiles correct code wrongly (found 2026-12-21).** The load failed in the
+optimised build and not in the ordinary one: a number cut to at most 1024 came out as 3072.
+Reduced to nine lines of safe code, `rustc 1.97.1 -C opt-level=2` gets it wrong: where a branch
+guards a `min` or `max`, the optimiser removes the branch and keeps a bound that was true only
+behind it. It is rust-lang/rust#163728, fixed in LLVM 23.1.4 and so in Rust 1.100.0. The
+development machine builds with 1.97.1 (GNU) and has 1.99.1 (MSVC); both have it.
+
+- *Every program shipped so far was built with it.* What was done to see whether it reached
+  them: the whole suite was run in the optimised build for the first time (3,147 tests, none
+  failed); and the optimised intermediate code of the service, the command line, the setup and
+  the remove program was searched for what the fault leaves behind, a `min` or `max` whose
+  argument carries a bound that nothing in sight justifies. The search finds the fault in the
+  load. In the shipped programs, Rust's own library included, every such bound is only what
+  the length of a text or a list, or a number of 32 bits, can be at all. So no sign of it was
+  found; that is not a proof.
+- *Every pack runs the suite in the optimised build first*, from now on
+  (`cargo test --release --workspace -- --skip live_status`). A test of the ordinary build says
+  nothing about what the optimiser does.
+- The load's own code no longer has the shape that is compiled wrongly.
+- *Rust was updated the same day* (the owner: "Yes, update Rust"): see "Compilers that get it
+  wrong" under "Testing".
+
+*Packed (2026-12-21 17:14 local): `local/setup-p65/GPUTuner-Setup.exe`*, 57,804,480 bytes,
+SHA-256 `331e624ea7d160979aefd044dc510f8b54c1ef4516b8fbe6539fb05158e30533`, its image verified
+by the ten tests of `gt-setup`. The Rust programs are built by Rust 1.100.1; their source is
+that of `setup-p64`. The window and its libraries are the files of `setup-p64`. The load is not
+in it. The new command line and the installed one were asked for the same six reports of the
+real machine, one of them read directly from the driver: no line differed. Not installed yet.
+
 ## Milestones 4 and 6: power limits, the laptop power budget and the power-ceiling override
 
 Design proposed 2026-11-14 and gone through with the owner the same day. Of its six slices
@@ -7567,6 +7806,13 @@ offer to apply and keep it again.
   few samples (a setting, chosen by testing).
 - The battery discharges on AC and the drain guard cannot stop it by lowering the CPU's
   limit. It then lowers the GPU's limit as well, as far as the factory maximum.
+
+*What it does not see (asked by a reader on 2026-12-21).* No temperature and no draw is judged
+by itself. A GPU that sits at its temperature limit for hours, or whose hotspot stays high, sets
+nothing aside: the driver slows it to hold the limit, and that is not one of the signs above. Nor
+does anything speak for parts without a sensor this app can read (the power stages). *Decided by
+the owner the same day: no check is added.* "I don't think a card running at its max temperature
+is a real problem. Monitoring VRM's would be nice, but I don't believe that is typically doable."
 
 One such event is enough. That it may have had another cause is accepted, because applying
 the limit again is one step for the user and a lost machine is not. Being set aside leaves
@@ -9357,6 +9603,34 @@ This is a rewrite because a small part of the old app derived from another proje
   kept to a short list recorded in `docs/DEPENDENCIES.md` with the reason for each.
 
 ## Testing
+
+### Compilers that get it wrong
+
+The service writes to hardware, so what the optimiser makes of correct code is part of what has
+to be checked. (Since 2026-12-21; how it was found is under "Milestone 3: validation".) Known
+faults that a build of this project could meet, each tried on the development machine with its
+reporter's own program, a close copy of it or that of a duplicate report:
+
+| Fault | In | What it does | Here |
+|---|---|---|---|
+| rust-lang/rust#163728 | Before Rust 1.100.0 | A clamp behind a branch loses a bound | `rust-version = "1.100"`: Cargo refuses an older compiler |
+| rust-lang/rust#165528 | Since Rust 1.99.0 (LLVM 23), open | A comparison in a loop, or a `flatten` of two options, takes a wrong branch ("DFA jump threading") | That step is switched off in `.cargo/config.toml`, as it was by default before LLVM 23 |
+| rust-lang/rust#166733 | Since LLVM 22, open | A pair of floats loses one half | Reported for level 3 only: the release profile uses level 2. Its program did not fail here at either |
+| rust-lang/rust#166505 | Since Rust 1.95; fixed upstream, still in 1.100.1 | The lesser of a `NonZero` that may be missing and another comes out as there | No such code here: `NonZero` is used for one capacity and one count, never with `min` |
+| rust-lang/rust#167560 | In 1.100.1, open | A number whose low byte is replaced by a byte read from the address the number gives loses its upper part | No such code here: the optimised intermediate code of every crate was searched, and the search finds the reporter's program |
+
+- `crates/gt-core/tests/compiler.rs` holds one small case for each of the first two. In an
+  optimised build the second fails when the option in `.cargo/config.toml` is missing, which is
+  the case for whoever sets a `RUSTFLAGS` of their own.
+- *Before every pack* the whole suite runs in the optimised build as well:
+  `cargo test --release --workspace -- --skip live_status`. On 2026-12-21, Rust 1.100.1: 3,153
+  tests, in the ordinary and in the optimised build.
+- A new Rust is taken on purpose, not by the way: its open reports labelled `I-miscompile` are
+  read first, and the table above is brought up to date.
+- Rust's own library comes compiled, by the same LLVM and without the option above. Nothing here
+  can change that.
+
+### What is tested
 
 - `gt-core`: unit tests for every decoder and every rule above, using recorded byte
   buffers and JSON fixtures. No hardware needed.

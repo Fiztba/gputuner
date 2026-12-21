@@ -1,0 +1,7 @@
+# LLVM 23 switched on an optimisation, DFA jump threading, that can take the
+# wrong branch in correct code (rust-lang/rust#165528, open on 2026-12-21).
+# It is off here until a release has the fix. The test
+# `crates/gt-core/tests/compiler.rs` fails in an optimised build without it.
+# A RUSTFLAGS of your own replaces this line: add the option to it.
+[build]
+rustflags = ["-Cllvm-args=-enable-dfa-jump-thread=false"]

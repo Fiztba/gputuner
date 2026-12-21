@@ -2,6 +2,7 @@
 name = "gt-gpu-nvidia"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 description = "NVIDIA GPU backend (reads, and sets the GPU temperature limit, the power limit and the platform power budget)"

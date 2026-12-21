@@ -87,6 +87,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt-load"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "windows",
+]
+
+[[package]]
 name = "gt-platform"
 version = "0.1.0"
 dependencies = [

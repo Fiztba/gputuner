@@ -13,14 +13,17 @@ members = [
     "crates/gt-service",
     "crates/gt-cli",
     "crates/gt-setup",
+    "crates/gt-load",
 ]
 
 [workspace.package]
 version = "0.1.0"
+# Older compilers can compile correct code wrongly (rust-lang/rust#163728):
+# docs/ARCHITECTURE.md, "Compilers that get it wrong".
 edition = "2021"
+rust-version = "1.100"
 publish = false
 license = "LicenseRef-Proprietary"
-description = "GPUTuner: a Windows GPU tuning app (read-only foundation)"
 
 [workspace.dependencies]
 # Third-party. Keep this list short; every entry is recorded in docs/DEPENDENCIES.md.
@@ -46,5 +49,8 @@ unsafe_op_in_unsafe_fn = "deny"
 
 # Unwinding is kept on purpose (panic = "abort" is NOT set): the service must be
 # able to contain a panic in one backend without taking the sampler down.
+# Level 2 and not 3: one more known fault of the optimiser needs level 3
+# (rust-lang/rust#166733), and nothing here is short of speed.
 [profile.release]
+opt-level = 2
 lto = "thin"

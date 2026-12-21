@@ -1,0 +1,143 @@
+//! What the program is told on its command line.
+
+use crate::plan::{Plan, Work};
+
+/// How the program is used, for a wrong command line and for `--help`.
+pub const USAGE: &str = "\
+gputuner-load: keeps a GPU busy with work whose answers are known.
+It changes no setting. It makes the GPU draw full power while it runs.
+
+  gputuner-load --list
+  gputuner-load [--luid <number>] [--work cycle|integers|floats|narrow|memory]
+                [--seconds <1 to 3600>] [--memory-mb <number>]
+
+Without --luid the machine must have exactly one GPU. It prints one JSON
+line a second and one at the end. It ends with 0 when every answer was
+right, 2 when one was wrong, 3 when the GPU could not be used, 1 otherwise.
+";
+
+/// The longest run.
+const MOST_SECONDS: u64 = 3600;
+
+/// Which GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// The only one there is.
+    Only,
+    /// The one with this number.
+    Luid(u64),
+    /// Windows' adapter in software, for trying the program without a GPU.
+    Software,
+}
+
+/// What to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Task {
+    /// Say how it is used.
+    Help,
+    /// List the GPUs.
+    List,
+    /// Run.
+    Run {
+        /// On which GPU.
+        which: Which,
+        /// What.
+        plan: Plan,
+        /// With at most this many bytes of memory under test.
+        most_memory: u64,
+    },
+}
+
+fn number(text: &str) -> Option<u64> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(digits) => u64::from_str_radix(digits, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+/// Reads the command line, without the program's own name. `Err` says what
+/// is wrong with it.
+pub fn read(args: &[String]) -> Result<Task, String> {
+    let (mut which, mut work, mut seconds) = (Which::Only, None, 60);
+    let mut most_memory = u64::MAX;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = || rest.next().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(Task::Help),
+            "--list" => return Ok(Task::List),
+            "--software" => which = Which::Software,
+            "--luid" => {
+                let text = value()?;
+                let luid = number(text).ok_or_else(|| format!("`{text}` is not a number"))?;
+                which = Which::Luid(luid);
+            }
+            "--work" => {
+                work = match value()?.as_str() {
+                    "cycle" => None,
+                    "integers" => Some(Work::Integers),
+                    "floats" => Some(Work::Floats),
+                    "narrow" => Some(Work::Narrow),
+                    "memory" => Some(Work::Memory),
+                    other => return Err(format!("there is no work named `{other}`")),
+                }
+            }
+            "--seconds" => {
+                let text = value()?;
+                seconds = number(text)
+                    .filter(|seconds| (1..=MOST_SECONDS).contains(seconds))
+                    .ok_or_else(|| format!("--seconds takes 1 to {MOST_SECONDS}, not `{text}`"))?;
+            }
+            "--memory-mb" => {
+                let text = value()?;
+                most_memory = number(text)
+                    .filter(|megabytes| *megabytes > 0)
+                    .and_then(|megabytes| megabytes.checked_mul(1 << 20))
+                    .ok_or_else(|| format!("--memory-mb takes a number above 0, not `{text}`"))?;
+            }
+            other => return Err(format!("`{other}` is not known")),
+        }
+    }
+    let plan = work.map_or_else(|| Plan::cycle(seconds), |work| Plan::steady(work, seconds));
+    Ok(Task::Run { which, plan, most_memory })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(line: &str) -> Result<Task, String> {
+        read(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn nothing_said_is_a_minute_of_everything_on_the_only_gpu() {
+        let plan = Plan::cycle(60);
+        assert_eq!(told(""), Ok(Task::Run { which: Which::Only, plan, most_memory: u64::MAX }));
+    }
+
+    #[test]
+    fn everything_can_be_said() {
+        assert_eq!(
+            told("--luid 0x1F2E3 --work memory --seconds 5 --memory-mb 256"),
+            Ok(Task::Run {
+                which: Which::Luid(0x1_F2E3),
+                plan: Plan::steady(Work::Memory, 5),
+                most_memory: 256 << 20,
+            })
+        );
+        assert_eq!(told("--list"), Ok(Task::List));
+        assert_eq!(told("--seconds 5 --help"), Ok(Task::Help));
+        assert!(matches!(told("--software"), Ok(Task::Run { which: Which::Software, .. })));
+    }
+
+    #[test]
+    fn what_makes_no_sense_is_refused() {
+        for line in [
+            "--seconds 0", "--seconds 3601", "--seconds x", "--seconds", "--work tea", "--luid gpu",
+            "--memory-mb 0", "--memory-mb 99999999999999999999", "--faster",
+        ] {
+            assert!(told(line).is_err(), "{line}");
+        }
+    }
+}

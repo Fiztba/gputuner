@@ -29,6 +29,10 @@ setup's own code (`gt-setup/src/sha256.rs`, from FIPS 180-4), because Windows' `
 is not a known library; decompression is Windows' Compression API, taken from `cabinet.dll`
 at run time. The `windows` features `gt-setup` enables are in its own `Cargo.toml`.
 
+No crate was added for the load (`gt-load`) either: Direct3D 12 and DXGI are features of
+`windows`, and its shaders are compiled when it is built by Windows' own
+`d3dcompiler_47.dll`, reached through the same crate as a build dependency.
+
 Transitive dependencies (`windows-core`, `syn`, `proc-macro2`, `serde_derive`,
 `thiserror-impl` and similar) come in through the crates above and carry the
 same MIT OR Apache-2.0 terms.
