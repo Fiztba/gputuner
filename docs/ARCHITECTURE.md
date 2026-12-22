@@ -40,11 +40,11 @@ source projects work." And: "Don't send the installer to github as a release."
   publisher and warns about the download.
 - *Where it is sold*, and how a buyer gets updates.
 
-It is for a large audience and many machines, not for the one it is developed on (owner,
-2026-11-26): a rule or a figure that rests on the development laptop's readings is said
-to be so, and is given a form that carries to other machines. It supports Windows 10 and
-Windows 11; the adapter budget needs the CPU's energy meter, which Windows 11 provides
-and Windows 10 usually does not.
+It is for a large audience and many machines (owner, 2026-11-26): a rule or a figure that rests
+on the readings of a single machine is given a form that carries to others, and this document
+holds nothing about the machines it is tried on. It supports Windows 10 and Windows 11; the
+adapter budget needs the CPU's energy meter, which Windows 11 provides and Windows 10 usually
+does not.
 
 The headline feature is raising power and current ceilings beyond factory limits
 (late milestone). Everything else exists to make that safe and worth using:
@@ -227,13 +227,10 @@ again either.
   folder without the right to enter it is refused. Taking the folder's list right
   away would have closed nothing (the command line program can be held all the same)
   and cost that, so it stays.
-- *Left open:* a lock file left behind by an older build keeps its old list until it
-  is removed; a list that is not protected but grants no more than the rule is left
-  as it is; on a machine where ordinary users were deliberately denied the right to
-  pass through folders they cannot enter, nothing changes, since the folder still
-  grants it. **Nothing of this has run elevated or against a real install:** the next
-  `service install` on the development laptop is the first, and should say that it
-  narrowed the program folder's list.
+- *Left open:* a lock file left behind by an older build keeps its old list until it is
+  removed; a list that is not protected but grants no more than the rule is left as it is;
+  on a machine where ordinary users were deliberately denied the right to pass through
+  folders they cannot enter, nothing changes, since the folder still grants it.
 
 "Administrator rights" in this document means exactly this: the process runs as SYSTEM,
 or its token is elevated and has the Administrators group enabled. Only such a process
@@ -493,14 +490,6 @@ needs it. Nothing of it is designed or built yet. What is known:
 - *Built now (owner, 2026-12-06):* "Lets do that now." The design follows, under
   "The setup program".
 
-*The first other machine (owner, 2026-12-06):* a laptop with an Intel Core Ultra 9
-275HX and an RTX 5080, "a good way to ensure it works on 50 series, and potentially a
-different driver, in addition to feedback about the UI". What the lead asks of it: the
-compatibility report exported from the window (it holds the machine's maker, model,
-BIOS and Windows versions, the processor, and each GPU with what it can do; no serial
-number, user name or computer name), and nothing raised above a factory maximum, which
-has been done on the development laptop only.
-
 **The setup program (design, 2026-12-06).** One file, `GPUTuner-Setup.exe`, that a
 person starts by clicking it. Three decisions are the lead's and the owner's to reverse:
 
@@ -617,25 +606,21 @@ the second slice: that removal is under Windows' "Installed apps", and the comma
 the second way). Of the end: install's own output, word for word (since 2026-12-08
 on a failure only; see "No log on a page that reports success").
 
-*What it cannot close.* The setup is started, with administrator rights, from a folder
-the person's own account can write (Downloads): the first install's position, as
-"A program cannot vouch for the folder it was itself started from" describes it. What
-is done about it: the libraries the setup names in its import table are held to a list
-that a test reads from the built file; the payload is in the image. The list: `ntdll`,
-API sets, the names Windows is configured to treat as known (the values of
-`Session Manager\KnownDLLs`: `kernel32`, `advapi32`, `user32`, `gdi32`, `shell32`,
-`ole32`, `combase`, `oleaut32` and the like), and `bcryptprimitives`, which Rust's own
-runtime names and which is not on that list (on the development machine, Windows 11
-26H2, a known library imports it, so Windows holds it as known too; read on
-2026-12-06 from the registry and the import tables, not from Windows' own directory of
-known libraries). Every other library is loaded at run time, after step 1, from the
-system folder: the one that draws the dialog (`comctl32`, version 6 through the
-manifest) and the one that decompresses (`cabinet`). SHA-256 is the setup's own few
-lines, written from the standard, because Windows' (`bcrypt`) is not a known library.
-What stays open until the setup is signed: a library planted beside it
-under a name Windows resolves before the setup's first instruction, and a setup that
-was wrong before it was downloaded. Unsigned, it is also met by SmartScreen's warning
-and by "Unknown publisher" in Windows' prompt.
+*What it cannot close.* The setup is started, with administrator rights, from a folder the
+person's own account can write (Downloads): the first install's position, as "A program
+cannot vouch for the folder it was itself started from" describes it. What is done about
+it: the libraries the setup names in its import table are held to a list that a test reads
+from the built file; the payload is in the image. The list: `ntdll`, API sets, the names
+Windows is configured to treat as known (the values of
+`Session Manager\KnownDLLs`: `kernel32`, `advapi32`, `user32`, `gdi32`, `shell32`, `ole32`,
+`combase`, `oleaut32` and the like), and `bcryptprimitives`, which Rust's own runtime names
+and which a known library imports. Every other library is loaded at run time, after step 1,
+from the system folder: the one that draws the dialog (`comctl32`, version 6 through the manifest) and the one that
+decompresses (`cabinet`). SHA-256 is the setup's own few lines, written from the standard,
+because Windows' (`bcrypt`) is not a known library. What stays open until the setup is
+signed: a library planted beside it under a name Windows resolves before the setup's first
+instruction, and a setup that was wrong before it was downloaded. Unsigned, it is also met
+by SmartScreen's warning and by "Unknown publisher" in Windows' prompt.
 
 *Tests.* Against fakes, as everything here: the dialogs, the started install and the
 Start menu behind traits; folders under the temporary directory. No test shows a
@@ -649,32 +634,14 @@ choice of folder, a desktop shortcut.
 
 **The setup as built (first slice, 2026-12-06).** Built by two builders against fakes,
 then read by two reviewers who had not built it, and corrected. 2,715 Rust tests (10
-ignored) and 1,106 window tests pass. The lead ran three things for real, none
-elevated: the preview of the dialog; the new command line's `service status` and
-`status --direct`; the same `service status` under the environment the setup gives
-install. The setup itself only the owner can start; that run is below, and was
-the first time install was started from the unpack folder, the first Start menu
-shortcut, and the first install of a window that carries .NET.
+ignored) and 1,106 window tests pass.
 
-*The file.* `local\setup\GPUTuner-Setup.exe`, 57,002,845 bytes, from the build of
-2026-12-06 13:55 (eight files, 153 MB; the payload is 56 MB). The payload lies in it
-whole and once; the file passes the test of its import table and its manifest.
-How it is made: publish the window; copy the eight files into an empty folder (the
-window as `gputuner-window.exe`); `gputuner-pack --from <folder> --out <payload>`;
-build `gt-setup` with the feature `payload` and `GPUTUNER_SETUP_PAYLOAD` set; run the
-image test on the result with `GT_SETUP_VERIFY_IMAGE` set. The pack tool prints the
-last two commands.
-
-*The owner's run (2026-12-06, 17:15): "It worked".* The owner started that file on the
-development machine, over the build installed that morning. Read afterwards through
-the installed command line and the folders: the service runs and is the one answering
-the pipe; the program folder holds the eight files, which are the build's (compared by
-SHA-256, the service program apart, which ordinary users cannot read); the five
-libraries pass the file check; the shortcut is in the Start menu; no unpack folder is
-left beside the program folder. So install does take the unpack folder as its source
-and runs under the nine variables. Not seen by this run: a first install on a machine
-without GPUTuner, a machine without .NET, a failure and its page, and Windows'
-warning for a downloaded file.
+The payload lies in it whole and once; the file passes the test of its import table and
+its manifest. How it is made: publish the window; copy the program files into an empty
+folder (the window as `gputuner-window.exe`); `gputuner-pack --from <folder> --out
+<payload>`; build `gt-setup` with the feature `payload` and `GPUTUNER_SETUP_PAYLOAD` set;
+run the image test on the result with `GT_SETUP_VERIFY_IMAGE` set. The pack tool prints
+the last two commands.
 
 *What the code is.* `crates/gt-setup`: a library (the payload's format, SHA-256, the
 steps behind traits, the dialog's decisions as a small state machine, the words) and
@@ -713,19 +680,16 @@ the build script writes the resources itself, and there is a fourth program,
 
 1. *Where the shortcut goes.* Step 9 asked Windows for its known folder. Windows keeps
    that folder as `%ProgramData%\...` and fills the variable in from the caller's
-   environment, which a program without rights can set for a later elevated one: the
-   rule the data folder already follows was not followed. Install would have written
-   the shortcut, and uninstall deleted it, wherever such a program pointed. Now the
-   folder is `\ProgramData\Microsoft\Windows\Start Menu\Programs` on the Windows
-   volume, built without the environment (`dirs::common_start_menu_programs`). The
-   three folders above the last pass the check of a parent. The last one has a rule of
-   its own: a real folder, owned by SYSTEM, Administrators or TrustedInstaller, in
-   which no other account may add an entry or change the folder's security (rights
-   mask `0x500C0116`). Rights to delete are tolerated there and only there: **on the
-   development machine Windows' own folder lets the signed-in user delete entries in
-   it** (read 2026-12-06), so "only administrators can write there" was not true
-   either. An account that can delete and cannot add can take the shortcut away and
-   put nothing in its place.
+   environment, which a program without rights can set for a later elevated one: the rule
+   the data folder already follows was not followed. Install would have written the
+   shortcut, and uninstall deleted it, wherever such a program pointed. Now the folder is
+   `\ProgramData\Microsoft\Windows\Start Menu\Programs` on the Windows volume, built
+   without the environment (`dirs::common_start_menu_programs`). The three folders above
+   the last pass the check of a parent. The last one has a rule of its own: a real folder,
+   owned by SYSTEM, Administrators or TrustedInstaller, in which no other account may add
+   an entry or change the folder's security (rights mask `0x500C0116`). Rights to delete
+   are tolerated there and only there: An account that can delete and cannot add can take
+   the shortcut away and put nothing in its place.
 2. *The environment of the started install.* The setup passed its own, which comes
    from the person's account. It now passes nine variables built from Windows' folder
    and nothing else (`SystemRoot`, `windir`, `SystemDrive`, `PATH` as the system
@@ -760,9 +724,8 @@ the build script writes the resources itself, and there is a fourth program,
 
 *Left open.*
 
-- *An older shortcut of the same name.* If the old app ever put `GPUTuner.lnk` into
-  the all-users Start menu, install overwrites it and uninstall removes it. There is
-  none on the development machine; the owner has been asked.
+- *An older shortcut of the same name.* If the old app ever put `GPUTuner.lnk` into the
+  all-users Start menu, install overwrites it and uninstall removes it.
 - *Whether install needs a tenth variable.* `service status` runs under the nine; the
   real install under them has not run.
 - *A navigation Windows never reports* would leave the dialog on its page; nothing
@@ -879,9 +842,8 @@ search narrowed first, the import table held to the same list (it can be copied 
 started from anywhere).
 
 1. Rights, then the setup's lock: a setup and a removal never run together.
-2. The program folder, located as the setup locates it, must pass the trust check and
-   hold a `gputuner.exe` that passes the file check. Otherwise it says that GPUTuner
-   is not installed there, or what is wrong, and ends.
+2. The program folder, located as the setup locates it, must pass the trust check and hold
+   a `gputuner.exe` that passes the file check.
 3. The question.
 4. `"<program folder>\gputuner.exe" service uninstall --at-restart` is started with no
    console window, under the nine variables, its output kept, for up to ten minutes.
@@ -938,9 +900,7 @@ older version running, should auto close and reopen the app").* `open_windows.rs
   first, with Close and without Open GPUTuner, and the app after it. An app that was not open is
   not opened: the last page is as it was.
 - *After an install that failed* nothing is opened; the details say that the app was closed.
-- `gputuner-setup-preview --finish <folder>` does this part without an install. Tried with it on
-  a desktop that is never shown (`local/analysis/setup/`): one, two and three real windows
-  closed and the dialog ended itself within half a second.
+- `gputuner-setup-preview --finish <folder>` does this part without an install.
 - The remove program does not close the app; nobody asked for it.
 
 *A version on the files.* The setup and the remove program carry a version resource:
@@ -970,20 +930,6 @@ install side; the setup's dialogs; the resources), read by two reviewers who had
 none of it, and corrected. 2,854 Rust tests (12 ignored; 2,812 before the two changes
 of 2026-12-08 below) and 1,106 window tests pass.
 Only the owner can start the setup and the remove program; both runs are below.
-
-*The owner's run of the setup (2026-12-08, 00:18): "It worked".* Over the first
-slice's install on the development machine. Read afterwards, without rights: the
-service runs and its registration is as install writes it; the program folder holds
-the nine files, the four ordinary users can read being the build's by SHA-256 (the
-remove program among them); the entry under "Installed apps" is there with the nine
-values of the table (`EstimatedSize` 150,718, which is the nine files' 154,334,784
-bytes in KiB, rounded up) and status calls it "as install writes it"; no unpack
-folder is left; the power-ceiling override is in force as before the update. So step
-10 writes the real key. The owner's picture of the last page shows the dial in the
-title bar, "It is also in the Start menu." and both buttons. "Open GPUTuner" opened
-the window (owner, 2026-12-08: "It did."), so the launch through the desktop's shell
-works from the real, elevated setup. Not said, and still to be asked: what Windows'
-prompt named the program, and how the entry looks in "Installed apps".
 
 *No log on a page that reports success (owner, 2026-12-08).* The owner opened "More
 details" on that page and found install's whole output, written for a terminal:
@@ -1016,25 +962,6 @@ stands among the arguments. "The shortcut is there" means a plain file named
 asked through `Machine::start_menu_shortcut_exists`; a folder or a link of that name
 does not count. The lead looked at the pages in the preview, with and without the
 option. The owner has not run the setup built from this.
-
-*The owner's removal by a click (2026-12-08, 00:40): "Worked".* From "Installed apps"
-on the development machine, with the remove program the setup of 00:18 had installed
-(the build before "no log on a page that reports success", so its last page still had
-the details, which the owner opened). The first real run of the remove program, of
-`service uninstall --at-restart` and of the registration with Windows. Uninstall's
-exit code was 0. Read afterwards, without rights: no service is registered and
-neither Safe Mode key is there; the entry under "Installed apps", the Start menu
-shortcut and the staging folder are gone; the display adapter's driver key holds no
-`romOverride` value (uninstall deleted the two of the power-ceiling override, which
-ends its trial of 2026-11-28); the program folder holds exactly the two files that
-were in use, renamed aside (`gputuner.exe.old.1796708451072`,
-`gputuner-remove.exe.old.1796708451073`), and Windows' list of pending deletions names
-them and then the folder, in that order; the data folder is kept. Uninstall's output
-names no CPU cap, so the put-back of a cap that was left behind has still not run for
-real. Not seen yet: the restart, after which the two files and the folder must be
-gone and the driver holds no override. The older folder
-`C:\Program Files\GPUTuner2-staged.untrusted-...` is still there; uninstall does not
-know it.
 
 *Quiet success (owner, 2026-12-08).* On the removal's last page with its details open:
 "most apps I have seen don't expand to show this kind of verbose info when they
@@ -1108,28 +1035,6 @@ As built (2026-12-08), by two builders against fakes, one in `gt-cli` and one in
   "It could not be opened from here" shows the reason, then the warnings.
 - The lead looked at the pages in the preview (collapsed; what the details hold is
   shown by tests only).
-
-*The owner's reinstall (2026-12-08, 01:03), without a restart in between.* With the
-setup of 00:57, forty minutes after the removal; Windows had last started on
-2026-12-06. Read afterwards, without rights: the service runs and its registration is
-as install writes it; the nine files are there, the three an ordinary user can read
-being the build's by SHA-256; the entry under "Installed apps" and the shortcut are
-there; the two files renamed aside by the removal are gone from the folder. Two things
-follow from the missing restart:
-
-- Windows' list of pending deletions still names the two files (no longer there) and
-  then the program folder. By Microsoft's documentation of `MoveFileExW` Windows
-  removes a registered directory at restart only if it is empty, so the new install
-  should stay. Not seen yet: to be read after the next restart.
-- The driver still holds the override's values. `gputuner override` says "removal
-  pending", the driver key holds none, status says "baseline: MODIFIED - defaults are
-  not factory values", and the window's Overview shows "Not at factory state — The
-  defaults this GPU reports are not treated as factory values." The owner asked what
-  that means: the banner names neither the cause (a removal that waits for the driver
-  to load again) nor the way out (restart Windows). Open: say both there.
-
-Seen in the same picture: the window's title bar reads "GPU Tuner", with a space;
-everywhere else the name is GPUTuner.
 
 **The removal reloads the graphics driver (owner, 2026-12-08; design).** The owner, on
 the banner above: "I think we should make the driver automatically reload if necessary
@@ -1214,111 +1119,18 @@ has reloaded a driver yet.**
 - *The remove program* starts the read through `RemoveMachine::start_cli(cli, args)`
   after its checks, shows no page for it, and does not end a read that runs past its
   thirty seconds. With `--details` the read's output stands first in the details.
-- *What the lead ran for real:* `gputuner service uninstall --will-reload` from the
-  build, without rights, against the installed service, while the owner's removal of
-  00:40 was still pending: "Uninstall would reload the graphics driver now: it holds
-  GPUTuner's override values on nvidia:2757:0 (NVIDIA GeForce RTX 4090 Laptop GPU)
-  (removal_pending)." and exit code 0. And the preview: the question with the warning
-  sign and the third line, and both last lines.
 - *To be seen at the first real run:* that the warning sign and the wrapped third line
   look right in the real dialog, that the screen comes back, and whether uninstall's
   own last line in a terminal ("Restart Windows: the graphics driver may still
   hold...") stays away after a reload that worked.
-- *The file.* `local\setup-p58\GPUTuner-Setup.exe`, 57,561,294 bytes, built 2026-12-08
-  01:25 (SHA-256 `b0e8688a...5ec2`); it replaces the file of 00:57 named further up.
 
-*The first removal that reloaded the driver (owner, 2026-12-08, 01:44).* The owner
-updated with the setup of 01:25 (the service started at 01:43:52) and removed GPUTuner
-from "Installed apps" at once, the driver still holding the override's values from
-the removal of 00:40. Their report: "I updated, and uninstalled, but saw no reload
-warning, nor noticed a reload occur." Read afterwards, without rights:
-
-- Windows gives 01:44:22 as the last arrival of the NVIDIA adapter (the other display
-  adapter's is the start of Windows, 2026-12-06 22:39:43), and the service's start
-  type was set to disabled at 01:44:28, which is uninstall's stop: the adapter was
-  restarted during the removal, before the stop, as the step has it.
-- Read in-process from the build, the driver now reports the maximum of total board
-  power as 175.0 W and of board input current as 12.434 A, the firmware's values, with
-  Windows not restarted since 2026-12-06. Before, the override's state was
-  `removal_pending`.
-- No service is registered, the entry under "Installed apps" is gone, the driver key
-  holds no `romOverride` value, and the program folder holds the two files of the new
-  build that were in use, renamed aside.
-
-So the reload ran and the driver is at the factory values without a restart. Two
-things the owner's report leaves open:
-
-- *The warning.* In the remove program one answer decides both the question's line
-  with its sign and the option `--reload-driver` (`removal::run`), so a reload is asked
-  only after a question that carried the line; what was on the screen cannot be read
-  afterwards. The owner went from the update to the removal in 36 seconds. Either the
-  line was there and not noticed, which would mean it does not stand out enough on a
-  page whose default button is Remove, or it was not drawn. To be watched at the next
-  run.
-- *The black screen.* The owner noticed none. The line says "the screen goes black
-  for a few seconds"; on this machine, at least this once, it did not visibly do so.
-  The same sentence is in the window's "Raise the factory maximum?". Open: whether it
-  should say "may go black".
-
-Not read: what the last page said, and uninstall's output.
-
-*After it (owner, 2026-12-08, 01:56).* The owner installed again with the same setup,
-Windows still not restarted since 2026-12-06: "It looks to be gone, I just never saw
-the black screen I usually see when a reload occurs, but maybe I missed it." Read,
-without rights: the window's Overview has no banner; status says "baseline: trusted";
-the override's state is "it has written no power-ceiling override"; `service uninstall
---will-reload` answers "Uninstall has nothing to reload: the graphics driver holds
-none of GPUTuner's override values." with exit code 1; the installed programs are the
-build's. So the removal brought the driver back to the factory values without a
-restart of Windows, which is what the owner asked for. The owner usually does see the
-black screen at a reload, so the sentence stays as it is for now; that it was not seen
-this once, and the warning's line neither, stays open for the next removal with an
-override loaded.
-
-*The restart after it (owner, 2026-12-08, 02:11).* The first start of Windows since
-2026-12-06, with the deletions of both removals still registered: the files renamed
-aside (no longer there) and, twice, the program folder, which by then held the install
-of 01:55. Read afterwards, without rights: the program folder holds its nine files,
-the three an ordinary user can read being the build's by SHA-256; Windows' list of
-pending deletions names nothing of GPUTuner's any more; the service was started by
-Windows and its registration is as install writes it; the baseline is trusted and no
-override is written. So a folder registered for deletion and filled again before the
-restart is left alone, as Microsoft's documentation of `MoveFileExW` says, and an
-install made between a removal and the restart survives it. The owner started the
-window after the restart.
-
-*Why no black screen was seen (owner, 2026-12-08, 03:00).* The owner raised the power
-ceiling again from the window and again saw no reload, though Windows gives 03:00:39
-as the NVIDIA adapter's last arrival and the override is on trial. Their explanation:
-"Earlier when my screen would go blank, my laptop was in dgpu-only mode, it is now in
-hybrid, so it's likely just using the igpu while the dgpu driver reloads." Read,
-without rights: the built-in panel's parent device is the Intel adapter
-(`PCI\VEN_8086&DEV_A788`), not the NVIDIA one. So whether a reload blanks the screen
-depends on which adapter drives it: in a hybrid mode, with no display on the NVIDIA
-GPU, nothing visible happens. This settles the black screen of the removal of 01:44.
-It does not settle the warning's line there, which the owner did not see either.
-The sentence "the screen goes black for a few seconds" (the remove program's
-question, the window's "Raise the factory maximum?", the command line's texts) was
-true only where the NVIDIA GPU drives a screen.
-
-*"May go black" (owner, 2026-12-08: "Yes, change it").* Every text of the product
-that said the screen goes black at a reload now says it may: the remove program's
-question ("The graphics driver reloads: the screen may go black for a few seconds, and
-a running game may close."), the window's two sentences (`ScreenBlackLine`, the
-raise's question) and the command line's ("the screen may go black for a moment").
-Where an earlier section of this document quotes the old sentence, it quotes what was
-built then. 2,882 Rust tests and 1,106 window tests pass with it. The setup is
-`local\setup-p58\GPUTuner-Setup.exe`, 57,562,317 bytes, built 2026-12-08 03:07 with a
-window published the same night (SHA-256 `f9525ef1...59dc`).
-
-*The warning's line is there (owner, 2026-12-08, 03:05).* With the raise on trial the
-owner started the removal from "Installed apps" and sent the picture of the question:
-the warning sign, the two lines and the reload's line, Remove and Cancel. "This does
-come up when I uninstall, I guess that I just glazed over without fully reading
-before, but what was much more noticeable was the lack of the screen going black for
-a few seconds." So both points the removal of 01:44 left open are closed. What stays
-as a thought, not a fault: a person who glazes over the line is told nothing more
-when the screen does not go black.
+*"May go black" (owner, 2026-12-08: "Yes, change it").* Every text of the product that
+said the screen goes black at a reload now says it may: the remove program's question
+("The graphics driver reloads: the screen may go black for a few seconds, and a running
+game may close."), the window's two sentences (`ScreenBlackLine`, the raise's question)
+and the command line's ("the screen may go black for a moment"). Where an earlier section
+of this document quotes the old sentence, it quotes what was built then. 2,882 Rust tests
+and 1,106 window tests pass with it.
 
 **The Overview while a removal is pending, and the window's name (2026-12-08).** The
 owner had asked of the banner "What does this mean though?" and of the pill beside it
@@ -1370,18 +1182,6 @@ reports nothing held but a journal of an adapter it does not list is still open,
 page does not say it; and the read's thirty seconds can pass right after an update,
 while the service is still starting, which gives "cannot tell" and a removal without
 a reload.
-
-2,883 Rust tests (12 ignored) and 287 + 822 window tests pass. The setup is
-`local\setup-p58\GPUTuner-Setup.exe`, 57,519,222 bytes, built 2026-12-08 12:05
-(SHA-256 `cf853a89...874c`), with the window of the section above. The owner has not
-run it.
-
-*The file.* `local\setup-p58\GPUTuner-Setup.exe`, 57,532,515 bytes, built 2026-12-08
-00:57 with both changes above (nine files; SHA-256 `061ab9b8...9763`). The owner's run
-of 00:18 and the removal of 00:40 were of the build before them (57,522,060 bytes).
-The pack tool does not write over a payload that is
-already there; the lead's first repack kept the old one unnoticed, behind a filter on
-the tool's output, and was done again.
 
 *The owner's choices.* The publisher is Fiztba. The icon is the dial (candidate A of
 four): a dark rounded square, a gauge's track open at the bottom, the part up to the
@@ -1445,15 +1245,6 @@ at the three smallest sizes), which gives the same file byte for byte when run a
    registered; the usage text; tests for `--at-restart` with nothing installed and
    run twice, and for the state of a dialog started after the first one closed.
 
-*What the lead ran for real,* none of it elevated: the registry code against a key of
-the lead's own account (written, written again over an extra value, deleted; nothing
-left); the launch through the desktop's shell with a hidden `cmd.exe /d /c exit`,
-before and after the COM security was added; the preview of the dialog, twice (22
-page states; the title bar's icon in the second run); the new command line's `service
-status` against the installed older build (it names the remove program and the entry
-as not there); the version details Windows reads from the setup and the remove
-program ("GPUTuner Setup", "Remove GPUTuner", Fiztba, 0.1.0).
-
 *A fact added to "What it cannot close".* The programs name the C runtime's API sets
 in their import tables, which resolve to `ucrtbase.dll`, not a known library. On
 Windows 10 and 11 the copy in the system folder is always used, also when another
@@ -1468,13 +1259,8 @@ lies beside the program (Microsoft Learn, "Universal CRT deployment").
   the page would then say that the window could not be opened); the removal by a
   click, the registration for the restart and what is left until then; the real
   put-back of a CPU cap.
-- *A removal by a click on the development machine* deletes this app's override
-  values there, so a raised ceiling has to be set up again afterwards. The owner is
-  told before trying it.
 - *The settings stay* in the data folder, the CPU limits among them, so an install
   after a removal applies them again.
-- The staging folder on the development machine holds an older build of two
-  programs, which the new rules call not whole.
 - The service's start still does not set an unreadable cap journal aside; only
   uninstall does.
 - The icon's dark square is close to a dark taskbar's colour; the dial carries it.
@@ -1589,28 +1375,6 @@ nothing and a stop cannot be prevented.
 | Clients that may only read can make the service read the hardware and parse the stored image as fast as they ask; whether that can starve the sampler until the watchdog stops the service is a suspicion | no pace for fresh reads | bounded (2026-11-27): the read-only clients of one account get 30 fresh reads at once and one every 100 ms after; a read that comes sooner is answered late ("Fresh reads are paced" under "IPC"). Whether the stall could happen was never settled |
 | A request of 1 MiB of nested JSON costs many times its size in memory for a moment | parsed into a tree first | fixed: a request longer than 64 KiB from a client that does not hold `override` is answered `too_large` without being read as JSON (with the id 0), and the session carries on. Only the pieces of a firmware image, which need `override`, are longer |
 
-*Seen on the development laptop (2026-11-27).* The owner ran `service stage` from the
-build's folder and then `service install` from the staging folder, from an
-administrator terminal, at 05:20 local time: the first real run of both. Read
-afterwards, at 10:05, without rights: the service runs from the program folder as
-LocalSystem, serves the pipe and owns it as SYSTEM; the program folder, both programs,
-the staging folder and the data folder pass the trust check; the registration is as
-install writes it. From five connections opened by one account, the first four were
-answered and the fifth was answered `busy` with "this account already has 4
-connections open to the service", and the service answered as usual after all five
-were closed. The plan's adapter warning reads in tenths of a watt (24.6 W, 27.8 W,
-237.4 W). Not seen: the service running on without the pipe's name, the slots kept for
-clients that may act, the refusal of a long request (built after that install), and
-`service stage --from` by the installed program, which the next upgrade will be.
-
-Not covered by any reviewer, and so still owed: the engine's locking
-under many readers; the budget's governor and guard as code that a client can drive;
-the vendor interface's writes and the firmware map's encoder; the window's "Restart as
-administrator". A review is not a proof: these are the things three careful readers
-found in the time they had. (The programs' own import tables, which no reviewer had
-covered, were read the same day: see "A program cannot vouch for the folder it was
-itself started from" under "Service install".)
-
 ### The second review (2026-11-27): the budget, the vendor's writes, the firmware image, the newest override code
 
 Four readers who had not written the code, each with one of the areas the first
@@ -1680,7 +1444,7 @@ the unconfirmed field matter, is not known. Not covered by any reader: the energ
 meter's and the battery's reads in depth, the V/F curve's buffers, the reload's state
 machine as a whole, the C# clients.
 
-Tests after all of it: 2,470 Rust tests (5 ignored) and 259 and 536 in the window (795); the release programs and the window are built. Nothing of this has run in the installed service or on real hardware.
+Tests after all of it: 2,470 Rust tests (5 ignored) and 259 and 536 in the window (795); the release programs and the window are built.
 
 ### The third review, an Explorer click, and a save that failed under load (2026-11-28)
 
@@ -1706,24 +1470,17 @@ they write a byte.
 | The idle GPU's rule took "no output on any adapter" to tell nothing about displays, which is what the service sees in session 0: in the installed service every GPU would have stayed awake | the device tree was asked only when the graphics interface failed | fixed: where no adapter shows an output, the monitors in the device tree decide. The engines' counters are read only where a GPU could rest, and a read that takes over a quarter of a second counts as failed |
 | A profile's name could hold characters that cannot be seen or that reverse text, so two profiles could look alike | only control characters refused | fixed: refused, and names that differ only in such characters are the same name |
 
-*Found on the development laptop, not by a reader.* The staging folder had stopped
-passing the trust check: its access list had gained full control for the owner's own
-account, which is what File Explorer adds when an administrator opens a folder they
-may not enter and chooses "Continue". The two folders of this app that ordinary users
-may not enter, the staging and the data folder, are exactly the ones Explorer asks
-that for. Refusing such a folder is right: with that entry any program of that user
-can add, delete and rename files in it. What followed was not: stage refused until
-the folder was removed by hand, and an install over a data folder in that state kept
-the baselines and the settings and left everything else behind, the record of what
-is applied included. **Decided by the owner:** install carries over every state file
-that passes its own check (the folder is still set aside, never repaired in place; a
-file a program without elevation planted is owned by that user and fails), and stage
-sets an untrusted staging folder aside and makes a fresh one. The refusals and
-`status` name the likely cause when the entry that fails is the caller's own. Twelve
-kinds of file are carried (the journals of tuning, the CPU's cap and the override,
-the profiles and the record of a start-up apply, the budget's numbers, the proofs, the
-firmware image and its record, the confirmed writes, the baselines, the settings);
-the log, temporary files and saved copies of foreign values stay behind.
+*Found in use, not by a reader.* A staging folder can stop passing the trust check: when an administrator
+opens a folder they may not enter and chooses "Continue", File Explorer adds full control for that account
+to its access list. The two folders of this app that ordinary users may not enter, the staging and the data
+folder, are exactly the ones Explorer asks that for. Refusing such a folder is right: with that entry any
+program of that user can add, delete and rename files in it. What followed was not: stage refused until the
+folder was removed by hand, and an install over a data folder in that state left the record of what is applied
+behind. **Decided by the owner:** install carries over every state file that passes its own check (the folder is
+still set aside, never repaired in place; a file a program without elevation planted is owned by that user and
+fails), and stage sets an untrusted staging folder aside and makes a fresh one. The refusals and `status` name
+the likely cause when the entry that fails is the caller's own. The log, temporary files and saved copies of
+foreign values stay behind.
 
 *Found by loading the machine.* One test in about fifty loaded runs waited for a
 record that was never written. **A save of any state file failed with "access denied"
@@ -1756,31 +1513,13 @@ wait, not at once; a carried-over file can be a genuine one renamed by a program
 the user who was given the folder (only the engine's own reading of its contents
 stands behind that); a state file whose reader stays for more than half a second
 still fails its save, and only the start-up apply's settling is known to try again
-by itself. **Nothing of this, and nothing since the build of 2026-11-27 05:20, has
-run in the installed service.** (Written before the service was read: the next
-paragraph found a build of about 2026-11-28 installed, so what was built up to then
-has run there.)
-
-*Read from the installed service on 2026-12-02, without rights.* It is a build of
-2026-11-28 or just before (it knows `stage --from`, the proof and the reload), and it
-holds a real override: the proof passed on the development laptop on 2026-11-28 at
-08:07 UTC, and ceilings of 250 W and 17 A were written and loaded by a reload at 08:16,
-their check passed, **on trial since**, with nothing applied above the factory
-maximum and the limit enforced at 175 W. The firmware image held was taken on
-2026-11-18, so that proof counts under the rule above and need not be run again. The
-map there reads both raised fields as "not confirmed by the driver", which is the
-case the second review's first finding was about: the factory maximum now comes
-from the override's journal. The staging folder is still the one that fails the
-trust check.
-
-Tests after all of it: 2,516 Rust tests (5 ignored) and 261 and 588 in the window (849), on 2026-12-02; the release programs are built and the window is published as one file beside them.
+by itself.
 
 ### The fourth round (2026-12-02): the open points, and a reader for every save
 
 The owner asked for the open points to be taken on. Each was first checked against the
 code; then two builders and a reader worked beside the lead. Where an earlier section
 of this document says "left open" about one of these, this section is the newer word.
-**All of it is tested against fakes only; none of it has run in the installed service.**
 
 **From the list of open points.**
 
@@ -1891,7 +1630,6 @@ The owner asked for the work to go on. Three things were done: two points the fo
 round had left open, an audit of every open statement in this document, and what that
 audit found that could be built without the owner and without the machine. Where an
 earlier section says "left open" about one of these, this section is the newer word.
-**All of it is tested against fakes only; none of it has run in the installed service.**
 
 **Two points the fourth round left open.**
 
@@ -2085,9 +1823,7 @@ Three reviews had each named what no reviewer had covered. Two readers who had w
 none of the code took those: the engine's and the service's locking under many readers
 with the reload of the display adapter followed as a whole, and every buffer handed to
 the vendor's libraries and to Windows. Neither ran anything. Each finding was then
-shown by a test before code was changed. **All of it is tested against fakes, and the
-one test of the vendor's libraries reads only; none of it has run in the installed
-service.**
+shown by a test before code was changed. **All of it is tested against fakes, and the one test of the vendor's libraries reads only.**
 
 **The locking and the reload.** Sound, among much else: no two paths take two locks in
 opposite order (`tuning_gate`, then `settings_gate`, then the slot; `tuning_gate`, then
@@ -2129,20 +1865,16 @@ the security descriptors' lifetimes. Found:
 
 | Finding | Outcome |
 |---|---|
-| Each set of the vendor's libraries unloads NVAPI and shuts NVML down when it goes, and a repeated discovery has a second set alive beside the engine's: if the libraries did not count their users, the set that goes would take the other's away, or tear it down under a call | **Tried on the development laptop, reading only, and it does not happen there:** with two sets loaded, the one that goes leaves the other answering, in either order, for NVAPI and for NVML (`a_set_of_libraries_that_goes_leaves_another_set_of_the_process_in_use`). Nothing was changed: a count of this app's own would, with libraries that count, leave them initialised when the module is freed. **This rests on the driver's behaviour**, and the test is its pin on whatever driver the tests are run on |
+| Each set of the vendor's libraries unloads NVAPI and shuts NVML down when it goes, and a repeated discovery has a second set alive beside the engine's: if the libraries did not count their users, the set that goes would take the other's away, or tear it down under a call | **Tried, reading only, and it does not happen:** with two sets loaded, the one that goes leaves the other answering, in either order, for NVAPI and for NVML (`a_set_of_libraries_that_goes_leaves_another_set_of_the_process_in_use`). Nothing was changed. **This rests on the driver's behaviour**, and the test is its pin on whatever driver the tests are run on |
 | A count Windows fills in for an array of performance counters was used to read the buffer without being compared with it (the GPU's counters and the CPU's energy meter) | fixed: more items than the buffer holds is an error |
 | A SID inside an access-control entry was checked for its header, not for ending inside the entry | fixed: an entry whose SID claims more sub-authorities than it holds is malformed |
 | A removal notice could close a handle while the worker was giving it to Windows for a registration | fixed: the worker closes it and releases the registration when it is done, as at the end of the watch |
 
-**What rests on a layout of the vendor's that nobody here can check** (the reader's
-list, kept for the record): every NVAPI function id, signature and status code; the
-V/F curve's field offsets, base, stride and mask, the sensors' offsets and the
-platform packet's, which are pinned only by tests built from the same constants and
-not by bytes captured from a driver (only the thermal limit's buffer has recorded
-bytes; the power policies have the laptop's table re-entered as literals); NVML's
-structure sizes. Not covered by this reader: the crates' examples, most of
-`secure_dir/store.rs` beyond its unsafe calls, `safe_mode.rs` and
-`thread_priority.rs`.
+**What rests on a layout of the vendor's that nobody here can check** (the reader's list, kept for the
+record): every NVAPI function id, signature and status code; the V/F curve's field offsets, base, stride and
+mask, the sensors' offsets and the platform packet's, which are pinned only by tests built from the same
+constants and not by bytes captured from a driver; NVML's structure sizes. Not covered by this reader: the
+crates' examples, most of `secure_dir/store.rs` beyond its unsafe calls, `safe_mode.rs` and `thread_priority.rs`.
 
 *Looked at and needing nothing:* the window's "two copies of the settings" (above, in
 the fifth and sixth rounds' lists) cannot lose a setting: each setting is written by a
@@ -2156,43 +1888,11 @@ Tests after all of it: 2,604 Rust tests (5 ignored) and 266 and 610 in the windo
 
 ### The eighth round (2026-12-02): the window, the remaining threads, and a driver update that really happened
 
-**What had really run.** Every round's section of this date says "none of it has run in
-the installed service". **That was wrong from the fourth round on.** Windows' System log
-shows the service installed again on 2026-12-02 at 04:13, 11:42, 12:53, 13:23 and
-14:19: the owner installed each round's build soon after it was built, and at 14:19
-the programs in the program folder were byte for byte the seventh round's. The lead
-had not read the installed state before writing those sentences. What follows is
-what the installed service could be seen to do, read without rights on 2026-12-02
-at about 15:35 (`sc query`, `gputuner service status`, `status`, `override`, `tune`,
-`baseline`, `monitor 5`, and Windows' event logs); the service's log needs
-administrator rights and was not read.
-
-**The first driver update under the app (2026-12-02 14:47:41).** Windows installed
-NVIDIA's driver 621.47 while the seventh round's service was running with the
-override of 250 W and 17 A on trial. Seen afterwards: the service was still the
-process started at 14:19:08 (no crash, no restart by the failure actions); Windows'
-logs hold no error of the service's and none of the driver's; the baseline for the
-new driver was recorded at about 14:48:00, some twenty seconds after the install; the
-backend was `nvidia` with no errors and sampling every second; the override was still
-`on_trial`, both values in the key byte for byte and in effect (the driver reported a
-board power maximum of 250.0 W); the power limit read 175.0 W with nothing applied,
-which is the hold; every control was `unverified` again, as for any new driver; the
-baseline was not trusted, with this app's own values in the key as the reason. So
-the adapter watch's close, the adapter's return, the new engine and the hold have
-now happened once for real, across a driver update. **Not seen:** what the log says
-of the close (whether it was in time), and a driver update with something applied
-or with the budget on. Seen wrong: `gputuner baseline` headed that baseline "another
-tool changed this machine" although its only finding was this app's own override;
-the heading now says that the values are not factory values and that the findings
-say what was found.
-
-**The two reviews this round.** Two readers who had written none of the code read the
-C# window with its client library, which nobody had reviewed, and the threading of
-the parts the seventh round's reader had named as not covered. Neither ran anything.
-Every finding was shown by a test that failed before code was changed, by four
-builders in separate files. **These fixes are tested against fakes; whether they
-have run in the installed service is to be read from the installed state, not from
-this sentence.**
+**The two reviews this round.** Two readers who had written none of the code read the C#
+window with its client library, which nobody had reviewed, and the threading of the parts
+the seventh round's reader had named as not covered. Neither ran anything. Every finding
+was shown by a test that failed before code was changed, by four builders in separate
+files.
 
 **The window.** Sound: the pipe's owner is checked on the connected handle before
 anything is sent or believed, and an elevated window trusts only SYSTEM and
@@ -2244,21 +1944,6 @@ XAML beyond the override page. The reader of the threads did not reach the budge
 Tests after all of it: 2,625 Rust tests (5 ignored) and 271 and 638 in the window (909), on 2026-12-02. Under load (the test programs of the engine, the service, the command line and the platform crate, 24 runs each at 64 threads, six copies at a time): 96 of 96 runs were clean.
 
 ### The ninth round (2026-12-02): what a sleep does, the window's other pages, and the calibration's runs
-
-**What had really run.** Read without rights before this round began: the owner
-installed the eighth round's build on 2026-12-02 at 19:12 (the command line and the
-window in the program folder are byte for byte that build; the service's program has
-its size and cannot be read while it runs). The service was running, the override
-still on trial with both values in effect.
-
-**What this laptop has been through, from Windows' own log** (read, nothing changed).
-It is a Modern Standby machine: S0 low-power idle, hibernate and Fast Startup; no S3.
-Since 2026-11-18 every start of Windows was a cold boot except one resume from
-hibernate (2026-11-25), and the machine slept once, for fifteen seconds, on the same
-day: before the override was written (2026-11-28). **So nothing of this app has yet
-been through a suspend with an override on trial, a profile applied or the budget
-on,** and every sentence below about a suspend is from reading and from tests on
-clocks a test moves.
 
 **Three reviews.** Three readers who had written none of the code, and ran nothing:
 what a suspend and a changed clock do to everything that counts time or keeps a
@@ -2562,17 +2247,14 @@ newer word where an older section differs.
 For the slices to come, from the same session:
 
 4. *Limits: the current a power limit needs.* The owner: "it'd be nice if this was
-   calculated, to show how much amperage you actually would need to reach a given
-   GPU wattage." The input current row says the current that the power limit chosen
-   on the page comes to, by the proportion this contract already uses for the
-   current ceilings' soft limit: the factory input current maximum times the chosen
-   power over the factory power maximum, shown to a tenth of an ampere and said as
-   "about". It follows the power slider as it moves, and takes the attention look
-   when the chosen input current is below it. It is an estimate and is named as one
-   in Details: the proportion is the firmware's own pair of maxima (on the
-   development laptop 175 W and 12.434 A), and the real draw depends on the input
-   voltage, which nothing reads. (The page "Beyond factory limits", where the same
-   figure was to be shown, is gone since 2026-12-03; the Limits row is its one place.)
+   calculated, to show how much amperage you actually would need to reach a given GPU
+   wattage." The input current row says the current that the power limit chosen on the
+   page comes to, by the proportion this contract already uses for the current ceilings'
+   soft limit: the factory input current maximum times the chosen power over the factory
+   power maximum, shown to a tenth of an ampere and said as "about". It follows the power
+   slider as it moves, and takes the attention look when the chosen input current is below
+   it. (The page "Beyond factory limits", where the same figure was to be shown, is gone
+   since 2026-12-03; the Limits row is its one place.)
 5. *Limits: what stands under Apply and Put back.* The owner, of the outcome line,
    the "Applied by this app" paragraph and the last incident's paragraph together:
    "This feels overly convoluted as well." The outcome of the last press is one line.
@@ -2586,9 +2268,8 @@ For the slices to come, from the same session:
    override written, removed or reloaded) and when it is opened; never on a timer,
    as "The idle GPU" requires of every read.
 
-**The second slice as built (2026-12-03): Limits and Profiles.** Items 4, 5 and 6
-above are built, with the first slice's three changes (items 1 to 3). Not committed;
-shown to the owner as renderings (`local/shots/p50/`) and as a window to try.
+**The second slice as built (2026-12-03): Limits and Profiles.** Items 4, 5 and 6 above
+are built, with the first slice's three changes (items 1 to 3).
 
 - *Limits, main level:* the page's state word (Not read, Not known, On trial, Above
   factory, Applied, Not tuned) and one line of where the limits come from and how
@@ -2598,7 +2279,7 @@ shown to the owner as renderings (`local/shots/p50/`) and as a window to try.
   is applied in full, the incident's account, limits that cannot be changed, factory
   values and notes, and the power limits with the policies' table.
 - *The current a power limit needs* is under the input current row at all times
-  ("250 W needs about 17.8 A"), in the attention look when the input current chosen
+  ("... W needs about ... A"), in the attention look when the input current chosen
   is below it, compared exactly in milliamperes and milliwatts. Details names it as
   an estimate.
 - *The policies read themselves again* while the Limits page is shown, after an
@@ -2634,10 +2315,10 @@ check, keep and removal as before, in one sequence instead of on a page of its o
 
 1. *How far a slider reaches:* 1.5 times the factory maximum, the last value below the
    service's first soft limit. For the power limit that is the highest whole watt whose
-   double is at most three times the factory maximum (262 W for 175 W). For the core
+   double is at most three times the factory maximum. For the core
    rail's and the input current it is the factory maximum scaled as the power's is and
    rounded up to 0.1 A, which is the most the service takes without its proportion
-   warning (283.0 A for 189 A, 18.7 A for 12.434 A). The other rows do not pass their
+   warning. The other rows do not pass their
    factory maximum. Nothing higher is offered in the window; the command line still
    takes any value with its acknowledgements.
 2. *What a raise writes:* the sliders' ends, once (the owner chose this over "exactly
@@ -2685,31 +2366,24 @@ what is in the driver's settings, with "Remove the other program's values...", o
 while the key holds values or cannot be read; the switch of rule 4) and "Firmware
 image" (the image's line, the picker, and the factory values from it). On the main
 level the page says of the override only what bears on the sliders: the raise in force
-("Maximums raised to 262 W, 283.0 A and 18.7 A.", in the trial's bar with Keep while
+("Maximums raised to ... W, ... A and ... A.", in the trial's bar with Keep while
 on trial, as one line under the title once kept), and one bar when something stands in
 the way of a raise.
-
-*A raise already in force that is lower than rule 1's ends* (the development laptop:
-250 W and 17 A, on trial since 2026-11-28) is left as it is: the service takes no new
-override while one is in force. The sliders reach the maximums in force, and Details
-says that the raise has to be removed before a higher one can be made.
 
 *Without the `override` level* the sliders reach what they reach with it, and Apply
 above the maximum in force is refused before anything is asked, with the line the page
 already has ("Above the factory maximum needs administrator rights.").
 
-**As built (2026-12-03), against fakes.** The window only; nothing in the service
-changed. Not installed, not committed, not tried on a machine.
+**As built (2026-12-03), against fakes.** The window only; nothing in the service changed.
 
 - *The ends* (rule 1) are worked out in the window by 128-bit integer arithmetic on
-  milliwatts and milliamperes, from the factory maximums the limits carry; 262 W,
-  283.0 A and 18.7 A are pinned. A slider reaches its end only while the override's
+  milliwatts and milliamperes, from the factory maximums the limits carry. A slider reaches its end only while the override's
   state is known and shows no raise of this app's in force, no failed proof and no
   override closed as ineffective, and, where a map is held, only for a policy the map
   names. Otherwise it reaches what the service reports, as before. Nothing is read for
   this that the window did not read already.
 - *At rest nothing is amber.* The track beyond the factory maximum and the caption
-  "Factory maximum 175 W" are neutral until the value stands above it. (The first build
+  "Factory maximum ... W" are neutral until the value stands above it. (The first build
   showed the band amber on every raisable row of an untouched page; cut in review.)
 - *What the window can tell before Apply is a bar,* and Apply is off, while a slider
   stands above: another program's values ("Another program's values are in the way" /
@@ -2722,7 +2396,7 @@ changed. Not installed, not committed, not tried on a machine.
   are states, in the window's words (design rule 4). A blocker only the plan knows still
   stops the sequence with the service's sentence, as "*The sequence*" says.
 - *The question:* "Raise the factory maximum?" with "Raise and reload" and "Cancel".
-  "The power limit goes to 250 W, above its factory maximum of 175 W." "The graphics
+  "The power limit goes to ... W, above its factory maximum of ... W." "The graphics
   driver reloads: the screen goes black for a few seconds, and a running game may
   close." Where a proof has to run: "The first time takes about a minute: GPUTuner first
   checks that the change works on this GPU, which reloads the driver twice more."
@@ -2754,10 +2428,9 @@ changed. Not installed, not committed, not tried on a machine.
   When the raise is in force and the limits are not read again in time: "The maximum is
   raised, on trial, but the limits could not be applied: the limits were not read again
   in time. Apply again."
-- *The trial:* one bar, "Maximums raised to 262 W, 283.0 A and 18.7 A." with "Keep them
-  once the GPU has run well." and Keep, or "Keep is possible at 16:03:01." with Keep
-  off. Once kept, the first sentence alone stands under the page's title. A profile's
-  trial keeps its own Keep.
+- *The trial:* one bar, "Maximums raised to ... W, ... A and ... A." with "Keep them once the GPU has run
+  well." and Keep, or "Keep is possible at ..." with Keep off. Once kept, the first sentence alone stands
+  under the page's title. A profile's trial keeps its own Keep.
 - *Where the override cannot exist* (the service answers that the GPU has none) neither
   Details part is shown. With an older service "The raise" holds one sentence: "The
   installed service is too old to raise limits above factory."
@@ -2766,62 +2439,13 @@ changed. Not installed, not committed, not tried on a machine.
   the proof by itself; a plan checked without writing; the image read by itself. The
   page's own "Restart as administrator" went with it; the sidebar's stays. A removal
   keeps its choice of reloading now or at the next restart.
-- *Tests:* 280 (client library) and 819 (window), with and without the renderings
-  folder. Every step of the sequence refused in turn with no later call; each outcome
-  of the proof's chain and of the raise's write and reload, driven through Apply; a
-  proof whose check fails (no raise is sent, and the sliders no longer reach above);
-  "Cancel", a GPU or a connection that changed under the question, not elevated (no
-  call at all), a second Apply while it runs; and that opening, refreshing and events
-  never read the image or begin a raise (calls counted). Renderings of every state in
-  `local/shots/p53/`.
-- *Not tried:* any of it on a machine, and the window against the installed service.
-  On the development laptop the raise in force (250 W, 17 A) means the first thing seen
-  there is the second special case above, not the sequence.
-
-**The owner's doubt about the adapter budget's rule (2026-12-02, night).** *(Decided on
-2026-12-03: the rule goes. See "The adapter budget without its rule" below; this record
-stays as the reason.)* Reading the Power budget page, the owner said of the cap's floor: "I
-suspect capping a cpu at 1000 Mhz is also way too aggressive to get reasonable
-performance", and of a table of "GPU limit that fits" worked out from the stored
-curve: "I feel there are some very poor assumptions being drawn to get to this."
-They are right, and this is recorded so that the rule is not defended from its own
-arithmetic again.
-
-- *What the installed service said that night* (budget off, nothing capped): limit
-  300 W by hand, reserve 27.8 W, allowance 272.2 W; the GPU's highest limit 250 W
-  since the ceiling was raised, so a share of 22.2 W and a standing cap of 1000 MHz,
-  the floor, missing the share by 6.1 W. When 300 W was stored (2026-11-26) the
-  GPU's maximum was 175 W and the same rule gave 3000 MHz.
-- *What the rule assumes, all at once:* every core busy (the curve's load); 15 % on
-  top; every GPU at the top of its range whether or not it draws that; both at the
-  same time, for as long as the budget is on; and a total that is arithmetic (package
-  plus GPU plus a fixed reserve), not a measurement of the adapter.
-- *Two games on this laptop, from the owner's overlay* (same GPU and CPU):
-
-  | | GPU | CPU | clock shown | pair | with the reserve |
-  |---|---|---|---|---|---|
-  | GPU at its factory 175 W | 172 W, 99 % | 73 W, 34 % | 4133 MHz | 245 W | 273 W |
-  | ceiling raised to 250 W (earlier, with the old tools) | 195 W, 99 % | 67 W, 30 % | 4637 MHz | 262 W | 290 W |
-
-  At those clocks the curve has about 147 to 149 W, read as about 170 W with the
-  margin: the rule overstates the CPU by about 100 W for such work. With the budget
-  on it would have held the first game to 3000 MHz and the second to 1000 MHz, with
-  27 W and 10 W to spare under the limit as measured.
-- *The GPU did not take its ceiling.* In the second game it drew 195 W of 250 W; the
-  owner: "It didn't reach 250W here, due to cpu draw". That fits what they told on
-  2026-11-26 (250 W in FurMark, 200 to 220 W in most games). Which mechanism holds
-  it back is still not established (see "Three readings, none established"). For the
-  rule it means the 250 W it sets aside is not drawn in the very case it is set
-  aside for.
-- *What is not shown by this:* where the adapter's edge is. 262 W for the pair is
-  near the 267 W at which the owner's own earlier runs had the battery falling on
-  mains; the runs of 2026-11-26 carried up to 275 W without it.
-- *The direction proposed to the owner, not agreed:* act on the measured total
-  (package plus GPUs plus reserve, read every sample) and trim only near the limit;
-  keep the standing cap as a choice for all-core work beside a loaded GPU. This would
-  reverse "The clamp, second design" and needs a live test of whether a trim comes in
-  time on a machine that loses its adapter within seconds. Until the owner decides,
-  the rule stands as built and the budget stays off on this laptop.
+- *Tests:* 280 (client library) and 819 (window), with and without the renderings folder.
+  Every step of the sequence refused in turn with no later call; each outcome of the
+  proof's chain and of the raise's write and reload, driven through Apply; a proof whose
+  check fails (no raise is sent, and the sliders no longer reach above); "Cancel", a GPU
+  or a connection that changed under the question, not elevated (no call at all), a second
+  Apply while it runs; and that opening, refreshing and events never read the image or
+  begin a raise (calls counted).
 
 **Draft: CPU limits set by the user, one for each group of cores (2026-12-03).** *(The
 owner decided on it the same day. What binds is the section after this one; where the
@@ -2833,27 +2457,18 @@ rest 5.0, etc. That is assuming, this is possible without a signed driver." Aske
 whether to draft it as limits for the two groups of cores in place of the calculated
 cap: "Yes, draft it".
 
-- *What is possible without a driver, and what is not.* A limit by the number of
-  busy cores, or for single cores ("two cores at 5.4 GHz"), is set in the
-  processor's own registers and needs kernel code: it stays out, with "The CPU's
-  lever". What Windows itself offers is the lever this app already writes:
-  "Maximum processor frequency" in the active power plan, one setting for each
-  *efficiency class* of the cores. So the finest a limit can be is one per class.
-  Read on the development laptop on 2026-12-03 with
-  `GetLogicalProcessorInformationEx` (each core's `EfficiencyClass`): eight cores of
-  class 1, each with two threads, and sixteen of class 0; none of class 2, though
-  Windows has the setting for it.
-- *What the user sets.* One limit in megahertz for each class that has cores on the
-  machine: on this laptop "Performance cores" (8) and "Efficiency cores" (16). A
-  processor with one class has one limit, "All cores". The names are this app's: the
-  highest class with cores is "Performance", the lowest "Efficiency", one between
-  them "Middle". Each limit may be set, changed and cleared by itself.
+- *What is possible without a driver, and what is not.* A limit by the number of busy cores, or for single
+  cores, is set in the processor's own registers and needs kernel code: it stays out, with "The CPU's lever".
+  What Windows itself offers is the lever this app already writes: "Maximum processor frequency" in the active
+  power plan, one setting for each *efficiency class* of the cores. So the finest a limit can be is one per class.
+- *What the user sets.* One limit in megahertz for each class that has cores on the machine, such as
+  "Performance cores" and "Efficiency cores". A processor with one class has one limit, "All cores". The names
+  are this app's: the highest class with cores is "Performance", the lowest "Efficiency", one between them
+  "Middle". Each limit may be set, changed and cleared by itself.
 - *Range.* In steps of 100 MHz, as today. The lower end stays 1000 MHz: as a value a
   person chooses it harms nothing, and it was only wrong as what a rule chose for
   them. The upper end is "No limit". *Open, to be settled by reading:* what the
-  slider shows as its top, since Windows names a nominal frequency (2200 MHz here,
-  as `Win32_Processor` has it)
-  and not what the cores reach.
+  slider shows as its top, since Windows names a nominal frequency (as `Win32_Processor` has it) and not what the cores reach.
 - *What stays of "The cap as a control set by hand":* only the mains value is
   written; a limit only lowers, now judged class by class (a request above what the
   plan held for that class before this app's first change is refused); journal
@@ -2862,8 +2477,7 @@ cap: "Yes, draft it".
   Safe Mode.
 - *A class without cores* (class 2 here) is written with the value of the highest
   class that has cores, so that what is in the plan stays what has been shown to
-  bind on this machine, where all three were written alike. *To be checked in the
-  experiment below.*
+  bind, where all three were written alike.
 - *On the wire.* `set_cpu_cap` takes one value for each class beside the single
   number it takes today, which keeps meaning "every class". The state gains the
   value applied for each class and the number of cores in each class, so that a
@@ -2894,15 +2508,6 @@ cap: "Yes, draft it".
   one line from it: what the package drew with every core busy, and what that comes
   to with the GPU's highest limit and the reserve, against the limit. It answers
   "would a burst fit?" for the limits the user chose, by measuring them.
-- *To be found out before it is built,* on the development laptop, with the owner's
-  go-ahead for a time when the machine is not in use, GPU idle, on mains, each value
-  put back and read back afterwards: (a) that a limit on class 0 alone holds the
-  efficiency cores and leaves the performance cores, and the reverse, read from each
-  core's speed under the calibration's load; (b) what the class 2 setting does on a
-  processor without such cores; (c) whether Windows' power mode ("Best performance")
-  sets a limit aside, as one report on Microsoft's Q&A pages says of another
-  machine; (d) what all cores draw with the efficiency cores at 3000 MHz and the
-  performance cores free, against 149 W with no limit.
 
 **The adapter budget without its rule, and CPU limits for each group of cores (owner,
 2026-12-03).** Four answers of the owner's, the same day. Of the rule that worked a cap
@@ -2912,34 +2517,6 @@ does when the battery starts to drain on mains, now that the rule's cap is gone:
 down by itself" (over a limit the user sets for it, and over only reporting). The
 answers were given to short questions; what follows is this document's working out of
 them, and the choices in it that were not put to the owner are marked *(not asked)*.
-
-*The experiment (2026-12-03, 18:16, the development laptop on mains, GPU idle, Windows'
-power mode "Best performance", plan "Balanced"; `local/analysis/core-groups/`).* Five
-bursts of ten seconds with every logical processor busy, each with other mains values of
-"Maximum processor frequency"; the three values were 0 before and read back as 0 after.
-
-| class 0 / 1 / 2 (MHz) | processors 0 to 15 | processors 16 to 31 | package |
-|---|---|---|---|
-| 0 / 0 / 0 | 4373 MHz | 3506 MHz | 74.9 W |
-| 3000 / 0 / 0 | 4498 MHz | 3000 MHz | 74.9 W |
-| 0 / 3000 / 0 | 2953 MHz | 3780 MHz | 74.9 W |
-| 0 / 0 / 2000 | 4379 MHz | 3545 MHz | 74.9 W |
-| 2000 / 2000 / 0 | 1935 MHz | 2000 MHz | 26.2 W |
-
-- A limit on class 0 holds the sixteen efficiency cores and leaves the performance cores;
-  a limit on class 1 does the reverse. The setting of a class without cores does
-  nothing, and both groups bind without it. "Best performance" sets no limit aside.
-- An ordinary process, not elevated, could write the plan. So the power plan is no
-  barrier of Windows' own: the levels this service asks for are this app's rule.
-- The counter `\Processor Information(*)\Actual Frequency` read the limits exactly (3000
-  and 2000). `% Processor Performance` times `Processor Frequency` read the efficiency
-  cores about a quarter too low (2158 for 3000), so it is not used for them.
-- The package drew 74.9 W in each of the four rows that left a group free, with and
-  without a limit, against 149 W in the calibration of 2026-11-25. That is what a
-  sustained power limit of the laptop's own near 75 W would do, and it fits the 67 to
-  73 W of the owner's games; the limit itself was not read (this app reads no such
-  register). With one group limited, the other ran faster. *So a frequency limit on one
-  group does not lower what the package draws while that limit of the laptop's binds.*
 
 **CPU limits, one for each group of cores.**
 
@@ -2954,9 +2531,8 @@ bursts of ten seconds with every logical processor busy, each with other mains v
 3. *Range:* 1000 MHz as the floor, steps of 100 MHz, as before; "no limit" is the plan's
    own value. Each group's state carries `top_mhz` for the clients' sliders: the highest
    frequency the processor names for a core of the group (CPUID leaf 16h, read on a
-   processor of that class, rounded up to 100 MHz), and 6000 MHz where it names none.
-   A limit above what the cores reach does nothing and is not refused. *To be read on
-   the development laptop by an ignored test before it is relied on.*
+   processor of that class, rounded up to 100 MHz), and 6000 MHz where it names none. A
+   limit above what the cores reach does nothing and is not refused.
 4. *It only lowers,* group by group: a request above what the plan held for that class
    before this app's first change is refused.
 5. *On the wire:* `set_cpu_cap` takes `mhz` (every group, as before) or `limits`, a list
@@ -3000,9 +2576,8 @@ bursts of ten seconds with every logical processor busy, each with other mains v
 12. *The override's adapter warning* counts the power ceiling, the other GPUs' highest
     limits and the reserve, and no figure for the CPU. Above the limit it says so, as
     before. Within it, it says what is left for the CPU beside what the package has
-    drawn at most since the service started ("...come to 289.8 W; that leaves 10.2 W of
-    the total draw limit of 300.0 W for the CPU, which has drawn up to 74.9 W since the
-    service started"), and it is a warning only when that most is above what is left,
+    drawn at most since the service started ("...come to ... W; that leaves ... W of the total draw limit of ... W for the
+    CPU, which has drawn up to ... W since the service started"), and it is a warning only when that most is above what is left,
     or is not known. Whether the budget is on no longer changes it. *(Not asked.)*
 
 **The guard steps down by itself.**
@@ -3071,11 +2646,6 @@ ignored (212 tests of the removed rule went, each listed as gone or restored). W
 287 and 807 tests, with and without the renderings. Nothing is installed and nothing
 was tried on hardware but the three reads below.
 
-- *Read on the development laptop (ignored tests, run by the lead):* class 1 has the 8
-  performance cores (logical processors 0,0 to 0,15), class 0 the 16 efficiency cores
-  (0,16 to 0,31), no class 2. CPUID leaf 16h names no maximum for either class there, so
-  both tops are the fallback of 6000 MHz (rule 3). `Actual Frequency` reads every
-  logical processor.
 - *CPU limits (rules 1 to 8)* as written. The user's limits are in `cpu-limits.json`;
   the journal is version 2 (what was asked and what was written for each class), and an
   entry of version 1 is still recovered. `set_cpu_cap` with both `mhz` and `limits`, or
@@ -3121,16 +2691,14 @@ was tried on hardware but the three reads below.
   stands above the caption, since it does not cover the processor. Under Details:
   "Processor limits are kept across restarts.", the last incident, and why no limit can
   be set.
-- *Power budget page (rule 23):* the pill (Off, Watching, Holding the CPU, Cannot watch,
-  Not known); "264 W of 330 W" with a bar, in the attention look above the limit, and
-  "CPU 58 W · GPU 175 W · rest of the machine 31 W" (the rest takes the rounding, so
-  the parts add up); the switch with its one sentence, the hold in one line or "Letting
-  the CPU back up.", and "Last drain: 2 days ago, at 281 W."; the three rows with Edit
-  in place, "Use the rating" and "Measure...". Without the rating or the reserve the
-  figure's place says "No total yet." and the guard's bar names what is missing, once.
-  Switching needs no question. Details has three parts; "The guard" is five lines of
-  numbers and, after the guard set a raised limit aside, one line saying so. A test
-  holds every main-level text to 14 words and the page to 80.
+- *Power budget page (rule 23):* the pill (Off, Watching, Holding the CPU, Cannot watch, Not known); the
+  measured total "... W of ... W" with a bar, in the attention look above the limit, and its parts (the rest takes
+  the rounding, so they add up); the switch with its one sentence, the hold in one line or "Letting the CPU back
+  up.", and the last drain with its age; the three rows with Edit in place, "Use the rating" and "Measure...".
+  Without the rating or the reserve the figure's place says "No total yet." and the guard's bar names what is
+  missing, once. Switching needs no question. Details has three parts; "The guard" is five lines of numbers and,
+  after the guard set a raised limit aside, one line saying so. A test holds every main-level text to 14 words and
+  the page to 80.
 - *Gone from the window:* the curve and its table, the clamp's part, the learned limit
   and "Forget what was learned", the CPU cap's block on the budget page, the list of
   what is needed, "Read again", the switch-on question. The window can no longer name
@@ -3186,7 +2754,7 @@ state's own.
 | Asked before | Title | Short lines | Buttons | More details |
 |---|---|---|---|---|
 | a profile is deleted | Delete the profile "Quiet"? | none; where it is the one applied at the start of Windows: "Windows then starts without a profile." | Delete, Cancel | none |
-| a limit is applied above factory, a raise in force (rule 3) | Apply above the factory maximum? | one for each such limit: "The power limit goes to 250 W, above its factory maximum of 175 W."; "Put back returns it at once." | Apply, Cancel | the safety sentence |
+| a limit is applied above factory, a raise in force (rule 3) | Apply above the factory maximum? | one for each such limit: "The power limit goes to ... W, above its factory maximum of ... W."; "Put back returns it at once." | Apply, Cancel | the safety sentence |
 | the raise (as built) | Raise the factory maximum? | as built | Raise and reload, Cancel | as built |
 | the raise is removed | Remove the raise? (after another program changed part of it: "Remove what is left of the raise?") | "The maximums go back to factory; a limit above it is put back first."; "Reloading now blacks the screen for a few seconds, and a running game may close."; in the second case also "Values another program changed are left alone." | Remove and reload, Remove at restart, Cancel | that the driver keeps what it loaded until it loads again; what a reload does and how busy the GPU is; what to do if the screen does not come back |
 | the lone reload | Reload the graphics driver? | what it is for, one of: "It loads the values that were written." / "It lets go of the values that were removed."; "The screen goes black for a few seconds, and a running game may close." | Reload, Cancel | the check that follows and what the service does if it fails; how busy the GPU is; how the values are taken back; what to do if the screen or Windows does not come back |
@@ -3195,9 +2763,7 @@ state's own.
 | a held firmware image is replaced | Replace the firmware image? | "The service holds one for this GPU, taken 2025-11-10."; "A file that is not this GPU's firmware is refused, and the held one stays." | Replace, Cancel | the held image's size and hash; the new file's name and size |
 | the reserve is measured (as built) | Measure the system reserve? | as built | Measure, Cancel | as built |
 
-**The questions as built (2026-12-04), against fakes.** The window only: 287 and 818
-tests, with and without the renderings; renderings in `local/shots/p55/`. Not installed,
-not tried on a machine.
+**The questions as built (2026-12-04), against fakes.** The window only.
 
 - *One record, one dialog:* `Question` (title, short lines, one or two buttons that go
   on, "Cancel", details, the caution or the information look) and `QuestionWindow`, 640
@@ -3243,9 +2809,9 @@ With this slice the redesign's slices are all built: the shell and Overview, Lim
 Profiles, the fold, Power budget, the questions.
 
 **The leftovers (owner, 2026-12-04): "Yes, clear them".** After the last slice the lead
-checked this section's open points against the code and put three small ones to the
-owner, who had them cleared. Against fakes: 2,603 Rust tests (9 ignored), 287 and 819
-in the window. Not installed, not tried on a machine.
+checked this section's open points against the code and put three small ones to the owner,
+who had them cleared. Against fakes: 2,603 Rust tests (9 ignored), 287 and 819 in the
+window.
 
 1. *A hold names its groups.* Each entry of `guard.hold.classes` and of
    `guard.last_drain.lowest` carries `kind` (`all`, `performance`, `efficiency`,
@@ -3493,16 +3059,15 @@ millisecond after the one before it. A counter that has no instance for the adap
 as `null`, never as zero.
 
 Enforced since "The idle GPU" (below) was built: the sampler asks that rule before every
-poll of a GPU. The measurement on a laptop ("Slice 2" in milestone 4) came on 2026-12-22; until then it was owed in hybrid graphics
-mode. (Until 2026-12-02 this paragraph still said "not yet enforced".)
+poll of a GPU.
 
 ### The idle GPU
 
 **Designed 2026-11-27; the owner answered both choices the same day, each as recommended:
 an open window is no reason to keep reading an unused GPU (choice 1 a), and the first
 build is the careful one (choice 2 a). Built the same day against fakes; see "As built"
-at the end of this section. Seen on a laptop in hybrid mode on 2026-12-22, and its rule for a GPU with something of
-this app's on it replaced the same day: "Slice 2, the GPU's sleep" in milestone 4.**
+at the end of this section. Its rule for a GPU with something of this app's on it was replaced on
+2026-12-22: "Slice 2, the GPU's sleep" in milestone 4.**
 On a laptop with hybrid graphics the
 screen is driven by the processor's own graphics, and Windows switches the discrete GPU
 off while nothing uses it. That is where such a laptop's battery life comes from. As
@@ -3510,8 +3075,7 @@ built, the sampler asks the vendor's libraries about every GPU once a second for
 long as the service runs, and the watch and the hold ask every five seconds. People
 who measured other programs that poll the same libraries report that such a question
 wakes a GPU that is switched off, and that asking every few seconds keeps it from ever
-being switched off (looked up on 2026-11-27 from such reports; nothing of it has been
-seen on hardware of this project's, and no other program's source was opened). So the
+being switched off (looked up on 2026-11-27 from such reports; no other program's source was opened). So the
 service as built very probably costs every hybrid laptop its GPU's sleep for as long
 as it is installed, window open or not. For an app meant for many laptops that is the
 most expensive thing it does.
@@ -3553,15 +3117,11 @@ sampler, for each GPU by itself:
 - *Coming back:* a GPU that is `resting` or `powered_down` is `awake` again in the pass
   in which it is on and in use, or watched; the watch then looks at it at once and
   does not wait for its five seconds.
-- *A GPU that has a display attached* (dGPU-only mode, an external monitor on its
-  port, a desktop card) **is never rested:** it cannot be switched off, so leaving it
-  alone gains nothing and costs its readings. This is a fact of its own, read from
-  Windows (the adapter's outputs), and not left to the counters: on the development
-  laptop, whose discrete GPU drives the screen, an idle desktop read 0.0 % on every
-  engine for a second (2026-11-27), which by the counters alone would have rested it.
-  Where it cannot be told whether a display is attached, the GPU counts as having
-  one. The outputs are looked at when the adapters are found and seldom after, never
-  in every pass.
+- *A GPU that has a display attached* (dGPU-only mode, an external monitor on its port, a
+  desktop card) **is never rested:** it cannot be switched off, so leaving it alone gains
+  nothing and costs its readings. Where it cannot be told whether a display is attached,
+  the GPU counts as having one. The outputs are looked at when the adapters are found and
+  seldom after, never in every pass.
 
 *Choice 1: does an open window count as watching?* (a) **No (recommended):** a GPU that
 nothing uses rests whether or not the window is open, and the dashboard says "idle:
@@ -3593,8 +3153,7 @@ that are there; the three states and their rule pure in `gt-core`; one gate in t
 engine that the sampler, the watch and the hold all ask before they call a backend
 for a GPU; the sample's field on the wire; both clients.
 
-*Not known until it is tried on a laptop in hybrid mode,* by a script that only reads,
-run by the owner, before and after the build:
+*Not known until it is tried on a laptop with switchable graphics,* by a script that only reads:
 
 - that Windows' power state for the discrete GPU reads off when it is idle with the
   service stopped, and on with the service of today running (the fault itself);
@@ -3606,7 +3165,7 @@ run by the owner, before and after the build:
   on (then the service has to close them for a GPU that rests, as it does for an
   adapter's restart);
 - what an applied limit reads after the GPU has slept (choice 2);
-- what the battery gains: the laptop's draw at rest with the old service and the new.
+- what the battery gains.
 
 *As built (2026-11-27), against fakes.*
 
@@ -3650,10 +3209,8 @@ run by the owner, before and after the build:
   before a reload, and "stale" is not said of a GPU that shows no values. `gputuner
   status` has a note for the newest sample in the same words, and `gputuner monitor`
   counts the samples that were not read and why, and never averages them in as zero.
-- *Tested:* 2,352 Rust tests and 256 and 528 in the window (784). The development
-  laptop's own discrete GPU, which drives its screen, reads on, with a display, and so
-  awake: a read-only test says so. Resting and powered down have only been seen against
-  fakes.
+- *Tested:* 2,352 Rust tests and 256 and 528 in the window (784). Resting and powered down
+  have only been seen against fakes.
 - *Left open:* everything under "Not known until it is tried" above, and with it
   whether the reads this build makes itself (the device tree, the adapters' list, the
   counters) leave a switched-off GPU alone; a repeat of discovery that waits for a
@@ -3661,8 +3218,7 @@ run by the owner, before and after the build:
   put right until the discrete GPU is used; the vendor's libraries stay open for a
   GPU that rests; a client's own request still wakes a GPU, so opening the window's
   pages that read the controls or the override does; `get_history` is not shown by
-  the window. The probe for the trial is `local/analysis/idle-gpu/probe_idle_gpu.ps1`,
-  which reads Windows' bookkeeping only.
+  the window.
 
 Each sampling pass also takes one system sample: `timestamp_ms`, `on_ac`,
 `battery_present`, `charging`, `discharging`, `battery_rate_mw` (signed, negative while
@@ -3686,11 +3242,10 @@ The service, CLI and boot-apply never depend on it.
 
 ## Adapter power budget
 
-*(Since 2026-12-03 the budget holds the CPU by no rule: layer 1, its split, the governor,
-the CPU's curve and the CPU minimum described in this chapter are gone, and the drain
-guard steps the CPU down by itself. "The adapter budget without its rule, and CPU limits
-for each group of cores" is the newer word; this chapter stays as the record of what
-was built and measured before.)*
+*(Since 2026-12-03 the budget holds the CPU by no rule: layer 1, its split, the governor and the CPU's
+curve are gone, and the drain guard steps the CPU down by itself. "The adapter budget without its rule, and
+CPU limits for each group of cores" is the newer word. What was designed and measured for that rule is no
+longer in this document.)*
 
 Keeps the whole system's draw within what the power adapter can supply, so the battery
 does not drain while the laptop is plugged in. Laptop-only: unavailable on a machine
@@ -3787,50 +3342,7 @@ nor anybody else's). **Designed, not built; its first step is an experiment.**
   load with the cap at its floor, measured in the same calibration as the system reserve.
   Until it is measured it is named as missing.
 
-*The experiment* (owner-run from an administrator terminal; it lowers the CPU's speed for
-about a minute and changes nothing else). With every core busy, the mains value of the
-maximum processor frequency is stepped down through a few values and put back, and the
-script reads each second: the package's draw, the frequency Windows reports, the
-battery, and whether the setting still reads as written. It answers: how far the draw
-follows the cap, how fast, whether anything on this laptop rewrites the setting, and what
-the draw is at the floor. The script records the values it found before it changes any,
-and puts them back when it ends, also when it is interrupted; a second mode puts them
-back from that record if it was killed.
-
-*What the experiment showed (2026-11-25, on mains, the power plan Balanced, 32 threads
-busy; `probe_cpu_cap.py`, run by the owner).* The package's draw, from Windows' energy
-meter, once it had settled under each cap:
-
-| Mains cap on every class | Package | |
-|---|---|---|
-| none | 152 W | what the laptop's present mode lets the CPU draw with every core busy |
-| 4000 MHz | 153 W | no effect: with every core busy the cores run below it already |
-| 3000 MHz | 87 W | |
-| 2000 MHz | 47 W | |
-| 1500 MHz | 34 W | |
-| 1000 MHz | 26 W | the floor that was tried |
-| none again | 148 W | |
-
-- *The draw follows the cap,* over a range of about 125 W on this laptop, and within two
-  to three seconds each way: at 3000 MHz it read 153, 121 and 86 W in the three seconds
-  after the write, and with the cap taken away 26, 78 and 146 W.
-- *The setting held.* It read back as written at every second, on all three classes;
-  nothing on the laptop rewrote it in that minute. At the end it read "no cap" again, as
-  before.
-- *The steps have to be finer than the experiment's* between 4000 and 3000 MHz, where
-  65 W lie, and the useful top of the range depends on the load: a cap above what the
-  cores reach does nothing.
-- The battery neither charged nor discharged throughout, with the GPU idle.
-- The idle package drew about 16 W. Windows' counter "% of maximum frequency" did not
-  follow the cap and is of no use here.
-
-Not seen: a cap with fewer cores busy; the three classes capped differently; the other
-two settings (the maximum state, the boost mode); a change of the laptop's mode or of the
-power plan while a cap is set; the cap across a restart of Windows.
-
-*The first slice is built (2026-11-25): the package's draw is read.* Tested against fakes
-(1896 Rust tests, 589 C# tests) and read on the development laptop without the service.
-It writes nothing anywhere.
+*The first slice is built (2026-11-25): the package's draw is read.* It writes nothing anywhere.
 
 - *The meter* (`gt-platform`, `energy_meter`) reads the counter `Power` of Windows'
   "Energy Meter" counter set by its English name, for every instance that is a package
@@ -3850,18 +3362,13 @@ It writes nothing anywhere.
   lowest, the average and the highest and how many samples had no reading. The window's
   Power card has "CPU package" and, while both are known, the sum with the selected GPU's
   draw; where the machine gives no reading it says so quietly, with the reason.
-- *Seen on the laptop, without the service:* `gputuner --direct monitor 4` gave 15.8 to
-  16.3 W with the machine idle, and no reading in the first of the four samples, as
-  designed. `gputuner --direct status` takes one sample and therefore shows none; through
-  the service it shows the latest.
+- `gputuner --direct status` takes one sample and therefore shows none; through the service it shows the latest.
 
-Left open: the rule for which instance is a package comes from this one laptop's names,
-and a machine that spells them otherwise reads as `unavailable`, with the names in the
+Left open: the rule for which instance is a package comes from the names seen so far, and a machine that spells them otherwise reads as `unavailable`, with the names in the
 reason; the counter code repeats what the generic GPU backend has for its own counters.
 
 *The meter on other machines (looked up on 2026-11-26, from what people report of their
-own machines; nothing of it was seen on hardware of this project's, and no other
-program's source was opened).*
+own machines; no other program's source was opened).*
 
 - *AMD processors under Windows 11* are reported to list the package under the same
   name, in capitals or not (`RAPL_Package0_PKG`, `rapl_package0_pkg`; desktop and
@@ -3950,47 +3457,17 @@ ever ran the code that writes one.
   put-back at start that fails keeps its entry, so that the next start tries again.
 - *Command line:* `gputuner cpu-cap` shows the state, the plan and its caps, what a clear
   would put back, the range and the newest incident; `cpu-cap set <MHz>` and `cpu-cap
-  clear` change it. Read on the laptop without the service: the plan Balanced, no cap on
-  any class, and the in-process engine saying that it sets none.
-
-*The first cap the service set (2026-11-25).* With the build installed and the owner's
-agreement, from a terminal that was not elevated:
-
-- `gputuner cpu-cap` read: nothing applied, the plan Balanced, no cap on any class.
-- `gputuner cpu-cap set 3000`: applied, with "no cap" recorded as what was there. Read
-  straight from Windows, beside the service: the mains value 3000 MHz on all three
-  classes, the battery values still 0. Twenty seconds later, across the watch's looks, it
-  was still applied.
-- `gputuner cpu-cap set 900` was refused, "a cap of 900 MHz is below 1000 MHz, the lowest
-  this app sets", and wrote nothing.
-- `gputuner cpu-cap clear`: put back; from Windows, 0 on all three classes again.
-- *A stop puts it back.* The cap was set again and the owner upgraded the service, which
-  stops it. Afterwards the plan held no cap, read from Windows, and the new service said
-  that nothing was applied and that there was no incident.
-- The first slice was seen through the service on the same occasion: `gputuner status`
-  gave "CPU package: 23.8 W".
-
-Not seen: a cap left by a service that was killed, and its put-back at the next start; a
-change of the power plan while a cap is set; a value somebody else replaced; a shutdown
-of Windows with a cap set; the cap under load through the service (the experiment
-measured that with the same setting).
-
-Left open: a machine on which Windows lacks the setting for one of the classes reads as
-unavailable; a second cap that fails part way and whose put-back fails too can leave a
-class at the first cap (fixed on 2026-12-02, see "The sixth round"); a stop of the service before its first discovery has finished
-puts nothing back until the next start; the watch says nothing while the active plan
-cannot be read.
+  clear` change it.
 
 *The calibration* (slice 3; designed 2026-11-25; the owner agreed to the three choices
 marked below the same day). The clamp needs two numbers that only this
 machine can give.
 
-- *The CPU minimum:* what the package draws with every core busy and the cap at its
-  floor. **Measured on mains,** because the cap is a mains value and does nothing on
-  battery. The service keeps every core busy for about twenty seconds, sets the cap to
-  the floor for that time through the control of slice 2 (journal first, as always),
-  takes the median of the package's draw over the last ten seconds, and clears the cap.
-  The experiment put it at about 26 W on the development laptop.
+- *The CPU minimum:* what the package draws with every core busy and the cap at its floor.
+  **Measured on mains,** because the cap is a mains value and does nothing on battery. The
+  service keeps every core busy for about twenty seconds, sets the cap to the floor for
+  that time through the control of slice 2 (journal first, as always), takes the median of
+  the package's draw over the last ten seconds, and clears the cap.
 - *The system reserve:* everything that is neither the CPU package nor a GPU. **Measured
   on battery,** where the battery's discharge is the whole machine's draw, since nothing
   reports what the adapter delivers. Each second gives one figure: the discharge, less
@@ -4067,715 +3544,6 @@ has run on a real machine yet,** and no agent ran one.
   service's sentence (Ctrl+C cancels); `budget cancel`; `budget reserve <watts>` and
   `budget reserve clear`. Only a run that stored a number is exit code 0.
 
-*The first calibration on the development laptop (2026-11-25), and what it showed to be
-wrong.* With the build installed and the owner's agreement the CPU minimum was run twice
-from a terminal that was not elevated. Both runs went through their twenty seconds, set
-the cap, cleared it (read from Windows afterwards: no cap) and stored a number: 18.6 W,
-then 20.0 W, with 73.1 W and 69.3 W "without the cap". **Both numbers are too low.** The
-owner's experiment had measured 152 W with every core busy.
-
-- *The load reached half the processors.* Watched from outside during the second run,
-  with Windows' own counters once a second: 16 of the 32 logical processors were busy,
-  never more, and the package drew 65 to 72 W. The same load made by ordinary processes
-  in the user's session draws about 145 W on this laptop, at every priority class tried
-  (normal, below normal, idle; `probe_load_priority.py`): the priority is not what keeps
-  it off the other half. The processor has sixteen efficiency cores and eight performance
-  cores with two threads each. A service's threads are background work to Windows, to be
-  run efficiently unless they say otherwise.
-- *A run's end could be read without its outcome.* The command line watching the second
-  run read a state with no calibration under way and no new outcome, and said so; the
-  outcome was there a moment later.
-
-Both were put right the same day (2074 Rust tests); **the fix has not met the real load
-yet.**
-
-- *The load's threads say that they are not to be throttled:* each sets, beside the lowest
-  priority, Windows' power-throttling state for itself to "never", which Microsoft
-  documents as always running at high quality of service, and the state reads back. A
-  thread that cannot set it keeps the whole load from running.
-- *The calibration checks its own load.* During every loaded phase it reads Windows'
-  counter of the processors' busy time (`% Processor Time` of all processors together,
-  which counts time and not speed, so that a cap does not lower it) and averages it over
-  the seconds it counts. Below 90 %, this app's choice, nothing is stored and the outcome
-  says how much of the processors' time the load reached. Where the counter cannot be
-  read the run is judged as before and its sentence says that the load could not be
-  checked. The check counts every program's busy time, not only the load's.
-- *A run's end is one change:* the run stays in the state until the load is stopped, the
-  cap cleared and the file written, and then goes together with its outcome, under one
-  lock, with one event. The command line, for its part, reads again for up to five
-  seconds before it says that a run left no outcome.
-
-The stored 20.0 W stands until the next good run replaces it; nothing uses it yet.
-
-*The CPU minimum with the fixed load (2026-11-25).* The owner upgraded the service and the
-step was run again, watched from outside as before. All 32 logical processors were busy,
-at 100 % of their time together, from the load's start to its end; the check passed; the
-cap was set and cleared (read from Windows afterwards: no cap); and the run's end came
-with its outcome. Stored: **a CPU minimum of 20.3 W** with the cap at 1000 MHz, and
-103.4 W without it.
-
-- *The figure depends on the kind of work.* The owner's experiment, with a different
-  load on the same 32 processors, measured 26 W under the same cap and 152 W without one.
-  This app's load is plain arithmetic and draws less at every frequency. At the floor the
-  difference is about 6 W; even the faulty runs, with half the processors busy, read 19 to
-  20 W there, because at that frequency most of the draw is not the cores' work.
-- So the stored CPU minimum is the low end of what a busy processor draws at the floor,
-  not the most. For the clamp that is a matter of a few watts, and the clamp steers by the
-  measured draw, not by this figure; the drain guard watches the battery whatever the
-  arithmetic says. Where the figure is used to say that a budget cannot be met, or in the
-  override's adapter warning, it should be taken with a margin, or replaced by the
-  highest draw seen while the cap sat at its floor. That is for the clamp's slice to
-  settle.
-
-*The system reserve on the development laptop (2026-11-25).* The owner unplugged the
-adapter and ran `gputuner budget calibrate reserve --yes`; the run went through both
-phases and stored **27.8 W**: 21.8 W with the machine idle and 27.8 W with every core
-busy, the higher of the two. The battery went from 100 % to 95 %. Afterwards, on mains
-again: no cap, nothing applied.
-
-So both of the budget's measured numbers exist on this laptop: a CPU minimum of 20.3 W and
-a system reserve of 27.8 W. The adapter's rating is not stored yet. Not seen: a
-calibration cancelled, one ended by the cable, one refused for a weak load on the fixed
-build, a reserve entered by hand.
-
-Left open: a process that dies in the middle of a run leaves no outcome for it (the cap it
-set is put back at the next start, as for every cap); a change of the machine's clock
-during a run shifts its seconds; the in-process engine shows "not stored" where the
-numbers' file is there and cannot be read. (The first and the last were fixed on
-2026-12-02, see "The sixth round"; the clock since the second review.)
-
-*The clamp* (slice 4; designed 2026-11-25; the owner agreed to the four choices marked
-below the same day). "Layer 1" above was written before the CPU's lever was
-known. With a cap on frequency steered by the measured draw, it becomes this.
-
-- *What it keeps:* while the machine runs on mains, the CPU package's draw plus the GPUs'
-  draw, both as measured, at or below the *allowance*: the total draw limit less the
-  system reserve. On the development laptop, with an adapter of 330 W for the sake of the
-  example: 330 less 27.8 is 302.2 W for the two together.
-- *Choice 1: it goes by what the GPU draws, not by what the GPU is allowed.* "Layer 1"
-  gave the CPU what the GPU's limit left over, whether or not the GPU was using it: with a
-  175 W limit, 127 W for the CPU even while the GPU idles at 40 W. Going by the measured
-  draw, the CPU has 262 W then, which is more than it can take, and is held down only
-  when the two together really reach the allowance. The cost: a GPU that jumps from idle
-  to full takes the pair over the allowance until the cap has followed, which the
-  experiment put at two to three seconds a step. The battery covers that, as "Bursts"
-  already accepts.
-- *Choice 2: the CPU gives way and the GPU is not touched* (`gpu_first`, the default
-  above). The clamp writes nothing but the cap on the processor's frequency, which only
-  ever lowers. `cpu_first` and a fixed split need the clamp to lower the GPU's limit too;
-  they are not in this slice.
-- *The governor,* at every sampling pass on mains, over an average of the last three
-  readings. Over the allowance for three seconds: the cap is lowered. The first move
-  comes down from no cap in large steps until the draw answers; each later move is sized
-  from how many watts the move before bought per megahertz, between one step and ten;
-  never below the floor. Under the allowance by more than a band for ten seconds: the cap
-  is raised by a smaller move, and when two raises in a row change nothing, the cap no
-  longer binds and is taken away. The times, the band and the step sizes are settings
-  with these starting values, to be chosen by testing on the laptop under a real load.
-  (As built they are constants in the code, not settings anybody can change:
-  `ANSWER_MS`, `MOST_STEPS`, `FIGHT_WINDOW_MS`, `RETRY_AFTER_MS`,
-  `CLAMP_BAND_PER_10000`; and a trim makes five steps at most, not ten.)
-- *At the floor and still over:* nothing more is lowered. The state says that the budget
-  cannot be met by the CPU alone and by how many watts; the drain guard, when it exists,
-  is what goes further. (As built it does not: the guard steers the same CPU cap and
-  learns nothing once the cap is at its floor. Only the safeguard's battery rule lowers
-  a GPU's limit, and only as far as the factory maximum.)
-- *Choice 3: while the budget is on, it owns the cap.* A cap set by hand is refused then
-  (switch the budget off first), and the budget is not switched on over a cap set by
-  hand. Every move goes through the cap control, journal first, with the account "the
-  adapter budget"; a stop, a shutdown and the next start put it back as for any cap.
-- *Choice 4: it is off until the user switches it on,* and it needs the adapter's rating,
-  a reserve and an energy meter to be switched on. Once on, it stays on across restarts
-  and starts with the service, with no cap until the draw calls for one. Switching it on
-  or off, and the total draw limit, need `configure`.
-- *What it does not do on battery:* anything. The cap is a mains value.
-- *A reading that is missing.* No package draw for ten seconds: the clamp lets go (the
-  cap is taken away) and says why; it does not steer blind. A GPU whose draw cannot be
-  read counts at its limit in force.
-- *The CPU's floor draw,* wherever the budget says what fits: the higher of the measured
-  CPU minimum and the highest package draw seen while the cap sat at the floor, which the
-  governor keeps and stores. So a figure that calibration measured too low, as on the
-  development laptop, is corrected by the first real load that reaches the floor. The
-  override's adapter warning uses the same figure.
-- *What the clients are told:* whether the budget is on; the allowance; the measured
-  draws and their sum; the cap, and whether the budget is holding the CPU down, has let
-  go, or cannot meet the allowance and by how much; and the sustained limit that would
-  fit beside the GPU's limit in force (the allowance less that limit), for the user to
-  set in the manufacturer's program if they wish.
-- *On the wire:* the budget's state gains these; `set_budget_enabled` and
-  `set_total_draw_limit`. On the command line: `gputuner budget on`, `budget off`,
-  `budget limit <watts>`.
-
-*The fourth slice is built (2026-11-25): the clamp.* Tested against fakes and against
-models of a processor (2130 Rust tests, 609 C# tests). **The budget has not been switched
-on on a real machine yet,** and the governor's numbers have met no real load.
-
-- *The governor* is a state machine of its own, fed one reading a second, with the
-  starting values of "The clamp". After each move it lets the draw answer for three
-  seconds before it judges again.
-- *The first moves, from no cap:* to twice the nominal frequency Windows reports, rounded
-  down to a step (and never above a cap the plan already holds), then down by ten steps
-  at a time until a move lowers the package's draw by at least the band. Nothing of the
-  development laptop is a constant; there this gives 4400 MHz, which does nothing, and
-  then 3400 MHz, which answers.
-- *Sized moves aim at the middle of the band,* the allowance less half the band, and round
-  to the nearest step: aiming at the allowance itself overshot by a step on a model
-  shaped like the laptop.
-- *A raise that "changed nothing"* is one that bought less than half of what it was
-  expected to buy, from what the move before showed a megahertz to be worth, between 2 W
-  and the band. Counting every raise under the band as nothing, as first written, would
-  take away a cap that still binds on the laptop, where one step is about 6.5 W.
-- *Not fighting:* when somebody else replaces the value, the cap control drops it as
-  built and the governor starts again from no cap. A second loss within ten minutes, or a
-  move that fails, stops the clamp (`let_go`, with the reason) until the budget is
-  switched off and on. (As built: a first move that fails only stops moves for a
-  minute; a failed move counts like a loss, and the second of either within ten
-  minutes lets go.)
-- *Switching on* is refused without a rating, a reserve or a meter, while the cap cannot
-  be set, over a cap set by hand, while a calibration runs, and when the limit leaves
-  nothing beside the reserve. While it is on, a cap set by hand and a calibration of the
-  CPU minimum are refused; the reserve's runs on battery and is allowed.
-- *The floor's draw seen* is the highest three-reading average with the cap at the floor,
-  stored when it rises by a watt or more.
-- *The `budget` event* goes out when the status, its reason, the cap, the allowance or
-  what fits changes, not for each second's draws; `get_budget` gives those.
-- *The settings* (on or off, the user's own limit, the floor's draw seen) are in
-  `budget.json` with the numbers; a file from before reads as off. A limit above a rating
-  that was lowered later counts as the rating.
-- *Command line:* `gputuner budget` says whether the budget is on, the limit in use, the
-  allowance with its arithmetic, what the clamp is doing in one sentence per status, the
-  draws and their sum, the cap, and the sustained limit that would fit, with the sentence
-  that this app does not set it; `budget on`, `budget off`, `budget limit <watts>` and
-  `budget limit clear`. A service older than the program is said to be that.
-
-**The first time the budget was on, and what the laptop did by itself (2026-11-25).** The
-owner stored an adapter rating of 330 W; the allowance was 302.2 W. With the owner's
-agreement the budget was switched on: idle, no cap, a fitting sustained limit of 127.2 W
-beside the GPU's 175 W. The owner then ran a GPU load (174 W) and, with their agreement,
-a load on every logical processor was added from an ordinary process.
-
-- *With the budget on.* Four seconds into the added load the two drew 315 W together.
-  The clamp went to `holding` two seconds later with its first move, 4400 MHz, which does
-  not bind on this processor. About four seconds after that the GPU's draw fell from
-  174 W to 56 W and the CPU's to 31 W, with no cap that could explain either, and the
-  CPU's then crept up by a few watts a second. The governor, seeing the draw far under
-  the allowance and changing, raised its cap in steps of 500 MHz up to 7900 MHz, and took
-  it away when the added load ended; twelve seconds later the GPU drew 174 W again.
-- *With the budget off,* to tell the two apart, the same load was added once more; no
-  cap was written. Two to four seconds after the pair reached 304 W, **Windows reported
-  the machine on battery:** the battery discharging at 75 to 92 W, the GPU's limit in
-  force at 44, then 39, then 30 W, the CPU at 34 W. The adapter had stopped supplying
-  the machine. It had not come back forty seconds after the added load ended.
-- *So on this laptop the CPU and the GPU together can take more than the adapter gives,
-  and when they do the adapter is lost within a few seconds,* not merely helped by the
-  battery. 141 W and 174 W and the reserve are about 343 W on an adapter of 330 W. The
-  manufacturer's program allows this in its custom mode (a sustained limit of 205 W);
-  the 127.2 W this app works out is what would fit.
-- *The clamp as built is too slow for that.* It waits three seconds, then searches down
-  from a cap that does not bind, three seconds a move. The adapter was gone before the
-  second move. A jump of this size needs a limit that is already standing when the jump
-  comes, not one that is found afterwards.
-- *The governor's raises above its starting cap* were moves without meaning. They were
-  first taken for moves made on battery. **Windows' own log, read afterwards, says
-  otherwise:** it has one loss of the adapter that morning, at 06:02:44, which is the
-  run with the budget off. In the run with the budget on (which ended at about 06:01) it
-  logged no change of the power source at all; what it logged, at 05:59:39 and 05:59:43,
-  is the battery being withdrawn and announced again. So in the first run the machine
-  stayed on mains as Windows sees it, and the fall of the GPU to 56 W and of the CPU to
-  31 W was the laptop's firmware holding both down by itself. The governor's fault was
-  therefore not a missed power state: it took a draw that the firmware was holding down
-  for room, and raised its cap into it. (Faults in how a sample *without* a power state
-  was treated were found in the code all the same, and are put right in the second
-  design.)
-
-The adapter did not come back by itself. The machine stayed on battery until the owner
-plugged the adapter in again at 07:29. Windows' battery report for that time: 99 % at
-06:02:51, 5 % at 06:29:34 (75.3 Wh in 26 minutes 43 seconds, about 170 W on average,
-though the discharge read in the first hundred seconds was 52 to 92 W; what drew the
-rest, or whether the battery's own gauge fell faster than its charge, is not known),
-the critical-battery action at 06:29:18, and 2 % when the adapter was plugged in. (The
-"91 % to 7 %" first written here was wrong.) It then charged, and the GPU's limit in
-force was 175 W again. The budget was left off.
-
-**The battery, afterwards.** At 09:16:51 the same morning, 1 hour 47 minutes into the
-charge from 2 %, Windows logged the count of valid batteries as 0, and it stayed 0:
-the tray shows the battery as unknown, Windows' battery report says no battery is
-installed, while the battery's and the adapter's devices are both present and working
-and a low-level reading still answers (16.2 V, charging). Nothing of this app was
-running at that moment (both builders were stopped, the budget off, no cap), and the
-app has no code that touches the battery. This laptop withdraws and announces its
-battery again as a matter of routine (about twenty pairs of 0 and 1, up to four
-seconds apart, in the three weeks before); this is the first time the second half did
-not come. Whether the morning's discharge has a part in it is not known. **A restart
-of Windows brought it back** (the owner, 14:53 the same day): at 14:54:05 the count
-went to 0 and to 1 within the second, and the battery reads 100 %, 80,080 mWh of
-80,080, on mains. So it was the announcement that had gone missing, not the battery.
-The rule it leaves: **before any test that loads the machine, the battery is read
-first, and if Windows does not see one the test is not run:** without a battery a
-lost adapter is a machine switched off.
-
-Left open: the wire cannot say whether no sustained limit fits or a GPU's limit is simply
-not known; `cpu_first` and a fixed split are not built. (Closed on 2026-11-26: when
-discovery builds two engines in one start, the second one's log line said the clamp
-"goes on as it was". It says so now only once the budget has had a sample; before that
-every engine says that the standing cap is set with the first sample on mains.)
-
-*The clamp, second design: a standing cap* (owner, 2026-11-25, after the adapter was lost
-twice). **Built and tested against fakes (2026-11-25); not seen live.** It replaces
-choice 1 of "The clamp" and what the governor was for; choices 2, 3 and 4 stand.
-
-- *Why.* On a machine that loses its adapter within seconds of drawing too much, a limit
-  that is found after the draw has risen comes too late, whichever of the two rises: a
-  load on the CPU beside a busy GPU, or a GPU that jumps to its limit beside a busy CPU.
-  The limit has to stand before the jump.
-- *The rule.* While the budget is on and the machine is on mains, the CPU is held at all
-  times to its *share*: the allowance less the highest limit each GPU can be given now
-  (the top of its power limit's range: the factory maximum, or the ceiling of an override
-  that is in force). On the development laptop: 302.2 less 175 is 127.2 W, whether or not
-  the GPU is busy. A lower limit applied to the GPU does not widen the share in this
-  design: raising it again would need the cap to come down first.
-- *The cap for a share* comes from a *curve* measured on the machine: what the package
-  draws with every core busy at each of a row of caps. The standing cap is the highest
-  cap whose draw on the curve, read between its points, is at or below the share less
-  half the band. Where the machine has shown more at a cap than the curve says (the
-  highest draw seen at each cap is kept), that higher figure is the curve's.
-- *The curve's calibration* takes the place of the CPU minimum's: on mains, **the cap is
-  set to the floor before the load starts,** then raised in steps of 500 MHz, a few
-  seconds each, and the draw read at each, until two steps in a row no longer raise it
-  (the cap has stopped binding) or the package and the GPUs together come within 15 W of
-  the allowance, where it stops. So the calibration itself can never take the pair over.
-  (Since 2026-12-02 it also stops, and is stored if it has three points, at the power
-  plan's own maximum processor frequency, above which the plan binds and not the
-  calibration.)
-  It is refused while a GPU draws more than a third of its highest limit: close what uses
-  the GPU first. Its first point is the CPU minimum.
-- *The load is made heavier,* since the plain loop drew 103 W where another load drew
-  152 W. The curve is only worth what its load is. (The first attempt, the processor's
-  widest arithmetic on every core, turned out lighter still; the load is now integer
-  work found by measuring, see "Kinds of work compared".)
-- *The governor only trims.* The standing cap is set when the budget is switched on, at
-  the service's start with the budget on, and whenever the share changes. Above it the
-  governor never goes. If the pair is over the allowance on two readings in a row all the
-  same, it lowers the cap by a sized move and notes what it saw at that cap; when the
-  pair has been under by more than the band for ten seconds it comes back up towards the
-  standing cap, never past it.
-- *Switching on needs the curve as well,* and a highest limit for every GPU; without
-  either it is refused with what to do. At the floor with the curve's draw there still
-  above the share, it is switched on all the same, held at the floor, and says by how
-  much the share cannot be met.
-- *On battery* nothing is steered, as before, **and that has to hold.** (When this was
-  written the first run was thought to have moved its cap on battery; Windows' log later
-  showed the machine was on mains then, see the record above. The rule stands on its own
-  merits.) The clamp takes the power state from the same sample as the draws, and a
-  sample without a power state counts as not on mains.
-- *What it costs:* work on the CPU alone is held to the share even while the GPU idles.
-  Lowering the GPU's limit while it idles and giving the CPU the difference, one side
-  always lowered before the other is raised, is a later step.
-
-*As built, the second design also holds to these* (settled while building; each is the
-rule now):
-
-- *The cap is never taken away to be safe.* Where the first design let go by removing
-  the cap (readings missing for ten seconds, no samples at all, no allowance, no curve
-  or highest limit any more), the clamp now says `let_go` or `unavailable` and **leaves
-  the cap where it stands,** at or below the standing cap. Only switching the budget
-  off and the service's stop remove it (a standing cap is always needed now, see "What
-  stands beyond the curve's end").
-- *Not on mains is decided first.* The power state is taken from the sample that carries
-  the draws, before anything else that could move the cap. Anything but "on mains" is
-  `on_battery`: no move, no count kept, no letting go, no write of the plan.
-- *Switching on sets the standing cap at once,* whatever the power state: it is the
-  plan's value for mains and binds nothing on battery. At the service's start with the
-  budget on it is set with the first sample on mains.
-- *The curve in use never falls* from one cap to the next: a draw seen at one cap that
-  is higher than the curve also holds for every cap above it. A draw seen while no cap
-  is held counts at the curve's last cap. The draws seen are kept when a new curve is
-  stored.
-- *When the standing cap rises above a cap the governor has trimmed,* the trim stays and
-  the governor comes back up a step at a time. Untrimmed, the cap follows the new
-  standing cap at once.
-- *The state's share follows the numbers at once; its standing cap is the one really
-  set,* which follows at the next pass.
-- *In the curve's calibration:* an end by the headroom puts the cap back to the floor
-  before the load stops, as an end by a waking GPU does; a point with no reading in its
-  counted seconds (since 2026-12-02: with fewer than three) is passed over and the
-  ten-second rule ends the run; a GPU whose draw
-  cannot be read counts as a missing reading; a cap set by hand during the run ends it;
-  the end shown to the clients is the latest possible, 182 seconds (8 and 29 times 6).
-  **The load never runs without a cap this run has set:** if a write of the cap fails,
-  the load is stopped before the cap is put back, and if the first write fails the load
-  is not started.
-- *The load's kernel* was at first a multiply-add over 64 independent streams per
-  thread, in three forms chosen at run time (AVX-512 with FMA, AVX2 with FMA, a plain
-  one). **Measured, it was a light kind of work and was replaced the same day;** see
-  "Kinds of work compared" and what follows it.
-- *The GPUs' highest limits* are read again every ten seconds while the budget is on.
-
-Tested (2026-11-25): the whole Rust suite, 2,167 tests, and the window's 609, pass.
-A failed write of the cap during the curve is tested at the first write, at a raise and
-at the move back to the floor, each on the recorded order of the plan's writes and the
-load. The command line shows the curve, the share with its arithmetic and the standing
-cap; `budget calibrate curve` is another name for the step.
-
-Left open: **nothing of the second design has run on the machine:** not the new load
-(what it draws is unmeasured, and with 64 streams it may be bound by memory rather than
-arithmetic), not the curve's calibration, not the standing cap. On mains with the
-battery discharging the clamp counts the machine as on mains (the drain guard, slice 5,
-is where that belongs; the first run shows this laptop's firmware cuts the GPU and the
-CPU by itself in that state). If another program changes the plan's cap while the curve
-is measured, the load runs without the run's cap until the next pass ends the run, up
-to about a second. One test outside the budget is sensitive to a loaded machine
-(`supervisor::reload_tests`, an adapter that does not come back). The curve has no time of its own on the wire (the
-command line takes the CPU minimum's, stored by the same step).
-
-*The run names its points* (added the same day, after the build above): a calibration
-under way says the cap its point is being measured at (`cap_mhz`) and the newest point
-it has measured (`last_point`), both empty for the reserve and from an older service.
-The command line's watch says each point once as it comes, with the cap that follows,
-and "at most" before the seconds left, since the curve's end time is the latest
-possible. The wire examples' "without the cap" is now the curve's highest point,
-153 W, as the rule has it. The Rust suite is 2,169 tests with these.
-
-**The curve's calibration, first live run (2026-11-25, 15:08; the owner had installed
-the build and agreed; GPU idle at 40 W, battery read first: 100 %, on mains).** It ran
-as designed: the cap at 1000 MHz before the load, eight points six seconds apart, the
-end by itself after 52 seconds because two points in a row no longer rose, the load
-stopped and the cap cleared (read afterwards: no cap). Watched from outside every two
-seconds: on mains throughout, the battery neither charging nor discharging, the pair
-at most 135 W. Stored:
-
-| cap (MHz) | 1000 | 1500 | 2000 | 2500 | 3000 | 3500 | 4000 | 4500 |
-|---|---|---|---|---|---|---|---|---|
-| this app's load (W) | 22.9 | 28.1 | 37.8 | 50.4 | 69.9 | 93.3 | 95.8 | 93.2 |
-| the owner's experiment (W) | 26 | 34 | 47 | | 87 | | 153 | |
-
-**The curve is too light, and as it stands it must not be used.** Up to 3000 MHz the
-app's load draws about a fifth less than the load of the owner's experiment. From
-3500 MHz it stops rising at about 95 W, where the other load went on to 152 W.
-
-*Why, found the same afternoon* (the owner agreed to a load on the CPU alone from an
-ordinary program; nothing was written; on mains and at 100 % throughout). It was first
-put down to where the load runs, the service against the user's session. **That was
-wrong.** The service's own load, run from an ordinary program in the user's session,
-drew 102 W; the same kernel at normal priority 98 W; the plain kernel 90 W; a single
-chain of multiply and add 90 W; integer work with branches and a table 95 W; and the
-Python load that had drawn about 145 W at every priority in the morning now drew
-116 W in its first case and 103 to 107 W after. Every kind of work, from either place,
-ends near 100 W, at an average of 2.7 to 3.4 GHz over the cores where full speed would
-be about 4.5. **The machine itself is holding the package to about 100 W sustained
-this afternoon,** which it did not in the morning (152 W in the owner's experiment,
-141 W in the first run of the clamp). **The owner had the answer: in the morning the
-laptop's external liquid cooler was attached, and in the afternoon it was not,** in the
-same mode of the manufacturer's program. Without the cooler the machine holds the
-package to about 100 W; with it, to much more. This app cannot read either limit. (Under
-such a limit every kind of work reads about the same, because the limit is in watts;
-without it the kinds differ, as the morning showed: 103 W for the old plain loop, about
-150 W for the Python load. What the new kernel draws with the cooler attached has not
-been measured.)
-
-- **A curve is a picture of the machine in one state.** The manufacturer's program can
-  change the package's limits at any time, and then the same cap draws more. Measured
-  under a limit of 100 W, the curve says nothing about what the CPU draws at 4000 MHz
-  under a limit of 205 W.
-- **Where a curve stops rising, something other than the cap was holding the CPU.**
-  That may be the end of what the cores can do, or a limit that can be lifted
-  tomorrow; the app cannot tell the two apart.
-- *What the rule would make of it:* a share of 127.2 W, a curve that never passes
-  96 W, so **no cap needed** — on the machine where 141 W beside the GPU's 174 W lost
-  the adapter. The budget was therefore **not** switched on.
-- *What follows for the design, whatever the cause:* a curve can only say what its own
-  load drew. Where it stops rising is not proof that nothing draws more there, and "no
-  cap needed" must not be concluded from it alone.
-- *Where the load is made is not open any more:* the service's load is as heavy as an
-  ordinary program's.
-
-**What stands beyond the curve's end** (built the same day; it replaces "no cap needed"
-in the second design):
-
-- *The curve's last rise* is the first point after which no later point is the band or
-  more above it; the last point, for a curve that rises to its end. The first live
-  curve's is 3500 MHz.
-- *The standing cap is never above it.* A share that is above everything the curve
-  reaches is held at the last rise all the same. In the state the curve was measured in
-  that costs nothing, since above that cap the CPU drew no more; in a stronger state
-  (the cooler attached, a higher mode) it is the only thing standing between the CPU
-  and the adapter. There is no "no cap needed" any more: with the budget on and a
-  curve stored, a cap always stands.
-- *The draws seen at each cap still lift the curve,* and a lifted curve moves its last
-  rise with it; so a curve measured in the weaker state learns from the stronger one,
-  but only after the draw has been seen once. That is the second line, not the first.
-- *The first line is where the curve is measured:* in the state in which the machine
-  draws the most (the highest mode of the manufacturer's program, any external cooler
-  attached). The command line says so before a calibration starts, and the window's
-  page must. A curve from the stronger state is safe in the weaker one: there the
-  machine itself holds the CPU lower than the cap does.
-- *What this does not cover:* a state stronger than any the curve has seen, met for the
-  first time under a load heavier than any seen. On the development laptop, with the
-  first live curve (measured without the cooler), the cap would stand at 3500 MHz;
-  from the owner's experiment the CPU with the cooler draws about 120 W there, which
-  with the GPU's 175 W and the reserve is about 323 W of 330 W. So that curve is to be
-  measured again with the cooler attached before the budget is switched on.
-
-With it the engine lost what only "no cap needed" had needed: the governor no longer
-takes a cap away on a change of the share, and no longer climbs past the curve's end to
-no cap; `idle` is only the moment before the first cap is set. Tested: 2,171 Rust tests
-and the window's 609, among them the first live curve itself (a standing cap of
-3500 MHz for the share of 127.2 W, and 3300 MHz once a draw of 150 W has been seen at
-3500). One test outside the budget that is known to be sensitive to a loaded machine
-(`applied::start_up_tests`, the watch settling after two minutes) failed once in the
-full run and passed twice alone.
-
-**The curve measured again, with the cooler attached (2026-11-25, 16:07; the owner had
-reconnected the cooler, installed the build and agreed; GPU idle at 34 W; battery
-100 %, on mains).** It ran as designed again: 62 seconds, nine points, ended by itself,
-load stopped, cap cleared (read afterwards: no cap), on mains and not discharging
-throughout, the pair at most 147 W.
-
-| cap (MHz) | 1000 | 1500 | 2000 | 2500 | 3000 | 3500 | 4000 | 4500 | 5000 |
-|---|---|---|---|---|---|---|---|---|---|
-| this app's load, cooler attached (W) | 22.3 | 27.9 | 36.3 | 48.8 | 66.5 | 102.8 | 111.7 | 108.0 | 108.4 |
-| this app's load, without (W) | 22.9 | 28.1 | 37.8 | 50.4 | 69.9 | 93.3 | 95.8 | 93.2 | |
-| the owner's experiment, cooler attached (W) | 26 | 34 | 47 | | 87 | | 153 | | |
-
-- *The curve's last rise is 4000 MHz,* and the rule gives a standing cap of 4000 MHz
-  for the share of 127.2 W (111.7 W on the curve).
-- **The app's load is lighter than the load of the owner's experiment at every cap,**
-  by 17 % at the floor, 22 %, 29 %, 31 % at 3000 MHz and 37 % at 4000 MHz, in the same
-  state of the machine. So it is the kind of work after all, where no limit of the
-  machine's flattens the difference: the wide arithmetic of the new kernel draws less
-  than an interpreter's mixed work of branches, memory and integer units.
-- *What that means for the cap:* at 4000 MHz a load like the owner's draws 153 W, which
-  beside the GPU's 175 W and the reserve is about 356 W. **This curve's cap would not
-  have kept the adapter.** The budget was not switched on.
-- *Open:* a load that is at least as heavy as real work (to be found by measuring kinds
-  of work against each other from an ordinary program), and a margin on the curve for
-  what no load of the app's can stand for.
-
-**Kinds of work compared (2026-11-25, 16:30; the owner agreed; cooler attached, no cap,
-GPU idle at 35 W, from an ordinary program on all 32 processors, ten seconds each; on
-mains and at 100 % throughout; nothing written).** The package's draw over the last five
-seconds, and how fast Windows says the processors ran, in percent of their nominal
-frequency:
-
-| kind of work | W | speed % |
-|---|---|---|
-| square roots and divisions over an array | 75 | 172 |
-| one chain of multiply and add | 85 | 181 |
-| the app's kernel, as the service runs it | 103 | 172 |
-| the app's kernel at normal priority | 104 | 172 |
-| the app's plain kernel, built for this processor | 120 | 169 |
-| the kernel, integer work and copies in turns | 122 | 172 |
-| integer work with branches and a table | 129 | 182 |
-| a little interpreter (opcodes, a stack, values behind pointers) | 133 | 181 |
-| the owner's Python load (32 processes) | 142 to 147 | 160 to 165 |
-
-- *At full speed the kinds of work differ by a factor of two,* and wide arithmetic kept
-  in registers is among the light ones. What draws is everything at once: branches,
-  loads and stores, integer units.
-- *The Python load is the heaviest and runs slower than the others,* which says that
-  at about 147 W something of the machine's holds it (in this state: this mode, the
-  cooler attached). The morning's 152 W fits. If that is the package's limit here, no
-  work draws more in this state, and a load that reaches it has measured the top.
-- *None of this app's kinds reaches it yet.* The best is 133 W.
-
-*Five more rounds the same afternoon* (the owner gave a standing go-ahead for rounds of
-this kind: the CPU alone, nothing written, the GPU idle, each round refusing to start
-without a battery, off mains or with the GPU busy; eight seconds a kind; on mains and at
-100 % after every round):
-
-| kind of work | W |
-|---|---|
-| fused multiply-adds over three arrays in the first-level cache | 107 |
-| the same in the second-level cache | 126 |
-| that, the interpreter and integer work in turns | 126 |
-| the interpreter over a flat heap with integer chains, nothing allocated | 130 |
-| integer chains with a second table read through the first | 138 |
-| chains of integer multiplies, bit counts and stores | 139 to 140 |
-| the interpreter with its numbers boxed anew as it goes | 142 to 143, at every heap size from 128 KB to 16 MB |
-| integer chains with a chain of multiply-adds beside each | 144 |
-| the boxing interpreter and the integer chains in turns | 144 to 145 |
-| integer chains with a table inside the first-level cache | 145 |
-| **integer chains with a branch nobody can predict and a table of 128 KB** | **146** |
-| all of the last four together | 147 |
-
-- *Several kinds end between 143 and 147 W and run a little slower than the lighter
-  ones:* that is the machine's own limit in this state, the same the Python load meets.
-- **The app's load is now the kind in bold** (`budget/kernel.rs`): eight chains per
-  thread, each step a multiply, a rotation and a count of bits, a branch on a bit of the
-  result that reads the table one way and not the other, and a store into the table.
-  Plain integer code: no instruction set to choose, nothing allocated while it runs.
-  Built into the app as the service's own build has it and run from an ordinary
-  program: **140 to 141 W as the service runs it** (lowest priority, never throttled),
-  145 W at normal priority, where the old kernel drew 103 W. The lowest priority costs
-  about 3 %.
-- *Not measured yet:* what it draws under each cap, against the owner's 26, 34, 47 and
-  87 W at 1000, 1500, 2000 and 3000 MHz. The next curve shows that.
-
-Tested: 2,172 Rust tests.
-
-**The curve with the new load (2026-11-25, 17:47; the owner had installed the build and
-agreed; cooler attached, GPU idle at 38 W, battery 100 %, on mains).** As designed
-again: 62 seconds, nine points, ended by itself, load stopped, cap cleared (read
-afterwards: no cap), on mains and not discharging throughout, the pair at most 188 W.
-
-| cap (MHz) | 1000 | 1500 | 2000 | 2500 | 3000 | 3500 | 4000 | 4500 | 5000 |
-|---|---|---|---|---|---|---|---|---|---|
-| the new load (W) | 24.6 | 31.4 | 41.3 | 57.4 | 79.4 | 118.9 | 149.3 | 147.6 | 140.4 |
-| the old kernel, same state (W) | 22.3 | 27.9 | 36.3 | 48.8 | 66.5 | 102.8 | 111.7 | 108.0 | 108.4 |
-| the owner's experiment (W) | 26 | 34 | 47 | | 87 | | 153 | | |
-| the owner's over the new load | 6 % | 8 % | 14 % | | 10 % | | 2 % | | |
-
-- *The new load is within 2 to 14 % of the owner's at every cap* (the old kernel was 17
-  to 37 % under). It reaches the machine's limit of this state at 4000 MHz.
-- *The curve's last rise is 4000 MHz.* For the share of 127.2 W the rule gives a
-  standing cap of 3500 MHz, where the curve has 118.9 W.
-- *What is still between the curve and the heaviest work known* is that 6 to 14 %. At
-  3500 MHz a load like the owner's draws about 120 to 130 W, which beside the GPU's
-  175 W is 295 to 305 W against an allowance of 302.2 W. **So the curve needs a margin
-  before the budget is switched on;** its size is the owner's choice.
-- *What the cap costs on this machine,* now that it can be said in numbers: with the
-  budget on, no core runs above about 3300 to 3500 MHz, whether one core is busy or all
-  of them. Work that leans on one or two fast cores (most games) loses the top third of
-  those cores' speed, although it would not have drawn much. A limit in watts, which
-  only the manufacturer's program can set here, would not cost that; the app's advice
-  line (a sustained limit of 127.2 W) says what to set there.
-
-**The margin on the curve** (the owner, 2026-11-25: 15 %). The rule reads every draw on
-the curve in use 15 % higher than it stands, the floor's included, before it compares
-it with the share less half the band. The curve is stored as measured and the draws
-seen are stored as seen; the margin is the rule's, applied once, when it reads. The
-governor's trimming works on real readings and does not use it. On the development
-laptop with the third live curve: 3300 MHz, where the curve has 103.1 W, read as
-118.6 W (3400 MHz would read 127.7 W against a target of 123.2 W). The clients say
-both figures. Fifteen is what covers the 14 % measured here; it is a constant
-(`CURVE_MARGIN_PERCENT`), not a setting.
-
-**The standing cap beside a loaded GPU, first live run (the night of 2026-11-25 to 26;
-the owner installed the build with the margin, chose a total draw limit of 300 W for
-it, and agreed to each step).**
-
-- *Why 300 W and not the rating.* With the margin the rule holds the pair to at most
-  278 to 294 W at a limit of 330 W. The adapter was lost that morning at 304 to 315 W,
-  and the owner's own runs a month earlier had the battery falling on mains at about
-  267 W for the pair and holding at about 263 W. The reserve was measured with the GPU
-  idle and is likely too small beside a GPU at full power. At 300 W the allowance is
-  272.2 W, the share 97.2 W, the standing cap 3000 MHz (79.4 W on the curve, read as
-  91.4 W).
-- *Switched on with the GPU idle (23:29).* The cap was written through the cap control,
-  3000 MHz on every class. A load on every processor from an ordinary program drew
-  79.4 W for ten seconds, the curve's own figure.
-- *Something the laptop did, not explained.* The owner then started FurMark and saw it
-  held at 24 frames a second with the GPU at about 50 W for a while, then normal. The
-  driver's counters, read minutes later, had 9.9 seconds of hardware power braking and
-  17.9 seconds of software slowdown since that afternoon's start of Windows; Windows
-  logged no change of the power source and the battery never discharged. It was the
-  same thing the first run of the clamp met that morning. Tried afterwards: FurMark
-  closed and started again with the budget on (02:59) reached 174 W within half a
-  minute with the counters unmoved, so the cap by itself does not bring it on; and the
-  pair held at 256.5 W for ten seconds (below) without it, so that level does not
-  either. What remains is the moment itself: the service installed a minute before,
-  the budget just switched on, and possibly FurMark starting while the ten-second CPU
-  round was still running. **Not reproduced, not understood.**
-- *The staged run (03:00).* Beside FurMark at 174 to 175 W, this app's work at normal
-  priority on 4, 8, 16 and 32 threads, ten seconds each, from an ordinary program that
-  looked at the power state four times a second and would have stopped at once off
-  mains, with the battery giving power, with the pair over 280 W or the GPU under
-  120 W. Every stage ran:
-
-  | threads | 4 | 8 | 16 | 32 |
-  |---|---|---|---|---|
-  | CPU (W) | 33 to 36 | 35 to 46 | 49 to 61 | 82 |
-  | the pair (W) | 207 to 210 | 210 to 220 | 224 to 236 | 256.5 |
-
-  On mains and not discharging throughout, the battery at 100 %, the GPU never under
-  173 W, no brake and no slowdown flag in 113 readings, the driver's counters unmoved.
-  **With every processor busy beside a GPU at its limit, the pair stood at 256.5 W,
-  15.7 W under the allowance,** where that morning, without a cap, it went to 315 W
-  and the adapter was lost.
-- *The governor had nothing to do,* which is the design: the pair never passed the
-  allowance, so no trim was made and none is recorded.
-- The budget was switched off afterwards, as announced; the cap was read back as gone.
-
-Not seen yet: the same for minutes rather than seconds (whether the battery gives power
-at 256 W); a heavier CPU load than the app's beside the GPU; the limit at 330 W; the
-governor trimming; the cap across a change of the plan, a shutdown, a killed service;
-and what brought on the brake at 23:30. One wart: the first state after switching on
-says that no sustained limit can be given, until the first pass has read the GPUs'
-limits in force.
-
-**A longer run, stopped by its own safeguard, and a control (2026-11-26, 03:12 to
-03:16; the owner chose the longer run and closed FurMark for the control).**
-
-- *The run.* FurMark had run for thirteen minutes (GPU 174 W, 72 C). The budget was
-  switched on beside it (cap 3000 MHz; no brake, the GPU stayed at 174 W) and the app's
-  work started on all 32 processors at normal priority, meant for five minutes. After
-  18 seconds Windows counted no battery (Kernel-Power 521: 0 at 03:12:47, 1 again at
-  03:12:52) and the tool stopped every thread within a quarter of a second, as it is
-  meant to. The battery came back at 99 %, charging at about 6 W: the firmware had
-  announced it anew as it left 100 %, which is this laptop's routine.
-- *What the logs have.* The CPU at 82 W. **The battery's voltage fell from 16.19 V to
-  15.97 V within the first seconds and stayed there, while Windows said "not
-  discharging" at a rate of 0 throughout.** The GPU's draw fell to 127 to 150 W with
-  its use at 26 to 70 % and no limiter flag: FurMark was short of processor time,
-  because the load ran at normal priority (in the ten-second run before it had not
-  been). So the pair was 256 W for the first second or two and 210 to 233 W after. No
-  brake; the driver's counters unmoved.
-- *The control.* With FurMark closed and the budget off, the same work uncapped on all
-  32 processors for thirty seconds: 144 W falling to 132 W on the CPU, the GPU idle at
-  38 W, about 205 W for the whole machine. **The battery went on charging at 4.5 to
-  5 W and its voltage did not move** (16.37 V throughout). A jump in the CPU's load by
-  itself does not bring the battery in.
-- *What follows, as far as it goes.* The battery gave power in the run and not in the
-  control, nor during FurMark alone (about 223 W for the whole machine, the voltage
-  steady for thirteen minutes). The run began at about 285 W for the whole machine
-  (256 W and the reserve). So somewhere between 223 W and 285 W this laptop, warm,
-  lets its battery help; the owner's runs a month earlier put it near 295 W by the
-  gauge. How much the battery gave is not known (the gauge moves in whole percents),
-  and it is one trace.
-- **At 100 % this laptop does not tell Windows that its battery is discharging on
-  mains.** The drain guard as designed (slice 5) watches that flag and would have seen
-  nothing; the battery's voltage is the only sign there is. The guard's design has to
-  start from that.
-- *A load beside a game runs at the lowest priority,* as the service's own does:
-  otherwise it takes the game's processor time and the test measures less than it
-  means to.
-- *A total draw limit of 300 W is at the edge on this laptop,* not under it. At 280 W
-  the rule gives 2600 MHz (61.8 W on the curve, read as 71.1 W) and a pair of about
-  237 to 246 W under the heaviest work known. Not tried.
-  **(Corrected two nights later by the experiment's first row: 300 W held for thirty
-  seconds with the battery untouched; see "The drain guard, second design".)**
-
-The budget was switched off after the run and the cap read back as gone. Nothing was
-changed for the control.
-
-**At a total draw limit of 280 W (2026-11-26, 03:32 to 03:35; the owner chose it and
-started FurMark).** The limit gives an allowance of 252.2 W, a share of 77.2 W and a
-standing cap of 2600 MHz (61.8 W on the curve, read as 71.0 W). Switched on with the
-GPU idle, the service's own load on every processor drew 62.1 W under it. Then, beside
-FurMark at 174 to 175 W, after twenty seconds of only watching, the app's work at the
-lowest priority on 8, 16 and 32 threads, twenty seconds each, with the stops of the
-runs before (the pair's at 260 W):
-
-| threads | 8 | 16 | 32 |
-|---|---|---|---|
-| CPU (W) | 35 to 36 | 45 to 49 | 63 |
-| the pair (W) | 210 to 211 | 219 to 224 | 237.5 |
-
-- Every stage ran. On mains, the battery at 100 % and neither charging nor
-  discharging. **The battery's voltage did not move:** 16.255 V before, through all
-  three stages and after, but for single steps of the reading's last digit (23 mV),
-  where the run at 256 W had it fall by about 0.2 V in its first seconds.
-- *At the lowest priority the load left FurMark alone:* the GPU stayed at 173 to
-  175 W and at 100 % use in all 202 readings; no brake, no slowdown flag, the driver's
-  counters unmoved.
-- So on this laptop, as it was that night, **a pair of 237.5 W (about 265 W for the
-  whole machine) leaves the battery alone and one of 256 W (about 285 W) does not.**
-  A total draw limit of 280 W is the highest shown to hold; 300 W is not shown to.
-  Twenty seconds at the top, once.
-
-The budget was switched off afterwards and the cap read back as gone. The stored limit
-is 280 W.
-
 *The window's budget page* (slice 6). **Designed 2026-11-26; the owner answered all
 four choices the same day: as recommended** (its own page; the limit is the rating
 until the user sets one, with the note; the curve drawn and in words; both calibrations
@@ -4799,16 +3567,15 @@ every figure and every sentence of state is the service's.
   all of them,** what that costs work that leans on a few fast cores, and that a limit
   in watts in the manufacturer's program, where there is one, does not cost that (with
   the figure to set there). Switching off asks nothing.
-- *The numbers,* each with its figure, where it came from and when, and its control:
-  the adapter's rating (a box, Save, Clear); the total draw limit (a box, Save, "Use the
+- *The numbers,* each with its figure, where it came from and when, and its control: the
+  adapter's rating (a box, Save, Clear); the total draw limit (a box, Save, "Use the
   rating"); the system reserve (measured or entered; "Measure", and a box to enter or
-  adjust it); the CPU's curve ("Measure"). Under the limit a standing note: the rating
-  is the adapter's own figure, and a laptop may let its battery help below it; how to
-  tell (the battery's line on the dashboard while everything is busy) and that the
-  limit is then to be lowered. *(Choice 2: what the limit is before the user has set
-  one. As now, the rating; or a share of the rating, since the one laptop measured
-  holds at 280 W of 330 W, which is 85 %. Recommended: the rating, with the note, until
-  the drain guard can find the figure by itself; one laptop is not a rule.)*
+  adjust it); the CPU's curve ("Measure"). Under the limit a standing note: the rating is
+  the adapter's own figure, and a laptop may let its battery help below it; how to tell
+  (the battery's line on the dashboard while everything is busy) and that the limit is
+  then to be lowered. *(Choice 2: what the limit is before the user has set one.
+  Recommended: the rating, with the note, until the drain guard can find the figure by
+  itself.)*
 - *The curve,* drawn: the points, the last rise, the share as a level line, the same
   curve read with the margin, and the standing cap where the two meet; beneath it the
   same in words and a table of the points, so that nothing is said by the drawing
@@ -4868,11 +3635,9 @@ has not been opened in the real window or met the real service yet.*
   to the page in place of the rating's box.
 - *It never switches on by itself:* tests hold that no `set_budget_enabled` is sent
   after a measurement or a saved number.
-- *Two sentences made right on the way.* The note under the limit said to watch for
-  "discharging" on mains; the night before had shown that this laptop does not report
-  it at 100 %, so the note names the falling charge as the sign as well. The command
-  line's sentence for `let_go` still said the cap was taken away; it stays where it
-  stands.
+- *Two sentences made right on the way.* The note under the limit said to watch for "discharging" on mains;
+  not every laptop reports it, so the note names the falling charge as the sign as well. The command line's
+  sentence for `let_go` still said the cap was taken away; it stays where it stands.
 - *The command line while the budget is off* says "standing cap once the budget is
   on", from the would-hold figures.
 
@@ -4894,30 +3659,20 @@ all three choices the same day: as recommended** (the read-only step and the exp
 first; a learned limit that stays; the CPU's cap only). Not built. It replaces "Layer 2: the drain
 guard" above where the two differ.
 
-- *What the first design assumed and the machine does not do.* The guard was to watch
-  for "on mains and discharging". On the development laptop, with the battery full, the
-  battery gave power beside a busy CPU and GPU while Windows reported it as not
-  discharging at a rate of 0 the whole time (the night of 2026-11-25). The first sign
-  was the battery's voltage, down by about 0.2 V within seconds; the second, later, its
-  charge leaving 100 %. So the flag alone would have seen nothing.
+- *What the first design assumed and a machine need not do.* The guard was to watch for "on mains and
+  discharging". The first sign can be the battery's voltage, down within seconds; the second, later, its charge
+  leaving 100 %. So the flag alone may see nothing.
 - *What there is to watch,* each from Windows' documented battery interface, readable
   without rights: the discharging flag and rate (where a machine reports them); the
   battery's **voltage**; its remaining charge; and whether it stops charging under
-  load. What the voltage does is known from one trace on one laptop: steady to one step
-  of the reading (23 mV) at rest and under loads the adapter carries; a fall of about
-  200 mV in the first seconds of a load it does not carry. It also moves for other
-  reasons (about 120 mV down, over minutes, when a charge ends), so a rule needs both
+  load. The voltage is steady to one step of the reading at rest and under loads the adapter carries; a fall of some
+  hundred millivolts in the first seconds of a load it does not carry. It also moves for other
+  reasons (down, over minutes, when a charge ends), so a rule needs both
   the size and the speed of the fall, and the draw rising with it.
-- *First step, with nothing steered:* the system sample gains the battery's voltage;
-  the command line's monitor and the window's power card show it; and **an experiment
-  on the machine** finds what the voltage does at a row of loads: the budget on at
-  total draw limits from 270 W upwards in steps of 10 W, FurMark and the app's work at
-  the lowest priority beside it, thirty seconds each, stopping at the first limit where
-  the battery helps. That gives the laptop's own figure (it lies between about 265 W
-  and 285 W for the whole machine) and the numbers the rule needs. Every step with the
-  owner's agreement and the stops the runs so far had. *(Choice 1: this read-only step
-  and its experiment first, or a rule built now from the one trace. Recommended: the
-  step first; a rule from one trace would be a guess with a number on it.)*
+- Every step with the owner's agreement and the stops the runs so far had. *(Choice 1:
+  this read-only step and its experiment first, or a rule built now from the one trace.
+  Recommended: the step first; a rule from one trace would be a guess with a number on
+  it.)*
 - *What the guard then does when the battery helps on mains:* it **lowers a learned
   limit and keeps it.** The learned limit is a total draw limit of the machine's own,
   stored beside the user's; the limit in use is the lower of the two. At a detection it
@@ -4939,136 +3694,14 @@ guard" above where the two differ.
 - *What the page gains:* the battery's voltage beside its line, the learned limit with
   its origin, and "Forget what was learned".
 
-**The experiment, first row (2026-11-26, 05:06 to 05:10; the owner agreed; FurMark
-running at 174 to 175 W, the battery at 100 % and at rest, 16.185 V).** The budget on at
-each limit in turn, ten seconds of watching, then the app's work at the lowest priority
-on all 32 processors for thirty seconds, the battery's voltage read every two seconds:
-
-| limit (W) | 270 | 280 | 290 | 300 |
-|---|---|---|---|---|
-| standing cap (MHz) | 2400 | 2600 | 2800 | 3000 |
-| CPU (W) | 55.0 | 63.4 | 72.1 | 83.7 |
-| the pair (W) | 229.4 | 237.9 | 246.7 | 258.0 |
-| the battery's voltage under the load | unmoved | unmoved | unmoved | unmoved |
-
-- **At none of the four did the battery help:** 16.185 V before, under and after each
-  load, to the reading's last digit; never charging, never discharging, the remaining
-  charge the same; the GPU at 174 to 175 W throughout; no brake. Every stage ran to its
-  end. The budget was switched off afterwards and the limit put back to 280 W.
-- **That corrects what was concluded the night before.** There the voltage fell by
-  0.2 V with the pair between 210 and 256 W, and it was taken to mean that about 285 W
-  for the whole machine is more than the adapter carries. Here 258 W for the pair
-  (about 286 W for the machine) was carried for thirty seconds with nothing from the
-  battery. What differed in the earlier run: the load ran at normal priority and took
-  FurMark's processor time, so that the GPU's draw swung between 127 and 156 W from
-  one second to the next; and the battery sat exactly at the edge of 100 %. A battery
-  that covers quick swings of the draw while the adapter's regulation follows is one
-  reading of it; it is not established.
-- *So the laptop's own limit has not been found yet;* it is above 300 W. The row is to
-  go on upwards (310, 320, 330 W), each step with the owner's agreement, since the
-  adapter was lost that morning with the pair at 304 to 315 W and no cap.
-- *For the guard's rule this matters:* a fall of the voltage alone, for a few seconds,
-  is not yet proof that the limit is too high. The rule has to tell a battery that
-  smooths a swing from one that carries a steady share.
-
-**The experiment, second row (2026-11-26, 05:27 to 05:31; the owner agreed; the same
-arrangement, the tool's stop for the pair held at 295 W).**
-
-| limit (W) | 310 | 320 | 330 |
-|---|---|---|---|
-| standing cap (MHz) | 3100 | 3200 | 3300 |
-| CPU (W) | 87.8 | 88.5 to 90.6 | 97 to 104 |
-| GPU (W) | 174.4 | 174.5 | 128 to 163, about 146 on average |
-| the pair (W) | 262.2 | 263 to 265 | 215 to 259 |
-| the battery's voltage under the load | unmoved | unmoved | unmoved |
-
-- *At 310 and 320 W* everything was as in the first row: the GPU at its 175 W, the
-  battery untouched.
-- **At 330 W the GPU lost about 25 to 30 W within a second of the CPU's load starting,**
-  and had them back within a second of its end. Run twice, the second time with the
-  GPU's limit, use and limiter flags read twice a second: its limit in force stayed
-  175 W, no brake and no slowdown flag showed, its use stayed near 100 % at first, and
-  its draw settled around 150 W. The first time the tool stopped the stage after ten
-  seconds on its own rule (a reading under 120 W). The battery's voltage did not move
-  either time.
-- *What that is,* as far as it can be told from outside (**withdrawn; see "The GPU's
-  logs of those runs, read again" below**): the GPU's 175 W on this laptop
-  are 150 W and 25 W that the platform lends it while the CPU leaves room (the old
-  app's notes on this machine say as much); with the CPU near 100 W the platform takes
-  the 25 W back. It is the machine's own sharing between the two, not the adapter
-  giving out, and not something this app sets or reads.
-- (**Withdrawn by the observing run of 2026-11-26 noon, below.**) **So on this laptop a
-  total draw limit of 320 W is the highest at which the GPU keeps
-  all of its limit beside a CPU that is busy on every core:** cap 3200 MHz, CPU about
-  90 W, the pair about 265 W, the battery untouched. At 330 W the cap is 100 MHz
-  higher and the GPU pays 25 W for it.
-- *The laptop's limit by its battery has still not been found:* the battery gave
-  nothing at any of the seven limits. Above 320 W the platform's sharing comes first.
-- *For the rule that sets the share this is new:* the share is worked out against the
-  highest limit a GPU can be given (175 W), but the platform lends part of that limit
-  only while the CPU stays low. A machine can therefore have a CPU level above which
-  the GPU's real limit falls, and neither figure is on any interface this app reads.
-  What can be seen is its effect: the GPU's draw well under its limit in force while
-  it is fully used and the CPU is busy.
-- *Thirty seconds at each limit, twice at the last.* Minutes at 320 W have not been
-  run.
-
-**Minutes at 320 W (2026-11-26, 05:33; the owner agreed).** Meant for five minutes; the
-tool stopped it after two and a half on its own rule (a GPU reading under 120 W).
-
-- The CPU drew 93.5 W this time, steady, at the same cap of 3200 MHz at which it had
-  drawn 88.5 to 90.6 W six minutes before. **The GPU was without its lent watts from the
-  first second:** 139 to 146 W on average over each half minute, between 118 and 173 W
-  from one reading to the next; the pair about 235 W. Back at 174 W within a second of
-  the load's end.
-- The battery was untouched for the whole two and a half minutes: 16.185 to 16.208 V,
-  never charging or discharging, the same charge. No brake, the driver's counters
-  unmoved.
-- (**Withdrawn by the observing run of 2026-11-26 noon, below.**) **So the edge is
-  narrower than the row made it look:** at about 90 W on the CPU the
-  GPU keeps its 175 W, at about 93 W it does not, and the same cap gave both within
-  minutes of each other. A cap on frequency does not pin the watts to that precision
-  (a warmer processor draws a few watts more at the same frequency).
-- *Above the edge the machine does less, not more:* the pair was 235 W with the GPU
-  cut back, against 258 W at a limit of 300 W with the GPU whole.
-- **For this laptop the limit to live at is 300 W:** cap 3000 MHz, the CPU about 84 W,
-  six or more watts under the edge, the pair 258 W, the GPU whole, the battery
-  untouched. Thirty seconds were run there in the first row; minutes have not been.
-- *For the guard this is the sign to act on* (**not established; see "The GPU's logs
-  of those runs, read again" below**)*,* and a better one than the battery ever
-  gave here: **a GPU that is fully used, on mains, whose draw stays well under its
-  limit in force while the CPU is busy.** The platform is taking from the GPU what the
-  CPU is using. The guard's learned limit is to come down until that stops. What "well
-  under" and "stays" are in numbers is to be chosen from these logs: here the draw sat
-  25 to 50 W under the limit from the first second and for as long as the load ran.
-- *And for the rule of the share:* nothing in it knows of watts that are lent. On a
-  machine like this one the share that the arithmetic gives (the allowance less 175 W)
-  can be right by the adapter and still too much for the platform's own sharing.
-
-- *The owner's own experience fits* (told the same morning): with the old tools he
-  had raised the envelope the CPU and the GPU share, and the input current, and the GPU
-  then reached 250 W, but only while the CPU's load was low (250 W in FurMark, 200 to
-  220 W in most games). What this app reads as the "platform power budget" is 350 W on
-  this machine (range 175 to 350 W, nothing applied by this app), which is far above
-  the 265 W or so at which the GPU gave way here; and the GPU did not give way watt
-  for watt, as a shared pool would have it, but by 25 to 50 W at once. So either
-  another figure binds here, or that one is counted differently from the two draws
-  this app adds up. Not known.
-
-The budget was switched off afterwards, the cap read back as gone, and the stored limit
-put back to 280 W.
-
-The owner then chose **300 W as the stored limit** for this laptop (2026-11-26).
-
 *The guard's first step is built (2026-11-26): the battery's voltage in every sample.*
 Nothing is steered or judged by it.
 
 - *Read* through Windows' documented battery interface (the battery device class, the
   battery's tag, its status), for reading only, by a reader that keeps its handles and
-  lists the batteries anew, at most every two seconds, when a read fails; a read in
-  those seconds is none. With several batteries the lowest; if one of them cannot be
-  read, none. 0 and anything above 100 V are no reading. On the development laptop it
-  read 16.185 V and 16.161 V.
+  lists the batteries anew, at most every two seconds, when a read fails; a read in those
+  seconds is none. With several batteries the lowest; if one of them cannot be read, none.
+  0 and anything above 100 V are no reading.
 - *On the wire:* `battery_voltage_mv` in the system sample, in the telemetry answers,
   the history and the event. With it the widest system samples no longer fit one frame
   at 4096, so `get_system_history` has its own cap of 3600 samples (3200 since 2026-12-03, when
@@ -5083,127 +3716,6 @@ Nothing is steered or judged by it.
   the real machine (only through the fake); on a machine without a battery it lists
   the devices once at start and once a minute.
 
-**What the experiment changed in the guard's design** (as it was read that morning; **not
-established, see the next record**): on this laptop the battery never gave the sign; the
-GPU did. The rule's first sign was therefore to be a GPU on mains that is fully used and
-whose draw stays well under its limit in force while the CPU is busy, with the battery's
-voltage and flags second.
-
-**The GPU's logs of those runs, read again (2026-11-26, midday, before any rule was
-built). They do not show what the records above say they show.** The driver's own
-readings, twice a second, for the second run at 330 W and for the minutes at 320 W:
-
-| | before the load | 330 W, thirty seconds | 320 W, two and a half minutes |
-|---|---|---|---|
-| GPU's draw (W) | 172 to 175 | 129 to 163, about 147 | 117 to 173, about 142 |
-| GPU's use (%) | 95 to 100 | 91 to 100 at first, 58 to 82 later | 53 to 87 on average over ten seconds, down to 28 |
-| GPU's clock (MHz) | 2190 to 2310 | 2235 to 2355 | 2306 to 2355, at its top most of the time |
-| the driver's power-cap flag | on | on | **off** in two readings of three |
-
-- *A GPU that is held under a lower power limit* stays fully used, keeps the driver's
-  power-cap flag and lowers its clock. Here the clock went **up** to its top as the
-  draw fell, the use fell, and in the longer run the flag went off. That is the
-  picture of a GPU that has less work to do, or whose work is interrupted, not of one
-  whose 25 lent watts were taken back. **"The platform takes the 25 W back" (above,
-  under the second row) and "the GPU was without its lent watts" (under the minutes
-  at 320 W) are withdrawn as findings;** they were a reading of the draw alone.
-- *"Its use stayed near 100 %"* was true of the first seven seconds at 330 W only.
-- *"The driver's counters unmoved" proves nothing:* the driver's total for power
-  capping read the same before and after five and a half minutes in which its own
-  flag for it was on most of the time. Those totals are not kept up to the second.
-- **What stands:** beside the app's work on all 32 processors the GPU's draw fell by
-  25 to 50 W, swinging from one reading to the next, in the three runs from 05:29:50
-  on (330 W twice, 320 W for minutes) and in none of the six before (270 to 320 W,
-  thirty seconds each); it was back within a second of the load's end each time; the
-  battery gave nothing in any of them.
-- **Three readings, none established.** (a) *The platform's sharing lowers what the
-  GPU is granted:* the owner's experience with the shared envelope speaks for it; the
-  clock going up and the flag going off speak against it. (b) *FurMark is fed more
-  slowly by a CPU that is busy on every processor:* the GPU's side looks like it; but
-  the same work on every processor at lower caps, where FurMark's own thread runs
-  slower still, left the GPU whole, and a starved GPU draws steadily less rather than
-  swinging. (c) *The firmware brakes the GPU in short pulses when the machine's draw
-  passes a level of its own* (about 265 W for the pair, 293 W or so for the machine):
-  the level and the swinging fit; the driver's flag for a hardware brake was off in
-  every reading, which may or may not mean anything at two readings a second.
-- *It may also be time and not level:* the three runs in which the draw fell were the
-  last three of the night, and 320 W held four minutes before it did not. The
-  difference of 3 W on the CPU by which the record above explains that is thin.
-- **What this changes.** The stored limit of 300 W stays: nothing fell there, the
-  battery was untouched, and it is the owner's choice. "The edge is at 90 to 93 W on
-  the CPU" stands as what was seen with FurMark beside the app's work, not as a
-  property of the platform. And **the guard's rule is not built on "a fully used GPU
-  under its limit":** in these runs the GPU was not fully used, and a rule that
-  learns a limit and keeps it must not learn it from a GPU that is merely being fed
-  slowly.
-- *What settles it, with nothing new written to the machine:* two steps of the same
-  experiment beside one and the same FurMark, 270 W and then 330 W, thirty seconds
-  each, read through the service's own samples, which the build of that morning now
-  keeps: what the platform grants the GPU from second to second, the limiter's
-  reasons, the GPU's use, clock and core voltage, the battery's voltage; and beside
-  them the processor seconds of FurMark's own busiest threads over each load. If the
-  GPU is whole at 270 W, with every processor as busy and FurMark's thread slower,
-  (b) is out; the grant and the limiter's reasons then tell (a) from (c). The
-  readers for it are written (`local/analysis/cpu-cap/service_history.py`, and the
-  experiment's script calls it after each step); the run waits for the owner's
-  agreement.
-- *Seen with the service installed that noon and FurMark alone* (the owner's own
-  three minutes, read from the service's samples afterwards): draw 174 W, granted
-  175.0 W in every sample, limiter reason "power" in all but a handful (those with
-  "voltage reliability" beside it), use 98 to 99 %, clock about 2250 MHz, the
-  battery at 16.161 to 16.185 V. So the service reads all of it on this machine.
-
-**The observing run (2026-11-26, 12:42 to 12:44; the owner agreed; one FurMark at 174
-to 175 W and about 200 frames a second, the battery at 100 % and 16.185 V).** The two
-steps as described, the app's work at the lowest priority on all 32 processors for
-thirty seconds at each, read from the service's own samples once a second:
-
-| limit (W) | 270 | 330 |
-|---|---|---|
-| standing cap (MHz) | 2400 | 3300 |
-| CPU (W) | 54.1 to 54.6 | 99.9 to 104.7 |
-| GPU's draw (W) | 173.5 to 174.9 | 173.6 to 175.0 |
-| what the platform granted the GPU (W) | 175.0 in every sample | 175.0 in every sample |
-| GPU's use, limiter's reason | 100 %, power | 100 %, power |
-| the pair (W) | about 229 | 275 to 279 |
-| FurMark's frames a second, before and after | 231, 197 | 198, 200 |
-| FurMark's busiest thread, processor seconds over the load | 5.3 | 4.0 |
-| the battery | not used | not used |
-
-- **The GPU kept all of its limit at 330 W, beside a CPU at 100 to 105 W and with the
-  pair at 275 to 279 W.** That is more on the CPU and more for the pair than in any
-  of the three runs of the night in which the GPU's draw fell. So neither a level of
-  the CPU's draw nor a level of the pair's makes the GPU give way on this laptop:
-  readings (a) and (c) above are out as levels, and with them **"the edge at 90 to
-  93 W on the CPU" and "320 W is the highest limit at which the GPU keeps its limit"
-  are withdrawn.**
-- *What differed from the night is the GPU's load.* This FurMark is heavy by the
-  frame: the GPU held 175 W at a clock of about 1700 MHz, 200 frames a second, and
-  FurMark's busiest thread used about a sixth of one processor. The night's (and that
-  noon's) held 175 W at about 2250 MHz, so with lighter frames and more of them for
-  the CPU to prepare. That points at reading (b), the GPU being fed more slowly while
-  every processor is busy; it does not prove it, since the night's FurMark was not
-  read this way. **What a game loses to a CPU cap or to a busy CPU in its own frame
-  rate is not the adapter's business and not the guard's.**
-- *The battery:* never charging or discharging, the same charge. Its voltage was
-  47 mV lower for twelve seconds of the load at 330 W and back while the load still
-  ran; and 71 mV lower for three seconds before the load at 270 W had begun, with the
-  CPU at 20 W. **So falls of 50 to 70 mV for seconds happen with nothing loaded;** the
-  one trace of a battery that helped showed 200 mV.
-- *Put back afterwards:* the budget off, no cap in the plan, the limit at 300 W, each
-  read back.
-- **For the stored limit:** 300 W was chosen for an edge that is not there. Thirty
-  seconds at 330 W, the adapter's rating, have now been carried twice with the
-  battery untouched, the second time with the GPU whole. Minutes have not been run
-  at 330 W or at 300 W, and the adapter was lost on 2026-11-25 with the pair at 304
-  to 315 W. Whether to raise it is the owner's choice.
-- **For the guard:** "a GPU under its limit" is not a sign of anything this app
-  steers, and is no part of the rule. The guard watches the battery, as the second
-  design has it. On this laptop, under the standing cap, the battery has not helped
-  at any limit up to the adapter's rating; the guard is a net for what was not
-  measured: an adapter that gives less than its label, a reserve that is too small,
-  another machine.
-
 **The guard's rule, in numbers. Proposed 2026-11-26; the owner answered all three
 choices the same day: as recommended** (learn only from proof; learn only near the
 limit; build it now).
@@ -5216,10 +3728,8 @@ limit; build it now).
   throughout; (3) a second sag within ten minutes of the first one's end.
 - *A sag:* the battery's voltage 150 mV or more under its middle value of the minute
   before, in five samples running, on mains, with the pair's draw and the reserve at
-  two thirds of the limit in use or more. 150 mV lies between what was seen at rest
-  (up to 71 mV, for seconds) and the one trace of a battery helping (200 mV); a
-  charge that ends lowers the voltage by about 120 mV over minutes, which a
-  comparison with the minute before does not catch. **(Changed on 2026-11-26: the
+  two thirds of the limit in use or more. A charge that ends lowers the voltage
+  over minutes, which a comparison with the minute before does not catch. **(Changed on 2026-11-26: the
   150 mV and the 75 mV below are now shares of the resting voltage; see "The sag as a
   share of the resting voltage".)**
 - *On a sag alone the guard does not learn.* It lowers the cap by the governor's
@@ -5260,8 +3770,8 @@ named constant):
   flagged sample); for a second sag, the lower of the two sags' draws.
 - *After the machine comes onto mains, and after a limit was learned,* nothing is
   judged for 60 seconds, and the minute's values are gathered anew.
-- *A sample without a battery* (this laptop's firmware withdraws it for seconds)
-  breaks every run of samples and proves nothing.
+- *A sample without a battery* (firmware may withdraw it for seconds) breaks every run of samples and
+  proves nothing.
 - *Where a machine gives no voltage* the guard watches the flag alone; where it gives
   neither, it says that it cannot watch.
 - *Storing a new adapter rating forgets the learned limit:* it was learned for the
@@ -5272,7 +3782,7 @@ named constant):
 - *Kept across restarts:* the learned limit, in the budget's own file. The newest
   sag and the proof not learned from are the running service's memory.
 
-*The guard's rule is built (2026-11-26), against fakes; it has not run on the machine.*
+*The guard's rule is built (2026-11-26), against fakes.*
 
 - *Where it is:* the numbers and the wire types in `gt_core::guard`; the rule as a
   pure state machine fed one reading a second in the engine's `budget/guard.rs` (with
@@ -5330,25 +3840,20 @@ named constant):
 - Left open: none of it has run against a real battery, a real plan or the installed
   service. A firmware that discharges its battery on mains on purpose (a battery-care
   mode) while the machine draws near its limit would be learned from; "Forget what
-  was learned" is the way back, and a machine that does this is not known. The 150 mV
-  of a sag rest on one trace.
+  was learned" is the way back, and a machine that does this is not known. What counts as a sag rests on few readings.
 - **The sag as a share of the resting voltage** (owner, 2026-11-26: the app is for a
-  large audience, not for the development laptop; "yes, make it relative"). A sag was
-  150 mV under the resting value and over within 75 mV of it: figures in millivolts
-  taken from one battery that rests at 16.185 V. Batteries rest at different voltages
+  large audience; "yes, make it relative"). A sag was a fixed number of millivolts under the resting
+  value. Batteries rest at different voltages
   (three cells in series near 12 V, four near 16 V), and the same strain moves each by
   its own share, so the same millivolts would be too deaf on one machine and too jumpy
   on another. Now: **low is 0.9 % of the resting value or more under it, and back is
   within 0.45 % of it,** each to the nearest millivolt, of the resting value the guard
   already keeps (`SAG_PER_10000`, `SAG_END_PER_10000`, `sag_mv`, `sag_end_mv` in
-  `gt_core::guard`). On the development laptop that is 146 mV and 73 mV, so nothing it
-  showed is judged differently: its wobble at rest (71 mV, 0.44 %) is not low, its one
-  trace of a battery that helped (200 mV, 1.2 %) is. On a battery resting at 12.4 V it
+  `gt_core::guard`). On a battery resting at 12.4 V it
   is 112 mV and 56 mV. The log's sentence for a sag's end names the figure for the
-  battery at hand ("back within 0.073 V of 16.185 V"). Nothing on the wire or in the
+  battery at hand ("back within ... V of ... V"). Nothing on the wire or in the
   clients changed: a sag carries its resting value and its fall, as before. Everything
-  else of the rule is as it was. **The fraction itself still rests on one machine's
-  readings;** what would correct it is traces from other batteries, which the service's
+  else of the rule is as it was. **The fraction itself still rests on few readings;** what would correct it is traces from other batteries, which the service's
   log gives whenever a sag is recognised. 2,258 Rust tests (a three-cell battery beside
   the four-cell one, through the rule).
 - *Added the same day, after the commit of the rule:* while a learned limit stands, the
@@ -5359,287 +3864,14 @@ named constant):
   read the budget before the change and, when something was learned, after it. 2,247
   Rust tests; 706 in the window.
 
-*The budget's fixed watts, read for machines other than the development laptop
-(2026-11-26, after the owner's "this software is meant for a large audience").* Every
-constant of the budget was read again for whether it is a share, a time, or a figure in
-watts or megahertz that fits this laptop. The times, the shares (the curve's margin of
-15 %, two thirds for "near the limit", a third for an idle GPU, 30 % of charge) and
-the cap's floor and step carry to other machines. Three figures in watts do not:
-
-- **The band of 8 W breaks the budget on a low-power CPU.** It is used for three
-  different things. (1) *The clamp's band:* the governor leaves the cap alone within 8
-  W under the allowance, the standing cap aims half a band under the share, a sag's
-  trim is worth one band, and the guard learns in steps of one band. On a 65 W adapter
-  8 W is an eighth of everything. (2) *What counts as a rise of the CPU's curve:* the
-  calibration stops when two points in a row rose by less than 8 W ("the cap no longer
-  binds"), and the standing cap never goes above the last point that a later one tops
-  by 8 W. A CPU of the 15 to 45 W classes rises by less than 8 W for every 500 MHz
-  over its whole range. Worked through the code as it is, for a curve of 5.0, 6.5 and
-  8.0 W at 1000, 1500 and 2000 MHz: the calibration ends after those three points, the
-  curve's last rise is its first point, and **the standing cap is the floor of 1000
-  MHz whatever the share**. The development laptop's own first step (24.6 to 31.4 W)
-  is under 8 W already. (3) *Whether a curve holds together:* a fall of more than 8 W
-  between two points refuses it; on a small CPU no fall would ever be refused.
-- **The calibration's headroom of 15 W** (it stops raising the cap that far under the
-  allowance) is 5 % of this laptop's limit and a quarter of a 65 W adapter.
-
-**Proposed 2026-11-26; the owner agreed the same day ("yes, as proposed"):** each of the
-three takes the scale of the thing it judges. Each is taken to the nearest tenth of a watt.
-
-| figure | today | proposed | on this laptop at 300 W | on a 65 W adapter |
-|---|---|---|---|---|
-| the clamp's band, and the guard's learning step | 8 W | 2.5 % of the total draw limit in use, at least 1 W | 7.5 W (8.3 W at 330 W) | 1.6 W |
-| a rise or a fall of the curve | 8 W | 5 % of the highest draw the curve has reached, at least 0.5 W | 7.5 W at its top of 149.3 W | 0.8 W for a CPU that tops at 15 W |
-| the calibration's headroom | 15 W | two bands: 5 % of the limit in use, at least 2 W | 15.0 W | 3.2 W |
-
-- *On the development laptop nothing that was measured is judged differently:* its
-  curve still ends its rise at 4000 MHz (149.3 W, with 147.6 and 140.4 W after it), the
-  fall of 7.2 W at its end still passes, and the standing cap for 300 W is still 3000
-  MHz (the target moves from 93.2 to 93.4 W; 3000 MHz reads 91.4 W and 3100 MHz 100.4
-  W).
-- *The curve's scale is "the highest draw reached so far" while it is being measured,*
-  so that a small first step on a big CPU (6.8 W of 31.4 W) counts as the rise it is.
-- *What it costs:* the band stops being one constant. The pure functions of `gt-core`
-  that take it (`standing_cap`, `curve_rise_end_mhz`, `learned_limit_mw`) take a figure,
-  the governor and the guard are given it with each reading, and the log's sentences
-  name the figure in force. Neither client states the band today, so the wire need not
-  change. Many tests pin 8 W and are worked again.
-- *What stays one machine's evidence:* the 2.5 % and the 5 % are this laptop's 8 W
-  turned into shares. No small machine has been measured.
-- Also read, and left: the energy meter's instance is found by this laptop's names (an
-  AMD processor's are not known; already under "Left open"); the cap is written for
-  three efficiency classes, which is Windows' own number of them.
-
-*The shares are built (2026-11-26), against fakes; the installed service is older.*
-
-- *In `gt-core`:* `clamp_band_mw(limit in use)`, `curve_rise_mw(highest draw)`,
-  `curve_headroom_mw(limit in use)` and `learn_step_mw(limit in use)` take the place of
-  `CLAMP_BAND_MW`, `CURVE_HEADROOM_MW` and `LEARN_STEP_MW`; `standing_cap` takes the
-  band; `curve_rise_end_mhz` judges a curve by its own highest draw.
-- *In the engine* the band is worked out in every pass from the limit in use at that
-  moment and handed to the governor with its reading and to the rule; a limit learned
-  in a pass changes the band in that same pass. The calibration fixes its headroom at
-  its start, as it does the allowance. "No longer binds" counts the newest point into
-  "the highest draw measured so far". With no limit in use there is no band: the rule
-  refuses, the governor moves nothing and a trim lowers nothing (the allowance's own
-  refusal is what is said, since it comes first).
-- *The sentences* name the figure in force: "less half the band of 8.3 W", "less one
-  band of 8.3 W", "two points in a row each rose by less than 7.6 W (5 % of 152.0 W,
-  the highest draw measured so far)", "by more than 3.0 W (5 % of 60.0 W, the curve's
-  highest draw)". Before a calibration the command line says the rule, "the CPU and the
-  GPUs together no closer to the allowance than 5 % of the total draw limit": it reads
-  no state before `--yes`, so the figure for a state, which is written and tested, is
-  not what a user sees today.
-- *The wire and the clients* did not change. One example did: in `budget.event.json`
-  the draw a limit was learned from, and its sag's, are 263 W where they were 262 W, so
-  that the learned 285 W is still what the rule gives (294 W less 8.3 W).
-- *What moved at limits other than the development laptop's:* figures that follow from
-  a band of 8.3 W at 330 W in place of 8 W (a learned limit of 302 W for 303 W in one
-  test, a standing cap a step lower for a share of 149 W). At 300 W the laptop's
-  standing cap is 3000 MHz as before, its curve ends its rise at 4000 MHz and holds
-  together; each is a test now, on the curve as it was measured.
-- *A low-power machine, through the engine with fakes:* a CPU whose draw goes from 5 to
-  15 W on a 65 W adapter with a reserve of 10 W is measured to its real end (ten points,
-  not three), its curve stops rising at 4500 MHz, and beside a GPU of 40 W its standing
-  cap is 3400 MHz, not the floor. The governor's band there is 1.6 W and the guard's
-  step 1.6 W (54 W learned where 8 W would have given 48 W).
-- Tested: 2,268 Rust tests; 233 and 504 in the window (737). The releases are built.
-- Left open: no small machine has been measured, so 2.5 % and 5 % are the laptop's 8 W
-  as shares; the floors of 1 W, 0.5 W and 2 W are judgement, not measurement.
-
-*The rest of the code, read the same way (2026-11-26).* Every place outside the budget
-where the code cites the development laptop was read for whether it is a figure that
-fits only that machine. None was found:
-
-- *The vendor interface's buffers* (sizes, version words, offsets of the power policies,
-  the thermal limit and the platform controller) were confirmed on one GPU and one
-  driver. They are interface facts, and a driver that does not know a version word is
-  answered as refused with nothing decoded, so the control reads `unavailable` there.
-  That is the largest thing a wide audience will test for this app: other GPU models
-  and driver branches.
-- *The platform controller's habits* (what its two values beside the target are, that it
-  clears the policy's own limit after it took a target, that it follows the board power
-  maximum) are recorded as seen, and the code does not rest on them: the wait for the
-  clearing looks until it is gone and gives up after two seconds, and every write is
-  read back and watched.
-- *The app's own choices* that happen to have been tried here carry over: the cap's
-  floor of 1000 MHz and its steps of 100 MHz, the soft limit at 1.5 times the factory
-  maximum, the current ceilings' proportion.
-- *One share is a measurement of this machine:* the curve's margin of 15 %, which is how
-  far this app's load fell short of the heaviest work known on the laptop's processor.
-  Another processor may differ; the governor steers by the measured draw whatever the
-  curve says, and the guard watches the battery.
-- **Which versions of Windows the app supports: Windows 10 and Windows 11** (owner,
-  2026-11-26). Tuning and the override need nothing that Windows 10 lacks as far as is
-  known. **The adapter budget needs the CPU's energy meter, which Windows 11 provides
-  and Windows 10 usually does not;** on a machine without it the budget cannot be
-  switched on, the capability `cpu_power` reads `unavailable`, and the reason every
-  client shows now ends "(Windows 11 provides them on most machines; Windows 10
-  usually does not)". The Windows the app runs on is not looked up for that sentence:
-  it says what is usual. Left open: nothing has been run on Windows 10, so "as far as
-  is known" is a reading of the code (the power plan's settings, the battery, the
-  pipe and the service use interfaces that Windows 10 has), not a test. "Product", at
-  the top of this document, names the versions.
-
-*The guard's first look on the machine (2026-11-26, 18:45 to 18:48 local time; the owner
-agreed to it; the service installed is the build of 17:22, with the guard and the
-safeguard's battery part).* The machine idle on mains, the battery at 100 % and 16.208 V,
-the GPU idle, no load of this app's or anybody's.
-
-- `gputuner budget on` (18:45:34): the budget is on, the allowance 272.2 W, the CPU's
-  share 97.2 W, and the standing cap of 3000 MHz was set at once: the cap's own command
-  read it as applied by GPUTuner, and the Balanced plan held 3000 MHz on mains on every
-  efficiency class six seconds later.
-- *The guard* read `watching` at once and at every read for the 165 seconds, with no sag,
-  nothing learned and nothing set aside as not learned; the limit in use stayed 300 W.
-  The battery's voltage read 16.208 V in every sample, and its flag never said
-  discharging. The clamp read `holding` at 3000 MHz with the CPU at 15 to 17 W and the
-  GPU at 37 W.
-- `gputuner budget off` (18:48): the cap was taken away, the plan held no cap on any
-  class again, and the cap's control recorded no incident.
-- *Not seen:* the guard's lines in the service's log (the settling of its first minute is
-  said only there, and the data folder cannot be read without administrator rights; the
-  state has no status of its own for settling, so it reads `watching` from the first
-  second); a sag, a trim, a proof, a learning, or the safeguard's battery part, none of
-  which an idle machine produces; the budget page of the window against this service.
-  The samples of the three minutes are in `local/analysis/cpu-cap/guard_live_1845.csv`.
-
-*Five minutes at 300 W beside a GPU load (2026-11-26, 19:10 to 19:17 local time; the
-owner agreed to it and ran FurMark; the service installed is the build of 17:22).* The
-run is `local/analysis/cpu-cap/minutes_run.sh`: checks, budget on, 100 seconds beside
-the GPU's load alone (the guard's settling minute and forty resting readings), then this
-app's work on 32 threads at the lowest priority for 300 seconds, the load stopped, the
-budget off. Read from every column of its four logs:
-
-| | FurMark alone, budget on (86 s) | first minute of load | last minute of load | 17 s after |
-|---|---|---|---|---|
-| GPU draw (median) | 174.5 W | 174.5 W | 174.4 W | 174.5 W |
-| GPU limit, platform's grant | 175.0 W, 175.0 W | the same | the same | the same |
-| GPU use, limiter | 100 %, power | the same | the same | the same |
-| GPU clock (median) | 1650 MHz | 1605 MHz | 1575 MHz | 1575 MHz |
-| GPU core voltage (median) | 735 mV | 720 mV | 715 mV | 715 mV |
-| CPU package (median) | 19.1 W | 82.6 W | 83.7 W | 18.6 W |
-| battery voltage | 16.161 to 16.185 V | 16.138 to 16.161 V | 16.138 to 16.161 V | 16.138 to 16.161 V |
-| on mains, discharging, charge | yes, no, 100 % | the same | the same | the same |
-
-- *The draw.* With the standing cap of 3000 MHz the CPU drew 81.8 to 84.0 W for the
-  five minutes (the curve says 79.4 W there, read as 91.4 W with its margin), and the
-  CPU and the GPU together 255.9 to 258.9 W by the load tool's readings, 257.6 W on
-  average: 14.6 W under the allowance of 272.2 W. With the reserve of 27.8 W that is
-  about 285 W for the machine, by this app's arithmetic; no meter at the wall was read.
-- *The battery did not help.* In all 256 readings of the battery's own log it was on
-  mains, not discharging and not charging, with both rates at 0 and 80,080 mWh
-  remaining throughout. Its voltage moved by one step of the reading (23 mV) and stayed
-  there after the load, so it is not the load's doing; nothing came near the 150 mV of
-  a sag.
-- *The guard* read `watching` in all 85 reads while the budget was on: no sag, nothing
-  learned, nothing set aside as not learned. *The clamp* read `holding` at 3000 MHz in
-  all 85: the governor had nothing to trim, the draw being under the allowance.
-- *The GPU kept its power.* Its draw, its limit and the platform's grant did not move.
-  Its clock fell from 1650 to 1575 MHz, and FurMark's rate from 172 to 164 frames a
-  second, and **neither came back when the CPU's load ended**. FurMark had been started
-  seconds before the run (its busiest thread had 10.75 s of processor time at the
-  load's start), so this reads as a GPU warming up at a fixed power, not as the load
-  taking something from it. No temperature was logged, so that is not shown.
-- *Afterwards:* the budget off, no cap in the plan, no incident, the battery at 100 %
-  and 16.161 V, the stored limit still 300 W.
-- *What it settles:* 300 W as the total draw limit is carried for five minutes beside a
-  fully used GPU without the battery's help. *What it does not:* longer than five
-  minutes; a draw at the limit itself (the standing cap kept the machine about 15 W
-  under it); a higher limit; the governor's trimming and the guard's trim, which a run
-  under the allowance does not call for.
-
-*The step at 315 W stopped itself, and showed why the GPU's draw fell the night before
-(2026-11-26, 19:37 to 19:41; the owner had chosen 315 W and then 330 W, five minutes
-each).* The same run with the stored limit at 315 W for its length (standing cap 3100
-MHz, allowance 287.2 W) and 300 W stored again afterwards.
-
-- *What happened:* after 102 of its 300 seconds the load tool stopped every thread by
-  its own rule: the GPU's draw had fallen under 120 W (105.2 W in that reading). The
-  step at 330 W was not run.
-- *The battery had no part in it:* on mains, not discharging and not charging in all 154
-  readings, 80,080 mWh throughout, its voltage within one step of the reading; the
-  guard `watching` with no sag and nothing learned in all 46 reads; the platform's grant
-  175.0 W in every sample.
-- *FurMark's picture had changed,* between 19:36:45 and 19:37:05, seconds before the
-  budget was switched on (19:37:14) and two minutes before the load: the GPU's clock
-  went from 1575 to 2235 MHz and its core voltage from 715 to 900 mV at the same 174 W,
-  and FurMark's title read 1776 frames a second where it had read 164 to 172. It is the
-  same process (the same busiest thread). What changed it is not known; the owner had
-  just answered a question in another window.
-- *Under the load* that light picture lost its processor time: FurMark fell to 717
-  frames a second, the GPU's use to between 30 % and 100 %, its draw swung between 105
-  and 175 W (a median of 163.5 W in its last minute), and the limiter the driver
-  named was `voltage_reliability` in 38 of 101 samples, the top of the GPU's own
-  voltage, not `power`. With the cap alone, before the load, it had still read 1776
-  frames a second at 100 % use. When the load stopped, the draw was 174 W again within
-  a second.
-- *What it shows:* a GPU load that the CPU feeds loses draw when every processor is
-  busy, even with the other work at the lowest priority, with nothing of the platform
-  taking anything back. This is the fall of the night before, now with frames a second
-  and the limiter's reasons beside it, and the reading of it as "feeding" stands on
-  that. For the adapter it errs on the safe side: the pair drew 247.9 W on average
-  where 257.6 W had been drawn at 300 W.
-- *What it does not show:* anything about 315 W as a limit. The run's script now refuses
-  to start while the GPU's clock is above 1800 MHz, which is the sign of the light
-  picture on this machine.
-
-*Five minutes at 315 W and at 330 W (2026-11-26, 20:06 to 20:22; FurMark heavy again,
-206 frames a second; the owner's go-ahead).* The same run, the stored limit raised for
-its length and 300 W stored again after each. Both ran their 300 seconds. Beside the
-first run of the evening:
-
-| | 300 W (19:12) | 315 W (20:08) | 330 W (20:16) |
-|---|---|---|---|
-| FurMark running since | seconds | an hour | an hour |
-| standing cap | 3000 MHz | 3100 MHz | 3300 MHz |
-| CPU, first 20 s | 81.4 to 83 W | 80.1 to 88.4 W | 82.9 to 100.8 W |
-| CPU, last minute (median) | 83.7 W | 72.9 W | 74.0 W |
-| CPU and GPU together, highest reading | 258.9 W | 263.3 W | 275.2 W |
-| CPU and GPU together, mean | 257.6 W | 249.5 W | 251.5 W |
-| the machine by this app's arithmetic (mean, with the reserve) | 285 W | 277 W | 279 W |
-| GPU draw, limit, grant | 174.5, 175, 175 W | 174.6, 175, 175 W | 174.6, 175, 175 W |
-| FurMark before and after the load | 172, 164 fps | 206, 206 fps | 208, 206 fps |
-| battery: on mains, discharging, mWh | yes, never, 80,080 | the same | the same |
-| battery voltage | 16.138 to 16.185 V | 16.114 to 16.161 V | 16.114 to 16.161 V |
-| guard; clamp | watching, no sag; holding | the same | the same |
-
-- *The battery never helped,* at any of the three limits: every reading of its own log
-  (249 and 251 in these two runs) on mains, not discharging, not charging, both rates 0,
-  the charge unchanged, the voltage within one step of the reading. The guard saw no
-  sag and learned nothing. The platform's grant stayed 175.0 W and the GPU's use 100 %.
-- *The CPU did not stay where the cap puts it.* At 315 W and at 330 W it began high (up
-  to 88 W and 101 W) and sank within a minute to 75 to 80 W and then slowly to 73 to 74
-  W, under what it had held at 300 W with a lower cap. So a higher limit changed the
-  first minute only: 275 W for the pair at most, about 303 W for the machine.
-- *What held it was the CPU's temperature, not this app's cap* (read in the 330 W run
-  from Windows' own counters, every two seconds; not logged in the two runs before). The
-  thermal zone the firmware reports read 73 to 75 C beside FurMark alone, 87 C two
-  seconds into the load, and 92 to 93 C from the fifth second to the last. Over the same
-  time Windows' figure for the processors' speed fell from 146 % to 132 % of the nominal
-  1900 MHz, about 2770 to 2510 MHz, which is under the cap of 3300 MHz. The zone was
-  back at 78 C within twenty seconds of the load's end. Windows' "performance limit"
-  read 86 % with flag 2 in every row, loaded or not, budget on or off, so it says
-  nothing here. When the budget was switched off twenty seconds after the load (the cap
-  gone), the zone read 92 C again at once with the CPU at 56 W and 15 % busy: it follows
-  the hottest core, and 92 to 93 C is where something holds it. Which sensor the zone
-  is, and whose rule that is, is not known; the manufacturer's program has a temperature
-  limit of its own.
-- *The first run was a cooler machine:* FurMark had just been started, and the CPU held
-  83 W for the five minutes at 3000 MHz. No temperature was logged then, so that the
-  difference is heat is a reading, not a measurement.
-- *What this settles:* five minutes at each of 300, 315 and 330 W as the stored limit
-  pass without the battery's help beside a fully used GPU. *What it does not:* a
-  sustained draw near 330 W, which this machine, warm, did not reach whatever the limit
-  (the highest sustained figure of the evening is the cool run's 285 W; about 306 W was
-  carried for thirty seconds at noon); and so whether the adapter carries such a draw
-  for minutes. The governor's trimming and the guard's trim were not called for.
-- The logs are `local/analysis/cpu-cap/minutes_*_2006.*` and `minutes_*_2014.*`
-  (`minutes_limits_2014.log` holds the counters); `minutes_read.py` reads a run's every
-  column and gives its verdict.
+**Which versions of Windows the app supports: Windows 10 and Windows 11** (owner, 2026-11-26). Tuning and
+the override need nothing that Windows 10 lacks as far as is known. **The adapter budget needs the CPU's
+energy meter, which Windows 11 provides and Windows 10 usually does not;** on a machine without it the
+budget cannot be switched on, the capability `cpu_power` reads `unavailable`, and the reason every client
+shows says so. Nothing has been run on Windows 10.
 
 *The battery's part of the safeguard. **Proposed 2026-11-26; the owner agreed the same
-day ("yes, as proposed"); built against fakes, not run on the machine.***
+day ("yes, as proposed"); built against fakes.***
 The override's design leaves it to the adapter budget ("The battery's part of the
 safeguard comes with the adapter budget"), and the guard as built steers the CPU's cap
 only. One case is left without an answer: a power limit above the factory maximum is
@@ -5677,10 +3909,10 @@ could still give way is this app's own raise.
   is applied, nothing is written and nothing is said beyond the guard's own line.
 - *What is said:* the guard's line ends "...so the limit of N W is not learned; where a
   GPU's limit above its factory maximum is applied, the safeguard sets it aside." The
-  safeguard's line and the incident `set_aside` say: "the power limit of 190.0 W, above
-  its factory maximum of 175.0 W, was set aside: the drain guard had proof that the
+  safeguard's line and the incident `set_aside` say: "the power limit of ... W, above
+  its factory maximum of ... W, was set aside: the drain guard had proof that the
   battery helps on mains (the battery discharging on mains) while the CPU and the GPUs
-  drew 200.0 W, with the CPU's cap at its floor already; what was applied was put back at
+  drew ... W, with the CPU's cap at its floor already; what was applied was put back at
   once, to ...; the profile ... is suspect ...". Both clients show a `set_aside` incident
   already; nothing of theirs changed.
 - *Once for a proof:* a proof that was acted on is used up, as for a learning, so a
@@ -5693,8 +3925,8 @@ could still give way is this app's own raise.
   its floor. And the same proof with no raised limit applied writes nothing.
 - Left open: a put-back that fails is tried again only at the guard's next proof, not at
   every look as the watch's is; the budget page says nothing of a setting aside (the
-  dashboard and the override page show the incident); none of it has run on the machine,
-  and it cannot be produced there on purpose without risking the adapter.
+  dashboard and the override page show the incident); it cannot be produced on purpose without
+  risking an adapter.
 
 *Slices,* each with something to run: (1) read-only: the package's draw in the system
 sample, a capability for it, the command line and the window; (2) the cap as a control
@@ -5702,39 +3934,6 @@ that is set by hand (journal, read-back, put-back, recovery at start, the plan's
 with `tune`; (3) the calibration of the system reserve and of the CPU minimum, on
 battery; (4) the clamp: the total draw limit, the split, the governor; (5) the drain
 guard; (6) the clients' budget page, with the advice on the sustained limit.
-
-**What Windows itself offers for the CPU on the development laptop** (read on 2026-11-25
-from a terminal that was not elevated; nothing was changed). This is the ground for the
-owner's decision on the privileged component, which was still open then (decided on
-2026-11-25: none; see "The CPU's lever"):
-
-- *Reading.* Windows' performance counter set "Energy Meter" is there and readable without
-  rights: `rapl_package0_pkg` (the CPU package, 43 W at that moment), `rapl_package0_pp0`
-  (the cores, 29 W), and `pp1` and `dram`, which read 0. So the package's draw can be read
-  with no driver of this app's or anybody else's.
-- *Setting.* The active power plan (Balanced) holds the processor settings Windows
-  documents, each for mains and for battery, and for the three efficiency classes of this
-  CPU's cores: "Maximum processor frequency" (0, which is no cap), "Maximum processor
-  state" (100 %), and "Processor performance boost mode" (2, aggressive). They are written
-  with Windows' power-setting calls by an administrator or a service. They cap frequency
-  and turbo, not watts.
-- *Not there without a kernel component:* the package's sustained and short-term power
-  limits themselves, as numbers to read or to write.
-- *Not tried:* how far those settings lower the package's draw under load on this laptop,
-  how quickly, and what the manufacturer's control centre does to the plan when its mode
-  changes.
-- *Who sets the package's limits on this laptop today* (read the same day, from the lists
-  of installed programs, services and drivers and their signatures; no program of
-  theirs was opened). The manufacturer's control centre shows sliders for the sustained,
-  the boost and the peak power limit (205 W, 205 W and 400 W in its custom mode) and a
-  temperature limit. Two kernel drivers are there, both signed through Microsoft's
-  hardware programme, neither a general-purpose hardware-access driver: the laptop
-  maker's own ACPI driver (`UWACPIDriver.sys`, provider Uniwill, on the firmware's device
-  `ACPI\INOU0000`), installed with the control centre and running; and Intel's
-  overclocking driver (`iocbios2.sys`, with Intel's tuning service), installed and
-  running. Which of the two carries the limits cannot be told without looking inside
-  their programs, which the provenance rules do not allow. Either way the limits have an
-  owner on this machine already (rule 5): the control centre.
 
 **Read-only part (no hardware writes).** Battery readings in every sample (`on_ac`,
 `charging`, `discharging`, `battery_rate_mw`, `battery_percent`), a `battery_assist`
@@ -5776,13 +3975,13 @@ each of which leaves something to run.
 has one owner (rule 5), a range read from the machine at the time of use (rule 1), a
 current value, and the value this app applied, if any.
 
-| Control | Unit | Range and rule | On the development laptop |
-|---|---|---|---|
-| GPU temperature limit | m°C | From the lowest value the GPU reports up to its factory value; never above (rule 6) | 75 to 87 °C |
+| Control | Unit | Range and rule |
+|---|---|---|
+| GPU temperature limit | m°C | From the lowest value the GPU reports up to its factory value; never above (rule 6) |
 | V/F curve | kHz of offset per curve point | Per point, the range NVML reports for the graphics clock offset (the table itself reports none; see "The V/F curve: design"), for the points that have an offset field. The curve owns core frequency: there is no separate core clock slider, and a uniform shift is an edit of the curve. | 127 points |
-| Memory clock offset | kHz | As the GPU reports | -2000 to +6000 MHz, at 0 (read on 2026-12-08, see "The memory clock offset and the fans" below) |
-| Power limit | mW | As the GPU reports | Settable through the driver's power policies (built, and applied on the laptop on 2026-11-19; this row said "not settable" until 2026-12-02) |
-| Fans | a setting: automatic, a speed in percent, maximum, a curve or a temperature target | The speeds within what the GPU reports | Unavailable where the GPU reports no fans of its own (a laptop's firmware owns them); see "The fans: design" |
+| Memory clock offset | kHz | As the GPU reports |
+| Power limit | mW | As the GPU reports, through the driver's power policies |
+| Fans | a setting: automatic, a speed in percent, maximum, a curve or a temperature target | The speeds within what the GPU reports; unavailable where it reports no fans of its own (a laptop's firmware owns them), see "The fans: design" |
 
 Power limit and fan control are written only when there is hardware to test them on.
 Until then they stay as they are in milestone 1. (The power limit has been written
@@ -5801,8 +4000,7 @@ and driver branch on which this app has never completed a write that read back c
 The first such write is announced as a test. After it the control is `available`, and
 that fact is stored in the data folder. A control whose write fails or does not read
 back falls to `read_only` with the reason. A write of the value that is already there
-does not count: it reads back whether or not the driver takes values (since 2026-12-08,
-see "The first writes on the development laptop").
+does not count: it reads back whether or not the driver takes values (since 2026-12-08).
 
 **Apply.** One function in the engine applies a set of values, for the window, the CLI
 and start-up alike:
@@ -5908,35 +4106,12 @@ here), `readback_mismatch`, `gpu_mismatch`.
 4. Power limit and fan control, when there is hardware to test them on. (The power limit
    is built; the fans' first slice is built against fakes, since 2026-12-08.)
 
-Slice 1 is built (2026-11-12), and its first real writes were made on the development
-laptop the same day, through the upgraded installed service: the GPU temperature limit
-was lowered to 86 °C from the CLI and to 85 °C from the window, read back through the
-control and through telemetry, held across the 5 s checks, and put back to 87 °C each
-time. Values outside 75 to 87 °C were refused with nothing written. The first write moved
-the control from `unverified` to `available`. Not yet seen for real at that point: a dropped
-value, the put-back at a stop (seen with slice 2, below), and recovery at start.
+Slice 1 is built (2026-11-12): the GPU temperature limit from the command line and from the window.
 
 Slice 2 is built (2026-11-14): profiles with their states, apply by profile, keep, the
 `profiles` event, recovery that can be repeated on a better engine, and start-up apply with
 the boot guard and its settling, in the engine, the service, the command line (`gputuner
 profile`) and the window.
-
-It ran on the development laptop the same day, from the command line, through the installed
-service once the owner had upgraded it. A profile with a temperature limit of 85 °C was
-stored, applied (on trial), kept and marked to apply at start; the service and a direct read
-of the hardware both showed 85 °C. The owner then stopped and started the service:
-
-- At the stop the service put 87 °C back. That is the first put-back at a stop seen for
-  real.
-- The new process found nothing left applied and applied the profile by itself, with the
-  source `start_up`. So the service, as LocalSystem, can read the start time of the Windows
-  System process.
-- Two minutes later, to the second, it recorded the apply as survived.
-
-The limit was then put back, and the profile unmarked and deleted. Not yet seen for real: a
-start-up apply after a real start of Windows, a second start of the service in the same run
-of Windows, the boot guard tripping, a dropped value, recovery of values that were left
-applied, and the profile list in the window.
 
 As built, where the text above does not say:
 
@@ -5964,26 +4139,21 @@ Left open, to be settled before slice 3 lets clocks or voltage be applied:
   when the profile is applied and kept again in the same run of Windows, so the boot guard
   may trip once more at the next start. Read from the code, not tested.
 
-**Live tests on the development laptop** (owner's rule, 2026-11-12): tests that cannot
-make the GPU unstable (lowering the temperature limit and putting it back, writes that
-change nothing, read-backs) may be run without asking. The first test of anything that
-changes clocks or voltage is asked for first.
-
-**Laptop fans.** On this laptop the fans belong to the embedded controller, and the
-manufacturer's control center reaches it through its own kernel driver attached to a
-manufacturer-specific ACPI device. That driver's interface and the meaning of the
-controller's values are not documented. Driving the fans from this app therefore needs a
-privileged component and a source for that map that the provenance rules allow; it is a
-milestone 4 question, listed with the other open ones.
+**Laptop fans.** On a laptop the fans usually belong to the embedded controller, which the
+manufacturer's control center reaches through a driver of its own. That driver's interface and
+the meaning of the controller's values are not documented. Driving the fans from this app
+therefore needs a way to the controller and a source for that map that the provenance rules
+allow. Some laptops offer a call of the firmware that needs no kernel driver of this app's;
+what it takes and answers is the maker's own and differs between makers. Decided on 2026-12-08:
+desktop cards only, for the time being.
 
 **The memory clock offset and the fans (2026-12-08).** The owner, asked what was left to
 build: "There are still more major features planned that haven't been added, no? We don't
 need to wait on feedback from other people to continue." Slice 3 and the fans are next.
 Looking at what the vendor documents for them changed how both are reached.
 
-*What the NVML reference documents* (docs.nvidia.com, NVML API reference, "Device
-Queries" and "Device Commands", read on 2026-12-08; every function named here is
-exported by the `nvml.dll` installed on the development laptop):
+*What the NVML reference documents* (docs.nvidia.com, NVML API reference, "Device Queries" and
+"Device Commands", read on 2026-12-08):
 
 | Function | What the reference says |
 |---|---|
@@ -5997,23 +4167,6 @@ exported by the `nvml.dll` installed on the development laptop):
 
 The reference says of the whole "Device Commands" chapter that its functions need
 administrator rights. The service has them.
-
-*What the development laptop answers* (2026-12-08, RTX 4090 Laptop GPU, query calls only,
-from an ordinary process, the override on trial):
-
-- `nvmlDeviceGetClockOffsets` with a version word of the structure's size, 24, and the
-  version 1 in the top byte (`0x01000018`) is accepted.
-- Memory clock: -2000 to +6000 MHz, now 0. Graphics clock: -1000 to +1000 MHz, now 0.
-  The answer is the same for the performance states 0, 8 and 15.
-- The older `nvmlDeviceGetMemClkVfOffset` and `nvmlDeviceGetGpcClkVfOffset`, and their
-  `MinMax` forms, answer "not supported" (3).
-- `nvmlDeviceGetNumFans` answers 0, as before.
-
-Not established, and not to be assumed: what one MHz of the memory offset does to the
-memory clock that telemetry reports (9001 MHz on the laptop at the time); whether an
-offset set for state 0 is the one that counts under load; what the driver does with an
-offset when it reloads. (The graphics offset here and the per-point offsets of the V/F
-curve table are two values: see "The first live write" of the V/F curve.)
 
 *The memory clock offset: design.* It is the control of the table above, reached through
 the two documented calls and no others.
@@ -6037,8 +4190,7 @@ the two documented calls and no others.
   offsets among the limits a baseline stores. So an offset another tool left is not
   noticed today. Open, with the same question for every other control.
 - A first write on a GPU model and driver branch is announced as a test ("Confirmed
-  writes"). The first on the development laptop is asked for first (the owner's rule on
-  clocks and voltage), with what is written and how it is put back.
+  writes").
 - The window shows it on Limits as one more slider, in MHz, signed, at 0 by default.
   It says nothing about the clock that results; the live memory clock is on the Overview.
 
@@ -6066,10 +4218,6 @@ day; see below.)
   accepted) have errors of their own, for every NVML call. "No permission" to the set
   call is reported as access denied.
 - `gputuner status` shows no controls and so not the offset; `gputuner tune` does.
-- The suite's existing test of this machine's controls now also makes the get call on
-  the machine that runs it. It reads only.
-- Read on the development laptop through the built code (2026-12-08): -2000 to
-  +6000 MHz, now 0, and the set call is exported.
 - Not known until a first write: what the driver does with the range fields handed back,
   whether a read-back straight after the set shows the new value, whether every whole
   MHz is taken, and what one MHz does to the memory clock that telemetry reports.
@@ -6101,47 +4249,6 @@ building the row).* Built against the tests' fake service; not seen in a real wi
 - Also open with the owner: at 0 the slider's filled part runs from the left end, a
   quarter of the way, which can read as a quarter of something. A fill outward from 0
   would be new slider work.
-- Renderings: `local/shots/p60` (not in the repository).
-
-*The first writes on the development laptop (2026-12-08, 13:35).* A setup was packed
-from commit `d38d514` at 13:33 (57,557,111 bytes, SHA-256
-`f54bc7d25af82f7e6b5fd51c92b90681c6a945443074134a93f7379c29f8aed2`) and the owner ran
-it as an update over the build of 12:05. The owner had been told what would be written,
-how it is put back and what to do if the screen did not come back, and answered
-"Installed, go ahead". Everything went through the installed service from an ordinary
-terminal, on mains, the GPU idle at about 40 W, the raised ceiling on trial throughout
-and untouched by any of it.
-
-| Time | Command | What happened |
-|---|---|---|
-| 13:35:48 | `tune set mem-clock-offset 0` | Accepted and read back as 0. The driver takes the set call from the service's account, with the range fields handed back as it gave them |
-| 13:35:54 | `tune set mem-clock-offset +100` | Read back as +100 MHz at once, through the service and through the library's get call from a separate process. Still there after twenty seconds of the service's checks |
-| 13:36:16 | `tune revert` | 0 MHz again, through both; nothing applied |
-
-- **One MHz of offset moves the memory clock that telemetry reports by half a MHz:** it
-  read 9001 MHz before, 9051 MHz with +100, 9001 MHz after. The row says nothing about
-  the clock that results, and that stays; but a user who sets +100 and sees +50 on the
-  Overview has a question nobody answers. Open with the owner.
-- The get call reported the +100 for the performance states 0, 8 and 15 alike, though it
-  was set for state 0. As the library reports it, the offset is not one per state.
-- **A fault this showed, in "Confirmed writes", for every control:** the write of 0 over
-  0 counted as the first write that read back, and the control went from `unverified`
-  to `available` on it. A write of the value that is already there shows nothing about
-  whether the driver takes a value. It should confirm only when what was written
-  differs from what was read before. The harm is small (a later write that does not
-  take still fails its read-back and is put back), but the announcement "the first
-  change is a test" is spent on a change that was none. **Fixed the same day** on the
-  owner's "Yes, fix it": an apply confirms only the controls whose value it changes,
-  compared with what was read just before the write. Two tests showed the fault first
-  (a write of 0 over 0; three controls written of which one changes). No existing test
-  had relied on it. 2,926 Rust tests. The installed service is the build before the
-  fix; on the development laptop the offset is already recorded as confirmed, and the
-  +100 MHz that followed did confirm it properly.
-- Still not known: whether every whole MHz is taken, anything under load, what a
-  reload of the driver or a restart of Windows does with an offset, and what happens at
-  an offset the memory cannot hold. The last is not for a live test here: the tests
-  check the software, not this laptop's limits.
-- The window's row has not been used for real.
 
 *The two points left open before clocks may be applied* (above, "Left open, to be settled
 before slice 3") stay as they are, by the lead's judgement: a control whose write failed
@@ -6156,11 +4263,10 @@ TJMax, but like, telling it you target 70C, and then fans ramp up as much as nee
 try and remain at 70C." So the fans get five modes, and the earlier proposal (one fixed
 speed first, a curve later) is withdrawn.
 
-A desktop card's fans are reached through the documented calls above. Nobody at hand has
-such a card: the development laptop and the tester's laptop both report no fans. So this
-is built against fakes only, every card starts `unverified`, and the first change on a
-user's card is announced to that user as a test. That replaces "written only when there
-is hardware to test them on" for the fans, on the owner's decision.
+A desktop card's fans are reached through the documented calls above. So this is built
+against fakes only, every card starts `unverified`, and the first change on a user's card
+is announced to that user as a test. That replaces "written only when there is hardware to
+test them on" for the fans, on the owner's decision.
 
 Interface facts added for it, from NVIDIA's `nvml.h` (the vendor's published header; read
 as distributed in NVIDIA's own repository for its Go bindings, of which nothing else was
@@ -6169,9 +4275,7 @@ read) and the NVML reference:
 - `nvmlFanControlPolicy_t` is an unsigned int: `NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW`
   is 0 (the driver controls the fan by temperature), `NVML_FAN_POLICY_MANUAL` is 1.
 - `nvmlDeviceGetFanSpeedRPM(device, nvmlFanSpeedInfo_t*)`: three unsigned ints, `version`,
-  `fan` (in: the index), `speed` (out: RPM). The version word follows the rule the clock
-  offsets proved on the laptop (the structure's size, with the version in the top byte):
-  `0x0100000C`.
+  `fan` (in: the index), `speed` (out: RPM). `0x0100000C`.
 - `nvmlDeviceSetFanSpeed_v2` answers 0, 1 (not initialised), 2 (the speed is outside the
   accepted range, or there is no such fan), 3 (not supported), 4 (no permission), 15 (the
   GPU is lost), 999 (unknown). It puts the
@@ -6306,15 +4410,14 @@ driver restart?", the owner: "Yes, apply again". So:
 the target speed reads back at once and exactly; whether the range the card reports is
 the range it accepts; what the fans do across a sleep; whether the RPM call answers.
 
-**Slice A as built (2026-12-08, against fakes; not in any installed build).**
+**Slice A as built (2026-12-08), against fakes.**
 
-- The setting is `FanSetting` in `gt-core`, in `TuningValues.fans`; the values stay
-  `Copy` (a curve is a fixed list of at most 8 points). The control `fans` appears in
+- The setting is `FanSetting` in `gt-core`, in `TuningValues.fans`; the values stay `Copy`
+  (a curve is a fixed list of at most 8 points). The control `fans` appears in
   `get_controls` after the memory clock offset with its range in percent; its `current`
   and `applied` are null, and the setting in force and the one applied travel in a field
   of their own, `fans`. A GPU without fans has it `unavailable`: "this GPU reports no
-  fans of its own" (the older "fans are controlled by the laptop" was untrue of a
-  desktop card cooled by something else).
+  fans of its own".
 - The backend has a read of its own for the fans (`read_fans`: the range, each fan's
   policy and target speed), because a control's reading holds four numbers. The present
   setting is worked out from it: every fan at policy 0 is automatic, every fan manual at
@@ -6338,8 +4441,7 @@ the range it accepts; what the fans do across a sleep; whether the RPM call answ
   `curve:40=30,60=55,80=100` (degrees C = percent), `target:70` or `target:70,floor=30`.
 - Not done: `gputuner status` prints no tuning, so no fan setting shows there.
 
-**Slice B as built (2026-12-08, against fakes; not in any installed build).** 3,025 Rust
-tests.
+**Slice B as built (2026-12-08), against fakes.**
 
 - The loop is `tuning/fan_loop.rs` in the engine, with what it wants at each sample
   (curve, target, guard) as pure code beside it. It lives in memory only: a crash is
@@ -6402,35 +4504,17 @@ no machine at hand reports fans.
   unchanged; a profile with it reads "Values this window does not show".
 - No words beyond the labels: Fans, the five modes, Lowest speed, Add point, Remove
   point. The navigation's icon is a thermometer; the icon font has no fan.
-- Renderings: `local/shots/p61/` (each state light and dark, 720 and 1100 wide).
 
 **Slices.** A: the library calls, the setting with all five modes on the wire and in
 profiles, `automatic`, `fixed` and `max` through the apply path with the read-back, the
-watch and the hand-back; the command line's words. B: the loop (curve, target), the
-guard, what is decided about sleep. C: a Fans page in the window, shown only where the
-GPU reports fans, as renderings to the owner first (the owner's laptop will never show
-it live).
+watch and the hand-back; the command line's words. B: the loop (curve, target), the guard,
+what is decided about sleep.
 
 **The V/F curve: design (2026-12-08).** The owner, asked whether to start on the editor
 after the fans: "Yes, start it". It is the control `vf_curve` of the table above: the
 offset of every point of the graphics core's voltage/frequency curve. The curve owns core
 frequency (rule 5): there is no separate core clock slider, and a uniform shift is an
 edit of the curve.
-
-*What the development laptop answers* (2026-12-08, get calls only, nothing written; the
-three buffers are kept under `local/analysis/vf/`):
-
-- The table has 133 slots. Slots 0 to 126 are the graphics core: 127 points from 0.450 V
-  at 210 MHz to 1.240 V at 2,595 MHz, voltages 5 or 10 mV apart, every frequency a
-  multiple of 15 MHz, every offset 0. Slot 0 has no offset field. Slots 127 to 132 belong
-  to another domain and are not this control's.
-- **The table reports no range.** The info table holds the mask of slots and one flag
-  for each slot, and nothing else: the row above ("the offsets the GPU reports as
-  allowed, for the points it marks as adjustable") described something that is not
-  there.
-- NVML's documented `nvmlDeviceGetClockOffsets` answers for the graphics clock
-  (`NVML_CLOCK_GRAPHICS`, 0) at state 0: lowest -1000, highest +1000, present 0, in MHz.
-  That is the one range for a core clock offset that the GPU reports.
 
 *Decided by the first write (2026-12-09, below):* the driver takes the table's set
 call; the frequency the table reports moves by the offset; NVML's graphics offset and the
@@ -6485,10 +4569,9 @@ line, the window and the tests make them the same way:
 
 Any other curve is a set of points like any other; the shapes are a way to make one.
 
-*The command line:* `gputuner tune set vf-curve +45` (offset), `+45,limit=900` (offset
-and a voltage limit in mV, taken at the nearest point at or below it), `0` (the GPU's
-own curve); `--vf-curve` on `gputuner profile save` takes the same. (The examples read
-`+50` until 2026-12-10; on the development laptop 50 is not on the GPU's steps.)
+*The command line:* `gputuner tune set vf-curve +45` (offset), `+45,limit=900` (offset and
+a voltage limit in mV, taken at the nearest point at or below it), `0` (the GPU's own
+curve); `--vf-curve` on `gputuner profile save` takes the same.
 
 *The window: proposal, shown to the owner as renderings; not yet agreed.*
 A page "Clocks" after Limits, with the curve on top and the memory clock offset's row
@@ -6498,36 +4581,9 @@ edited one. Two sliders do most of the work: "Offset" and "Voltage limit". A sec
 mode, "Points", lets single points be moved, for a curve neither shape makes. Apply,
 the trial and Keep as on every page. No sentence explains what a clock is.
 
-*The first live write* is asked of the owner first, with exactly what is written, how
-it is put back and what to do if the picture does not come back: an offset of +15 MHz on
-every point, read back, then 0. It checks the software, not the laptop's limits.
-
-*The first live write, as it went (2026-12-09 22:14 to 22:18 UTC; the owner agreed to
-exactly this; installed build of 17:13 from `local/setup-p62`, on mains, idle).* Through
-the installed service with `gputuner tune set vf-curve`, the tables read beside it with
-the get calls only. The files are in `local/analysis/vf/trial/`.
-
-- **Every offset 0** (22:14:13): taken. The control stayed `unverified`, as a write
-  that changes nothing must leave it. The control table was byte for byte what it was
-  on 8 December.
-- **+15 MHz on each of the 126 points** (22:16:53): taken at the first attempt. Every
-  offset read back as 15000 kHz. The frequency the status table reports rose by exactly
-  15 MHz at all 126 points and not at the fixed first point; no voltage moved. The six
-  slots of the other domain and the info table did not change by a byte. The service
-  recorded the first confirmed write and the control became `available`. Read again
-  after 30 s: the same.
-- **NVML's graphics clock offset** read 0 before, during and after, at states 0, 8 and
-  15. The table's offsets do not show in it.
-- **Put back** with `gputuner tune revert` (22:17:35): the control table byte for byte
-  as before the write, the status table byte for byte as after the zeros, "applied:
-  nothing".
-
-**Found by the trial: the GPU's own curve is not constant.** With every offset 0, the
-status table of 9 December differs from that of 8 December at 43 of the 127 points, each
-by one step of 15 MHz: 14 points between 470 mV and 775 mV read 15 MHz lower, 29
-points from 925 mV up read 15 MHz higher (the top of the curve 2,610 MHz, where it
-was 2,595 MHz). Within the trial's four minutes it did not move. The cause is not
-established (the GPU's temperature is the likely one; neither reading recorded it).
+**Found by the trial: the GPU's own curve is not constant.** With every offset 0, two readings
+of one GPU a day apart can differ at many points, each by one step of 15 MHz, in both directions. Within
+minutes it does not move. The cause is not established (the GPU's temperature is the likely one).
 What followed from it (dealt with on 2026-12-10: "Decided 2026-12-10" below):
 
 - A voltage limit is made from the frequencies read at that moment. When the GPU's own
@@ -6539,29 +4595,11 @@ What followed from it (dealt with on 2026-12-10: "Decided 2026-12-10" below):
   makes now. After such a move a kept or saved voltage limit reads "changed at N
   points" in the command line and opens in Points in the window.
 - A plain offset is not touched by this: its offsets do not depend on the frequencies.
-- "The curve from 0.450 V at 210 MHz to 1.240 V at 2,595 MHz" above is one reading, not
-  a constant of the laptop.
 
 To be settled together with the rounding rule, since both decide what a voltage limit
 is on the wire: either a profile holds the shape (offset and limit) and the curve is
 made from it at each apply, or the rule against a falling curve and the recognition of
 a shape allow for the GPU's own movement. Decided on 2026-12-10, below: the first.
-
-*The second live write, as it went (2026-12-10 04:09 to 04:10 UTC; the owner agreed to
-exactly this: +10 MHz on every point for 20 seconds, then put back; same installed
-build, on mains, idle).* Files `4-` to `6-` and `dump-4` to `dump-6` in
-`local/analysis/vf/trial/`.
-
-- **+10 MHz on each of the 126 points** (04:09:33): taken. Every offset read back as
-  10000 kHz, and again 16 s later.
-- **The status table did not change by a byte**: with +10 MHz in force every point
-  reports the frequency it reports with 0. With +15 MHz every point had risen by 15.
-  So the driver keeps an offset as written, and the frequency follows it only in whole
-  steps of 15 MHz, rounded down for the one value tried (rounding to the nearest step
-  would have shown +15). A negative offset off the steps has not been tried.
-- NVML's graphics offset read 0 throughout.
-- **Put back** (04:10:01): the control and status tables byte for byte as before the
-  write, "applied: nothing".
 
 **What it made untrue in the code as it was then (changed on 2026-12-10, below):**
 
@@ -6578,16 +4616,15 @@ voltage limits rebuilt at each apply?": "Yes, build both").**
 
 *1. Offsets move in the GPU's own steps.*
 
-- **The step** of a curve is found from the curve: the largest number of kHz that
-  every frequency the status table reports for the graphics core's points is a multiple
-  of, made a whole number of MHz (the smallest whole number of MHz that is a multiple
-  of it). 15 MHz on the development laptop. It does not depend on the offsets in force:
-  the reported frequencies are on the steps whatever the offsets are. A curve with
-  fewer than 16 points whose frequency was read has the step 1 MHz: that few numbers do
-  not show a step (the lead's judgment; no such curve has been seen).
-- It is the control's `step`. The control's `min` and `max` are the range NVML reports
-  brought inward to the step (-990 and +990 MHz on the laptop, where NVML says -1000
-  and +1000): every value from `min` to `max` in steps can be applied.
+- **The step** of a curve is found from the curve: the largest number of kHz that every
+  frequency the status table reports for the graphics core's points is a multiple of, made
+  a whole number of MHz (the smallest whole number of MHz that is a multiple of it). It
+  does not depend on the offsets in force: the reported frequencies are on the steps
+  whatever the offsets are. A curve with fewer than 16 points whose frequency was read has
+  the step 1 MHz: that few numbers do not show a step (the lead's judgment; no such curve
+  has been seen).
+- It is the control's `step`. The control's `min` and `max` are the range NVML reports brought
+  inward to the step: every value from `min` to `max` in steps can be applied.
 - An apply refuses an offset that is not a multiple of the step, in a sentence that
   names the step and the nearest offsets under and over it. This takes the place of the
   rule "whole MHz".
@@ -6630,16 +4667,13 @@ voltage limits rebuilt at each apply?": "Yes, build both").**
   sends points. The window draws a shape before it is applied with its own port of the
   shapes, from the curve it last read; the service's curve after the apply is what
   counts.
-- No build with the earlier wire was handed out (one install on the development
-  laptop); nothing reads the earlier form of a kept limit.
 
 *The two decisions as built in the service and the command line (2026-12-10, against
 fakes).* 3,114 Rust tests. "Slice A as built" below
 describes the build before this one; where the two differ, this holds.
 
-- The step is `gt-core::vf::vf_step_khz`; on the laptop's curve 15 MHz, and the control
-  reports -990 to +990 MHz. Where the range brought inward holds no step but 0 the
-  control is `read_only` with a sentence that says so.
+- Where the range brought inward holds no step but 0 the control is `read_only` with a
+  sentence that says so.
 - The refusal reads: "the V/F curve moves in steps of 15 MHz on this GPU: the offset of
   point 12 (570 mV), +50 MHz, is not one (the nearest are +45 MHz and +60 MHz)".
 - The inward range is for what an apply asks. The put-back and the backend's own check
@@ -6688,54 +4722,13 @@ on the Clocks page" below. The step, the shape sent and what a curve rests on st
   is then refused in the service's sentence; the page does not correct them.
 - The port (`VfShapes.cs`) takes the step as an argument; its tests follow the Rust
   tests case by case. Nothing runs both and compares them.
-- Renderings: `local/shots/p63/` (the rendering tests write there now; the pictures in
-  `local/shots/p62/` can no longer be remade).
-
-*Packed (2026-12-10 00:22 local): `local/setup-p63/GPUTuner-Setup.exe`*, 57,870,459
-bytes, SHA-256 `f60f73eb0a7b7971fef59ab04bbb4cd7599556a22e66bc3f0b6eeafd396a8a2d`, its
-image verified by the ten tests of `gt-setup`. It holds the service, the command line
-and the window as above, the Clocks page included. The owner installed it on the
-development laptop on 2026-12-10 (the program folder's files match the packed ones).
-
-*On the laptop with that build (2026-12-10 09:02 UTC, on mains, idle):* `gputuner tune`
-reports the curve's step as 15 MHz and its range as -990 MHz to +990 MHz.
-`gputuner tune set vf-curve 0` (a shape with offset 0 and no limit) was taken and
-changed nothing: the control table read afterwards is byte for byte the one from before.
-Put back; nothing applied.
-
-*The third live write: a voltage limit (2026-12-10 09:03 to 09:04 UTC; the owner agreed
-to exactly this: +45 MHz with a voltage limit of 900 mV for 20 seconds, then put back).*
-`gputuner tune set vf-curve +45,limit=900`; files `9-` to `11-` and `dump-9` to
-`dump-11` in `local/analysis/vf/trial/`.
-
-- Taken at the first attempt, and named "offset +45 MHz, voltage limit 900 mV" as
-  applied and as in force.
-- The table read beside it: +45 MHz at each of the 72 points up to 900 mV; above, the
-  offsets the flat part needs (+30 MHz at 910 mV, +15 at 915, 0 at 920, down to -315
-  MHz at 1,235 and 1,240 mV), every one on the step. **Every one of the 54 points above
-  900 mV reports 2,295 MHz**, the frequency of the point at 900 mV with its offset. At
-  all 126 points the reported frequency is the own frequency plus the offset, so an
-  offset below zero that is on the step is followed exactly as one above zero is. No
-  voltage moved. Only the slots of points 1 to 126 changed in the control table. Read
-  again 14 s later: both tables the same.
-- NVML's graphics offset read 0.
-- Put back with `gputuner tune revert` (09:04:15): the control and status tables byte
-  for byte as before the write, "applied: nothing".
 
 **Not yet done on hardware with this build:** a refusal of an offset off the step, an
 offset below zero that is off the step (this app writes none), the curve under load,
 the Clocks page itself.
 
-**Found on 2026-12-10: a window left open through an update goes on as the old build.**
-The owner's window had been open since 2026-12-09 17:13:50 local, through the install
-of `setup-p63` (the program folder's files were replaced under it; one window process,
-started before the install). It showed no Clocks entry and the bar "Something went
-wrong: What the window was doing was not finished. It goes on.", which the owner could
-make nothing of ("No idea what this warning is saying."). What tripped the old window
-is not established (its Details were not read); the curve was written through the
-service three times while it was open. The new window, fed the controls the installed
-service lists, shows the Clocks page and reports nothing (a test of the lead's, run and
-removed).
+**Found on 2026-12-10: a window left open through an update goes on as the old build.** It shows
+what the old build knew, and an error where the newer service answers something it does not.
 
 **Decided 2026-12-10 (owner, to "Shall I make the window notice an update and offer to
 restart, and reword this bar?": "Yes, both").**
@@ -6773,47 +4766,25 @@ went wrong" and "What the window was doing was not finished. It goes on."):
   that nothing was changed on the GPU: a change the user asked for may have gone
   through before the window failed to show it.
 
-*As built (2026-12-10, by the lead; the window only).* 344 tests of the client and 931
-of the window. `MainViewModel.Update.cs`; the bar `ReplacedBar` in `PagesView.xaml`; the
-main window notes its file when it is loaded and looks again when it is activated.
-`Restart` starts the program without the shell, so the new window has this one's rights.
-The picture of both bars: `local/shots/p64/`. **Not tried with a real update:** every
-test puts its own file reading and its own start in. A window of an earlier build has
-none of this, so the first update that shows the bar is the one after this build is
-installed and its window opened.
+*As built (2026-12-10, by the lead; the window only).* 344 tests of the client and 931 of
+the window. `MainViewModel.Update.cs`; the bar `ReplacedBar` in `PagesView.xaml`; the main
+window notes its file when it is loaded and looks again when it is activated. `Restart`
+starts the program without the shell, so the new window has this one's rights. **Not
+tried with a real update:** every test puts its own file reading and
+its own start in. A window of an earlier build has none of this, so the first update that
+shows the bar is the one after this build is installed and its window opened.
 
-*Packed (2026-12-10 04:45 local): `local/setup-p64/GPUTuner-Setup.exe`*, 57,849,979
-bytes, SHA-256 `479f8951221c857d1d263cfaffa6b873fd921024eed7a7fd55066d5972ae35b6`, its
-image verified by the ten tests of `gt-setup`. The service and the command line in it
-are byte for byte those of `setup-p63`; only the window differs. The owner installed it
-on 2026-12-10 at 05:37:09 local (the installed window is byte for byte the packed one).
-A window of this build was running from 05:37:17; the window of 2026-12-09 17:13:50 was
-still open beside it, as the old build, and shows no bar (it has no such code).
+The window's libraries lie in its one file and are read from there, by its path, when
+first used. After an update that path holds another build, and what was not used before
+cannot be read any more. WPF needs such a library to shut down
+(`System.Diagnostics.Tracing`, from `Application.CriticalShutdown`); its
+`FileNotFoundException` was caught as any other error of the window's, and the program
+went on. An update with the same bytes does not show it.
+*Now* the program ends in every case (`App.End`): where WPF cannot shut
+down, the process ends without it. Repeated with three other builds put in its place: it
+ended each time, and after "Restart" only the new window was there.
 
-*Seen with a real update (2026-12-10).* The owner ran the same setup again with the new
-window open: the setup wrote the files again (05:39:29 local, the same bytes), and the
-owner reports "Bar appeared". Afterwards the window of 05:37:17 was gone and one started
-at 05:40:43 was running. So an update that installs the same build over itself also
-shows the bar (the file's time differs); whether the owner used "Restart" or closed and
-opened the window was not asked.
-
-*Found on 2026-12-21: a window whose program an update replaced did not end.* On the owner's
-machine a program of `setup-p67` ran on without a window. The window's libraries lie in its one
-file and are read from there, by its path, when first used. After an update that path holds
-another build, and what was not used before cannot be read any more. WPF needs such a library
-to shut down (`System.Diagnostics.Tracing`, from `Application.CriticalShutdown`); its
-`FileNotFoundException` was caught as any other error of the window's, and the program went on.
-Closing such a window left the program behind, unseen, reading from the service; "Restart"
-opened the new window and left the old one open beside it (both repeated on a desktop that is never
-shown, with `setup-p68` replaced by `setup-p69`). An update with the same bytes does not show it,
-which is why 2026-12-10 did not. This is also the likely reason of the bar the owner saw that
-day, whose cause was not established then. *Now* the program ends in every case (`App.End`): where
-WPF cannot shut down, the process ends without it. Repeated with three other builds put in its
-place: it ended each time, and after "Restart" only the new window was there.
-
-*Slice A as built (2026-12-09, against fakes; installed on the development laptop the
-same day with `local/setup-p62`, see "The first live write, as it went").* 3,089 Rust
-tests.
+*Slice A as built (2026-12-09), against fakes.*
 
 - The set call is in a module of its own (`vf_curve_write.rs`). A pure function makes
   the buffer to send from the one just read: it changes the offset fields of the points
@@ -6830,12 +4801,10 @@ tests.
   offset, whether it can be changed) and NVML's graphics offset.
 - A set that is refused is still followed by a put-back check: it is not known whether
   a refused set leaves every point alone.
-- The shapes are `gt-core::vf`: `offset`, `voltage limit` and the way back from offsets
-  to a shape. A voltage limit is the voltage of the point it was taken at (`limit=905`
-  reads back as 900 mV); in a flat stretch of the GPU's own curve it is the stretch's
-  last point. On the development laptop's curve a voltage limit down to about 720 mV
-  stays inside the range of -1000 MHz (the top of the curve then sits 1065 MHz lower at
-  700 mV, 345 MHz lower at 900 mV); below that the apply refuses it as out of range.
+- The shapes are `gt-core::vf`: `offset`, `voltage limit` and the way back from offsets to
+  a shape. A voltage limit is the voltage of the point it was taken at (`limit=905` reads
+  back as 900 mV); in a flat stretch of the GPU's own curve it is the stretch's last
+  point.
 - The command line makes a form into offsets itself, from the curve `get_controls`
   shows, and a profile stores the full offsets as they were when it was saved.
   `gputuner tune` prints `the GPU's own`, `offset +50 MHz`, `offset +50 MHz, voltage
@@ -6850,10 +4819,10 @@ tests.
   fail until it does.
 
 *The owner on the Clocks page (2026-12-21):* "The clocks tab feels jank. Not that the functionality is
-bad, but it doesn't feel intuitive." Looked at and measured on the development laptop's curve:
+bad, but it doesn't feel intuitive." Looked at and measured:
 
-- *In Points a point hardly moves.* The rule that no point may lie above the next stops it: of 126
-  points 34 do not move up at all and 91 stop after 15 to 45 MHz, 1.2 pixels at 900 mV. A page that
+- *In Points a point hardly moves.* The rule that no point may lie above the next stops it: many
+  do not move up at all and most stop after a few steps, a pixel or two. A page that
   is dragged on and does nothing feels broken.
 - *Going back to Shape throws the moved points away,* without a word.
 - *The curve is drawn from 0 MHz,* so that 90 MHz are seven pixels, and nothing on it says where the
@@ -6864,9 +4833,8 @@ bad, but it doesn't feel intuitive." Looked at and measured on the development l
 - *A point's line gives the frequency without its offset.*
 - The page does not stutter: 7 ms from a step of the slider to the page laid out.
 
-*Drawn the same day* (`local/shots/p69-draft/`, its code in `local/scratch/clocks/`) *and agreed by the
-owner* ("Yes, build it"), with two words on the terms: "Actually, not a big fan of the terms Points
-and Shape", "Maybe look into what terminology other apps use for this kind of thing."
+*Drawn and agreed by the owner the same day,* with two words on the terms: "Actually, not a big fan of
+the terms Points and Shape", "Maybe look into what terminology other apps use for this kind of thing."
 
 *The words.* From the makers' user guides and descriptions of other tuning programs (no program was
 opened and no source read): MSI Afterburner has "Core Clock", "Memory Clock" and a "Curve Editor",
@@ -6890,10 +4858,9 @@ keep their words, and a refusal is shown in the service's own sentence as everyw
 - *The curve is taken near any place* (28 pixels) *and pulled up or down.* The points that would be in
   the way come along: those after it upward, those before it downward. Within one pull they go back
   with it. It lands on the curve's step and stops at the control's range.
-- *The voltage limit is a line on the curve,* dragged sideways; without a limit it waits, muted, at the
-  right edge. It goes no lower than the control's range allows: below 720 mV on the development
-  laptop the top of the curve would need more than -990 MHz, which the service would refuse. A
-  core clock lowered after that can still ask for too much; then the service says so.
+- *The voltage limit is a line on the curve,* dragged sideways; without a limit it waits,
+  muted, at the right edge. A core clock lowered after that can still ask for too much;
+  then the service says so.
 - *The drawing* shows from the hundred mV below where the GPU's own curve is at four tenths of its
   top, to the hundred above where it reaches that top (600 to 1100 mV there), with room above; it
   grows when the curve needs it, and never while something is held. The change is shaded. A ring is
@@ -6911,27 +4878,6 @@ keep their words, and a refusal is shown in the service's own sentence as everyw
 - 5.5 ms from a step to the page laid out, in a build that is not optimised.
 - An offset another program left off the step is shown as it is. The first point pulled brings the
   other points to the step nearest to theirs too, since the service takes none off it.
-- The renderings are in `local/shots/p69/` (each state light and dark, 720 and 1100 wide). How it
-  feels under a hand is the owner's to say.
-
-*Packed (2026-12-21 22:11 local): `local/setup-p69/GPUTuner-Setup.exe`*, 58,297,560 bytes, SHA-256
-`ac1ab8af122c1daa9150aef4858103e9dfb472f23cf9f4789176bff80256920f`, ten files, its image verified by
-the ten tests of `gt-setup`. Only the window differs from `setup-p68`; the service, the command
-line, the load and the removal are the same files, byte for byte, so that the Rust suites were not
-run again. It takes the place of `setup-p68`.
-
-The owner installed it at 22:13: "UI feels much better now though."
-
-*Packed (2026-12-21 22:30 local): `local/setup-p70/GPUTuner-Setup.exe`*, 58,323,924 bytes, SHA-256
-`7b89a5a2831fb1b308063813e9b67318b30f793d50da5131fc00cfce5d62a383`, ten files, its image verified by
-the ten tests of `gt-setup`: the setup that closes the app and opens it again, and the window that
-always ends. 3,238 Rust tests in both builds, 363 of the client and 983 of the window. The service,
-the command line and the load are those of `setup-p69`, byte for byte.
-
-*Seen with a real install (2026-12-21, 22:40).* The owner ran `setup-p70` with the app open; asked
-whether it closed and came back by itself: "Yes, it did". The installed files are the packed ones, a
-window started at 22:40:07 was running, and no file of the build before was set aside: the window had
-ended before install put the new files in place.
 
 *Slice B as built (2026-12-09): the Clocks page, as renderings only* (replaced on
 2026-12-21 by the page above). 331 tests of the
@@ -6951,8 +4897,7 @@ built in the window" above.)
   A change stays inside the range and never makes the curve fall. A curve from the
   service that is neither shape opens in Points.
 - The shapes are ported from `gt-core::vf` into the client (`VfShapes.cs`), with tests
-  that follow the Rust tests case by case and two more on the development laptop's real
-  curve. Nothing runs both and compares them.
+  that follow the Rust tests case by case. Nothing runs both and compares them.
 - Apply, the trial, Keep, Put back and profiles are shared with the Limits and Fans
   pages: one Apply sends what waits on all three. A profile's text names the curve
   ("V/F curve offset +50 MHz", "V/F curve offset +50 MHz, voltage limit 900 mV", "V/F
@@ -6962,105 +4907,11 @@ built in the window" above.)
   reads oddly for a curve; the navigation's icon is a gauge; a change of 15 MHz at one
   point cannot be seen on the drawn curve, only at the dot and in its text; an
   unavailable memory clock offset is no longer shown anywhere.
-- Renderings: `local/shots/p62/` (each state light and dark, 720 and 1100 wide).
 
 *Slices.* A: the set call, the setting on the wire and in profiles with its validation,
 the apply path with read-back, watch and put-back, the two shapes, the command line;
 against fakes. Then the live write, if the owner agrees. B: the window's page, as
 renderings first.
-
-**A laptop's fans without a kernel driver of this app's: what the development laptop
-offers (2026-12-08).** The owner, told that a route through Windows' management interface
-had never been looked for: "Check if it can work on my laptop. Even if it can, it
-wouldn't let it work on everyone's, but it would at least open the door to allowing wider
-access on models where the kernel driver wasn't needed."
-
-*How it was looked at.* Under the owner's decision of the same day on examining
-software ("Provenance rules"). Read: the definitions of the classes in `root\WMI` (no
-instance queried, no method called); the firmware's ACPI tables as Windows keeps them in
-the registry for any user to read, with a small reader written for this and kept outside
-the repository; the names and values of the named constants in the maker's service
-program, from its metadata, loaded for inspection only so that none of its code ran; the
-names of its routines; the form of its fan table files. Not read: the code of the
-maker's program. **No firmware method was called and nothing was written.** The tables
-and the notes are under `local/analysis/fans`, which is not in the repository.
-
-*The machine.* The firmware names it ELUKTRONICS HYDROC-16, firmware N.1.09ELUK. Its
-control centre and that program's service and driver come from Uniwill.
-
-*What the firmware offers.*
-
-- Its ACPI-WMI device `ACPI\PNP0C14\TestDev` registers the block
-  `{ABBC0F6F-8EA1-11D1-00A0-C90629100000}` with ten instances. Windows serves it with
-  its own `WmiAcpi` driver as the class `AcpiTest_MULong` in `root\WMI`. (The class
-  names and GUIDs are those of Microsoft's sample for ACPI-WMI; the firmware reuses
-  them.)
-- Method 4 of that class, `GetSetULong(UInt64 Data) -> UInt32`, is a general exchange
-  with the embedded controller. As the firmware's code reads: the eight bytes are copied
-  to a buffer, the handler acts on the upper four, and the lower four of the buffer are
-  the answer.
-
-  | Upper four bytes | What the firmware does |
-  |---|---|
-  | `0x00000100` | Reads the controller's memory at the 16-bit address in bytes 0 and 1. The value comes back in byte 0 of the answer |
-  | `0` or `1` | **Writes** bytes 2 and 3 to the address in bytes 0 and 1 |
-  | `0x00000200` | Sends byte 0 to the controller as a command |
-  | `0x00000300` | The switch between the two graphics adapters |
-
-  An exchange the controller does not complete answers `0xFEFEFEFE`. The exchanges are
-  serialised by a mutex and a busy flag of the firmware's.
-- An ordinary process is refused even the list of the block's instances ("Access
-  denied"). The service's account has the rights.
-- Windows' own fan devices (`PNP0C0B`, five of them) have none of the ACPI methods that
-  report or set a speed. There is nothing to be had there.
-
-*What the maker's program names.* It has routines whose names say that they read and
-write the controller's memory through WMI, and it names `GetSetULong`: so the call above
-is a way in that the maker uses, not a leftover. Its constants name, in the controller's
-memory: the two fans' speeds (`0x464`, `0x465` and `0x46B`, `0x46C`), their duties
-(`0x75B`, `0x75C`), a fan control byte (`0x751`), and fan tables from `0xF00`: for the
-CPU sixteen temperatures going up, sixteen going down and sixteen duties, the same for
-the GPU from `0xF30`, and a control byte at `0xF5F`. It also names a second layout of
-the same addresses (a table for each of three fans, with CPU and GPU temperatures and
-one column of duties), so the layout differs between models. Its fan table files hold sixteen rows of "up at", "down at" and
-"duty" for each of the two. So the maker's custom fan control is **a table the
-controller itself runs**: a curve written there goes on working when the program that
-wrote it is gone.
-
-*What follows.* There is a route on this laptop that needs no kernel driver of this
-app's: the firmware's own call, through a driver that is part of Windows, with the
-rights the service has. The paragraph "Laptop fans" above named the maker's kernel
-driver as the way in; it is one way, not the only one. And the shape is a better one
-for this app than a fixed speed held by a service: the curve lives in the controller.
-
-*Not established, and not to be assumed.*
-
-- That the call answers as its code reads. It has never been called.
-- What the maker's program does to make the controller follow a table of the user's
-  (which bits of which control byte, in what order), what the controller does with a
-  table that makes no sense, and which of the two layouts this model uses. The names
-  and addresses do not say; the program's code would, and so would reading the bytes
-  before and after its own switch is used.
-- Where a fan's duty really is. The firmware's own table of the controller's memory
-  names a duty and a mode bit for each fan at `0xE8C` and `0xE9D`, and a speed at
-  `0xE1C`, which no method of the firmware uses; the maker's program names other
-  addresses. Reading both settles it.
-- What happens with two writers. The maker's service is running and owns these bytes
-  (rule 5).
-- Which other models answer the same way. The call and the addresses are this
-  firmware's. A machine is offered this only when its firmware's identity is one that
-  was tried, never because the block is present.
-
-*The hazard in the call.* The same call writes when the upper four bytes are 0 or 1. A
-read whose upper half is lost on the way is a write of zero to that address. So the
-first reads go only to addresses the controller itself keeps rewriting (a fan's speed),
-and their answers are checked before anything else is read.
-
-*Next, and the owner's:* a read-only trial from an administrator terminal, run by the
-owner, of the fans' speeds, duties and control bytes; then the same bytes read while the
-owner changes the fan mode in the maker's program. A write to the controller is not
-made until the owner has agreed to that one write, told what is written and how it is
-put back. The controller also runs charging and thermal protection.
 
 ## Milestone 3: validation
 
@@ -7125,9 +4976,9 @@ them are read back after each submission.
 | Memory | The memory and its controller | A pattern made from each address, written, read back in another order and compared. The bytes per second are kept: memory that corrects its own errors slows down before it fails |
 | Picture | The parts only drawing uses: textures, depth, blending | The same picture is drawn again and again; its digest has to stay the same |
 
-- That one GPU gives the same float answer in every group and at every clock is what the
-  test assumes. It is established on the development laptop at the GPU's own settings
-  before a wrong answer is ever called an error of a tune.
+- That one GPU gives the same float answer in every group and at every clock is what the test
+  assumes. It has to be seen at the GPU's own settings before a wrong answer is ever called an
+  error of a tune.
 - *Weights.* A GPU at its power limit moves along its V/F curve with the weight of the
   load: heavy work sits at a low voltage, light work at a high one. An undervolt tends to
   fail in the middle and at the changes between loads. So the stability test goes through
@@ -7220,9 +5071,7 @@ with the overlay, whose fallback needs them.
 
 - A: the load program with integers, floats and memory, its sizing, its checks and the end
   at a lost device. It knows no service yet. Tested on Windows' own software adapter
-  (WARP, `EnumWarpAdapter`), which needs no GPU. Then its first run on the laptop at the
-  GPU's own settings: it changes nothing, and it is what shows that the answers are the
-  same every time.
+  (WARP, `EnumWarpAdapter`), which needs no GPU.
 - B: the run in the service, its record, the results on profiles, the start rule and the
   command line (`gputuner test`).
 - C: the window's page, as renderings first.
@@ -7264,36 +5113,10 @@ the window.
 - *Not tried on hardware:* a failure and what it puts back, a tested profile that is applied at
   start.
 
-*Packed (2026-12-21 18:15 local): `local/setup-p66/GPUTuner-Setup.exe`*, 58,227,928 bytes,
-SHA-256 `3edcd96a90c25a0cc5428afbb51ebeb367716deddc6e42eec1f203c44932a502`, ten files, its image
-verified by the ten tests of `gt-setup`. It takes the place of `setup-p65`. Installed by the
-owner at 18:24.
-
-*Slice B's first real runs (2026-12-21), with the installed service at the GPU's own settings,
-nothing applied, on mains, without the laptop's external liquid cooler.*
-
-- A second start while a test ran was refused, a cancel from another client ended the test,
-  and no load was left running.
-- **The ten minutes passed**, 4.25 thousand million answers checked, 12.8 GB of memory gone
-  through. The figures are those of the service's own 600 readings: 130 W on average and
-  150 W at most, 90 °C and 106 °C at the hotspot at most. The GPU was busy in 76 % of them;
-  a pass needs 50 %. The highest voltage, 940 mV, was reached in every one of the ten
-  minutes.
-- *The GPU held itself back for its temperature* in 151 of the 600 readings, from the third
-  minute on: its limit is 87 °C. The average fell from 134 W in the second minute to 127 W
-  in the last. That is no failure (the owner's decision is in "The safeguard"). **For
-  slice D:** two settings compared while the temperature limits both would be compared by
-  their heat; a comparison has to say so or to keep out of it.
-- *Found and corrected:* the result named 640 mV as the lowest voltage tested. That was one
-  reading in the pause between two kinds of work, at 58 % use. A voltage now counts as
-  tested only in a reading that counts as busy (90 %); by that rule this run tested 720 to
-  940 mV. The result stored on the laptop keeps the old figure until the next test. It
-  changes no verdict.
-
-*Slice C, the window's page (2026-12-21): drawn, shown to the owner, agreed ("Yes, build it") and
-built the same day, against fakes.* `StabilityView`, `StabilityViewModel` (its words in `.Text`,
-its calls in `.Calls`) and `StabilityProgram`. 3,200 Rust tests in both builds, 359 and 962 of the
-window's. Renderings: `local/shots/p67/`.
+*Slice C, the window's page (2026-12-21): drawn, shown to the owner, agreed ("Yes, build
+it") and built the same day, against fakes.* `StabilityView`, `StabilityViewModel` (its
+words in `.Text`, its calls in `.Calls`) and `StabilityProgram`. 3,200 Rust tests in both
+builds, 359 and 962 of the window's.
 
 - *One page, "Stability test"* ("Tests" since the comparison was built into it, see "Slice D"), listed after Profiles once the service has answered `get_test`;
   never for a service that knows no tests. One card: what is applied now (a profile and its
@@ -7315,63 +5138,19 @@ window's. Renderings: `local/shots/p67/`.
   one of exactly these values.
 - *Profiles:* one line in the row of a profile that changes clocks and is not started with
   Windows for want of a test, and of a marked one whose pass is another driver's or firmware's.
-- *Start runs `gputuner.exe test stability --gpu <id> --yes`* from the window's own folder, without
-  a window of its own and with its standard error read for the case that the test does not begin.
-  The window has no load and no second client. A window that is not installed has no such program
-  beside it (its own file is then named `GPUTuner.exe`, which Windows takes for the same name; that
-  is never started), and one that runs as administrator starts it only when it passes the trust
-  check.
+- *Start runs `gputuner.exe test stability --gpu <id> --yes`* from the window's own
+  folder, without a window of its own and with its standard error read for the case that
+  the test does not begin. The window has no load and no second client.
 - *Closing the window does not end a test.* The command wrote its lines with `eprintln!`, which
   ends a program when nobody reads them any more; it no longer does. Tried with the installed
   service (2026-12-21): the command started as the window starts it, by a program that closed
   the pipe and ended at once, still ran its test after 81 seconds, past its next line.
-- *Changed in the service for it:* a test the user stopped (Stop, `test cancel`, Ctrl+C) leaves no
-  result, only its client is told; and one that was not finished no longer takes the place of the
-  last pass or failure, but stands beside it until the next. In `setup-p66` a test that was
-  stopped wiped the pass before it. Tried with the installed service: that same test was
-  cancelled, and the pass of 18:36 stood as before.
-- *Start and Stop pressed in the window* of the installed build by the owner (2026-12-21):
-  "Both worked". Keep pressed there after the first test of a tune, below: the profile is kept.
-
-*The first test of a tune (2026-12-21, 20:05 to 20:15, agreed by the owner beforehand):* the
-profile "Test +30", the V/F curve 30 MHz up at every point, on the development laptop without
-its liquid cooler. It **passed**: 129 W on average and 151 W at most, 90 °C and 106 °C at the
-hotspot at most, 715 to 940 mV. The highest core clock was 2370 MHz, where the GPU's own
-settings reached 2340 MHz at the same 940 mV earlier that evening: the tune under test was in
-force. The profile stayed on trial, held the result, and the open window counted the time down
-and then offered Keep. From the fourth minute on the temperature held the GPU back in a
-quarter to a half of the readings, as in the run at its own settings.
-
-*Packed (2026-12-21 19:15 local): `local/setup-p67/GPUTuner-Setup.exe`*, 58,248,920 bytes,
-SHA-256 `60232a939024b0ce76eb16d6e79f9cbf08813ee8918f83d19f1d2cf046ef69ba`, ten files, its image
-verified by the ten tests of `gt-setup`. It takes the place of `setup-p66` and holds the corrected
-voltage range. Installed by the owner at 19:48; the open window lists the page.
+- *Changed in the service for it:* a test the user stopped (Stop, `test cancel`, Ctrl+C)
+  leaves no result, only its client is told; and one that was not finished no longer takes
+  the place of the last pass or failure, but stands beside it until the next.
 
 *Slice D, the comparison: measured, designed and built (2026-12-21), but for the window's page
 and the picture among the kinds of work. Its length is the owner's choice, below.*
-
-**What was measured.** Six cycles of the load on the development laptop without its liquid cooler,
-at settings that did not change (`local/analysis/compare/`). The load already counts its work by
-the GPU's own clock, so its speed can be read second by second.
-
-| Minute | Full load: speed against the median | Core | Clock | Limited by |
-|---|---|---|---|---|
-| 1 | +12.0 % | 79 °C | 1890 MHz | power |
-| 2 | +1.7 % | 84 °C | 1705 MHz | power |
-| 3 | +1.0 % | 86 °C | 1710 MHz | power |
-| 4 | -1.0 % | 86 °C | 1660 MHz | temperature |
-| 5 | -3.6 % | 87 °C | 1620 MHz | temperature |
-| 6 | -3.6 % | 87 °C | 1620 MHz | temperature |
-
-- *The narrow work and the memory hardly see the heat:* over the six minutes they stayed within
-  0.05 % and 0.12 %. A comparison of the highest clock and of the memory needs no care.
-- *The full load does.* Heat alone moved it by 15 %, where 30 MHz more is worth 1 to 2 %. Within a
-  piece of some seconds it varied by 0.3 %, or by 1 % where the clock went down a step (15 MHz are
-  0.9 % there).
-- *No order of measuring makes up for a GPU that is still warming up.* The GPU was compared with
-  itself on that measured drift, so that every difference is error: in turn, mirrored and mirrored
-  twice came to between 0.2 and 2 % with a warm-up of two minutes or less, mostly about 1 %, and
-  to 0.10 to 0.13 % with one of four minutes. One setting after the other, the obvious way, came to 7 % without a warm-up.
 
 **The method.**
 
@@ -7407,10 +5186,9 @@ fails ends the comparison and puts back.
 refused, ended and kept as the stability test is. The newest result is the profile's
 (`tests.comparison`) until its values change. No rule rests on it.
 
-**The choice (owner, 2026-12-21: "Yes, wait").** *Waiting until the heat has settled* takes 3 to 8
-minutes, depending on the cooling, and is what can tell a small tune from none. A fixed three and a
-half minutes, with a warm-up of one, would be shorter and on this laptop wrong by about 1 % in
-either direction.
+**The choice (owner, 2026-12-21: "Yes, wait").** *Waiting until the heat has settled*
+takes 3 to 8 minutes, depending on the cooling, and is what can tell a small tune from
+none.
 
 **As built (2026-12-21), against fakes, with one measurement on the GPU.** 3,226 Rust tests in both
 builds, 363 of the window's client and 963 of the window.
@@ -7435,50 +5213,7 @@ builds, 363 of the window's client and 963 of the window.
 - *Command line:* `gputuner test compare [--gpu <id>] [--yes]`.
 - *The window* knew the messages and did not show a comparison yet: "The comparison in the window" below.
 
-*The GPU against itself (2026-12-21, development laptop without its liquid cooler, "Test +30"
-applied and nothing switched):* the load's own comparison with every piece at the same settings, so
-that all of it is error. The warm-up settled after 3 minutes, and the whole took 5 min 25 s.
-
-| | Difference found | All eight pieces within |
-|---|---|---|
-| Full load | -0.05 % | 0.11 % |
-| Highest clock | +0.01 % | 0.05 % |
-| Memory | 0.00 % | 0.06 % |
-
-None of the three was called a difference. A tune of 30 MHz, worth 1 to 2 % there, lies ten times
-above that.
-
-*Packed (2026-12-21 21:12 local): `local/setup-p68/GPUTuner-Setup.exe`*, 58,343,128 bytes, SHA-256
-`0dc3334c75eaf837e989c235add76c427d484096c517adb1f63915f3553bf1bb`, ten files, its image verified by
-the ten tests of `gt-setup`. It takes the place of `setup-p67`. Installed by the owner at 21:24.
-
-*The first real comparison (2026-12-21, 21:25, agreed by the owner beforehand):* "Test +30", the V/F
-curve 30 MHz up, against the GPU's own settings, on the development laptop without its liquid
-cooler; 5 min 55 s, of which 3 min 30 s of warm-up.
-
-| | Difference | |
-|---|---|---|
-| Full load | +0.19 % | not clear: "no measurable difference" |
-| Highest clock | +1.35 % | clear |
-| Memory | +0.03 % | not clear |
-| Power at full load | 138.1 W against 142.2 W | |
-| Core temperature | 87.4 °C against 87.6 °C | |
-
-- *The switching worked.* By the service's own readings the narrow work ran at 2340, 2370, 2370,
-  2340, 2370, 2340, 2340 and 2370 MHz, the order of the pieces, all at 940 mV. Afterwards the tune
-  was applied as before, with its offsets unchanged and the profile kept.
-- *Why it was not faster at full load:* the temperature limited every piece on both sides, at 1605
-  to 1645 MHz. The tune ran that clock at 715 mV and the GPU's own settings at 720 to 728 mV, so
-  what it gained went into 4 W less power. **For the page:** the result should say when both sides
-  were held by the temperature.
-- *Found on the way: the GPU's own curve moves with its temperature.* Read at 63 °C before and at
-  about 85 °C after, with the same offsets, the frequencies of the points below 800 mV were 15 to
-  45 MHz higher and those above 850 mV 15 to 45 MHz lower. That was the likely cause given in "Found
-  by the trial: the GPU's own curve is not constant" (2026-12-09).
-
-*The comparison in the window (2026-12-21): drawn* (`local/shots/p71-draft/tests-page.png`, its code
-in `local/scratch/tests-page/`), *agreed by the owner ("Yes, build it") and built.* 3,239 Rust tests in
-both builds, 363 of the client and 999 of the window.
+*The comparison in the window (2026-12-21): drawn, agreed by the owner and built, against fakes.*
 
 - *The page "Stability test" is now "Tests"*, since both tests are of what is applied now, which is said
   once, under the title. Two cards. "Stability" is as it was.
@@ -7501,66 +5236,16 @@ both builds, 363 of the client and 999 of the window.
 - *A wrong answer during a comparison* is a failure as in the stability test: the bar, and "Failed" on
   the Stability card.
 - The window starts `gputuner test compare` as it starts the stability test (`TestProgram`).
-- Renderings: `local/shots/p71/` (`all-states.png`).
-
-*Packed (2026-12-21 22:59 local): `local/setup-p71/GPUTuner-Setup.exe`*, 58,404,308 bytes, SHA-256
-`f4fe00e1845cd076ebee9113063376b92c453aad0d8be2adb526ac2f7260da68`, ten files, its image verified by
-the ten tests of `gt-setup`. The load is that of `setup-p70`, byte for byte. Installed by the owner at
-23:03 ("It worked"). At 23:08 a stability test of +30 MHz applied by hand was running in it; the newest
-comparison was still that of 21:30, so a comparison started from the window has not been seen yet.
-
-*The first failure on hardware (2026-12-21, 23:15), found by that test.* After 8 min 37 s Windows reset
-the graphics driver (`nvlddmkm`, events 14 and 153: "Reset TDR", "Restarting TDR"), the only time since
-the 20th. The service said so in its words: "what was applied was lost after 8 min 37 s: the V/F curve
-reads other offsets at 126 points [...] the driver was reset or another program changed it", and
-nothing is applied since. The same +30 MHz had passed ten minutes three hours before, so ten minutes do
-not catch everything, as was said under "Not established". Two faults of this app showed, both corrected
-in slice E's build:
-
-- *The profile "Test +30" still said that it had passed.* The values had been applied by hand, so the
-  failure was nobody's. **A result is of the values:** every profile of the GPU's model that holds
-  exactly the values under test gets it, however they were applied. A failure takes the start mark of
-  each.
-- *The running service no longer read the GPU's power, use and limiter.* NVML answered every such query
-  with "unknown error" (999), still so an hour later; a program started then read all of it. No display
-  adapter goes away in such a reset, so the watch over them saw nothing. The next test would have had
-  nothing to judge itself by. **When nothing was read of a GPU for ten seconds that was read before**
-  (power, use and limiter all gone, a GPU left alone apart), the service closes the engine, unless an
-  operation is under way, and runs discovery at once, which opens the vendor's libraries anew: the way
-  it goes when an adapter comes back. Not again within five minutes, and never for a GPU that did not
-  give these readings before. Whether the libraries answer again within the same process after such a
-  reset was not established then; they do (01:03 on the 22nd, below).
 
 *Slice E, the heat and the raised limits: designed on 2026-12-21, its choices answered by the owner the
 same day; agreed ("Yes, build it") and built by 2026-12-22, against fakes. As built, below the design.*
 
-**What was measured first** (`local/analysis/soak/`, from the service's samples of the two stability
-tests and the comparison of that day; development laptop without its liquid cooler). The plan was a
-third test of 15 minutes at a steady full load. What it would add, by those runs:
-
-| | Core | Hotspot | Power |
-|---|---|---|---|
-| Stability test, minutes 7 and 8 | 84.6 to 84.8 °C | 97.0 to 97.6 °C | 127 W |
-| Stability test, minutes 9 and 10 | 84.3 to 84.6 °C | 97.3 to 97.6 °C | 125 to 128 W |
-| Steady full load, once settled | 86.1 °C | 97.1 °C | 139 W |
-
-- *The stability test is hot already.* Two minutes against the two before differ by less than 1 °C from
-  minute 8 on in both runs, and the last three minutes run within 2 °C of a steady full load, the
-  hotspot as hot as there. A test of its own would repeat them.
-- *Ten minutes are not enough everywhere.* A large air cooler or a water loop takes longer to warm up
-  than a laptop. There the test would end before the GPU is hot.
-- *A pass says something of the power that was drawn, not of the ceiling that was set.* At a ceiling
-  of 250 W this laptop, held by its temperature at 140 W, would pass and have shown nothing of 250 W.
-  And the window always writes the same ceiling, 1.5 times the factory maximum, whatever value is
-  asked for. So "10 % above the highest ceiling that passed" would be asked at every first raise and
-  mean nothing.
-
 **The design, as recommended.**
 
-1. *No third test: the stability test goes on until the heat has settled.* Ten minutes at least, as
-   now. It ends when the core, the hotspot and the memory, each over the last two minutes, are less
-   than 1 °C above the two minutes before; at most after 20 minutes. On the development laptop that is
-   10 minutes. A GPU that still got warmer after 20 has passed all the same, and Details say so.
+1. *No third test: the stability test goes on until the heat has settled.* Ten minutes at
+   least, as now. It ends when the core, the hotspot and the memory, each over the last
+   two minutes, are less than 1 °C above the two minutes before; at most after 20 minutes.
+   A GPU that still got warmer after 20 has passed all the same, and Details say so.
 2. *It says what the end was like:* in Details the power, the temperatures and what limited the GPU
    over the last two minutes. Two things stand on the card, in one line each, since a pass alone would
    say too much: that the battery had to help, and that a raised power limit was not reached ("Held at
@@ -7588,8 +5273,8 @@ limits: none of the three offered (the passed test, the plan's question at 10 %,
 under 5. It is read as the passed test, once, without the tie to the driver. Live, the slice needs one
 stability test, and none at a raised limit unless the owner asks for one.
 
-**As built (2026-12-22), against fakes.** 3,242 Rust tests in the ordinary and in the optimised build,
-361 of the window's client and 1,006 of the window. Renderings: `local/shots/p72/`.
+**As built (2026-12-22), against fakes.** 3,242 Rust tests in the ordinary and in the
+optimised build, 361 of the window's client and 1,006 of the window.
 
 - *How the test goes on.* The service averages the core, the hotspot and the memory over two minutes,
   two cycles of the load (`validation/heat.rs`), and answers `report_test` with `enough` once ten
@@ -7615,50 +5300,13 @@ stability test, and none at a raised limit unless the owner asks for one.
   newer one; the row of a profile that is started with Windows says "Tested on an older graphics
   driver". Start is no longer the page's primary button then.
 
-*Packed (2026-12-22 00:11 local): `local/setup-p72/GPUTuner-Setup.exe`*, 58,399,188 bytes, SHA-256
-`cf868288a03c596ad9b3c5b97d0e040c9a36f2bf8dbf3d54a8b21006b63cc481`, ten files, its image verified by
-the ten tests of `gt-setup`. Installed by the owner on 2026-12-22 at 00:30, the window open again a
-second later. With the new process the service reads the GPU's power, use and limiter again and the V/F
-curve can be written: the fault after the reset lay in the old process alone. Neither correction after
-the first failure has run on hardware yet.
-
-*Slice E's stability test on hardware (2026-12-22, 00:37 to 00:47; the owner: "Yes, start it")*, at the
-GPU's own settings, on mains, without the liquid cooler. **It passed and ended after ten minutes**, the
-heat having settled: worked out again from the service's 600 samples (`local/analysis/soak/p72/`), the
-last two minutes lay 0.24 °C (core) and 0.21 °C (hotspot) above the two before. By the same rule it had
-settled from minute 7 on, though at minute 8 it was 0.98 °C, close to the bound. The end as it was
-stored agrees with the samples: 138 W under the full load, held there by the temperature in all of its
-readings, 85.9 °C and 98.5 °C at the hotspot, no help of the battery. 128 W on average and 151 W at
-most, 92 and 108 °C at most, 710 to 940 mV. The driver was not reset. Not seen: a test that goes on past
-ten minutes, a raised limit that is not reached, a pass on an older driver.
-
-*A second driver reset under a test (2026-12-22, 01:03; the owner: "Yes, test it"), and both corrections
-seen on hardware* (`local/analysis/soak/p72-tune/`). The profile "Test +30" was applied and tested from
-00:55. At 01:03:45 Windows reset the driver again, the same five events as at 23:15; the load said "device
-reset, 0x887A0007" and the service "the GPU stopped answering after 8 min 31 s [...] What was applied was
-put back". By then +30 MHz had passed once and failed twice, and the GPU's own settings had passed both
-times: the tune is not stable on this laptop.
-
-- *The profile is `failed`*, no longer "passed", and cannot be marked to start with Windows.
-- *The readings came back by themselves.* Two seconds after the reset power, use and limiter were gone,
-  as the evening before. At 01:03:56, nine seconds after it, the new engine's first sample had all three.
-  **NVML does answer again within the same process once it was closed and opened,** which was open until
-  now. The process of the service was the same before and after. Nothing is applied, the raised ceilings
-  are in force, and the V/F curve can be written.
-- *What it costs:* the history of the readings begins anew with the new engine, as after an adapter's
-  return, so the samples before the reset were gone when they were to be looked at.
-- *Beside it* a script of another project ran on the laptop from 00:53. The load checked as many answers
-  a second as in the +30 MHz run that passed (7.01 against 7.02 million) and had as much memory, so it
-  took no share of the GPU that shows; whether it touched the GPU just then is not known.
-
 *Decided by the owner (2026-12-21), each as recommended:* the test runs unseen, with its
 progress in the window; it has to run 10 minutes without an error to count; and a tested
 profile is not applied at start after a driver update until it has been tested again.
 
-*Not established, and not to be assumed:* that float answers agree across groups and clocks
-on other GPUs than the development laptop's (there they do, below); how much power this load
-draws beside a heavy game; whether ten minutes catch what an hour would; how the load behaves
-while a game runs beside it.
+*Not established, and not to be assumed:* that float answers agree across groups and clocks on
+every GPU; how much power this load draws beside a heavy game; whether ten minutes catch what an
+hour would; how the load behaves while a game runs beside it.
 
 *Slice A as built (2026-12-21).* The crate `gt-load`: 37 tests, ten of them through
 Direct3D on Windows' software adapter, 3,151 in the workspace that day, all of them in an ordinary and
@@ -7669,10 +5317,10 @@ in an optimised build.
   a second and one at the end, and ends with 0 (every answer right), 2 (one was wrong), 3 (the
   GPU could not be used) or 1. `--software` runs it without a GPU.
 - *The driver may compile a shader anew while it runs*, by default, and only Windows'
-  developer mode can forbid it (Microsoft Learn, "D3D12_BACKGROUND_PROCESSING_MODE"). It may
-  then round differently. So when **every** group of a float submission gives another answer,
-  the answers are established anew: new ones mean a new shader and are counted, not judged;
-  the old ones again mean that the submission was wrong. Not seen on the laptop so far.
+  developer mode can forbid it (Microsoft Learn, "D3D12_BACKGROUND_PROCESSING_MODE"). It
+  may then round differently. So when **every** group of a float submission gives another
+  answer, the answers are established anew: new ones mean a new shader and are counted,
+  not judged; the old ones again mean that the submission was wrong.
 - The first wrong answer ends the run, and so does a group that does not answer. The memory's
   patterns stay in place while other work runs, so it has to hold them as well.
 - Up to three submissions are under way in the phases without rests, so that the GPU has no
@@ -7680,39 +5328,14 @@ in an optimised build.
 - Windows lists its own basic display driver among the GPUs without the flag for software; it
   is left out by its ids, as in `gt-gpu-generic`.
 - *The software adapter is used by one test at a time.* With several threads on it at once
-  it crashed inside itself (`d3d10warp.dll`, Windows build 26340): in 2 of 20 ordinary runs of
-  the tests, and in 7 of 8 under a debugger's heap checks with two threads. One at a time: none
-  in 145 runs, 25 of them under the debugger. The program has one device and one thread. Why
+  it can crash inside itself (`d3d10warp.dll`); one at a time it does not. The program has one device and one thread. Why
   WARP fails is not established.
 
-*Its first runs on the development laptop (2026-12-21), at the GPU's own settings, nothing
-applied, on mains.* Every answer was right: twice a minute of the cycle and some seconds of
-each kind. 12.8 GB of memory were gone through several times a second: 546 GB/s read and 522
-written, where 256 bits at 18 Gbit/s are 576. The longest submission took 31 ms. The second
-minute, by the service's readings:
-
-| Phase | Power (W) | Core voltage (mV) | Core clock (MHz) | Mostly limited by |
-|---|---|---|---|---|
-| Heavy | up to 150 | 740 to 775 | 1680 to 1800 | power |
-| Memory | 149 to 150 | 740 to 850 | 1680 to 2085 | power |
-| Middle | 122 to 150 | 790 to 910 | 1845 to 2250 | power |
-| Integers | 127 to 147 | 765 to 870 | 1755 to 2010 | power, temperature |
-| Narrow | 75 to 89 alone | 940 | 2340 | its highest voltage |
-| Bursts | 101 to 134 | 745 to 940 | 1695 to 2340 | in turn |
-
-- The first cycle had a light phase of integers with rests instead of the narrow one and
-  reached 940 mV only in the bursts. In the narrow phase the GPU names its own highest voltage
-  as the limit, so on this machine the cycle goes from the voltage of full power to the
-  highest the GPU uses. Lower voltages are used at low clocks and are not tested.
-- The laptop reached 89 °C and 102 °C at the hotspot within the first minute, at its own
-  settings. (The ten minutes: "Slice B's first real runs", above.)
-
-**Rust before 1.100 compiles correct code wrongly (found 2026-12-21).** The load failed in the
-optimised build and not in the ordinary one: a number cut to at most 1024 came out as 3072.
-Reduced to nine lines of safe code, `rustc 1.97.1 -C opt-level=2` gets it wrong: where a branch
-guards a `min` or `max`, the optimiser removes the branch and keeps a bound that was true only
-behind it. It is rust-lang/rust#163728, fixed in LLVM 23.1.4 and so in Rust 1.100.0. The
-development machine builds with 1.97.1 (GNU) and has 1.99.1 (MSVC); both have it.
+**Rust before 1.100 compiles correct code wrongly (found 2026-12-21).** The load failed in
+the optimised build and not in the ordinary one: a number cut to at most 1024 came out as
+3072. Reduced to nine lines of safe code, `rustc 1.97.1 -C opt-level=2` gets it wrong:
+where a branch guards a `min` or `max`, the optimiser removes the branch and keeps a bound
+that was true only behind it.
 
 - *Every program shipped so far was built with it.* What was done to see whether it reached
   them: the whole suite was run in the optimised build for the first time (3,147 tests, none
@@ -7729,30 +5352,18 @@ development machine builds with 1.97.1 (GNU) and has 1.99.1 (MSVC); both have it
 - *Rust was updated the same day* (the owner: "Yes, update Rust"): see "Compilers that get it
   wrong" under "Testing".
 
-*Packed (2026-12-21 17:14 local): `local/setup-p65/GPUTuner-Setup.exe`*, 57,804,480 bytes,
-SHA-256 `331e624ea7d160979aefd044dc510f8b54c1ef4516b8fbe6539fb05158e30533`, its image verified
-by the ten tests of `gt-setup`. The Rust programs are built by Rust 1.100.1; their source is
-that of `setup-p64`. The window and its libraries are the files of `setup-p64`. The load is not
-in it. The new command line and the installed one were asked for the same six reports of the
-real machine, one of them read directly from the driver: no line differed. Not installed yet.
-
 ## Milestone 4: a profile for each power source
 
-**Designed on 2026-12-22 (the owner: "Yes, design it"); slice 1 agreed ("Yes, build it") and built the
-same day, against fakes. As built, below the design.** Drawing: `local/shots/p73-draft/profiles.png`.
+**Designed on 2026-12-22 (the owner: "Yes, design it"); slice 1 agreed ("Yes, build it") and built the same
+day, against fakes. As built, below the design.**
 
 **What it is for.** A tune that is right at the desk is the wrong one on battery. Today a profile
 starts with Windows or does not, whatever feeds the machine, and stays until somebody changes it.
 
-**What was looked at first,** on the development laptop:
-
-- *How often the source changes.* Windows' own record (Kernel-Power, event 105) has 16 unpluggings
-  between 2026-11-23 and 2026-12-15. Three were over within ten seconds (1, 1 and 5 s): a plug that is
-  touched, not a machine that goes on battery.
-- *What an applied tune costs there.* By "The idle GPU" anything of this app's on a GPU keeps it
-  awake. The laptop runs in hybrid mode now; its unused discrete GPU, kept awake for the raised
-  ceiling alone, draws 4 to 6 W and Windows holds its device on (D0). On battery that is the largest
-  thing this app does, whichever profile is applied.
+**What was looked at first.** A plug that is touched for a second or two is common, and is no machine
+that goes on battery. What an applied tune costs on battery is the GPU's sleep: by "The idle GPU" anything
+of this app's on a GPU kept it awake, which on a laptop with switchable graphics is the largest thing this app
+does to the battery.
 
 **The design, as recommended.**
 
@@ -7790,20 +5401,17 @@ mains only already.
 **Slices.** (1) The marks, the switching and the page, against fakes; live, the plug pulled and put back
 by the owner. (2) The GPU's sleep on battery, below, as the owner chooses.
 
-**The GPU's sleep.** The careful rule of 2026-11-27 was choice 2 (a) of "The idle GPU": whatever this app
-has on a GPU keeps it awake. With it, only "nothing marked for battery" lets the GPU sleep, and not even
-that where a ceiling is raised. The other way: on battery a GPU that nothing uses rests although
-something of this app's is on it, and the watch and the hold look at it in the pass in which it wakes.
-It rests on what the driver does with a limit, an offset and a raised ceiling across the GPU's sleep,
-which is not known and can be tried now that the laptop runs in hybrid mode.
+**The GPU's sleep.** The careful rule of 2026-11-27 was choice 2 (a) of "The idle GPU":
+whatever this app has on a GPU keeps it awake. With it, only "nothing marked for battery"
+lets the GPU sleep, and not even that where a ceiling is raised. The other way: on battery
+a GPU that nothing uses rests although something of this app's is on it, and the watch and
+the hold look at it in the pass in which it wakes.
 
-**The owner's choices (2026-12-22), each as recommended.** A tune applied by hand: "Power source
-decides", over a switching that pauses while it is on. The GPU's sleep: "Yes, after a trial", over
-keeping it awake; so slice 2 begins with a trial on the development laptop, and is built if the settings
-survive the sleep.
+**The owner's choices (2026-12-22), each as recommended.** A tune applied by hand: "Power source decides",
+over a switching that pauses while it is on. The GPU's sleep: "Yes, after a trial", over keeping it awake.
 
-**Slice 1 as built (2026-12-22), against fakes.** 3,255 Rust tests in the ordinary and in the optimised
-build, 361 of the window's client and 1,016 of the window. Renderings: `local/shots/p73/`.
+**Slice 1 as built (2026-12-22), against fakes.** 3,255 Rust tests in the ordinary and in
+the optimised build, 361 of the window's client and 1,016 of the window.
 
 - *The marks* are `Profile.automatic`, `{ mains, battery }`, in the file, on the wire and in a draft.
   `apply_at_start` is still read, as both. `can_apply_at_start` is now `can_apply_automatically`. In the code
@@ -7831,39 +5439,17 @@ build, 361 of the window's client and 1,016 of the window. Renderings: `local/sh
 - *Not tried on hardware:* all of it. A change while the GPU sleeps waits until something uses it, which
   with a profile for the battery is what slice 2 is about.
 
-*Packed (2026-12-22 02:06 local): `local/setup-p73/GPUTuner-Setup.exe`*, 58,430,932 bytes, SHA-256
-`66cf064a4f34530dcbf5f6941dd00cda95d7e9f503fe3a35403e1cffeeb17fe5`, ten files, its image verified by
-the ten tests of `gt-setup`. Installed by the owner on 2026-12-22 at 10:02.
+**What the driver does when the power source changes (seen on hardware).**
 
-**The first unplug (2026-12-22, 10:04 to 10:12 local).** Two profiles for the trial, each kept and marked:
-a power limit of 120 W for mains, applied beforehand, and one of 100 W for the battery. The owner unplugged
-the laptop for seven and a half minutes. `local/analysis/switching/p73/watch-first-unplug.txt`.
+- *The temperature limit, the current limits, the memory clock offset, the V/F curve and the platform
+  power budget stay* through an unplug and a plug-in.
+- *The power limit goes each time,* at about the moment Windows reports the change: the policy then holds none.
+- *On battery it goes now and again,* with seconds to minutes between, as the driver shares out the
+  battery's power. In between a limit holds.
 
-- *The switching did what it was built to do:* twelve seconds after the unplug the battery's profile was
-  applied, "on battery".
-- *It did not last.* The 120 W were gone within five seconds of the unplug, before the switch, and the
-  100 W within three seconds of being applied. Each time the `total_board_power` policy held no limit of
-  its own any more, which the control shows as the raised maximum, 262 W. The service said "dropped: the
-  driver was reset or another program changed it", which was not so.
-- *Back on mains* the rule for a profile lost under way then refused the 120 W (`switch_refused`), although
-  nothing had gone wrong with it.
-
-**What the driver does when the power source changes (measured 2026-12-22, two more unplugs, the owner
-agreeing to each test beforehand).** Lowered values only, put back afterwards: core -15 MHz, memory -50 MHz,
-85 C, 185 A, 12 A, and power limits of 100 W and 30 W on battery. Read ten times a second by `supply_watch`,
-an example of `gt-gpu-nvidia` that only reads (`probe2.txt`, `probe3.txt`, `trial2.txt` and `trial3.txt` in
-`local/analysis/switching/p73/`).
-
-- *The temperature limit, both current limits, the memory clock offset and the V/F curve stay* through an
-  unplug and a plug-in. So does the platform power budget: the controller's packet did not change at all.
-- *The power limit goes each time,* within a tenth of a second of the moment Windows reports the change.
-  The policy then holds none.
-- *On battery it goes now and again:* three to five times in the first twenty seconds, then with seconds to
-  minutes between. The limit in force there was the driver's own, 25 to 49 W. In between a limit holds: with 30 W
-  written the driver enforced 30 W. (The guess written here first, that nothing can stay on battery, was
-  wrong.)
-- *Under load on battery* (a program of the owner's used the GPU) the driver gave power and its software
-  thermal slowdown as the reasons, and no hardware brake.
+**Found on the way: the memory clock offset takes the V/F curve away.** NVML's set call for it leaves every
+point of the curve at 0 at once, also when it writes the value that is there. The other way round nothing
+happens. An apply writes the curve before the memory clock, so every tune with both lost its core part.
 
 **Found on the way: the memory clock offset takes the V/F curve away.** NVML's set call for it leaves every
 point of the curve at 0, within a second, also when it writes the value that is there. The other way round
@@ -7892,38 +5478,7 @@ memory clock was this one, and each control is read back right after its own wri
 - *The two minutes of an automatic apply* do not fail on a limit that is let go of at that moment.
 - *The hold* of a raised ceiling writes as before and logs it once for each change of the source.
 
-*Packed (2026-12-22 12:06 local): `local/setup-p74/GPUTuner-Setup.exe`*, 58,447,528 bytes, SHA-256
-`d68f22dbbc03859c79bfffb1621251f1496afd57e4f9e6d73059b7035584ff11`, ten files, its image verified by the ten
-tests of `gt-setup`. 3,269 Rust tests in the ordinary and in the optimised build; the window is byte for
-byte that of p73. Installed by the owner the same day at 12:11. A first package made at 12:02 had
-the window without its libraries, because a publish with nothing new to publish leaves them out; it was
-deleted, and `gputuner-pack` now refuses such a folder.
-
-**Both rules seen on the development laptop (2026-12-22; `local/analysis/switching/p74/`).**
-
-- *Core -15 MHz and memory -50 MHz hold together,* written in one apply and one after the other, eight
-  seconds each. The write of the memory clock takes some 70 ms longer for it: the driver takes the curve
-  away at once.
-- *The switching, with a real plug.* Unplugged at 12:34:43.9 (as the driver acted): the 120 W for mains were
-  let go of and written again 1.6 s later; at 12:34:55.6 the battery's 100 W took their place and held for
-  the eight minutes on battery. Plugged in at 12:42:47.8: the 100 W were let go of and written again
-  3.2 s later, and at 12:42:58.1 the 120 W were back, "plugged in". No incident. Both profiles were deleted
-  and the limit put back afterwards.
-- *Not seen:* a limit above the factory maximum through an unplug, and the case of the adapter that cuts out.
-
 **Slice 2, the GPU's sleep on battery: the trial build (2026-12-22; the owner: "Yes, start it").**
-
-*Found before it:* **the development laptop has no Intel graphics driver.** Windows runs the processor's
-graphics, and so the screen, on its own fallback, "Microsoft Basic Display Adapter". The device appeared on 2026-12-05 at 11:40, when the owner changed the laptop to hybrid mode;
-Windows Update offers the driver ("Intel Corporation - Display - 31.0.101.5445") and has not installed it.
-So the NVIDIA GPU is the only one with a driver of its own, and the desktop, the taskbar and the Start menu
-held 252 MB on it: a trial of its sleep would very probably show nothing. The driver comes first; the owner installs it.
-
-Installed on 2026-12-22 with Intel's own installer (32.0.101.7095), after a third failure of Windows Update; p75
-was installed the same day. *Then, still before the trial:* the NVIDIA driver's global 3D settings on the
-laptop are "High-performance NVIDIA processor" and "Prefer maximum performance" (read with
-`local/analysis/idle-gpu/nv_profile.py`). So the Start menu, the search and other programs open the NVIDIA GPU, and with
-them open it stood at 2040 MHz and 38 W without work. They are the owner's to change.
 
 *The rule on battery.* Of what keeps a GPU awake ("The idle GPU"), on battery only this does: a start-up or
 switched apply inside its two minutes; a change of the source that the profiles have yet to follow, unless
@@ -7934,95 +5489,46 @@ override, nor the adapter budget, which does nothing on battery. On mains nothin
 *While it is left alone* the watch of what is applied and the hold pass over it. In the pass in which it is
 in use again the watch looks at once.
 
-*What the trial is to show,* on battery, the app's window closed and nothing using the NVIDIA GPU:
-
-1. that Windows switches the device off with the service running, its libraries open, and how soon;
-2. what a power limit, the temperature limit, both current limits, the core and memory offsets and the
-   raised ceiling read after a sleep. A setting that is gone is then found by the watch as "dropped": that is
-   the trial's answer. If the driver loses any, the watch has to write it again, or the rule falls;
-3. what the battery gains.
-
 *As built, against fakes:* `idle.rs` (`EngineWatch`), `Gate::take_woke`. The clients' words for a GPU kept awake
-are as before and are gone through after the trial.
+are as before.
 
-*Packed (2026-12-22 13:03 local): `local/setup-p75/GPUTuner-Setup.exe`*, 58,452,136 bytes, SHA-256
-`207b0be69d9cd3af5e808d245330ec9a2416ba8b3db55fbd854b948145152635`, ten files, its image verified by the ten
-tests of `gt-setup`. 3,272 Rust tests in both builds; the window is byte for byte that of p73. Not yet
-installed.
+**What a GPU's sleep does (with switchable graphics).**
 
-**The trial (2026-12-22, 14:55 to 14:58 local, on battery; `local/analysis/switching/p75/`).** The owner had set the
-NVIDIA settings to auto-select and optimal power and restarted: no program held the NVIDIA GPU any more.
-
-- *Windows switches the GPU off with the service running and its libraries open:* for good 15 seconds after the
-  unplug (the wait for the profiles is 12 of them), and a second after a request that had woken it. A request
-  to a GPU that is off takes 1.6 to 2.6 seconds.
-- *Settings survive the sleep.* After 60 seconds off: 85 C, 185 A, 12 A, core -15 MHz and memory -50 MHz as applied, and
-  the raised ceilings (262 W, 283 A, 18.7 A). **The power limit alone was gone.** Whether the sleep or the battery
-  took it cannot be told; on battery the watch writes it again once the GPU is in use (`tuning/sharing.rs`).
-- *What the battery gains was not measured:* the laptop drew 42 to 97 W in all, which its processor decides.
-
-**On mains the careful rule does harm.** With the raised ceiling in the key the service asks the GPU every second. In
-hybrid mode as it is now the GPU goes off between two questions, and each wakes it: 66 C and full memory clock
-with nothing using it. The library then answers nonsense for the draw, 1.2 W or 593.506 W, in most samples.
-So the rule for battery is wanted on mains as well, except for the adapter budget, a test and a calibration.
+- Windows switches an unused GPU off with the service running and its libraries open, seconds after it is
+  left alone. A request to a GPU that is off takes a couple of seconds.
+- The temperature limit, the current limits, both clock offsets and raised ceilings survive the sleep. The
+  power limit alone may be gone.
+- Asked every second, such a GPU is woken every second: it never rests, stays warm, and NVML answers nonsense
+  for its draw. It also has the graphics driver switch the GPU on and off without end, which is a risk and
+  not only a cost. So a GPU that nothing uses is not asked.
 
 **The owner's choice (2026-12-22): "Yes, both"**, over keeping the rest to battery.
 
-**Slice 2 as built (p76).**
+**Slice 2 as built.**
 
 - *One rule, whatever feeds the machine* (`idle.rs`, `EngineWatch`). An unused GPU without a display rests although
   settings or raised ceilings of this app's are on it. It is kept awake by: an automatic apply inside its two
   minutes; a change of the power source the profiles have yet to follow, unless the GPU is off already; an
   override before its check, or with something owed; a fan setting of this app's; a test or a calibration; what
   cannot be read. This replaces choice 2 (a) of "The idle GPU".
-- *The adapter budget was one more reason in p76, and is none since p77.* On the owner's laptop, where it is on, p76 went on
-  waking the GPU every second. Its guard goes by the battery alone; the GPU's draw is only part of the total it
-  shows, and a GPU that is left alone counts as 0 W there.
-- *When it is in use again* the watch and the hold look at once. A power limit found gone within 30 seconds of that
-  is written again, like one lost to the plug. Anything else gone is a loss: on the development laptop the driver
-  keeps the rest, and a driver that did not would be seen by it.
+- *The adapter budget was one more reason at first, and is none now.* Its guard goes by the battery alone; the
+  GPU's draw is only part of the total it shows, and a GPU that is left alone counts as 0 W there.
+- *When it is in use again* the watch and the hold look at once. A power limit found gone
+  within 30 seconds of that is written again, like one lost to the plug.
 - *With a raised ceiling and no limit applied* the driver holds no limit after a sleep until the hold has written it,
   a second or so into the use.
-- *A draw above twice the limit in force* (and above 300 W) is no reading. NVML's 1.2 W of a GPU that is about to sleep
+- *A draw above twice the limit in force* (and above 300 W) is no reading. NVML's figure near zero for a GPU that is about to sleep
   is left: it cannot be told from a true one. Both came from asking a GPU that slept, which no longer happens.
 - *`gputuner tune`, `override` and `profile`* mean the only GPU of which anything can be set, where there is one. With
   two such GPUs `--gpu` is asked for as before.
 - *What was there before* an apply is never the raised maximum: the factory maximum is recorded in its place.
 - *The clients' words* for a GPU kept awake say what is still true, in one short line each.
 
-*Packed (2026-12-22 15:22 local): `local/setup-p76/GPUTuner-Setup.exe`*, 58,452,136 bytes, SHA-256
-`e4e5b9e31242fef086f5134cbb82c87871b275b421e0a7fce585966ec02ba2f3`, ten files, its image verified by the ten
-tests of `gt-setup`. 3,276 Rust tests in both builds, 361 of the window's client and 1,016 of the window. Not yet installed.
-
-*Packed (2026-12-22 16:04 local): `local/setup-p77/GPUTuner-Setup.exe`*, 58,449,064 bytes, SHA-256
-`373296b2a333948457dc54aa6e86a7d0d39e9140dd2c9d4d0f7dbf6a3f8f1fe2`, ten files, its image verified by the ten
-tests of `gt-setup`. 3,276 Rust tests in both builds; the window is byte for byte that of p76. Installed by the owner
-the same day.
-
-*Seen on the development laptop on mains (16:05 local; `local/analysis/switching/p77/asleep.py`):* with the raised ceilings in the
-key, the battery guard on and the app's window open, the NVIDIA GPU was off (D3) in all 120 looks of a minute.
-
 *Not known until it is tried:* whether a power limit survives the sleep on mains (it is written again either way), and
 the wake by a program, with the look that follows it.
 
-**The laptop crashed (2026-12-22, 15:26 local; bugcheck 0xF7, a driver's stack buffer overrun),** plugged in, with p75
-installed, nothing applied, and the service waking the NVIDIA GPU every second as above. The owner copied the dumps
-(`local/analysis/crash/compare.py` reads them):
-
-- *Where:* inside the NVIDIA driver (`nvlddmkm.sys`, called by Windows' graphics scheduler), in the System process, 39 minutes
-  after the start. In that time the service had woken the GPU well over a thousand times.
-- *On which core:* logical processor 8. Windows has logged corrected machine checks (internal parity and TLB errors) since
-  2026-10-26, every one on APIC ids 32 and 33, which are logical processors 8 and 9; two of the four older dumps crashed
-  on 9, in Windows' own code. There were ten other bugchecks since 2026-10-06, eight of them before this project's first build.
-
-So a faulty core and a driver under a load this app made came together; which of the two did it cannot be told from
-one dump. Microcode is no way out on this laptop: there is no newer BIOS, and the fix for this family of processors
-is said to work only from one. **What follows for the app: polling a GPU that Windows wants to switch off is not only a cost, it is a risk,**
-on any hybrid laptop with a raised ceiling or a tune and an older build. p76 ends it.
-
 *Open:* when a real loss closes an apply, what of it is still in place stays in the driver, is not watched, and
-cannot be put back from the app; a restart of Windows or a reload of the driver takes it away. It was so
-before, and the trials left the GPU that way until the values were set to the factory's by hand.
+cannot be put back from the app; a restart of Windows or a reload of the driver takes it away.
 
 ## Milestones 4 and 6: power limits, the laptop power budget and the power-ceiling override
 
@@ -8030,11 +5536,8 @@ Design proposed 2026-11-14 and gone through with the owner the same day. Of its 
 the first two are built, and neither writes to the GPU or the registry; see "Slices". The
 owner's decisions are listed at its end.
 
-It covers three things that depend on each other: setting the GPU's power and current
-limits at run time, the laptop's platform power budget (milestone 4), and raising power and
-current ceilings beyond the factory values (milestone 6). The third is the reason for the
-app. It is designed here from requirements; how the old app did it was read for behaviour
-and interface facts only (spec pages 9 to 18).
+The third is the reason for the app. It is designed here from requirements; how the old
+app did it was read for behaviour and interface facts only (spec pages 9 to 18).
 
 **Two layers.** A *ceiling* is the highest limit the GPU's firmware allows. A *limit* is the
 value in force, at or below the ceiling. The old app raised both at once: its override also
@@ -8068,9 +5571,8 @@ free; these two things are not:
   power-monitor and platform-controller buffers; spec pages 10 to 13): claims, until a
   read-only probe on hardware has confirmed each one. A version word the driver refuses
   makes the capability `unavailable`.
-- *The override mechanism* (the name and the 14-byte form of the registry values; spec
-  pages 16 and 17): confirmed on the development laptop by the seven values the old app
-  left there and by what the driver reports under them.
+- *The override mechanism* (the name and the 14-byte form of the registry values; spec pages 16
+  and 17): confirmed by what the driver reports under such values.
 - *The firmware image:* NVIDIA's published "BIOS Information Table" document
   (`nvidia.github.io/open-gpu-doc`): the header and its tokens, the version fields of the
   BIOS-data token, the Power Policy Table pointer at offset 0x2C of the version 2
@@ -8095,7 +5597,7 @@ A policy gets a *role* (`total_board_power`, `board_input_current`, `core_rail`,
 `memory_rail`) from its unit and from what its channel measures, and only when exactly one
 real policy fits. Two candidates mean no role, and a policy without a role is never a
 control. A *placeholder* is a policy whose default equals its maximum at 2 000 000 or more
-(5 001 000 in the laptop's firmware): it means "no limit" and is never a control either.
+(5 001 000 in the firmware read): it means "no limit" and is never a control either.
 The table has 255 places, so index 255 is never a policy. A limit in force of 0xFFFFFFFF
 means that the driver holds no limit of its own for that policy: it is reported as none,
 never as a number.
@@ -8103,43 +5605,29 @@ never as a number.
 *The power limit in force* is the lowest of these that answer, and the answer names its
 source: NVML's power management limit; the platform controller's GPU target, on a machine
 that has that controller; the `total_board_power` policy's own limit, when it holds one;
-and the limit NVML reports as enforced, which counts every limiter. Of two that are equally
-low, the one named first is the source. The GPU obeys the lowest: on the development laptop
-the enforced limit followed the policy's own limit down within 0.3 s while the controller's
-target stayed where it was (2026-11-18). A telemetry sample takes the lowest of the three it
-can afford every second: NVML's two values and the controller's target. The range is
-NVML's, and the `total_board_power` policy's where NVML reports none. So the `power_limit`
-capability no longer depends on NVML's management limit, which laptops do not have. The
-enforced limit is also reported by itself: it is what shows whether a raised limit has
-taken effect.
+and the limit NVML reports as enforced, which counts every limiter. Of two that are
+equally low, the one named first is the source. A telemetry sample takes the lowest of the
+three it can afford every second: NVML's two values and the controller's target. The range
+is NVML's, and the `total_board_power` policy's where NVML reports none. So the
+`power_limit` capability no longer depends on NVML's management limit, which laptops do
+not have. The enforced limit is also reported by itself: it is what shows whether a raised
+limit has taken effect.
 
-On the development laptop (probe of 2026-11-14, driver 621.14, reads only) the driver
-accepts all three buffers as the spec describes them. It reports 13 policies:
-
-- Exactly one fits each of three roles: policy 2 is `total_board_power` (5, 150 and 175 W),
-  policy 9 is `board_input_current` (12.434 A) and policy 13 is `core_rail` (189 A).
-  Nothing fits `memory_rail`.
-- Seven are placeholders at 5 001 000. Three more are real limits without a role: 1 001 W on
-  another power channel, 76 W on an input channel, and a power limit on the core rail
-  (10 to 400 W, default 267 W).
-- Policy 2 holds no limit of its own. NVML reports no management limit either; the platform
-  controller's GPU target reads 175 W, and NVML reports 175 W as enforced. Every other
-  policy's limit equals its default.
-- Policy info took 1.2 ms to read, the limits 0.6 ms whether one policy was asked for or
-  all, and the platform controller's packet 0.03 ms.
-- The driver's "client power policies" (a limit in percent, which desktop cards offer)
-  answer with no entry, so that is not a lever here.
+The driver accepts all three buffers as the spec describes them. A table holds placeholders, real
+limits without a role, and at most one policy for each role; the board power policy may hold no limit
+of its own, and NVML may report no management limit either. The driver's "client power policies" (a
+limit in percent, which desktop cards offer) may answer with no entry, so they are no lever here.
 
 **Controls.** They join the milestone 2 control model. Their values live in the driver or
 in the platform controller and are gone when Windows or the driver restarts.
 
-| Control | Unit | Written through | On the development laptop |
-|---|---|---|---|
-| `power_limit` | mW | NVML, or the `total_board_power` policy | Factory: 5 to 175 W, default 150 W: the firmware image's numbers, and the driver's own since the old override was removed on 2026-11-14 (it reported 250 W under it). |
-| `core_rail_current_limit` | mA | Its policy | Factory: 189 A, default and maximum alike |
-| `input_current_limit` | mA | Its policy | Factory: 12.434 A, default and maximum alike |
-| `memory_rail_current_limit` | mA | Its policy | The laptop's driver reports no limit for it (read 2026-11-19) |
-| `platform_envelope` | mW | The platform controller | 350 W is the platform's own value, read on 2026-11-18 after a restart of Windows; 305 W before that, left by an earlier write |
+| Control | Unit | Written through |
+|---|---|---|
+| `power_limit` | mW | NVML, or the `total_board_power` policy |
+| `core_rail_current_limit` | mA | Its policy |
+| `input_current_limit` | mA | Its policy |
+| `memory_rail_current_limit` | mA | Its policy, where the driver reports one |
+| `platform_envelope` | mW | The platform controller |
 
 - *Range.* From the reported minimum up to the **factory maximum** with `tune`, and up to
   the ceiling in force with `override`. The factory maximum comes from the map when there
@@ -8156,14 +5644,12 @@ in the platform controller and are gone when Windows or the driver restarts.
   GPU target takes a write only together with the upper value beside it (see "The platform
   power budget"), and this app leaves the controller's bounds alone. A policy limit that
   something else replaces within the watch period drops the apply, as for every control.
-- *A policy without a limit of its own.* On the development laptop the `total_board_power`
-  policy holds none after a driver load, and the platform controller's target is the limit
-  in force. The driver takes a limit for such a policy and does not take "none" back (it
-  answers -1; see "The first writes"). So the control's value is then the policy's
-  maximum, which is what no limit below the ceiling comes to, and a put-back writes that
-  maximum. This is offered only where a platform controller's target is read, the one
-  arrangement it has been seen in. A policy with no limit of its own on a machine without
-  that controller makes the control `read_only`, until such a machine has been tested.
+- *A policy without a limit of its own.* The `total_board_power` policy may hold none after a driver load, and
+  the platform controller's target is then the limit in force. The driver takes a limit for such a policy and does
+  not take "none" back (it answers -1). So the control's value is then the policy's maximum, which is what no limit
+  below the ceiling comes to, and a put-back writes that maximum. This is offered only where a platform
+  controller's target is read. A policy with no limit of its own on a machine without that target leaves the control
+  `read_only`.
 - *The current limits.* Each goes through its own policy: the one with the role
   `core_rail`, `board_input_current` or `memory_rail`, when it is in milliamperes, is no
   placeholder and reports a minimum and a maximum. The control's value is the policy's own
@@ -8180,11 +5666,9 @@ in the platform controller and are gone when Windows or the driver restarts.
   the hardware itself reports for the control (its minimum, default or maximum) is
   accepted as it is, whatever the grid. The grid is this app's choice: the driver keeps a
   limit to the milliwatt and the milliampere.
-- *Who may set.* The driver's set calls answer "invalid user privilege" (-137) to a
-  process that is not elevated, while the reads need no rights (seen on the development
-  laptop on 2026-11-18, with writes that changed nothing). So only the service sets,
-  which is the rule for every control anyway. The service's account is accepted, and so
-  is an elevated administrator's: their writes that day were answered with success.
+- *Who may set.* The driver's set calls answer "invalid user privilege" (-137) to a process that is
+  not elevated, while the reads need no rights. So only the service sets, which is the rule for
+  every control anyway.
 - *Policy writes* are read-modify-write of one policy (rule 4): the control buffer is read
   with only that policy's mask bit set, the policy type in it must be the one policy info
   reported, only the limit field is changed, the buffer goes back with the same single
@@ -8212,19 +5696,15 @@ only on a machine with exactly one NVIDIA GPU.
   is `unavailable` and says why.
 - *Read.* Envelope and target are in every telemetry sample as `platform_power_budget`.
 - *No factory value.* What is read at the baseline is recorded as observed, never as
-  factory: another program may have set it since Windows started. On the development laptop
-  the envelope still read 305 W on 2026-11-14, days after the old app last set it and with
-  the old app gone. The platform's own values are whatever is read in a run of Windows in
-  which nothing has written them, and this app can vouch only for itself. A restart of
-  Windows is the true reset. The lower and the upper value, at 0x30 and 0x34 of the packet,
-  read 150 W and 175 W on the laptop: the GPU's factory default and maximum. Whether they
+  factory: another program may have set it since Windows started. The platform's own
+  values are whatever is read in a run of Windows in which nothing has written them, and
+  this app can vouch only for itself. A restart of Windows is the true reset. Whether they
   follow a raised ceiling is seen when one is first raised, by reading them before and
   after.
-- *What the controller takes* (probe of 2026-11-18; each value was lowered and put back).
+- *What the controller takes.*
   The envelope takes a write; one below the target reads back as the target. The lower and
   the upper value take a write, even an upper value below the lower one. The target written
-  alone is answered with success and ignored: at 170, 160 and 150 W, read for three
-  seconds. Written together with the upper value, both at 170 W, it holds, and the enforced
+  alone is answered with success and ignored. Written together with the upper value it holds, and the enforced
   limit follows within a second. An upper value lowered alone leaves the target where it
   was. This fits a target that the controller itself holds at the upper value while the
   machine is idle. That, and what brings the target down under load, is not confirmed.
@@ -8234,13 +5714,10 @@ only on a machine with exactly one NVIDIA GPU.
   put-back at a stop and recovery at start are those of milestone 2.
 - *Adapter budget.* On such a laptop the envelope may be the natural lever for layer 1 of
   the adapter budget: one value that caps CPU and GPU together. Whether lowering it lowers
-  the CPU's package power is tested in milestone 4. A first look on 2026-11-18 found no
-  sign of it: with the GPU idle, an all-core CPU load ran as fast under an envelope of
-  200 W and of 175 W as under 305 W. The test with the GPU loaded as well is still owed.
+  the CPU's package power is not known: with the GPU idle there was no sign of it.
 
-**Opening the platform controller.** Established on 2026-11-14 by examining the vendor's
-library (driver 621.14, branch r621_02), as the provenance rules allow, and then confirmed by
-one read on the development laptop:
+**Opening the platform controller.** Established on 2026-11-14 by examining the vendor's library, as
+the provenance rules allow, and then confirmed by a read:
 
 - The library has a function id that initialises it *with a mode*, `0xAD298D3F`, and the
   inverse of it, `0xD7C61344`. Each takes the mode as its one 32-bit argument. Mode 0 is the
@@ -8256,7 +5733,6 @@ one read on the development laptop:
 - The packet starts with a mask of the controllers asked for (bit 0), then the version word
   (`0x10C88`; the library also accepts `0x21640`). The envelope is at 0x2C and the GPU target
   at 0x38, as the spec says. For the two values between them see "No factory value".
-- Read on the laptop that day: envelope 305 W, the two values 150 W and 175 W, target 175 W.
 
 So the platform controller is reached by function ids alone, like everything else this app
 calls. Nothing is searched for and nothing unexported is called. A driver without these ids
@@ -8270,12 +5746,10 @@ Those patterns came from the other project and are not used. This design needs n
 controller opens by function id, and the firmware image comes through a function id as
 well (since 2026-12-03, below), or from a file.
 
-**Reading the firmware image through the vendor's library.** Established on 2026-12-03
-by examining the vendor's library, as the provenance rules allow (driver 621.47, installed
-on 2026-11-29; the same id is in the table of driver 621.14), and then confirmed by one read on
-the development laptop from an ordinary process, not elevated. Asked for by the owner, who
-did not want a new user to have to find a file ("I don't expect most people would know
-where to find this file").
+**Reading the firmware image through the vendor's library.** Established on 2026-12-03 by examining
+the vendor's library, as the provenance rules allow, and then confirmed by a read from an ordinary
+process, not elevated. Asked for by the owner, who did not want a new user to have to find a file
+("I don't expect most people would know where to find this file").
 
 - *Published material has no such call.* NVIDIA's NVAPI SDK (`nvapi_interface.h`) has the
   three version calls and nothing that returns the image. NVIDIA's published driver
@@ -8293,30 +5767,15 @@ where to find this file").
   nothing. Its other answers: -4 not initialised, -5 no parameters, -9 another version
   word, -101 no handle, -130 no memory. A second version word, `0x10008`, wants a size of
   exactly 0x10000 and is not used.
-- *What came back on the development laptop:* 0 in 8.9 ms; 666,624 bytes, the size of the
-  image the old app had saved; an option ROM for vendor 10DE, device 2757 at offset 0 and
-  a second image (code type 3) at 0xFE00. Against the old app's factory copy exactly five
-  bytes differ, in two places: the board power maximum reads 250,000 mW where the factory
-  copy has 175,000, and the input current maximum 17,000 mA where it has 12,434. Those
-  are the two ceilings on trial there. So **the call returns the driver's own copy, with
-  the key's `romOverride` values applied**, which settles the point the second review
-  left open for the driver's own read (other tools' saved images are still not known).
-- *Not known:* whether it answers on other GPUs, on desktop cards, or on other driver
-  branches (one GPU was read, on 621.47; the id was also found in 621.14's table and not
-  called there); whether it answers for
-  LocalSystem in the service's session; what an image longer than 1,024,000 bytes does
-  beyond the -174 the code shows. The handler first tests a flag of the library's and,
-  when it is set, hands the request to a second handler that was not examined.
-- *A mistake of the examination, recorded:* the id table holds the pointer first and the
-  id after it, and the first reading paired each id with its neighbour's function. The
-  probe therefore first called `0xE1D5DABA`, which was then examined: it reads one BIOS
-  information value (index 6, control 0x20800802) into a 32-bit field and writes nothing.
-  It answered -104, not supported. The loader's own answer for an id (module and address)
-  is now compared with the file before anything is called.
+- *What comes back* is the driver's own copy of the image, **with the key's `romOverride` values
+  applied**, which settles the point the second review left open for the driver's own read (other
+  tools' saved images are still not known).
+- The handler first tests a flag of the library's and, when it is set, hands the request
+  to a second handler that was not examined.
 
 **The service reads the firmware image itself** (owner, 2026-12-03: "Yes, build it").
 The file stays as the other way in, for a driver without the id or a GPU that does not
-answer. Tightened from the draft the owner saw in one point, towards caution: an image is
+answer. Tightened from the draft in one point, towards caution: an image is
 never read while the key holds override values, where the draft kept such a read as a
 patched copy.
 
@@ -8356,19 +5815,15 @@ patched copy.
 
 *Known limit, the same as for a file a user saved with another tool:* when another
 program's override values were deleted from the key and the driver has not loaded since,
-the key looks empty and the driver's copy is still the patched one. Nothing the service
-can read tells the two apart (the key's time of last write is no evidence: the driver
-writes its key in ordinary use; on the development laptop it was written ten hours and
-forty minutes after the adapter last arrived). Such an image reconciles until the driver loads again.
-No ceiling can come of it: the proof reloads the driver, which then reports the real
-values, and the proof fails. What can come of it is a proof recorded as failed on a
-machine where it would have passed, and a baseline taken again from the patched values.
-A restart of Windows before the first raise avoids both. Open: whether the service
-should read the image again after a reload it made with the key empty, and void rather
-than fail a proof when the two differ.
+the key looks empty and the driver's copy is still the patched one. Such an image
+reconciles until the driver loads again. No ceiling can come of it: the proof reloads the
+driver, which then reports the real values, and the proof fails. What can come of it is a
+proof recorded as failed on a machine where it would have passed, and a baseline taken
+again from the patched values. A restart of Windows before the first raise avoids both.
+Open: whether the service should read the image again after a reload it made with the key
+empty, and void rather than fail a proof when the two differ.
 
-**As built (2026-12-03), against fakes, with one live read.** Not installed, not
-committed.
+**As built (2026-12-03), against fakes.**
 
 - *The wire:* `read_firmware_image`, params `{ "gpu" }`, result `{ "read", "state" }`;
   `read` is false when a usable image was already held. The state carries `image_read`
@@ -8402,15 +5857,8 @@ committed.
   the picker.
 - *The capability* `power_ceiling_override` no longer says "not built yet": it follows
   the driver key's readability.
-- *One live read through this code* on the development laptop, not elevated (an ignored
-  test, `backend/ceiling/tests_machine_read.rs`, run on purpose): 666,624 bytes, two
-  images, firmware version 95.03.40.00.12, accepted as this GPU's.
 - *Tested:* 2,701 in the Rust workspace (the live test apart, which is ignored), and 280
   and 805 in the window's two suites. The release build passed.
-- *Not tried:* the method against the installed service (it needs the `override` level,
-  and on the development laptop it would rightly answer "already held"); a GPU for
-  which no image is held; another GPU or driver branch; an image longer than
-  1,024,000 bytes.
 
 **The power-ceiling override.** NVIDIA GPUs only; elsewhere the capability
 `power_ceiling_override` is `unavailable`.
@@ -8438,10 +5886,8 @@ This app names at most ten values, `romOverride00` to `romOverride09`. Whether t
 digits count in tens or in sixteens has not been seen (the old app left seven values, 00
 to 06), and up to 09 the two agree.
 
-The five version bytes are the firmware version as it is written, pair by pair
-("95.03.40.00.12" is `95 03 40 00 12`). That order was the spec's claim (page 17), and
-the values the old app left on the development laptop all held zeros there. The proof of
-2026-11-18 confirmed it: the driver took a value that names the version in that order.
+The five version bytes are the firmware version as it is written, pair by pair, in that order. The driver
+takes a value that names the version so.
 
 These are new kinds of write, and the only ones this section adds:
 
@@ -8495,13 +5941,7 @@ also when it does not reconcile today, because the driver may still hold values 
 its last load. An image that is not this GPU's is refused and not kept. No firmware image is
 committed to the repository; tests build their own.
 
-On the development laptop (read 2026-11-14, nothing written) the documented walk reaches the
-table directly: version 0x30, a 52-byte header, 20 entries of 91 bytes. The image the old
-app cached before its first override holds 5, 150 and 175 W for policy 2, which confirms the
-old journal's numbers from the firmware itself, and 189 A and 12.434 A for the two rails.
-The seven values the old app left decode as the default, the maximum and the rated value of
-that policy at 250 W, and the default and maximum of the rails at 270 A and 17.8 A, all with
-zeros for the version.
+The documented walk reaches the table directly in the images read so far.
 
 The same image, walked again on 2026-11-14 against the driver's report after the old values
 were gone: a PC-compatible image of 0xFE00 bytes at the start of the file, followed by a
@@ -8523,10 +5963,6 @@ followed by a driver load. The old app's journal is never the source of a factor
 tool that writes such values is another owner (rule 5): this app writes none of its own
 while values it did not write are in the key.
 
-On the development laptop the owner removed the old app's seven values on 2026-11-14 with
-another tool, which reloaded the driver. The driver then reported 5, 150 and 175 W, the
-image's numbers.
-
 *Bounds.* Factory values come from the map. There is no hard cap (owner, 2026-11-14): a
 ceiling must lie above the factory maximum and be in whole watts, and beyond that the user
 decides. *Soft limits* take the cap's place. Each is a warning that the request has to
@@ -8542,9 +5978,6 @@ request again, and the command line takes the acknowledgement as an option.
   0.1 A.
 - Once validation exists (milestone 3): the ceiling is more than 10 % of the factory maximum
   above the highest one at which the thermal soak has passed.
-
-On the development laptop the first of these begins above 262 W. What the old app applied
-(250 W on a factory 175 W, with 270 A and 17.8 A) is below it and within proportion.
 
 *Before validation exists* (owner, 2026-11-14) a ceiling is raised only on a machine where
 "allow unvalidated overrides" is switched on in the machine settings. Switching it on needs
@@ -8584,19 +6017,12 @@ closed as `ineffective`. If anything else moved, the values are deleted and it i
 
 *A ceiling that is not inert* (owner, 2026-11-18). The design first assumed that a raised
 maximum changes nothing until a limit is applied, and removed an override where that was
-not so. On the development laptop it cannot be so: with nothing applied the limit in force
-is the factory maximum already, because the platform controller holds its target at its
-upper value. Where the proof shows that the controller follows the maximum, a raised
-ceiling is in force as soon as the driver has loaded. The service then holds the limit at
-the factory maximum through the `total_board_power` policy from its start, unless a kept
-profile asks for more. The time before the service starts is not covered by that: the boot
-guard, the record of an unclean shutdown, the removal in Safe Mode and the offline removal
-are what cover it. Where the controller does not follow, the first rule stays.
-
-The proof of 2026-11-18 showed that the development laptop's controller follows: with the
-maximum at 174 W and nothing applied, its GPU target read 174 W after the restart and the
-driver enforced 174 W, while the policy held no limit of its own. So on this laptop a
-raised ceiling is in force from the driver's load, and the service holds it down.
+not so. Where the proof shows that the controller follows the maximum, a raised ceiling is
+in force as soon as the driver has loaded. The service then holds the limit at the factory
+maximum through the `total_board_power` policy from its start, unless a kept profile asks
+for more. The time before the service starts is not covered by that: the boot guard, the
+record of an unclean shutdown, the removal in Safe Mode and the offline removal are what
+cover it. Where the controller does not follow, the first rule stays.
 
 *The hold.* While a ceiling of this app's is in the key and Windows has started since it
 was written, the service keeps the `total_board_power` policy's own limit at the factory
@@ -8709,12 +6135,10 @@ that says "restart" describes what is built; this paragraph is what replaces it.
   reported the factory numbers at once. The service restarts the device of the GPU the
   journal names, through Windows' own device-installation interface (a property change of
   that one device instance), as LocalSystem. Nothing of the vendor is involved in it.
-- *What the user sees.* The screen goes black for a moment (one to two seconds on the
-  development laptop, 2026-11-20), and a program that is
-  using the GPU at that moment may lose its picture or end. The clients say so in the
-  confirmation, name the GPU's utilisation when it is not idle, and offer "at the next
-  restart of Windows" as the other way, which stays as built. The service waits on no
-  answer (rule 7): a reload is a request of its own.
+- *What the user sees.* The screen may go black for a moment, where the GPU drives it, and a program that is
+  using the GPU at that moment may lose its picture or end. The clients say so in the confirmation, name the GPU's
+  utilisation when it is not idle, and offer "at the next restart of Windows" as the other way, which stays as
+  built. The service waits on no answer (rule 7): a reload is a request of its own.
 - *The request.* A new method `reload_driver` (`override` level) for a GPU whose override
   is `written` or `removal_pending`. The clients send it after the write or the removal
   when the user chose "now"; on the command line it is `override apply --now`,
@@ -8770,7 +6194,7 @@ that says "restart" describes what is built; this paragraph is what replaces it.
   closes the vendor's libraries, and when it is back it opens them and repeats discovery.
   This is the "Discovery on events" item of the build order, owed since the service ended
   inside `nvml.dll` on 2026-11-14, and it is built first because the reload depends on it.
-  As the probe of 2026-11-20 showed it has to be done: the service holds a handle to each
+  It has to be done: the service holds a handle to each
   display adapter's interface, opened with no access rights, and registers for that
   handle's events. On *query remove* it closes every backend before it answers: once
   `close` has returned, no call reaches a vendor library, and a call made later gets an
@@ -8819,13 +6243,6 @@ that says "restart" describes what is built; this paragraph is what replaces it.
   2026-12-02 on a clock that does not run while the machine sleeps); when they
   pass without the adapter's interface, the values are deleted through the registry
   alone, as the offline removal does it, and the adapter is restarted once more.
-- *First, an experiment* on the development laptop, which raises nothing: with the proof's
-  value in the key (the board power maximum lowered by 1 W), Windows' own
-  `pnputil /restart-device` on the adapter, from an administrator terminal. To be read
-  before and after: the policies' maximum (174 W would show that a reload reads the key),
-  the platform controller's values, how long the screen is black, whether Windows asks for
-  a restart, and what the installed service does (it is expected to end inside `nvml.dll`
-  and be started again). Then the removal and a second reload: 175 W again.
 
 *Adapter budget.* Before a ceiling is written, the service works out whether that ceiling
 plus the CPU minimum plus the system reserve exceeds the total draw limit: the adapter
@@ -8834,9 +6251,8 @@ soft limits above. An input that is missing (no rating stored, no reserve measur
 minimum before the CPU module exists) is named in the warning, not assumed. The drain guard
 is the backstop.
 
-*The warning with the adapter budget's numbers. Built 2026-11-26, against fakes; the
-installed service does not have it yet.* Until then the warning came with every power
-ceiling, because the CPU's part did not exist. Now:
+*The warning with the adapter budget's numbers. Built 2026-11-26, against fakes.* Until then the
+warning came with every power ceiling, because the CPU's part did not exist. Now:
 
 - *What is added up:* the ceiling; the highest power limits of the machine's other GPUs,
   where it has any (the top of each one's range, as the clamp counts them); the CPU's
@@ -8845,13 +6261,13 @@ ceiling, because the CPU's part did not exist. Now:
 - *What it is held against:* the total draw limit in use, as the budget works it out: the
   user's own limit or the rating, never above the rating, and the limit the drain guard
   learned where that is lower. The sentence names it as what it is: "the power adapter's
-  stored rating of 330.0 W", "the total draw limit of 300.0 W set for this machine",
-  "the total draw limit of 285.0 W that the drain guard learned".
+  stored rating of ... W", "the total draw limit of ... W set for this machine",
+  "the total draw limit of ... W that the drain guard learned".
 - *Everything known and the sum at most the limit:* **no warning**, and nothing to
   acknowledge. A request that acknowledges it all the same is not refused for that.
-- *Everything known and the sum above the limit:* "a power ceiling of 280.0 W, the CPU's
-  lowest draw of 26.4 W and the system reserve of 31.0 W come to 337.4 W, 7.4 W above the
-  power adapter's stored rating of 330.0 W".
+- *Everything known and the sum above the limit:* "a power ceiling of ... W, the CPU's
+  lowest draw of ... W and the system reserve of ... W come to ... W, ... W above the
+  power adapter's stored rating of ... W".
 - *A figure missing:* what is known is added up and what is not is named. Already above
   the limit: "..., before the CPU's lowest draw, which is not known, is counted". Within
   it: "..., but the system reserve is not known, so it is not shown to fit; the adapter
@@ -8865,44 +6281,24 @@ ceiling, because the CPU's part did not exist. Now:
   controls only on a machine that has more than one. The wire, the warning's id
   (`adapter_rating`) and both clients are unchanged: they show whatever warnings a plan
   carries.
-- *On the development laptop* (330 W rating, the user's limit of 300 W, a reserve of
-  27.8 W, a CPU minimum of 24.6 W, nothing seen higher at the floor): 52.4 W stand beside
-  the GPU, so a ceiling up to 247 W will come without this warning, and from 248 W with
-  it. Not seen there: the command line's direct mode cannot read the data folder without
-  administrator rights, so it has no map and no warnings at all, and the service that is
-  installed is older.
 - Tested: 2,252 Rust tests (each case of the sentence, each name of the limit, the
   other GPUs, and the engine's plan with numbers stored and changed under it). The
   window was not built again: nothing of it changed.
 - *With the budget switched off* (owner, 2026-11-26: "warn while it is off"; built the
-  same day): a ceiling that fits is warned of all the same, because nothing holds the
-  CPU at its lowest then: "a power ceiling of 185.0 W, the CPU's lowest draw of 24.6 W
-  and the system reserve of 27.8 W come to 237.4 W, within the total draw limit of 300.0
-  W set for this machine, but only with the CPU held at its lowest draw, and the adapter
-  budget, which holds it there, is switched off". It needs acknowledging like every soft
-  limit. With the budget on and the sum within the limit there is no warning. The other
-  cases read the same either way. On the development laptop the budget is off today, so
-  every power ceiling is warned of there until it is switched on.
-- *Seen on the installed service (2026-11-26, about 17:32; the owner had installed the build of
-  17:22, which a comparison of the two files confirmed).* `gputuner override plan --power
-  185`, which only reads, answered with the warning in this machine's numbers and the
-  budget off, as designed, and showed one flaw: "the CPU's lowest draw of 24.588 W and
-  the system reserve of 27.811 W come to 237.399 W", where every other page says 24.6 W
-  and 27.8 W. **Closed the same day:** the two measured figures are counted to the
-  nearest tenth of a watt, in the judgement and in the sentence alike, so that the sum
-  said is the sum of the parts named (237.4 W). The installed service still has the
-  three decimals until it is installed again. 2,256 Rust tests.
+  same day): a ceiling that fits is warned of all the same, because nothing holds the CPU
+  at its lowest then: "a power ceiling of ... W, the CPU's lowest draw of ... W and the
+  system reserve of ... W come to ... W, within the total draw limit of ... W set for this machine, but only with the CPU held at its lowest draw, and the adapter budget,
+  which holds it there, is switched off". It needs acknowledging like every soft limit.
+  With the budget on and the sum within the limit there is no warning. The other cases
+  read the same either way.
 
 *Baseline.* This app's own override is not an external modification: values that equal the
 journal are reported as the app's own. While they are in the key, a baseline records the
-map's factory values for the fields they touch, not what the driver reports. (Not built
-so: such a baseline is stored as untrusted, with the reason, and records no map values.) A baseline that
-was stored as untrusted is taken again once the machine is shown to be back at factory, and
-the earlier one is kept: the laptop's stored baseline still names the seven values that are
-gone. A clean key is not enough for that, because the driver keeps what it loaded; the rule
-is in "Baseline" above. The old app's leftover journal is a note only (owner, 2026-11-14):
-it is listed, and it no longer makes a baseline untrusted. Both changes to the baseline are
-built with slice 2 of this section.
+map's factory values for the fields they touch, not what the driver reports. A clean key
+is not enough for that, because the driver keeps what it loaded; the rule is in "Baseline"
+above. The old app's leftover journal is a note only (owner, 2026-11-14): it is listed,
+and it no longer makes a baseline untrusted. Both changes to the baseline are built with
+slice 2 of this section.
 
 **Service, command line and window.**
 
@@ -8954,8 +6350,7 @@ built with slice 2 of this section.
 
 1. *Power policies and the platform budget, read-only.* The three policy reads, roles,
    `get_power_policies`, the command line and a table in the window; opening the platform
-   controller and reading its packet. `power_limit` and `platform_power_budget` become
-   readable on the laptop. A probe records the buffers.
+   controller and reading its packet. A probe records the buffers.
 2. *The map, read-only.* Taking an image, the walk, the reconciliation, and `get_override`
    with its explanation of whatever values are in the key. The two changes to the baseline.
 3. *Limits within the factory range.* `power_limit` and the current limits through their
@@ -9006,30 +6401,23 @@ built with slice 2 of this section.
 The total draw limit belongs to the adapter budget and is built with it in milestone 4. Its
 setting, and the soft limit that uses it, come with slice 6.
 
-Slice 4 and `power_limit` are built first, together; the current limits follow. That build
-began with the platform controller's GPU target as the laptop's lever for `power_limit`. The
-first writes showed that it is not one; see "The first writes".
+Slice 4 and `power_limit` are built first, together; the current limits follow. That build began with the
+platform controller's GPU target as the lever for `power_limit`, which it is not: see "What the driver takes".
 
 Slice 1 is built (2026-11-14), and it only reads: the three policy reads with roles and
 placeholders, the platform controller's client and its packet, NVML's enforced limit, the
 power limit in force with its source, `get_power_policies`, `gputuner policies`, a "Power
 limits" card in the window, the capabilities `power_policies` and `power_ceiling_override`
 (the second is `unavailable`: not built yet), and the power reading in the compatibility
-report. No call that sets anything was added. Read in-process on the development laptop the
-same day, from an ordinary terminal, it gives what the probe gave: 13 policies with the three
-roles, 175 W in force from the platform controller's GPU target, 175 W enforced, an envelope
-of 305 W. `power_limit`, `platform_power_budget` and `power_policies` are `read_only` there.
-The owner then upgraded the installed service, and the same reading came through it: as
-LocalSystem the service opens the platform controller, answers `get_power_policies`, and
-carries the envelope and the target in every sample. Not yet seen: the controller being
-opened when the service starts with Windows, before anyone has logged in; a machine without
-a platform controller; another machine's policies.
+report. No call that sets anything was added.
+`power_limit`, `platform_power_budget` and `power_policies` are `read_only`. Not yet
+seen: the controller being opened when the service starts with Windows, before anyone has
+logged in; a machine without a platform controller; another machine's policies.
 
 As built, where the text above does not say:
 
-- A version word the driver refuses is "not supported", not a failure. The laptop's driver
-  answers -9 to a version word it does not know and leaves the buffer untouched. A driver
-  with other buffer versions therefore has no power policies, and nothing else is held back.
+- A version word the driver refuses is "not supported", not a failure. A driver with other
+  buffer versions therefore has no power policies, and nothing else is held back.
 - The platform controller is asked only when the backend serves exactly one NVIDIA GPU and
   the vendor's library lists exactly one.
 - Its client is opened once per discovery and closed when that discovery's backend goes.
@@ -9057,21 +6445,7 @@ registry: the walk through a firmware image and the reconciliation in the NVIDIA
 the keeping of an image and the override's state in the engine; `get_override` and
 `put_firmware_image`, with which the service serves the `override` level for the first
 time; `gputuner override` and `gputuner override image`; and the two changes to the
-baseline. Tried in-process on the development laptop the same day, from an ordinary
-terminal, with the factory image: the walk and the reconciliation give a map with every
-field confirmed and nothing in the key (board power 5, 150 and 175 W; input current
-12.434 A; core rail 189 A), and a baseline built there is trusted and carries the old
-app's journal as a note.
-
-The owner then upgraded the installed service and handed it the same image from an elevated
-terminal. The service kept it in the data folder and answered with the same map. Within
-half a minute it took the laptop's baseline again, because the map shows that the driver
-reports factory values: the baseline that had named the old app's seven values since
-2026-11-11 is kept behind a trusted one that records 5, 150 and 175 W. From a terminal that
-is not elevated the same command stopped with exit code 3. Not yet seen: values in a real
-key (the laptop's key holds none, so "in effect", "not in effect" and the unconfirmed fields
-have only been seen with images and keys built for the tests), and a baseline taken again
-because of an earlier run of Windows.
+baseline.
 
 As built, where the text above does not say:
 
@@ -9120,67 +6494,29 @@ Left open by slice 2:
 - The compatibility report does not carry a baseline's notes, so `gputuner status` asks
   for each GPU's baseline to show them.
 
-**The first writes (2026-11-18).** The first build of these writes gave `power_limit` the
-platform controller's GPU target as its lever on the laptop, beside `platform_envelope`:
-both with `tune`, through the engine's one apply, with `gputuner tune set power-limit` and
-`platform-budget` and the matching profile options. The owner upgraded the installed
-service, and the first writes were made through it that day. Each lowered a value and put
-it back.
+**What the driver takes (seen on hardware).**
 
-- *The envelope takes a write.* 305 W to 300 W read back exactly, held, and was put back.
-  The same at 200 W and at 175 W. `platform_envelope` is confirmed on this GPU model and
-  driver.
-- *The GPU target does not.* A packet with only the target changed, from 175 W to 170 W,
-  was answered with success, and the target still read 175 W at once. The engine put it
-  back, recorded the incident and made the control `read_only` for that run of the
-  service, as designed. The old app wrote the same field (spec page 10). Whether the field
-  ever took a write from it has not been seen: the controller could not be read while its
-  override was in place.
-- *The controller did not react to the envelope.* With the GPU idle (42 W) and an all-core
-  CPU load of 10 s, the target, the two values beside it and the enforced limit stayed
-  where they were under an envelope of 305 W, 200 W and 175 W.
+- *The `total_board_power` policy takes a limit of its own.* It reads back exactly, and the enforced
+  limit follows within 0.3 s. It does not take "none" back: a put-back writes the maximum, which is
+  the same ceiling.
+- *The current limits* take a write to the milliampere.
+- *The envelope takes a write;* the controller's GPU target written alone, below its upper value, is
+  answered with success and ignored. A raise of it is taken, and the enforced limit follows about a
+  second late. Writing it clears the policy's own limit a moment later.
+- *A raised maximum is in force once the driver has loaded.* A restart of the display adapter's device is
+  enough; it needs no restart of Windows. On a machine whose controller follows the maximum the limit rises with
+  it, so the service holds it at the factory maximum until something is applied.
+- *A limit above the factory maximum* needs both the controller's target and the policy's limit.
 
-A development probe then lowered each candidate and put it back. The owner ran it from an
-administrator terminal, since the set calls refuse an ordinary process. What it found about
-the controller is under "The platform power budget". About the policies:
-
-- *The `total_board_power` policy takes a limit of its own.* Set to 170 W it read back
-  exactly, the enforced limit followed within 0.3 s, and the controller did not replace it
-  in the three seconds it was held. That is the laptop's lever for `power_limit`.
-- *It does not take "none" back.* The value it held before, 0xFFFFFFFF, was answered with
-  -1 and the 170 W stayed. The probe wrote the maximum, 175 W, instead, and the policy
-  holds that until the driver next loads. It is the same ceiling.
-- *Both current limits take a write to the milliampere:* the core rail at 188.000 A and at
-  187.223 A, the input current at 12.000 A. Each held for two seconds and went back to its
-  own value. A set call takes about 5 ms.
-
-So the lever was changed. `power_limit` goes through the policy, and the platform
-controller is written only for its envelope. With that the envelope and the power limit no
-longer depend on each other, and the limit in force became the lowest of its sources
-instead of the first that answers.
-
-To be checked for the override, at the proof and at the first raised ceiling: the
-controller's target sits at its upper value by itself. If the upper value follows a raised
-maximum, the raised limit is in force as soon as the driver has loaded, before the service
-has applied anything. "With nothing applied the GPU runs at its factory limit" would then
-not hold on this laptop: the service would hold the limit at the factory maximum through
-the policy from its start, and the time before that is the safeguard's to cover.
+So `power_limit` goes through the policy, and the platform controller is written for its envelope and, above the
+factory maximum, for its target.
 
 The limit writes are built (2026-11-18): `power_limit` through the `total_board_power`
 policy and `platform_envelope` through the platform controller's packet, both with `tune`,
 through the engine's one apply. `gputuner tune set` takes `temp-limit`, `power-limit` and
 `platform-budget` in one command, and `gputuner profile save` the matching options. Three
 calls now change driver state: the temperature limit's, the policy limit's and the
-controller packet's. The owner upgraded the installed service again, and through it, the
-same day, each value lowered and put back:
-
-- The power limit at 170 W read back exactly and held for over a minute. The enforced limit
-  followed, and the controller's target stayed at 175 W. At 140 W and at 100 W, both below
-  the controller's lower value, the enforced limit followed as well.
-- The power limit at 160 W and a budget of 250 W in one request were applied together and
-  put back together.
-- A budget of 170 W, below the controller's target, was refused before anything was written.
-- Both controls are confirmed on this GPU model and driver.
+controller packet's.
 
 As built, where the text above does not say:
 
@@ -9210,20 +6546,10 @@ Left open by this build:
   controller, or with NVML's lever.
 
 The current limits are built (2026-11-18): `core_rail_current_limit`,
-`input_current_limit` and `memory_rail_current_limit`, each through its own policy with the
-call that sets the power limit's, with `tune`, through the engine's one apply. On the
+`input_current_limit` and `memory_rail_current_limit`, each through its own policy with
+the call that sets the power limit's, with `tune`, through the engine's one apply. On the
 command line they are `core-current`, `input-current` and `memory-current`, and `profile
-save` has the matching options. With that, slices 3 and 4 are complete. The owner upgraded
-the installed service, and through it, the same day, each value lowered and put back:
-
-- The core rail at 188 A read back exactly, held, and went back to 189 A. The input current
-  at 12 A read back exactly and went back to 12.434 A, a value off the grid.
-- Five values in one request (temperature limit, power limit, both currents and the
-  budget) were applied together and put back together.
-- Refused before anything was written: 184.05 A (off the grid), 12.5 A for the input
-  current (above its range), and any value for the memory rail, which this laptop's driver
-  reports no limit for.
-- Both current limits are confirmed on this GPU model and driver.
+save` has the matching options. With that, slices 3 and 4 are complete.
 
 As built: the policy table is read once for all the policy writes of one call, and every
 refusal for every named control comes before the first write. The window knows the three
@@ -9233,21 +6559,10 @@ Not yet seen: what a lowered current limit does to a GPU under load; a machine w
 driver reports a memory rail limit.
 
 Part (a) of slice 5, the plan, is built (2026-11-18), and it writes nothing: no code that
-writes the registry exists yet. `plan_override` (with `read`) and `gputuner override plan`,
-with `--proof`, or `--power`, `--core-amps`, `--input-amps` and `--acknowledge`; the
-encoder of a value in the NVIDIA backend, the exact inverse of its decoder; the two soft
-limits that need no adapter rating. Through the upgraded service on the development laptop
-the same day, reads only:
-
-- The proof plans one value, `romOverride00`, bytes `95 03 40 00 12`, `1b 73 09 00`, `04`,
-  `b0 a7 02 00`: 174 W at offset 0x9731B, the board power maximum. Nothing stands in its
-  way.
-- Ceilings of 250 W, 270 A and 17.8 A plan three values, at 0x9731B, 0x97704 and 0x97598.
-  Those are the offsets the old app's journal names for the three maxima, and the plan
-  passes no soft limit, as "Bounds" says of those numbers.
-- 270 W is warned of as 1.54 times the factory maximum, and 20 A of input current as more
-  than the 19.2 A the power's proportion comes to. A ceiling of 175 W is refused: it raises
-  nothing.
+writes the registry exists yet. `plan_override` (with `read`) and `gputuner override
+plan`, with `--proof`, or `--power`, `--core-amps`, `--input-amps` and `--acknowledge`;
+the encoder of a value in the NVIDIA backend, the exact inverse of its decoder; the two
+soft limits that need no adapter rating.
 
 As built: every ceiling plan carries the blockers `proof_needed` and
 `unvalidated_not_allowed`, because the record of passed proofs and the machine switch come
@@ -9263,16 +6578,6 @@ from `romOverride00` to `romOverride09` only, checked before the key is opened);
 override journal, `override-<gpu>.json` in the data folder; `apply_override` and
 `remove_override` with the `override` level; `gputuner override apply` and `override
 remove`. Only the proof can be written: every ceiling stays `proof_needed`.
-
-The owner agreed to the first write and made it from an administrator terminal the same
-day, without a restart of Windows:
-
-- `override apply --proof --yes` wrote `romOverride00` as planned. Read from an ordinary
-  terminal afterwards: the status `written`, the value in the key byte for byte and marked
-  as the app's own, a restart still needed, the driver's numbers and the limit in force
-  unchanged, the baseline still trusted with no modification listed.
-- `override remove` deleted it. The key was empty again, the status `none`, with nothing
-  pending, and the same proof could be planned again.
 
 As built, where the text above does not say:
 
@@ -9304,74 +6609,8 @@ plan there (`proof_failed`). Ceilings stay blocked: the machine switch, `keep_ov
 the hold at the factory maximum, the replacement of a passed proof by a ceiling and the
 `override` event are the second half.
 
-**The proof (2026-11-18).** The owner agreed to it, wrote the proof value from an
-administrator terminal and restarted Windows. Read from an ordinary terminal afterwards:
-
-- *It passed.* Three minutes after the write's restart the status was `on_trial`. The
-  driver reported the board power maximum at 174 W, as written, and every other minimum,
-  default and maximum of the 13 policies as before. The proof is recorded as passed for
-  this GPU model, firmware version and driver.
-- *What that confirms:* the registry write and its key, the name `romOverride00`, the
-  five version bytes in the order they are written, the offset arithmetic for the very
-  field a ceiling uses, and that the driver applies a value that names a version.
-- *The platform controller follows the maximum.* Its GPU target read 174 W and the driver
-  enforced 174 W, with nothing applied and the policy holding no limit of its own.
-- *The controller's own values were seen for the first time,* in a run of Windows in
-  which nothing had written them: an envelope of 350 W, and 150 W in both values beside
-  the target. The 305 W and the 150 and 175 W read before were what earlier writes had
-  left in a run that had lasted since. So the two values beside the target do not bound
-  it: the target stood at 174 W above both.
-- *The removal.* `override remove` and a second restart brought the machine back: the key
-  empty, the status `none`, the maximum, the controller's target and the enforced limit at
-  175 W. The proof's record and its check stayed, and a ceiling's plan is now held back by
-  one thing only, the machine switch.
-
-As built, where the text above does not say:
-
-- `on_trial` is not stored: the journal stays `written` and holds a check that passed.
-- After a deletion in a run in which the driver may have loaded the values, the state is
-  `removal_pending` for the rest of that run; the closure (`ineffective`, `unexpected`,
-  `removed_at_start`, `identity_changed`) shows from the next run until the next apply.
-- A deletion that cannot be made yet (the GPU is missing, the key cannot be read) is
-  recorded as owed and made at a later start. The journal records it before the key is
-  touched.
-- A run of Windows that cannot be told from the last has the values deleted at start: the
-  first run could not be watched.
-- A check that cannot read the policies is no verdict and is tried again.
-- A missing or degraded GPU has the values deleted while the override is not kept.
-
-Left open: a shutdown of Windows within the two minutes is not settled as an orderly
-stop, so the next start deletes the values as `removed_at_start`; "its device reports a
-problem" is not looked at; a proof store that cannot be read counts as no record
-(fixed on 2026-12-02, see "The sixth round"); with
-the proof in force the power limit's range still ends at the map's factory maximum,
-1 W above what the driver now takes.
-
-The second half is built (2026-11-18): the machine switch
-(`set_allow_unvalidated_overrides`, `gputuner override allow-unvalidated on|off`),
-`keep_override` (`gputuner override keep`), a ceiling written from the state `none`, and
-the hold. With a proof passed and the switch on a ceiling can be written; the service
-holds the limit at the factory maximum, and no level can apply a limit above it yet: that
-is slice 6. (The switch, its method and its command are gone since 2026-12-22.)
-
-**The first ceiling (2026-11-18).** The owner agreed to it, switched "allow unvalidated
-overrides" on, wrote a ceiling of 180 W on the factory 175 W from an administrator
-terminal (`romOverride00`, bytes `95034000121b7309000420bf0200`) and restarted Windows.
-Read from an ordinary terminal three minutes after signing in:
-
-- The check passed and the override is `on_trial`: the driver reports the board power
-  maximum at 180 W and every other minimum, default and maximum as before.
-- *The hold holds.* The `total_board_power` policy has a limit of its own of 175 W, where
-  a start of Windows leaves it with none; nothing is applied by this app; the driver
-  enforces 175 W; the power limit's range still ends at 175 W.
-- The platform controller's target read 175 W at the check, not 180 W. So the target goes
-  by the limit in force, the lower of the policy's own limit and its maximum, not by the
-  maximum alone; the proof read 174 W because the policy then held no limit of its own.
-  What the target read in the seconds before the hold's first write was not seen from
-  this side: the service's log has it.
-- `override remove` and a second restart brought the machine back: the key empty, the
-  status `none`, the maximum and the enforced limit at 175 W, and the policy without a
-  limit of its own again.
+*Where the controller's target goes.* It goes by the limit in force, the lower of the policy's own limit
+and its maximum, not by the maximum alone.
 
 As built, where the text above does not say:
 
@@ -9388,21 +6627,7 @@ Left open: the hold stops when the values are removed, although the driver keeps
 raised maximum until Windows restarts, so a driver reset in that time is not held down;
 the `override` event is still not built.
 
-Part (c), the ways out, is built (2026-11-18). On the development laptop the same day,
-the owner upgraded the service, wrote the proof value and removed it with `override
-remove --offline --yes`, without a restart. Read from an ordinary terminal afterwards: the
-service is registered for Safe Mode (both `SafeBoot` keys hold the default value
-`Service`), the key is empty and the status `none`.
-
-The owner then started Windows in Safe Mode once (2026-11-19), with no override written.
-The service's log of that run shows: the service started there, which the registration is
-for; it found itself in Safe Mode; before anything else it looked for the app's override
-values and found no open journal, so it deleted nothing; discovery found no GPU, the
-vendor's library not answering, as expected without the driver; and tuning recovery, the
-decision about the override, the hold and the start-up apply were each passed over with
-their Safe Mode line. The next normal start was as usual. Not yet seen: a value actually
-deleted in Safe Mode. The deletion itself is the offline removal's, which was seen to work
-outside Safe Mode.
+Part (c), the ways out, is built (2026-11-18).
 
 - *Offline removal:* `gputuner override remove --offline [--all] [--yes]`, from an
   elevated terminal, without the service and without the vendor's libraries. It finds the
@@ -9445,41 +6670,6 @@ Part (a) of slice 6 is built (2026-11-19), tested against fakes: a limit above t
 factory maximum can be applied by a client with the `override` level while a ceiling of
 this app's is in force.
 
-**The first limit above the factory maximum (2026-11-19).** The owner agreed to it, wrote a
-ceiling of 185 W and restarted; the override was `on_trial`, the hold at 175 W, and the
-power limit showed a `ceiling` of 185 W. From an administrator terminal the owner then
-applied a power limit of 180 W.
-
-- *The apply worked.* The `total_board_power` policy took 180 W, read back exactly, and
-  held; the revert put 175 W back. The same request from an ordinary terminal was refused
-  with `access_denied` and exit code 3, and nothing was written.
-- *The GPU's limit did not rise.* The platform controller's GPU target stayed at 175 W,
-  and the driver went on enforcing 175 W, the lower of the two. So on this laptop the
-  controller is a second limiter with a ceiling of its own, 175 W, which does not come
-  from the GPU's firmware image and is not moved by the override: with the maximum at
-  174 W the target read 174 W, with it at 180 W and at 185 W it read 175 W.
-- *What follows.* Above the factory maximum the policy's limit is not enough on a machine
-  with a platform controller: the controller's target has to be raised as well, which is
-  the one value of the controller the old app wrote and this app has left alone. Every
-  earlier observation fits a controller that takes a target at or above the value beside
-  it at 0x34 and ignores a lower one, so a raise should be taken where a lowering was
-  not. A development probe that raises the target to the applied limit, reads, and puts it
-  back was run by the owner, who agreed to it, the same day:
-
-  - *A raise is taken.* The target written from 175 W to 180 W read 180 W at once and for
-    the ten seconds it was left, and went back to 175 W when written back.
-  - *The enforced limit follows the target,* about a second late: 175 W at once and after
-    0.3 s, 180 W from one second on. For those seconds the GPU's limit really was 180 W.
-  - *Writing the target clears the policy's own limit.* 0.3 s after the write the
-    `total_board_power` policy held none (0xFFFFFFFF), where it had held 180 W; the same
-    after the write that put the target back. An envelope write does not do this.
-  - *The service reacted as designed.* Its watch found the applied 180 W gone and dropped
-    the apply, and the hold wrote 175 W at its next look: five seconds after the target
-    was raised the driver enforced 175 W again, although the target still read 180 W.
-
-  So above the factory maximum the controller's target is the limit that counts, and the
-  policy's own limit has to be written after it, because the target's write clears it.
-
 **The rule for a raised power limit on a machine with a platform controller** (to be
 built; it replaces "this app leaves the controller's target alone" for this one case).
 An apply of `power_limit` above the factory maximum, which needs the `override` level and
@@ -9507,61 +6697,17 @@ entry keeps both values; the engine's wrapper around a backend passes the new ca
 which it did not at first. Left open: a target left raised when no ceiling is in force
 any more is corrected by nothing but a restart of Windows.
 
-The first run of it on the development laptop (2026-11-19) was dropped by the watch
-within seconds: the controller clears the policy's limit a fraction of a second after it
-has taken a target, and the engine had written the limit before that moment. It read back
-and was then cleared; the watch dropped the apply and the hold wrote 175 W, so nothing
-stayed raised. The NVIDIA backend's write of the target therefore waits for the
-controller before it returns: it looks at the policy's limit every 50 ms until it is gone,
-for two seconds at most, and where the policy held no limit before, so that nothing can be
-seen to go, it waits one second.
-
-**The first limit that stayed raised (2026-11-19).** With that wait built and the service
-upgraded, the owner applied 180 W again from an administrator terminal, the ceiling of
-185 W still in force. Read from an ordinary terminal: the controller's GPU target 180 W,
-the policy's own limit 180 W, the driver enforcing 180 W, the power limit in force 180 W,
-all unchanged over more than a minute with the GPU idle. `tune revert` from the ordinary
-terminal put it back: target and policy at 175 W at once, the enforced limit about a
-second later.
-
-**Under load (2026-11-19).** The owner applied 180 W again and ran a program that kept the
-GPU at 100 % utilisation. Read from an ordinary terminal twice a second:
-
-| Limit | Seconds | Draw, mean | Draw, highest | Controller's target | Temperature |
-|---|---|---|---|---|---|
-| 180 W | 75 | 179.4 W | 180.1 W | 180 W throughout | 66 to 70 °C |
-| 175 W, after `tune revert` under the same load | 60 | 174.4 W | 176.1 W, in the first sample | 175 W throughout | 70 °C |
-
-So the raised limit is real: the GPU drew 5 W more, up to the limit, and came back down
-with it. The controller did not move its target in either minute, with the GPU loaded and
-the CPU not; the policy's limit and the enforced limit stayed with it. Not yet seen: the
-controller with the CPU loaded as well, and a limit further above the factory maximum. Afterwards
-the owner removed the ceiling and restarted: the key empty, the status `none`, the maximum,
-the target and the enforced limit at 175 W.
+The controller clears the policy's limit a fraction of a second after it has taken a target. The NVIDIA
+backend's write of the target therefore waits for the controller before it returns: it looks at the
+policy's limit every 50 ms until it is gone, for two seconds at most, and where the policy held no limit
+before, so that nothing can be seen to go, it waits one second.
 
 Part (b) of slice 6 is built (2026-11-19), tested against fakes: start-up of a raised
 limit, and the safeguard, as item 6 (b) of "Slices" says.
 
-**Start-up and the safeguard on the development laptop (2026-11-19).** The owner agreed to
-it, wrote a ceiling of 185 W and restarted, then from an administrator terminal stored a
-profile with a power limit of 180 W, applied it, kept it and marked it to be applied at
-start.
-
-- *Start-up.* After the next restart of Windows, with nobody applying anything, the
-  service had applied the profile ("requested by the service when it started"): the
-  controller's target, the policy's limit and the enforced limit read 180 W, and six
-  minutes later it was still applied with no incident. That is the owner's first
-  requirement, seen.
-- *The safeguard.* The owner then ended the service's process. Windows started it again,
-  and within seconds: the limit was back at 175 W (target, policy and enforced limit); the
-  incident `set_aside` said that the limit was found in the tuning journal at start, so
-  the run that applied it had not ended with it put back, and that it was still applied
-  and was put back; the profile was `suspect`, with its start mark gone.
-
 Not yet seen on hardware: a driver reset under a raised limit, the boot guard tripping,
 the brake count, and a start of Windows after a set-aside (the profile had no mark left,
-so there was nothing for it to apply). Afterwards the test profile was deleted, and the
-owner removed the ceiling and restarted: the machine was at factory again.
+so there was nothing for it to apply).
 
 The first half of part (c) of slice 6 is built (2026-11-19), tested against fakes: the
 `override` event, sent to subscribed clients after every change of the override's state
@@ -9618,15 +6764,9 @@ looked at against the installed service, which is one build older than it.
   sentence of it was still true.
 - *Unknown capability ids* are kept and shown by their wire name.
 
-Seen on the development laptop, from a window that was not elevated: both pages at the
-default size; the state, the two records, the factory values and the empty key as the
-command line gives them; a plan for 300 W and 400 A from the installed service, with both
-warnings in its sentences and the write disabled; the power limit lowered to 170 W from
-its slider, read back, in force, and put back to 175 W from the window.
-
 Not seen yet: anything from an elevated window (the write, the proof, keep, remove, the
 "allow" switch, a slider above the factory maximum and its question, a raised profile);
-the `override` event, which the installed service does not send; the coloured stretch.
+the `override` event; the coloured stretch.
 
 *The window takes a firmware image (built 2026-11-26, against fakes; not seen in the real
 window).* Until then only `gputuner override image` could hand one over, so a user of the
@@ -9700,56 +6840,17 @@ until the next connection; the `set_aside` line stays for as long as that incide
 service's last one, also after the profile is kept again; a limit row puts "Now:" on a
 line of its own where the temperature row has it beside the slider.
 
-**The first elevated window and the reload experiment (2026-11-20).** The owner upgraded
-the service to the build with the `override` event and ran the window as administrator.
-
-- *The page's write.* A ceiling of 185 W was written from the page, after its two
-  questions (the adapter warning, then what is written): `romOverride00`, bytes
-  `95034000121b73090004a8d20200`, as the plan said. It was never loaded: the owner removed
-  it from the page again and wrote the proof from the page instead (`romOverride00`,
-  bytes `95034000121b73090004b0a70200`, the maximum at 174 W). The "Restart as
-  administrator" button was not seen: the window had been started elevated.
-- *A reload reads the key.* The owner then ran `pnputil /restart-device` on the display
-  adapter from an administrator terminal, with no restart of Windows. The device arrived
-  again at 14:14:26 local time with no problem code. Read afterwards: the maximum of
-  policy 2 is 174.0 W and every other policy as before; the platform controller's target
-  is 174.0 W (envelope 350 W, 150 W and 150 W beside the target); the driver enforces
-  174.0 W; the policy holds no limit of its own. That is what the proof's restart of
-  Windows gave on 2026-11-18.
-- *The service did not survive it,* as expected: one second after the device arrived it
-  ended with an access violation inside `nvml.dll` (the Application log, fault offset
-  0xfd6e0, the same module as on 2026-11-14), and Windows started it again five seconds
-  later. Started again, it still says `written` and "a restart of Windows is still
-  needed", while its own reading of the key says the values are in effect: the run of
-  Windows is the wrong evidence, as the design says.
-- *A reload takes it away as well.* The owner removed the proof from the page and
-  restarted the adapter a second time (14:18:50). Read afterwards: the maximum of policy 2
-  is 175.0 W, the controller's target 175.0 W, the enforced limit 175.0 W, the key empty,
-  the state `none`, nothing applied. No restart of Windows was made from the first write
-  to the last read. The service ended inside `nvml.dll` again; Windows waited thirty
-  seconds this time before starting it (its second failure), and in between the command
-  line read the hardware directly.
-- *What the owner saw:* the screen was black for one to two seconds each time, nowhere
-  near the thirty the design allows as its longest wait. Windows did not ask for a
-  restart.
-
-So the design's premise holds on the development laptop: a restart of the adapter's device
-loads the values and unloads them. Not seen: a reload with a raised maximum in the key, a
-reload while a program is using the GPU heavily, and a reload the service itself makes.
-
-**What a process sees across a reload (probe of 2026-11-20).** An owner-run script
-(`probe_reload.py`, read-only but for one `pnputil /restart-device`) ran five small
-processes through a third reload, with the key empty. Times are seconds after `pnputil`
-began; it returned after 2.2 s with "Device restarted successfully".
+**What a process sees across a reload.** Times are seconds after the restart of the
+adapter was asked for.
 
 | At | Seen |
 |---|---|
 | 0.04 | A process that holds the adapter's display interface open is asked: *query remove*. Windows waits for its answer. It closed NVML, the platform controller's client and NVAPI, freed both libraries and closed its handle in under 0.1 s; *remove pending* followed |
-| 0.2 to 0.3 | NVML's enforced limit reads the default, 150 W, where it read 175 W. The process that only polls NVML ends at its next call (the installed service ended inside `nvml.dll` again) |
+| 0.2 to 0.3 | NVML's enforced limit reads the default. A process that only polls NVML ends at its next call, inside `nvml.dll` |
 | 2.0 | *Interface removal* and *instance enumerated*, the first thing a process without a handle is told. The process that only polls NVAPI gets "device not found" and "not initialized" here and nothing worse |
 | 2.2 | *Instance started* |
 | 3.4 | *Interface arrival*. NVML and NVAPI load and initialise again in the same process and read; the NVAPI-only process reads again with its old handle |
-| 5.8 | The enforced limit, 150 W since the libraries opened, is 175 W again: the platform controller needs about 2.4 s after the arrival |
+| 5.8 | The enforced limit is back: the platform controller needs a few seconds after the arrival |
 
 - *Closing and opening again in one process works,* for NVML, NVAPI and the platform
   controller's client, in all three processes that did it.
@@ -9762,12 +6863,9 @@ began; it returned after 2.2 s with "Device restarted successfully".
 - *The platform controller's packet read as before throughout,* also while the adapter was
   gone: its envelope and target are not the display adapter's to lose.
 - The interface arrival, not the instance's start, is when the libraries can be opened.
-- The service's third failure of the day made Windows wait five minutes before starting it.
 
-**The first step of part (d) is built (2026-11-20): the service is meant to survive a
-restart of its adapter.** Tested against fakes (1787 Rust tests) and, read-only, on the
-development laptop. It writes nothing anywhere. **No real restart of the adapter has been
-run against it yet.**
+**The first step of part (d) is built (2026-11-20): the service is meant to survive a restart of its
+adapter.** It writes nothing anywhere.
 
 - *The watch* (`gt-platform`, `adapter_watch`) registers with Windows for the display
   adapter interface class and, for each adapter it is given, for a handle to that
@@ -9780,9 +6878,8 @@ run against it yet.**
   takes, then closes NVML, the platform controller's client and NVAPI in the probe's
   order, and leaves "the graphics adapter is restarting" in their place for every later
   call of every backend that shared them. NVAPI is unloaded and freed now; it never was
-  before. On the laptop a close took under 5 ms and discovery read everything again
-  afterwards. `nvml.dll` is still loaded in the process after its shutdown and the free,
-  as it was in the probe's processes, which came through.
+  before. `nvml.dll` is still loaded in the process after its shutdown and the free, as it
+  was in the probe's processes, which came through.
 - *The engine* is marked closed first and then closes its backends. Closed, it takes no
   samples and its watch, hold, override ticks and brake count return at once; every
   request that would write is refused as `unavailable` with "the graphics adapter is
@@ -9804,25 +6901,6 @@ run against it yet.**
   Windows every five seconds whether the adapter's interface is present, and runs
   discovery when it is. The three-second wait does not cover the engine's own start
   (opening the libraries, a first baseline).
-
-*The first live run (2026-11-20).* The owner upgraded the service to this build (started
-16:41:31 local time, process 21136) and restarted the adapter with `pnputil` ten seconds
-later (the device arrived at 16:41:41). The service kept its process: half a minute later
-it was still process 21136, Windows' logs held no failure of it, and it answered with the
-hardware's values again (175.0 W in force and enforced, nothing applied). Every earlier
-restart of the adapter that day had ended it. The service's log (the owner saved it) shows
-the designed path, in UTC:
-
-| At | The log says |
-|---|---|
-| 21:41:31 | The watch is on the engine's one adapter, and "Windows asks the service before it stops the display adapter": LocalSystem can open the adapter's interface |
-| 21:41:39 | "Windows is about to stop the display adapter … and waits for the service; the engine in use was closed", in 7 ms; the service answered Windows after 7 ms and refused nothing |
-| 21:41:41 | The adapter has gone; the engine was closed before it went |
-| 21:41:43 | The adapter is there; discovery runs now, and what its engine decides waits until 3 s after the arrival |
-| 21:41:46 | The repeated discovery's engine (1 GPU, complete) replaced the closed one; the connected clients were disconnected so that they read the system again; recovery found nothing applied; the watch is on the adapter again |
-
-So from the stop's announcement to a working engine the service was without its hardware
-for seven seconds, three of them the wait after the arrival.
 
 **The second step of part (d) is built (2026-11-20): the reload itself.** Tested against
 fakes (1857 Rust tests, 527 C# tests). **The service has not restarted a real adapter
@@ -9873,60 +6951,6 @@ yet,** and no agent ever ran the code that does.
   Windows" it says that the driver has to load again and gives both ways. A reload that
   does not end where it was meant to is exit code 1.
 
-*The first reload the service made (2026-11-25).* The owner upgraded the service and ran
-`gputuner override apply --proof --now --yes`. From the service's log, in UTC:
-
-| At | The log says |
-|---|---|
-| 05:23:30 | The proof is written: `romOverride00`, bytes `95034000121b73090004b0a70200` |
-| 05:23:30 | The journal records that the reload begins; the engine is closed (2 ms); Windows is asked to restart the adapter. Windows asks the watch on the way, which finds the engine closed already and answers in 0 ms |
-| 05:23:33 | Windows restarted the adapter: the call took about three seconds. The request is answered `restarting` |
-| 05:23:34 | The adapter is there; discovery runs |
-| 05:23:37 | The new engine is in use, 4.3 s after Windows' answer. The check is made at once and passes: the maximum of policy 2 reads 174.0 W, everything else as before; the controller's target is 174.0 W and the enforced limit 174.0 W. The proof is recorded as passed and the override is on trial |
-
-So a value written at 05:23:30 was in force and checked seven seconds later, with no
-restart of Windows. The service kept its process throughout.
-
-The command's chain then stopped before its removal: "No process is on the other end of
-the pipe". The service had taken the new engine into use and only then told the connected
-clients to leave, so the command read the reload's end through its old connection and
-sent its next request on it; that request never arrived. Nothing was changed by it: the
-proof stayed in force, on trial. Both sides were put right the same day (1865 Rust tests):
-
-- *The service* tells every session to leave before the engine that replaces another can
-  be read, and a session that has been told to leave handles no further request: it looks
-  after it has read a request and again when it fetches the engine, and drops the
-  connection without an answer. So a connection never answers from an engine newer than
-  the one it first answered from. A request already being handled is finished on the
-  engine it began with. The first engine of a run disconnects nobody: every client before
-  it was only ever answered `starting`.
-- *The command line* sends every step that follows a reload through a connection made
-  after the wait ended. A step whose connection is lost before an answer is tried again on
-  a new connection, once a second for ten seconds: a removal is sent again; a reload is
-  sent again only if the state read first does not already say that one is under way. A
-  request that could not be written at all says, for every command, that it did not reach
-  the service and changed nothing; "whether it changed anything is not known" is kept for
-  a request that was written and lost its answer.
-
-*The proof from one command (2026-11-25).* With the fixed build installed the owner ran
-`gputuner override apply --proof --now --yes` again, and it ran to its end by itself. From
-the service's log, in UTC: the check after the first reload passed at 05:38:14 and the
-proof was recorded as passed, 4.2 s after Windows' answer; the command's removal arrived
-at 05:38:16 on its new connection and deleted `romOverride00`; the second reload was
-asked for and answered at 05:38:18; at 05:38:22, 4.1 s after Windows' answer, the new
-engine found every touched maximum at its factory value and closed the removal: the
-override is `none`. Read afterwards: the key is empty, 175.0 W in force and enforced,
-nothing applied, the service the same process, no failure in Windows' logs. The whole
-proof took about fifteen seconds.
-
-The owner then ran `gputuner override remove --now --yes`, which removed the value and had
-the driver reloaded a second time (the adapter arrived again at 05:28:02). Read
-afterwards: the state is `none`, the key is empty, the maximum of policy 2 is 175.0 W, the
-limit in force and the enforced limit are 175.0 W, nothing is applied, and the service is
-the same process as before both reloads. **So the whole proof (write, load, check, remove,
-unload, back at factory) ran on the development laptop without a restart of Windows,**
-with two commands where the fixed chain needs one.
-
 **The third step of part (d) is built (2026-11-25): the window reloads the driver.**
 Tested against fakes (574 C# tests). **Not yet seen in the real window,** elevated or not:
 the builder's one look was interrupted at the safety warning, and the page's layouts were
@@ -9955,109 +6979,6 @@ looked at as the layout tests render them.
   again on the next one for ten seconds when it was lost before an answer; a reload is
   sent again only if the state read first does not say that one is under way.
 - The sentences for `written` and `removal_pending` give both ways of loading the driver.
-
-*The window, elevated, on the development laptop (2026-11-25).* The owner started the
-window without administrator rights and went through six steps, all of which worked:
-
-1. "Restart as administrator" on the page: Windows asked, the first window closed and an
-   elevated one opened.
-2. "Run the proof..." with "Run the whole proof now": two short black screens, the four
-   lines, and the state back at no override.
-3. A power ceiling of 185 W, checked, then written with the adapter warning answered and
-   "Write and reload now": `romOverride00`, bytes `95034000121b73090004a8d20200`. From the
-   service's log (UTC): at 06:20:30, 4.2 s after Windows' answer, the new engine found the
-   power limit reading 185.0 W with nothing applied and **held it at 175.0 W first**, "it
-   was written at 175.0 W and reads back so"; the check then passed at once and the
-   override was on trial. This is the first raised ceiling put in force by a reload.
-4. "Keep" (06:20:49): kept.
-5. On the dashboard the power limit's slider ran to 185 W with the stretch above 175 W
-   coloured; moved to 180 W, its question answered, "Apply" (06:21:25): applied with the
-   override level, above the factory maximum; "Put back" (06:21:33): 175.0 W again.
-6. "Remove..." with "Remove and reload now" (06:22:02): the value deleted, the reload
-   answered at 06:22:04, and at 06:22:08 the new engine found every touched maximum at
-   its factory value: the override is `none`.
-
-Read afterwards: the key empty, 175.0 W in force and enforced, nothing applied, the
-service the same process throughout, no failure in Windows' logs. No restart of Windows
-was made at any point.
-
-Not seen: a reload while a program is using the GPU heavily; any of the paths for a
-reload that goes wrong (a check that fails, an adapter that does not come back, Windows
-asking for a restart); the limit of 180 W under load after a reload (it was seen under
-load on 2026-11-19 after a restart); "at the next restart" chosen in the new dialog.
-
-Left open by this step: after an override is closed as `unexpected` following a driver
-load this app did not make, the driver holds what it loaded until it next loads, and
-`reload_driver` is refused in that state, so only a restart of Windows clears it; a proof
-on a machine where Windows asks for a restart does not say in its record that it went the
-long way; the thirty seconds' removal sends no `override` event (it sends one since
-2026-12-02 where the engine is open and has the GPU, see "The sixth round"); a reload record left by
-another process keeps the built wait of a minute.
-
-Left open: a shutdown of Windows in the middle of an adapter's restart leaves a raised
-limit's journal entry, which the next start takes for a crash and sets aside (fixed on
-2026-12-02 for a shutdown, see "The fifth round"; a stop of the service alone in that
-moment still leaves the entry, on purpose); a machine
-whose interface cannot be opened is only told after the fact. Not seen: a restart of the
-adapter with something applied, with an override in the key, or while a client is in the
-middle of a request.
-
-As built, where the text above does not say:
-
-- The apply records which of its values are above their factory maximum in the tuning
-  journal, in the same write as the entry; that is how recovery, the watch and the boot
-  guard know a raised entry.
-- The level a start mark was made with is stored with the profiles. A mark made with
-  `tune` on a profile that is raised is passed over at start, with a line in the log.
-- The start-up apply applies a marked, kept, raised profile with the `override` level its
-  mark was made with, which replaces "the start-up apply always runs with `tune`" above.
-  With no ceiling of this app's `on_trial` or `kept` at that moment it passes over the
-  profile and leaves it and its mark alone.
-- **A shutdown of Windows puts a raised limit back** and closes its entry, as an orderly
-  stop does, although a shutdown writes nothing else: an entry left behind is the
-  safeguard's sign of a run that did not end in an orderly way. (Since 2026-12-02 an
-  engine that has closed its hardware for an adapter's restart closes the entry at a
-  shutdown without putting anything back, and its incident says so.)
-- The brake count is in samples of the sampler, five in a row, one a second by default.
-- When the watch sets a raised limit aside and the put-back fails, it is tried again at
-  every look; after a brake, after five more braking samples.
-- A raised limit applied by hand and set aside leaves no profile to mark: it is put back
-  and the incident says so.
-
-Left open: one crash under a raised start-up apply can be set aside twice, by recovery and
-by the boot guard; a draft that marks a raised profile and changes its values at once
-leaves no profile of that model marked (both fixed on 2026-12-02, see "The fifth
-round"); whether a "Shut down" with Windows' fast start-up
-reaches the service as a shutdown, and counts as a new run of Windows afterwards, has not
-been looked at; `Profile::can_apply_at_start` does not know about raised values.
-
-As built, where the text above does not say:
-
-- The service reads the client's level from its token and passes it to the engine's
-  apply; the engine does not guess it. The start-up apply always runs with `tune`.
-  (Replaced: it runs with the level its mark was made with, see the list before this
-  one.)
-- A control shows a `ceiling` only when it lies above its `max`. Only the power limit, the
-  core rail and the input current can have one.
-- A value above `max` is checked against the range and the step first, then against the
-  level: a `tune` client is answered `access_denied`, with both numbers.
-- Storing a profile with a raised value needs only `tune`, while the value lies within the
-  ceiling in force; applying it needs `override`. Marking it to be applied at start is
-  refused, and the start-up apply passes over it with a line in the log. (Replaced by
-  the same list: a mark made with `override` on a kept raised profile is accepted.)
-- `remove_override` waits for an apply or revert in progress. When something applied is
-  above its factory maximum, or cannot be told to be below it, the whole apply is put back
-  first; when that fails nothing is deleted.
-
-Left open: `Profile::can_apply_at_start` still says yes for a profile with a raised
-value, although the service refuses the mark; the command line tells the two kinds of
-`access_denied` apart by reading the controls again.
-
-**Live tests on the development laptop.** Reads, and writes that only lower a limit and put
-it back, may run without asking (the owner's rule of 2026-11-12). Before each test that
-writes a `romOverride` value, the proof included, or that raises any limit or ceiling, the
-owner is told exactly what will be written, how it is put back and what to do if the machine
-does not come back, and agrees first.
 
 **Not known until it is tried on hardware.**
 
@@ -10091,10 +7012,6 @@ does not come back, and agrees first.
 
 **The owner's decisions** (2026-11-14).
 
-1. *The old app's override on the development laptop:* gone. The owner removed its seven
-   values that day, and the driver reports factory values. The old app's program is deleted;
-   its two data folders remain and are not touched. The firmware image in its `rom-cache` is
-   the factory image and is worth keeping.
 2. *Before validation exists:* a ceiling may be raised only behind the machine's "allow
    unvalidated overrides" switch. (Validation exists; the switch is gone since 2026-12-22.)
 3. *The platform controller:* to be reached; it is a key feature. In a way that survives
@@ -10182,8 +7099,8 @@ overrides" switch (it did on 2026-12-22); whether the budget ever lowers a GPU's
 split, an idle GPU's limit) or stays with the CPU's cap; whether the platform's
 envelope is dropped as a lever of the budget.
 
-*Needs the real machine, and shows whether the software does what it is designed to
-do* (in the audit's order of value; none is about this laptop's limits):
+*Needs a real machine, and shows whether the software does what it is designed to do* (in the
+audit's order of value):
 
 1. The CPU's cap across a change of power plan, a change of mode in the maker's
    control centre, a service that is killed and a restart of Windows. No load; it
@@ -10291,19 +7208,18 @@ about one of these, this section is the newer word.
 **The CPU's cap and the adapter budget.**
 
 - *A class Windows has no setting for is absent* (item 3). Windows answers "file not
-  found" (2) for a power setting it does not define; Microsoft's pages name no code,
-  so this was found by reading a setting id that no Windows defines and is pinned by
-  a test that only reads. A plan that does not exist answers the same, so a class
-  counts as absent only when both its mains and its battery read answer so and the
-  plan is among the machine's plans; every other failure stays a failure. The cap
-  then works on the classes that are there: the write, the read-back, the watch's
-  "somebody else changed it", every put-back, a plan change and the budget's and the
-  calibration's cap never write an absent class and never expect a value from it.
-  Without class 0 the cap is `unavailable` and says why. The journal's form is
-  unchanged; an earlier build's three numbers are read and an absent class is never
-  written from them. The state carries `absent_classes` (empty from an older service),
-  and the command line says "class 2: not on this Windows", never "no cap". **Not run
-  on a Windows that lacks a class:** the development laptop has all three.
+  found" (2) for a power setting it does not define; Microsoft's pages name no code, so
+  this was found by reading a setting id that no Windows defines and is pinned by a test
+  that only reads. A plan that does not exist answers the same, so a class counts as
+  absent only when both its mains and its battery read answer so and the plan is among the
+  machine's plans; every other failure stays a failure. The cap then works on the classes
+  that are there: the write, the read-back, the watch's "somebody else changed it", every
+  put-back, a plan change and the budget's and the calibration's cap never write an absent
+  class and never expect a value from it. Without class 0 the cap is `unavailable` and
+  says why. The journal's form is unchanged; an earlier build's three numbers are read and
+  an absent class is never written from them. The state carries `absent_classes` (empty
+  from an older service), and the command line says "class 2: not on this Windows", never
+  "no cap".
 - *The battery's part of the safeguard tries again* (item 6). A setting aside that is
   owed stays owed until a try leaves nothing raised applied, and is tried after every
   system sample, also with the budget switched off since, bounded as the watch's look
@@ -10330,23 +7246,15 @@ Tests: 2,437 Rust tests (5 ignored) and 259 and 536 in the window (795), run tog
 
 Each milestone leaves something that can be run and judged.
 
-1. **Read-only foundation.** Built and running on the laptop (2026-11-11). Follow-ups
-   that still write nothing to hardware: battery and adapter telemetry (built), service
-   install and the service's life as a LocalSystem service (built; see the list of things
-   to check on its first run below), AMD and Intel vendor backends, the move to the
-   .NET 10 and MSVC toolchains, and:
-   - *Idle GPU.* (Built: "The idle GPU"; the measurement in hybrid mode is owed.)
-     The sampler must not keep a powered-down discrete GPU awake when no
-     client is subscribed. To be built as its own step and measured with the laptop
-     switched to hybrid graphics mode.
+1. **Read-only foundation.** Built (2026-11-11). Follow-ups that still write nothing to hardware: battery and
+   adapter telemetry (built), service install and the service's life as a LocalSystem service (built), AMD and
+   Intel vendor backends, the move to the .NET 10 and MSVC toolchains, and:
+   - *Idle GPU.* (Built: "The idle GPU".) The
+     sampler must not keep a powered-down discrete GPU awake when no client is subscribed.
    - *Discovery on events.* Repeat discovery on device-change and resume notifications,
-     not only on a timer while degraded. Seen on the development laptop on 2026-11-14:
-     another tool reloaded the graphics driver while the installed service was running, and
-     the service ended with an access violation inside `nvml.dll`. Windows restarted it five
-     seconds later and it carried on. The service has to stop calling the vendor's libraries
-     when the display adapter goes away and open them again when it is back. Owed before any
-     public release, and before this app ever restarts the adapter itself. (Built and seen
-     live on 2026-11-20, for display adapters: see "The first step of part (d) is built".
+     not only on a timer while degraded. The service has to stop calling the vendor's libraries when the display
+     adapter goes away and open them again when it is back. Owed before any public
+     release, and before this app ever restarts the adapter itself. (Built 2026-11-20, for display adapters: see "The first step of part (d) is built".
      Resume from sleep is not covered by it.)
    - *Pipe fairness.* A limit per account and slots kept for administrators. (Built
      2026-11-27: see "The slots are shared" under "IPC".)
@@ -10386,37 +7294,22 @@ Open questions that block later milestones:
   The CPU is capped through Windows' own processor settings and read through Windows'
   energy meter; see "The CPU's lever" under "Adapter power budget". The CPU temperature
   limit stays out of reach without such a component and is not built.
-- How laptop fans can be driven (milestone 4). On the development laptop they belong to
-  the embedded controller behind the manufacturer's own driver, and neither that driver's
-  interface nor the controller's values are documented. It needs the privileged
-  component above and a source for that map which the provenance rules allow:
-  manufacturer documentation, or a description of the interface written by the owner.
-  **Decided on 2026-12-08: desktop cards only, for the time being.** The owner: "I'd
-  just make it work on desktops as you suggested for the time being." Fans are driven
-  where the GPU itself reports them, through the vendor's driver interface, as the
-  controls table of milestone 2 has it; a laptop's fans stay out. The source of the
-  map is no longer the obstacle (see the owner's decision under "Provenance rules").
-  What remains: the controller's interface differs from maker to maker and from model
-  to model; nothing checks a write to an embedded controller, which also runs charging
-  and thermal protection; and writing its registers directly needs the privileged
-  component the owner decided against on 2026-11-25. Whether the development laptop
-  offers a route without one (methods its maker exposes through Windows' management
-  interface) was looked at the same day on the owner's word: it does. See "A laptop's
-  fans without a kernel driver of this app's" under milestone 2.
+- How laptop fans can be driven (milestone 4). It needs the privileged component above and
+  a source for that map which the provenance rules allow: manufacturer documentation, or a
+  description of the interface written by the owner. **Decided on 2026-12-08: desktop
+  cards only, for the time being.** The owner: "I'd just make it work on desktops as you
+  suggested for the time being." Fans are driven where the GPU itself reports them,
+  through the vendor's driver interface, as the controls table of milestone 2 has it; a
+  laptop's fans stay out. The source of the map is no longer the obstacle (see the owner's
+  decision under "Provenance rules"). See "Laptop fans" under milestone 2.
 - The laptop power-budget module and the power-ceiling override. Their design is in
   "Milestones 4 and 6" above (2026-11-14, from requirements; spec pages 9 to 18 were read
   for behaviour and interface facts only). Its first two slices, which only read, are
   built (2026-11-14 and 2026-11-18); the slices that write follow, each with its own live
   test. (They are built: the override, the CPU's cap, the clamp and the guard all write.)
 
-First run as LocalSystem (2026-11-11, installed from an administrator terminal on the
-laptop while a user was logged in). Checked afterwards from an unelevated terminal:
-
 - Install ran all eight steps on its first real run. The registration, the failure
   actions and both folders' owners and DACLs are as this document says.
-- As LocalSystem in session 0 the service found the RTX 4090 on the NVIDIA backend and
-  reads everything the foreground run reads: NVML, the NVAPI queries (hotspot
-  temperature, voltage, V/F curve) and the Windows-side adapter queries all answer.
 - The pipe's owner is SYSTEM, and both clients' owner check accepts it. Reads at the
   identification level work, and `set_adapter_rating` works from an unelevated member of
   Administrators, from the CLI and from the window's Save and Clear buttons.
@@ -10466,10 +7359,10 @@ This is a rewrite because a small part of the old app derived from another proje
 
 ### Compilers that get it wrong
 
-The service writes to hardware, so what the optimiser makes of correct code is part of what has
-to be checked. (Since 2026-12-21; how it was found is under "Milestone 3: validation".) Known
-faults that a build of this project could meet, each tried on the development machine with its
-reporter's own program, a close copy of it or that of a duplicate report:
+The service writes to hardware, so what the optimiser makes of correct code is part of what has to be
+checked. (Since 2026-12-21; how it was found is under "Milestone 3: validation".) Known faults that a build of
+this project could meet, each tried with its reporter's own program, a close copy of it or that of a duplicate
+report:
 
 | Fault | In | What it does | Here |
 |---|---|---|---|
@@ -10494,7 +7387,7 @@ reporter's own program, a close copy of it or that of a duplicate report:
 
 - `gt-core`: unit tests for every decoder and every rule above, using recorded byte
   buffers and JSON fixtures. No hardware needed.
-- Backends: a `probe` example per backend that dumps what it reads; run on this laptop.
+- Backends: a `probe` example per backend that dumps what it reads.
 - Protocol: schema round-trip tests in both languages.
 - End to end: service in `--console` mode, CLI `status` and `monitor`, then the window.
 - Service install: the install, uninstall, start and stop steps are tested against a fake

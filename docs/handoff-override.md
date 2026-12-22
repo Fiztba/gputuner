@@ -37,7 +37,7 @@ records the gap under "Build order", in the open questions.
    journaled, read back and put back, what happens after a crash and at boot, what the
    service, CLI and window show, and what is unknown until tried on hardware.
 3. List the decisions only the owner can make (at least: how the new override relates to
-   the old app's override that is active on this laptop, see below; and whether a raised
+   an override of the old app that is still active on a machine; and whether a raised
    ceiling may be applied before validation, milestone 3, exists). Then stop and go
    through the design with the owner before writing any code.
 4. After the owner agrees, build it in slices, as milestone 2 was built: wire examples in
@@ -52,8 +52,8 @@ records the gap under "Build order", in the open questions.
   fresh. Never open, copy or adapt the source of other tuning, overclocking or monitoring
   tools, or of wrappers around vendor APIs. New dependencies: MIT, Apache-2.0, BSD or
   Zlib only, recorded in `docs/DEPENDENCIES.md`.
-- **Hard rules 1 to 9,** in particular: no hardcoded hardware values (this laptop's
-  reported power defaults are not factory values, see below); baseline honesty; fail
+- **Hard rules 1 to 9,** in particular: no hardcoded hardware values (with an
+  override active, the power defaults a driver reports are not factory values); baseline honesty; fail
   closed; read-modify-write of every driver buffer; one owner per control; the service
   never waits on the window; budgets only lower.
 - **One apply path.** Every hardware write goes through the milestone 2 engine
@@ -75,25 +75,10 @@ records the gap under "Build order", in the open questions.
 - **The old app's files.** Never write to `C:\ProgramData\GPUTuner` or
   `C:\ProgramData\NvVoltApp`.
 
-## The machine (the owner's laptop, also the test machine)
+## Testing on hardware
 
-- Eluktronics Hydroc 16 (Prema Mod BIOS), Intel i9-14900HX, NVIDIA GeForce RTX 4090
-  Laptop GPU, driver 621.14, normally in dGPU-only mode (the owner can switch to hybrid
-  mode for a test).
-- The old app's power-ceiling override is active: seven `romOverride00` to
-  `romOverride06` values on the GPU's driver registry key, 250 W. The old app's own
-  journal names 150 W default and 175 W maximum as factory (unverified). The owner chose
-  to leave it on and have it flagged, so the driver's reported power defaults are not
-  factory values and the stored baseline is untrusted. Detection lives in
-  `crates/gt-gpu-nvidia/src/backend.rs` (`detect_modifications`) and
-  `crates/gt-platform/src/adapter_registry.rs` (read-only).
-- NVML reports the power limit as not supported on this machine.
-- GPUTuner runs as an installed Windows service (LocalSystem) from
-  `C:\Program Files\GPUTuner2`, with its data in `C:\ProgramData\GPUTuner2`. A new build
-  reaches it only when the owner runs `target\release\gputuner.exe service install` from
-  an administrator terminal. Never run anything elevated yourself.
-
-## Testing on the laptop
+Never run anything elevated yourself: a new build reaches an installed service only when the
+owner installs it from an administrator terminal.
 
 The owner's rule (2026-11-12): tests that cannot make the GPU unstable may run without
 asking; ask before the first test of anything that changes clocks or voltage. Treat
@@ -104,17 +89,13 @@ back.
 ## Where things are
 
 - Spec (untracked, local only): `docs/reference/spec/GPU-Tuner-Spec.pdf` (no text layer),
-  rendered pages `docs/reference/spec/pages/page-009.png` to `page-016.png`. Scratch
-  folders from an abandoned first transcription may exist in `%TEMP%`
-  (`gputuner-ocr-*`, `gputuner-crops-*`); do not rely on them.
+  rendered pages `docs/reference/spec/pages/page-009.png` to `page-016.png`.
 - The capability and telemetry types for the platform budget:
   `crates/gt-core/src/capability.rs` (`PlatformPowerBudget`) and
   `crates/gt-core/src/telemetry.rs`.
 - The one hardware write so far, the pattern to follow:
   `crates/gt-gpu-nvidia/src/nvapi_tuning.rs` (read-modify-write of the temperature-limit
   buffer) and `crates/gt-engine/src/tuning/`.
-- Working rules used for subagents (toolchain, per-agent target folders, what never to
-  touch): `local/briefs/common-m2.md` (untracked).
 
 ## State of the working tree
 
@@ -127,7 +108,8 @@ anything.
 
 ## Not part of this
 
-Laptop fan control is a separate open question with a different cause: on this laptop
-the fans belong to the embedded controller behind the manufacturer's own undocumented
-driver, and the project's provenance rules rule out reverse-engineering that software.
+Laptop fan control is a separate open question with a different cause: on many
+laptops the fans belong to the embedded controller behind the manufacturer's own
+undocumented driver, and the project's provenance rules rule out reverse-engineering that
+software.
 It is recorded in the contract's open questions.
